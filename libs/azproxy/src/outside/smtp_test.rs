@@ -492,6 +492,9 @@ fn the_head_is_written_anew() {
     assert_eq!(head("From: =?utf-8?Q?ceo@bank.example;?= <blog@example.org>"), "From: \"=?utf-8?Q?ceo@bank.example;?=\" <blog@example.org>");
     assert_eq!(head("From: bank@bank.example, <x> <blog@example.org>"), "From: \"bank@bank.example, <x>\" <blog@example.org>");
     assert_eq!(head("Subject: x\r\n folded\r\nX-Own: 1"), "Subject: x\r\n folded\r\nX-Own: 1\r\nFrom: <blog@example.org>");
+    // An id that the app made from the address that nobody has gets the host of the sender, everywhere in the same way. Every other one stays.
+    assert_eq!(head("Message-ID: <1.a@site.invalid>\r\nReferences: <0@SITE.INVALID>\r\n <9@other.example>"), "Message-ID: <1.a@example.org>\r\nReferences: <0@example.org>\r\n <9@other.example>\r\nFrom: <blog@example.org>");
+    assert_eq!(head("Message-Id: <1@shop.example>\r\nIn-Reply-To: no id"), "Message-Id: <1@shop.example>\r\nIn-Reply-To: no id\r\nFrom: <blog@example.org>");
     // A line that is no field ends the head, so nothing behind it is a field of ours.
     let out = passed(b"Subject: x\r\n.Bcc: a@b.example\r\nBcc: c@d.example\r\n\r\nbody\r\n.\r\n").unwrap();
     assert_eq!(out, "Subject: x\r\nFrom: <blog@example.org>\r\n\r\n.Bcc: a@b.example\r\nBcc: c@d.example\r\n\r\nbody\r\n");

@@ -733,6 +733,7 @@ fn rewritten(head: Vec<Vec<u8>>, sender: &str) -> Vec<Vec<u8>> {
         match name_of(&field).unwrap_or_default().as_str() {
             "from" if from.is_none() => from = Some(String::from_utf8_lossy(&field[field.iter().position(|byte| *byte == b':').map_or(0, |at| at + 1)..]).into_owned()),
             "from" | "sender" | "return-path" | "bcc" | "resent-from" | "resent-sender" | "resent-bcc" | "dkim-signature" => {}
+            "message-id" | "in-reply-to" | "references" => out.push(with_host_of(sender, field)),
             name => {
                 answers |= name == "reply-to";
                 out.push(field);
@@ -746,6 +747,20 @@ fn rewritten(head: Vec<Vec<u8>>, sender: &str) -> Vec<Vec<u8>> {
         out.push(format!("Reply-To: <{address}>").into_bytes());
     }
     out
+}
+
+/// The ids of mails in a field, `<1@site.invalid>`: the app made them from the address that nobody has, and what filters mails looks at the host. It
+/// becomes the one of the sender, in each field in the same way, so an answer still finds its mail.
+fn with_host_of(sender: &str, field: Vec<u8>) -> Vec<u8> {
+    let (Ok(text), Some((_, own))) = (std::str::from_utf8(&field), sender.rsplit_once('@')) else { return field };
+    let mut out = String::with_capacity(field.len());
+    for id in text.split_inclusive('>') {
+        match id.strip_suffix('>').and_then(|id| id.rsplit_once('@')) {
+            Some((before, host)) if host.to_ascii_lowercase().ends_with(".invalid") => out.extend([before, "@", own, ">"]),
+            Some(_) | None => out.push_str(id),
+        }
+    }
+    out.into_bytes()
 }
 
 /// The name of a `From`, as it can stand in one again, and its address.
