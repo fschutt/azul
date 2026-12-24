@@ -35,8 +35,10 @@ fn a_folder_keeps_what_is_written() {
         .unwrap();
     assert_eq!(shelf.load("p/n/1.json"), Ok(Some(b"one more".to_vec())));
     assert_eq!(shelf.names("p/n/"), Ok(vec!["p/n/1.json".to_owned(), "p/n/2.json".to_owned()]));
-    assert_eq!(shelf.forget("p/n/1.json"), Ok(()));
-    assert_eq!(shelf.forget("p/n/1.json"), Ok(()));
+    assert_eq!(shelf.forget("p/n/1.json", &mut |_| false), Ok(()));
+    assert!(shelf.load("p/n/1.json").unwrap().is_some());
+    assert_eq!(shelf.forget("p/n/1.json", &mut |_| true), Ok(()));
+    assert_eq!(shelf.forget("p/n/1.json", &mut |_| true), Ok(()));
     assert_eq!(shelf.names("p/n/"), Ok(vec!["p/n/2.json".to_owned()]));
 }
 

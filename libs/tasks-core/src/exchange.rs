@@ -61,12 +61,15 @@ fn lock(book: &Mutex<Book>) -> MutexGuard<'_, Book> {
 ///
 /// Something could not be written. It stays open, and the next call tries again.
 pub fn save(book: &Mutex<Book>, shelf: &dyn Shelf) -> Result<(), ShelfTrouble> {
+    // One thread at a time: else a file could go before the one that takes its place is there.
+    let saver = lock(book).saver();
+    let _one = saver.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         let Some(errand) = lock(book).errand() else { return Ok(()) };
         match errand.run(shelf) {
             Ok(done) => lock(book).done(done),
             Err(why) => {
-                lock(book).undone(&errand);
+                lock(book).undone();
                 return Err(why);
             }
         }

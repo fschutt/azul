@@ -187,6 +187,98 @@ fn a_task_of_a_folder_that_another_process_has_open_keeps_both_changes() {
     assert_eq!(opened(&anna.disk, "anna").task(uid).unwrap().facts(), facts);
 }
 
+/// The task is made without a connection, and changed by another process before this one gives it a number.
+#[test]
+fn a_change_of_another_process_to_a_task_without_a_number_stays() {
+    let bucket = Mutex::new(Bucket::default());
+    let anna = Computer::new("anna");
+    begin(&anna);
+    let made = locked(&anna.book).make(vec![TaskCell::Title("a title".into())], NOW, &anna.disk, &mut Roll(2));
+    let Made::Task { uid, number: Given::NoneLeft } = made else { panic!("{made:?}") };
+    locked(&anna.book).save(&anna.disk).unwrap();
+    let mut other = opened(&anna.disk, "anna");
+    assert_eq!(other.set(uid, TaskCell::Priority(Priority::Low), NOW + 5), Edit::Done);
+    other.save(&anna.disk).unwrap();
+    assert_eq!(anna.exchange(&bucket, 1, 3).ended, Ended::Settled);
+    assert_eq!(anna.disk.names(&format!("{WEB}/loose/")), Ok(vec![]));
+    assert_eq!(opened(&anna.disk, "anna").task(uid).unwrap().facts().priority, Priority::Low);
+    assert_eq!(anna.exchange(&bucket, 1, 4).ended, Ended::Settled);
+    let ben = Computer::new("ben");
+    assert_eq!(ben.exchange(&bucket, 1, 5).ended, Ended::Settled);
+    assert_eq!(locked(&ben.book).task(uid).unwrap().facts().priority, Priority::Low);
+}
+
+/// The bucket was set back, and this process did not know the task that another one had made under the number.
+#[test]
+fn a_task_that_only_another_process_knew_gets_a_new_number() {
+    let bucket = Mutex::new(Bucket::default());
+    let (anna, ben) = (Computer::new("anna"), Computer::new("ben"));
+    begin(&anna);
+    assert_eq!(anna.exchange(&bucket, 1, 1).ended, Ended::Settled);
+    let before = locked(&bucket).clone();
+    let mut other = opened(&anna.disk, "anna");
+    let made = other.make(vec![TaskCell::Title("of anna".into())], NOW, &anna.disk, &mut Roll(2));
+    let Made::Task { uid: first, number: Given::Number(number) } = made else { panic!("{made:?}") };
+    other.save(&anna.disk).unwrap();
+    *locked(&bucket) = Bucket { logs: Default::default(), next: 1_000, ..before };
+    assert_eq!(ben.exchange(&bucket, 1, 4).ended, Ended::Settled);
+    let (second, same) = ben.make("of ben", 5);
+    assert_eq!(number, same);
+    assert_eq!(ben.exchange(&bucket, 1, 6).ended, Ended::Settled);
+    assert_eq!(anna.exchange(&bucket, 1, 7).ended, Ended::Settled);
+    assert_eq!(anna.exchange(&bucket, 1, 8).ended, Ended::Settled);
+    assert_eq!(ben.exchange(&bucket, 1, 9).ended, Ended::Settled);
+    for book in [&*locked(&anna.book), &*locked(&ben.book), &opened(&anna.disk, "anna")] {
+        assert_eq!(book.task(first).unwrap().facts().title, "of anna");
+        assert!(book.number(first).is_some_and(|now| now != number));
+        assert_eq!(book.find(number, None), Found::Several(vec![second, first]));
+    }
+}
+
+/// The only file of a task goes when the one of its number is there, and not when it is on its way.
+#[test]
+fn a_file_counts_as_saved_when_it_is_written() {
+    let bucket = Mutex::new(Bucket::default());
+    let anna = Computer::new("anna");
+    begin(&anna);
+    locked(&anna.book).save(&anna.disk).unwrap();
+    let other = Mutex::new(opened(&anna.disk, "anna"));
+    let mut book = locked(&anna.book);
+    let made = book.make(vec![TaskCell::Title("a title".into())], NOW, &anna.disk, &mut Roll(2));
+    let Made::Task { uid, number: Given::NoneLeft } = made else { panic!("{made:?}") };
+    book.save(&anna.disk).unwrap();
+    // The other process fetches the numbers.
+    assert_eq!(exchange(&other, &Link { bucket: &bucket, way: &fine }, &anna.disk, 1, &mut Roll(3)).ended, Ended::Settled);
+    let Given::Number(number) = book.give(uid, &anna.disk, &mut Roll(4)) else { panic!("no number") };
+    assert!(matches!(book.errand(), Some(Errand::Number { number: written, .. }) if written == number));
+    assert!(!book.is_saved());
+    assert!(matches!(book.save(&anna.disk), Err(ShelfTrouble::Other(_))));
+    assert_eq!(anna.disk.names(&format!("{WEB}/loose/")).unwrap().len(), 1);
+    book.undone();
+    book.save(&anna.disk).unwrap();
+    assert!(book.is_saved());
+    assert_eq!(anna.disk.names(&format!("{WEB}/loose/")), Ok(vec![]));
+    assert_eq!(opened(&anna.disk, "anna").number(uid), Some(number));
+}
+
+#[test]
+fn a_file_of_the_folder_from_a_newer_version_is_not_written_over() {
+    let bucket = Mutex::new(Bucket::default());
+    let anna = Computer::new("anna");
+    begin(&anna);
+    assert_eq!(anna.exchange(&bucket, 1, 1).ended, Ended::Settled);
+    let (uid, number) = anna.make("a title", 2);
+    let mut book = locked(&anna.book);
+    book.save(&anna.disk).unwrap();
+    let name = format!("{WEB}/n/{number}.json");
+    let newer = String::from_utf8(anna.disk.load(&name).unwrap().unwrap()).unwrap().replacen("\"version\":1", "\"version\":9", 1);
+    locked(&anna.disk.0).files.insert(name.clone(), newer.clone().into_bytes());
+    assert_eq!(book.set(uid, TaskCell::Title("mine".into()), NOW), Edit::Done);
+    assert!(matches!(book.save(&anna.disk), Err(ShelfTrouble::Other(_))));
+    assert!(!book.is_saved());
+    assert_eq!(anna.disk.load(&name), Ok(Some(newer.into_bytes())));
+}
+
 #[test]
 fn a_full_disk_loses_nothing() {
     let anna = Computer::new("anna");

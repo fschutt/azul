@@ -230,9 +230,12 @@ impl Shelf for Folder {
         durable::replace_cache_private(&beside, sealed.as_bytes()).map_err(|why| shelf_trouble(&why))
     }
 
-    fn forget(&self, name: &str) -> Result<(), ShelfTrouble> {
+    fn forget(&self, name: &str, can_go: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), ShelfTrouble> {
         let _lock = self.lock(name)?;
-        if_there(std::fs::remove_file(self.path(name))).map(|_| ())
+        match self.load(name)? {
+            Some(bytes) if can_go(&bytes) => if_there(std::fs::remove_file(self.path(name))).map(|_| ()),
+            Some(_) | None => Ok(()),
+        }
     }
 
     fn names(&self, below: &str) -> Result<Vec<String>, ShelfTrouble> {
