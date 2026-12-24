@@ -49,10 +49,11 @@ struct How2 {
     resolve: u64,
 }
 
-/// A handle on `path` below `folder` that says where it is and reads nothing.
+/// A handle on `path` below `folder` that says where it is and reads nothing. With [`NO_LINKS`] a link is an error, also as the last part: with
+/// `O_NOFOLLOW` beside `O_PATH` the kernel would hand out a handle on the link itself.
 fn handle(folder: RawFd, path: &Path, resolve: u64) -> Done<OwnedFd> {
     let name = words(path.as_os_str().as_bytes())?;
-    let how = How2 { flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64, mode: 0, resolve };
+    let how = How2 { flags: (libc::O_PATH | libc::O_CLOEXEC) as u64, mode: 0, resolve };
     // SAFETY: the name and the struct live until the call returns, and the size is that of the struct.
     let fd = checked(&path.display().to_string(), unsafe { libc::syscall(libc::SYS_openat2, folder, name.as_ptr(), &raw const how, size_of::<How2>()) })?;
     // SAFETY: the kernel has just made this handle, and nobody else has it.
