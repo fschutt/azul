@@ -1900,10 +1900,18 @@ mod discarded_object_tests {
         DELETED.with(|d| d.borrow_mut().push(GlObject::Program(name)));
     }
 
+    extern "system" fn gen_textures(n: i32, out: *mut u32) {
+        for i in 0..n.max(0) as usize {
+            // SAFETY: the loader passes room for `n` names.
+            unsafe { *out.add(i) = 900 + i as u32 };
+        }
+    }
+
     fn window() -> GlContextPtr {
         // SAFETY: every field is a function pointer, null is valid for each.
         let mut gl: GenericGlContext = unsafe { core::mem::zeroed() };
         type Names = extern "system" fn(i32, *const u32);
+        gl.glGenTextures = gen_textures as extern "system" fn(i32, *mut u32) as *const () as *mut c_void;
         gl.glDeleteTextures = delete_textures as Names as *const () as *mut c_void;
         gl.glDeleteVertexArrays = delete_vertex_arrays as Names as *const () as *mut c_void;
         gl.glDeleteBuffers = delete_buffers as Names as *const () as *mut c_void;

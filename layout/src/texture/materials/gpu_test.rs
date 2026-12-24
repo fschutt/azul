@@ -5,9 +5,9 @@
 
 use super::*;
 
-/// The block at `share` of a surface of `size` at `origin` in the window.
-fn block(share: [f32; 2], size: [usize; 2], origin: [i32; 2]) -> Block {
-    let block = Block::around(share, size, origin);
+/// The block a surface of `size` at `origin` in the window is looked at in.
+fn block(size: [usize; 2], origin: [i32; 2], shape: Option<&ShapeField>) -> Block {
+    let block = Block::of(size, origin, shape).expect("there is something to look at");
     for axis in 0..2 {
         assert!(
             block.size[axis] > 0 && block.at[axis] + block.size[axis] <= size[axis],
@@ -20,25 +20,52 @@ fn block(share: [f32; 2], size: [usize; 2], origin: [i32; 2]) -> Block {
 #[test]
 fn a_surface_is_looked_at_inside_one_tile_of_its_grain() {
     for origin in [[0, 0], [7, 45], [-19, 1003]] {
-        for share in LOOKED_AT {
-            let block = block(share, [400, 300], origin);
-            for axis in 0..2 {
-                let first = origin[axis] + block.at[axis] as i32;
-                let last = first + block.size[axis] as i32 - 1;
-                let tile = shade::TILE as i32;
-                assert_eq!(
-                    first.div_euclid(tile),
-                    last.div_euclid(tile),
-                    "{block:?} at {origin:?} touches two tiles"
-                );
-            }
+        let block = block([400, 300], origin, None);
+        for axis in 0..2 {
+            let first = origin[axis] + block.at[axis] as i32;
+            let last = first + block.size[axis] as i32 - 1;
+            let tile = shade::TILE as i32;
+            assert_eq!(
+                first.div_euclid(tile),
+                last.div_euclid(tile),
+                "{block:?} at {origin:?} touches two tiles"
+            );
         }
     }
 }
 
 #[test]
+fn a_shape_is_looked_at_where_there_is_most_of_it() {
+    let size = [120_usize, 90];
+    // A ring round nothing, a stroke on the right, one pixel of a corner.
+    let ring = |x: usize, y: usize| {
+        let from_middle = (x as f32 - 60.0).hypot(y as f32 - 45.0);
+        (30.0..42.0).contains(&from_middle)
+    };
+    let stroke = |x: usize, _: usize| (110..113).contains(&x);
+    let corner = |x: usize, y: usize| x == 119 && y == 89;
+    let shapes: [&dyn Fn(usize, usize) -> bool; 3] = [&ring, &stroke, &corner];
+    for (index, inside) in shapes.into_iter().enumerate() {
+        let field = ShapeField::from_mask(size[0], size[1], 1.0, inside);
+        let block = block(size, [0, 0], Some(&field));
+        let covered = (0..block.size[1])
+            .flat_map(|y| (0..block.size[0]).map(move |x| (x, y)))
+            .filter(|(x, y)| inside(block.at[0] + x, block.at[1] + y))
+            .count();
+        let least = [40, 20, 1][index];
+        assert!(covered >= least, "shape {index}: {covered} px of it in {block:?}");
+    }
+}
+
+#[test]
+fn a_surface_its_shape_cuts_away_is_not_looked_at() {
+    let nothing = ShapeField::from_mask(60, 40, 1.0, |_, _| false);
+    assert_eq!(Block::of([60, 40], [0, 0], Some(&nothing)), None);
+}
+
+#[test]
 fn a_surface_smaller_than_the_block_is_looked_at_whole() {
-    let block = block([0.5, 0.5], [3, 1], [30, 31]);
+    let block = block([3, 1], [30, 31], None);
     assert_eq!(
         block,
         Block {
@@ -62,8 +89,49 @@ fn black_and_empty_are_no_material_whatever_its_colour() {
         let near = [wanted[0] + 2, wanted[1] - 2, wanted[2] + 1, 255];
         assert!(is_the_material(near, wanted, false));
     }
-    // A surface that is cut away is empty on both.
-    assert!(is_the_material(empty, empty, false));
+}
+
+#[test]
+fn a_picture_without_any_light_is_black_however_dark_the_material() {
+    // So dark that the mean alone would let black pass.
+    let dark = [6, 5, 5, 255];
+    assert!(is_the_material([0, 0, 0, 255], dark, false));
+    assert!(is_black(&[0, 0, 0, 255, 0, 0, 0, 0]) && !is_black(&[0, 0, 0, 255, 0, 1, 0, 255]));
+}
+
+#[test]
+fn a_surface_that_covers_a_part_of_the_block_is_judged_by_that_part() {
+    for covered in [32_u8, 64, 128, 200] {
+        // Premultiplied: a bright leather under the shape's edge.
+        let light = |of: u8| (u16::from(of) * u16::from(covered) / 255) as u8;
+        let wanted = [light(232), light(237), light(244), covered];
+        let nearly = covered + covered / 16;
+        assert!(is_the_material([wanted[0], wanted[1], wanted[2], nearly], wanted, false));
+        assert!(!is_the_material([0; 4], wanted, false), "nothing for {wanted:?}");
+        assert!(!is_the_material([0, 0, 0, covered], wanted, false), "black for {wanted:?}");
+    }
+}
+
+#[test]
+fn a_driver_is_given_up_for_what_it_cannot_do_and_not_for_what_it_had_no_room_for() {
+    for passes in [
+        DrawFault::NoName,
+        DrawFault::Upload(gl::OUT_OF_MEMORY),
+        DrawFault::Gl(gl::OUT_OF_MEMORY),
+    ] {
+        assert!(!passes.will_last(), "{passes:?}");
+    }
+    for lasts in [
+        DrawFault::Upload(gl::INVALID_VALUE),
+        DrawFault::Gl(gl::INVALID_OPERATION),
+        DrawFault::Framebuffer(gl::FRAMEBUFFER_UNSUPPORTED),
+        DrawFault::NotTheMaterial {
+            drawn: [0, 0, 0, 255],
+            wanted: [232, 237, 244, 255],
+        },
+    ] {
+        assert!(lasts.will_last(), "{lasts:?}");
+    }
 }
 
 #[test]

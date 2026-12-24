@@ -32,7 +32,11 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
+/// A leather drawn from a function of the place: nothing but the shader.
 const LEATHER: &str = "width: 200px; height: 60px; background: builtin(leather);";
+/// A leather drawn from its tile: from two textures.
+const TILED: &str = "width: 200px; height: 60px; background: builtin(leather); \
+                     --azul-material-source: tile;";
 
 // -- The driver ---------------------------------------------------------------------------------
 
@@ -81,6 +85,8 @@ struct Driver {
     /// What the shader draws when it finds what it reads.
     picture: Vec<u8>,
     trouble: Trouble,
+    /// The longest side of a texture.
+    longest_side: i32,
     uploads: usize,
     draws: usize,
 }
@@ -108,6 +114,7 @@ impl Driver {
             samplers: BTreeMap::new(),
             picture: Vec::new(),
             trouble: Trouble::Nothing,
+            longest_side: 16_384,
             uploads: 0,
             draws: 0,
         }
@@ -134,7 +141,7 @@ impl Driver {
         [u8; 4],
         BTreeMap<u32, i32>,
     ) {
-        let units = (0..4).map(|unit| self.units.get(&unit).copied().unwrap_or(0));
+        let units = (0..8).map(|unit| self.units.get(&unit).copied().unwrap_or(0));
         let names = units
             .chain([
                 self.active,
@@ -243,6 +250,10 @@ extern "system" fn tex_image(
         if d.unpack_buffer != 0 {
             // The pointer is a place in the buffer bound, and past its end.
             d.error = gl::INVALID_OPERATION;
+            return;
+        }
+        if width > d.longest_side || height > d.longest_side {
+            d.error = gl::INVALID_VALUE;
             return;
         }
         let size = [width.max(0) as usize, height.max(0) as usize];
@@ -362,8 +373,10 @@ extern "system" fn draw_arrays(_mode: u32, _first: i32, _count: i32) {
     with(|d| {
         d.draws += 1;
         let whole = |pixels: Pixels| pixels == Pixels::Sent;
-        let reads_what_it_needs = whole(d.sampled("uTile"))
-            && whole(d.sampled("uMacro"))
+        // (0: the tile; the shader reads its two textures then, and only then.)
+        let tiled = d.samplers.get("uSource").copied().unwrap_or(0) == 0;
+        let reads_what_it_needs = (!tiled
+            || whole(d.sampled("uTile")) && whole(d.sampled("uMacro")))
             && d.program != 0
             && d.vertex_array != 0;
         let nothing_arrives = d.colour_mask == [0; 4]
@@ -433,6 +446,7 @@ extern "system" fn get_integer(name: u32, out: *mut i32) {
         gl::VERTEX_ARRAY_BINDING => vec![d.vertex_array as i32],
         gl::PIXEL_UNPACK_BUFFER_BINDING => vec![d.unpack_buffer as i32],
         gl::PIXEL_PACK_BUFFER_BINDING => vec![d.pack_buffer as i32],
+        gl::MAX_TEXTURE_SIZE => vec![d.longest_side],
         name => vec![d.pixel_store.get(&name).copied().unwrap_or(0)],
     });
     for (i, value) in values.into_iter().enumerate() {
@@ -496,12 +510,18 @@ fn context() -> GlContextPtr {
 
 // -- The window ---------------------------------------------------------------------------------
 
-/// A window with one leather surface, laid out.
-fn window() -> LayoutWindow {
+/// A window with one surface, laid out.
+fn window(surface: &str) -> LayoutWindow {
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    lay_out(&mut lw, surface);
+    lw
+}
+
+/// `lw` shows `surface` from now on.
+fn lay_out(lw: &mut LayoutWindow, surface: &str) {
     let dom = Dom::create_body()
         .with_css("margin: 0px;")
-        .with_child(Dom::create_div().with_css(LEATHER));
+        .with_child(Dom::create_div().with_css(surface));
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(400.0, 300.0);
     lw.current_window_state = ws.clone();
@@ -513,7 +533,6 @@ fn window() -> LayoutWindow {
         &mut None,
     )
     .expect("the div lays out");
-    lw
 }
 
 /// The picture the window's list draws for the leather now.
@@ -556,24 +575,24 @@ fn shown(lw: &LayoutWindow) -> Shown {
     }
 }
 
-/// The leather as the CPU draws it: what every window here has to show.
-fn leather() -> Vec<u8> {
-    let mut lw = window();
+/// The surface as the CPU draws it: what its window has to show.
+fn on_the_cpu(surface: &str) -> Vec<u8> {
+    let mut lw = window(surface);
     lw.prepare_frame_content();
     match shown(&lw) {
         Shown::Cpu(pixels) => pixels,
-        other => panic!("the CPU draws the leather: {other:?}"),
+        other @ (Shown::Gpu(_) | Shown::Nothing) => panic!("the CPU draws it: {other:?}"),
     }
 }
 
-/// A new driver whose shader draws the leather, and a window on it.
-fn on_the_gpu() -> (LayoutWindow, OptionGlContextPtr, Vec<u8>) {
-    let picture = leather();
+/// A new driver whose shader draws `surface`, and a window on it.
+fn on_the_gpu(surface: &str) -> (LayoutWindow, OptionGlContextPtr, Vec<u8>) {
+    let picture = on_the_cpu(surface);
     with(|d| {
         *d = Driver::new();
         d.picture.clone_from(&picture);
     });
-    (window(), OptionGlContextPtr::Some(context()), picture)
+    (window(surface), OptionGlContextPtr::Some(context()), picture)
 }
 
 /// The next frame, with every callback image asked again.
@@ -584,7 +603,7 @@ fn another_frame(lw: &mut LayoutWindow, gl: &OptionGlContextPtr) {
 
 #[test]
 fn a_leather_is_drawn_by_the_gpu_and_its_textures_are_sent_once() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(TILED);
     let _ = lw.prepare_frame_gl(&gl);
     assert_eq!(shown(&lw), Shown::Gpu(leather.clone()));
     let (uploads, draws) = with(|d| (d.uploads, d.draws));
@@ -603,13 +622,13 @@ fn a_leather_is_drawn_by_the_gpu_and_its_textures_are_sent_once() {
 
 #[test]
 fn whatever_a_renderer_left_set_the_leather_is_drawn_and_all_of_it_is_put_back() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(TILED);
     with(|d| {
-        for unit in 0..4 {
+        for unit in 0..8 {
             d.textures.insert(10 + unit, Pixels::Sent);
             d.units.insert(unit, 10 + unit);
         }
-        d.active = 2;
+        d.active = 5;
         d.draw_framebuffer = 21;
         d.read_framebuffer = 22;
         d.program = 23;
@@ -643,7 +662,7 @@ fn whatever_a_renderer_left_set_the_leather_is_drawn_and_all_of_it_is_put_back()
 
 #[test]
 fn a_texture_that_went_is_sent_again() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(TILED);
     let _ = lw.prepare_frame_gl(&gl);
     let uploads = with(|d| d.uploads);
     // Somebody deleted every texture that was ever sent: another window, by
@@ -656,7 +675,7 @@ fn a_texture_that_went_is_sent_again() {
 
 #[test]
 fn a_texture_that_reads_as_nothing_costs_one_more_draw_not_the_leather() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(TILED);
     let _ = lw.prepare_frame_gl(&gl);
     let draws = with(|d| d.draws);
     // The names are there, their pixels are not (a driver that lost them).
@@ -680,18 +699,37 @@ fn a_texture_that_reads_as_nothing_costs_one_more_draw_not_the_leather() {
 
 #[test]
 fn without_memory_the_cpu_draws_the_leather_and_with_it_the_gpu_does_again() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(LEATHER);
     with(|d| d.trouble = Trouble::OutOfMemory);
-    let _ = lw.prepare_frame_gl(&gl);
-    assert_eq!(shown(&lw), Shown::Cpu(leather.clone()));
+    // For as long as it takes: no memory now is no reason to give the GPU up.
+    for _ in 0..6 {
+        another_frame(&mut lw, &gl);
+        assert_eq!(shown(&lw), Shown::Cpu(leather.clone()));
+    }
     with(|d| d.trouble = Trouble::Nothing);
     another_frame(&mut lw, &gl);
     assert_eq!(shown(&lw), Shown::Gpu(leather));
 }
 
 #[test]
+fn a_surface_too_long_for_a_texture_is_the_cpus_and_the_others_stay_the_gpus() {
+    let (mut lw, gl, leather) = on_the_gpu(LEATHER);
+    with(|d| d.longest_side = 128);
+    for _ in 0..6 {
+        another_frame(&mut lw, &gl);
+        assert_eq!(shown(&lw), Shown::Cpu(leather.clone()));
+    }
+    let short = "width: 100px; height: 60px; background: builtin(leather);";
+    let picture = on_the_cpu(short);
+    with(|d| d.picture.clone_from(&picture));
+    lay_out(&mut lw, short);
+    another_frame(&mut lw, &gl);
+    assert_eq!(shown(&lw), Shown::Gpu(picture));
+}
+
+#[test]
 fn a_driver_that_draws_black_is_not_believed_and_soon_not_asked() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(LEATHER);
     with(|d| d.trouble = Trouble::DrawsBlack);
     let _ = lw.prepare_frame_gl(&gl);
     assert_eq!(shown(&lw), Shown::Cpu(leather.clone()));
@@ -706,7 +744,7 @@ fn a_driver_that_draws_black_is_not_believed_and_soon_not_asked() {
 
 #[test]
 fn a_leather_that_was_right_is_not_replaced_by_a_black_one() {
-    let (mut lw, gl, leather) = on_the_gpu();
+    let (mut lw, gl, leather) = on_the_gpu(LEATHER);
     let _ = lw.prepare_frame_gl(&gl);
     assert_eq!(shown(&lw), Shown::Gpu(leather.clone()));
     with(|d| d.trouble = Trouble::DrawsBlack);

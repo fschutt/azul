@@ -36,7 +36,7 @@ use azul_css::props::basic::ColorU;
 
 use super::{
     colourless_tile, material_index, metal_of, prepare, shade, with_shader, BevelFollow,
-    MaterialParams, MaterialSource, SurfaceScene,
+    MaterialParams, MaterialSource, Prepared, ShapeField, SurfaceScene,
 };
 use crate::texture::Material;
 
@@ -70,11 +70,13 @@ pub(super) enum NotHere {
     /// `#version 100` (GLES 2) has no `gl_VertexID`, no `textureLod` in a
     /// fragment shader and no `out` variables.
     OldGlsl,
-    /// A side of the surface is nothing, or more than a texture's.
+    /// A side of the surface is nothing, or more than a texture has here.
     Size,
+    /// All of it is cut away by its shape.
+    CutAway,
     /// The driver does not compile the material shader.
     NoProgram,
-    /// It failed [`FAULTS_ALLOWED`] times in a row.
+    /// It failed [`FAULTS_ALLOWED`] times in a row ([`DrawFault::will_last`]).
     GivenUp,
 }
 
@@ -94,9 +96,31 @@ pub(super) enum DrawFault {
     NotTheMaterial { drawn: [u8; 4], wanted: [u8; 4] },
 }
 
-/// How many surfaces in a row may fail before a context is asked no more:
-/// each one costs two draws on top of the CPU's.
+impl DrawFault {
+    /// Whether the next surface will fail in the same way: a driver that is out
+    /// of memory for this one has some for the next, one that draws the wrong
+    /// thing does not learn it.
+    const fn will_last(self) -> bool {
+        match self {
+            Self::NoName => false,
+            Self::Upload(error) | Self::Gl(error) => error != gl::OUT_OF_MEMORY,
+            Self::Framebuffer(_) | Self::NotTheMaterial { .. } => true,
+        }
+    }
+}
+
+/// How many surfaces in a row may fail for good before a context is asked no
+/// more: each one costs two draws on top of the CPU's.
 const FAULTS_ALLOWED: u8 = 3;
+
+/// The longest side of a surface the GPU draws, device px, whatever the
+/// context allows.
+const LONGEST_SIDE: u32 = 16_384;
+
+/// The longest side every context of a GL this shader compiles on allows
+/// (GL ES 3's least; desktop GL's is the same or more in practice): taken where
+/// a context does not say its own.
+const LEAST_LONGEST_SIDE: u32 = 2048;
 
 /// Whether a context draws materials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,9 +143,12 @@ struct ContextState {
     context: Weak<GenericGlContext>,
     /// The program that draws them.
     program: Program,
+    /// The longest side of a texture here ([`gl::MAX_TEXTURE_SIZE`]), at most
+    /// [`LONGEST_SIDE`].
+    longest_side: u32,
     /// The textures it samples.
     kept: KeptTextures,
-    /// The surfaces that failed since the last one that did not.
+    /// The surfaces that failed for good since the last one that did not.
     faults_in_a_row: u8,
     /// Whether the first fault was reported.
     said: bool,
@@ -173,7 +200,7 @@ impl GpuStates {
         surface: Surface<'_>,
     ) -> MaterialDraw {
         let [width, height] = surface.size;
-        if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+        if width == 0 || height == 0 {
             return MaterialDraw::NotHere(NotHere::Size);
         }
         let version = gl_ptr.get_usable_glsl_version();
@@ -452,7 +479,9 @@ impl SavedGlState {
             gl.active_texture(gl::TEXTURE0 + unit as u32);
             *bound = one(gl::TEXTURE_BINDING_2D);
         }
-        gl.active_texture(active_texture as u32);
+        // The uploads and the frame's own texture are bound to the first unit,
+        // which is put back; the one that was active may be none of these.
+        gl.active_texture(gl::TEXTURE0);
         // "300 es": GL ES has no such switch.
         let has_srgb_switch = !version.ends_with("es");
         let saved = Self {
@@ -531,31 +560,84 @@ impl Block {
     /// A side of the block, device px.
     const SIDE: usize = 8;
 
-    /// The block around `share` (0..1 of the width and the height) of a
-    /// surface of `size` whose top-left lies at `origin` in the window. It lies
-    /// inside one tile of the grain where the surface has the room, so the CPU
-    /// has one tile to compute for it.
-    fn around(share: [f32; 2], size: [usize; 2], origin: [i32; 2]) -> Self {
+    /// The block a surface of `size` is judged by, whose top-left lies at
+    /// `origin` in the window: its middle, or where it is widest if a `shape`
+    /// is cut out of it (a ring has no middle). `None` if nothing is left.
+    fn of(size: [usize; 2], origin: [i32; 2], shape: Option<&ShapeField>) -> Option<Self> {
+        let Some(field) = shape else {
+            return Some(Self::in_the_middle(size, origin));
+        };
+        // The field's bytes grow outward, from the middle of the shape to far
+        // outside; 127.5 is the edge.
+        let (index, deepest) = field.data.iter().enumerate().min_by_key(|(_, d)| **d)?;
+        if *deepest >= 128 {
+            return None;
+        }
+        let row = field.width.max(1);
+        Some(Self::around([index % row, index / row], size))
+    }
+
+    /// The block around the pixel `at`.
+    fn around(at: [usize; 2], size: [usize; 2]) -> Self {
         let mut block = Self {
             at: [0; 2],
             size: [0; 2],
         };
         for axis in 0..2 {
             let side = Self::SIDE.min(size[axis]);
-            let tile = shade::TILE as i64;
-            let wanted = (size[axis] as f32 * share[axis]) as i64;
-            let in_window = i64::from(origin[axis]) + wanted;
-            let middle_of_tile = wanted - in_window.rem_euclid(tile) + (tile - side as i64) / 2;
-            block.at[axis] = middle_of_tile.clamp(0, (size[axis] - side) as i64) as usize;
+            block.at[axis] = at[axis].saturating_sub(side / 2).min(size[axis] - side);
             block.size[axis] = side;
         }
         block
     }
+
+    /// The block near the middle. It lies inside one tile of the grain where
+    /// the surface has the room, so the CPU has one tile to compute for it.
+    fn in_the_middle(size: [usize; 2], origin: [i32; 2]) -> Self {
+        let mut at = [0; 2];
+        for axis in 0..2 {
+            let tile = shade::TILE as i64;
+            let middle = (size[axis] / 2) as i64;
+            let in_window = i64::from(origin[axis]) + middle;
+            let middle_of_tile = middle - in_window.rem_euclid(tile) + tile / 2;
+            at[axis] = middle_of_tile.clamp(0, size[axis] as i64) as usize;
+        }
+        Self::around(at, size)
+    }
 }
 
-/// Where a surface is looked at: the middle, or the first of the others that
-/// is not cut away by its shape or its corners.
-const LOOKED_AT: [[f32; 2]; 5] = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
+/// What a finished picture has to show: a block of it as the CPU's shader draws
+/// it.
+struct Sample {
+    block: Block,
+    pixels: Vec<u8>,
+}
+
+impl Sample {
+    /// The sample of `surface`; `None` if its shape leaves nothing of it.
+    fn of(grain: &shade::GrainCache, surface: Surface<'_>, origin_px: [i32; 2]) -> Option<Self> {
+        let size = surface.size.map(|side| side as usize);
+        let block = Block::of(size, origin_px, shape_of(surface))?;
+        let pixels = with_shader(
+            grain,
+            surface.material,
+            surface.size,
+            surface.dpr,
+            surface.params,
+            surface.scene,
+            |shader| shader.block(block.at, block.size),
+        );
+        Some(Self { block, pixels })
+    }
+}
+
+/// The shape cut out of `surface`, where its bevel follows one.
+fn shape_of(surface: Surface<'_>) -> Option<&ShapeField> {
+    match surface.params.bevel.follow {
+        BevelFollow::Shape => surface.scene.shape.as_deref(),
+        BevelFollow::Border => None,
+    }
+}
 
 /// The mean colour of RGBA pixels.
 fn mean(pixels: &[u8]) -> [u8; 4] {
@@ -577,8 +659,12 @@ fn mean(pixels: &[u8]) -> [u8; 4] {
 /// black, or empty. So a matte surface may differ by a third of its brightness
 /// and four levels (a dark leather is dark, and black is still not it), a
 /// metal, whose reflection the two sample differently, by more.
+///
+/// Where the surface covers a part of the block only, its edge may fall a
+/// little otherwise.
 fn is_the_material(drawn: [u8; 4], wanted: [u8; 4], metal: bool) -> bool {
-    if drawn[3].abs_diff(wanted[3]) > 8 {
+    let edge = ((255 - wanted[3]) / 8).min(wanted[3] / 3);
+    if drawn[3].abs_diff(wanted[3]) > 8 + edge {
         return false;
     }
     let brightness = |c: [u8; 4]| (f32::from(c[0]) + f32::from(c[1]) + f32::from(c[2])) / 3.0;
@@ -589,6 +675,12 @@ fn is_the_material(drawn: [u8; 4], wanted: [u8; 4], metal: bool) -> bool {
         4.0 + wanted * 0.35
     };
     (drawn - wanted).abs() <= allowed
+}
+
+/// Whether no pixel has any light: what a draw without its textures leaves. The
+/// darkest of materials has some, in one pixel or another.
+fn is_black(pixels: &[u8]) -> bool {
+    pixels.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0])
 }
 
 impl ContextState {
@@ -606,9 +698,17 @@ impl ContextState {
                 Program::DoesNotCompile
             }
         };
+        let mut says = [0_i32];
+        // SAFETY: the query writes one int.
+        unsafe { gl.get_integer_v(gl::MAX_TEXTURE_SIZE, &mut says) };
+        let longest_side = match u32::try_from(says[0]) {
+            Ok(0) | Err(_) => LEAST_LONGEST_SIDE,
+            Ok(side) => side.min(LONGEST_SIDE),
+        };
         Self {
             context: Rc::downgrade(gl),
             program,
+            longest_side,
             kept: KeptTextures::default(),
             faults_in_a_row: 0,
             said: false,
@@ -632,9 +732,23 @@ impl ContextState {
             Program::DoesNotCompile => return MaterialDraw::NotHere(NotHere::NoProgram),
             Program::GivenUp => return MaterialDraw::NotHere(NotHere::GivenUp),
         };
+        if surface.size.iter().any(|side| *side > self.longest_side) {
+            return MaterialDraw::NotHere(NotHere::Size);
+        }
+        let u = prepare(
+            surface.material,
+            surface.size,
+            surface.dpr,
+            surface.params,
+            surface.scene,
+        );
+        let Some(sample) = Sample::of(grain, surface, u.origin_px) else {
+            return MaterialDraw::NotHere(NotHere::CutAway);
+        };
         let attempt = |kept: &mut KeptTextures| {
             forget_old_errors(gl);
-            kept.draw(gl_ptr, gl, [program, vertex_array], grain, surface)
+            kept.draw(gl_ptr, gl, [program, vertex_array], &u, surface)
+                .and_then(|picture| picture.look(gl, surface.material, &sample))
         };
         let first = match attempt(&mut self.kept) {
             Ok(frame) => {
@@ -663,7 +777,9 @@ impl ContextState {
             }
             Err(fault) => {
                 self.kept.delete(gl);
-                self.faults_in_a_row += 1;
+                if fault.will_last() {
+                    self.faults_in_a_row += 1;
+                }
                 if self.faults_in_a_row >= FAULTS_ALLOWED {
                     self.program = Program::GivenUp;
                 }
@@ -747,37 +863,35 @@ impl KeptTextures {
         Ok(tex)
     }
 
-    /// One picture of `surface`, from an empty texture to the look at the
-    /// finished one. The caller saved the context's state and puts it back.
+    /// One picture of `surface`, not looked at yet. The caller saved the
+    /// context's state and puts it back.
     #[allow(clippy::too_many_lines)] // one uniform a line
     fn draw(
         &mut self,
         gl_ptr: &GlContextPtr,
         gl: &GenericGlContext,
         [program, vertex_array]: [u32; 2],
-        grain: &shade::GrainCache,
+        u: &Prepared,
         surface: Surface<'_>,
-    ) -> Result<ImageRef, DrawFault> {
+    ) -> Result<Picture, DrawFault> {
         let Surface {
             material,
             size: [width, height],
-            dpr,
+            dpr: _,
             params,
             scene,
         } = surface;
-        let u = prepare(material, [width, height], dpr, params, scene);
         let blank = self.blank_texture(gl)?;
-        let (tile_tex, macro_tex, macro_period) = self.tile_textures(gl, material)?;
-        let source = match params.source {
-            MaterialSource::Tile if colourless_tile(material).is_some() => 0,
-            MaterialSource::Smooth => 2,
-            _ => 1,
+        // The tile goes up for a surface that is drawn from it, and for no other.
+        let nothing = (blank, blank, 0.0);
+        let (source, (tile_tex, macro_tex, macro_period)) = match params.source {
+            MaterialSource::Tile if colourless_tile(material).is_some() => {
+                (0, self.tile_textures(gl, material)?)
+            }
+            MaterialSource::Tile | MaterialSource::Procedural => (1, nothing),
+            MaterialSource::Smooth => (2, nothing),
         };
-        let shape = if params.bevel.follow == BevelFollow::Shape {
-            scene.shape.as_deref()
-        } else {
-            None
-        };
+        let shape = shape_of(surface);
         let wallpaper = scene.environment.wallpaper_at(scene.desktop_origin).cloned();
         let env_tex = match wallpaper.as_ref() {
             Some(w) => Some(self.wallpaper_texture(gl, w)?),
@@ -839,7 +953,7 @@ impl KeptTextures {
             f2("uOriginPx", [u.origin_px[0] as f32, u.origin_px[1] as f32]);
             f4("uRadii", params.radii);
             i1("uShape", i32::from(shape.is_some()));
-            f1("uShapeRange", shape.map_or(1.0, super::ShapeField::range));
+            f1("uShapeRange", shape.map_or(1.0, ShapeField::range));
             f4("uBevel", u.bevel);
             i1("uMat", shader_material(material));
             i1("uSource", source);
@@ -881,75 +995,83 @@ impl KeptTextures {
             }
             gl.draw_arrays(gl::TRIANGLES, 0, 3);
         }
-        let drawn = status.and_then(|()| match gl.get_error() {
-            gl::NO_ERROR => look_at_the_picture(gl, grain, surface, u.origin_px),
-            error => Err(DrawFault::Gl(error)),
-        });
-
-        // The frame's framebuffer is unbound before it goes: the caller puts
-        // back the one the frame path had bound.
-        gl.bind_framebuffer(gl::FRAMEBUFFER, 0);
-        if fbo != 0 {
-            gl.delete_framebuffers(&[fbo]);
-        }
         if let Some(tex) = shape_tex {
             gl.delete_textures(&[tex]);
         }
-        drawn.map(|()| ImageRef::new_gltexture(texture))
+        // (The picture's framebuffer goes with it, whatever is answered here.)
+        let picture = Picture {
+            texture,
+            framebuffer: fbo,
+        };
+        let drawn = status.and_then(|()| match gl.get_error() {
+            gl::NO_ERROR => Ok(()),
+            error => Err(DrawFault::Gl(error)),
+        });
+        match drawn {
+            Ok(()) => Ok(picture),
+            Err(fault) => {
+                let _ = picture.take_down(gl);
+                Err(fault)
+            }
+        }
     }
 }
 
-/// Compare a block of the picture in the bound framebuffer with the one the
-/// CPU's shader draws for `surface` there ([`is_the_material`]).
-///
-/// The picture is read back, which waits for the GPU: for one small draw, when
-/// something the material is drawn from has changed.
-fn look_at_the_picture(
-    gl: &GenericGlContext,
-    grain: &shade::GrainCache,
-    surface: Surface<'_>,
-    origin_px: [i32; 2],
-) -> Result<(), DrawFault> {
-    let size = surface.size.map(|side| side as usize);
-    let (block, wanted) = with_shader(
-        grain,
-        surface.material,
-        surface.size,
-        surface.dpr,
-        surface.params,
-        surface.scene,
-        |shader| {
-            let looked_at = LOOKED_AT.map(|share| Block::around(share, size, origin_px));
-            for block in looked_at {
-                let wanted = shader.block(block.at, block.size);
-                if mean(&wanted)[3] >= 250 {
-                    return (block, wanted);
-                }
-            }
-            let [middle, ..] = looked_at;
-            (middle, shader.block(middle.at, middle.size))
-        },
-    );
-    let mut drawn = vec![0_u8; block.size[0] * block.size[1] * 4];
-    gl.read_pixels_into_buffer(
-        block.at[0] as i32,
-        block.at[1] as i32,
-        block.size[0] as i32,
-        block.size[1] as i32,
-        gl::RGBA,
-        gl::UNSIGNED_BYTE,
-        &mut drawn,
-    );
-    match gl.get_error() {
-        gl::NO_ERROR => {}
-        error => return Err(DrawFault::Gl(error)),
+/// A picture that is drawn and that nobody looked at: only [`Self::look`] makes
+/// a frame of it.
+struct Picture {
+    texture: Texture,
+    /// The framebuffer it was drawn through, bound still (0 = none).
+    framebuffer: u32,
+}
+
+impl Picture {
+    /// The texture, its framebuffer gone. (It is unbound before it goes: the
+    /// caller puts back the one the frame path had bound.)
+    fn take_down(self, gl: &GenericGlContext) -> Texture {
+        gl.bind_framebuffer(gl::FRAMEBUFFER, 0);
+        if self.framebuffer != 0 {
+            gl.delete_framebuffers(&[self.framebuffer]);
+        }
+        self.texture
     }
-    let (drawn, wanted) = (mean(&drawn), mean(&wanted));
-    let (metal, _) = metal_of(surface.material);
-    if is_the_material(drawn, wanted, metal > 0.0) {
-        Ok(())
-    } else {
-        Err(DrawFault::NotTheMaterial { drawn, wanted })
+
+    /// The frame, if the picture shows the `sample` where it was taken from.
+    ///
+    /// The block is read back, which waits for the GPU: for one small draw,
+    /// when something the material is drawn from has changed.
+    fn look(
+        self,
+        gl: &GenericGlContext,
+        material: Material,
+        sample: &Sample,
+    ) -> Result<ImageRef, DrawFault> {
+        let Sample {
+            block,
+            pixels: wanted,
+        } = sample;
+        let mut drawn = vec![0_u8; block.size[0] * block.size[1] * 4];
+        gl.read_pixels_into_buffer(
+            block.at[0] as i32,
+            block.at[1] as i32,
+            block.size[0] as i32,
+            block.size[1] as i32,
+            gl::RGBA,
+            gl::UNSIGNED_BYTE,
+            &mut drawn,
+        );
+        let error = gl.get_error();
+        let texture = self.take_down(gl);
+        if error != gl::NO_ERROR {
+            return Err(DrawFault::Gl(error));
+        }
+        let black = is_black(&drawn) && !is_black(wanted);
+        let (metal, _) = metal_of(material);
+        let (drawn, wanted) = (mean(&drawn), mean(wanted));
+        if black || !is_the_material(drawn, wanted, metal > 0.0) {
+            return Err(DrawFault::NotTheMaterial { drawn, wanted });
+        }
+        Ok(ImageRef::new_gltexture(texture))
     }
 }
 
