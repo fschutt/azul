@@ -469,7 +469,7 @@ fn context() -> GlContextPtr {
     let mut gl: GenericGlContext = unsafe { core::mem::zeroed() };
     macro_rules! set {
         ($($field:ident = $f:expr, $ty:ty;)*) => {
-            $( gl.$field = ($f as $ty) as *const () as *mut c_void; )*
+            $( gl.$field = ($f as $ty) as *const () as *mut _; )*
         };
     }
     set! {

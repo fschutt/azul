@@ -683,7 +683,7 @@ fn the_saved_file_stays_below_its_limit_whatever_is_open() {
     }
     let full = serde_json::to_vec_pretty(&book).unwrap().len();
     assert!(full * 5 < limits.saved_file_bytes * 4, "{full}: room for the rest of the workspace");
-    book.add_job(Cause::Removed, "a@b.example", "A", false, None, "", vec![Work::Hand(Hand::Rooms)], NOW).unwrap();
+    book.add_job(Cause::Removed, &Who { id: "a@b.example".into(), address: None }, "A", false, None, "", vec![Work::Hand(Hand::Rooms)], NOW).unwrap();
     assert!(book.jobs.len() <= MAX_FINISHED + 1);
 }
 

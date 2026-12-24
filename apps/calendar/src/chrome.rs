@@ -26,7 +26,7 @@ use azul_appkit::{
     l10n::{label, t, t_args, t_text, Arg},
     pieces::{self, flex_row},
     ribbon::callback_button,
-    ui as kit,
+    ui as kit, ModePref, Theme,
 };
 use chrono::NaiveDate;
 
@@ -722,6 +722,35 @@ extern "C" fn on_toggle_preview(mut data: RefAny, _info: CallbackInfo) -> Update
     with_state(&mut data, |s| {
         let shown = !s.show_preview;
         set_preview(s, shown);
+        Update::RefreshDom
+    })
+}
+
+/// View > Look: the kit's own choice, which holds for every Azlin app, as on the page General.
+extern "C" fn on_flat(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, |s| {
+        kit::choose_theme(&s.kit, &mut info, Theme::Flat);
+        Update::RefreshDom
+    })
+}
+
+extern "C" fn on_flora(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, |s| {
+        kit::choose_theme(&s.kit, &mut info, Theme::Flora);
+        Update::RefreshDom
+    })
+}
+
+extern "C" fn on_light(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, |s| {
+        kit::choose_mode(&s.kit, &mut info, ModePref::Light);
+        Update::RefreshDom
+    })
+}
+
+extern "C" fn on_dark(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, |s| {
+        kit::choose_mode(&s.kit, &mut info, ModePref::Dark);
         Update::RefreshDom
     })
 }

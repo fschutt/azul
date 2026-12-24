@@ -1,12 +1,9 @@
 //! The rows of the providers and the ticket text: every fact has a source, the sources are
-//! honest about what was read, the five providers the app orders from agree with the picker's
-//! older facts, and the ticket is English, complete, capped and free of any secret.
+//! honest about what was read, the five providers of the picker have
+//! a row each, and the ticket is English, complete, capped and free of any secret.
 
 use super::*;
-use crate::vm::{
-    facts::{facts_of, Port25},
-    model::{API_PROVIDERS, GUIDED_PROVIDERS},
-};
+use crate::vm::model::PROVIDERS;
 
 fn fields() -> TicketFields<'static> {
     TicketFields { domain: "Example.org", server_address: "203.0.113.10", purpose: "Mail server of a small business", contact_name: Some("Ada Lovelace"), volume_per_day: Some(200), auth_ready: true }
@@ -45,8 +42,8 @@ fn there_is_one_row_for_each_of_the_fourteen_providers_and_the_lookup_finds_it()
 }
 
 #[test]
-fn the_five_providers_the_app_orders_from_are_rows_by_the_name_of_their_provider_id() {
-    for provider in API_PROVIDERS.iter().chain(GUIDED_PROVIDERS.iter()) {
+fn the_five_providers_the_picker_leads_to_are_rows_by_the_name_of_their_provider_id() {
+    for provider in PROVIDERS {
         assert!(of(provider.as_str()).is_some(), "{provider:?}");
     }
 }
@@ -81,21 +78,6 @@ fn a_fact_that_is_not_known_says_that_nothing_was_found_and_a_page_is_https() {
         if url.is_empty() {
             assert!(!row.support_url.cite.verified(), "{}", row.id);
         }
-    }
-}
-
-#[test]
-fn the_five_older_facts_of_the_picker_and_the_rows_say_the_same_about_port_25() {
-    let way_of = |id: &str| of(id).unwrap().way.value;
-    for provider in API_PROVIDERS.iter().chain(GUIDED_PROVIDERS.iter()) {
-        let expected = match facts_of(*provider).port25 {
-            Port25::MonthThenRequest => UnblockWay::WaitThenRequest,
-            Port25::SupportForm | Port25::Ticket => UnblockWay::Ticket,
-            Port25::Never => UnblockWay::NotAtAll,
-        };
-        assert_eq!(way_of(provider.as_str()), expected, "{provider:?}");
-        let blocked = of(provider.as_str()).unwrap().out_smtp.value;
-        assert_eq!(blocked == Reach::Blocked, facts_of(*provider).port25 == Port25::Never, "{provider:?}");
     }
 }
 

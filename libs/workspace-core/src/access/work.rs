@@ -146,6 +146,7 @@ impl Book {
         let mut out = Vec::new();
         for job in &mut self.jobs {
             let phase = job.steps.iter().filter(|s| !matches!(s.work, Work::Hand(_)) && !s.is_done() && s.tries == 0).map(|s| s.work.phase()).min();
+            let who = job.who();
             for step in &mut job.steps {
                 if free == 0 {
                     return out;
@@ -161,7 +162,7 @@ impl Book {
                 }
                 let what = match &step.work {
                     Work::Hand(_) => continue,
-                    Work::Take { place, items, whole } => StartWhat::Take(Take { place: place.clone(), person: job.who(), items: items.clone(), whole: *whole }),
+                    Work::Take { place, items, whole } => StartWhat::Take(Take { place: place.clone(), person: who.clone(), items: items.clone(), whole: *whole }),
                     Work::Look { place, .. } => StartWhat::Look { place: place.clone() },
                     Work::Hours { place, hours } => StartWhat::Hours { place: place.clone(), hours: *hours },
                 };

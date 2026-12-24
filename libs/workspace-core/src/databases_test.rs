@@ -5,7 +5,7 @@ const TODAY: u32 = 20_833;
 
 /// The owner of the sample workspace, and a member who may not look after the servers.
 fn people(ws: &Workspace) -> (String, String) {
-    let address = |at: usize| ws.people.get(at).map(|p| p.address()).unwrap_or_default();
+    let address = |at: usize| ws.people.get(at).and_then(Person::address).unwrap_or_default();
     (address(0), address(1))
 }
 
