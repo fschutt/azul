@@ -1,99 +1,472 @@
-# The Debian packages that workflows install with apt-get, in four classes. `azci check` reads
-# this table. A name that ends with * is a prefix; the longest match wins. A package that is not here is
-# "unknown" and is listed.
+# What azci gives a job in WASM for a Debian package, when the package alone does not say it. `azci check` and the program `apt-get` in a job
+# read this table, so they say the same.
 #
-#   data       plain files, no native code: they can come from the tool store as files
-#   tool       a program that is in the store or could be built for WASIX
-#   toolchain  a compiler or its libraries: a native node until a WASM host exists
-#   native     headers and libraries for a native link, GUI test infrastructure, debuggers, servers
+# A package without a row is looked at: azci reads the list of its files in the package of Ubuntu. Programs come from the tool store, under
+# the names that the package gives them, and never from the package; one that the store does not have makes the package an error. What is no program
+# (fonts, headers, libraries to link against, modules of Python and Ruby) is taken from the package. A package without files stands for what it
+# depends on. So a row is only for a package where that rule asks too much, or where nobody has to look.
 #
-# [Debian package, class, note]. The class of a package that is not in the lists the owner gave is a
-# guess: it says so in the note.
-packages = [
-  # data
-  ["fonts-*", "data", "font files"],
-  ["ca-certificates", "data", "certificate files"],
-  ["gsettings-desktop-schemas", "data", "schema files (a guess)"],
-  ["tzdata", "data", "time zone files"],
+# match     names of packages, `*` stands for any text; the first row that fits decides
+# programs  the programs that count, each has to be in the store
+#           `@` is what stands behind the last `-` in the name of the package: `18` of clang-18
+# alias     programs that have another name in the store: { "name of Debian" = "name of the store" }
+# without   what is left out of the package, and is said in the log
+# parts     the packages that come with it; `a|b` is the first one that the release has
+# files     its files are taken, whatever programs lie beside them (they are left out)
+# pure      a module of Python, Ruby or Perl that does without its native part
+# here      every job has it: why
+# refused   why it is not here
 
-  # tool
-  ["curl", "tool", "program for the store"],
-  ["unzip", "tool", "program for the store"],
-  ["tree", "tool", "program for the store"],
-  ["git", "tool", "program for the store"],
-  ["openssl", "tool", "program for the store"],
-  ["jq", "tool", "program for the store"],
-  ["make", "tool", "program for the store"],
-  ["perl", "tool", "program for the store"],
-  ["python3", "tool", "program for the store"],
-  ["ruby", "tool", "program for the store"],
-  ["lua5.1", "tool", "program for the store"],
-  ["lua5.4", "tool", "program for the store (a guess: same as lua5.1)"],
-  ["luarocks", "tool", "a Lua program (a guess)"],
-  ["php-cli", "tool", "program for the store"],
-  ["gnupg", "tool", "gpg builds for WASM (a guess)"],
-  ["cmake", "tool", "builds for WASM (a guess)"],
-  ["ninja-build", "tool", "builds for WASM (a guess)"],
-  ["minisign", "tool", "a small C program (a guess)"],
-  ["dpkg-dev", "tool", "perl scripts (a guess)"],
-  ["cpanminus", "tool", "a perl script (a guess)"],
-  ["createrepo-c", "tool", "a C program (a guess)"],
-  ["nfpm", "tool", "a Go program (a guess)"],
-  ["time", "tool", "program for the store (a guess)"],
-  ["bloaty", "tool", "reads files only (a guess)"],
-  ["ffmpeg", "tool", "ffmpeg builds for WASM, a large one (a guess)"],
-  ["espeak-ng", "tool", "builds for WASM (a guess)"],
+# ---------------------------------------------------------------------------------------------------------------------------- every job has it
 
-  # toolchain
-  ["clang", "toolchain", "compiler"],
-  ["clang-*", "toolchain", "compiler"],
-  ["gcc", "toolchain", "compiler"],
-  ["g++", "toolchain", "compiler"],
-  ["gcc-*", "toolchain", "cross compiler"],
-  ["gfortran", "toolchain", "compiler"],
-  ["fpc", "toolchain", "compiler"],
-  ["fp-compiler", "toolchain", "compiler"],
-  ["golang-go", "toolchain", "compiler"],
-  ["ocaml", "toolchain", "compiler"],
-  ["ocaml-*", "toolchain", "compiler"],
-  ["libctypes-ocaml-dev", "toolchain", "library of the OCaml toolchain"],
-  ["luajit", "toolchain", "compiler"],
-  ["libc6-dev-*", "toolchain", "libraries of a cross compiler"],
-  ["libclang-rt-*", "toolchain", "compiler runtime"],
-  ["libc++-*", "toolchain", "C++ library of the compiler"],
-  ["libc++abi-*", "toolchain", "C++ library of the compiler"],
-  ["musl-tools", "toolchain", "compiler"],
-  ["build-essential", "toolchain", "compiler"],
-  ["binutils", "toolchain", "linker and object tools"],
-  ["lld", "toolchain", "linker"],
+[[package]]
+match = ["ca-certificates"]
+here = "a job has the certificates of azci"
 
-  # native
-  ["libv4l-dev", "native", "headers for a native link"],
-  ["libgl1-mesa-dev", "native", "headers for a native link"],
-  ["libx11-dev", "native", "headers for a native link"],
-  ["libxext-dev", "native", "headers for a native link"],
-  ["libffi-dev", "native", "headers for a native link"],
-  ["libffi-platypus-perl", "native", "a perl module with native code"],
-  ["libgl*", "native", "graphics libraries"],
-  ["libegl*", "native", "graphics libraries"],
-  ["libglx-*", "native", "graphics libraries"],
-  ["libx*", "native", "X11 libraries"],
-  ["libpulse*", "native", "audio libraries"],
-  ["libglib*", "native", "libraries (a guess)"],
-  ["libgtk*", "native", "GUI toolkit headers and libraries"],
-  ["xvfb", "native", "GUI test infrastructure"],
-  ["x11-apps", "native", "GUI test infrastructure"],
-  ["xauth", "native", "GUI test infrastructure"],
-  ["dbus-x11", "native", "GUI test infrastructure"],
-  ["dconf-gsettings-backend", "native", "GUI test infrastructure"],
-  ["gdb", "native", "debugger"],
-  ["lldb", "native", "debugger"],
-  ["strace", "native", "needs ptrace"],
-  ["linux-tools-*", "native", "needs the kernel"],
-  ["imagemagick", "native", "native libraries"],
-  ["tesseract-ocr", "native", "native libraries"],
-  ["poppler-utils", "native", "native libraries"],
-  ["ufw", "native", "firewall"],
-  ["openssh-server", "native", "server"],
-  ["dovecot-*", "native", "server"],
-]
+[[package]]
+match = ["tzdata"]
+here = "the time zones are part of the shell"
+
+[[package]]
+match = ["apt", "apt-utils", "apt-transport-https", "dpkg", "sudo", "software-properties-common", "lsb-release", "debconf", "debconf-utils", "init-system-helpers", "sensible-utils", "ucf"]
+here = "it is for the packages of a machine, and azci stands in for it"
+
+# --------------------------------------------------------------------------------------------------------------------------- programs of the store
+
+[[package]]
+match = ["bash"]
+programs = ["bash"]
+
+[[package]]
+match = ["coreutils"]
+programs = ["cat", "cp", "ls", "chmod", "stat", "install"]
+
+[[package]]
+match = ["findutils"]
+programs = ["find", "xargs"]
+
+[[package]]
+match = ["grep"]
+programs = ["grep"]
+
+[[package]]
+match = ["sed"]
+programs = ["sed"]
+
+[[package]]
+match = ["gawk", "mawk"]
+programs = ["awk"]
+
+[[package]]
+match = ["tar"]
+programs = ["tar"]
+
+[[package]]
+match = ["gzip"]
+programs = ["gzip", "gunzip", "zcat"]
+
+[[package]]
+match = ["bzip2"]
+programs = ["bzip2", "bunzip2"]
+
+[[package]]
+match = ["xz-utils"]
+programs = ["xz", "unxz", "xzcat"]
+
+[[package]]
+match = ["zstd"]
+programs = ["zstd", "unzstd", "zstdcat"]
+
+[[package]]
+match = ["lz4"]
+programs = ["lz4"]
+
+[[package]]
+match = ["zip"]
+programs = ["zip"]
+without = ["zipcloak"]
+
+[[package]]
+match = ["unzip"]
+programs = ["unzip"]
+
+[[package]]
+match = ["p7zip-full", "p7zip", "7zip"]
+programs = ["7z"]
+alias = { "7z" = "7zz", "7za" = "7zz", "7zr" = "7zz" }
+
+[[package]]
+match = ["cpio"]
+programs = ["cpio"]
+
+[[package]]
+match = ["rsync"]
+programs = ["rsync"]
+without = ["the server"]
+
+[[package]]
+match = ["curl"]
+programs = ["curl"]
+
+[[package]]
+match = ["wget"]
+programs = ["wget"]
+
+[[package]]
+match = ["git", "git-core"]
+programs = ["git"]
+
+[[package]]
+match = ["gh"]
+programs = ["gh"]
+
+[[package]]
+match = ["jq"]
+programs = ["jq"]
+
+[[package]]
+match = ["tree"]
+programs = ["tree"]
+
+[[package]]
+match = ["file"]
+programs = ["file"]
+
+[[package]]
+match = ["patch"]
+programs = ["patch"]
+
+[[package]]
+match = ["diffutils"]
+programs = ["diff", "cmp"]
+
+[[package]]
+match = ["xxd"]
+programs = ["xxd"]
+
+[[package]]
+match = ["bc"]
+programs = ["bc"]
+
+[[package]]
+match = ["dash"]
+programs = ["dash"]
+
+[[package]]
+match = ["time"]
+programs = ["time"]
+
+[[package]]
+match = ["netcat-openbsd", "netcat-traditional", "netcat"]
+programs = ["nc"]
+
+[[package]]
+match = ["ripgrep"]
+programs = ["rg"]
+
+[[package]]
+match = ["fd-find"]
+programs = ["fdfind"]
+alias = { fdfind = "fd" }
+
+[[package]]
+match = ["pandoc"]
+programs = ["pandoc"]
+
+[[package]]
+match = ["openssl"]
+programs = ["openssl"]
+
+[[package]]
+match = ["gnupg", "gnupg2", "gpg"]
+programs = ["gpg"]
+without = ["gpgv", "gpg-agent", "the web of trust"]
+
+[[package]]
+match = ["sqlite3"]
+programs = ["sqlite3"]
+
+[[package]]
+match = ["libxml2-utils"]
+programs = ["xmllint"]
+
+[[package]]
+match = ["createrepo-c"]
+programs = ["createrepo_c"]
+without = ["mergerepo_c", "modifyrepo_c", "sqliterepo_c"]
+
+[[package]]
+match = ["gettext", "gettext-base"]
+programs = ["envsubst", "gettext"]
+without = ["msgfmt", "xgettext"]
+
+[[package]]
+match = ["make"]
+programs = ["make"]
+
+[[package]]
+match = ["cmake"]
+programs = ["cmake"]
+
+[[package]]
+match = ["ninja-build"]
+programs = ["ninja"]
+
+[[package]]
+match = ["pkg-config", "pkgconf", "pkgconf-bin"]
+programs = ["pkg-config"]
+
+[[package]]
+match = ["autoconf"]
+programs = ["autoconf", "autoreconf"]
+
+[[package]]
+match = ["automake"]
+programs = ["automake", "aclocal"]
+
+[[package]]
+match = ["libtool", "libtool-bin"]
+programs = ["libtoolize"]
+
+[[package]]
+match = ["m4"]
+programs = ["m4"]
+
+[[package]]
+match = ["bison"]
+programs = ["bison"]
+
+[[package]]
+match = ["flex"]
+programs = ["flex"]
+
+[[package]]
+match = ["gperf"]
+programs = ["gperf"]
+
+[[package]]
+match = ["nasm"]
+programs = ["nasm"]
+
+[[package]]
+match = ["re2c"]
+programs = ["re2c"]
+
+[[package]]
+match = ["python3", "python3-minimal"]
+programs = ["python3"]
+
+[[package]]
+match = ["python3-pip"]
+programs = ["pip"]
+
+[[package]]
+match = ["ruby", "ruby-full"]
+programs = ["ruby", "gem"]
+
+[[package]]
+match = ["perl", "perl-base", "perl-modules-*"]
+programs = ["perl"]
+
+[[package]]
+match = ["cpanminus"]
+programs = ["cpanm"]
+
+[[package]]
+match = ["php-cli", "php", "php8.*-cli"]
+programs = ["php"]
+
+[[package]]
+match = ["lua5.1"]
+programs = ["lua5.1"]
+
+[[package]]
+match = ["lua5.4"]
+programs = ["lua5.4"]
+
+[[package]]
+match = ["luajit"]
+programs = ["luajit"]
+without = ["everything but luajit -bl"]
+
+[[package]]
+match = ["nodejs"]
+programs = ["node"]
+
+[[package]]
+match = ["npm"]
+programs = ["npm", "npx"]
+
+[[package]]
+match = ["golang-go", "golang"]
+programs = ["go", "gofmt"]
+
+[[package]]
+match = ["postgresql-client", "postgresql-client-*"]
+programs = ["psql", "pg_dump", "pg_restore"]
+
+# ------------------------------------------------------------------------------------------------------------------------- compilers and linkers
+
+[[package]]
+match = ["clang"]
+programs = ["clang", "clang++"]
+parts = ["libc6-dev", "libgcc-13-dev|libgcc-11-dev", "libstdc++-13-dev|libstdc++-11-dev"]
+
+[[package]]
+match = ["clang-format", "clang-format-*"]
+programs = ["clang-format"]
+
+[[package]]
+match = ["clang-tidy", "clang-tidy-*"]
+programs = ["clang-tidy"]
+
+[[package]]
+match = ["clang-tools", "clang-tools-*", "clangd", "clangd-*"]
+programs = ["clangd"]
+
+[[package]]
+match = ["clang-1*", "clang-2*"]
+programs = ["clang-@", "clang++-@"]
+alias = { "clang-@" = "clang", "clang++-@" = "clang++" }
+parts = ["libc6-dev", "libgcc-13-dev|libgcc-11-dev", "libstdc++-13-dev|libstdc++-11-dev"]
+
+[[package]]
+match = ["lld"]
+programs = ["ld.lld"]
+
+[[package]]
+match = ["lld-*"]
+programs = ["ld.lld-@"]
+alias = { "ld.lld-@" = "ld.lld" }
+
+[[package]]
+match = ["llvm"]
+programs = ["llvm-ar", "llvm-nm", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf"]
+without = ["opt", "llc", "llvm-config"]
+
+[[package]]
+match = ["gcc"]
+programs = ["gcc", "cc"]
+parts = ["libc6-dev", "libgcc-13-dev|libgcc-11-dev"]
+
+[[package]]
+match = ["g++"]
+programs = ["g++", "c++"]
+parts = ["libc6-dev", "libgcc-13-dev|libgcc-11-dev", "libstdc++-13-dev|libstdc++-11-dev"]
+
+[[package]]
+match = ["cpp"]
+programs = ["cpp"]
+
+[[package]]
+match = ["gcc-1*"]
+programs = ["gcc-@"]
+alias = { "gcc-@" = "gcc" }
+parts = ["libc6-dev", "libgcc-13-dev|libgcc-11-dev"]
+
+[[package]]
+match = ["g++-1*"]
+programs = ["g++-@"]
+alias = { "g++-@" = "g++" }
+parts = ["libc6-dev", "libgcc-13-dev|libgcc-11-dev", "libstdc++-13-dev|libstdc++-11-dev"]
+
+[[package]]
+match = ["gcc-aarch64-linux-gnu"]
+programs = ["aarch64-linux-gnu-gcc"]
+parts = ["libc6-dev-arm64-cross", "libgcc-13-dev-arm64-cross|libgcc-11-dev-arm64-cross"]
+
+[[package]]
+match = ["g++-aarch64-linux-gnu"]
+programs = ["aarch64-linux-gnu-g++"]
+parts = ["libc6-dev-arm64-cross", "libgcc-13-dev-arm64-cross|libgcc-11-dev-arm64-cross", "libstdc++-13-dev-arm64-cross|libstdc++-11-dev-arm64-cross"]
+
+[[package]]
+match = ["binutils"]
+programs = ["ar", "ld", "nm", "objcopy", "objdump", "ranlib", "readelf", "size", "strings", "strip"]
+without = ["as", "gprof", "dwp"]
+
+[[package]]
+match = ["build-essential"]
+parts = ["gcc", "g++", "make", "libc6-dev"]
+without = ["dpkg-dev"]
+
+# ------------------------------------------------------------------------------------------------------------------ files, whatever lies beside them
+
+[[package]]
+match = ["libc6", "libc6-dev", "libc-dev-bin", "libgcc-s1", "libstdc++6"]
+files = true
+
+[[package]]
+match = ["python3-yaml", "python3-pyrsistent", "python3-markupsafe", "python3-simplejson"]
+pure = true
+
+# ----------------------------------------------------------------------------------------------------------------------------- not in WebAssembly
+
+[[package]]
+match = ["xvfb", "x11-apps", "x11-utils", "x11-xserver-utils", "xauth", "xdotool", "wmctrl", "weston", "sway"]
+refused = "it needs a display, and a job in WebAssembly has none"
+
+[[package]]
+match = ["gdb", "gdb-*", "lldb", "lldb-*", "strace", "ltrace", "valgrind"]
+refused = "it looks into a running program of Linux, and there is none in WebAssembly"
+
+[[package]]
+match = ["linux-tools-*", "linux-headers-*", "linux-image-*", "linux-modules-*", "dkms", "kmod"]
+refused = "it is for the kernel of a machine"
+
+[[package]]
+match = ["qemu-system-*", "qemu-kvm", "qemu-user", "qemu-user-static", "libvirt-*", "virtualbox"]
+refused = "it runs another machine, which needs the kernel of this one"
+
+[[package]]
+match = ["docker.io", "docker-ce", "docker-ce-cli", "containerd", "containerd.io", "podman", "buildah", "lxc", "snapd", "flatpak"]
+refused = "it runs containers, which need the kernel of a machine"
+
+[[package]]
+match = ["ufw", "iptables", "nftables", "systemd", "systemd-*", "udev", "dbus", "dbus-x11", "cron"]
+refused = "it is a part of a machine that runs, and there is none"
+
+[[package]]
+match = ["openssh-server", "dovecot-*", "postfix", "nginx", "apache2", "mysql-server", "mariadb-server", "redis-server", "memcached"]
+refused = "it is a server, and the store has no build of it"
+
+[[package]]
+match = ["chromium-browser", "chromium", "firefox", "google-chrome-stable"]
+refused = "a browser does not run in WebAssembly"
+
+# ----------------------------------------------------------------------------------------------------- where programs of the store look for files
+#
+# The files of a package lie in a job where Debian puts them. A program of the store that looks in another place finds them there too.
+# files  a folder of the package
+# at     where the program looks; `*` stands for a part of the path, and a place that is not there is left out
+
+[[place]]
+files = "usr/lib/python3/dist-packages"
+at = ["/nix/store/*/lib/python3.*/site-packages", "/usr/local/lib/python3.*/site-packages"]
+
+[[place]]
+files = "usr/lib/ruby/vendor_ruby"
+at = ["/ruby/lib/ruby/vendor_ruby"]
+
+[[place]]
+files = "usr/lib/x86_64-linux-gnu/pkgconfig"
+at = ["/usr/local/lib/pkgconfig"]
+
+[[place]]
+files = "usr/lib/aarch64-linux-gnu/pkgconfig"
+at = ["/usr/local/lib/pkgconfig"]
+
+[[place]]
+files = "usr/share/pkgconfig"
+at = ["/usr/local/share/pkgconfig"]
+
+# ------------------------------------------------------------------------------------------------- what a runner of GitHub has without an apt line
+#
+# A compile for Linux needs the headers and the libraries of its C and C++ library. A job that starts one of these programs gets the packages.
+
+[base]
+programs = ["cc", "c++", "gcc", "g++", "cpp", "clang", "clang++", "clang-1*", "clang-2*", "clang++-*", "gcc-1*", "g++-1*", "x86_64-linux-gnu-*"]
+
+[base.packages]
+"ubuntu-22.04" = ["libc6-dev", "libc6", "linux-libc-dev", "libcrypt-dev", "libcrypt1", "libgcc-11-dev", "libgcc-s1", "libstdc++-11-dev", "libstdc++6"]
+"ubuntu-24.04" = ["libc6-dev", "libc6", "linux-libc-dev", "libcrypt-dev", "libcrypt1", "libgcc-13-dev", "libgcc-s1", "libstdc++-13-dev", "libstdc++6"]
