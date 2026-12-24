@@ -189,7 +189,10 @@ impl World {
             }
             let may_change = *locked(&self.was_set_back) || *locked(&self.was_copied) || self.plant != Plant::None;
             for event in book.take_events() {
-                let Event::Renumbered { task, from, to } = event else { continue };
+                let (task, from, to) = match event {
+                    Event::Renumbered { task, from, to } => (task, from, to),
+                    Event::Assigned { .. } | Event::Mentioned { .. } => continue,
+                };
                 // Two people can move a task to the other project at the same time: then it has two numbers there for a moment.
                 if !may_change && book.task(task).unwrap().facts().from.is_none() {
                     self.complain(format!("on {device} the task {} went from {from} to {to}", task.tag()));

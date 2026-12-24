@@ -24,7 +24,7 @@ fn settle(disk: &Disk, bucket: &Mutex<Bucket>, seed: u64, way: &(dyn Fn() -> Way
 fn every_device_has_numbers_of_its_own_without_a_connection() {
     let bucket = Mutex::new(Bucket::default());
     let (a, b) = (Disk::default(), Disk::default());
-    assert_eq!(take(&a, 1), [0_u64; 0]);
+    assert_eq!(take(&a, 1), Vec::<u64>::new());
     settle(&a, &bucket, 1, &fine).unwrap();
     settle(&b, &bucket, 2, &fine).unwrap();
     assert_eq!(take(&a, 3), [1, 2, 3]);
@@ -45,7 +45,7 @@ fn numbers_whose_answer_was_lost_are_found_later() {
     // The log is read, then the line goes out and its answer is lost.
     let lost = || if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 { Way::CutAfter } else { Way::Fine };
     assert!(settle(&disk, &bucket, 1, &lost).is_err());
-    assert_eq!(take(&disk, 1), [0_u64; 0]);
+    assert_eq!(take(&disk, 1), Vec::<u64>::new());
     settle(&disk, &bucket, 2, &fine).unwrap();
     assert_eq!(take(&disk, 1), [1]);
     assert_eq!(locked(&bucket).logs["tasks/000000000000000a"].len(), 1);
@@ -59,7 +59,7 @@ fn a_copy_and_a_backup_have_no_numbers() {
     assert_eq!(take(&disk, 2), [1, 2]);
     let device = Desk::new(WEB, &disk).device(&mut Roll(5)).unwrap();
     let copy = Disk(Mutex::new(Disk::copied(&locked(&disk.0), true, 1 << 40)));
-    assert_eq!(take(&copy, 1), [0_u64; 0]);
+    assert_eq!(take(&copy, 1), Vec::<u64>::new());
     assert_ne!(Desk::new(WEB, &copy).device(&mut Roll(6)).unwrap(), device);
     assert_eq!(take(&disk, 1), [3]);
 }
