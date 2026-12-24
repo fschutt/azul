@@ -5,6 +5,7 @@
 //! with an optional WebRender/GLES path (`gpu.rs`). Soft-keyboard/IME support uses a small Java
 //! JNI bridge compiled with `javac` + `d8` (no Gradle).
 
+use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMove};
 use std::{cell::RefCell, ffi::c_void, sync::Arc};
 
 use azul_core::{
@@ -609,7 +610,9 @@ fn row_damage_of(
 
 impl PlatformWindow for AndroidWindow {
     /// Mobile windows are managed by the system shell and are never dragged by the application.
-    fn handle_begin_interactive_move(&mut self) {}
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        WindowMove::Refused(MoveRefusal::FixedWindow)
+    }
 
     /// `android.webkit.WebView`s (`webview::AndroidWebViews`), made at the
     /// first call.

@@ -418,6 +418,7 @@ pub mod constants {
     pub const TPM_LEFTALIGN: u32 = 0x0000;
     pub const TPM_TOPALIGN: u32 = 0x0000;
     pub const TPM_RIGHTBUTTON: u32 = 0x0008;
+    pub const TPM_RETURNCMD: u32 = 0x0100;
 }
 
 #[cfg(target_os = "windows")]
@@ -559,6 +560,7 @@ pub struct User32Functions {
     pub SetMenu: unsafe extern "system" fn(HWND, HMENU) -> i32,
     pub DrawMenuBar: unsafe extern "system" fn(HWND) -> i32,
     pub DestroyMenu: unsafe extern "system" fn(HMENU) -> i32,
+    pub GetSystemMenu: unsafe extern "system" fn(HWND, i32) -> HMENU,
     pub TrackPopupMenu:
         unsafe extern "system" fn(HMENU, u32, i32, i32, i32, HWND, *const core::ffi::c_void) -> i32,
     pub SetForegroundWindow: unsafe extern "system" fn(HWND) -> i32,
@@ -1057,6 +1059,7 @@ impl Win32Libraries {
                 SetMenu: user32_dll.get_symbol("SetMenu")?,
                 DrawMenuBar: user32_dll.get_symbol("DrawMenuBar")?,
                 DestroyMenu: user32_dll.get_symbol("DestroyMenu")?,
+                GetSystemMenu: user32_dll.get_symbol("GetSystemMenu")?,
                 TrackPopupMenu: user32_dll.get_symbol("TrackPopupMenu")?,
                 SetForegroundWindow: user32_dll.get_symbol("SetForegroundWindow")?,
 

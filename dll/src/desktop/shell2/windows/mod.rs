@@ -10,6 +10,7 @@
 //! - Win32 sizing APIs operate on physical outer-frame coordinates, while layout uses logical
 //!   client-area dimensions.
 
+use crate::desktop::shell2::common::window_top::{WindowMenu, WindowMove};
 use crate::desktop::shell2::common::debug_server::LogCategory;
 
 /// `WM_SIZE` events seen; Win32 counterpart to Wayland `CONFIGURES_SEEN` for resize counting.
@@ -105,9 +106,19 @@ pub(crate) const WM_APP_FRAME_READY: u32 = 0x8000 + 0x0042; // WM_APP + 0x42
 /// which would alias `&mut Win32Window` if invoked directly from a handler.
 pub(crate) const WM_APP_SHOW_PENDING_MENU: u32 = 0x8000 + 0x0043; // WM_APP + 0x43
 
+/// Whose a native menu is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuOf {
+    /// The page's: built for this one time, its choice comes as `WM_COMMAND`.
+    Page,
+    /// The window's (`GetSystemMenu`): Windows owns it, its choice is a `WM_SYSCOMMAND`.
+    Window,
+}
+
 /// Native popup menu positioned in screen coordinates, queued until no `&mut Win32Window` is active.
 pub(crate) struct PendingNativeMenu {
     hmenu: HMENU,
+    of: MenuOf,
     /// Screen coordinates, already converted.
     x: i32,
     y: i32,
@@ -2319,7 +2330,7 @@ impl Win32Window {
         }
     }
 
-    fn handle_begin_interactive_move(&mut self) {
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
         const WM_NCLBUTTONDOWN: u32 = 0x00A1;
         const HTCAPTION: usize = 2;
         unsafe {
@@ -2337,6 +2348,25 @@ impl Win32Window {
                 lparam as dlopen::LPARAM,
             );
         }
+        WindowMove::BySystem
+    }
+
+    /// The system menu (Restore, Move, Size, Minimize, Maximize, Close) of a window that draws its own title bar.
+    fn show_window_menu(&mut self, at: LogicalPosition) -> WindowMenu {
+        let menu = unsafe { (self.win32.user32.GetSystemMenu)(self.hwnd, 0) };
+        if menu.is_null() {
+            return WindowMenu::None;
+        }
+        let scale = unsafe { self.dpi.hwnd_dpi(self.hwnd as _) } as f32 / 96.0;
+        let mut at = dlopen::POINT {
+            x: (at.x * scale) as i32,
+            y: (at.y * scale) as i32,
+        };
+        unsafe {
+            (self.win32.user32.ClientToScreen)(self.hwnd, &mut at);
+        }
+        self.park_native_menu(MenuOf::Window, menu, at.x, at.y);
+        WindowMenu::Shown
     }
 
     /// Clear mouse buttons swallowed when USER32 breaks out of a modal size/move loop without
@@ -3271,7 +3301,7 @@ impl Win32Window {
         self.context_menu = Some(callbacks);
 
         // Park the HMENU so `TrackPopupMenu` runs outside `window_proc` with no `&mut self` held.
-        self.park_native_menu(hmenu, pt.x, pt.y);
+        self.park_native_menu(MenuOf::Page, hmenu, pt.x, pt.y);
     }
 
     /// Queue an Azul window-based context menu at `(client_x, client_y)` (created in Phase 3 of
@@ -6024,19 +6054,35 @@ unsafe extern "system" fn window_proc(
             let set_foreground = window.win32.user32.SetForegroundWindow;
             let track = window.win32.user32.TrackPopupMenu;
             let destroy = window.win32.user32.DestroyMenu;
+            let post = window.win32.user32.PostMessageW;
+            let buttons = dlopen::constants::TPM_RIGHTBUTTON | dlopen::constants::TPM_LEFTALIGN;
+            let flags = match pending.of {
+                MenuOf::Page => buttons,
+                MenuOf::Window => buttons | dlopen::constants::TPM_RETURNCMD,
+            };
 
             unsafe {
                 set_foreground(hwnd_local);
-                track(
+                let chosen = track(
                     pending.hmenu,
-                    dlopen::constants::TPM_RIGHTBUTTON | dlopen::constants::TPM_LEFTALIGN,
+                    flags,
                     pending.x,
                     pending.y,
                     0,
                     hwnd_local,
                     ptr::null(),
                 );
-                destroy(pending.hmenu);
+                match pending.of {
+                    MenuOf::Page => {
+                        destroy(pending.hmenu);
+                    }
+                    MenuOf::Window => {
+                        const WM_SYSCOMMAND: u32 = 0x0112;
+                        if chosen > 0 {
+                            post(hwnd_local, WM_SYSCOMMAND, chosen as usize, 0);
+                        }
+                    }
+                }
             }
             0
         }
@@ -6641,8 +6687,12 @@ impl PlatformWindow for Win32Window {
     }
 
     /// Forward interactive window dragging to `Win32Window::handle_begin_interactive_move`.
-    fn handle_begin_interactive_move(&mut self) {
-        Win32Window::handle_begin_interactive_move(self);
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        Win32Window::handle_begin_interactive_move(self)
+    }
+
+    fn show_window_menu(&mut self, at: LogicalPosition) -> WindowMenu {
+        Win32Window::show_window_menu(self, at)
     }
 
     /// Return `true`: activating owned popups receive native keys while non-activating list popups
@@ -6964,14 +7014,18 @@ impl PlatformWindow for Win32Window {
 impl Win32Window {
     /// Park a built `HMENU` for presentation on a later turn of the message loop, destroying any
     /// already-parked menu so it cannot leak.
-    fn park_native_menu(&mut self, hmenu: HMENU, screen_x: i32, screen_y: i32) {
+    fn park_native_menu(&mut self, of: MenuOf, hmenu: HMENU, screen_x: i32, screen_y: i32) {
         if let Some(stale) = self.pending_native_menu.take() {
-            unsafe {
-                (self.win32.user32.DestroyMenu)(stale.hmenu);
+            match stale.of {
+                MenuOf::Page => unsafe {
+                    (self.win32.user32.DestroyMenu)(stale.hmenu);
+                },
+                MenuOf::Window => {}
             }
         }
         self.pending_native_menu = Some(PendingNativeMenu {
             hmenu,
+            of,
             x: screen_x,
             y: screen_y,
         });
@@ -7014,7 +7068,7 @@ impl Win32Window {
         self.context_menu = Some(callbacks);
 
         // Park the menu rather than tracking inline so `TrackPopupMenu` runs without `&mut self` held.
-        self.park_native_menu(hmenu, pt.x, pt.y);
+        self.park_native_menu(MenuOf::Page, hmenu, pt.x, pt.y);
     }
 
     /// Show a fallback window-based menu at the given position

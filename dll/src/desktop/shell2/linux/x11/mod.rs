@@ -15,6 +15,7 @@
 )]
 
 
+use crate::desktop::shell2::common::window_top::{MoveRefusal, WindowMenu, WindowMove};
 use crate::impl_platform_window_getters;
 
 #[cfg(target_os = "linux")]
@@ -6434,13 +6435,15 @@ impl X11Window {
         }
     }
 
-    fn handle_begin_interactive_move(&mut self) {
-        let (x, y) = {
-            let ws = self.common.current_window_state();
-            match ws.mouse_state.cursor_position.get_position() {
-                Some(p) => (p.x, p.y),
-                None => return, // no cursor position available
-            }
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        let pointer = self
+            .common
+            .current_window_state()
+            .mouse_state
+            .cursor_position
+            .get_position();
+        let Some(LogicalPosition { x, y }) = pointer else {
+            return WindowMove::Refused(MoveRefusal::NoPress);
         };
         // Convert window-relative logical cursor to root-space physical coordinates for the WM.
         let s = self.hidpi();
@@ -6450,21 +6453,52 @@ impl X11Window {
             (y * s + oy) as std::os::raw::c_long,
             8, // _NET_WM_MOVERESIZE_MOVE
         );
-        if !handed_over {
-            // The WM never took the pointer, so it is still ours and the user
-            // is still holding the button. Clearing the state here is what
-            // made the drag die until the next press.
-            return;
+        if handed_over {
+            WindowMove::BySystem
+        } else {
+            // The WM never took the pointer, so it is still ours and the user is still holding the button.
+            WindowMove::Refused(MoveRefusal::NoSystemMove)
         }
-        // Release button flags on hand-off because the WM grab captures the matching ButtonRelease.
-        if self.common.app.settings().shell.hit_debug {
-            eprintln!("[hit-debug] begin_interactive_move clears buttons");
+    }
+
+    /// `_GTK_SHOW_WINDOW_MENU`: the window manager opens its own menu of the window (Mutter, KWin, Xfwm).
+    fn show_window_menu(&mut self, at: LogicalPosition) -> WindowMenu {
+        const MASTER_POINTER: std::os::raw::c_long = 2;
+        let atom = unsafe {
+            (self.xlib.XInternAtom)(
+                self.display,
+                c"_GTK_SHOW_WINDOW_MENU".as_ptr(),
+                0,
+            )
+        };
+        if atom == 0 || !self.net_supported().contains(&atom) {
+            return WindowMenu::None;
         }
-        self.common.update_unsynced_state(|ws| {
-            ws.mouse_state.left_down = false;
-            ws.mouse_state.right_down = false;
-            ws.mouse_state.middle_down = false;
-        });
+        let s = self.hidpi();
+        let (ox, oy) = self.root_origin_physical();
+        unsafe {
+            // The menu grabs the pointer, so ours has to go first.
+            (self.xlib.XUngrabPointer)(self.display, defines::CurrentTime);
+            let screen = (self.xlib.XDefaultScreen)(self.display);
+            let root = (self.xlib.XRootWindow)(self.display, screen);
+            let mut event: defines::XClientMessageEvent = std::mem::zeroed();
+            event.type_ = defines::ClientMessage;
+            event.window = self.window;
+            event.message_type = atom;
+            event.format = 32;
+            event.data.l[0] = MASTER_POINTER;
+            event.data.l[1] = (at.x * s + ox) as std::os::raw::c_long;
+            event.data.l[2] = (at.y * s + oy) as std::os::raw::c_long;
+            (self.xlib.XSendEvent)(
+                self.display,
+                root,
+                0,
+                defines::SubstructureNotifyMask | defines::SubstructureRedirectMask,
+                (&raw mut event).cast::<defines::XEvent>(),
+            );
+            (self.xlib.XFlush)(self.display);
+        }
+        WindowMenu::Shown
     }
 
     /// Sync WM-driven `_NET_WM_STATE` changes as `WindowStateSource::Os` so `sync_window_state` does not echo them.
@@ -7169,8 +7203,12 @@ impl PlatformWindow for X11Window {
     }
 
     /// Forward interactive move to `X11Window::handle_begin_interactive_move`.
-    fn handle_begin_interactive_move(&mut self) {
-        X11Window::handle_begin_interactive_move(self);
+    fn handle_begin_interactive_move(&mut self) -> WindowMove {
+        X11Window::handle_begin_interactive_move(self)
+    }
+
+    fn show_window_menu(&mut self, at: LogicalPosition) -> WindowMenu {
+        X11Window::show_window_menu(self, at)
     }
 }
 

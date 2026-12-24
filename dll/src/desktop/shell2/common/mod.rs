@@ -92,6 +92,7 @@ pub mod touch_selection;
 /// What counts as a user gesture (a click, a tap, a key press): a permission that may ask the user goes out only after one.
 pub mod user_gesture;
 pub mod transient;
+pub mod window_top;
 /// `<webview>`: the backend trait every platform's native web view
 /// implements, the headless one, and the pump that runs them.
 pub mod webview;
