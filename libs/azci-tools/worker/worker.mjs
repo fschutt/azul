@@ -84,8 +84,9 @@ const MOST_BYTES = 1024 * 1024;
 const BLOB = /^\/v1\/blobs\/sha384-([0-9a-f]{96})$/;
 const CHECK_TOOL = /^\/install\/azlin-verify-([a-z0-9_]+-[a-z]+)(\.exe)?$/;
 const PROGRAM_FILE = /^\/install\/([a-z0-9-]{1,40})\/([A-Za-z0-9._-]{1,80})$/;
-// Chunk rows (512 KiB each) read with one request to the database: a program of 35 MB takes 17 of them.
-const CHUNKS_PER_QUERY = 4;
+// Chunk rows (512 KiB each) read with one request to the database. Cloudflare ends a Worker's answer after 50 requests, and the file is cut
+// there without an error: with 8 rows a file may have 190 MB (the engine of the app runner has 135 MB, azci 113 MB).
+const CHUNKS_PER_QUERY = 8;
 // How long the Worker keeps the list of the store, and what is made from it (the page, tools.txt, the encoding of each digest).
 const LIST_SECONDS = 60;
 // How long the Worker keeps the pair of a program (manifest, signature, the rows of its files). A visitor keeps each file for as long.

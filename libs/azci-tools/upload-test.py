@@ -202,6 +202,18 @@ said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_three)], [("sha3
 check("sent artifact" in said and "deleted" not in said and len(rk_chunks(rk_module)) > 0, "a module replaced under one key keeps its bytes while the other key holds them")
 said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_three)], [("sha384:" + "01" * 48, rk_module + b"x"), ("sha384:" + "02" * 48, rk_module + b"x")])
 check("row artifact" in said and "deleted" in said and rk_chunks(rk_module) == [], "and loses them when the second key is replaced too")
+# an object that is to be stored as it is takes no packed chunks: the Worker sends a file of the install source as it is stored
+rk_packed = b"the bytes of a file for a server " * 30000
+rk_digest = "sha384:" + hashlib.sha384(rk_packed).hexdigest()
+with sqlite3.connect(rk_store) as forged:
+    forged.execute("INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke, provenance, encoding, stored_size)"
+                   " SELECT 'p', '1', target, ?, ?, 1, 'p-1.wasm', source, smoke, provenance, 'zstd', 6 FROM tools WHERE name = 't'", (rk_digest, len(rk_packed)))
+    forged.execute("INSERT INTO chunks (digest, seq, data) VALUES (?, 0, ?)", ("zstd:" + rk_digest, b"packed"))
+rk_rest = [("sha384:" + "01" * 48, rk_module + b"x"), ("sha384:" + "02" * 48, rk_module + b"x")]
+said = rk_upload([("w", "1", rk_packed)], rk_rest)
+check("sent w 1" in said and "(identity)" in said and len(rk_chunks(rk_packed)) > 0, "packed chunks of another row do not serve a file that is stored as it is")
+said = rk_upload([("p", "1", rk_packed)], rk_rest)
+check("row p 1" in said and "deleted" in said and rows(rk_store, "SELECT encoding FROM tools WHERE name = 'p'") == [["identity"]], "and a row that has them gets the plain ones")
 used = {r[0] for r in rows(rk_store, "SELECT digest FROM tools UNION SELECT digest FROM artifacts")}
 held = {r[0] for r in rows(rk_store, "SELECT DISTINCT digest FROM chunks")}
 check(held == used, "at the end the store holds the chunks of the rows and no other chunks")

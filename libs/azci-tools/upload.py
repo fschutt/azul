@@ -314,10 +314,19 @@ def put(db, key, data):
     return len(parts)
 
 
-def stored_already(db, digest):
-    """(encoding, stored size, chunk count) of a row that holds these plain bytes already, when all its chunk rows are there; else None."""
+def fits(wanted, stored):
+    """Whether chunks of this encoding serve an object of that policy. One that is to stay as it is (a file of the install source, which the
+    Worker sends as it is stored) takes no packed chunks. One that is to be packed takes both: less than 5 percent gain is stored plain."""
+    return wanted != "identity" or stored == "identity"
+
+
+def stored_already(db, digest, wanted):
+    """(encoding, stored size, chunk count) of a row that holds these plain bytes already, when all its chunk rows are there and its encoding
+    fits the wanted one; else None."""
     for table in ("tools", "artifacts"):
         for encoding, stored_size, chunks in db.run(f"SELECT encoding, stored_size, chunks FROM {table} WHERE digest = ?", (digest,)):
+            if not fits(wanted, encoding):
+                continue
             count, size = db.run("SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM chunks WHERE digest = ?", (chunk_key(encoding, digest),))[0]
             if (count, size) == (chunks, stored_size):
                 return encoding, stored_size, chunks
@@ -747,8 +756,8 @@ def upload(db, out, list_file):
             origin, env = extra
             key = (t["name"], t["version"], target_of(t))
             where = " WHERE name = ? AND version = ? AND target = ?"
-            have = db.run("SELECT provenance FROM tools" + where + " AND digest = ?", (*key, digest))
-            if have:
+            have = db.run("SELECT provenance, encoding FROM tools" + where + " AND digest = ?", (*key, digest))
+            if have and fits(encoding, have[0][1]):
                 if have[0][0] == origin:
                     print(f"have {label}")
                 else:
@@ -756,7 +765,7 @@ def upload(db, out, list_file):
                     print(f"have {label}: recorded its provenance")
                 continue
         replaced = db.run(f"SELECT digest, encoding FROM {table}" + where, key)  # the row that this one takes the place of, if any
-        held = stored_already(db, digest)
+        held = stored_already(db, digest, encoding)
         if held:  # another row has these bytes: the row alone is written (an artifact of a new patch set, the same module)
             encoding, stored_size, count = held
             note = f"row only, the {count} chunks are stored ({encoding})"
