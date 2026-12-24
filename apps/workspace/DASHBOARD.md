@@ -35,6 +35,16 @@ everything until it is pressed again (`ws_shown.rs`).
 5. **Open points.** Each says the thing itself ("web-1: The mail server is not installed yet."),
    with the button that settles it. No points, no heading.
 
+## The page of whoever runs no servers
+
+Somebody who wants only mail, files or a website (`wants::Depth::Plain`) gets one large card for
+each instead (`ws_plain.rs`): how it stands in plain words, and the one next step. "Mail is not
+set up", Set up email. "Online", www.example.org, Open website. What is wrong with a thing stands
+on its card with the button that settles it. What belongs to no card (a backup, an alert) stands
+below. Servers, domains, DNS records, counts and Check now are behind "Show details", with the
+number of open points beside the button. An answer more in the settings ("Write and publish
+software", "Look after other companies", "Show everything") brings the whole page back.
+
 ## The foot of the window
 
 The foot (`ws_foot.rs`) is the one place outside the Overview and the alerts that says what is

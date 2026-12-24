@@ -21,6 +21,7 @@ use azworkspace_core::{
     ssh::HostKey,
     ssh_keys::KeyRef,
     stalwart_plan::{CheckReport, CheckState, StepId, StepState},
+    wants::{Depth, Want, Wants},
     words::Words,
 };
 
@@ -366,6 +367,7 @@ pub(crate) static SCENES: &[&str] = &[
     "login-signed-in",
     "dashboard-start",
     "dashboard",
+    "dashboard-shop",
     "dashboard-drawer",
     "databases-empty",
     "databases-add",
@@ -480,6 +482,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.listed = crate::ws_shown::Listed::default();
     ws.key_work = crate::ws_servers::KeyWork::default();
     ws.key_more = crate::ws_servers::KeyMore::default();
+    ws.unfolded.clear();
     // the history is invented, per scene: nothing is looked at and nothing is kept
     ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
     // the sample was looked at a few minutes ago, not in the future of the run
@@ -643,6 +646,7 @@ fn login_signed_in_scene(ws: &mut Ws) {
 /// the guide lists the domain, the mailbox, the team, the page and the database. `dashboard`: the domain, the
 /// mailboxes and the team (Engineering, Docs team, Sales) are there and three things need a look; no page is
 /// published and no database is plugged in yet, which are the guide's last two steps.
+/// `dashboard-shop`: the same for somebody who asked only for mail and a website: the large cards.
 /// `dashboard-drawer`: the same with a phone's drawer open.
 fn dashboard_scene(ws: &mut Ws, name: &str) {
     if name == "dashboard-start" {
@@ -665,6 +669,9 @@ fn dashboard_scene(ws: &mut Ws, name: &str) {
     create_account(ws);
     ws.notice = None;
     ws.open_section(Section::Overview);
+    if name == "dashboard-shop" {
+        ws.workspace.wants = Wants::of(&[Want::Office, Want::Website]);
+    }
     // a desktop shows its sidebar open; a phone's drawer is open only in the scene that says so
     ws.sidebar = if ws.phone && name != "dashboard-drawer" {
         azul::widgets::SidebarState::Rail
@@ -1359,7 +1366,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "account-forget" => account_forget_scene(ws),
         month if month.starts_with("login-month-") => login_scene(ws, month),
         "login-signed-in" => login_signed_in_scene(ws),
-        "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
+        "dashboard-start" | "dashboard" | "dashboard-shop" | "dashboard-drawer" => dashboard_scene(ws, name),
         "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-two" => databases_scene(ws, name),
         name if crate::ws_e2e_fleet::is_scene(name) => crate::ws_e2e_fleet::scene(ws, name),
         "empty" => {
@@ -1508,6 +1515,12 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     let guide: Vec<&str> = crate::ws_guide::left_for(ws).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));
+    let cards = match ws.workspace.wants.depth() {
+        Depth::Plain => crate::ws_plain::shown(ws, &ws.lines()),
+        Depth::Full => Vec::new(),
+    };
+    let cards: Vec<String> = cards.iter().map(|card| format!("{}:{}", card.topic.name(), card.stands.name())).collect();
+    state["cards"] = serde_json::json!(cards.join(" "));
     state["wants"] = serde_json::json!(ws.workspace.wants.names());
     state["sidebar"] = serde_json::json!(crate::ws_shown::names(ws).join(" "));
     state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);

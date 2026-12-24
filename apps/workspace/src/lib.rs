@@ -197,6 +197,7 @@ mod ws_pages;
 mod ws_pages_ui;
 mod ws_people;
 mod ws_picker;
+mod ws_plain;
 mod ws_port25;
 mod ws_programs;
 mod ws_question;

@@ -51,7 +51,7 @@ fn several_answers_are_ticked_and_next_ends_the_question() {
     assert_eq!(m.ws.workspace.wants, Wants::of(&[Want::Office, Want::Website]));
     let dom = overview(&m);
     assert!(!has_id(&dom, "workspace-page-want"), "there is no second question");
-    assert!(has_id(&dom, "workspace-guide-website") && has_id(&dom, "workspace-guide-email"));
+    assert!(has_id(&dom, "workspace-plain-website-go") && has_id(&dom, "workspace-plain-mail-go"));
     assert!(!has_id(&dom, "workspace-guide-server"), "the website asks for a server when it needs one");
     assert!(!has_id(&dom, "workspace-tiles"), "nothing is there to count");
 }

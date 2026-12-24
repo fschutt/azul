@@ -4275,6 +4275,25 @@ azworkspace-tile-pages = { $count ->
    *[other] { $count } websites
 }
 
+## The large cards of the Overview, for whoever runs no servers
+azworkspace-plain-mail = Mail
+azworkspace-plain-website = Website
+azworkspace-plain-files = Files
+azworkspace-plain-mailboxes = { $count ->
+    [0] No mailbox yet
+    [one] One mailbox
+   *[other] { $count } mailboxes
+}
+azworkspace-plain-website-none = No website yet
+azworkspace-plain-website-show = Show website
+azworkspace-plain-websites-show = Show websites
+azworkspace-plain-files-none = No shared files yet
+azworkspace-plain-files-groups = { $count ->
+    [one] One group
+   *[other] { $count } groups
+}
+azworkspace-plain-files-show = Show groups
+
 ## The nouns of hosting: runners, pages, databases
 
 azworkspace-guide-database = Add database

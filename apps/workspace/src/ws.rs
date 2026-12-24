@@ -866,6 +866,8 @@ pub(crate) struct Ws {
     pub(crate) key_work: crate::ws_servers::KeyWork,
     /// "Advanced" of that key.
     pub(crate) key_more: crate::ws_servers::KeyMore,
+    /// The parts of the pages that are open ("Show details").
+    pub(crate) unfolded: std::collections::BTreeSet<crate::ws_look::Part>,
     /// Which areas the sidebar lists.
     pub(crate) listed: crate::ws_shown::Listed,
     /// What is ticked in the question of a new account, until "Next" is pressed.
@@ -1197,6 +1199,7 @@ impl Ws {
             onboarding_open: false,
             key_work: crate::ws_servers::KeyWork::default(),
             key_more: crate::ws_servers::KeyMore::default(),
+            unfolded: std::collections::BTreeSet::new(),
             listed: crate::ws_shown::Listed::default(),
             wanting: Wants::default(),
             flows: crate::ws_flow::Flows::default(),

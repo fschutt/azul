@@ -342,6 +342,26 @@
         "selector": "#workspace-page-want"
       },
       {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.cards",
+        "equals": "mail:not-yet website:not-yet files:not-yet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-plain"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-plain-more"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-overview-status"
+      },
+      {
         "op": "print",
         "text": "SHOT The Overview of a shop: mail and a website"
       },
@@ -441,7 +461,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-website",
+        "selector": "#workspace-plain-website-go",
         "block": "center",
         "behavior": "instant"
       },
@@ -450,7 +470,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-website"
+        "selector": "#workspace-plain-website-go"
       },
       {
         "op": "wait_frame"
@@ -571,6 +591,26 @@
         "selector": "#workspace-page-want"
       },
       {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.cards",
+        "equals": "mail:not-yet files:not-yet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-plain"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-plain-more"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-overview-status"
+      },
+      {
         "op": "print",
         "text": "SHOT The Overview of a club, a family or a team"
       },
@@ -673,6 +713,18 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-page-want"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.cards",
+        "equals": ""
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-plain"
       },
       {
         "op": "print",
@@ -779,6 +831,18 @@
         "selector": "#workspace-page-want"
       },
       {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.cards",
+        "equals": ""
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-plain"
+      },
+      {
         "op": "print",
         "text": "SHOT The Overview of somebody who looks after other companies"
       },
@@ -857,6 +921,18 @@
         "selector": "#workspace-page-want"
       },
       {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.cards",
+        "equals": ""
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-plain"
+      },
+      {
         "op": "print",
         "text": "SHOT The Overview of somebody who wants to see everything"
       },
@@ -866,6 +942,91 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-nav-all"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "dashboard-shop"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-plain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-plain-mail-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-plain-more"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-tiles"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-check-now"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A shop with a mail server: the large cards"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-plain-more",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-plain-more"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-tiles"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-check-now"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The technical part is open"
+      },
+      {
+        "op": "take_screenshot"
       },
       {
         "op": "set_mode",

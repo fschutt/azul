@@ -44,6 +44,8 @@ pub(crate) enum Act {
     Want(Want),
     /// The question of a new account is answered.
     Wanted,
+    /// Opens or closes a part of a page ("Show details").
+    Unfold(ws_look::Part),
     /// "Advanced" of the key of a new server.
     KeyMore,
     /// A thing that waits for another one: the way there, and back ([`crate::ws_half`]).
@@ -929,6 +931,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::KeyMore => ws.key_more = ws.key_more.other(),
+        Act::Unfold(part) => {
+            if !ws.unfolded.remove(&part) {
+                ws.unfolded.insert(part);
+            }
+        }
         Act::CheckNow => {
             let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
             for name in names {

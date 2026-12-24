@@ -336,6 +336,36 @@ pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
     });
 }
 
+// ---- parts that open ----
+
+/// A part of a page that a button opens and closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Part {
+    /// What stands behind the large cards of the Overview: the counts and the technical points.
+    Overview,
+}
+
+impl Part {
+    /// The keys of the words of its button, shut and open.
+    const fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Part::Overview => ("azworkspace-show-details", "azworkspace-hide-details"),
+        }
+    }
+}
+
+/// The button of `part` with `beside` next to it, and `rows` under it while it is open.
+pub(crate) fn unfolds(ws: &Ws, app: &RefAny, part: Part, id: &str, beside: Option<Dom>, rows: impl FnOnce() -> Vec<Dom>) -> Vec<Dom> {
+    let is_open = ws.unfolded.contains(&part);
+    let (open, close) = part.words();
+    let press = button(app, if is_open { close } else { open }, id, Act::Unfold(part));
+    let mut out = vec![controls(std::iter::once(press).chain(beside).collect())];
+    if is_open {
+        out.extend(rows());
+    }
+    out
+}
+
 // ---- fields ----
 
 /// A field's callback data: the app and which draft it keeps.
