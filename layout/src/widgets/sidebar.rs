@@ -21,12 +21,21 @@
 //! ```
 //!
 //! The sidebar is the FULL height of a desktop window: it runs beside the tab row and the ribbon,
-//! down to the footer. On a phone its collapsed rail starts below the tab row (`AppFrame`), and its
-//! expanded state is a DRAWER that pushes the whole main view aside, never an overlay with a dim.
-//! It has three states ([`SidebarState`]): the icon RAIL is the collapsed one and the one an app
-//! starts in (18 px on a desktop, 36 pt on a phone, with an invisible hit slop 18 px inward and an
-//! edge swipe that opens the drawer); the 16 px HANDLE is supported and never part of the toggle's round unless the app asks
-//! for it.
+//! down to the footer. It has three states ([`SidebarState`]): the icon RAIL is the collapsed one and the one an app
+//! starts in (18 px, with an invisible hit slop 18 px inward and a swipe that expands it); the 16 px HANDLE is
+//! supported and never part of the toggle's round unless the app asks for it.
+//!
+//! A PHONE has no strip of icons. Closed, its sidebar is a BAR at the foot of the window (`AppFrame` places it):
+//!
+//! ```text
+//! ┌──────┬──────┬──────┬──────┬──────┐
+//! │  ≡   │  ✉   │  ★   │  B   │  ↶   │  56 pt, icon over word, a state as a dot at the icon
+//! │ Menu │Inbox │Flags │ Bold │ Undo │  the first pages, then the last tools (`bar_split`)
+//! └──────┴──────┴──────┴──────┴──────┘
+//! ```
+//!
+//! "Menu" opens the expanded state, a DRAWER that pushes the whole main view aside, never an overlay with a dim.
+//! What the bar has no slot for stands in the drawer.
 //!
 //! # What the app gives it
 //!
@@ -39,8 +48,7 @@
 //! - TOOLS ([`SidebarQuickAction`]): the app's own buttons (`AzWriter`: font colour, bold,
 //!   highlight, size, undo). They are the BOTTOM-ALIGNED half of the sidebar. The structure of the
 //!   document (sections and rows) is the top-aligned half. The tools stay at hand on every tab.
-//!   In the collapsed rail the tools sit at the bottom, where the thumb of a right-handed user
-//!   reaches. The app lists them in the order they are drawn and puts the most used one LAST.
+//!   In the collapsed rail the tools sit at the bottom. The app lists them in the order they are drawn and puts the most used one LAST.
 //!   Each tool has an icon, a tooltip and a state (plain, a toggle off or on, disabled). It may
 //!   carry a colour bar. A tool shows in the rail, in the tools zone or in both (`with_place`; the
 //!   default is the rail only). In the expanded sidebar and in the phone's drawer the tools zone is
@@ -54,13 +62,14 @@
 //! - The STATUS SLOT ([`SidebarStatus`]) directly above the toggle: small indicators, each a pie
 //!   or a badge. WHICH ones appear is the app's data (a drive's fullness, a sync, unread mail):
 //!   the widget has none of its own. A click or tap opens a short popover (the same `Dialog`
-//!   popover a desktop has, on a phone too) with the app's own content or a title and a line.
+//!   popover a desktop has, on a phone too) with the app's own content or a title and a line. In a phone's
+//!   bar a status that needs attention is a dot at the "Menu" button.
 //! - A HELP row, a HEADER slot above the rows (an account, a "New" button), a `label` the
 //!   screen reader names the landmark by.
 //! - The USER AREA ([`SidebarUser`]) in the foot, under the help row and above the status slot:
 //!   who is signed in as a label (a name, a short key id), then the settings and "Sign out" as
-//!   icon buttons (`UserSettingsClicked`, `UserSignOutClicked`). A desktop's rail shows one
-//!   account button that opens the sidebar; a phone's rail leaves it to the drawer.
+//!   icon buttons (`UserSettingsClicked`, `UserSignOutClicked`). The rail shows one
+//!   account button that opens the sidebar; a phone's bar leaves it to the drawer.
 //!
 //! Every part is optional and each has its fixed place, top to bottom: the window controls' band,
 //! the header slot, the sections, the tools zone, the help row, the user area, the status slot,
@@ -78,8 +87,8 @@
 //!
 //! The expanded sidebar FOLLOWS the system's text size: a row, a section title and a foot row have a
 //! height that is a FLOOR (28 px, 48 px for a finger), so they grow with their text, and an icon's
-//! box is in `em`. The collapsed rail is CHROME: an 18 px column of 16 px faces (36 pt and 34 pt on a
-//! phone), its glyphs and digits are capped at 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
+//! box is in `em`. The collapsed rail and the phone's bar are CHROME: their glyphs, digits and words are capped at
+//! 1.3 times (`--azul-text-scale-max`, `CHROME_TEXT_SCALE_MAX` in `sidebar_layout.rs`).
 //!
 //! # The surface
 //!
@@ -116,12 +125,13 @@ use super::{
     pointer::window_point,
     roving,
     sidebar_layout::{
-        chrome_text_cap, column_width, controls_height, sidebar_edge, swipe_opens_at, Edge, SidebarColumnWidth,
+        bar_pages, bar_split, chrome_text_cap, column_width, controls_height, press_at_edge, sidebar_edge, swipe_opens_at,
+        BarSplit, ClosedSidebar, Edge, SidebarColumnWidth, BAR_ICON_PX, BAR_SLOT_MAX, BAR_SLOT_MIN, BAR_WORD_PX,
         EXPANDED_WIDTH_DEFAULT_REM, EXPANDED_WIDTH_MAX_PERCENT,
         BUILT_FOR, TOUCH_PLATFORM,
         INDENT_PER_DEPTH, MAX_DEPTH, MAX_QUICK_ACTIONS, MAX_ROWS, MAX_STATUSES, MAX_TOOLS,
         rail_icon_px, rail_status_px, rail_width, PHONE_SCALE,
-        RAIL_BUTTON_DESKTOP, RAIL_BUTTON_PHONE, RAIL_SLOP,
+        RAIL_BUTTON_DESKTOP, RAIL_BUTTON_TOUCH, RAIL_SLOP,
         ROW_HEIGHT_DESKTOP, ROW_HEIGHT_PHONE, STATUS_PIE_PX, TOOLS_MAX_SHARE, TOOL_BUTTON_DESKTOP,
         TOOL_BUTTON_PHONE, TOOL_GLYPH_DESKTOP, TOOL_GLYPH_PHONE,
     },
@@ -204,8 +214,12 @@ pub const SIDEBAR_USER_SIGN_OUT_CLASS: &str = "__azul-native-sidebar-user-sign-o
 pub const SIDEBAR_TOGGLE_CLASS: &str = "__azul-native-sidebar-toggle";
 /// The handle's grab pill.
 pub const SIDEBAR_GRAB_CLASS: &str = "__azul-native-sidebar-grab";
-/// The pill at the inner edge of a phone's rail: it tells that a drag inward opens the sidebar.
-pub const SIDEBAR_RAIL_PILL_CLASS: &str = "__azul-native-sidebar-rail-pill";
+/// The closed sidebar of a phone: the bar at the foot of the window.
+pub const SIDEBAR_BAR_CLASS: &str = "__azul-native-sidebar-bar";
+/// The word of a slot of the bar.
+pub const SIDEBAR_BAR_WORD_CLASS: &str = "__azul-native-sidebar-bar-word";
+/// The dot at the bar's "Menu" button: a status of the sidebar needs attention.
+pub const SIDEBAR_BAR_DOT_CLASS: &str = "__azul-native-sidebar-bar-dot";
 
 /// The dot at the corner of a row's icon (a document's save state, a person's presence), px: on a desktop and on a phone. It is
 /// large enough to carry a small mark of its own ([`dot_glyph`]), so the state does not rest on the colour alone.
@@ -1687,17 +1701,19 @@ impl Sidebar {
         super::sidebar_layout::header_left_pad(self.controls_left, self.column().px)
     }
 
-    /// Left content inset in logical pixels below the tab row on phone form factors (`29.0` for
-    /// rail, `16.0` for handle).
-    ///
-    /// Returns `0.0` when the drawer is expanded or on desktop form factors where the sidebar
-    /// occupies a layout column.
+    /// How far the content below the tab row keeps from the side of a phone's window: `0.0`. A phone's closed sidebar
+    /// is a bar at the foot, so nothing stands beside the content.
     #[must_use]
-    pub fn phone_content_inset(&self) -> f32 {
-        if self.form.is_phone() && self.state != SidebarState::Expanded {
-            self.column().px
-        } else {
-            0.0
+    pub const fn phone_content_inset(&self) -> f32 {
+        0.0
+    }
+
+    /// Where this sidebar stands when it is closed: a strip beside the main view, or a phone's bar at the foot. `None` while it is
+    /// expanded.
+    pub(crate) fn closed(&self) -> Option<ClosedSidebar> {
+        match self.state {
+            SidebarState::Expanded => None,
+            SidebarState::Rail | SidebarState::Handle => Some(ClosedSidebar::of(self.form)),
         }
     }
 
@@ -1817,6 +1833,19 @@ extern "C" fn on_swipe_press(mut data: RefAny, info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
+/// A press anywhere in the window: near the edge the drawer comes from it begins a swipe.
+extern "C" fn on_edge_press(mut data: RefAny, info: CallbackInfo) -> Update {
+    let width = info.get_current_window_state().size.dimensions.width;
+    let Some((x, y)) = window_point(&info) else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = data.downcast_mut::<SwipeRef>().filter(|s| press_at_edge(s.edge, x, width)) {
+        s.anchor = Some((x, y));
+        s.fired = false;
+    }
+    Update::DoNothing
+}
+
 /// The swipe in flight moved: inward by the swipe's length it asks for the drawer (once). The press is a hover event of the rail,
 /// the moves are window-level ones (see `build`): the pointer is over the main view by then, and a finger is delivered to the node
 /// under it only.
@@ -1870,8 +1899,9 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let me = info.get_hit_node();
+    let across = data.downcast_ref::<RowKeyRef>().is_some_and(|part| part.across);
     // Right / Left on a row with children: open or close it
-    if matches!(key, VirtualKeyCode::Left | VirtualKeyCode::Right) {
+    if !across && matches!(key, VirtualKeyCode::Left | VirtualKeyCode::Right) {
         let Some(part) = data.downcast_ref::<RowKeyRef>() else {
             return Update::DoNothing;
         };
@@ -1893,8 +1923,8 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         };
     }
     let step = match key {
-        VirtualKeyCode::Up => roving::Step::Previous,
-        VirtualKeyCode::Down => roving::Step::Next,
+        VirtualKeyCode::Up | VirtualKeyCode::Left => roving::Step::Previous,
+        VirtualKeyCode::Down | VirtualKeyCode::Right => roving::Step::Next,
         VirtualKeyCode::Home => roving::Step::First,
         VirtualKeyCode::End => roving::Step::Last,
         _ => return Update::DoNothing,
@@ -1921,6 +1951,8 @@ struct RowKeyRef {
     event: SidebarEvent,
     has_children: bool,
     expanded: bool,
+    /// Whether the buttons stand side by side (a phone's bar): Left and Right walk them then.
+    across: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1986,7 +2018,7 @@ struct Ctx {
     /// The edge of the window the sidebar stands at (`sidebar_edge`: the one place that decides it).
     edge: Edge,
     state: SidebarState,
-    /// Whether this is the phone's form: its rail is wider and its glyphs larger than a desktop's
+    /// Whether this is the phone's form: the texts, glyphs and gaps of its drawer are larger than a desktop's
     /// (`PHONE_SCALE`).
     phone: bool,
     /// Whether the rows and the rail's slots are finger-sized: the phone's form, or any touch
@@ -1994,6 +2026,8 @@ struct Ctx {
     touch: bool,
     look: &'static SurfaceLook,
     on_event: OptionSidebarOnEvent,
+    /// Where the closed sidebar stands: a strip at the edge or a phone's bar at the foot.
+    closed: ClosedSidebar,
     /// The row the keyboard stop is on: the selected one, else the first.
     stop: usize,
 }
@@ -2039,12 +2073,12 @@ impl Ctx {
 
     /// The width of the rail's column.
     const fn rail_w(&self) -> f32 {
-        rail_width(self.phone)
+        rail_width(self.touch)
     }
 
     /// The size of the glyphs of the rail.
     const fn rail_glyph(&self) -> f32 {
-        rail_icon_px(self.phone)
+        rail_icon_px(self.touch)
     }
 
     /// The dot at the corner of an icon (a document's save state): the rail's and the row's.
@@ -2059,7 +2093,7 @@ impl Ctx {
     /// The height of one slot of the rail.
     const fn slot_h(&self) -> f32 {
         if self.touch {
-            RAIL_BUTTON_PHONE
+            RAIL_BUTTON_TOUCH
         } else {
             RAIL_BUTTON_DESKTOP
         }
@@ -2086,8 +2120,8 @@ fn icon(name: &str, px: f32, color: &str) -> Dom {
     styled(Dom::create_icon(AzString::from(name)), &css)
 }
 
-/// The icon `name` at `px` of the COLLAPSED RAIL, in `color` (empty: the color of its face, so that the face's states change it): chrome, a box of `px + 2` in px (the rail is 18 px
-/// on a desktop and 36 pt on a phone whatever the user's text size is).
+/// The icon `name` at `px` of the COLLAPSED RAIL, in `color` (empty: the color of its face, so that the face's states change it): chrome, a box of `px + 2` in px (the rail keeps its
+/// width whatever the user's text size is).
 fn rail_icon(name: &str, px: f32, color: &str) -> Dom {
     let css = if color.is_empty() {
         format!("font-size: {px}px; width: {}px; flex-shrink: 0; text-align: center; color: inherit;", px + 2.0)
@@ -2214,8 +2248,11 @@ fn levels_with_a_triangle(rows: &[SidebarRow]) -> Vec<bool> {
             open.pop();
         }
         if !open.last().is_some_and(|(at, _)| *at == depth) {
+            // a level inside one with triangles keeps their room as well: a child steps in from its parent and never stands
+            // further out than it
+            let inherited = open.last().is_some_and(|(_, level)| has_triangle[*level]);
             open.push((depth, has_triangle.len()));
-            has_triangle.push(false);
+            has_triangle.push(inherited);
         }
         let level = open.last().map_or(0, |(_, level)| *level);
         has_triangle[level] |= row.has_children;
@@ -2438,6 +2475,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize, triangle_room: bool) -> Do
         },
         has_children: row.has_children,
         expanded: row.expanded,
+        across: false,
     });
     let mut states: Vec<AccessibilityState> = roving::selection_states(row.selected).into_library_owned_vec();
     if row.has_children {
@@ -2509,6 +2547,12 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
     if section.title.as_str().is_empty() {
         return None;
     }
+    // a phone's drawer has 270 px and more for a title in capitals: a long one goes on in a second line there, a desktop's is cut
+    let title_css = if ctx.phone {
+        "flex-grow: 1; min-width: 0px; overflow: hidden; margin: 0px;"
+    } else {
+        "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
+    };
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; flex-shrink: 0; \
          min-height: {}px; margin: {}px {m}px 2px {m}px; padding: 0px {}px; font-size: {}px; font-weight: 700; \
@@ -2516,14 +2560,11 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
         if ctx.phone { 30.0 } else { 24.0 },
         if ctx.phone { 10.0 } else { 14.0 },
         ctx.row_pad(),
-        ctx.u(11.0),
+        if ctx.phone { 14.0 } else { 11.0 },
         ctx.look.quiet,
         m = ctx.row_margin()
     );
-    let mut children: Vec<Dom> = alloc::vec![styled(
-        widget_p_with_text(section.title.clone()),
-        "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
-    )];
+    let mut children: Vec<Dom> = alloc::vec![styled(widget_p_with_text(section.title.clone()), title_css)];
     let mut node;
     if section.collapsible {
         css.push_str(" cursor: pointer;");
@@ -2577,8 +2618,8 @@ fn slop(ctx: &Ctx) -> Dom {
 }
 
 /// The face of a slot of the rail: the column's width less 2 px (one px of room before it and
-/// the column's own hairline after it), a slot tall less its margins. 16 px in a desktop's 18 px
-/// column, 34 pt in a phone's 36 pt one.
+/// the column's own hairline after it), a slot tall less its margins: 16 px in a desktop's 18 px
+/// column.
 fn face_css(ctx: &Ctx) -> String {
     format!(
         "display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; \
@@ -2637,7 +2678,6 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     face_states(ctx, &mut css);
     // the shown row is its icon in the active colour (a row with a colour of its own keeps it)
     let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
-    let name = AzString::from(row.rail_name());
     let glyph = rail_icon(row.icon.as_str(), ctx.rail_glyph(), &tint);
     // a document's state is a small dot at the corner of its icon
     let glyph = if row.has_pie() {
@@ -2645,11 +2685,14 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     } else {
         glyph
     };
-    let face: Vec<Dom> = alloc::vec![glyph, slop(ctx)];
-    let node = styled(
-        Dom::create_div().with_children(DomVec::from_vec(face)),
-        &css,
-    )
+    page_button(ctx, row, index, alloc::vec![glyph, slop(ctx)], &css)
+}
+
+/// The button of a page (a row with an icon) in the closed sidebar, whatever it looks like: `face` in the style `css`, with its name,
+/// its place in the keyboard's round and everything it reports.
+fn page_button(ctx: &Ctx, row: &SidebarRow, index: usize, face: Vec<Dom>, css: &str) -> Dom {
+    let name = AzString::from(row.rail_name());
+    let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), css)
     .with_ids_and_classes(classes(
         SIDEBAR_BUTTON_CLASS,
         &[(row.selected, SIDEBAR_SELECTED_CLASS)],
@@ -2680,6 +2723,7 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         },
         has_children: false,
         expanded: false,
+        across: ctx.closed.is_bar(),
     });
     let mut list = alloc::vec![callback(EventFilter::Hover(HoverEventFilter::Click), click, on_part_click)];
     list.extend(tip_callbacks(&name, true));
@@ -2732,6 +2776,14 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
     if !disabled {
         face.push(slop(ctx));
     }
+    rail_tool(ctx, action, index, face, &css)
+}
+
+/// The button of a tool in the closed sidebar, whatever it looks like: `face` in the style `css`, with its name, its state and what it
+/// reports (a disabled one reports nothing).
+fn rail_tool(ctx: &Ctx, action: &SidebarQuickAction, index: usize, face: Vec<Dom>, css: &str) -> Dom {
+    let disabled = action.state == SidebarQuickState::Disabled;
+    let on = action.state == SidebarQuickState::On;
     let name = action.label.clone();
     let states = match action.state {
         SidebarQuickState::On => alloc::vec![AccessibilityState::CheckedTrue],
@@ -2739,7 +2791,7 @@ fn quick_button(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
         SidebarQuickState::Disabled => alloc::vec![AccessibilityState::Unavailable],
         SidebarQuickState::Plain => Vec::new(),
     };
-    let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
+    let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), css)
         .with_ids_and_classes(classes(
             SIDEBAR_QUICK_BUTTON_CLASS,
             &[(on, SIDEBAR_SELECTED_CLASS)],
@@ -3029,7 +3081,7 @@ fn badge_dom(text: &str, tone: PieTone, px: f32) -> Dom {
 fn status_dom(ctx: &Ctx, status: &SidebarStatus, expanded: bool, theme: OptionUiTheme) -> Dom {
     let spoken = status.spoken();
     let badge = status.shape == SidebarStatusShape::Badge;
-    let mark_px = if expanded { STATUS_PIE_PX } else { rail_status_px(ctx.phone) };
+    let mark_px = if expanded { STATUS_PIE_PX } else { rail_status_px(ctx.touch) };
     let mark = if badge {
         badge_dom(status.text.as_str(), status.tone, mark_px)
     } else {
@@ -3287,6 +3339,203 @@ fn zone_tools(tools: &[SidebarQuickAction]) -> Vec<(usize, &SidebarQuickAction)>
     tools.iter().enumerate().filter(|(_, t)| t.place.in_zone()).collect()
 }
 
+/// The tools a phone's bar shows: the last ones of the rail's (the app puts the most used one last).
+fn bar_tools(tools: &[SidebarQuickAction], shares: BarSplit) -> Vec<(usize, &SidebarQuickAction)> {
+    let mut shown = rail_tools(tools);
+    let left_out = shown.len().saturating_sub(shares.tools);
+    shown.split_off(left_out)
+}
+
+/// The tools zone of a phone's drawer: the zone's own tools and every tool the bar has no slot for, so that each can be reached.
+fn drawer_tools(tools: &[SidebarQuickAction], shares: BarSplit) -> Vec<(usize, &SidebarQuickAction)> {
+    let in_bar: Vec<usize> = bar_tools(tools, shares).into_iter().map(|(index, _)| index).collect();
+    tools.iter().enumerate().filter(|(index, tool)| tool.place.in_zone() || !in_bar.contains(index)).collect()
+}
+
+/// `root` (a closed sidebar) that opens on a swipe inward, by a finger or by a drag of the mouse. The strip follows a press on itself, the
+/// phone's bar a press near the window's edge as well. Without an app to tell there is nothing to follow.
+fn with_swipe(ctx: &Ctx, root: Dom) -> Dom {
+    if ctx.on_event.is_none() {
+        return root;
+    }
+    let swipe = RefAny::new(SwipeRef {
+        on_event: ctx.on_event.clone(),
+        edge: ctx.edge,
+        anchor: None,
+        fired: false,
+    });
+    // the press must land on the sidebar (or at the edge); the moves and the end are followed wherever the pointer goes
+    let mut list = alloc::vec![
+        callback(EventFilter::Hover(HoverEventFilter::MouseDown), swipe.clone(), on_swipe_press),
+        callback(EventFilter::Hover(HoverEventFilter::TouchStart), swipe.clone(), on_swipe_press),
+        callback(EventFilter::Window(WindowEventFilter::MouseMove), swipe.clone(), on_swipe_mouse_move),
+        callback(EventFilter::Window(WindowEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
+        callback(EventFilter::Window(WindowEventFilter::MouseUp), swipe.clone(), on_swipe_end),
+        callback(EventFilter::Window(WindowEventFilter::TouchEnd), swipe.clone(), on_swipe_end),
+        callback(EventFilter::Window(WindowEventFilter::TouchCancel), swipe.clone(), on_swipe_end),
+    ];
+    if ctx.closed.is_bar() {
+        list.push(callback(EventFilter::Window(WindowEventFilter::MouseDown), swipe.clone(), on_edge_press));
+        list.push(callback(EventFilter::Window(WindowEventFilter::TouchStart), swipe, on_edge_press));
+    }
+    on_all(root, list)
+}
+
+// ---- the bar of a phone ----
+
+/// The style of a slot of the bar: an equal share of its width and a finger's height, the icon over the word (beside it in the low bar).
+fn slot_css(ctx: &Ctx, lit: bool) -> String {
+    let (direction, gap, pad) = match ctx.closed {
+        ClosedSidebar::LowBar => ("row", 8, "0px 8px"),
+        ClosedSidebar::Bar | ClosedSidebar::Strip => ("column", 2, "2px"),
+    };
+    format!(
+        "display: flex; flex-direction: {direction}; align-items: center; justify-content: center; gap: {gap}px; \
+         box-sizing: border-box; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: {BAR_SLOT_MIN}px; \
+         max-width: {BAR_SLOT_MAX}px; min-height: {}px; padding: {pad}; position: relative; overflow: hidden; \
+         border-radius: 6px; cursor: pointer; color: {}; font-weight: {}; ",
+        // the bar's hairline is the first of its px
+        ctx.closed.bar_height() - 1.0,
+        if lit { ctx.look.active } else { ctx.look.quiet },
+        if lit { 600 } else { 400 }
+    )
+}
+
+/// The states of a slot of the bar.
+fn slot_states(ctx: &Ctx, css: &mut String) {
+    let _ = write!(
+        css,
+        ":hover {{ color: {a}; }} :active {{ color: {a}; opacity: 0.6; }} \
+         :focus-visible {{ color: {a}; box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
+        a = ctx.look.active
+    );
+}
+
+/// What stands in a slot of the bar: the icon and its word, which is cut where the slot ends.
+fn slot_face(ctx: &Ctx, glyph: Dom, word: AzString) -> Vec<Dom> {
+    let fits = match ctx.closed {
+        ClosedSidebar::LowBar => "min-width: 0px;",
+        ClosedSidebar::Bar | ClosedSidebar::Strip => "width: 100%; text-align: center;",
+    };
+    let word = styled(
+        widget_p_with_text(word),
+        &format!(
+            "{fits} margin: 0px; font-size: {BAR_WORD_PX}px; line-height: 1.2; overflow: hidden; white-space: nowrap; \
+             text-overflow: ellipsis; color: inherit;"
+        ),
+    )
+    .with_ids_and_classes(classes(SIDEBAR_BAR_WORD_CLASS, &[]));
+    alloc::vec![glyph, word]
+}
+
+/// A page of the app in the bar.
+fn bar_page(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
+    let mut css = slot_css(ctx, row.selected);
+    slot_states(ctx, &mut css);
+    let tint = row.tint.as_ref().map_or_default(|c| rgb_css(*c));
+    let glyph = icon(row.icon.as_str(), BAR_ICON_PX, if tint.is_empty() { "inherit" } else { tint.as_str() });
+    // a document's state is a small dot at the corner of its icon
+    let glyph = if row.has_pie() {
+        icon_with_dot(ctx, Some(glyph), BAR_ICON_PX + 2.0, row, None)
+    } else {
+        glyph
+    };
+    page_button(ctx, row, index, slot_face(ctx, glyph, row.label.clone()), &css)
+}
+
+/// A tool of the app in the bar, with its colour under the icon when it has one.
+fn bar_tool(ctx: &Ctx, action: &SidebarQuickAction, index: usize) -> Dom {
+    let mut css = slot_css(ctx, action.state == SidebarQuickState::On);
+    if action.state == SidebarQuickState::Disabled {
+        css.push_str("opacity: 0.4; cursor: default; ");
+    } else {
+        slot_states(ctx, &mut css);
+    }
+    let mut parts: Vec<Dom> = alloc::vec![icon(action.icon.as_str(), BAR_ICON_PX, "inherit")];
+    if let Some(c) = action.swatch.as_ref() {
+        parts.push(styled(
+            Dom::create_div(),
+            &format!(
+                "position: absolute; left: 2px; right: 2px; bottom: -1px; height: 3px; border-radius: 1px; background: {};",
+                rgb_css(*c)
+            ),
+        ));
+    }
+    let glyph = styled(Dom::create_div().with_children(DomVec::from_vec(parts)), "position: relative; flex-shrink: 0;");
+    rail_tool(ctx, action, index, slot_face(ctx, glyph, action.label.clone()), &css)
+}
+
+/// The status of the sidebar that needs attention most, if one does.
+fn status_to_notice(statuses: &[SidebarStatus]) -> Option<&SidebarStatus> {
+    let of = |tone: PieTone| statuses.iter().find(|status| status.tone == tone);
+    of(PieTone::Danger).or_else(|| of(PieTone::Warning))
+}
+
+/// The bar's first button: it opens the drawer, and carries a dot when a status in the drawer needs attention.
+fn bar_menu(ctx: &Ctx, statuses: &[SidebarStatus]) -> Dom {
+    let mut css = slot_css(ctx, false);
+    slot_states(ctx, &mut css);
+    let mut parts: Vec<Dom> = alloc::vec![icon("menu", BAR_ICON_PX, "inherit")];
+    let notice = status_to_notice(statuses);
+    if let Some(status) = notice {
+        parts.push(
+            styled(
+                Dom::create_div(),
+                &format!(
+                    "position: absolute; right: -2px; top: -1px; width: 9px; height: 9px; border-radius: 5px; background: {};",
+                    dot_ink(status.tone)
+                ),
+            )
+            .with_ids_and_classes(classes(SIDEBAR_BAR_DOT_CLASS, &[])),
+        );
+    }
+    let glyph = styled(Dom::create_div().with_children(DomVec::from_vec(parts)), "position: relative; flex-shrink: 0;");
+    let word = AzString::tr("azul-sidebar-menu");
+    let node = styled(Dom::create_div().with_children(DomVec::from_vec(slot_face(ctx, glyph, word.clone()))), &css)
+        .with_ids_and_classes(classes(SIDEBAR_TOGGLE_CLASS, &[]))
+        .with_accessibility_info(AccessibilityInfo {
+            role: AccessibilityRole::PushButton,
+            accessibility_name: azul_css::OptionString::Some(word),
+            description: notice.map(|status| AzString::from(status.spoken())).into(),
+            states: AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Collapsed]),
+            ..Default::default()
+        })
+        .with_tab_index(TabIndex::Auto);
+    let open = event(SidebarEventKind::StateChanged, SidebarState::Expanded);
+    on(node, EventFilter::Hover(HoverEventFilter::Click), ctx.part(open), on_part_click)
+}
+
+/// The closed sidebar of a phone: a bar at the foot of the window, as wide as it is.
+fn bar_dom(
+    ctx: &Ctx,
+    pages: Vec<Dom>,
+    tools: Vec<(usize, &SidebarQuickAction)>,
+    statuses: &[SidebarStatus],
+    label: AzString,
+) -> Dom {
+    let mut slots: Vec<Dom> = alloc::vec![bar_menu(ctx, statuses)];
+    slots.extend(pages);
+    slots.extend(tools.into_iter().map(|(index, tool)| bar_tool(ctx, tool, index)));
+    if ctx.edge == Edge::Right {
+        // the drawer's button stands at the side the drawer comes from
+        slots.rotate_left(1);
+    }
+    let css = format!(
+        "display: flex; flex-direction: row; justify-content: center; align-items: stretch; flex-grow: 0; flex-shrink: 0; \
+         width: 100%; box-sizing: border-box; padding: 0px 4px; overflow: hidden; position: relative; user-select: none; \
+         border-top: 1px solid system:separator; {} {}",
+        ctx.look.root,
+        chrome_text_cap()
+    );
+    let bar = styled(Dom::create_nav().with_children(DomVec::from_vec(slots)), &css)
+        .with_ids_and_classes(classes(
+            SIDEBAR_CLASS,
+            &[(true, SIDEBAR_RAIL_CLASS), (true, SIDEBAR_BAR_CLASS), (ctx.phone, SIDEBAR_PHONE_CLASS)],
+        ))
+        .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Pane));
+    with_swipe(ctx, bar)
+}
+
 /// What the app handed in, held to the limits (with one diagnostic per kind).
 fn limited(mut sections: Vec<SidebarSection>, mut statuses: Vec<SidebarStatus>) -> (Vec<SidebarSection>, Vec<SidebarStatus>) {
     let mut budget = MAX_ROWS;
@@ -3373,12 +3622,13 @@ fn build(sb: Sidebar) -> Dom {
         .map(|(i, _)| i)
         .collect();
     let stop = match state {
-        SidebarState::Rail => {
+        SidebarState::Rail | SidebarState::Handle => {
             selected.filter(|s| rail_rows.contains(s)).or_else(|| rail_rows.first().copied()).unwrap_or(0)
         }
-        _ => selected.unwrap_or(0),
+        SidebarState::Expanded => selected.unwrap_or(0),
     };
     let edge = sidebar_edge(BUILT_FOR);
+    let closed = ClosedSidebar::of(form);
     let ctx = Ctx {
         edge,
         state,
@@ -3386,8 +3636,26 @@ fn build(sb: Sidebar) -> Dom {
         touch: phone || TOUCH_PLATFORM,
         look,
         on_event,
+        closed,
         stop,
     };
+    // what a phone's bar has room for; the drawer shows the tools that are not in it
+    let shares = bar_split(rail_rows.len(), rail_tools(&tools).len());
+
+    // ---- a phone's closed sidebar: the bar at the foot, whatever the app calls the closed state ----
+    if state != SidebarState::Expanded && closed.is_bar() {
+        let open = selected.and_then(|at| rail_rows.iter().position(|row| *row == at));
+        let pages: Vec<Dom> = bar_pages(rail_rows.len(), open, shares.pages)
+            .into_iter()
+            .filter_map(|at| {
+                let index = *rail_rows.get(at)?;
+                let &(si, ri) = flat.get(index)?;
+                Some(bar_page(&ctx, &sections[si].rows.as_ref()[ri], index))
+            })
+            .collect();
+        let bar = bar_dom(&ctx, pages, bar_tools(&tools, shares), &statuses, label);
+        return with_dom_id(bar, &dom_id);
+    }
 
     let state_class = match state {
         SidebarState::Expanded => SIDEBAR_EXPANDED_CLASS,
@@ -3510,10 +3778,9 @@ fn build(sb: Sidebar) -> Dom {
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
                 &format!(
                     "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: {}px; \
-                     width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: {}px 0px;",
+                     width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: 4px 0px;",
                     edge.align_start(),
-                    kept_h,
-                    if phone { 0 } else { 4 }
+                    kept_h
                 ),
             )
             .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
@@ -3537,9 +3804,7 @@ fn build(sb: Sidebar) -> Dom {
             );
         }
         let mut foot: Vec<Dom> = Vec::new();
-        // A phone's rail is the navigation, the view tools and the expand button: help stands in the expanded
-        // sidebar's foot, where a phone has the room for it.
-        if !help.as_str().is_empty() && !phone {
+        if !help.as_str().is_empty() {
             foot.push(rail_foot_button(
                 &ctx,
                 "help",
@@ -3548,9 +3813,8 @@ fn build(sb: Sidebar) -> Dom {
                 event(SidebarEventKind::HelpClicked, state),
             ));
         }
-        // The account button of a desktop's rail opens the sidebar, where the user area has its label and its buttons;
-        // a phone's rail leaves it out as it leaves help out: the drawer has the room.
-        if !user.is_empty() && !phone {
+        // The account button opens the sidebar, where the user area has its label and its buttons.
+        if !user.is_empty() {
             foot.push(rail_foot_button(
                 &ctx,
                 user.icon_name(),
@@ -3573,61 +3837,22 @@ fn build(sb: Sidebar) -> Dom {
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(foot)),
                 &format!(
-                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; margin-top: {}px; \
-                     width: {group_w}px; padding: 0px 0px {}px 0px;",
-                    edge.align_start(),
-                    if phone { 0 } else { 8 },
-                    if phone { 0 } else { 6 }
+                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; margin-top: 8px; \
+                     width: {group_w}px; padding: 0px 0px 6px 0px;",
+                    edge.align_start()
                 ),
             )
             .with_ids_and_classes(classes(SIDEBAR_FOOT_CLASS, &[])),
         );
         // the free height of the window is under the expand button, not over it
         kids.push(styled(Dom::create_div(), "flex-grow: 1; flex-shrink: 1; min-height: 0px;"));
-        if phone {
-            // a pill 4 wide and 36 tall, centred on the rail's inner edge and 2 inside it
-            kids.push(
-                styled(
-                    Dom::create_div(),
-                    &format!(
-                        "position: absolute; top: 50%; margin-top: -18px; {}: 2px; width: 4px; height: 36px; \
-                         border-radius: 2px; background: system:separator;",
-                        edge.inward_offset()
-                    ),
-                )
-                .with_ids_and_classes(classes(SIDEBAR_RAIL_PILL_CLASS, &[])),
-            );
-        }
-        let swipe_on = ctx.on_event.is_some();
-        let swipe = RefAny::new(SwipeRef {
-            on_event: ctx.on_event,
-            edge,
-            anchor: None,
-            fired: false,
-        });
-        let mut root = with_dom_id(
+        let root = with_dom_id(
             styled(Dom::create_nav().with_children(DomVec::from_vec(kids)), &root_css)
                 .with_ids_and_classes(root_classes)
                 .with_accessibility_info(landmark),
             &dom_id,
         );
-        // a swipe inward from the rail opens the drawer, by a finger or by a drag of the mouse
-        if swipe_on {
-            root = on_all(
-                root,
-                alloc::vec![
-                    // the press must land on the rail; the moves and the end are followed wherever the pointer goes
-                    callback(EventFilter::Hover(HoverEventFilter::MouseDown), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Hover(HoverEventFilter::TouchStart), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Window(WindowEventFilter::MouseMove), swipe.clone(), on_swipe_mouse_move),
-                    callback(EventFilter::Window(WindowEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
-                    callback(EventFilter::Window(WindowEventFilter::MouseUp), swipe.clone(), on_swipe_end),
-                    callback(EventFilter::Window(WindowEventFilter::TouchEnd), swipe.clone(), on_swipe_end),
-                    callback(EventFilter::Window(WindowEventFilter::TouchCancel), swipe, on_swipe_end),
-                ],
-            );
-        }
-        return root;
+        return with_swipe(&ctx, root);
     }
 
     // ---- the expanded sidebar ----
@@ -3660,7 +3885,7 @@ fn build(sb: Sidebar) -> Dom {
     );
 
     // ---- the tools zone: the bottom-aligned half, the app's buttons in groups ----
-    let zone = zone_tools(&tools);
+    let zone = if closed.is_bar() { drawer_tools(&tools, shares) } else { zone_tools(&tools) };
     if !zone.is_empty() {
         kids.push(rule("width: calc(100% - 20px);"));
         kids.push(tools_zone(&ctx, &zone, closed_groups));

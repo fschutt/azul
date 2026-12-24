@@ -349,8 +349,8 @@ fn a_tree_row_has_a_disclosure_triangle_that_asks_for_the_other_state() {
     assert!(ev.expand, "Archive is closed, so a click asks to open it");
 }
 
-/// "Archive" with its triangle and its brothers without one have their icons under each other; the rows below
-/// it are a level of their own, and a list without a triangle stands where it stood.
+/// "Archive" with its triangle and its brothers without one have their icons under each other, the rows below
+/// it step in from it, and a list without a triangle stands where it stood.
 #[test]
 fn the_rows_beside_a_triangle_keep_its_room() {
     let row = |name: &str, depth: usize, parent: bool| {
@@ -364,7 +364,7 @@ fn the_rows_beside_a_triangle_keep_its_room() {
         row("Code", 1, false),
         row("Shared", 0, false),
     ];
-    assert_eq!(levels_with_a_triangle(&rows), [true, true, false, true, true]);
+    assert_eq!(levels_with_a_triangle(&rows), [true; 5], "a row under one with a triangle never stands further out than it");
     assert_eq!(levels_with_a_triangle(&[row("Inbox", 0, false), row("Drafts", 0, false)]), [false, false]);
     let mut section = SidebarSection::create(AzString::from("S"));
     for row in rows {
@@ -376,7 +376,7 @@ fn the_rows_beside_a_triangle_keep_its_room() {
         .with_form(FormFactor::Desktop)
         .dom();
     assert_eq!(all(&dom, SIDEBAR_DISCLOSURE_CLASS).len(), 2);
-    assert_eq!(all(&dom, SIDEBAR_DISCLOSURE_ROOM_CLASS).len(), 2, "Code and Shared, not 2025");
+    assert_eq!(all(&dom, SIDEBAR_DISCLOSURE_ROOM_CLASS).len(), 3, "2025, Code and Shared");
 }
 
 #[test]
@@ -601,11 +601,11 @@ fn the_handle_column_is_16_px() {
 // ---- form factor, window controls, surface ----
 
 #[test]
-fn the_phone_drawer_is_a_share_of_the_frame_and_the_phone_rail_is_48_the_desktops_18() {
+fn the_phone_drawer_is_a_share_of_the_frame_its_bar_takes_no_width_and_the_desktops_rail_is_18() {
     let drawer = mail().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).column();
     assert!((drawer.percent - 76.0).abs() < 0.001 && (drawer.max_px - 360.0).abs() < 0.001);
     let rail = mail().with_form(FormFactor::Phone).with_state(SidebarState::Rail).column();
-    assert!((rail.px - 48.0).abs() < 0.001);
+    assert!(rail.px.abs() < 0.001);
     let desktop = mail().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).column();
     assert!((desktop.px - 18.0).abs() < 0.001);
     let dom = mail().with_form(FormFactor::Phone).dom();
@@ -621,6 +621,7 @@ fn a_phone_row_is_a_finger_tall_and_a_desktop_row_is_not() {
         touch: true,
         look: SidebarSurface::Theme.look(),
         on_event: OptionSidebarOnEvent::None,
+        closed: ClosedSidebar::Bar,
         stop: 0,
     };
     assert!((phone.row_h() - 44.0).abs() < 0.001 && (phone.slot_h() - 48.0).abs() < 0.001);
@@ -1144,21 +1145,67 @@ fn width_px(dom: &Dom) -> Option<f32> {
     root_width(dom).and_then(|(metric, px)| (metric == SizeMetric::Px).then_some(px))
 }
 
+/// The words of the bar's slots, first to last.
+fn bar_words(dom: &Dom) -> Vec<String> {
+    all(dom, SIDEBAR_BAR_WORD_CLASS).into_iter().map(text_of).collect()
+}
+
+fn phone_bar(sidebar: Sidebar) -> Dom {
+    sidebar.with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom()
+}
+
 #[test]
-fn a_phones_rail_is_48_wide_with_22_pt_glyphs_and_keeps_its_48_pt_slots() {
-    let dom = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
-    assert!((width_px(&dom).expect("the rail's width") - 48.0).abs() < 0.001);
-    for class in [SIDEBAR_LIST_CLASS, SIDEBAR_QUICK_CLASS, SIDEBAR_FOOT_CLASS] {
-        let group = first(&dom, class).expect("a group");
-        assert!((width_px(group).expect("a width") - (48.0 + 18.0)).abs() < 0.001, "{class}: the rail and its slop");
+fn a_phones_bar_has_an_icon_and_a_word_in_each_slot_and_no_strip() {
+    let dom = phone_bar(writer());
+    assert!(has_class(&dom, SIDEBAR_BAR_CLASS) && has_class(&dom, SIDEBAR_RAIL_CLASS));
+    // two of the pages (the open one in the second slot) and the two last tools, the most used ones
+    let words = bar_words(&dom);
+    assert_eq!(words.len(), 5, "{words:?}");
+    assert_eq!(words[1..], ["All", "Inbox", "Italic", "Undo"], "the first page, the open one and the tools");
+    let kids = dom.children.as_ref();
+    assert!(has_class(&kids[0], SIDEBAR_TOGGLE_CLASS), "the drawer's button is the first");
+    for slot in kids {
+        let least = slot.root.style.iter_inline_properties().any(|(p, _)| {
+            matches!(p, CssProperty::MinWidth(v) if v.get_property().is_some_and(|w| w.inner.number.get() >= 44.0))
+        });
+        assert!(least, "a slot is a finger wide");
     }
-    for class in [SIDEBAR_BUTTON_CLASS, SIDEBAR_QUICK_BUTTON_CLASS] {
-        for button in all(&dom, class) {
-            assert!((width_px(button).expect("a face") - 46.0).abs() < 0.001, "{class}: the column less 2");
-            let glyph = button.children.as_ref().first().expect("the glyph");
-            assert!((font_px(glyph).expect("a glyph size") - 22.0).abs() < 0.001, "{class}: 22 pt glyphs");
-        }
+    for class in [SIDEBAR_LIST_CLASS, SIDEBAR_QUICK_CLASS, SIDEBAR_FOOT_CLASS, SIDEBAR_SLOP_CLASS] {
+        assert!(first(&dom, class).is_none(), "{class} is the strip's");
     }
+    // the handle of a desktop is the bar as well
+    let handle = writer().with_form(FormFactor::Phone).with_state(SidebarState::Handle).dom();
+    assert!(has_class(&handle, SIDEBAR_BAR_CLASS));
+}
+
+#[test]
+fn the_bars_first_button_asks_for_the_drawer_and_a_page_reports_its_row() {
+    let dom = phone_bar(mail());
+    let menu = click_event(first(&dom, SIDEBAR_TOGGLE_CLASS).expect("the menu")).expect("it reports");
+    assert_eq!((menu.kind, menu.state), (SidebarEventKind::StateChanged, SidebarState::Expanded));
+    let pages = all(&dom, SIDEBAR_BUTTON_CLASS);
+    let inbox = click_event(pages[2]).expect("a page reports");
+    assert_eq!((inbox.kind, inbox.index, inbox.tag), (SidebarEventKind::RowClicked, 2, 3));
+    assert_eq!(pages.len(), 4, "without a tool the pages have every slot");
+}
+
+#[test]
+fn a_status_that_needs_attention_is_a_dot_at_the_menu() {
+    let of = |tone| SidebarStatus::badge(AzString::from("Sync"), AzString::from("2"), tone);
+    assert!(first(&phone_bar(mail()), SIDEBAR_BAR_DOT_CLASS).is_none());
+    assert!(first(&phone_bar(mail().with_status(of(PieTone::Good))), SIDEBAR_BAR_DOT_CLASS).is_none());
+    assert!(first(&phone_bar(mail().with_status(of(PieTone::Warning))), SIDEBAR_BAR_DOT_CLASS).is_some());
+    let both = [of(PieTone::Warning), of(PieTone::Danger)];
+    assert_eq!(status_to_notice(&both).map(|status| status.tone), Some(PieTone::Danger), "the worst one");
+}
+
+#[test]
+fn a_tool_the_bar_has_no_slot_for_stands_in_the_drawer() {
+    let drawer = writer().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
+    let names: Vec<String> = all(&drawer, SIDEBAR_TOOL_BUTTON_CLASS).into_iter().map(name_of).collect();
+    assert_eq!(names, ["Font colour", "Bold"], "Italic and Undo are in the bar");
+    let desktop = writer().with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
+    assert!(first(&desktop, SIDEBAR_TOOL_BUTTON_CLASS).is_none(), "a desktop's rail holds them all");
 }
 
 #[test]
@@ -1769,30 +1816,17 @@ fn flex_grow_of(dom: &Dom) -> Option<f32> {
 
 #[test]
 fn the_expand_button_of_the_rail_stands_under_the_tools_not_at_the_window_foot() {
-    for form in [FormFactor::Desktop, FormFactor::Phone] {
-        let dom = writer().with_form(form).with_state(SidebarState::Rail).dom();
-        let list = first(&dom, SIDEBAR_LIST_CLASS).expect("the navigation list");
-        assert_ne!(flex_grow_of(list), Some(1.0), "the list does not push the foot down ({form:?})");
-        let kids: Vec<&Dom> = dom.children.as_ref().iter().collect();
-        let foot = kids.iter().position(|k| has_class(k, SIDEBAR_FOOT_CLASS)).expect("the foot");
-        assert_eq!(
-            flex_grow_of(kids[foot + 1]),
-            Some(1.0),
-            "the free height is under the foot ({form:?}): {:?}",
-            kids[foot + 1].root.style
-        );
-    }
-}
-
-#[test]
-fn a_phones_rail_shows_a_pill_at_its_inner_edge_and_a_desktops_does_not() {
-    let phone = writer().with_form(FormFactor::Phone).with_state(SidebarState::Rail).dom();
-    let pill = first(&phone, SIDEBAR_RAIL_PILL_CLASS).expect("the pill that tells a drag inward opens the sidebar");
-    assert!((width_px(pill).expect("a width") - 4.0).abs() < 0.001);
-    let desktop = writer().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).dom();
-    assert!(first(&desktop, SIDEBAR_RAIL_PILL_CLASS).is_none(), "a desktop's rail has none");
-    let drawer = writer().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
-    assert!(first(&drawer, SIDEBAR_RAIL_PILL_CLASS).is_none(), "an open drawer has none");
+    let dom = writer().with_form(FormFactor::Desktop).with_state(SidebarState::Rail).dom();
+    let list = first(&dom, SIDEBAR_LIST_CLASS).expect("the navigation list");
+    assert_ne!(flex_grow_of(list), Some(1.0), "the list does not push the foot down");
+    let kids: Vec<&Dom> = dom.children.as_ref().iter().collect();
+    let foot = kids.iter().position(|k| has_class(k, SIDEBAR_FOOT_CLASS)).expect("the foot");
+    assert_eq!(
+        flex_grow_of(kids[foot + 1]),
+        Some(1.0),
+        "the free height is under the foot: {:?}",
+        kids[foot + 1].root.style
+    );
 }
 
 /// The node that holds the text `label` as its own child.

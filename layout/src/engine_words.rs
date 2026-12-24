@@ -41,8 +41,9 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     // the ribbon's chevron of a locked reveal: the band that opens on a hover stays open, or closes again
     ("azul-ribbon-reveal-close", "Close the tab content", "Tab-Inhalt schlie\u{00DF}en"),
     ("azul-ribbon-reveal-keep", "Keep the tab content open", "Tab-Inhalt offen halten"),
-    // the sidebar and its rail
+    // the sidebar, its rail and a phone's bar
     ("azul-sidebar-label", "Sidebar", "Seitenleiste"),
+    ("azul-sidebar-menu", "Menu", "Men\u{00FC}"),
     ("azul-sidebar-show", "Show the sidebar", "Seitenleiste einblenden"),
     ("azul-sidebar-expand", "Expand the sidebar", "Seitenleiste ausklappen"),
     ("azul-sidebar-collapse", "Collapse sidebar", "Seitenleiste einklappen"),

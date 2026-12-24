@@ -27,11 +27,8 @@ use crate::{
     commands,
     editor::Editor,
     ids, nav,
-    quick::{next_view, Quick, SHOW_QUICK, TOOLS},
+    quick::{next_view, Quick, SHOW_QUICK},
 };
-
-/// How many buttons of the sidebar stay at any height of a phone's window: the app's own six, Undo and Redo.
-const OWN_QUICK: usize = TOOLS + 2;
 
 /// The icon of an open deck's row: with `azul-appkit/haiku-icons`, flora draws a picture frame for it.
 const DECK_ICON: &str = "slideshow";
@@ -63,7 +60,7 @@ fn plan(st: &AppState) -> Plan {
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(st, app), OWN_QUICK, st.phone, "AzShow", &st.rail_note, info);
+    let sidebar = build(st, app);
     azul_appkit::frame::sidebar_in_window(sidebar, info)
 }
 

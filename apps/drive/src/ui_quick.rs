@@ -131,7 +131,13 @@ pub(crate) fn name_of(quick: Quick, why: Option<&str>) -> String {
 
 /// The strip as the widget takes it.
 pub(crate) fn buttons(s: &DriveState) -> Vec<SidebarQuickAction> {
-    specs(&whys(s))
+    // The bar at the foot of a phone has room for the last two, with their names under them: Search, which always runs, and New folder.
+    let bar = s.phone || crate::ui_frame::touch_platform();
+    let mut specs = specs(&whys(s));
+    if bar {
+        specs[..ORDER.len() - 1].rotate_left(1);
+    }
+    specs
         .into_iter()
         .map(|(quick, why)| {
             let state = if why.is_some() {
@@ -140,7 +146,7 @@ pub(crate) fn buttons(s: &DriveState) -> Vec<SidebarQuickAction> {
                 SidebarQuickState::Plain
             };
             SidebarQuickAction::create(
-                AzString::from(name_of(quick, why.as_deref())),
+                AzString::from(name_of(quick, why.as_deref().filter(|_| !bar))),
                 AzString::from(quick.icon()),
             )
             .with_tag(quick.tag())
