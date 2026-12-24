@@ -17,11 +17,12 @@ use azul_layout::{
         hover::InputPointId,
         scroll_state::{ScrollbarComponent, ScrollbarHit},
     },
+    placement::{ViewOrigin, ViewSpace},
     solver3::display_list::DisplayList,
     window::LayoutWindow,
     window_state::FullWindowState,
 };
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
 use objc2_foundation::NSPoint;
 
 use super::{super::common::debug_server::LogCategory, MacOSWindow};
@@ -67,10 +68,18 @@ fn button_to_flags(button: MouseButton) -> u8 {
     }
 }
 
-/// Converts macOS bottom-left window coordinates to Azul top-left logical coordinates.
-#[inline]
-pub(super) fn macos_to_azul_coords(location: NSPoint, window_height: f32) -> LogicalPosition {
-    LogicalPosition::new(location.x as f32, window_height - location.y as f32)
+/// The coordinates of `view` as they are now: the bridge between its points and the content's.
+pub(super) fn space_of(view: &NSView) -> ViewSpace {
+    let bounds = view.bounds();
+    ViewSpace {
+        origin: [bounds.origin.x, bounds.origin.y],
+        height: bounds.size.height,
+        counts_from: if view.isFlipped() {
+            ViewOrigin::TopLeft
+        } else {
+            ViewOrigin::BottomLeft
+        },
+    }
 }
 
 /// Maps `NSEvent` scroll/momentum phase to [`azul_core::events::ScrollPhase`].
@@ -111,6 +120,32 @@ pub enum EventProcessResult {
 }
 
 impl MacOSWindow {
+    /// The view the window's content is drawn in: the GPU's or the CPU's.
+    pub(super) fn render_view(&self) -> Option<&NSView> {
+        if let Some(view) = self.gl_view.as_ref() {
+            let view: &NSView = &**view;
+            return Some(view);
+        }
+        let view: &NSView = &**self.cpu_view.as_ref()?;
+        Some(view)
+    }
+
+    /// Where `in_window` (a point of `NSWindow`, as events and drags name it) is in the content.
+    ///
+    /// The view is asked, not the size the content was last laid out for: during a resize, and
+    /// with a title bar that came or went, the two differ, and a click would hit what is above or
+    /// below the pointer.
+    pub(super) fn content_point(&self, in_window: NSPoint) -> LogicalPosition {
+        match self.render_view() {
+            Some(view) => {
+                let point = view.convertPoint_fromView(in_window, None);
+                space_of(view).window_point([point.x, point.y])
+            }
+            // No view, nothing drawn: no point is anywhere in it.
+            None => LogicalPosition::new(in_window.x as f32, in_window.y as f32),
+        }
+    }
+
     /// Convert ProcessEventResult to platform-specific EventProcessResult
     #[inline]
     fn convert_process_result(result: azul_core::events::ProcessEventResult) -> EventProcessResult {
@@ -158,9 +193,7 @@ impl MacOSWindow {
         event: &NSEvent,
         button: MouseButton,
     ) -> EventProcessResult {
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
 
         // A press on azul's own content (a `WKWebView` takes its own) gives
         // the keyboard back to the render view if a web view held it.
@@ -207,18 +240,14 @@ impl MacOSWindow {
 
     /// Process a mouse button up event.
     pub fn handle_mouse_up(&mut self, event: &NSEvent, button: MouseButton) -> EventProcessResult {
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
         self.release_button(position, button, Some(event))
     }
 
     /// Releases `button` at the current cursor location when a native menu tracking loop consumed
     /// the OS mouse-up event.
     pub fn release_button_taken_by_menu(&mut self, button: MouseButton) -> EventProcessResult {
-        let location = self.window.mouseLocationOutsideOfEventStream();
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(self.window.mouseLocationOutsideOfEventStream());
         self.release_button(position, button, None)
     }
 
@@ -399,9 +428,7 @@ impl MacOSWindow {
     /// cursor movement.
     pub fn handle_tablet_point(&mut self, event: &NSEvent) -> EventProcessResult {
         use objc2_app_kit::NSEventButtonMask;
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
         self.snapshot_window_state_baseline("macos.handle_tablet_point");
         let in_contact = self.common.current_window_state().mouse_state.left_down
             || unsafe { event.buttonMask() }.contains(NSEventButtonMask::PenTip);
@@ -412,9 +439,7 @@ impl MacOSWindow {
 
     /// Process a mouse move event.
     pub fn handle_mouse_move(&mut self, event: &NSEvent) -> EventProcessResult {
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
 
         // A held scrollbar thumb takes the move (not part of the normal event
         // system); the shared helper records the cursor and swallows the delta.
@@ -478,9 +503,7 @@ impl MacOSWindow {
 
     /// Process mouse entered window event.
     pub fn handle_mouse_entered(&mut self, event: &NSEvent) -> EventProcessResult {
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
 
         // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_entered");
@@ -498,9 +521,7 @@ impl MacOSWindow {
 
     /// Process mouse exited window event.
     pub fn handle_mouse_exited(&mut self, event: &NSEvent) -> EventProcessResult {
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
 
         // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_mouse_exited");
@@ -577,9 +598,7 @@ impl MacOSWindow {
         let delta_x = discrete_scroll_delta_to_pixels(raw_delta_x, has_precise);
         let delta_y = discrete_scroll_delta_to_pixels(raw_delta_y, has_precise);
 
-        let location = unsafe { event.locationInWindow() };
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let position = macos_to_azul_coords(location, window_height);
+        let position = self.content_point(unsafe { event.locationInWindow() });
 
         // Snapshot previous state before mutating window state.
         self.snapshot_window_state_baseline("macos.handle_scroll_wheel");
@@ -1495,7 +1514,7 @@ impl MacOSWindow {
         anchor: Option<azul_core::geom::LogicalRect>,
     ) {
         use objc2_app_kit::NSMenu;
-        use objc2_foundation::{MainThreadMarker, NSPoint};
+        use objc2_foundation::MainThreadMarker;
 
         let mtm = match MainThreadMarker::new() {
             Some(m) => m,
@@ -1518,26 +1537,10 @@ impl MacOSWindow {
         // Build menu items recursively from Azul menu structure
         Self::recursive_build_nsmenu(&ns_menu, menu.items.as_slice(), &mtm, &mut self.menu_state);
 
-        // Convert top-left Azul logical coordinates to bottom-left NSView coordinates for popUpMenu.
-        let window_height = self.common.current_window_state().size.dimensions.height;
-        let view_point = NSPoint {
-            x: position.x as f64,
-            y: (window_height - position.y) as f64,
-        };
-
         // Retain the view: the pending menu outlives this `&mut self` borrow by
         // design, so it cannot hold a reference back into `self`.
         use objc2::Message;
-        let view: Option<objc2::rc::Retained<objc2_app_kit::NSView>> =
-            if let Some(ref gl_view) = self.gl_view {
-                let v: &objc2_app_kit::NSView = &**gl_view;
-                Some(v.retain())
-            } else {
-                self.cpu_view.as_ref().map(|cpu_view| {
-                    let v: &objc2_app_kit::NSView = &**cpu_view;
-                    v.retain()
-                })
-            };
+        let view = self.render_view().map(|view| view.retain());
 
         if let Some(view) = view {
             log_debug!(
@@ -1551,7 +1554,7 @@ impl MacOSWindow {
             self.pending_context_menu = Some(super::PendingContextMenu {
                 menu: ns_menu,
                 view,
-                location: view_point,
+                position,
             });
         }
     }

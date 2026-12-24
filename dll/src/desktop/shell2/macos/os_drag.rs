@@ -13,10 +13,7 @@ use objc2::{rc::Retained, runtime::ProtocolObject, AnyThread};
 use objc2_app_kit::{NSDragOperation, NSDraggingItem, NSEvent, NSImage, NSWorkspace};
 use objc2_foundation::{ns_string, NSArray, NSPoint, NSRect, NSSize, NSString};
 
-use super::{
-    events::{self, EventProcessResult},
-    MacOSWindow,
-};
+use super::{events::EventProcessResult, MacOSWindow};
 use crate::desktop::shell2::common::clipboard::{
     clipboard_content_to_payload, drag_data_to_clipboard_content,
 };
@@ -34,7 +31,7 @@ impl MacOSWindow {
         }
         let size = self.common.current_window_state().size.dimensions;
         let location = event.locationInWindow();
-        let position = events::macos_to_azul_coords(location, size.height);
+        let position = self.content_point(location);
         let inside = position.x >= 0.0
             && position.y >= 0.0
             && position.x <= size.width
@@ -163,8 +160,7 @@ impl MacOSWindow {
         // The release AppKit kept, where the pointer is now (outside the
         // window, or back over it after a refused drop).
         let location = self.window.mouseLocationOutsideOfEventStream();
-        let height = self.common.current_window_state().size.dimensions.height;
-        let position = events::macos_to_azul_coords(location, height);
+        let position = self.content_point(location);
         self.release_button(position, MouseButton::Left, None)
     }
 }

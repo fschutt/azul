@@ -1110,16 +1110,10 @@ mod view_handlers {
         if let Some(window_ptr) = window_ptr {
             unsafe {
                 let macos_window = &mut *(window_ptr as *mut MacOSWindow);
-                // `draggingLocation` is the live pointer coordinate during an OS drag
-                // (bottom-left window origin; flip Y to match mouse handlers).
+                // `draggingLocation` is the live pointer coordinate during an OS drag, a point of
+                // the window like a mouse event's.
                 let location = info.draggingLocation();
-                let window_height = macos_window
-                    .common
-                    .current_window_state()
-                    .size
-                    .dimensions
-                    .height;
-                let position = events::macos_to_azul_coords(location, window_height);
+                let position = macos_window.content_point(location);
                 let result = macos_window.handle_file_drag_entered(position, paths);
                 route_result(macos_window, result);
                 macos_window.sync_window_state();
@@ -1154,13 +1148,7 @@ mod view_handlers {
             unsafe {
                 let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                 let location = info.draggingLocation();
-                let window_height = macos_window
-                    .common
-                    .current_window_state()
-                    .size
-                    .dimensions
-                    .height;
-                let position = events::macos_to_azul_coords(location, window_height);
+                let position = macos_window.content_point(location);
                 let result = macos_window.handle_file_drop(position, paths);
                 route_result(macos_window, result);
                 macos_window.sync_window_state();
@@ -4802,8 +4790,8 @@ fn put_render_view_into(window: &NSWindow, view: &NSView) {
 pub(crate) struct PendingContextMenu {
     menu: Retained<NSMenu>,
     view: Retained<NSView>,
-    /// Pop-up point in the view's bottom-left coordinate system.
-    location: NSPoint,
+    /// Where it opens, logical px of the window's content.
+    position: azul_core::geom::LogicalPosition,
 }
 
 /// Applies an OS-reported frame transition (minimize, restore, fullscreen) in lockstep with
@@ -5272,12 +5260,14 @@ unsafe fn ime_first_rect_for_character_range(
 
 /// Presents a [`PendingContextMenu`] synchronously; callers must drop all `&mut MacOSWindow` borrows first.
 pub(crate) fn present_pending_context_menu(pending: &PendingContextMenu) {
+    // The point is turned here, not when the menu was queued: the view may have another size now.
+    let [x, y] = events::space_of(&pending.view).view_point(pending.position);
     MENUS_TRACKING.with(|n| n.set(n.get() + 1));
     // Typed binding matches the `BOOL` return signature (`msg_send!` void mismatch panics in debug);
     // activation is delivered via item target/action.
     let _selected: bool = pending.menu.popUpMenuPositioningItem_atLocation_inView(
         None,
-        pending.location,
+        NSPoint::new(x, y),
         Some(&*pending.view),
     );
     MENUS_TRACKING.with(|n| n.set(n.get() - 1));
