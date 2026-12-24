@@ -4,7 +4,7 @@ The Overview answers two questions: what do I do next, and how does it all stand
 
 ## The one question of a new account
 
-A new account is asked one question in the place of the Overview: "Who are you?" Four big rows
+A new account is asked one question in the place of the Overview: "What describes you best?" Four big rows
 answer it: "I have a shop or a business", "I work with a team", "I build websites and software",
 "I'm an experienced user". Below them stands "Join team", for whoever was invited. The answer is
 saved in the workspace (`azworkspace_core::who::Who`) and changed at any time in Settings >

@@ -32,11 +32,11 @@ const fn icon(who: Who) -> &'static str {
 /// The key of the words of an answer.
 const fn words(who: Who) -> &'static str {
     match who {
-        Who::NotSaid => "azworkspace-who-title",
-        Who::Business => "azworkspace-who-business",
-        Who::Team => "azworkspace-who-team",
-        Who::Builder => "azworkspace-who-builder",
-        Who::Experienced => "azworkspace-who-experienced",
+        Who::NotSaid => "azworkspace-you-title",
+        Who::Business => "azworkspace-you-business",
+        Who::Team => "azworkspace-you-team",
+        Who::Builder => "azworkspace-you-builder",
+        Who::Experienced => "azworkspace-you-experienced",
     }
 }
 
@@ -46,7 +46,7 @@ pub(crate) fn question(app: &RefAny) -> Dom {
     let mut rows: Vec<Dom> = answers.collect();
     rows.push(pieces::block("height: 12px; flex-shrink: 0;", pieces::text("")));
     rows.push(choice(app, Step::Join.icon(), &t(Step::Join.title()), "workspace-start-join", Act::Start(Step::Join)));
-    let title = pieces::block("font-size: 22px; font-weight: bold;", pieces::text(t("azworkspace-who-title"))).with_id("workspace-who-title");
+    let title = pieces::block("font-size: 22px; font-weight: bold;", pieces::text(t("azworkspace-you-title"))).with_id("workspace-who-title");
     frame_page("workspace-page-who", vec![title, pieces::column("gap: 10px; width: 100%; max-width: 560px;", rows).with_id("workspace-who")])
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Dom {
     let at = choices.iter().position(|who| *who == now).unwrap_or(0);
     DropDown::create(StringVec::from(names))
         .with_selected(at)
-        .with_accessibility_name(AzString::from(t("azworkspace-who-title")))
+        .with_accessibility_name(AzString::from(t("azworkspace-you-title")))
         .with_on_choice_change(RefAny::new(ChoiceRef { app: app.clone(), choices }), on_choice as DropDownOnChoiceChangeCallbackType)
         .dom()
         .with_id("workspace-who-setting")

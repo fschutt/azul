@@ -31,7 +31,7 @@ fn page_of(id: &str, children: Vec<Dom>) -> Dom {
 /// Sign out is in the sidebar's user area, on every page.
 fn services(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
-    let mut rows = vec![heading(&t("azworkspace-who-title")), card("workspace-services-who", vec![crate::ws_who::setting(ws, app)])];
+    let mut rows = vec![heading(&t("azworkspace-you-title")), card("workspace-services-who", vec![crate::ws_who::setting(ws, app)])];
     let account = crate::ws_accounts::setting(ws, app);
     if !account.is_empty() {
         rows.push(heading(&t("azworkspace-account-title")));
