@@ -269,7 +269,7 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     let registered = seen.entries.iter().find(|e| e.item.kind == RefKind::MailApp && e.person.as_deref() == Some(who)).expect("the app names its contact").item.clone();
 
     let items = [Ref::new(RefKind::Mailbox, who, ""), Ref::new(RefKind::AppPassword, foreign_id.as_str(), ""), registered];
-    let taken = mail.access().take(who, &items, true).unwrap();
+    let taken = mail.access().take(Some(who), &items, true).unwrap();
     assert!(taken.left.is_empty() && taken.gone.len() == 3, "{taken:?}");
     let refused = |when: &str| {
         for (what, code) in [
@@ -295,8 +295,8 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     jmap("admin", "admin-test-password-0001", json!([["x:Account/set", {"update": {mine.as_str(): {"credentials": {"0": {"@type": "Password", "secret": "for-the-successor-1"}}}}}, "0"]]));
     assert_eq!(push("for-the-successor-1"), 0, "no push after the lock");
     // twice is the same as once
-    assert!(mail.access().take(who, &items, true).unwrap().left.is_empty());
-    let mark = mail.access().take(who, &items, true).unwrap().marks.into_iter().find(|(a, _)| a == who).unwrap().1;
+    assert!(mail.access().take(Some(who), &items, true).unwrap().left.is_empty());
+    let mark = mail.access().take(Some(who), &items, true).unwrap().marks.into_iter().find(|(a, _)| a == who).unwrap().1;
 
     // the successor's password does not disturb the mark
     jmap("admin", "admin-test-password-0001", json!([["x:Account/set", {"update": {mine.as_str(): {"credentials": {"0": {"@type": "Password", "secret": "for-the-successor-2"}}}}}, "0"]]));
@@ -313,7 +313,7 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     let seen = mail.access().look().unwrap();
     assert_ne!(label(&seen), mark, "the old copy has no mark");
     assert!(seen.entries.iter().any(|e| e.item.id == foreign_id));
-    assert!(mail.access().take(who, &items, true).unwrap().left.is_empty());
+    assert!(mail.access().take(Some(who), &items, true).unwrap().left.is_empty());
     refused("after the old copy came back");
 }
 

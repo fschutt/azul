@@ -17,6 +17,8 @@ struct World {
     places: Vec<Place>,
     limits: Limits,
     now: u64,
+    /// The people of the sample, also those who left since: the id and the address.
+    people: Vec<(String, String)>,
 }
 
 fn mail() -> Place {
@@ -37,7 +39,7 @@ impl World {
     fn new() -> World {
         let mut ws = sample_with_groups();
         let limits = Limits::default();
-        let domain = ws.people[0].domain.clone();
+        let domain = ws.domains[0].name.clone();
         for server in ["srv-mail", "srv-1", "srv-2"] {
             let mut made = ws.servers.first().cloned().unwrap_or_else(|| panic!("the sample has a server"));
             made.id = server.into();
@@ -45,30 +47,39 @@ impl World {
         }
         ws.domain_mut(&domain).unwrap().mail_server = Some("srv-mail".into());
         for person in &mut ws.people {
-            person.mailbox = Mailbox::Yes;
+            person.mail.as_mut().unwrap().mailbox = Mailbox::Yes;
         }
+        let people: Vec<(String, String)> = ws.people.iter().map(|person| (person.id.clone(), person.address().unwrap())).collect();
         let systems = FakeSystems::new();
         for local in ["clara", "ben"] {
             let who = format!("{local}@{domain}");
+            let id = ws.key_of(&who);
             systems.door(&mail(), Ref::new(RefKind::Mailbox, who.as_str(), "first"), Some(&who), &format!("{local} password"));
             systems.door(&mail(), Ref::new(RefKind::AppPassword, format!("{local}/1"), "phone"), Some(&who), &format!("{local} app password"));
             systems.door(&site(), Ref::new(RefKind::SiteMember, who.as_str(), ""), Some(&who), &format!("{local} session"));
             for n in [1, 2] {
                 let key = Ref::new(RefKind::SshKey, format!("SHA256:{local}"), "");
                 systems.door(&shell(n), key.clone(), None, &format!("{local} key"));
-                ws.access.assign(&shell(n), key, &who, "Laptop", "", NOW).unwrap();
+                ws.access.assign(&shell(n), key, &id, "Laptop", "", NOW).unwrap();
             }
             for (place, kind) in [(Place::Mesh, RefKind::Machine), (drive(), RefKind::DriveMember), (Place::Pages, RefKind::PageSender)] {
                 let item = Ref::new(kind, format!("{local}-pc"), "");
                 systems.door(&place, item.clone(), None, &format!("{local} device"));
-                ws.access.assign(&place, item, &who, "Laptop", "", NOW).unwrap();
+                ws.access.assign(&place, item, &id, "Laptop", "", NOW).unwrap();
             }
         }
-        World { ws, systems, places: vec![mail(), site(), shell(1), shell(2), Place::Mesh, drive(), Place::Pages], limits, now: NOW }
+        World { ws, systems, places: vec![mail(), site(), shell(1), shell(2), Place::Mesh, drive(), Place::Pages], limits, now: NOW, people }
     }
 
+    /// The id of a person of the sample.
     fn who(&self, local: &str) -> String {
-        format!("{local}@{}", self.ws.people[0].domain)
+        let of = self.people.iter().find(|(_, address)| address.split('@').next() == Some(local));
+        of.map(|(id, _)| id.clone()).unwrap()
+    }
+
+    /// The mail address of `local`, whoever that is.
+    fn mail_of(&self, local: &str) -> String {
+        format!("{local}@{}", self.ws.domains[0].name)
     }
 
     fn looks(&self) -> Looks {
@@ -77,7 +88,7 @@ impl World {
 
     fn remove(&mut self, local: &str) -> Outcome<Option<Id>> {
         let (anna, looks) = (self.who("anna"), self.looks());
-        let removal = Removal { address: self.who(local), successor: Some(anna.clone()), choice: Choice::default() };
+        let removal = Removal { person: self.who(local), successor: Some(anna.clone()), choice: Choice::default() };
         let c = GroupCtx { actor: &anna, today: TODAY, limits: &self.limits };
         self.ws.remove_with_access(&c, &removal, &looks, &self.places, self.now)
     }
@@ -198,7 +209,7 @@ fn a_server_from_an_old_copy_is_noticed_and_closed_again() {
         assert_eq!(world.still_in("clara"), [place.clone()]);
         let seen = world.systems.look(&place).unwrap();
         let ws = world.ws.clone();
-        assert!(world.ws.access.recheck(&|p, at| plan::wanted(&ws, &ws.access, p, at, TODAY), &|p| ws.person(p).is_some(), &place, &seen, world.now), "{place:?}");
+        assert!(world.ws.access.recheck(&|p, at| ws.person_who(p).is_some_and(|p| plan::wanted(&ws, &ws.access, &p.id, at, TODAY)), &|p| ws.person_who(p).is_some(), &place, &seen, world.now), "{place:?}");
         world.settle();
         if place == Place::Mesh {
             // another machine may have the name now: it is asked about
@@ -264,7 +275,7 @@ fn one_lost_device_is_closed_and_the_rest_of_the_person_goes_on() {
     // the mail server does not say on which device a sign-in is: that is asked about for any device
     let job = world.ws.lose_device(&c, &clara, "Fridge", world.now).unwrap().unwrap();
     assert_eq!(world.ws.access.job(&job).unwrap().steps[0].work, Work::Hand(Hand::DeviceMail { address: clara.clone() }));
-    world.ws.people.iter_mut().for_each(|p| p.mailbox = Mailbox::No);
+    world.ws.people.iter_mut().for_each(|p| p.mail = None);
     assert_eq!(world.ws.lose_device(&c, &clara, "Fridge", world.now).unwrap_err().key, "azworkspace-access-device-empty");
 }
 
@@ -273,7 +284,7 @@ fn the_last_admin_and_oneself_stay() {
     let mut world = World::new();
     let anna = world.who("anna");
     for person in &mut world.ws.people {
-        if person.address() != anna && person.role >= Role::Admin {
+        if person.id != anna && person.role >= Role::Admin {
             person.role = Role::Member;
         }
     }
@@ -298,7 +309,7 @@ fn what_the_person_owned_goes_to_the_successor_and_a_refusal_changes_nothing() {
     let looks = world.looks();
     let places = world.places.clone();
     let c = GroupCtx { actor: &anna, today: TODAY, limits: &world.limits };
-    let ask = |successor: Option<&str>| Removal { address: dora.clone(), successor: successor.map(str::to_string), choice: Choice::default() };
+    let ask = |successor: Option<&str>| Removal { person: dora.clone(), successor: successor.map(str::to_string), choice: Choice::default() };
     for (successor, key) in [(None, "successor-needed"), (Some(dora.as_str()), "successor-wrong"), (Some("nobody@x.example"), "successor-wrong")] {
         let refused = world.ws.remove_with_access(&c, &ask(successor), &looks, &places, NOW).unwrap_err();
         assert_eq!(refused.key, format!("azworkspace-access-{key}"));
@@ -307,22 +318,42 @@ fn what_the_person_owned_goes_to_the_successor_and_a_refusal_changes_nothing() {
     let sales = world.ws.groups.groups.iter().find(|g| g.name == "Sales").unwrap().id.clone();
     world.ws.remove_with_access(&c, &ask(Some(&ben)), &looks, &places, NOW).unwrap();
     assert_eq!(world.ws.groups.membership(&sales, &ben).unwrap().role, plan::SUCCESSOR_ROLE);
-    let kept = world.ws.access.kept(&dora).unwrap();
+    let kept = world.ws.access.kept(&world.mail_of("dora")).unwrap();
     assert_eq!((kept.successor.as_str(), kept.server.as_str()), (ben.as_str(), "srv-mail"));
 }
 
 #[test]
 fn the_address_of_somebody_who_left_is_not_given_away_with_the_mail() {
     let mut world = World::new();
-    let domain = world.ws.people[0].domain.clone();
-    let clara = world.who("clara");
+    let domain = world.ws.domains[0].name.clone();
     world.remove("clara").unwrap();
-    let add = |ws: &mut Workspace, limits: &Limits| ws.add_person("Clara New", "clara", &domain, Role::Member, limits);
+    let add = |ws: &mut Workspace, limits: &Limits| ws.add_person_with_mail("Clara New", "clara", &domain, Role::Member, limits);
     assert_eq!(add(&mut world.ws, &world.limits).unwrap_err().key, "azworkspace-access-address-kept");
-    world.ws.access.release(&clara, "", NOW);
+    world.ws.access.release(&world.mail_of("clara"), "", NOW);
     assert_eq!(add(&mut world.ws, &world.limits).unwrap_err().key, "azworkspace-access-address-leaving", "her access is still being taken away");
     world.settle();
-    add(&mut world.ws, &world.limits).unwrap();
+    let new = add(&mut world.ws, &world.limits).unwrap().id;
+    // what a site gives the new one is known by the address that the other one had, and it stays
+    let theirs = world.mail_of("clara");
+    world.systems.door(&site(), Ref::new(RefKind::SiteMember, theirs.as_str(), ""), Some(&theirs), "new session");
+    let (seen, lists) = (world.systems.look(&site()).unwrap(), world.ws.clone());
+    assert!(new != world.who("clara"));
+    assert!(!world.ws.access.recheck(&|p, at| lists.person_who(p).is_some_and(|p| plan::wanted(&lists, &lists.access, &p.id, at, TODAY)), &|p| lists.person_who(p).is_some(), &site(), &seen, world.now));
+    assert!(world.systems.opens(&site(), "new session"));
+}
+
+/// Somebody without a mail address is taken away where an administrator noted what is theirs, and nothing without an address is.
+#[test]
+fn a_person_without_mail_leaves_too_and_takes_nothing_of_nobodys_along() {
+    let mut world = World::new();
+    let clara = world.who("clara");
+    world.ws.people.iter_mut().find(|p| p.id == clara).unwrap().mail = None;
+    world.systems.door(&mail(), Ref::new(RefKind::MailApp, "app", "app"), Some(""), "an app without a contact");
+    world.remove("clara").unwrap().unwrap();
+    world.settle();
+    assert_eq!(world.still_in("clara"), [mail(), site()], "what only an address says is hers nobody can tell");
+    assert!(world.systems.opens(&mail(), "an app without a contact"));
+    assert_eq!(world.still_in("ben").len(), 7);
 }
 
 #[test]
@@ -413,15 +444,16 @@ fn whoever_took_over_a_mailbox_loses_it_when_they_leave() {
     let (anna, ben, clara) = (world.who("anna"), world.who("ben"), world.who("clara"));
     let remove = |world: &mut World, who: &str, to: &str| {
         let looks = world.looks();
-        let removal = Removal { address: who.into(), successor: Some(to.into()), choice: Choice::default() };
+        let removal = Removal { person: who.into(), successor: Some(to.into()), choice: Choice::default() };
         let c = GroupCtx { actor: &anna, today: TODAY, limits: &world.limits };
         world.ws.remove_with_access(&c, &removal, &looks, &world.places, world.now).unwrap();
     };
     remove(&mut world, &clara, &ben);
     world.settle();
     // Ben gets a password for Clara's mailbox, and looks after a shared one
-    world.systems.door(&mail(), Ref::new(RefKind::Mailbox, clara.as_str(), ""), Some(&clara), "ben reads clara");
-    let info = format!("info@{}", world.ws.people[0].domain);
+    let claras = world.mail_of("clara");
+    world.systems.door(&mail(), Ref::new(RefKind::Mailbox, claras.as_str(), ""), Some(&claras), "ben reads clara");
+    let info = world.mail_of("info");
     let shared = Ref::new(RefKind::Mailbox, info.as_str(), "");
     world.systems.door(&mail(), shared.clone(), Some(&info), "ben reads info");
     world.ws.access.assign(&mail(), shared, &ben, "", "", world.now).unwrap();
@@ -429,7 +461,7 @@ fn whoever_took_over_a_mailbox_loses_it_when_they_leave() {
     remove(&mut world, &ben, &anna);
     world.settle();
     assert!(!world.systems.opens(&mail(), "ben reads clara") && !world.systems.opens(&mail(), "ben reads info"));
-    for address in [&clara, &ben, &info] {
+    for address in [&claras, &world.mail_of("ben"), &info] {
         let kept = world.ws.access.kept(address).unwrap();
         assert!(same(&kept.successor, &anna) && !kept.mark.is_empty(), "{kept:?}");
     }
@@ -470,7 +502,7 @@ fn a_new_app_password_with_an_old_id_is_not_something_that_came_back() {
     let mut world = World::new();
     world.remove("clara").unwrap();
     world.settle();
-    let clara = world.who("clara");
+    let clara = world.mail_of("clara");
     // the successor makes one, and the server gives it the id of one that went
     world.systems.door(&mail(), Ref::new(RefKind::AppPassword, "clara/1", "tablet"), Some(&clara), "successor app password");
     let seen = world.systems.look(&mail()).unwrap();
@@ -491,7 +523,7 @@ fn a_thing_of_somebody_who_is_here_that_comes_back_is_asked_about() {
     // the look of the app: it compares first
     let look = |world: &mut World| {
         let (seen, ws) = (world.systems.look(&shell(1)).unwrap(), world.ws.clone());
-        world.ws.access.recheck(&|p, at| plan::wanted(&ws, &ws.access, p, at, TODAY), &|p| ws.person(p).is_some(), &shell(1), &seen, world.now)
+        world.ws.access.recheck(&|p, at| ws.person_who(p).is_some_and(|p| plan::wanted(&ws, &ws.access, &p.id, at, TODAY)), &|p| ws.person_who(p).is_some(), &shell(1), &seen, world.now)
     };
     assert!(look(&mut world), "the key of a lost laptop, whoever may be there");
     assert!(!look(&mut world), "asked once");
@@ -584,12 +616,12 @@ fn who_is_at_a_place_of_a_group_without_being_in_it_is_named_and_goes_only_when_
 fn a_mailbox_counts_as_being_locked_until_every_job_that_locks_it_is_done() {
     let mut world = World::new();
     let (anna, ben, clara) = (world.who("anna"), world.who("ben"), world.who("clara"));
-    let shared = Ref::new(RefKind::Mailbox, format!("info@{}", world.ws.people[0].domain), "");
+    let shared = Ref::new(RefKind::Mailbox, world.mail_of("info"), "");
     world.systems.door(&mail(), shared.clone(), Some(&shared.id), "info password");
     world.ws.access.assign(&mail(), shared.clone(), &ben, "", "", world.now).unwrap();
     world.systems.switch(&mail(), false);
     let looks = world.looks();
-    let removal = Removal { address: ben, successor: Some(clara), choice: Choice::default() };
+    let removal = Removal { person: ben, successor: Some(clara), choice: Choice::default() };
     let limits = world.limits.clone();
     world.ws.remove_with_access(&GroupCtx { actor: &anna, today: TODAY, limits: &limits }, &removal, &looks, &world.places, world.now).unwrap();
     world.settle();
@@ -607,7 +639,7 @@ fn a_shared_mailbox_assigned_to_somebody_who_left_goes_to_their_successor() {
     let mut world = World::new();
     let (anna, clara) = (world.who("anna"), world.who("clara"));
     world.remove("clara").unwrap();
-    let shared = Ref::new(RefKind::Mailbox, format!("info@{}", world.ws.people[0].domain), "");
+    let shared = Ref::new(RefKind::Mailbox, world.mail_of("info"), "");
     world.ws.access.assign(&mail(), shared.clone(), &clara, "", "", world.now).unwrap();
     assert!(same(&world.ws.access.kept(&shared.id).unwrap().successor, &anna));
 }
@@ -642,8 +674,8 @@ fn the_saved_file_stays_below_its_limit_whatever_is_open() {
     let mut refused = false;
     for person in 0..4_000 {
         let works = (0..5).map(|n| Work::Take { place: place(n), items: vec![item(person)], whole: true }).collect();
-        refused |= book.add_job(Cause::Changed, &item(person).id, "Somebody With A Long Name", false, None, "anna@a-long-domain.example", works, NOW).is_err();
-        book.remember_gone(&place(person), vec![item(person)], &item(person).id, "Somebody With A Long Name", false);
+        refused |= book.add_job(Cause::Changed, &Who { id: item(person).id, address: None }, "Somebody With A Long Name", false, None, "anna@a-long-domain.example", works, NOW).is_err();
+        book.remember_gone(&place(person), vec![item(person)], &Who { id: item(person).id, address: None }, "Somebody With A Long Name", false);
     }
     assert!(refused, "more than fits is refused and said");
     for step in book.jobs.iter_mut().flat_map(|j| &mut j.steps) {
@@ -684,7 +716,7 @@ fn pages_do_not_go_live_by_themselves_after_a_removal_a_lost_device_or_a_lost_ro
     world.systems.door(&Place::Pages, Ref::new(RefKind::PageSender, "clara-pc", ""), None, "clara device");
     let seen = world.systems.look(&Place::Pages).unwrap();
     let lists = world.ws.clone();
-    assert!(world.ws.access.recheck(&|person, at| plan::wanted(&lists, &lists.access, person, at, TODAY), &|person| lists.person(person).is_some(), &Place::Pages, &seen, world.now));
+    assert!(world.ws.access.recheck(&|person, at| lists.person_who(person).is_some_and(|p| plan::wanted(&lists, &lists.access, &p.id, at, TODAY)), &|person| lists.person_who(person).is_some(), &Place::Pages, &seen, world.now));
     world.settle();
     assert!(!world.systems.opens(&Place::Pages, "clara device") && world.ws.person(&clara).is_none());
 
@@ -707,7 +739,7 @@ fn pages_do_not_go_live_by_themselves_after_a_removal_a_lost_device_or_a_lost_ro
 #[test]
 fn a_day_far_ahead_is_a_question_when_somebody_would_lose_access_and_none_when_nobody_does() {
     let mut ws = sample_with_groups();
-    let emil = ws.people.iter().map(|p| p.address()).find(|a| a.starts_with("emil@")).unwrap();
+    let emil = ws.person("emil@example.org").map(|p| p.id.clone()).unwrap();
     let release = ws.groups.groups.iter().find(|g| g.name == "Release 2.0").unwrap().id.clone();
     let end = ws.groups.membership(&release, &emil).unwrap().expires_on.unwrap();
     let place = Place::Site { host: "r.example".into(), network: "n".into() };
