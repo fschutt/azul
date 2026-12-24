@@ -1,6 +1,6 @@
 use azul::biometric::BiometricResult;
 use azul_storage::testing::TempDir;
-use azworkspace_core::{limits::Limits, runners_sample::sample_with_runners, secret_stores::Scope, stalwart_plan::Secret};
+use azworkspace_core::{limits::Limits, runners_sample::sample_with_runners, secret_stores::{Scope, SecretKey}, stalwart_plan::Secret};
 
 use super::*;
 use crate::{

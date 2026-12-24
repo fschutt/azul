@@ -771,7 +771,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         // somebody signed out while the value was on its way: whoever is here now did not ask for it
         Done::Revealed { .. } if visit != ws.secrets_ui.visit => Next::default(),
-        Done::Revealed { key, why, result } => {
+        Done::Revealed { key: _, why, result } => {
             match result {
                 Ok(shown) => {
                     let same = ws.secrets_ui.shown.as_ref().is_some_and(|before| before.key == shown.key);

@@ -72,12 +72,12 @@ fn a_phone_shows_the_picture_at_the_top_and_the_form_at_the_bottom() {
 }
 
 #[test]
-fn the_screen_says_the_name_and_the_two_buttons_and_nothing_else() {
+fn the_screen_says_the_name_and_its_buttons_and_nothing_else() {
     let _english = crate::l10n::in_english();
     for phone in [false, true] {
         let mut said = Vec::new();
         texts(&screen(&window(phone), &app()), &mut said);
-        let may_say = ["Azlin Workspace", "Create new account", "Log in"];
+        let may_say = ["Azlin Workspace", "Create new account", "Log in", "Restore workspace"];
         for text in &said {
             assert!(text.trim().is_empty() || may_say.contains(&text.as_str()), "phone: {phone}: {text:?} is said");
         }

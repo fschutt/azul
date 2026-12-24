@@ -147,7 +147,7 @@ fn by_system(names: &[String], then: Then) -> End {
     window.window_state.title = "AzWorkspace".into();
     window.window_state.size.dimensions = LogicalSize::create(460.0, 140.0);
     window.create_callback = Some(Callback::create(on_open)).into();
-    App::create(RefAny::new(asking), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(asking), config).run(window);
     // the window was closed without an answer
     End::SaidNo
 }

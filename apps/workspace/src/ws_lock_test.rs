@@ -238,7 +238,7 @@ fn the_person_finds_his_place_and_what_he_typed() {
     assert!(ws.person_left(Why::Away));
     let (dom, texts) = page(&ws);
     assert!(has_id(&dom, "workspace-login-log-in"));
-    assert!(!texts.iter().any(|text| ["vps1", "203.0.113.7", "Garden shop"].iter().any(|what| text.contains(what))), "nothing of the workspace is on the page: {texts:?}");
+    assert!(!texts.iter().any(|text| ["vps1", "203.0.113.7"].iter().any(|what| text.contains(what))), "only the name of the workspace is on the page: {texts:?}");
     login(&mut ws, LoginAct::LogIn);
     assert!(is_as_it_was(&ws), "{:?} {:?}", ws.section, ws.sheet);
 

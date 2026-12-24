@@ -272,6 +272,8 @@ pub(crate) type StepReports = Vec<(StepId, Result<CheckReport, Words>)>;
 #[derive(Clone, Debug)]
 pub(crate) enum WsResult {
     Saved(Result<(), Words>),
+    /// Whether the person at the computer showed that it is him.
+    Proof(crate::ws_proof::Answer),
     Discovered { domain: String, result: Result<Discovery, Words>, can_sign: bool },
     /// Who keeps the DNS of what was typed, and who sold it.
     Identified { typed: String, result: Result<Box<DomainFacts>, Words> },

@@ -5,7 +5,7 @@ use azworkspace_core::{
     limits::Limits,
     runners_sample::sample_with_runners,
     secret_stores::StoreKind,
-    secret_stores_fake::{FakeCheck, FakeStores, NoCheck},
+    secret_stores_fake::{FakeCheck, FakeStores},
 };
 
 use super::*;
