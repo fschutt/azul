@@ -14,7 +14,7 @@ use azci::workflows_view::Sources;
 use azworkspace_core::{
     connect::ConnectBackend,
     connect_fake::FakeConnect,
-    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow},
+    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteUse, StatementRow},
     databases_backend_fake::FakeDatabases,
     fleet::FleetBackend,
     fleet_fake::FakeFleet,
@@ -237,7 +237,7 @@ impl DatabasesBackend for Unbuilt {
         false
     }
 
-    fn need(&self, _host: &str) -> Result<SiteNeed, DatabasesError> {
+    fn uses(&self) -> Result<Vec<SiteUse>, DatabasesError> {
         Err(DatabasesError::NotBuilt(DATABASES))
     }
 

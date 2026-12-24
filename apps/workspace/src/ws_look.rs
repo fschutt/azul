@@ -357,13 +357,10 @@ extern "C" fn on_input(mut data: RefAny, _info: CallbackInfo, state: TextInputSt
     OnTextInputReturn { update, valid: TextInputValid::Yes }
 }
 
-extern "C" fn on_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
+extern "C" fn on_blur(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
     let kept = keep(&mut data, state.get_text().as_str());
-    let left = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field.clone()));
-    match left {
-        Some((mut app, field)) => ws_actions::left(&mut app, &mut info, &field),
-        None => kept,
-    }
+    let left = data.downcast_ref::<FieldRef>().map(|held| ws_actions::left(&held.field));
+    left.unwrap_or(kept)
 }
 
 /// Enter in a field runs the act the field was given (`ActRef` of the app) and keeps the text.

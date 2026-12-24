@@ -15,7 +15,7 @@ use azul_crypto::hash::{hash_role, HashRole};
 use crate::{
     databases::{read_address, valid_alias, valid_secret_name, valid_site_host, DbAccess, Engine},
     databases_backend::{
-        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow, StatementState,
+        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteKinds, SiteNeed, SiteUse, StatementRow, StatementState,
     },
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
@@ -47,8 +47,10 @@ struct SiteWorld {
 struct World {
     now: u64,
     sites: BTreeMap<String, SiteWorld>,
-    /// What the files of the sites say; one that is not here says nothing.
-    needs: BTreeMap<String, SiteNeed>,
+    /// What the files of the sites say.
+    uses: BTreeMap<String, SiteUse>,
+    /// The next question for the sites gets this.
+    fail_uses: Option<DatabasesError>,
     fail: Option<DatabasesError>,
     calls: Vec<String>,
 }
@@ -173,8 +175,8 @@ impl FakeDatabases {
     pub fn sample(now: u64) -> FakeDatabases {
         let fake = FakeDatabases::new(now);
         let host = "wp.azlin.io";
-        fake.seed_need(host, SiteNeed::Writes);
-        fake.seed_binding(host, "main", Engine::Postgres, "postgres://db.example.net:5432/wp", DbAccess::ReadWrite, Some("WP_DB_PASS"));
+        fake.seed_use(host, SiteNeed::Writes, SiteKinds::Only(vec![Engine::MySql]));
+        fake.seed_binding(host, "main", Engine::MySql, "mysql://wp@db.example.net:3306/wp", DbAccess::ReadWrite, Some("WP_DB_PASS"));
         fake.add_statement(
             host,
             StatementRow {
@@ -225,7 +227,18 @@ impl FakeDatabases {
 
     /// What the file of `host` says about its database.
     pub fn seed_need(&self, host: &str, need: SiteNeed) {
-        self.world().needs.insert(host.to_ascii_lowercase(), need);
+        self.seed_use(host, need, SiteKinds::NotSaid);
+    }
+
+    /// The same, with the kinds of database that it can use.
+    pub fn seed_use(&self, host: &str, need: SiteNeed, kinds: SiteKinds) {
+        let host = host.to_ascii_lowercase();
+        self.world().uses.insert(host.clone(), SiteUse { host, need, kinds });
+    }
+
+    /// The next question for the sites gets `error`. [`FakeDatabases::fail_next`] is for the changes.
+    pub fn fail_next_look(&self, error: DatabasesError) {
+        self.world().fail_uses = Some(error);
     }
 
     /// Seeds a binding without recording a call line.
@@ -269,7 +282,7 @@ impl FakeDatabases {
             site.bindings.insert(
                 alias.to_string(),
                 BindingEntry {
-                    engine: Engine::Postgres,
+                    engine: Engine::MySql,
                     url: String::new(),
                     access: DbAccess::ReadOnly,
                     secret_name: None,
@@ -333,11 +346,12 @@ impl DatabasesBackend for FakeDatabases {
         true
     }
 
-    fn need(&self, host: &str) -> Result<SiteNeed, DatabasesError> {
-        let host = host.to_ascii_lowercase();
+    fn uses(&self) -> Result<Vec<SiteUse>, DatabasesError> {
         let mut world = self.world();
-        world.start(format!("need {host}"))?;
-        Ok(world.needs.get(&host).copied().unwrap_or(SiteNeed::NotSaid))
+        match world.fail_uses.take() {
+            Some(error) => Err(error),
+            None => Ok(world.uses.values().cloned().collect()),
+        }
     }
 
     fn bind(&self, plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {

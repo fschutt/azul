@@ -45,7 +45,8 @@ fn start(ws: &mut Ws, view: View, failing: bool) {
     // The page of a company with no database is the first step of the guide, and nothing else.
     if view == View::Databases {
         crate::ws_e2e::press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Add)));
-        (ws.databases_ui.drafts.name, ws.databases_ui.drafts.address) = ("Shop".to_string(), "mysql://db1.example.net:3306/shop".to_string());
+        ws.databases_ui.drafts.name = "Shop".to_string();
+        ws.databases_ui.drafts.set(crate::ws_databases::DatabaseField::Server, "mysql://shop@db1.example.net:3306/shop");
         crate::ws_e2e::press(ws, Act::Databases(DatabasesAct::Add));
         ws.notice = None;
     }

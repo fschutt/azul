@@ -12,7 +12,7 @@ use std::sync::Arc;
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     networks::NetworkKind,
-    new_site::{admin_of, DatabaseNote, DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, NewSite, NotedSite, OrderEnd, PasswordPlan, SiteData, SiteFiles, LANGUAGES},
+    new_site::{admin_of, AppKind, DatabaseNote, DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, NewSite, NotedSite, OrderEnd, PasswordPlan, SiteData, SiteFiles, LANGUAGES},
     pages::PagesCtx,
     pages_backend::{PagesBackend, PagesError},
     pages_net::FolderSetup,
@@ -298,10 +298,10 @@ fn open(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
         }
         let is_there = |pick: &Pick| match pick {
             Pick::New => true,
-            Pick::Known(id) => model.free_databases(&st.address).any(|database| database.id == *id),
+            Pick::Known(id) => model.free_databases(AppKind::WordPress, &st.address).any(|database| database.id == *id),
         };
         if !st.data.as_ref().is_some_and(is_there) {
-            st.data = Some(model.free_databases(&st.address).next().map_or(Pick::New, |database| Pick::Known(database.id.clone())));
+            st.data = Some(model.free_databases(AppKind::WordPress, &st.address).next().map_or(Pick::New, |database| Pick::Known(database.id.clone())));
         }
         st.steps.clear();
         st.at = None;

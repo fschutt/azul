@@ -89,7 +89,7 @@ fn refuse(key: &str) -> Words {
 }
 
 /// The text of `%`-escapes decoded; `None` for a bad escape or a result that is no text.
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

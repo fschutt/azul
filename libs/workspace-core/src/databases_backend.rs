@@ -107,6 +107,69 @@ impl SiteNeed {
     }
 }
 
+/// The kinds of database that a site can use, as its own `azproxy.json` says it (`site.databases`), or the one of its template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteKinds {
+    /// Nobody told: each kind may be right, and the servers refuse a wrong one.
+    NotSaid,
+    /// These; none for a site that uses no database.
+    Only(Vec<Engine>),
+}
+
+impl SiteKinds {
+    /// From the words of `services.databases` in `azproxy site list --json`; `None` for a proxy that does not say it.
+    #[must_use]
+    pub fn of_words(words: Option<&[&str]>) -> SiteKinds {
+        words.map_or(SiteKinds::NotSaid, |words| SiteKinds::Only(words.iter().filter_map(|word| Engine::of_scheme(word)).collect()))
+    }
+
+    /// The kinds of the template `name`, whose file says them. No name of an app stands here.
+    #[must_use]
+    pub fn of_template(name: &str) -> SiteKinds {
+        let said = azlin_sdt::templates::find(name).map(azlin_sdt::templates::databases);
+        match said {
+            Some(Ok(kinds)) => SiteKinds::of_words(Some(&kinds.iter().map(|kind| kind.word()).collect::<Vec<_>>())),
+            Some(Err(_)) | None => SiteKinds::NotSaid,
+        }
+    }
+
+    #[must_use]
+    pub fn fits(&self, engine: Engine) -> bool {
+        match self {
+            SiteKinds::NotSaid => true,
+            SiteKinds::Only(kinds) => kinds.contains(&engine),
+        }
+    }
+
+    /// What two servers of one site say together: what suits both.
+    #[must_use]
+    pub fn and(self, other: SiteKinds) -> SiteKinds {
+        match (self, other) {
+            (SiteKinds::NotSaid, said) | (said, SiteKinds::NotSaid) => said,
+            (SiteKinds::Only(mine), SiteKinds::Only(theirs)) => SiteKinds::Only(mine.into_iter().filter(|kind| theirs.contains(kind)).collect()),
+        }
+    }
+
+    /// Why `what` (a site or the name of its app) cannot use a database of the kind `engine`; `None` when it can.
+    #[must_use]
+    pub fn why_not(&self, engine: Engine, what: &str) -> Option<Words> {
+        match self {
+            SiteKinds::NotSaid => None,
+            SiteKinds::Only(kinds) if kinds.contains(&engine) => None,
+            SiteKinds::Only(kinds) if kinds.is_empty() => Some(Words::new("azworkspace-databases-site-uses-none").arg("what", what)),
+            SiteKinds::Only(kinds) => Some(Words::new("azworkspace-databases-site-needs").arg("what", what).arg("kinds", kinds.iter().map(|kind| kind.label()).collect::<Vec<_>>().join(", "))),
+        }
+    }
+}
+
+/// What a site that is on the servers does with a database, and which kinds it can use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteUse {
+    pub host: String,
+    pub need: SiteNeed,
+    pub kinds: SiteKinds,
+}
+
 /// Plan for binding a database to a page site via `azproxy relay bind`.
 ///
 /// `url` must never contain an embedded password or token.
@@ -340,12 +403,13 @@ pub trait DatabasesBackend: Send + Sync {
     /// Whether this backend is the in-memory sample stand-in.
     fn is_sample(&self) -> bool;
 
-    /// What the site `host` does with its database, as its own file on the servers says it.
+    /// The sites on all servers, each with what its own file says of its database. While a server is silent, no site only reads: the silent
+    /// one may have a version of it that writes.
     ///
     /// # Errors
     ///
-    /// [`DatabasesError::Unreachable`], [`DatabasesError::Refused`] for a site that no server has, or [`DatabasesError::Failed`].
-    fn need(&self, host: &str) -> Result<SiteNeed, DatabasesError>;
+    /// [`DatabasesError::Unreachable`] when nobody answered, or [`DatabasesError::Failed`].
+    fn uses(&self) -> Result<Vec<SiteUse>, DatabasesError>;
 
     /// Binds a database URL and optional secret name to a page site via `azproxy relay bind`.
     ///

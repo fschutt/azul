@@ -22,11 +22,11 @@ fn a_database_is_added_with_its_name_its_engine_and_its_address() {
     let limits = Limits::default();
     let mut ws = sample();
     let (owner, _) = people(&ws);
-    let added = ws.add_database(&ctx(&owner, &limits), "  shop  ", " postgres://db.example.net:5432/shop?sslmode=require ").expect("added");
+    let added = ws.add_database(&ctx(&owner, &limits), "  shop  ", " mysql://db.example.net:5432/shop?sslmode=require ").expect("added");
     assert_eq!(added.id, "db-0");
     let database = ws.database(&added.id).expect("the database");
-    assert_eq!((database.name.as_str(), database.engine), ("shop", Engine::Postgres));
-    assert_eq!(database.address, "postgres://db.example.net:5432/shop?sslmode=require");
+    assert_eq!((database.name.as_str(), database.engine), ("shop", Engine::MySql));
+    assert_eq!(database.address, "mysql://db.example.net:5432/shop");
     assert_eq!(database.host(), "db.example.net:5432");
     let second = ws.add_database(&ctx(&owner, &limits), "notes", "libsql://notes-example.turso.io").expect("added");
     assert_eq!(second.id, "db-1");
@@ -41,7 +41,7 @@ fn the_scheme_says_the_engine_in_any_case() {
     assert_eq!(Engine::of_scheme("mysql"), Some(Engine::MySql));
     assert_eq!(Engine::of_scheme("libsql"), Some(Engine::LibSql));
     assert_eq!(Engine::of_scheme("https"), None);
-    assert_eq!((Engine::Postgres.label(), Engine::MySql.label(), Engine::LibSql.label()), ("PostgreSQL", "MySQL", "libSQL"));
+    assert_eq!((Engine::Postgres.label(), Engine::MySql.label(), Engine::LibSql.label()), ("PostgreSQL", "MySQL / MariaDB", "Turso"));
 }
 
 #[test]
@@ -50,10 +50,10 @@ fn an_address_with_a_password_or_a_token_is_refused_and_nothing_is_kept() {
     let mut ws = sample();
     let (owner, _) = people(&ws);
     for address in [
-        "postgres://shop:hunter2@db.example.net/shop",
+        "mysql://shop:hunter2@db.example.net/shop",
         "mysql://db.example.net/shop?password=hunter2",
         "libsql://shop-example.turso.io?authToken=abc",
-        "postgres://db.example.net/shop?sslmode=require&sslpassword=x",
+        "mysql://db.example.net/shop?sslmode=require&sslpassword=x",
     ] {
         assert_eq!(key(ws.add_database(&ctx(&owner, &limits), "shop", address)), "azworkspace-databases-address-secret", "{address}");
     }
@@ -62,7 +62,7 @@ fn an_address_with_a_password_or_a_token_is_refused_and_nothing_is_kept() {
     let (engine, kept) = read_address("mysql://abc123.root@gateway01.eu.example.com:4000/wp?sslaccept=strict", 500).expect("an address");
     assert_eq!((engine, kept.as_str()), (Engine::MySql, "mysql://abc123.root@gateway01.eu.example.com:4000/wp"));
     // a user without a password is no secret
-    assert!(ws.add_database(&ctx(&owner, &limits), "shop", "postgres://shop@db.example.net/shop").is_ok());
+    assert!(ws.add_database(&ctx(&owner, &limits), "shop", "mysql://shop@db.example.net/shop").is_ok());
     assert_eq!(ws.database("db-0").map(Database::host), Some("db.example.net"));
 }
 
@@ -72,10 +72,11 @@ fn an_address_that_is_none_is_refused_with_words() {
     let mut ws = sample();
     let (owner, _) = people(&ws);
     assert_eq!(key(ws.add_database(&ctx(&owner, &limits), "shop", "   ")), "azworkspace-databases-address-empty");
-    let long = format!("postgres://db.example.net/{}", "a".repeat(limits.database_address_chars));
-    for address in ["db.example.net", "https://db.example.net/shop", "postgres://", "postgres:///shop", "postgres://db.example.net/my shop", "postgres://d\u{e4}tenbank.example/shop", long.as_str()] {
+    let long = format!("mysql://db.example.net/{}", "a".repeat(limits.database_address_chars));
+    for address in ["db.example.net", "https://db.example.net/shop", "mysql://", "mysql:///shop", "mysql://db.example.net/my shop", "mysql://d\u{e4}tenbank.example/shop", long.as_str()] {
         assert_eq!(key(ws.add_database(&ctx(&owner, &limits), "shop", address)), "azworkspace-databases-address-invalid", "{address}");
     }
+    assert_eq!(key(ws.add_database(&ctx(&owner, &limits), "shop", "postgres://shop@db.example.net/shop")), "azworkspace-databases-no-postgres");
     assert!(ws.databases.is_empty());
 }
 
@@ -84,13 +85,14 @@ fn a_name_is_asked_for_capped_and_taken_once() {
     let limits = Limits::default();
     let mut ws = sample();
     let (owner, _) = people(&ws);
-    let address = "postgres://db.example.net/shop";
+    let address = "mysql://db.example.net/shop";
     assert_eq!(key(ws.add_database(&ctx(&owner, &limits), " \n ", address)), "azworkspace-databases-name-empty");
     let long = "n".repeat(DATABASE_NAME_MAX + 1);
     let refused = ws.add_database(&ctx(&owner, &limits), &long, address).expect_err("too long");
     assert_eq!((refused.key.as_str(), refused.get("max")), ("azworkspace-databases-name-long", Some("40")));
     assert!(ws.add_database(&ctx(&owner, &limits), &"n".repeat(DATABASE_NAME_MAX), address).is_ok());
     assert!(ws.add_database(&ctx(&owner, &limits), "Shop", address).is_ok());
+    assert_eq!((ws.free_database_name("shop"), ws.free_database_name("blog")), ("shop 2".to_string(), "blog".to_string()));
     let again = ws.add_database(&ctx(&owner, &limits), "shop", address).expect_err("taken");
     assert_eq!((again.key.as_str(), again.get("name")), ("azworkspace-databases-exists", Some("shop")));
 }
@@ -113,9 +115,9 @@ fn only_who_looks_after_the_servers_changes_the_databases() {
     let limits = Limits::default();
     let mut ws = sample();
     let (owner, member) = people(&ws);
-    assert_eq!(key(ws.add_database(&ctx(&member, &limits), "shop", "postgres://db.example.net/shop")), "azworkspace-databases-not-allowed");
-    assert_eq!(key(ws.add_database(&ctx("nobody@example.net", &limits), "shop", "postgres://db.example.net/shop")), "azworkspace-model-unknown");
-    let id = ws.add_database(&ctx(&owner, &limits), "shop", "postgres://db.example.net/shop").expect("added").id;
+    assert_eq!(key(ws.add_database(&ctx(&member, &limits), "shop", "mysql://db.example.net/shop")), "azworkspace-databases-not-allowed");
+    assert_eq!(key(ws.add_database(&ctx("nobody@example.net", &limits), "shop", "mysql://db.example.net/shop")), "azworkspace-model-unknown");
+    let id = ws.add_database(&ctx(&owner, &limits), "shop", "mysql://db.example.net/shop").expect("added").id;
     assert_eq!(key(ws.remove_database(&ctx(&member, &limits), &id)), "azworkspace-databases-not-allowed");
     assert_eq!(ws.databases.list.len(), 1);
 }
@@ -125,12 +127,12 @@ fn a_removed_database_is_gone_and_its_id_is_not_handed_out_again() {
     let limits = Limits::default();
     let mut ws = sample();
     let (owner, _) = people(&ws);
-    let id = ws.add_database(&ctx(&owner, &limits), "shop", "postgres://db.example.net/shop").expect("added").id;
+    let id = ws.add_database(&ctx(&owner, &limits), "shop", "mysql://db.example.net/shop").expect("added").id;
     assert_eq!(key(ws.remove_database(&ctx(&owner, &limits), "db-9")), "azworkspace-model-unknown");
     let removed = ws.remove_database(&ctx(&owner, &limits), &id).expect("removed");
     assert_eq!(removed.name, "shop");
     assert!(ws.databases.list.is_empty() && !ws.databases.is_empty(), "the counter is kept");
-    let next = ws.add_database(&ctx(&owner, &limits), "shop", "postgres://db.example.net/shop").expect("added");
+    let next = ws.add_database(&ctx(&owner, &limits), "shop", "mysql://db.example.net/shop").expect("added");
     assert_eq!(next.id, "db-1");
 }
 
@@ -144,7 +146,7 @@ fn a_workspace_without_databases_saves_no_section_and_an_old_file_reads() {
     let limits = Limits::default();
     let mut with = sample();
     let (owner, _) = people(&with);
-    assert!(with.add_database(&ctx(&owner, &limits), "shop", "postgres://db.example.net/shop").is_ok());
+    assert!(with.add_database(&ctx(&owner, &limits), "shop", "mysql://db.example.net/shop").is_ok());
     let saved = serde_json::to_value(&with).expect("json");
     let read: Workspace = serde_json::from_value(saved).expect("the file");
     assert_eq!(read.databases, with.databases);
@@ -157,19 +159,19 @@ fn a_loaded_list_loses_repeats_passwords_and_what_is_over_the_cap() {
     let entry = |id: &str, name: &str, address: &str| Database {
         id: id.to_string(),
         name: name.to_string(),
-        engine: Engine::Postgres,
+        engine: Engine::MySql,
         address: address.to_string(),
         secret_name: None,
         bindings: Vec::new(),
     };
     ws.databases.list = vec![
-        entry("db-0", "shop", "postgres://db.example.net/shop"),
-        entry("db-0", "shop again", "postgres://db.example.net/shop2"),
-        entry("db-1", "leaky", "postgres://shop:hunter2@db.example.net/shop"),
-        entry("db-2", "wrong engine", "mysql://db.example.net/shop"),
-        entry("db-3", " padded ", "postgres://db.example.net/shop"),
-        entry("db-4", "notes", "postgres://db.example.net/notes"),
-        entry("db-5", "over the cap", "postgres://db.example.net/more"),
+        entry("db-0", "shop", "mysql://db.example.net/shop"),
+        entry("db-0", "shop again", "mysql://db.example.net/shop2"),
+        entry("db-1", "leaky", "mysql://shop:hunter2@db.example.net/shop"),
+        entry("db-2", "wrong engine", "libsql://db.example.net"),
+        entry("db-3", " padded ", "mysql://db.example.net/shop"),
+        entry("db-4", "notes", "mysql://db.example.net/notes"),
+        entry("db-5", "over the cap", "mysql://db.example.net/more"),
     ];
     assert_eq!(ws.heal_databases(&limits), 5);
     let kept: Vec<&str> = ws.databases.list.iter().map(|d| d.name.as_str()).collect();
@@ -209,12 +211,12 @@ fn a_database_stores_only_a_secret_name_and_bindings_are_managed_and_cleaned_up(
     let mut ws = sample();
     let (owner, member) = people(&ws);
     let added = ws
-        .add_database_with_secret(&ctx(&owner, &limits), "shop", "postgres://db.example.net/shop", Some("SHOP_DB_PASS"))
+        .add_database_with_secret(&ctx(&owner, &limits), "shop", "mysql://db.example.net/shop", Some("SHOP_DB_PASS"))
         .expect("added");
     assert_eq!(ws.database(&added.id).and_then(|d| d.secret_name.as_deref()), Some("SHOP_DB_PASS"));
 
     assert_eq!(
-        key(ws.add_database_with_secret(&ctx(&owner, &limits), "bad", "postgres://db.example.net/bad", Some("--flag"))),
+        key(ws.add_database_with_secret(&ctx(&owner, &limits), "bad", "mysql://db.example.net/bad", Some("--flag"))),
         "azworkspace-databases-secret-name-invalid"
     );
     assert_eq!(key(ws.bind_site(&ctx(&member, &limits), &added.id, "wp.azlin.io", "main", DbAccess::ReadOnly)), "azworkspace-databases-not-allowed");
@@ -257,7 +259,7 @@ fn old_database_json_without_secret_name_or_bindings_reads_and_heal_cleans_bad_e
         "id": "db-0",
         "name": "legacy",
         "engine": "Postgres",
-        "address": "postgres://db.example.net/legacy"
+        "address": "mysql://db.example.net/legacy"
     });
     let parsed: Database = serde_json::from_value(old).expect("old database");
     assert_eq!(parsed.secret_name, None);
@@ -272,8 +274,8 @@ fn old_database_json_without_secret_name_or_bindings_reads_and_heal_cleans_bad_e
         Database {
             id: "db-0".to_string(),
             name: "shop".to_string(),
-            engine: Engine::Postgres,
-            address: "postgres://db.example.net/shop".to_string(),
+            engine: Engine::MySql,
+            address: "mysql://db.example.net/shop".to_string(),
             secret_name: Some("--bad".to_string()),
             bindings: vec![
                 SiteBinding { host: "wp.azlin.io".to_string(), alias: "main".to_string(), access: DbAccess::ReadOnly },

@@ -3,8 +3,8 @@ use std::{path::PathBuf, sync::Arc};
 use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
     admin_model::{sample, Workspace},
-    databases::DbAccess,
-    databases_backend::{AuditEntry, AuditFormat, AuditSummary, AuditVerify, DatabasesError, SiteNeed},
+    databases::{DbAccess, Engine},
+    databases_backend::{AuditEntry, AuditFormat, AuditSummary, AuditVerify, DatabasesError, SiteKinds, SiteNeed},
     databases_backend_fake::FakeDatabases,
     groups::day_of,
     limits::Limits,
@@ -16,7 +16,7 @@ use crate::{
     has_id,
     ws::{Field, Services},
     ws_actions::{self, Act},
-    ws_databases::{DatabaseField, LogOf, LogSince, Start},
+    ws_databases::{Advanced, DatabaseField, LogOf, LogSince, Start},
     ws_guide::Step,
     ws_nav::Section,
 };
@@ -82,7 +82,7 @@ fn assert_ids(dom: &Dom, present: &[&str], absent: &[&str]) {
 
 fn type_in(ws: &mut Ws, name: &str, address: &str) {
     ws.keep_draft(&Field::Databases(DatabaseField::Name), name);
-    ws.keep_draft(&Field::Databases(DatabaseField::Address), address);
+    ws.keep_draft(&Field::Databases(DatabaseField::Server), address);
 }
 
 #[test]
@@ -106,18 +106,29 @@ fn the_guides_step_opens_the_page_and_the_form() {
     assert!(matches!(m.ws.sheet, Sheet::Databases(DatabaseSheet::Add)));
     let (title, dom) = sheet(&m.ws, &app(), &DatabaseSheet::Add);
     assert_eq!(title, "azworkspace-databases-add");
+    let names = ["workspace-database-name", "workspace-database-secret-name"];
     assert_ids(
         &dom,
         &[
-            "workspace-database-name",
-            "workspace-database-address",
-            "workspace-database-secret-name",
+            "workspace-database-kind",
+            "workspace-database-server",
+            "workspace-database-port",
+            "workspace-database-database",
+            "workspace-database-user",
             "workspace-database-secret-value",
+            "workspace-database-site-none",
+            "workspace-database-advanced",
             "workspace-database-add-go",
             "workspace-sheet-cancel",
         ],
-        &["workspace-sheet-notice"],
+        &["workspace-sheet-notice", "workspace-database-access", names[0], names[1]],
     );
+    let mut out = Vec::new();
+    reduce(&mut m.ws, DatabasesAct::Advanced(Advanced::Shown), &mut out);
+    assert_ids(&sheet(&m.ws, &app(), &DatabaseSheet::Add).1, &names, &[]);
+    // Turso has neither a user nor a name of a database
+    reduce(&mut m.ws, DatabasesAct::Kind(Engine::LibSql), &mut out);
+    assert_ids(&sheet(&m.ws, &app(), &DatabaseSheet::Add).1, &["workspace-database-server", "workspace-database-secret-value"], &["workspace-database-database", "workspace-database-user"]);
 }
 
 #[test]
@@ -127,7 +138,7 @@ fn a_database_typed_into_the_form_is_a_row_of_the_page_and_can_be_removed() {
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
-    type_in(&mut m.ws, "Blog", "mysql://db.example.net:3306/blog");
+    type_in(&mut m.ws, "Blog", "mysql://blog@db.example.net:3306/blog");
     assert_eq!(m.ws.draft(&Field::Databases(DatabaseField::Name)), "Blog");
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     assert!(matches!(m.ws.sheet, Sheet::None));
@@ -146,7 +157,7 @@ fn a_database_typed_into_the_form_is_a_row_of_the_page_and_can_be_removed() {
         &["workspace-databases-empty", "workspace-database-row-1"],
     );
     let said = said_on(&dom);
-    assert!(said.contains("Blog") && said.contains("MySQL, db.example.net:3306"), "{said}");
+    assert!(said.contains("Blog") && said.contains("MySQL / MariaDB, db.example.net:3306"), "{said}");
 
     let id = m.ws.workspace.databases.list[0].id.clone();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Remove { id: id.clone() }), &mut out);
@@ -168,10 +179,10 @@ fn secret_value_is_passed_to_backend_and_wiped_and_never_saved_in_workspace_json
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
-    type_in(&mut m.ws, "WordPress", "postgres://db.example.net:5432/wp");
+    type_in(&mut m.ws, "WordPress", "mysql://wp@db.example.net:3306/wp");
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretName), "WP_DB_PASS");
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretValue), "super-secret-99");
-    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "wp.azlin.io");
+    reduce(&mut m.ws, DatabasesAct::PickHost("wp.azlin.io".to_string()), &mut out);
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     assert!(m.ws.draft(&Field::Databases(DatabaseField::SecretValue)).is_empty(), "wiped immediately");
     let json = serde_json::to_string(&m.ws.workspace).unwrap();
@@ -191,7 +202,7 @@ fn bound_to(hosts: &[&str]) -> (Manager, Arc<FakeDatabases>, String) {
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
-    type_in(&mut m.ws, "WordPress", "mysql://db.example.net:3306/wp");
+    type_in(&mut m.ws, "WordPress", "mysql://blog@db.example.net:3306/wp");
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretName), "WP_DB_PASS");
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     let id = m.ws.workspace.databases.list[0].id.clone();
@@ -204,8 +215,7 @@ fn bound_to(hosts: &[&str]) -> (Manager, Arc<FakeDatabases>, String) {
 fn bind_page(ws: &mut Ws, id: &str, host: &str) {
     let mut out = Vec::new();
     reduce(ws, DatabasesAct::Sheet(DatabaseSheet::Bind { id: id.to_string() }), &mut out);
-    ws.keep_draft(&Field::Databases(DatabaseField::BindHost), host);
-    ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
+    reduce(ws, DatabasesAct::PickHost(host.to_string()), &mut out);
     reduce(ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
     reduce(ws, DatabasesAct::Bind, &mut out);
     run_jobs(ws, &mut out);
@@ -215,7 +225,6 @@ fn bind_page(ws: &mut Ws, id: &str, host: &str) {
 fn pick(ws: &mut Ws, sheet: DatabaseSheet, host: &str) -> Vec<Effect> {
     let mut out = Vec::new();
     reduce(ws, DatabasesAct::Sheet(sheet), &mut out);
-    ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
     reduce(ws, DatabasesAct::PickHost(host.to_string()), &mut out);
     out
 }
@@ -233,13 +242,15 @@ fn a_page_is_bound_with_the_access_that_it_needs() {
     fake.seed_need("wp.example.org", SiteNeed::Writes);
     fake.seed_need("news.example.org", SiteNeed::Reads);
     let bind = DatabaseSheet::Bind { id };
+    let mut out = pick(&mut m.ws, bind.clone(), "wp.example.org");
+    assert!(form(&m.ws).contains("Checking whether wp.example.org writes"));
+    // the answer is not here yet: nothing is bound with an access that nobody chose
+    reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
+    run_jobs(&mut m.ws, &mut out);
+    assert!(!fake.calls().iter().any(|call| call.starts_with("bind wp.example.org")));
     for (host, access, says) in [("wp.example.org", "rw", "wp.example.org writes to its database."), ("news.example.org", "ro", "news.example.org only reads its database.")] {
         let mut out = pick(&mut m.ws, bind.clone(), host);
-        assert!(form(&m.ws).contains(&format!("Checking whether {host} writes")));
-        // the answer is not here yet: nothing is bound with an access that nobody chose
-        reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
         run_jobs(&mut m.ws, &mut out);
-        assert!(!fake.calls().iter().any(|call| call.starts_with(&format!("bind {host}"))));
         assert!(form(&m.ws).contains(says), "{}", form(&m.ws));
         reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
         run_jobs(&mut m.ws, &mut out);
@@ -253,23 +264,19 @@ fn a_page_that_does_not_say_it_waits_for_a_choice_and_a_choice_is_for_its_page()
     let _words = crate::l10n::in_english();
     let (mut m, fake, id) = bound_to(&[]);
     let bind = DatabaseSheet::Bind { id };
+    fake.seed_need("a.example.org", SiteNeed::NotSaid);
     let mut out = pick(&mut m.ws, bind.clone(), "a.example.org");
     run_jobs(&mut m.ws, &mut out);
     assert!(form(&m.ws).contains("does not say whether it writes"));
     reduce(&mut m.ws, DatabasesAct::Enter, &mut out);
     run_jobs(&mut m.ws, &mut out);
     assert_eq!((key_of(&m.ws), m.ws.workspace.databases.list[0].bindings.len()), (Some("azworkspace-databases-access-choose"), 0));
-    // chosen for this page; another page is asked again, and so is every page when none was named
-    reduce(&mut m.ws, DatabasesAct::Sheet(bind.clone()), &mut out);
-    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
-    assert_eq!(m.ws.databases_ui.access.start("a.example.org"), Start::Waits);
-    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "a.example.org");
     reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadWrite), &mut out);
-    assert_eq!(m.ws.databases_ui.access.start("a.example.org"), Start::With(DbAccess::ReadWrite));
-    assert_eq!(m.ws.databases_ui.access.start("b.example.org"), Start::Waits);
+    assert_eq!((m.ws.databases_ui.start("a.example.org"), m.ws.databases_ui.start("b.example.org")), (Start::With(DbAccess::ReadWrite), Start::Waits));
     // no server tells: the words of the reason, and the choice is the person's
-    fake.fail_next(DatabasesError::Unreachable);
-    reduce(&mut m.ws, DatabasesAct::PickHost("b.example.org".to_string()), &mut out);
+    m.ws.databases_ui = crate::ws_databases::DatabasesUi::default();
+    fake.fail_next_look(DatabasesError::Unreachable);
+    let mut out = pick(&mut m.ws, bind.clone(), "b.example.org");
     run_jobs(&mut m.ws, &mut out);
     assert!(form(&m.ws).contains("Could not reach the server"));
     // a choice does not wait for the question, and its answer changes nothing any more
@@ -285,24 +292,40 @@ fn a_page_that_does_not_say_it_waits_for_a_choice_and_a_choice_is_for_its_page()
 }
 
 #[test]
-fn a_database_is_added_with_a_page_only_when_its_access_is_known() {
+fn a_database_is_added_with_a_page_only_when_its_access_is_known_and_takes_its_password_along() {
     let _words = crate::l10n::in_english();
     let (mut m, fake, _) = bound_to(&[]);
-    fake.seed_need("wp.example.org", SiteNeed::Writes);
+    fake.seed_use("wp.example.org", SiteNeed::Writes, SiteKinds::Only(vec![Engine::MySql]));
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
-    type_in(&mut m.ws, "Another", "mysql://db.example.net:3306/other");
-    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "WP.example.org");
-    assert!(asks_the_page(&m.ws));
-    reduce(&mut m.ws, DatabasesAct::HostTyped, &mut out);
-    assert!(!asks_the_page(&m.ws), "it is asked once");
+    type_in(&mut m.ws, "", "mysql://shop:hunter2@db.example.net:3306/other");
+    reduce(&mut m.ws, DatabasesAct::PickHost("wp.example.org".to_string()), &mut out);
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     assert_eq!(m.ws.workspace.databases.list.len(), 1, "it waits");
     run_jobs(&mut m.ws, &mut out);
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     run_jobs(&mut m.ws, &mut out);
-    assert_eq!(m.ws.workspace.databases.list.len(), 2);
-    assert!(fake.calls().contains(&"bind wp.example.org main mysql rw".to_string()), "{:?}", fake.calls());
+    let added = &m.ws.workspace.databases.list[1];
+    assert_eq!((added.name.as_str(), added.address.as_str(), added.secret_name.as_deref()), ("other", "mysql://shop@db.example.net:3306/other", Some("DB_PASSWORD")));
+    assert!(fake.has_secret("wp.example.org", "DB_PASSWORD") && fake.calls().contains(&"bind wp.example.org main mysql rw".to_string()), "{:?}", fake.calls());
+}
+
+#[test]
+fn the_first_page_of_a_database_brings_its_password() {
+    let _words = crate::l10n::in_english();
+    let (mut m, fake, id) = bound_to(&[]);
+    m.ws.workspace.databases.list[0].secret_name = None;
+    fake.seed_need("wp.example.org", SiteNeed::Writes);
+    let bind = DatabaseSheet::Bind { id };
+    let mut out = pick(&mut m.ws, bind.clone(), "wp.example.org");
+    run_jobs(&mut m.ws, &mut out);
+    assert_ids(&sheet(&m.ws, &app(), &bind).1, &["workspace-database-secret-value", "workspace-database-access"], &["workspace-database-bind-alias"]);
+    m.ws.keep_draft(&Field::Databases(DatabaseField::SecretValue), "hunter2");
+    reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
+    run_jobs(&mut m.ws, &mut out);
+    assert_eq!(m.ws.workspace.databases.list[0].secret_name.as_deref(), Some("DB_PASSWORD"));
+    assert!(fake.has_secret("wp.example.org", "DB_PASSWORD") && !serde_json::to_string(&m.ws.workspace).unwrap().contains("hunter2"));
+    assert_ids(&sheet(&m.ws, &app(), &bind).1, &[], &["workspace-database-secret-value"]);
 }
 
 fn key_of(ws: &Ws) -> Option<&str> {
@@ -355,14 +378,14 @@ fn a_page_of_another_database_is_not_taken_from_it_and_a_gone_database_is_not_ca
     let (mut m, _fake, id) = bound_to(&["a.example.org"]);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
-    type_in(&mut m.ws, "Another", "mysql://db.example.net:3306/other");
-    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "A.example.org");
+    type_in(&mut m.ws, "Another", "mysql://blog@db.example.net:3306/other");
+    reduce(&mut m.ws, DatabasesAct::PickHost("A.example.org".to_string()), &mut out);
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     assert_eq!((key_of(&m.ws), m.ws.workspace.databases.list.len()), (Some("azworkspace-databases-page-has-one"), 1));
     // the database goes out of the list while the servers are told
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Bind { id: id.clone() }), &mut out);
-    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "b.example.org");
+    reduce(&mut m.ws, DatabasesAct::PickHost("b.example.org".to_string()), &mut out);
     m.ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
     reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
     reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
@@ -402,13 +425,13 @@ fn binding_check_statements_and_audit_flow_through_fake_backend() {
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
-    type_in(&mut m.ws, "WordPress", "postgres://db.example.net:5432/wp");
+    type_in(&mut m.ws, "WordPress", "mysql://wp@db.example.net:3306/wp");
     m.ws.keep_draft(&Field::Databases(DatabaseField::SecretName), "WP_DB_PASS");
     reduce(&mut m.ws, DatabasesAct::Add, &mut out);
     let id = m.ws.workspace.databases.list[0].id.clone();
 
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Bind { id: id.clone() }), &mut out);
-    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "wp.azlin.io");
+    reduce(&mut m.ws, DatabasesAct::PickHost("wp.azlin.io".to_string()), &mut out);
     m.ws.keep_draft(&Field::Databases(DatabaseField::BindAlias), "main");
     reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadWrite), &mut out);
     reduce(&mut m.ws, DatabasesAct::Bind, &mut out);
@@ -450,20 +473,19 @@ fn binding_check_statements_and_audit_flow_through_fake_backend() {
 }
 
 #[test]
-fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
+fn a_pasted_password_stays_in_its_field_and_never_goes_into_the_address() {
     let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
     type_in(&mut m.ws, "Blog", "mysql://blog:hunter2@db.example.net/blog");
+    assert_eq!([DatabaseField::Server, DatabaseField::Database, DatabaseField::User, DatabaseField::SecretValue].map(|field| m.ws.draft(&Field::Databases(field)).to_string()), ["db.example.net", "blog", "blog", "hunter2"]);
     reduce(&mut m.ws, DatabasesAct::Enter, &mut out);
-    assert!(matches!(m.ws.sheet, Sheet::Databases(DatabaseSheet::Add)), "the form stays open");
-    assert!(m.ws.workspace.databases.list.is_empty());
-    assert!(!out.iter().any(|effect| matches!(effect, Effect::Save)));
-    let (_title, dom) = sheet(&m.ws, &app(), &DatabaseSheet::Add);
-    assert_ids(&dom, &["workspace-sheet-notice"], &[]);
-    assert_eq!(m.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-databases-address-secret"));
+    assert!(matches!(m.ws.sheet, Sheet::None));
+    assert_eq!(m.ws.workspace.databases.list[0].address, "mysql://blog@db.example.net:3306/blog");
+    assert!(!serde_json::to_string(&m.ws.workspace).unwrap().contains("hunter2"));
+    assert_eq!(m.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-databases-secret-needs-bind"));
 }
 
 #[test]

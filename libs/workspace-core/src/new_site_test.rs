@@ -83,7 +83,7 @@ fn a_field_that_is_wrong_is_said() {
         assert_eq!(key(&|form| form.email = mail.to_string()), "azworkspace-newsite-email-invalid", "{mail}");
     }
     assert_eq!(key(&|form| form.network = "net-99".to_string()), "azworkspace-file-no-servers");
-    assert_eq!(key(&|form| form.data = SiteData::New("libsql://db.example.org".to_string())), "azworkspace-newsite-database-mysql");
+    assert_eq!(key(&|form| form.data = SiteData::New("libsql://db.example.org".to_string())), "azworkspace-databases-site-needs");
     assert_eq!(key(&|form| form.data = SiteData::New("mysql://wp:geheim@db.example.org/wp".to_string())), "azworkspace-databases-address-secret");
     // somebody whom the workspace does not know, as everywhere
     assert_eq!(workspace.plan_new_site(&PagesCtx { actor: "nobody@example.org", ..c }, &form(&network)).unwrap_err().key, "azworkspace-model-unknown");
@@ -95,13 +95,13 @@ fn a_database_of_the_list_goes_to_one_site() {
     let (mut workspace, network) = world(&limits);
     let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
     let database = workspace.add_database(&c, "Shop", "mysql://wp@db.example.org/wp").unwrap().id;
-    assert_eq!(workspace.free_databases("blog.example.org").count(), 1);
+    assert_eq!(workspace.free_databases(AppKind::WordPress, "blog.example.org").count(), 1);
     let known = NewSite { data: SiteData::Known(database.clone()), ..form(&network) };
     let plan = workspace.plan_new_site(&c, &known).unwrap();
     assert_eq!(plan.database.url, "mysql://wp@db.example.org/wp");
     assert_eq!(workspace.note_new_site(&c, &plan, &known, &PageFile { path: "/s/shop.example.org.sdt".to_string(), version: 1, ..PageFile::default() }, SiteBinding::OfTheForm).unwrap().database, DatabaseNote::Noted);
     assert!(workspace.has_database("shop.example.org") && workspace.databases.list.len() == 1);
-    assert_eq!((workspace.free_databases("blog.example.org").count(), workspace.free_databases("Shop.example.org ").count()), (0, 1));
+    assert_eq!((workspace.free_databases(AppKind::WordPress, "blog.example.org").count(), workspace.free_databases(AppKind::WordPress, "Shop.example.org ").count()), (0, 1));
     let other = NewSite { address: "blog.example.org".to_string(), ..known };
     assert_eq!(workspace.plan_new_site(&c, &other).unwrap_err().key, "azworkspace-newsite-database-used");
 }

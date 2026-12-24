@@ -11,11 +11,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use azworkspace_core::{
     admin_model::Workspace,
-    databases::{read_secret_name, valid_site_host, Database, DbAccess},
+    connection::{read_pasted, Connection},
+    databases::{read_secret_name, valid_site_host, Database, DbAccess, Engine, PASSWORD_NAME},
     databases_backend::{
-        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow,
+        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteKinds, SiteNeed, SiteUse, StatementRow,
     },
-    pages::PagesCtx,
+    pages::{PageMode, PagesCtx},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -31,11 +32,11 @@ pub(crate) static CHOOSE_ACCESS: &str = "azworkspace-databases-access-choose";
 /// What lies over the Databases page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DatabaseSheet {
-    /// The form that adds a database (with optional secret name and initial secret value).
+    /// The form that adds a database: its kind, its connection and the website that uses it.
     Add,
     /// The question before a database is taken out of the list (removes its bindings too).
     Remove { id: String },
-    /// Binds a database to a page site (host, alias, access).
+    /// Binds a database to a website, with its password when no website has it yet.
     Bind { id: String },
     /// The question before a page loses its database.
     Unbind { id: String, host: String, alias: String },
@@ -68,12 +69,14 @@ pub(crate) enum DatabasesAct {
     AuditResult(LogOf),
     /// Shows the entries of the log since then.
     AuditSince(LogSince),
-    /// Selects read-only or read-write access in the Bind sheet.
+    /// The kind of the database that is added.
+    Kind(Engine),
+    /// Selects read-only or read-write access for the website of the open form.
     Access(DbAccess),
-    /// Picks a page of the Bind sheet, which is then asked for the access it needs.
+    /// The website of the open form; empty for none yet.
     PickHost(String),
-    /// The person left the field with the page of the open form: the page is asked for the access it needs.
-    HostTyped,
+    /// Shows or hides what the program fills in by itself: the names.
+    Advanced(Advanced),
     /// Submits the Rotate Secret sheet.
     RotateSecret,
     /// Checks connectivity for one `(host, alias)` binding.
@@ -95,16 +98,19 @@ pub(crate) enum DatabasesAct {
 /// The text fields of the databases screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DatabaseField {
-    /// The name of the database being added.
+    /// The name of the database in the list.
     Name,
-    /// Where it is. Never a password: the model refuses an address that holds one.
-    Address,
+    /// The server. A whole address that is pasted here fills the other fields, its password too.
+    Server,
+    Port,
+    /// The name of the database on the server.
+    Database,
+    /// Who signs in there.
+    User,
     /// Optional secret name referencing the credential (never the password itself).
     SecretName,
     /// Masked secret value sent via stdin to `set_secret` and wiped immediately.
     SecretValue,
-    /// Target page site host (e.g. `wp.azlin.io`) for binding or setting a secret.
-    BindHost,
     /// Relay alias (e.g. `main`) for binding.
     BindAlias,
     /// What an entry of the log has to hold to be shown: a statement, an action, a reason.
@@ -115,7 +121,7 @@ pub(crate) enum DatabaseField {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DatabasesDrafts {
     pub(crate) name: String,
-    pub(crate) address: String,
+    pub(crate) connection: Connection,
     pub(crate) secret_name: String,
     pub(crate) secret_value: Secret,
     pub(crate) bind_host: String,
@@ -127,7 +133,7 @@ impl Default for DatabasesDrafts {
     fn default() -> DatabasesDrafts {
         DatabasesDrafts {
             name: String::new(),
-            address: String::new(),
+            connection: Connection::default(),
             secret_name: String::new(),
             secret_value: Secret::new(""),
             bind_host: String::new(),
@@ -142,10 +148,12 @@ impl DatabasesDrafts {
     pub(crate) fn get(&self, field: DatabaseField) -> &str {
         match field {
             DatabaseField::Name => &self.name,
-            DatabaseField::Address => &self.address,
+            DatabaseField::Server => &self.connection.server,
+            DatabaseField::Port => &self.connection.port,
+            DatabaseField::Database => &self.connection.database,
+            DatabaseField::User => &self.connection.user,
             DatabaseField::SecretName => &self.secret_name,
             DatabaseField::SecretValue => self.secret_value.expose(),
-            DatabaseField::BindHost => &self.bind_host,
             DatabaseField::BindAlias => &self.bind_alias,
             DatabaseField::AuditFilter => &self.audit_filter,
         }
@@ -154,39 +162,42 @@ impl DatabasesDrafts {
     pub(crate) fn set(&mut self, field: DatabaseField, text: &str) {
         match field {
             DatabaseField::Name => self.name = text.to_string(),
-            DatabaseField::Address => self.address = text.to_string(),
+            DatabaseField::Server => self.set_server(text),
+            DatabaseField::Port => self.connection.port = text.to_string(),
+            DatabaseField::Database => self.connection.database = text.to_string(),
+            DatabaseField::User => self.connection.user = text.to_string(),
             DatabaseField::SecretName => self.secret_name = text.to_string(),
             DatabaseField::SecretValue => self.secret_value = Secret::new(text),
-            DatabaseField::BindHost => self.bind_host = text.to_string(),
             DatabaseField::BindAlias => self.bind_alias = text.to_string(),
             DatabaseField::AuditFilter => self.audit_filter = text.to_string(),
         }
     }
 
+    /// The name of a server, or a whole address. The words for an address that is not taken come with the button: it stays as it is until then.
+    fn set_server(&mut self, text: &str) {
+        match read_pasted(text) {
+            Ok(pasted) => {
+                self.connection = pasted.connection;
+                if let Some(secret) = pasted.secret {
+                    self.secret_value = secret;
+                }
+            }
+            Err(_) => self.connection.server = text.to_string(),
+        }
+    }
+
     fn clear(&mut self) {
-        self.name.clear();
-        self.address.clear();
-        self.secret_name.clear();
-        self.secret_value = Secret::new("");
-        self.bind_host.clear();
-        self.bind_alias.clear();
-        self.audit_filter.clear();
+        *self = DatabasesDrafts::default();
     }
 }
 
-/// What the open form knows of the access that its page gets.
+/// The access that the website of the open form gets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AccessDraft {
-    /// Nobody chose, and no page was asked.
+    /// What the website says that it needs.
     #[default]
-    Open,
-    /// The servers are asked what the page `host` does with its database.
-    Asked { host: String },
-    /// The file of the page `host` says it, or says nothing of it.
-    Said { host: String, need: SiteNeed },
-    /// Nobody could tell about the page `host`.
-    NoAnswer { host: String, why: Words },
-    /// The person chose for the page `host`.
+    AsSaid,
+    /// The person chose for the website `host`.
     Chosen { host: String, access: DbAccess },
 }
 
@@ -199,27 +210,31 @@ pub(crate) enum Start {
     Waits,
 }
 
-impl AccessDraft {
-    /// The access that the page `host` gets: what the person chose for it, else what its own file says.
-    pub(crate) fn start(&self, host: &str) -> Start {
-        match self {
-            AccessDraft::Chosen { host: of, access } if of == host => Start::With(*access),
-            AccessDraft::Said { host: of, need } if of == host => match need {
-                SiteNeed::Reads => Start::With(DbAccess::ReadOnly),
-                SiteNeed::Writes => Start::With(DbAccess::ReadWrite),
-                SiteNeed::NotSaid => Start::Waits,
-            },
-            AccessDraft::Open | AccessDraft::Asked { .. } | AccessDraft::Said { .. } | AccessDraft::NoAnswer { .. } | AccessDraft::Chosen { .. } => Start::Waits,
-        }
-    }
+/// What the servers said about the websites and their databases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Sites {
+    #[default]
+    NotAsked,
+    Asked,
+    Said(Vec<SiteUse>),
+    /// Nobody could tell.
+    NoAnswer(Words),
+}
 
-    /// Whether the page `host` still has to be asked. One that nobody could tell about is asked again.
-    fn is_open_for(&self, host: &str) -> bool {
-        match self {
-            AccessDraft::Open | AccessDraft::NoAnswer { .. } => true,
-            AccessDraft::Asked { host: of } | AccessDraft::Said { host: of, need: _ } | AccessDraft::Chosen { host: of, access: _ } => of != host,
-        }
-    }
+/// Whether the names that the program fills in are on show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Advanced {
+    #[default]
+    Hidden,
+    Shown,
+}
+
+/// A website in the list of a form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SiteLine {
+    pub(crate) host: String,
+    /// Why this database is not for it: the line is grey.
+    pub(crate) held: Option<Words>,
 }
 
 /// In-memory state of the databases screen. Never written to workspace JSON.
@@ -227,7 +242,9 @@ impl AccessDraft {
 pub(crate) struct DatabasesUi {
     pub(crate) drafts: DatabasesDrafts,
     pub(crate) access: AccessDraft,
-    /// How many questions to a page are on their way: they change nothing, so no button waits for them.
+    pub(crate) sites: Sites,
+    pub(crate) advanced: Advanced,
+    /// How many questions for the websites are on their way: they change nothing, so no button waits for them.
     asking: usize,
     pub(crate) health: BTreeMap<(String, String), DbHealth>,
     pub(crate) statements: BTreeMap<String, Vec<StatementRow>>,
@@ -308,15 +325,62 @@ impl DatabasesUi {
         self.drafts.bind_host.trim().to_ascii_lowercase()
     }
 
-    /// Whether the form names a page that nobody chose the access for, and that was not asked yet.
-    pub(crate) fn has_question(&self) -> bool {
-        let host = self.host();
-        valid_site_host(&host) && self.access.is_open_for(&host)
+    /// What the servers said about the website `host`; none for one that they did not name.
+    pub(crate) fn said_of(&self, host: &str) -> Option<&SiteUse> {
+        match &self.sites {
+            Sites::Said(sites) => sites.iter().find(|site| site.host.eq_ignore_ascii_case(host)),
+            Sites::NotAsked | Sites::Asked | Sites::NoAnswer(_) => None,
+        }
     }
 
-    /// Overwrites and drops any staged secret value immediately.
+    /// The access that the page `host` gets: what the person chose for it, else what its own file says.
+    pub(crate) fn start(&self, host: &str) -> Start {
+        match (&self.access, self.said_of(host).map(|site| site.need)) {
+            (AccessDraft::Chosen { host: of, access }, _) if of == host => Start::With(*access),
+            (_, Some(SiteNeed::Reads)) => Start::With(DbAccess::ReadOnly),
+            (_, Some(SiteNeed::Writes)) => Start::With(DbAccess::ReadWrite),
+            (_, Some(SiteNeed::NotSaid) | None) => Start::Waits,
+        }
+    }
+
+    /// The websites for the list of a form that connects a database of the kind `engine`: the ones of the workspace, and the ones that only the
+    /// servers know. `own` is the database that is there already: a website moves to it from another one, and none is taken away by the form that adds.
+    pub(crate) fn lines(&self, model: &Workspace, engine: Engine, own: Option<&str>) -> Vec<SiteLine> {
+        let pages = model.pages.list.iter().filter(|page| page.mode == PageMode::Proxy && valid_site_host(&page.address)).map(|page| page.address.to_ascii_lowercase());
+        let there: Vec<String> = match &self.sites {
+            Sites::Said(sites) => sites.iter().map(|site| site.host.to_ascii_lowercase()).filter(|host| valid_site_host(host)).collect(),
+            Sites::NotAsked | Sites::Asked | Sites::NoAnswer(_) => Vec::new(),
+        };
+        let mut lines: Vec<SiteLine> = Vec::new();
+        for host in pages.chain(there) {
+            if !lines.iter().any(|line| line.host == host) {
+                lines.push(SiteLine { held: self.why_not(model, engine, own, &host), host });
+            }
+        }
+        lines
+    }
+
+    /// Why the website `host` does not get this database.
+    fn why_not(&self, model: &Workspace, engine: Engine, own: Option<&str>, host: &str) -> Option<Words> {
+        let app = model.pages.list.iter().find(|page| page.address.eq_ignore_ascii_case(host)).and_then(|page| page.app.as_ref()).map(|app| app.kind);
+        // what is on the servers counts, and the template of the app while they say nothing
+        let kinds = match self.said_of(host).map(|site| &site.kinds) {
+            Some(SiteKinds::Only(kinds)) => SiteKinds::Only(kinds.clone()),
+            Some(SiteKinds::NotSaid) | None => app.map_or(SiteKinds::NotSaid, |app| app.databases()),
+        };
+        let user = model.databases.list.iter().find(|database| database.bindings.iter().any(|binding| binding.host.eq_ignore_ascii_case(host)));
+        kinds.why_not(engine, app.map_or(host, |app| app.label())).or_else(|| match (user, own) {
+            (Some(other), None) => Some(Words::new("azworkspace-databases-site-has-one").arg("name", &other.name)),
+            (Some(_), Some(_)) | (None, _) => None,
+        })
+    }
+
+    /// Overwrites and drops any staged secret value immediately. An address that was not taken may hold a password too.
     pub(crate) fn clear_secret(&mut self) {
         self.drafts.secret_value = Secret::new("");
+        if self.drafts.connection.server.contains("://") {
+            self.drafts.connection.server.clear();
+        }
     }
 
     fn take_secret(&mut self) -> Option<Secret> {
@@ -342,7 +406,7 @@ impl Job {
     /// What it does, as far as a sign-out goes.
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
-            Call::Need { .. } | Call::Check { .. } | Call::Statements { .. } | Call::AuditRead { .. } | Call::AuditVerify { .. } | Call::AuditExport { .. } => Kind::Looks,
+            Call::Sites | Call::Check { .. } | Call::Statements { .. } | Call::AuditRead { .. } | Call::AuditVerify { .. } | Call::AuditExport { .. } => Kind::Looks,
             Call::Bind { .. } | Call::Unbind { .. } | Call::SetSecret { .. } | Call::ApproveStatement { .. } | Call::DisableStatement { .. } => Kind::Changes,
         }
     }
@@ -350,8 +414,8 @@ impl Job {
 
 #[derive(Clone)]
 enum Call {
-    /// What the page does with its database.
-    Need { host: String },
+    /// What the websites do with their databases.
+    Sites,
     /// `secret` is sent first, when one was typed: the binding names it.
     Bind { id: String, plan: BindPlan, secret: Option<Secret> },
     Unbind { id: String, host: String, alias: String },
@@ -370,7 +434,7 @@ enum Call {
 /// Which backend call completed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum What {
-    Need,
+    Sites,
     Bind,
     Unbind,
     SetSecret,
@@ -383,10 +447,10 @@ pub(crate) enum What {
     AuditExport,
 }
 
-/// What the question for the access of a page brought.
+/// What the question for the websites brought.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Heard {
-    Need(SiteNeed),
+    Sites(Vec<SiteUse>),
     /// Nobody could tell, and why.
     Nobody(Words),
 }
@@ -407,7 +471,7 @@ pub(crate) struct Answer {
     pub(crate) unbound: Option<String>,
     /// The database and the name of its password that at least one site has now.
     pub(crate) named: Option<(String, String)>,
-    /// What a page said, when that was the question.
+    /// What the servers said of the websites, when that was the question.
     pub(crate) heard: Option<Heard>,
     pub(crate) health: Option<DbHealth>,
     pub(crate) statements: Option<Vec<StatementRow>>,
@@ -496,12 +560,12 @@ fn joined(mut names: Vec<String>, more: Vec<String>) -> Vec<String> {
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
     match job.call {
-        Call::Need { host } => {
-            let heard = match backend.need(&host) {
-                Ok(need) => Heard::Need(need),
+        Call::Sites => {
+            let heard = match backend.uses() {
+                Ok(sites) => Heard::Sites(sites),
                 Err(err) => Heard::Nobody(err.words()),
             };
-            Answer { heard: Some(heard), ..Answer::new(What::Need, host, None) }
+            Answer { heard: Some(heard), ..Answer::new(What::Sites, String::new(), None) }
         }
         Call::Bind { id, plan, secret } => {
             let mut answer = Answer::new(What::Bind, plan.host.clone(), Some(plan.alias.clone()));
@@ -662,7 +726,7 @@ fn open_sheet(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, sheet: Dat
     }
     st.drafts.clear();
     (st.audit_result, st.audit_since) = (LogOf::All, LogSince::Ever);
-    st.access = AccessDraft::Open;
+    (st.access, st.advanced) = (AccessDraft::AsSaid, Advanced::Hidden);
     if let DatabaseSheet::RotateSecret { id } = &sheet {
         if let Some(db) = model.database(id) {
             if let Some(name) = &db.secret_name {
@@ -683,47 +747,46 @@ fn open_sheet(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, sheet: Dat
             st.exported = None;
             dispatch(f, "azworkspace-busy-databases", Call::AuditRead { host: host.clone(), limit: AUDIT_READ }, cmds);
         }
-        _ => {}
+        DatabaseSheet::Add | DatabaseSheet::Bind { .. } => ask_sites(st, f, cmds),
+        DatabaseSheet::RotateSecret { id } if model.database(id).is_some_and(|database| database.bindings.is_empty()) => ask_sites(st, f, cmds),
+        DatabaseSheet::RotateSecret { .. } | DatabaseSheet::Remove { .. } | DatabaseSheet::Unbind { .. } => {}
     }
     cmds.push(Cmd::Open(sheet));
 }
 
-/// Asks the page of the open form what it does with its database, when nobody chose for it and it was not asked yet. The access starts on
-/// the answer.
-fn ask_page(st: &mut DatabasesUi, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
-    if st.has_question() {
-        let host = st.host();
-        st.access = AccessDraft::Asked { host: host.clone() };
-        st.asking += 1;
-        dispatch(f, "azworkspace-busy-databases", Call::Need { host }, cmds);
+/// Asks the servers for their websites and what each does with its database. What they said before stands until the answer is here.
+fn ask_sites(st: &mut DatabasesUi, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
+    if st.asking > 0 {
+        return;
     }
+    if !matches!(st.sites, Sites::Said(_)) {
+        st.sites = Sites::Asked;
+    }
+    st.asking += 1;
+    dispatch(f, "azworkspace-busy-databases", Call::Sites, cmds);
 }
 
-/// Nothing is bound yet: the page is asked, or the person has to choose.
-fn wait(st: &mut DatabasesUi, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
-    ask_page(st, f, cmds);
-    cmds.push(Cmd::Notice(match &st.access {
-        AccessDraft::Asked { .. } => None,
-        AccessDraft::Open | AccessDraft::Said { .. } | AccessDraft::NoAnswer { .. } | AccessDraft::Chosen { .. } => Some(Words::new(CHOOSE_ACCESS)),
+/// Nothing is bound yet: the servers are still asked, or the person has to choose.
+fn wait(st: &DatabasesUi, cmds: &mut Vec<Cmd>) {
+    cmds.push(Cmd::Notice(match &st.sites {
+        Sites::Asked => None,
+        Sites::NotAsked | Sites::Said(_) | Sites::NoAnswer(_) => Some(Words::new(CHOOSE_ACCESS)),
     }));
 }
 
-/// "Add database" of the form. If a secret value was typed, it is sent via `set_secret` stdin and
-/// wiped immediately (never kept in workspace JSON).
+/// "Add database" of the form. A password that was typed or pasted goes to the servers of the website over the standard input and is wiped here
+/// at once: the workspace keeps its name.
 fn add(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
-    let secret_name = match read_secret_name(&st.drafts.secret_name) {
-        Ok(name) => name,
-        Err(words) => {
+    let (address, typed_name) = match (st.drafts.connection.address(), read_secret_name(&st.drafts.secret_name)) {
+        (Ok(address), Ok(name)) => (address, name),
+        (Err(words), _) | (_, Err(words)) => {
             cmds.push(Cmd::Notice(Some(words)));
             return;
         }
     };
     let has_secret_value = !st.drafts.secret_value.expose().is_empty();
+    let secret_name = typed_name.or_else(|| has_secret_value.then(|| PASSWORD_NAME.to_string()));
     let bind_host = st.host();
-    if has_secret_value && secret_name.is_none() {
-        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-name-empty"))));
-        return;
-    }
     if !bind_host.is_empty() && !valid_site_host(&bind_host) {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-bind-host-invalid"))));
         return;
@@ -733,12 +796,17 @@ fn add(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, cmds: &mut Ve
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-page-has-one").arg("host", &bind_host).arg("name", &other.name))));
         return;
     }
-    let page = match st.access.start(&bind_host) {
+    if let Some(why) = st.why_not(model, st.drafts.connection.engine, None, &bind_host).filter(|_| !bind_host.is_empty()) {
+        cmds.push(Cmd::Notice(Some(why)));
+        return;
+    }
+    let page = match st.start(&bind_host) {
         _ if bind_host.is_empty() => None,
         Start::With(access) => Some((bind_host, access)),
-        Start::Waits => return wait(st, f, cmds),
+        Start::Waits => return wait(st, cmds),
     };
-    match model.add_database_with_secret(&ctx(f), &st.drafts.name, &st.drafts.address, secret_name.as_deref()) {
+    let name = if st.drafts.name.trim().is_empty() { model.free_database_name(&st.drafts.connection.name()) } else { st.drafts.name.clone() };
+    match model.add_database_with_secret(&ctx(f), &name, &address, secret_name.as_deref()) {
         Ok(added) => {
             let secret = st.take_secret();
             st.drafts.clear();
@@ -785,20 +853,38 @@ fn bind_to(model: &Workspace, f: &Facts<'_>, id: &str, host: &str, alias: &str, 
     }
 }
 
-fn bind(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, id: &str, cmds: &mut Vec<Cmd>) {
+fn bind(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, id: &str, cmds: &mut Vec<Cmd>) {
     let host = st.host();
-    let alias = st.drafts.bind_alias.trim().to_string();
     if !valid_site_host(&host) {
-        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-bind-host-invalid"))));
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-choose-site"))));
         return;
     }
-    let access = match st.access.start(&host) {
+    let Some(database) = model.database(id) else { return };
+    if let Some(why) = st.why_not(model, database.engine, Some(id), &host) {
+        cmds.push(Cmd::Notice(Some(why)));
+        return;
+    }
+    let access = match st.start(&host) {
         Start::With(access) => access,
-        Start::Waits => return wait(st, f, cmds),
+        Start::Waits => return wait(st, cmds),
     };
-    if bind_to(model, f, id, &host, &alias, access, None, cmds) {
+    let alias = Some(st.drafts.bind_alias.trim()).filter(|alias| !alias.is_empty()).unwrap_or("main").to_string();
+    let secret = st.take_secret();
+    // the binding names the password, so it has its name first
+    if secret.is_some() && database.secret_name.is_none() {
+        if let Err(words) = model.set_database_secret_name(&ctx(f), id, Some(PASSWORD_NAME)) {
+            cmds.push(Cmd::Notice(Some(words)));
+            return;
+        }
+        cmds.push(Cmd::Save);
+    }
+    let typed = secret.clone();
+    if bind_to(model, f, id, &host, &alias, access, secret, cmds) {
         st.drafts.clear();
         cmds.push(Cmd::Close);
+    } else if let Some(typed) = typed {
+        // the form stays open with what was typed
+        st.drafts.secret_value = typed;
     }
 }
 
@@ -809,17 +895,13 @@ fn rotate_secret(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, id: &st
     }
     let Some(db) = model.database(id) else { return };
     // the password changed at the provider: every site that uses the database needs the new one. The typed site is for one that none uses yet
-    let hosts: Vec<String> = if db.bindings.is_empty() { vec![st.drafts.bind_host.trim().to_ascii_lowercase()] } else { db.bindings.iter().map(|b| b.host.clone()).collect() };
+    let hosts: Vec<String> = if db.bindings.is_empty() { vec![st.host()] } else { db.bindings.iter().map(|b| b.host.clone()).collect() };
     if !hosts.iter().all(|host| valid_site_host(host)) {
-        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-bind-host-invalid"))));
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-choose-site"))));
         return;
     }
     let secret_name = match read_secret_name(&st.drafts.secret_name) {
-        Ok(Some(name)) => name,
-        Ok(None) => {
-            cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-name-empty"))));
-            return;
-        }
+        Ok(name) => name.unwrap_or_else(|| PASSWORD_NAME.to_string()),
         Err(words) => {
             cmds.push(Cmd::Notice(Some(words)));
             return;
@@ -863,9 +945,10 @@ fn tells_servers(act: &DatabasesAct) -> bool {
         | DatabasesAct::Remove(_)
         | DatabasesAct::AuditResult(_)
         | DatabasesAct::AuditSince(_)
+        | DatabasesAct::Kind(_)
         | DatabasesAct::Access(_)
         | DatabasesAct::PickHost(_)
-        | DatabasesAct::HostTyped
+        | DatabasesAct::Advanced(_)
         | DatabasesAct::Check { .. }
         | DatabasesAct::LoadStatements { .. }
         | DatabasesAct::ApproveStatement { .. }
@@ -925,12 +1008,17 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
         DatabasesAct::Access(access) => st.access = AccessDraft::Chosen { host: st.host(), access },
         DatabasesAct::PickHost(host) => {
             st.drafts.bind_host = host;
-            ask_page(st, f, &mut cmds);
+            cmds.push(Cmd::Notice(None));
         }
-        DatabasesAct::HostTyped => match sheet {
-            Some(DatabaseSheet::Add | DatabaseSheet::Bind { .. }) => ask_page(st, f, &mut cmds),
-            Some(DatabaseSheet::Remove { .. } | DatabaseSheet::Unbind { .. } | DatabaseSheet::RotateSecret { .. } | DatabaseSheet::Statements { .. } | DatabaseSheet::Audit { .. }) | None => {}
-        },
+        DatabasesAct::Advanced(shown) => st.advanced = shown,
+        DatabasesAct::Kind(engine) => {
+            // what a field of the other kind held is for that kind: the server and the password stay
+            st.drafts.connection = Connection { server: std::mem::take(&mut st.drafts.connection.server), ..Connection::empty(engine) };
+            if st.why_not(model, engine, None, &st.host()).is_some() {
+                st.drafts.bind_host.clear();
+            }
+            cmds.push(Cmd::Notice(None));
+        }
         DatabasesAct::RotateSecret => {
             if let Some(DatabaseSheet::RotateSecret { id }) = sheet {
                 rotate_secret(st, model, f, id, &mut cmds);
@@ -974,13 +1062,10 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
     let mut cmds = Vec::new();
     if let Some(heard) = answer.heard.clone() {
         st.asking = st.asking.saturating_sub(1);
-        // another page stands in the form by now, or the person chose: the answer comes too late
-        if st.access == (AccessDraft::Asked { host: answer.host.clone() }) {
-            st.access = match heard {
-                Heard::Need(need) => AccessDraft::Said { host: answer.host, need },
-                Heard::Nobody(why) => AccessDraft::NoAnswer { host: answer.host, why },
-            };
-        }
+        st.sites = match heard {
+            Heard::Sites(sites) => Sites::Said(sites),
+            Heard::Nobody(why) => Sites::NoAnswer(why),
+        };
         return cmds;
     }
     if matches!(answer.what, What::AuditRead | What::AuditVerify) {
@@ -1024,7 +1109,7 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
     }
     match answer.what {
         // `heard` is what it brings
-        What::Need => {}
+        What::Sites => {}
         What::Bind => {
             cmds.push(Cmd::Notice(Some(done_words(&answer, &BIND_TEXTS))));
         }

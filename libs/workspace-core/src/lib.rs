@@ -116,6 +116,7 @@ pub mod cloudflare_edge;
 pub mod cloudflare_signin;
 pub mod connect;
 pub mod connect_fake;
+pub mod connection;
 pub mod dns;
 pub mod dns_path;
 pub mod dns_records;

@@ -153,11 +153,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-database-name"
+        "selector": "#workspace-database-kind"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-database-address"
+        "selector": "#workspace-database-server"
       },
       {
         "op": "assert_exists",
@@ -194,7 +194,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The form: a name and the address of a database at a provider, with no password in it"
+        "text": "SHOT The form: the kind, the connection and the website; no password in the list"
       },
       {
         "op": "take_screenshot"

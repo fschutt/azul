@@ -685,19 +685,19 @@ fn databases_scene(ws: &mut Ws, name: &str) {
     let form = |ws: &mut Ws, name: &str, address: &str| {
         press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Add)));
         ws.databases_ui.drafts.name = name.to_string();
-        ws.databases_ui.drafts.address = address.to_string();
+        ws.databases_ui.drafts.set(crate::ws_databases::DatabaseField::Server, address);
     };
     match name {
-        "databases-add" => form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog"),
+        "databases-add" => form(ws, "Blog", "mysql://blog@mysql.db.example.net:3306/blog"),
         "databases-one" => {
-            form(ws, "Blog", "mysql://mysql.db.example.net:3306/blog");
+            form(ws, "Blog", "mysql://blog@mysql.db.example.net:3306/blog");
             press(ws, Act::Databases(DatabasesAct::Add));
         }
         "databases" | "databases-two" => {
             for (name, address) in [
-                ("Blog", "mysql://mysql.db.example.net:3306/blog"),
+                ("Blog", "mysql://blog@mysql.db.example.net:3306/blog"),
                 ("Handbook", "libsql://handbook.db.example.net"),
-                ("Company site", "postgres://pg.db.example.net:5432/site"),
+                ("Company site", "mysql://site@mariadb.db.example.net:3306/site"),
             ] {
                 form(ws, name, address);
                 press(ws, Act::Databases(DatabasesAct::Add));

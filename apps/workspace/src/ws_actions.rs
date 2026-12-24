@@ -1454,16 +1454,13 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
     }
 }
 
-/// The person left a field: what follows from its text starts.
-pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
-    if *field != Field::Databases(crate::ws_databases::DatabaseField::BindHost) {
-        return Update::DoNothing;
+/// The person left a field. A whole address in the field of a server went into all fields of its form: they are drawn again.
+pub(crate) fn left(field: &Field) -> Update {
+    if *field == Field::Databases(crate::ws_databases::DatabaseField::Server) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
     }
-    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_databases::asks_the_page(&m.ws)) {
-        return run(app, info, Act::Databases(crate::ws_databases::DatabasesAct::HostTyped));
-    }
-    // the access and the button of the form are for the page that was named before
-    Update::RefreshDom
 }
 
 /// Carries out `act` of the person (a click, a key): the state changes, the effects happen. The work

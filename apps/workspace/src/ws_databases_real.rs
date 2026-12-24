@@ -12,7 +12,7 @@ use azproxy::outcome::{Answer, Cause, Left, Net, Reason, Sent};
 use azworkspace_core::{
     databases::{read_address, valid_alias, valid_secret_name, valid_site_host},
     databases_backend::{
-        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow,
+        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteKinds, SiteNeed, SiteUse, StatementRow,
     },
     stalwart_plan::Secret,
     words::Words,
@@ -180,24 +180,37 @@ pub(crate) fn serving(json: &[u8], host: &str, name: &str) -> Option<Vec<String>
     Some(proxies.iter().filter(|proxy| has(proxy) || !answers(proxy)).filter_map(|proxy| proxy.get("name")?.as_str().map(str::to_string)).collect())
 }
 
-/// What the servers in the JSON of `azproxy site list` say that `host` does with its database, one word for each server that has it. One
-/// that does not answer may have a version that writes: it is not said.
-pub(crate) fn needs_in(json: &[u8], host: &str) -> Vec<SiteNeed> {
-    let Ok(value) = serde_json::from_slice::<Value>(json) else { return Vec::new() };
+/// What the servers in the JSON of `azproxy site list` say of their websites and the databases of them, one entry for each server that has a
+/// website, and how many servers said nothing.
+pub(crate) fn uses_in(json: &[u8]) -> (Vec<SiteUse>, usize) {
+    let Ok(value) = serde_json::from_slice::<Value>(json) else { return (Vec::new(), 1) };
     // the list of one server has its `sites` only
     let proxies = value.get("proxies").and_then(Value::as_array).filter(|proxies| !proxies.is_empty());
     let lists = proxies.map_or_else(|| vec![&value], |proxies| proxies.iter().collect());
-    lists
-        .into_iter()
-        .filter_map(|list| {
-            let site = list.get("sites").and_then(Value::as_array).and_then(|sites| sites.iter().find(|site| site.get("host").and_then(Value::as_str) == Some(host)));
-            match site {
-                Some(site) => Some(SiteNeed::of_word(site.pointer("/services/database").and_then(Value::as_str))),
-                None if list.get("reachable").and_then(Value::as_bool) == Some(false) => Some(SiteNeed::NotSaid),
-                None => None,
+    let silent = lists.iter().filter(|list| list.get("sites").and_then(Value::as_array).is_none() || list.get("reachable").and_then(Value::as_bool) == Some(false)).count();
+    let sites = lists.into_iter().filter_map(|list| list.get("sites").and_then(Value::as_array)).flatten();
+    let uses = sites.filter_map(|site| {
+        let words: Option<Vec<&str>> = site.pointer("/services/databases").and_then(Value::as_array).map(|words| words.iter().filter_map(Value::as_str).collect());
+        let need = SiteNeed::of_word(site.pointer("/services/database").and_then(Value::as_str));
+        Some(SiteUse { host: site.get("host")?.as_str()?.to_ascii_lowercase(), need, kinds: SiteKinds::of_words(words.as_deref()) })
+    });
+    (uses.collect(), silent)
+}
+
+/// One entry for each website: what suits all its servers. While a server is silent, nobody knows whether it has a version that writes.
+pub(crate) fn together(uses: Vec<SiteUse>, silent: usize) -> Vec<SiteUse> {
+    let least = if silent > 0 { SiteNeed::NotSaid } else { SiteNeed::Reads };
+    let mut all: Vec<SiteUse> = Vec::new();
+    for site in uses {
+        match all.iter_mut().find(|have| have.host == site.host) {
+            Some(have) => {
+                have.need = have.need.max(site.need);
+                have.kinds = have.kinds.clone().and(site.kinds);
             }
-        })
-        .collect()
+            None => all.push(SiteUse { need: site.need.max(least), ..site }),
+        }
+    }
+    all
 }
 
 /// The answer of the one server a command was for. A command that ended before it asked the server has no row for it.
@@ -388,21 +401,18 @@ impl DatabasesBackend for AzproxyDatabases {
         false
     }
 
-    fn need(&self, host: &str) -> Result<SiteNeed, DatabasesError> {
-        if !valid_site_host(host) {
-            return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
-        }
-        // every network is asked: the binding goes to each that has the website, and one of them can have a version that writes
-        let (mut found, mut needs) = (Found::default(), Vec::new());
+    fn uses(&self) -> Result<Vec<SiteUse>, DatabasesError> {
+        // every network is asked: a binding goes to each that has the website, and one of them can have a version that writes
+        let (mut uses, mut silent) = (Vec::new(), 0);
         for (flag, name) in self.places()? {
-            let list = self.sites_of(flag, &name)?;
-            found.add(&name, serving(&list.out, host, &name));
-            needs.extend(needs_in(&list.out, host));
+            let (said, nothing) = uses_in(&self.sites_of(flag, &name)?.out);
+            uses.extend(said);
+            silent += nothing;
         }
-        if !found.or_nobody(host)?.silent.is_empty() {
-            needs.push(SiteNeed::NotSaid);
+        if uses.is_empty() && silent > 0 {
+            return Err(DatabasesError::Unreachable);
         }
-        Ok(needs.into_iter().max().unwrap_or(SiteNeed::NotSaid))
+        Ok(together(uses, silent))
     }
 
     fn bind(&self, plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {

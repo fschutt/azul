@@ -26,11 +26,6 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
-/// Whether the open form names a page that was not asked yet for the access it needs.
-pub(crate) fn asks_the_page(ws: &Ws) -> bool {
-    matches!(ws.sheet, Sheet::Databases(DatabaseSheet::Add | DatabaseSheet::Bind { .. })) && ws.databases_ui.has_question()
-}
-
 /// What the buttons of the databases do.
 pub(crate) fn reduce(ws: &mut Ws, act: DatabasesAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);

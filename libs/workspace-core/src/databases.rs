@@ -31,18 +31,40 @@ pub const ALIAS_MAX: usize = 40;
 /// The longest host name of a bound site, in ASCII bytes.
 pub const SITE_HOST_MAX: usize = 253;
 
+/// The name that the password of a database has on the servers of a site, when nobody typed another one. A site has one database.
+pub static PASSWORD_NAME: &str = "DB_PASSWORD";
+
 /// The most site bindings one database may keep.
 pub const DATABASE_BINDINGS_MAX: usize = 32;
 
 /// What speaks at the address of a database: read from the scheme of the address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Engine {
+    /// azproxy does not speak it, so none is offered and no address of one is taken.
     Postgres,
     MySql,
     LibSql,
 }
 
 impl Engine {
+    /// The kinds that a website can use, in the order of the form.
+    pub const OFFERED: [Engine; 2] = [Engine::MySql, Engine::LibSql];
+
+    #[must_use]
+    pub fn is_offered(self) -> bool {
+        Engine::OFFERED.contains(&self)
+    }
+
+    /// The port when the address has none.
+    #[must_use]
+    pub const fn usual_port(self) -> u16 {
+        match self {
+            Engine::Postgres => 5432,
+            Engine::MySql => 3306,
+            Engine::LibSql => 443,
+        }
+    }
+
     /// The engine a scheme names (`postgres`, `postgresql`, `mysql`, `mariadb`, `libsql`), in any case.
     #[must_use]
     pub fn of_scheme(scheme: &str) -> Option<Engine> {
@@ -59,8 +81,8 @@ impl Engine {
     pub const fn label(self) -> &'static str {
         match self {
             Engine::Postgres => "PostgreSQL",
-            Engine::MySql => "MySQL",
-            Engine::LibSql => "libSQL",
+            Engine::MySql => "MySQL / MariaDB",
+            Engine::LibSql => "Turso",
         }
     }
 
@@ -188,7 +210,8 @@ fn names_a_secret(key: &str) -> bool {
 /// # Errors
 ///
 /// Nothing was typed (`-address-empty`); it is longer than `max`, holds a space or a letter outside ASCII, has no
-/// scheme this file knows or no host (`-address-invalid`); it holds a password or a token (`-address-secret`).
+/// scheme this file knows or no host (`-address-invalid`); it is one that no website can use (`-no-postgres`); it holds a password or a
+/// token (`-address-secret`).
 pub fn read_address(text: &str, max: usize) -> Outcome<(Engine, String)> {
     let text = text.trim();
     if text.is_empty() {
@@ -211,6 +234,9 @@ pub fn read_address(text: &str, max: usize) -> Outcome<(Engine, String)> {
     let query = text.split_once('?').map_or("", |(_, query)| query);
     if query.split(['&', ';', '#']).any(|entry| names_a_secret(entry.split('=').next().unwrap_or(""))) {
         return Err(secret());
+    }
+    if !engine.is_offered() {
+        return Err(Words::new("azworkspace-databases-no-postgres"));
     }
     // the relay takes no options of a MySQL address: TLS and the rest are its own business (a provider's page adds `?sslaccept=strict`)
     let kept = if engine == Engine::MySql { text.split('?').next().unwrap_or(text) } else { text };
@@ -301,6 +327,19 @@ impl Workspace {
     #[must_use]
     pub fn database(&self, id: &str) -> Option<&Database> {
         self.databases.list.iter().find(|d| d.id == id)
+    }
+
+    /// A name for a database that has none in the list yet: `name`, with a number behind it when another one has it.
+    #[must_use]
+    pub fn free_database_name(&self, name: &str) -> String {
+        let is_free = |name: &str| !self.databases.list.iter().any(|database| database.name.eq_ignore_ascii_case(name));
+        let short: String = name.chars().filter(|c| !c.is_control()).take(DATABASE_NAME_MAX - 4).collect();
+        let (mut free, mut number) = (short.clone(), 1_usize);
+        while !is_free(&free) {
+            number += 1;
+            free = format!("{short} {number}");
+        }
+        free
     }
 
     /// Whether the person who acts may change the databases: who may look after the servers may.

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     admin_model::{Id, Workspace},
-    databases::{read_address, Database, DbAccess, Engine},
-    databases_backend::BindPlan,
+    databases::{read_address, Database, DbAccess, PASSWORD_NAME},
+    databases_backend::{BindPlan, SiteKinds},
     page_file::PageFile,
     pages::PagesCtx,
     pages_backend::Delivery,
@@ -22,8 +22,7 @@ use crate::{
 pub const TITLE_MAX: usize = 200;
 pub const ADMIN_MAX: usize = 60;
 pub const EMAIL_MAX: usize = 100;
-/// The secret of the servers that holds the password of the database, and the name of the database there.
-const DATABASE_SECRET: &str = "DB_PASSWORD";
+/// The name of the database on the servers.
 const DATABASE_ALIAS: &str = "main";
 
 /// The app that a site was made of.
@@ -40,6 +39,20 @@ impl AppKind {
         match self {
             AppKind::WordPress => "wordpress",
         }
+    }
+
+    /// Its name as its makers write it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            AppKind::WordPress => "WordPress",
+        }
+    }
+
+    /// The kinds of database that it can use: its template says it.
+    #[must_use]
+    pub fn databases(self) -> SiteKinds {
+        SiteKinds::of_template(self.template())
     }
 
     /// The path of the page where its admin signs in.
@@ -347,7 +360,7 @@ impl MakePlan {
     #[must_use]
     pub fn database_args(&self) -> [Vec<String>; 3] {
         let bind = &self.database;
-        [BindPlan::set_secret_args(&self.host, DATABASE_SECRET), bind.args(), BindPlan::check_args(&self.host, &bind.alias)].map(|args| self.on_network(args))
+        [BindPlan::set_secret_args(&self.host, PASSWORD_NAME), bind.args(), BindPlan::check_args(&self.host, &bind.alias)].map(|args| self.on_network(args))
     }
 
     /// `azproxy site setup` with the values in `file`; the password of the admin goes to the standard input.
@@ -417,10 +430,11 @@ impl Workspace {
         self.domains.iter().map(|domain| format!("www.{}", domain.name)).find(|host| !self.pages.list.iter().any(|page| page.address == *host))
     }
 
-    /// The databases of the list that a new site at `host` can have: those that no other site uses.
-    pub fn free_databases<'a>(&'a self, host: &'a str) -> impl Iterator<Item = &'a Database> {
-        let host = host.trim();
-        self.databases.list.iter().filter(move |database| database.engine == Engine::MySql && database.bindings.iter().all(|binding| binding.host.eq_ignore_ascii_case(host)))
+    /// The databases of the list that a new site of the app `kind` at `host` can have: of a kind that the app can use, and those that no other
+    /// site uses.
+    pub fn free_databases<'a>(&'a self, kind: AppKind, host: &'a str) -> impl Iterator<Item = &'a Database> {
+        let (host, kinds) = (host.trim(), kind.databases());
+        self.databases.list.iter().filter(move |database| kinds.fits(database.engine) && database.bindings.iter().all(|binding| binding.host.eq_ignore_ascii_case(host)))
     }
 
     /// Checks the form.
@@ -453,11 +467,12 @@ impl Workspace {
         let language = LANGUAGES.iter().map(|(word, _)| *word).find(|word| *word == form.language).unwrap_or(LANGUAGES[1].0).to_string();
         let (admin, email) = (read_admin(&form.admin)?, read_email(&form.email)?);
         let (engine, url) = read_address(&address, c.limits.database_address_chars)?;
-        if engine != Engine::MySql {
-            return Err(Words::new("azworkspace-newsite-database-mysql"));
+        let kind = AppKind::WordPress;
+        if let Some(why) = kind.databases().why_not(engine, kind.label()) {
+            return Err(why);
         }
-        let database = BindPlan { host: host.clone(), alias: DATABASE_ALIAS.to_string(), engine, url, access: DbAccess::ReadWrite, secret_name: Some(DATABASE_SECRET.to_string()) };
-        Ok(MakePlan { kind: AppKind::WordPress, files: form.files.clone(), network, proxies, title, admin, email, language, database, host })
+        let database = BindPlan { host: host.clone(), alias: DATABASE_ALIAS.to_string(), engine, url, access: DbAccess::ReadWrite, secret_name: Some(PASSWORD_NAME.to_string()) };
+        Ok(MakePlan { kind, files: form.files.clone(), network, proxies, title, admin, email, language, database, host })
     }
 
     /// The site is made: its page, the name of its admin and its database are kept.

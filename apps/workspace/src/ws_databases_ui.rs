@@ -6,26 +6,28 @@
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::Choice,
     l10n::{t, t_args, Arg},
     pieces,
 };
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
-    databases::{valid_site_host, Database, DbAccess, SiteBinding},
+    databases::{Database, DbAccess, Engine, SiteBinding, PASSWORD_NAME},
     databases_backend::{AuditFormat, AuditSummary, AuditVerify, DbHealth, SiteNeed, StatementRow, StatementState},
-    pages::PageMode,
+    words::Words,
 };
 
 use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
-    ws_databases::{AccessDraft, DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, LogOf, LogSince, Start, CHOOSE_ACCESS},
+    ws_commands,
+    ws_databases::{AccessDraft, Advanced, DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, LogOf, LogSince, Sites, Start, CHOOSE_ACCESS},
     ws_graphs::when,
     ws_group_sheets::said_words,
-    ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
-    ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, primary, say, secret_field},
+    ws_groups_ui::{advanced_toggle, chip, gbutton, icon, tag, GREEN, GREY, YELLOW},
+    ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, pressable, primary, say, secret_field},
 };
 
 /// Why a button is off for a person who may not change the databases.
@@ -174,17 +176,21 @@ pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
 
 // ---- the sheets ----
 
-/// "Cancel" and the buttons after it.
+/// "Cancel" and the buttons after it, at the right end: the main one is the last.
 fn foot(app: &RefAny, buttons: Vec<Dom>) -> Dom {
     let mut row = vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(DatabasesAct::Back))];
     row.extend(buttons);
-    controls(row)
+    at_the_end(row)
+}
+
+fn at_the_end(buttons: Vec<Dom>) -> Dom {
+    pieces::flex_row("gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-top: 4px;", buttons)
 }
 
 /// The title (a key) and the content of a sheet of the databases.
 pub(crate) fn sheet(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &DatabaseSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        DatabaseSheet::Add => ("azworkspace-databases-add", add_form(st, f, app)),
+        DatabaseSheet::Add => ("azworkspace-databases-add", add_form(st, model, f, app)),
         DatabaseSheet::Remove { id } => ("azworkspace-databases-remove", remove_ask(model, f, app, id)),
         DatabaseSheet::Bind { id } => ("azworkspace-databases-bind", bind_form(st, model, f, app, id)),
         DatabaseSheet::Unbind { id, host, alias } => ("azworkspace-databases-unbind", unbind_ask(model, f, app, id, host, alias)),
@@ -195,82 +201,148 @@ pub(crate) fn sheet(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Re
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
 
-/// The form that adds a database: name, address (never a password), optional secret name, optional
-/// secret value (sent via stdin and wiped immediately), and optional initial site host.
-fn add_form(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
+/// A field of a form, as wide as `css` says.
+fn typed(app: &RefAny, which: DatabaseField, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+    field(app, key(which), value, label, placeholder, id, &format!("gap: 3px; min-width: 0px; {css}"))
+}
+
+/// The form that adds a database: its kind first, then where it is and who signs in, then the website that uses it. The two names stand under
+/// "Advanced", since the program has one for each.
+fn add_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
+    let connection = &st.drafts.connection;
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    rows.push(field(app, key(DatabaseField::Name), &st.drafts.name, "azworkspace-databases-name", "azworkspace-databases-name-ph", "workspace-database-name", "gap: 3px;"));
-    rows.push(field(
-        app,
-        key(DatabaseField::Address),
-        &st.drafts.address,
-        "azworkspace-databases-address",
-        "azworkspace-databases-address-ph",
-        "workspace-database-address",
-        "gap: 3px;",
-    ));
-    rows.push(field(
-        app,
-        key(DatabaseField::SecretName),
-        &st.drafts.secret_name,
-        "azworkspace-databases-secret-name",
-        "azworkspace-databases-secret-name-ph",
-        "workspace-database-secret-name",
-        "gap: 3px;",
-    ));
-    rows.push(secret_field(
-        app,
-        key(DatabaseField::SecretValue),
-        st.drafts.secret_value.expose(),
-        "azworkspace-databases-secret-value",
-        "azworkspace-databases-secret-value-ph",
-        "workspace-database-secret-value",
-        "gap: 3px;",
-    ));
-    rows.push(field(
-        app,
-        key(DatabaseField::BindHost),
-        &st.drafts.bind_host,
-        "azworkspace-databases-bind-host-opt",
-        "azworkspace-databases-bind-host-ph",
-        "workspace-database-bind-host",
-        "gap: 3px;",
-    ));
+    let kinds: Vec<Choice<Act>> = Engine::OFFERED.iter().map(|kind| Choice::new(format!("workspace-database-kind-{}", kind.cli_name()), kind.label(), act(DatabasesAct::Kind(*kind)))).collect();
+    let chosen = Engine::OFFERED.iter().position(|kind| *kind == connection.engine);
+    rows.push(heading(&t("azworkspace-databases-kind")));
+    rows.push(ws_commands::choice(app, "workspace-database-kind", "azworkspace-databases-kind", &kinds, chosen));
+    let port = connection.engine.usual_port().to_string();
+    let port = if connection.port.is_empty() { &port } else { &connection.port };
+    let half = "flex: 1 1 140px;";
+    let side_by_side = |fields: Vec<Dom>| pieces::flex_row("gap: 8px; align-items: flex-end; flex-wrap: wrap; min-width: 0px;", fields);
+    rows.push(side_by_side(vec![
+        typed(app, DatabaseField::Server, &connection.server, "azworkspace-databases-server", "azworkspace-databases-server-ph", "workspace-database-server", "flex: 1 1 200px;"),
+        typed(app, DatabaseField::Port, port, "azworkspace-databases-port", "azworkspace-databases-port", "workspace-database-port", "flex: 0 0 90px;"),
+    ]));
+    match connection.engine {
+        Engine::Postgres | Engine::MySql => rows.push(side_by_side(vec![
+            typed(app, DatabaseField::Database, &connection.database, "azworkspace-databases-database", "azworkspace-databases-database-ph", "workspace-database-database", half),
+            typed(app, DatabaseField::User, &connection.user, "azworkspace-databases-user", "azworkspace-databases-user-ph", "workspace-database-user", half),
+        ])),
+        Engine::LibSql => {}
+    }
+    rows.push(password(st, app, connection.engine));
+    rows.extend(site_list(st, model, app, connection.engine, None));
     rows.extend(access_choice(st, app));
-    rows.push(foot(app, vec![go_button(st, app, "azworkspace-databases-add", "workspace-database-add-go", DatabasesAct::Add)]));
+    let name = if st.drafts.name.is_empty() { model.free_database_name(&connection.name()) } else { st.drafts.name.clone() };
+    rows.extend(advanced(
+        st,
+        app,
+        || vec![typed(app, DatabaseField::Name, &name, "azworkspace-databases-name", "azworkspace-databases-name-ph", "workspace-database-name", ""), password_name(st, app)],
+    ));
+    rows.push(foot(app, vec![go_button(st, app, None, "azworkspace-databases-add", "workspace-database-add-go", DatabasesAct::Add)]));
     rows
 }
 
-/// What the page may do with the database: read, or read and write. It starts on what the page says that it does, so there is nothing to choose
-/// before a page is named.
+/// The password of the database user; Turso calls it a token.
+fn password(st: &DatabasesUi, app: &RefAny, engine: Engine) -> Dom {
+    let label = match engine {
+        Engine::Postgres | Engine::MySql => "azworkspace-databases-password",
+        Engine::LibSql => "azworkspace-databases-token",
+    };
+    secret_field(app, key(DatabaseField::SecretValue), st.drafts.secret_value.expose(), label, "azworkspace-databases-secret-value-ph", "workspace-database-secret-value", "gap: 3px;")
+}
+
+/// The name that the password has on the servers.
+fn password_name(st: &DatabasesUi, app: &RefAny) -> Dom {
+    let name: &str = if st.drafts.secret_name.is_empty() { PASSWORD_NAME } else { &st.drafts.secret_name };
+    typed(app, DatabaseField::SecretName, name, "azworkspace-databases-secret-name", "azworkspace-databases-secret-name-ph", "workspace-database-secret-name", "")
+}
+
+/// What the program fills in by itself, behind its button.
+fn advanced(st: &DatabasesUi, app: &RefAny, fields: impl FnOnce() -> Vec<Dom>) -> Vec<Dom> {
+    let toggle = |is_open: bool, next: Advanced| advanced_toggle(app, "workspace-database-advanced", is_open, 0, act(DatabasesAct::Advanced(next)));
+    match st.advanced {
+        Advanced::Hidden => vec![toggle(false, Advanced::Shown)],
+        Advanced::Shown => {
+            let mut rows = vec![toggle(true, Advanced::Hidden)];
+            rows.extend(fields());
+            rows
+        }
+    }
+}
+
+/// A line of the list of websites: the round mark of one out of many, or grey with the reason.
+fn site_row(app: &RefAny, text: &str, id: &str, is_chosen: bool, held: Option<&Words>, go: Act) -> Dom {
+    const LINE: &str = "gap: 8px; padding: 6px 10px; min-height: 36px; min-width: 0px; box-sizing: border-box; flex-shrink: 0;";
+    let mark = icon(if is_chosen { "radio_button_checked" } else { "radio_button_unchecked" });
+    let name = pieces::block("font-size: 13px; flex: 1 1 0px; min-width: 0px;", pieces::text(text));
+    match held {
+        Some(why) => pieces::flex_row(&format!("{LINE} opacity: 0.6;"), vec![mark, name, muted(&say(why))]),
+        None => pressable(app, pieces::flex_row(&format!("{LINE} cursor: pointer;"), vec![mark, name]), text, go),
+    }
+    .with_id(id)
+}
+
+/// The websites that can use a database of the kind `engine`. `own` is the database when it is in the list already; a new one can also be added
+/// without a website.
+fn site_list(st: &DatabasesUi, model: &Workspace, app: &RefAny, engine: Engine, own: Option<&str>) -> Vec<Dom> {
+    let chosen = st.host();
+    let pick = |host: &str| act(DatabasesAct::PickHost(host.to_string()));
+    let lines = st.lines(model, engine, own);
+    let mut sites = Vec::new();
+    if own.is_none() {
+        sites.push(site_row(app, &t("azworkspace-databases-site-none"), "workspace-database-site-none", chosen.is_empty(), None, pick("")));
+    }
+    sites.extend(lines.iter().enumerate().map(|(i, line)| site_row(app, &line.host, &format!("workspace-database-site-{i}"), chosen == line.host, line.held.as_ref(), pick(&line.host))));
+    let mut rows = vec![heading(&t("azworkspace-databases-site"))];
+    if !sites.is_empty() {
+        rows.push(pieces::column("max-height: 200px; overflow-y: auto; border: 1px solid system:separator; border-radius: 8px; min-width: 0px;", sites).with_id("workspace-database-sites"));
+    }
+    let says = match &st.sites {
+        Sites::Asked => Some(t("azworkspace-databases-sites-asking")),
+        Sites::NoAnswer(why) => Some(say(why)),
+        Sites::Said(_) if lines.is_empty() => Some(t("azworkspace-databases-no-sites")),
+        Sites::NotAsked | Sites::Said(_) => None,
+    };
+    rows.extend(says.map(|says| muted(&says).with_id("workspace-database-sites-say")));
+    rows
+}
+
+/// What the website may do with the database: read, or read and write. It starts on what the website says that it does, so there is nothing to
+/// choose before one is picked.
 fn access_choice(st: &DatabasesUi, app: &RefAny) -> Vec<Dom> {
-    if st.host().is_empty() {
+    const BOTH: [(DbAccess, &str); 2] = [(DbAccess::ReadOnly, "workspace-database-access-ro"), (DbAccess::ReadWrite, "workspace-database-access-rw")];
+    let host = st.host();
+    if host.is_empty() {
         return Vec::new();
     }
-    let start = st.access.start(&st.host());
-    let one = |access: DbAccess, id: &str| chip(app, &t(access.label_key()), id, act(DatabasesAct::Access(access)), start == Start::With(access));
-    let mut rows = vec![
-        heading(&t("azworkspace-databases-access")),
-        pieces::flex_row("gap: 8px; flex-wrap: wrap;", vec![one(DbAccess::ReadOnly, "workspace-database-access-ro"), one(DbAccess::ReadWrite, "workspace-database-access-rw")]),
-    ];
-    let of = |key: &str, host: &str| t_args(key, &[("host", Arg::from(host))]);
-    let line = match &st.access {
-        AccessDraft::Open | AccessDraft::Chosen { .. } => None,
-        AccessDraft::Asked { host } => Some(of("azworkspace-databases-access-asking", host)),
-        AccessDraft::Said { host, need: SiteNeed::Reads } => Some(of("azworkspace-databases-access-reads", host)),
-        AccessDraft::Said { host, need: SiteNeed::Writes } => Some(of("azworkspace-databases-access-writes", host)),
-        AccessDraft::Said { host, need: SiteNeed::NotSaid } => Some(of("azworkspace-databases-access-not-said", host)),
-        AccessDraft::NoAnswer { host: _, why } => Some(say(why)),
+    let options: Vec<Choice<Act>> = BOTH.iter().map(|(access, id)| Choice::new(*id, access.label_key(), act(DatabasesAct::Access(*access)))).collect();
+    let chosen = match st.start(&host) {
+        Start::With(access) => BOTH.iter().position(|(one, _)| *one == access),
+        Start::Waits => None,
     };
-    rows.extend(line.map(|line| muted(&line).with_id("workspace-database-access-says")));
+    let mut rows = vec![heading(&t("azworkspace-databases-access")), ws_commands::choice(app, "workspace-database-access", "azworkspace-databases-access", &options, chosen)];
+    let says = match (&st.access, &st.sites) {
+        (AccessDraft::Chosen { host: of, access: _ }, _) if *of == host => None,
+        (_, Sites::Asked) => Some("azworkspace-databases-access-asking"),
+        (_, Sites::NotAsked | Sites::Said(_) | Sites::NoAnswer(_)) => Some(match st.said_of(&host).map(|site| site.need) {
+            Some(SiteNeed::Reads) => "azworkspace-databases-access-reads",
+            Some(SiteNeed::Writes) => "azworkspace-databases-access-writes",
+            Some(SiteNeed::NotSaid) | None => "azworkspace-databases-access-not-said",
+        }),
+    };
+    rows.extend(says.map(|key| muted(&t_args(key, &[("host", Arg::from(host.as_str()))])).with_id("workspace-database-access-says")));
     rows
 }
 
-/// The button of a form that binds a page. It waits while a page is named and nobody knows what it may do.
-fn go_button(st: &DatabasesUi, app: &RefAny, label: &str, id: &str, go: DatabasesAct) -> Dom {
-    match st.access.start(&st.host()) {
-        Start::Waits if !st.host().is_empty() => idle_button(app, label, id, act(go), CHOOSE_ACCESS),
-        Start::With(_) | Start::Waits => primary(app, label, id, act(go)),
+/// The button of a form that binds a website. It waits while nobody knows what the website may do, and while a database that is in the list
+/// already (`own`) has none chosen.
+fn go_button(st: &DatabasesUi, app: &RefAny, own: Option<&str>, label: &str, id: &str, go: DatabasesAct) -> Dom {
+    let host = st.host();
+    match (st.start(&host), own) {
+        (_, Some(_)) if host.is_empty() => idle_button(app, label, id, act(go), "azworkspace-databases-choose-site"),
+        (Start::Waits, _) if !host.is_empty() => idle_button(app, label, id, act(go), CHOOSE_ACCESS),
+        (Start::With(_) | Start::Waits, _) => primary(app, label, id, act(go)),
     }
 }
 
@@ -293,84 +365,38 @@ fn unbind_ask(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str, host: &s
     rows
 }
 
-/// Form to bind a database to a Page site host, alias, and access mode.
+/// The form that gives a website this database. The first website brings the password to its servers.
 fn bind_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
-    let db_name = model.database(id).map(|d| d.name.clone()).unwrap_or_default();
-    let mut rows = vec![muted(&t_args("azworkspace-databases-bind-for", &[("name", Arg::from(db_name.as_str()))]))];
+    let Some(database) = model.database(id) else { return vec![foot(app, Vec::new())] };
+    let mut rows = vec![muted(&t_args("azworkspace-databases-bind-for", &[("name", Arg::from(database.name.as_str()))]))];
     rows.extend(said_words(f.notice));
-    let hosts: Vec<String> = model
-        .pages
-        .list
-        .iter()
-        .filter(|p| p.mode == PageMode::Proxy && valid_site_host(&p.address))
-        .map(|p| p.address.clone())
-        .collect();
-    if !hosts.is_empty() {
-        let chips: Vec<Dom> = hosts
-            .iter()
-            .enumerate()
-            .map(|(i, host)| chip(app, host, &format!("workspace-database-pick-host-{i}"), act(DatabasesAct::PickHost(host.clone())), st.drafts.bind_host.eq_ignore_ascii_case(host)))
-            .collect();
-        rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", chips));
-    }
-    rows.push(field(
-        app,
-        key(DatabaseField::BindHost),
-        &st.drafts.bind_host,
-        "azworkspace-databases-bind-host",
-        "azworkspace-databases-bind-host-ph",
-        "workspace-database-bind-host",
-        "gap: 3px;",
-    ));
-    rows.push(field(
-        app,
-        key(DatabaseField::BindAlias),
-        &st.drafts.bind_alias,
-        "azworkspace-databases-bind-alias",
-        "azworkspace-databases-bind-alias-ph",
-        "workspace-database-bind-alias",
-        "gap: 3px;",
-    ));
+    rows.extend(site_list(st, model, app, database.engine, Some(id)));
     rows.extend(access_choice(st, app));
-    rows.push(foot(app, vec![go_button(st, app, "azworkspace-databases-bind-go", "workspace-database-bind-go", DatabasesAct::Bind)]));
+    if database.bindings.is_empty() {
+        rows.push(password(st, app, database.engine));
+    }
+    let alias: &str = if st.drafts.bind_alias.is_empty() { "main" } else { &st.drafts.bind_alias };
+    rows.extend(advanced(
+        st,
+        app,
+        || vec![typed(app, DatabaseField::BindAlias, alias, "azworkspace-databases-bind-alias", "azworkspace-databases-bind-alias-ph", "workspace-database-bind-alias", "")],
+    ));
+    rows.push(foot(app, vec![go_button(st, app, Some(id), "azworkspace-databases-bind-go", "workspace-database-bind-go", DatabasesAct::Bind)]));
     rows
 }
 
-/// Form to set or rotate a secret value on the sites of a database (strictly via stdin, wiped immediately).
+/// The form that brings a new password to the websites of a database, or to the one that is chosen while none uses it.
 fn rotate_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let Some(database) = model.database(id) else { return vec![foot(app, Vec::new())] };
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    let hosts: Vec<&str> = model.database(id).map(|db| db.bindings.iter().map(|b| b.host.as_str()).collect()).unwrap_or_default();
+    let hosts: Vec<&str> = database.bindings.iter().map(|binding| binding.host.as_str()).collect();
     if hosts.is_empty() {
-        rows.push(field(
-            app,
-            key(DatabaseField::BindHost),
-            &st.drafts.bind_host,
-            "azworkspace-databases-bind-host",
-            "azworkspace-databases-bind-host-ph",
-            "workspace-database-bind-host",
-            "gap: 3px;",
-        ));
+        rows.extend(site_list(st, model, app, database.engine, Some(id)));
     } else {
         rows.push(plain(&t_args("azworkspace-databases-rotate-sites", &[("hosts", Arg::from(hosts.join(", ").as_str()))])).with_id("workspace-database-rotate-sites"));
     }
-    rows.push(field(
-        app,
-        key(DatabaseField::SecretName),
-        &st.drafts.secret_name,
-        "azworkspace-databases-secret-name",
-        "azworkspace-databases-secret-name-ph",
-        "workspace-database-secret-name",
-        "gap: 3px;",
-    ));
-    rows.push(secret_field(
-        app,
-        key(DatabaseField::SecretValue),
-        st.drafts.secret_value.expose(),
-        "azworkspace-databases-secret-value",
-        "azworkspace-databases-secret-value-ph",
-        "workspace-database-secret-value",
-        "gap: 3px;",
-    ));
+    rows.push(password(st, app, database.engine));
+    rows.extend(advanced(st, app, || vec![password_name(st, app)]));
     rows.push(foot(app, vec![primary(app, "azworkspace-databases-rotate-go", "workspace-database-rotate-go", act(DatabasesAct::RotateSecret))]));
     rows
 }
@@ -449,7 +475,7 @@ fn statements_view(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
         Some(_) => rows.push(muted(&t("azworkspace-databases-statements-empty"))),
         None => rows.push(muted(&t("azworkspace-databases-statements-loading"))),
     }
-    rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-cancel", act(DatabasesAct::Back))]));
+    rows.push(at_the_end(vec![button(app, "azworkspace-close", "workspace-sheet-cancel", act(DatabasesAct::Back))]));
     rows
 }
 
@@ -544,6 +570,6 @@ fn audit_view(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny, host: &str) -> Vec<
     if let Some((_, exported)) = &st.exported {
         rows.push(code_block("workspace-database-audit-exported", exported));
     }
-    rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-cancel", act(DatabasesAct::Back))]));
+    rows.push(at_the_end(vec![button(app, "azworkspace-close", "workspace-sheet-cancel", act(DatabasesAct::Back))]));
     rows
 }

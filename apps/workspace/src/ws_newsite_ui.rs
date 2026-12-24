@@ -10,7 +10,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     networks::NetworkKind,
-    new_site::{DomainLook, OrderEnd, LANGUAGES},
+    new_site::{AppKind, DomainLook, OrderEnd, LANGUAGES},
     pages::Page,
 };
 
@@ -99,7 +99,7 @@ fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> 
 fn database(st: &NewUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
     let picked = st.data.clone().unwrap_or(Pick::New);
     let mut all = Vec::new();
-    for (i, database) in model.free_databases(&st.address).enumerate() {
+    for (i, database) in model.free_databases(AppKind::WordPress, &st.address).enumerate() {
         let pick = Pick::Known(database.id.clone());
         all.push(chip(app, &database.name, &format!("workspace-newsite-data-{i}"), act(NewAct::Data(pick.clone())), picked == pick));
     }

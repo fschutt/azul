@@ -7,12 +7,12 @@ use azul_storage::{
 use azproxy::outcome::{Answer, Cause, Left, Net, Reason, Sent};
 use azworkspace_core::{
     databases::{DbAccess, Engine},
-    databases_backend::{AuditFormat, BindPlan, DatabasesBackend, DatabasesError, SiteNeed, StatementState},
+    databases_backend::{AuditFormat, BindPlan, DatabasesBackend, DatabasesError, SiteKinds, SiteNeed, StatementState},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
 };
 
-use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, needs_in, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
+use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, on_server, parse_audit, parse_audit_verify, parse_statements, serving, together, uses_in, worst_of, AzproxyDatabases};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 fn ran(status: i32, out: &str, why: &str) -> Ran {
@@ -211,21 +211,28 @@ fn a_call_refuses_invalid_inputs_and_a_website_that_no_server_has_and_touches_no
 }
 
 #[test]
-fn the_need_of_a_site_is_read_from_the_list_of_its_proxies() {
+fn the_need_and_the_kinds_of_a_site_are_read_from_the_list_of_its_proxies() {
     use azproxy::app_database::Need;
-    let site = |need: &str| format!(r#"{{"sites":[{{"host":"{HOST}","services":{{"database":"{need}"}}}},{{"host":"other.test","services":{{"database":"writes"}}}}]}}"#);
-    let of = |json: &str| needs_in(json.as_bytes(), HOST);
+    let site = |need: &str, kinds: &str| format!(r#"{{"sites":[{{"host":"{HOST}","services":{{"database":"{need}","databases":{kinds}}}}},{{"host":"other.test","services":{{"database":"writes"}}}}]}}"#);
+    let of = |json: &str| {
+        let (uses, silent) = uses_in(json.as_bytes());
+        together(uses, silent).into_iter().find(|site| site.host == HOST).map(|site| (site.need, site.kinds))
+    };
+    let mysql = || SiteKinds::Only(vec![Engine::MySql]);
     // the words of azproxy and the ones read here are the same
     for (need, here) in [(Need::Nothing, SiteNeed::NotSaid), (Need::Reads, SiteNeed::Reads), (Need::NotSaid, SiteNeed::NotSaid), (Need::Writes, SiteNeed::Writes)] {
-        assert_eq!(of(&site(need.word())), [here]);
+        assert_eq!(of(&site(need.word(), r#"["mysql"]"#)), Some((here, mysql())));
     }
-    let several = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}},{}]}}"#, site("reads"), site("writes"));
-    assert_eq!(of(&several).into_iter().max(), Some(SiteNeed::Writes), "one of two servers has a version that writes");
-    let silent = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}}]}}"#, site("reads"));
-    assert_eq!(of(&silent).into_iter().max(), Some(SiteNeed::NotSaid), "the silent one may have a version that writes");
+    for kind in azlin_sdt::sitemeta_web::DatabaseKind::ALL {
+        assert!(matches!(of(&site("reads", &format!(r#"["{}"]"#, kind.word()))), Some((_, SiteKinds::Only(kinds))) if kinds.len() == 1), "{kind:?} has a word that this program knows");
+    }
+    let several = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}},{}]}}"#, site("reads", r#"["libsql","mysql"]"#), site("writes", r#"["mysql"]"#));
+    assert_eq!(of(&several), Some((SiteNeed::Writes, mysql())), "one of two servers has a version that writes, and both can use MySQL");
+    let silent = format!(r#"{{"proxies":[{},{{"name":"web2","reachable":false}}]}}"#, site("reads", "null"));
+    assert_eq!(of(&silent), Some((SiteNeed::NotSaid, SiteKinds::NotSaid)), "the silent one may have a version that writes");
     // a proxy of an earlier version does not say it
     for old in [r#""services":{}"#, r#""mode":"auto""#] {
-        assert_eq!(of(&format!(r#"{{"sites":[{{"host":"{HOST}",{old}}}]}}"#)), [SiteNeed::NotSaid]);
+        assert_eq!(of(&format!(r#"{{"sites":[{{"host":"{HOST}",{old}}}]}}"#)), Some((SiteNeed::NotSaid, SiteKinds::NotSaid)));
     }
-    assert!(of("nothing").is_empty());
+    assert_eq!(uses_in(b"nothing"), (Vec::new(), 1));
 }
