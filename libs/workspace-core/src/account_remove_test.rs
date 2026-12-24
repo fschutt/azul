@@ -18,7 +18,7 @@ fn home(name: &str) -> (TempDir, AccountsHere, String, String, MemoryKeyStore) {
     let dir = TempDir::new(name);
     let store = MemoryKeyStore::new();
     let first = create_now(&store, NOW).expect("an account");
-    let (second, _session) = create_beside_now(&store, NOW, 3600).expect("another");
+    let second = create_beside_now(&store, NOW).expect("another");
     let mut accounts = AccountsHere::default();
     accounts.know(&first.file, ACCOUNT_KEY_NAME, true, false);
     accounts.know(&second.file, &own_entry(&second.key_id), true, true);

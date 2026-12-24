@@ -1,7 +1,7 @@
 use azul::{dom::Dom, prelude::RefAny, str::String as AzString};
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
-    account::{self, Account, SignedInFile},
+    account::{self, Account},
     admin_model::{self, Role, Workspace},
     key_store::MemoryKeyStore,
     limits::Limits,
@@ -28,27 +28,36 @@ fn team(owner: Option<&str>, member: Option<&str>) -> Workspace {
     workspace
 }
 
-/// The start of the program on the folder of a computer: the file of the workspace is read, and the sign-in of an earlier start is remembered, as
-/// in `ws::Ws::open`. No key store is asked, no network is there.
+/// The start of the program on the folder of a computer (the file of the workspace is read, as in `ws::Ws::open`), and the account of the folder,
+/// when there is one, has signed in. No key store is asked, no network is there.
 fn start(dir: &TempDir) -> Ws {
+    let mut ws = signed_out(dir);
+    if let Some(file) = ws.login.file.clone() {
+        ws.login.step = Step::SignedIn(Account { key_id: file.key_id().to_string(), suite: 3, file, made: false });
+        ws.claim();
+    }
+    ws
+}
+
+/// The same, and nobody has signed in yet.
+fn signed_out(dir: &TempDir) -> Ws {
     Ws::open(dir.path().to_path_buf(), Services::real())
 }
 
-/// An account that was made now, and its sign-in.
-fn made_now() -> (Account, SignedInFile) {
-    account::create_with_session_now(&MemoryKeyStore::default(), azul_appkit::update::unix_now(), account::SESSION_MAX_SECONDS).unwrap()
+/// An account that was made now.
+fn made_now() -> Account {
+    account::create_now(&MemoryKeyStore::default(), azul_appkit::update::unix_now()).unwrap()
 }
 
 /// The answer of the work that made the account.
-fn came_in(account: Account, expires_at: u64, accounts: azworkspace_core::accounts_here::AccountsHere) -> Came {
-    Came::SignedIn(Box::new(SignedIn { account, expires_at, accounts, proof: None }))
+fn came_in(account: Account, accounts: azworkspace_core::accounts_here::AccountsHere) -> Came {
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof: None }))
 }
 
-/// An account of the computer with the folder `dir`, signed in there; the id of its key.
+/// An account of the computer with the folder `dir`; the id of its key.
 fn account_on(dir: &TempDir) -> String {
-    let (made, session) = made_now();
+    let made = made_now();
     account::save_file(dir.path(), &made.file, &Limits::default()).unwrap();
-    account::save_session(dir.path(), &session, &Limits::default()).unwrap();
     made.key_id
 }
 
@@ -126,7 +135,7 @@ fn an_account_that_the_workspace_does_not_know_sees_its_code_and_nothing_else() 
     assert_eq!(refused(&ws, &Act::CopyText(carla)), None);
 }
 
-/// Somebody without a role here tries a recovery code and gives up: the page asks for a login, and so does the next start.
+/// Somebody without a role here tries a recovery code and gives up: the page asks for a login.
 #[test]
 fn a_stranger_who_gives_up_the_recovery_code_is_signed_out() {
     let dir = TempDir::new("rights-stranger-code");
@@ -136,7 +145,7 @@ fn a_stranger_who_gives_up_the_recovery_code_is_signed_out() {
     assert!(ws.is_stranger());
     reduce(&mut ws, Act::Login(LoginAct::Recover));
     reduce(&mut ws, Act::Login(LoginAct::Cancel));
-    assert!(ws.login.shown() && start(&dir).login.shown());
+    assert!(ws.login.shown());
 }
 
 /// A copy of the owner's folder without his key: an account that is made there stays a stranger, also after a restart.
@@ -147,11 +156,10 @@ fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {
     let mut ws = start(&copy);
     assert!(ws.login.shown() && ws.actor().is_empty() && ws.actor_role().is_none(), "nobody is signed in");
     reduce(&mut ws, Act::Login(LoginAct::Create));
-    let (made, session) = made_now();
+    let made = made_now();
     account::save_file(copy.path(), &made.file, &Limits::default()).unwrap();
-    account::save_session(copy.path(), &session, &Limits::default()).unwrap();
     let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, accounts), said: None, folder: Folder::Same, dir, stop });
     assert!(ws.is_stranger());
     let ws = start(&copy);
     assert!(ws.is_stranger(), "after a restart too");
@@ -206,12 +214,11 @@ fn program(dir: &TempDir) -> crate::Manager {
 /// Signs in with a new account, as after a press of "Create Account"; the id of its key.
 fn sign_in(ws: &mut Ws) -> String {
     reduce(ws, Act::Login(LoginAct::Create));
-    let (made, session) = made_now();
+    let made = made_now();
     let id = made.key_id.clone();
     account::save_file(&ws.dir, &made.file, &Limits::default()).unwrap();
-    account::save_session(&ws.dir, &session, &Limits::default()).unwrap();
     let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
-    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
+    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, came: came_in(made, accounts), said: None, folder: Folder::Same, dir, stop });
     id
 }
 
@@ -225,7 +232,7 @@ fn the_owner_of_an_earlier_version_is_asked_once_and_is_the_owner() {
         let mut manager = program(&dir);
         assert!(manager.ws.unreadable.is_none(), "{version}: {:?}", manager.ws.unreadable);
         assert_eq!(crate::shows(&manager), crate::Shows::Login);
-        let anna = sign_in(&mut manager.ws);
+        sign_in(&mut manager.ws);
         assert!(manager.ws.is_unowned() && manager.ws.actor_role().is_none(), "{version}: nobody is the owner by himself");
         assert!(reduce(&mut manager.ws, Act::AddServerSheet).is_empty() && manager.ws.sheet == crate::ws::Sheet::None);
         assert_eq!(crate::shows(&manager), crate::Shows::Login);
@@ -237,13 +244,12 @@ fn the_owner_of_an_earlier_version_is_asked_once_and_is_the_owner() {
             let screen = crate::ws_login_ui::screen(&window.ws, &shared);
             assert!(find(&screen, "workspace-own-ask").is_some() && !is_off(&screen, "workspace-own-yes-0"), "{version}");
         }
-        // the answer, on the program that starts again: the sign-in is remembered, and the key is asked for first
+        // the answer, on the program that starts again: the sign-in comes first
         let mut manager = program(&dir);
         assert!(manager.ws.is_unowned());
-        let effects = reduce(&mut manager.ws, Act::Own(Some(owner.clone())));
-        assert!(matches!(effects.as_slice(), [Effect::Job(_)]) && manager.ws.is_unowned(), "{version}");
-        manager.ws.proving = None;
-        manager.ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), suite: 3, file: manager.ws.login.file.clone().unwrap(), made: false });
+        let signed_in = std::mem::replace(&mut manager.ws.login.step, Step::Idle);
+        assert!(reduce(&mut manager.ws, Act::Own(Some(owner.clone()))).is_empty() && manager.ws.actor_role().is_none(), "{version}");
+        manager.ws.login.step = signed_in;
         let effects = reduce(&mut manager.ws, Act::Own(Some(owner.clone())));
         assert_eq!(effects, [Effect::Save]);
         assert_eq!((manager.ws.actor(), manager.ws.actor_role()), (owner.clone(), Some(Role::Owner)), "{version}");
@@ -272,8 +278,7 @@ fn an_owner_says_which_one_he_is() {
     save(&dir, &two);
     let mut ws = start(&dir);
     assert_eq!(ws.workspace.owners(), ["anna@example.org", "ben@example.org"]);
-    let (made, _) = made_now();
-    ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), ..made });
+    ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), ..made_now() });
     assert!(reduce(&mut ws, Act::Own(None)).is_empty() && ws.is_unowned());
     reduce(&mut ws, Act::Own(Some("ben@example.org".to_string())));
     assert_eq!((ws.actor(), ws.actor_role()), ("ben@example.org".to_string(), Some(Role::Owner)));
@@ -286,10 +291,10 @@ fn whoever_makes_a_workspace_is_its_owner() {
     let dir = TempDir::new("rights-new");
     let mut ws = start(&dir);
     reduce(&mut ws, Act::Login(LoginAct::Create));
-    let (made, session) = made_now();
+    let made = made_now();
     let anna = made.key_id.clone();
     let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, folder: Folder::Same, dir, stop });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, accounts), said: None, folder: Folder::Same, dir, stop });
     assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
     let entries = |ws: &Ws| ws.workspace.people.iter().map(|person| (person.local_part.clone(), person.role, person.account.clone())).collect::<Vec<_>>();
@@ -326,7 +331,7 @@ fn the_first_person_who_is_added_changes_no_servers_and_no_people() {
     workspace.add_domain("example.org", &limits).unwrap();
     save(&dir, &workspace);
     let mut maria = start(&dir);
-    maria.login.step = Step::SignedIn(Account { key_id: "maria-key".to_string(), ..made_now().0 });
+    maria.login.step = Step::SignedIn(Account { key_id: "maria-key".to_string(), ..made_now() });
     maria.drafts.person_local = "lena".to_string();
     reduce(&mut maria, Act::AddPerson);
     let mut workspace = maria.workspace.clone();
@@ -348,7 +353,7 @@ fn the_first_person_who_is_added_changes_no_servers_and_no_people() {
         PeopleAct::Offboard(herself()),
     ];
     for act in changes {
-        ws.login.step = Step::SignedIn(Account { key_id: ws.login.signed_in_id().unwrap().to_string(), ..made_now().0 });
+        ws.login.step = Step::SignedIn(Account { key_id: ws.login.signed_in_id().unwrap().to_string(), ..made_now() });
         reduce(&mut ws, Act::People(act.clone()));
         assert_eq!((&ws.workspace.people, &ws.workspace.maker, ws.groups_ui.role_ask.clone()), (&before.people, &before.maker, None), "{act:?}");
         assert!(ws.notice.is_some() || act == PeopleAct::ConfirmRole, "{act:?}: it says why");
@@ -362,7 +367,7 @@ fn an_owner_takes_her_account_back_from_the_wrong_entry() {
     let maria = account_on(&dir);
     save(&dir, &team(Some(&maria), None));
     let mut ws = start(&dir);
-    ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now().0 });
+    ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now() });
     assert_eq!(ws.actor(), "anna@example.org");
     assert!(reduce(&mut ws, Act::Ask(Box::new(Act::People(PeopleAct::NotMe)))).is_empty(), "a question first");
     assert_eq!(ws.workspace.maker, None);
@@ -399,23 +404,22 @@ fn has_is_me(ws: Ws) -> bool {
     find(&card, "workspace-person-is-me").is_some()
 }
 
-/// "This is me" gives the workspace away: only the account that made it may press it, and only after its key was proven at this sign-in.
+/// "This is me" gives the workspace away: only the account that made it may press it, and only while it is signed in.
 #[test]
 fn this_is_me_is_for_the_account_that_made_the_workspace() {
     let _english = crate::l10n::in_english();
     let dir = TempDir::new("rights-is-me");
     let maria = account_on(&dir);
     save(&dir, &made_by(&maria, None));
-    // the files of a sign-in, as in a copy of the folder: the key is asked for before the question and before the answer
+    // the folder and no sign-in, as whoever copied it has them: neither the question nor the answer
     for act in [Act::Ask(Box::new(is_me())), is_me()] {
-        let mut ws = start(&dir);
-        assert!(ws.login.step == Step::Remembered);
-        assert!(matches!(reduce(&mut ws, act).as_slice(), [Effect::Job(_)]) && ws.sheet == crate::ws::Sheet::None);
+        let mut ws = signed_out(&dir);
+        assert!(reduce(&mut ws, act).is_empty() && ws.sheet == crate::ws::Sheet::None);
         assert_eq!((ws.workspace.maker.as_deref(), ws.workspace.people[0].role, ws.workspace.people[0].account.as_deref()), (Some(maria.as_str()), Role::Member, None));
     }
     let proven = |dir: &TempDir| {
         let mut ws = start(dir);
-        ws.login.step = Step::SignedIn(Account { key_id: ws.login.signed_in_id().unwrap().to_string(), ..made_now().0 });
+        ws.login.step = Step::SignedIn(Account { key_id: ws.login.signed_in_id().unwrap().to_string(), ..made_now() });
         ws
     };
     assert!(has_is_me(proven(&dir)));
@@ -447,7 +451,7 @@ fn this_is_me_is_for_nobody_else() {
         save(&dir, &workspace);
         let open = || {
             let mut ws = start(&dir);
-            ws.login.step = Step::SignedIn(Account { key_id: here.clone(), ..made_now().0 });
+            ws.login.step = Step::SignedIn(Account { key_id: here.clone(), ..made_now() });
             if is_shared {
                 shared(&mut ws);
             }
@@ -482,7 +486,7 @@ fn an_entry_that_is_not_the_owner_loses_what_an_owner_has() {
     workspace.access.assign(&place, key, "anna@example.org", "laptop", "anna@example.org", 1).unwrap();
     save(&dir, &workspace);
     let mut ws = start(&dir);
-    ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now().0 });
+    ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now() });
     assert!(reduce(&mut ws, Act::People(PeopleAct::NotMe)).is_empty());
     assert_eq!(ws.sheet, crate::ws::Sheet::Groups(GroupSheet::Change), "what goes is said first");
     assert_eq!((ws.workspace.people[0].role, ws.workspace.access.jobs.len()), (Role::Owner, 0), "nothing happened yet");
@@ -503,7 +507,7 @@ fn nobody_changes_who_is_the_owner_while_the_workspace_is_shared() {
     for (workspace, act) in [(team(Some(&maria), None), Act::People(PeopleAct::NotMe)), (made_by(&maria, None), is_me())] {
         save(&dir, &workspace);
         let mut ws = start(&dir);
-        ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now().0 });
+        ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now() });
         ws.team.busy = true;
         assert!(!reduce(&mut ws, act.clone()).contains(&Effect::Save), "{act:?}");
         assert!(ws.notice.is_some(), "{act:?}: it says why");
@@ -521,7 +525,7 @@ fn the_only_person_who_was_added_can_go() {
     workspace.people[0].mailbox = admin_model::Mailbox::Yes;
     save(&dir, &workspace);
     let mut ws = start(&dir);
-    ws.login.step = Step::SignedIn(Account { key_id: maria, ..made_now().0 });
+    ws.login.step = Step::SignedIn(Account { key_id: maria, ..made_now() });
     let sheet = |ws: &Ws| azul_appkit::pieces::column("", crate::ws_access_ui::offboard(ws, &RefAny::new(()), "lena@example.org"));
     let dom = sheet(&ws);
     assert!(find(&dom, "workspace-access-your-address").is_some() && find(&dom, "workspace-access-successors").is_none());
@@ -588,29 +592,4 @@ fn the_window_of_a_stranger_is_the_page_with_his_code() {
     assert!(find(&screen, "workspace-login-unknown").is_some() && find(&screen, "workspace-login-log-in").is_none());
     assert!(!is_off(&screen, "workspace-login-copy-code") && !is_off(&screen, "workspace-login-sign-out"));
     assert!(find(&screen, "workspace-login-code").is_none(), "no recovery file here: the code is not offered");
-}
-
-/// AzDrive starts AzWorkspace with a folder, and a start asks the keyring nothing: the key is asked for with the press that changes something.
-#[test]
-fn a_form_is_opened_and_filled_in_without_the_key_of_the_person() {
-    let dir = TempDir::new("rights-forms");
-    let anna = account_on(&dir);
-    save(&dir, &team(Some(&anna), None));
-    let ws = start(&dir);
-    assert!(ws.login.step == Step::Remembered && ws.has_sign_in());
-    let folder = || "/home/anna/blog".to_string();
-    let from = crate::ws_newsite::FromFolder { folder: folder(), address: None, setup: Default::default() };
-    for act in [
-        Act::Deploy(DeployAct::Folder(folder())),
-        Act::Deploy(DeployAct::NewPage(folder())),
-        Act::Deploy(DeployAct::Form { page: "page-1".to_string(), folder: folder() }),
-        Act::NewSite(NewAct::Open),
-        Act::NewSite(NewAct::OpenFor(Box::new(from))),
-        Act::NewSite(NewAct::Language("en_US".to_string())),
-    ] {
-        assert!(!asks_key(&ws, &act), "{act:?}");
-    }
-    for act in [Act::Deploy(DeployAct::Deploy), Act::Deploy(DeployAct::Enter), Act::Deploy(DeployAct::RollBack), Act::Deploy(DeployAct::Remove("page-1".to_string())), Act::NewSite(NewAct::Make)] {
-        assert!(asks_key(&ws, &act) && asks_key(&ws, &Act::Sure(Box::new(act.clone()))), "{act:?}");
-    }
 }

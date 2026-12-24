@@ -349,6 +349,22 @@ impl ConnectUi {
         *self = ConnectUi { flow: self.flow + 1, kinds: std::mem::take(&mut self.kinds), ..ConnectUi::default() };
     }
 
+    /// The window locked by itself: no token stays in the memory, and the flow stays as it is. Steps that are on their way keep the token they
+    /// need: it goes when they are done.
+    pub(crate) fn forget_keys(&mut self) {
+        if self.is_going() {
+            return;
+        }
+        self.token = None;
+        for typed in [&mut self.drafts.token, &mut self.drafts.provider_key, &mut self.drafts.owner_key] {
+            *typed = Zeroizing::new(String::new());
+        }
+        self.access = match std::mem::take(&mut self.access) {
+            Access::Token(_) => Access::NotLooked,
+            other @ (Access::NotLooked | Access::Missing | Access::Silent(_) | Access::Key) => other,
+        };
+    }
+
     /// The way of the flow: the picked one, else the found one.
     pub(crate) fn way(&self) -> Option<Way> {
         self.way.or_else(|| self.found.as_ref().map(|found| found.way))

@@ -117,30 +117,6 @@ pub(crate) enum PeopleAct {
     PlaceOfGroup { place: azworkspace_core::access::Place, group: String, on: bool },
 }
 
-/// Whether an act only looks, or fills in a form that is not saved yet.
-pub(crate) fn only_looks(act: &PeopleAct) -> bool {
-    matches!(
-        act,
-        PeopleAct::Refresh
-            | PeopleAct::OpenPerson(_)
-            | PeopleAct::AskRole { .. }
-            | PeopleAct::CancelRole
-            | PeopleAct::OpenGroup(_)
-            | PeopleAct::Fold(_)
-            | PeopleAct::ToggleInside
-            | PeopleAct::Sheet(_)
-            | PeopleAct::PickPerson(_)
-            | PeopleAct::ChangeMember { .. }
-            | PeopleAct::Back(_)
-            | PeopleAct::PickRole(_)
-            | PeopleAct::PickUntil(_)
-            | PeopleAct::PickKind(_)
-            | PeopleAct::PickTarget(_)
-            | PeopleAct::Rule(..)
-            | PeopleAct::ClearRules
-    )
-}
-
 /// Whether an act may take access away from somebody: then it is asked about first.
 fn may_take_away(act: &PeopleAct) -> bool {
     matches!(

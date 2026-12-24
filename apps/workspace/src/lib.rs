@@ -130,6 +130,7 @@ mod ws_jobs;
 mod ws_keyssh;
 mod ws_keystore;
 mod ws_lines;
+mod ws_lock;
 mod ws_login;
 mod ws_accounts;
 mod ws_login_art;
@@ -572,7 +573,7 @@ fn places_for(config: PathBuf, updates: &UpdatesSection) -> Places {
 
 // ==== The window ====
 
-/// The About box and the question before an app is removed: modals the window always carries.
+/// The question before an app is removed, and the About box: the modals of the window.
 fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let uninstall = MessageBox::create(
         MessageBoxKind::Question,
@@ -588,6 +589,18 @@ fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     )
     .with_on_event(app.clone(), on_confirm_uninstall)
     .dom();
+    vec![
+        Modal::create(uninstall)
+            .with_title(AzString::from(t("azworkspace-title")))
+            .with_open(m.confirm_uninstall.is_some())
+            .with_on_close(app.clone(), on_modal_close)
+            .dom(),
+        about(m, app),
+    ]
+}
+
+/// The About box (F1), the one modal that lies over the page that signs in too.
+fn about(m: &Manager, app: &RefAny) -> Dom {
     let about = AboutDialog::create(
         AzString::from(ABOUT.name),
         AzString::from(format!("{} {}", t("azworkspace-version"), ABOUT.version)),
@@ -598,18 +611,11 @@ fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
     .with_credit(AzString::from("azul"), AzString::from("MIT"))
     .with_on_event(app.clone(), on_about)
     .dom();
-    vec![
-        Modal::create(uninstall)
-            .with_title(AzString::from(t("azworkspace-title")))
-            .with_open(m.confirm_uninstall.is_some())
-            .with_on_close(app.clone(), on_modal_close)
-            .dom(),
-        Modal::create(about)
-            .with_title(AzString::from(t("azworkspace-about-title")))
-            .with_open(m.about_open)
-            .with_on_close(app.clone(), on_modal_close)
-            .dom(),
-    ]
+    Modal::create(about)
+        .with_title(AzString::from(t("azworkspace-about-title")))
+        .with_open(m.about_open)
+        .with_on_close(app.clone(), on_modal_close)
+        .dom()
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
@@ -638,18 +644,24 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let m = &*guard;
     let away = ws_suspend::MOST_AWAY.as_secs();
     if shows(m) == Shows::Login {
-        // here too: a sign-in that was on its way when the screen was locked ends when it is unlocked
+        // here too: a sign-in that was on its way when the person went ends when he is back
         // and the answer to a question of the system that was open then: without it the next question would wait for this one for ever
         let root = ws_frame::login_window(m, &app, &info)
             .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
             .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
-        return azul_appkit::suspend::after(root, away, app, on_away);
+        return locks_after(root, away, &app);
     }
     let root = ws_frame::window(m, &app, &info)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
         .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped)
         .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
-    azul_appkit::suspend::after(root, away, app, on_away)
+    locks_after(root, away, &app)
+}
+
+/// `root`, and the window locks when the person was not at it for more than `seconds`.
+fn locks_after(root: Dom, seconds: u64, app: &RefAny) -> Dom {
+    let root = azul_appkit::suspend::after(root, seconds, app.clone(), on_suspended);
+    azul_appkit::away::after(root, seconds, app.clone(), on_away)
 }
 
 // ==== Callbacks ====
@@ -841,14 +853,24 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
 }
 
 /// The app was suspended for more than [`ws_suspend::MOST_AWAY`]: the screen is locked or dark, the computer sleeps, a phone shows
-/// another app. Whoever was signed in signs in again. It runs behind the lock screen when it can and once more when the app is
-/// back; [`ws_suspend`] looks at the clocks besides, for a system that tells of nothing.
-extern "C" fn on_away(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// another app. It runs behind the lock screen when it can and once more when the app is back; [`ws_suspend`] looks at the clocks
+/// besides, for a system that tells of nothing.
+extern "C" fn on_suspended(data: RefAny, info: CallbackInfo) -> Update {
+    person_left(data, info, ws_lock::Why::Suspended)
+}
+
+/// Another program has been in front for so long, or the window was hidden or minimized.
+extern "C" fn on_away(data: RefAny, info: CallbackInfo) -> Update {
+    person_left(data, info, ws_lock::Why::Away)
+}
+
+/// The window locks: whoever was signed in signs in again.
+fn person_left(mut data: RefAny, mut info: CallbackInfo, why: ws_lock::Why) -> Update {
     let app = data.clone();
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    if !m.ws.suspended() {
+    if !m.ws.person_left(why) {
         return Update::DoNothing;
     }
     let (save, limits) = (ws_team::save_untold(&mut m.ws), m.ws.limits.clone());

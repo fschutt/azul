@@ -376,8 +376,10 @@ pub(crate) struct Next {
     pub(crate) open_urls: Vec<String>,
     /// Texts for the clipboard.
     pub(crate) copy: Vec<String>,
-    /// The action that waited for this answer (the key of the account is proven now): it is done like a press.
+    /// What the person wanted next when he logged in: it is done like a press.
     pub(crate) act: Option<crate::ws_actions::Act>,
+    /// The dialog of the system is opened with this reason: one of the jobs waits for its answer.
+    pub(crate) ask: Option<Words>,
 }
 
 impl Next {
@@ -1370,11 +1372,15 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
 /// Puts an answer into the window, and says what follows it: behind the page that signs in only what may follow there ([`ws_sign_out::hold_back`]).
 pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
     let is_list = matches!(result, WsResult::Team(_));
-    let mut next = apply(ws, result);
+    let is_sign_in = matches!(result, WsResult::Login(_) | WsResult::Account(_));
+    let mut next = if is_sign_in { apply(ws, result) } else { ws.with_his_keys(|ws| apply(ws, result)) };
     // What other work changed goes to the others too. What came from them does not go back.
     ws.team.changed |= next.save && !is_list;
     if ws.login.shown() {
         ws_sign_out::hold_back(ws, &mut next);
+        if !is_sign_in && ws.login.locked.is_some() {
+            ws.put_aside();
+        }
     }
     next
 }
@@ -1411,7 +1417,6 @@ fn heard(ws: &mut Ws, said: Said) -> Next {
         }
     } else {
         if let WsResult::Login(answer) = &result {
-            // what it wrote of the sign-in would open that account at the next start
             crate::ws_host_login::thrown_away(ws, answer);
         }
         Next::nothing()
@@ -1448,6 +1453,9 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     }
     for text in &next.copy {
         crate::ws_look::copy_text(&mut info, text);
+    }
+    if let Some(why) = &next.ask {
+        crate::ws_person::ask(&mut info, why);
     }
     for job in next.jobs {
         spawn(&mut info, &app, job, limits.clone());

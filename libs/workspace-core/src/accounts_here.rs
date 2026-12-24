@@ -9,7 +9,10 @@
 //! An account that is being removed is marked first ([`AccountsHere::removes`]). It is not listed any more, and the next start of the
 //! program goes on where the last one was cut off.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -91,16 +94,29 @@ fn is_sound(known: &Known) -> bool {
     account::is_id(known.id()) && known.account.public.keys().is_ok() && (known.entry == ACCOUNT_KEY_NAME || known.entry == account::own_entry(known.id()))
 }
 
+/// What the page that signs in says once on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Told {
+    /// The window signs out by itself when the person is not at it.
+    LocksByItself,
+    /// This computer has no way to ask the person who he is.
+    NobodyAsks,
+}
+
 /// The accounts, the one that was used last first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountsHere {
     header: Header,
     accounts: Vec<Known>,
+    /// What was said already.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    told: BTreeSet<Told>,
 }
 
 impl Default for AccountsHere {
     fn default() -> AccountsHere {
-        AccountsHere { header: Header::plain(Kind::File, VERSION), accounts: Vec::new() }
+        AccountsHere { header: Header::plain(Kind::File, VERSION), accounts: Vec::new(), told: BTreeSet::new() }
     }
 }
 
@@ -269,6 +285,12 @@ impl AccountsHere {
             known.name = (!name.is_empty()).then_some(name);
         }
         Ok(())
+    }
+
+    /// `what` is said now. Answers whether it is the first time.
+    #[must_use]
+    pub fn tells(&mut self, what: Told) -> bool {
+        self.told.insert(what)
     }
 
     /// The label of the entry of the account `id` says `name` now.

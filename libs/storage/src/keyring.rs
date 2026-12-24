@@ -202,6 +202,10 @@ pub trait KeyringStore: Send + Sync {
 /// job that is still running cannot open it. A keyring of one session ([`KeyringGate::for_this_session`])
 /// stays shut for good once its session ended, also after the next sign-in.
 ///
+/// Somebody may leave while his work runs ([`KeyringGate::leave`]): then the keyrings of his session that were made for work
+/// ([`GatedKeyring::of_this_session`]) go on, and give out everything but the key of the account, until [`KeyringGate::work_is_over`].
+/// For everybody else the gate is closed.
+///
 /// The system is asked once for an entry whose content never changes while a program runs
 /// ([`crate::keyring_places::is_steady`]: the account key, an SSH key): its question comes once, not at each use. What it gave
 /// is kept in the memory of this program until the gate closes.
@@ -242,6 +246,18 @@ struct Door {
     session: u64,
     /// The last change was a close: only [`KeyringGate::open`] opens the gate again.
     ended: bool,
+    /// The sessions whose person left while his work ran.
+    at_work: Vec<u64>,
+}
+
+/// What the gate decides about an operation of a keyring of one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// The gate is open, and this is its session.
+    Person,
+    /// The person left, and his work goes on.
+    Work,
+    No,
 }
 
 /// One session of a [`KeyringGate`]: from its start, or from a close, to the next close.
@@ -298,12 +314,42 @@ impl KeyringGate {
     /// ended session. Answers `true` when this call closed an open gate and `false` when it was
     /// already closed (the session ends in both cases).
     pub fn close(&self) -> bool {
+        self.end(false)
+    }
+
+    /// The person is not here any more, and his work goes on: the gate closes as with [`KeyringGate::close`], and the keyrings that belong to
+    /// the session ([`GatedKeyring::of_this_session`]) still work for what runs, but never give out the key of an account
+    /// ([`crate::keyring_places::is_account_key`]). A gate that was closed has no work.
+    pub fn leave(&self) -> bool {
+        self.end(true)
+    }
+
+    /// The work of everybody who left ([`KeyringGate::leave`]) is over: their keyrings are shut for good.
+    pub fn work_is_over(&self) {
+        self.door().at_work.clear();
+    }
+
+    fn end(&self, works_on: bool) -> bool {
         let mut door = self.door();
+        let was_open = door.opened_by.take().is_some();
+        if works_on && was_open {
+            let session = door.session;
+            door.at_work.push(session);
+        }
         door.session = door.session.wrapping_add(1);
         door.ended = true;
         // under the door: nothing of the ended session is put in after this
         self.known_entries().clear();
-        door.opened_by.take().is_some()
+        was_open
+    }
+
+    /// Whether an operation on `key` of a keyring that belongs to `session` goes through now.
+    fn pass(&self, session: GateSession, key: &str) -> Pass {
+        let door = self.door();
+        if door.session == session.0 {
+            return if door.opened_by.is_some() { Pass::Person } else { Pass::No };
+        }
+        if door.at_work.contains(&session.0) && !crate::keyring_places::is_account_key(key) { Pass::Work } else { Pass::No }
     }
 
     /// The next read of `key` asks the system again, also when it was read in this session: for a moment in which the person has to
@@ -410,6 +456,8 @@ pub struct GatedKeyring<K> {
     gate: KeyringGate,
     /// The person's action this keyring serves: its first operation opens the gate.
     opens: Option<&'static str>,
+    /// The session it belongs to; `None`: whichever runs.
+    session: Option<GateSession>,
 }
 
 impl<K> GatedKeyring<K> {
@@ -421,6 +469,7 @@ impl<K> GatedKeyring<K> {
             inner,
             gate,
             opens: None,
+            session: None,
         }
     }
 
@@ -434,11 +483,44 @@ impl<K> GatedKeyring<K> {
         self
     }
 
-    fn admit(&self, op: &str) -> Result<(), KeyringError> {
+    /// This keyring as one of the session that runs now: once that ended it answers [`KeyringError::Deferred`], also when somebody has
+    /// signed in again since; the work of somebody who left goes on with it ([`KeyringGate::leave`]).
+    #[must_use]
+    pub fn of_this_session(mut self) -> Self {
+        self.session = Some(self.gate.session());
+        self
+    }
+
+    /// Decides the operation `op` on `key`, and says for whom it goes through.
+    fn admit(&self, op: &str, key: &str) -> Result<Pass, KeyringError> {
+        let Some(session) = self.session else {
+            self.open_first();
+            return self.gate.admit(op).map(|()| Pass::Person);
+        };
+        if self.gate.session() == session {
+            self.open_first();
+        }
+        match self.gate.pass(session, key) {
+            Pass::No => Err(self.gate.turn_away(op)),
+            pass @ (Pass::Person | Pass::Work) => {
+                self.gate.state.admitted.fetch_add(1, Ordering::SeqCst);
+                Ok(pass)
+            }
+        }
+    }
+
+    fn open_first(&self) {
         if let Some(why) = self.opens {
             self.gate.open_unless_ended(why);
         }
-        self.gate.admit(op)
+    }
+
+    /// Whether what was read for a keyring of a session may still be handed out: the session may have ended while the system asked.
+    fn still(&self, op: &str, key: &str) -> Result<(), KeyringError> {
+        match self.session.map(|session| self.gate.pass(session, key)) {
+            None | Some(Pass::Person | Pass::Work) => Ok(()),
+            Some(Pass::No) => Err(self.gate.turn_away(op)),
+        }
     }
 
     /// The gate this keyring asks.
@@ -466,19 +548,24 @@ impl<K> fmt::Debug for GatedKeyring<K> {
 
 impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.admit("get")?;
-        if let Some(known) = self.gate.known_entries().get(key) {
-            return Ok(Some(known.to_string()));
-        }
         let session = self.gate.session();
+        match self.admit("get", key)? {
+            Pass::Person => {
+                if let Some(known) = self.gate.known_entries().get(key) {
+                    return Ok(Some(known.to_string()));
+                }
+            }
+            Pass::Work | Pass::No => {}
+        }
         let found = self.inner.get(key)?;
+        self.still("get", key)?;
         self.gate.know(session, key, found.as_deref());
         Ok(found)
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.admit("set")?;
         let session = self.gate.session();
+        let _pass = self.admit("set", key)?;
         // what a write that fails leaves in the system is asked for again
         self.gate.know(session, key, None);
         self.inner.set(key, secret)?;
@@ -487,8 +574,9 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.admit("delete")?;
-        self.gate.know(self.gate.session(), key, None);
+        let session = self.gate.session();
+        let _pass = self.admit("delete", key)?;
+        self.gate.know(session, key, None);
         self.inner.delete(key)
     }
 
@@ -497,12 +585,12 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     }
 
     fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
-        self.admit("set")?;
+        let _pass = self.admit("set", key)?;
         self.inner.remake(key, secret, how)
     }
 
     fn could_be_bound(&self, key: &str) -> bool {
-        self.gate.is_open() && self.inner.could_be_bound(key)
+        self.gate.is_open() && self.still("get", key).is_ok() && self.inner.could_be_bound(key)
     }
 
     fn protection(&self) -> Protection {

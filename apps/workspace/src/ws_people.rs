@@ -93,7 +93,7 @@ pub(crate) fn is_unlisted(ws: &Ws) -> bool {
 }
 
 /// Whether the one who acts may say "This is me" of this entry, and own the workspace as this person: only the account that made the workspace, and only
-/// of an entry that nobody has. The press asks for the key of the account when this sign-in has not proven it ([`crate::ws_rights::asks_key`]).
+/// of an entry that nobody has.
 pub(crate) fn may_be_me(ws: &Ws, person: &Person) -> bool {
     is_unlisted(ws) && person.account.is_none() && person.member.is_none()
 }
