@@ -397,8 +397,9 @@ fn a_step_that_puts_a_link_in_the_place_of_our_folder_reaches_nothing() {
     let outside = bed.root.join("outside");
     fs::create_dir_all(&outside).unwrap();
     let report = bed.run(&job(&format!("      - name: swap\n        run: mv .azci-job old && ln -s '{}' .azci-job\n      - uses: acme/echo@main\n        name: e\n", outside.display())), &source);
-    assert_eq!(step(&report, "e").end, StepEnd::CouldNotRun, "{:?}", report.steps);
-    assert_eq!(report.verdict(), Verdict::NotRun);
+    // the step that put the link there is the one that failed
+    assert_eq!((step(&report, "swap").end, step(&report, "e").end, report.verdict()), (StepEnd::Failed, StepEnd::Held, Verdict::Failed), "{:?}", report.steps);
+    assert!(step(&report, "swap").reason.contains(".azci-job is a link"), "{}", step(&report, "swap").reason);
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing was written there");
 }
 
