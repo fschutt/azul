@@ -430,7 +430,12 @@ fn this_is_me_is_for_nobody_else() {
     let _english = crate::l10n::in_english();
     let dir = TempDir::new("rights-is-not-me");
     let here = account_on(&dir);
-    let shared = |ws: &mut Ws| ws.team.file = Some(azworkspace_core::team_file::TeamFile::new(azworkspace_core::team_file::Place::Folder("/shared".to_string()), "m1", ws.login.signed_in_id().unwrap()));
+    // she shared it, so the list has her as the owner: only the rule about shared workspaces refuses her
+    let shared = |ws: &mut Ws| {
+        let file = azworkspace_core::team_file::TeamFile::new(azworkspace_core::team_file::Place::Folder("/shared".to_string()), "m1", ws.login.signed_in_id().unwrap());
+        ws.team.file = Some(azworkspace_core::team_file::TeamFile { state: azworkspace_core::team::Team::new("m1"), ..file });
+        assert_eq!(ws.actor_role(), Some(Role::Owner));
+    };
     let nobody_made = |workspace: Workspace| Workspace { maker: None, ..workspace };
     let cases = [
         ("a member with her own account", made_by("maria-key", Some(&here)), false),
@@ -488,6 +493,41 @@ fn an_entry_that_is_not_the_owner_loses_what_an_owner_has() {
     assert!(job.person == "anna@example.org" && job.steps.iter().any(|step| step.work.place() == Some(&place)), "{job:?}");
     assert_eq!((ws.workspace.maker.as_deref(), ws.actor_role()), (Some(maria.as_str()), Some(Role::Owner)));
     assert_eq!((refused(&ws, &Act::AddServerSheet), ws.groups_ui.person.as_deref()), (None, Some("anna@example.org")));
+}
+
+/// While the workspace is being shared the list that comes back names the entries of before: nobody says "This is me" or "This is not me" in between.
+#[test]
+fn nobody_changes_who_is_the_owner_while_the_workspace_is_shared() {
+    let dir = TempDir::new("rights-busy");
+    let maria = account_on(&dir);
+    for (workspace, act) in [(team(Some(&maria), None), Act::People(PeopleAct::NotMe)), (made_by(&maria, None), is_me())] {
+        save(&dir, &workspace);
+        let mut ws = start(&dir);
+        ws.login.step = Step::SignedIn(Account { key_id: maria.clone(), ..made_now().0 });
+        ws.team.busy = true;
+        assert!(!reduce(&mut ws, act.clone()).contains(&Effect::Save), "{act:?}");
+        assert!(ws.notice.is_some(), "{act:?}: it says why");
+        assert_eq!((&ws.workspace.maker, &ws.workspace.people), (&workspace.maker, &workspace.people), "{act:?}");
+    }
+}
+
+/// The only person who was added has a mailbox and goes: the one who made the workspace takes over, and adds their own address for that.
+#[test]
+fn the_only_person_who_was_added_can_go() {
+    let _english = crate::l10n::in_english();
+    let dir = TempDir::new("rights-only-one");
+    let maria = account_on(&dir);
+    let mut workspace = made_by(&maria, None);
+    workspace.people[0].mailbox = admin_model::Mailbox::Yes;
+    save(&dir, &workspace);
+    let mut ws = start(&dir);
+    ws.login.step = Step::SignedIn(Account { key_id: maria, ..made_now().0 });
+    let sheet = |ws: &Ws| azul_appkit::pieces::column("", crate::ws_access_ui::offboard(ws, &RefAny::new(()), "lena@example.org"));
+    let dom = sheet(&ws);
+    assert!(find(&dom, "workspace-access-your-address").is_some() && find(&dom, "workspace-access-successors").is_none());
+    ws.workspace.add_maker("Maria", "maria", "example.org", &Limits::default()).unwrap();
+    let dom = sheet(&ws);
+    assert!(find(&dom, "workspace-access-your-address").is_none() && find(&dom, "workspace-access-successor-0").is_some());
 }
 
 /// The node with the id `id` in `dom`.

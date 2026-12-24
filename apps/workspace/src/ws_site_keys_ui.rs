@@ -47,7 +47,7 @@ fn last(key: &Key, now: u64) -> String {
 /// Who made a key, by the lists of the workspace.
 fn maker(model: &Workspace, key: &Key) -> String {
     let named = |words: &str, name: &str| t_args(words, &[("name", Arg::from(name))]);
-    if key.by.is_empty() {
+    if key.by.is_empty() || model.maker.as_deref() == Some(key.by.as_str()) {
         return t("azworkspace-site-keys-by-owner");
     }
     if let Some(name) = model.access.left_name(&key.by) {

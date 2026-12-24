@@ -297,14 +297,18 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 field(app, Field::FirstAddress, &ws.drafts.first_address, "azworkspace-ob-first-label", "azworkspace-ob-first-placeholder", "workspace-ob-first", "gap: 3px; flex-grow: 1;"),
             ])];
             let whose = crate::ws_people::whose(ws, Whose::Mine);
-            if crate::ws_people::is_unlisted(ws) {
+            let address = format!("{local}@{domain}");
+            let entry = ws.workspace.person(&address);
+            // whose an entry is that is there already, the list says
+            if entry.is_none() && crate::ws_people::is_unlisted(ws) {
                 rows.push(crate::ws_people::whose_row(app, whose));
             }
             if !local.is_empty() {
-                let address = format!("{local}@{domain}");
-                let words = match (whose, ws.workspace.person(&address)) {
+                let words = match (whose, entry) {
+                    (Whose::Mine, None) => "azworkspace-ob-first-preview-owner",
                     (Whose::SomebodyElse, None) => "azworkspace-ob-first-preview-other",
-                    (Whose::Mine, _) | (Whose::SomebodyElse, Some(_)) => "azworkspace-ob-first-preview",
+                    (Whose::Mine | Whose::SomebodyElse, Some(person)) if crate::ws_people::is_mine(ws, person) => "azworkspace-ob-first-preview",
+                    (Whose::Mine | Whose::SomebodyElse, Some(_)) => "azworkspace-ob-first-preview-there",
                 };
                 rows.push(plain(&t_args(words, &[("address", Arg::from(address))])).with_id("workspace-ob-first-preview"));
             }

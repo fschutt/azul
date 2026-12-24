@@ -87,9 +87,9 @@ fn unlisted(ws: &Ws) -> Option<String> {
 }
 
 /// Whether the one who acts is that account: the key of this sign-in, not a name in a file. Never in a shared workspace, where the signed list says who
-/// somebody is.
+/// somebody is, and not while it is being shared: the list that comes back names the entries of before.
 pub(crate) fn is_unlisted(ws: &Ws) -> bool {
-    ws.team.file.is_none() && unlisted(ws).is_some_and(|id| id == ws.actor())
+    ws.team.file.is_none() && !ws.team.busy && unlisted(ws).is_some_and(|id| id == ws.actor())
 }
 
 /// Whether the one who acts may say "This is me" of this entry, and own the workspace as this person: only the account that made the workspace, and only
@@ -99,7 +99,7 @@ pub(crate) fn may_be_me(ws: &Ws, person: &Person) -> bool {
 }
 
 /// Whether this entry has the account that is signed in.
-fn is_mine(ws: &Ws, person: &Person) -> bool {
+pub(crate) fn is_mine(ws: &Ws, person: &Person) -> bool {
     ws.has_sign_in() && person.account.as_deref().is_some_and(|account| ws.login.signed_in_id() == Some(account))
 }
 
@@ -154,7 +154,7 @@ fn me_or_not(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
     let button = |label: &str, id: &str, what: PeopleAct| controls(vec![ws_look::button(app, label, id, Act::Ask(Box::new(act(what))))]);
     if is_mine(ws, person) {
         let mut rows = vec![muted(&t("azworkspace-people-you")).with_id("workspace-person-you")];
-        if ws.team.file.is_none() && person.role == Role::Owner {
+        if ws.team.file.is_none() && !ws.team.busy && person.role == Role::Owner {
             rows.push(button("azworkspace-people-not-me", "workspace-person-not-me", PeopleAct::NotMe));
         }
         rows

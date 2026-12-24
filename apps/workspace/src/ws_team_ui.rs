@@ -186,6 +186,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: TeamSheet) -> (&'static str, D
                 rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-team-yourself-first"))]).with_id("workspace-team-yourself-first"));
                 rows.push(controls(vec![primary(app, "azworkspace-people-your-address", "workspace-team-your-address", Act::AddMyself)]));
             } else {
+                rows.push(plain(&t_args("azworkspace-team-share-as", &[("name", Arg::from(crate::ws_groups::person_name(ws, &ws.actor())))])).with_id("workspace-team-share-as"));
                 rows.extend(place(ws, app));
                 rows.extend(problem);
                 rows.push(controls(vec![go("azworkspace-team-share", "workspace-team-share-go", TeamAct::Share)]));

@@ -413,6 +413,11 @@ pub(crate) fn kinds_in(above: Option<GroupKind>) -> Vec<GroupKind> {
     [GroupKind::Team, GroupKind::Department, GroupKind::Project].into_iter().filter(|kind| above.is_none_or(|parent| kind.fits_in(parent))).collect()
 }
 
+/// Somebody took the person out while a question about them was open.
+fn gone() -> Words {
+    Words::new("azworkspace-people-gone")
+}
+
 /// Whether a model command worked; its notes go to the notice, its refusal too.
 fn worked(ws: &mut Ws, result: Outcome<Vec<Words>>, out: &mut Vec<Effect>) -> bool {
     match result {
@@ -522,19 +527,21 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             match ws.workspace.person(&person).map(|p| (p.role, role_refused(ws, p, role))) {
                 Some((_, Some(why))) => ws.notice = Some(why),
                 Some((current, None)) if current != role => ws.groups_ui.role_ask = Some((person, role)),
-                // the role is the one they have, or the person is gone
-                Some((_, None)) | None => {}
+                // the role is the one they have
+                Some((_, None)) => {}
+                None => ws.notice = Some(gone()),
             }
         }
         PeopleAct::CancelRole => ws.groups_ui.role_ask = None,
         PeopleAct::ConfirmRole => {
             if let Some((address, role)) = ws.groups_ui.role_ask.take() {
-                let from = ws.workspace.person(&address).map(|p| p.role);
-                if from.is_some_and(|from| may_name(ws, from, role)) {
-                    let result = ws.workspace.set_role(&address, role).map(|()| Vec::new());
-                    worked(ws, result, out);
-                } else {
-                    ws.notice = Some(Words::new("azworkspace-groups-not-allowed"));
+                match ws.workspace.person(&address).map(|p| may_name(ws, p.role, role)) {
+                    Some(true) => {
+                        let result = ws.workspace.set_role(&address, role).map(|()| Vec::new());
+                        worked(ws, result, out);
+                    }
+                    Some(false) => ws.notice = Some(Words::new("azworkspace-groups-not-allowed")),
+                    None => ws.notice = Some(gone()),
                 }
             }
         }
@@ -548,9 +555,17 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
         }
         PeopleAct::NotMe => {
             let account = ws.login.signed_in_id().unwrap_or_default().to_string();
-            let result = if ws.team.file.is_some() { Err(Words::new("azworkspace-people-not-me-shared")) } else { ws.workspace.not_me(&account) };
+            let result = if ws.team.file.is_some() {
+                Err(Words::new("azworkspace-people-not-me-shared"))
+            } else if ws.team.busy {
+                Err(Words::new("azworkspace-busy-team"))
+            } else {
+                ws.workspace.not_me(&account)
+            };
             let entry = result.as_ref().ok().cloned();
             if worked(ws, result.map(|_address| Vec::new()), out) {
+                let person = entry.as_deref().unwrap_or_default();
+                ws.workspace.access.note(azul_appkit::update::unix_now(), &actor, person, azworkspace_core::access::audit::Act::LostAccount, None, Vec::new(), None);
                 // the page shows the entry: its role, its groups and what it still holds
                 ws.groups_ui.person = entry;
             }

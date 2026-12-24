@@ -216,10 +216,16 @@ pub(crate) fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
         }
     };
     let needed = needs_successor(&ws.workspace, address, ws.today());
-    if needed {
+    let there = successors(&ws.workspace, address);
+    // the one who made the workspace and stands in no list yet takes over once their address is there
+    let alone = needed && there.is_empty() && crate::ws_people::is_unlisted(ws);
+    if alone {
+        rows.push(plain(&t("azworkspace-access-successor-you")).with_id("workspace-access-successor-you"));
+        rows.push(controls(vec![button(app, "azworkspace-people-your-address", "workspace-access-your-address", Act::AddMyself)]));
+    } else if needed {
         rows.push(heading(&t("azworkspace-access-successor")));
         let picked = ws.access_ui.successor.as_deref();
-        let chips = successors(&ws.workspace, address)
+        let chips = there
             .into_iter()
             .enumerate()
             .map(|(i, p)| chip(app, &person_name(ws, &p.address()), &format!("workspace-access-successor-{i}"), go(AccessAct::Successor(p.address())), picked == Some(p.address().as_str())))
@@ -247,6 +253,8 @@ pub(crate) fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
     let ready = ws.access_ui.looking == 0 && heir && decided;
     let reason = if ws.access_ui.looking > 0 {
         "azworkspace-access-wait"
+    } else if alone {
+        "azworkspace-access-successor-you"
     } else if !heir {
         "azworkspace-access-successor-needed"
     } else {
@@ -509,6 +517,7 @@ fn act_words(act: LogAct) -> String {
         LogAct::CameBack => "azworkspace-access-cause-back",
         LogAct::Assigned => "azworkspace-access-log-assigned",
         LogAct::BecameOwner => "azworkspace-access-log-owner",
+        LogAct::LostAccount => "azworkspace-access-log-not-owner",
         LogAct::HandedOver => "azworkspace-access-log-handed-over",
         LogAct::Released => "azworkspace-access-log-released",
         LogAct::Spared => "azworkspace-access-log-spared",

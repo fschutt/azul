@@ -283,7 +283,7 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
             accounts: accounts(&ws.workspace),
             stored: ws.workspace.access.stored_keys.clone(),
             needed: ws.workspace.access.needed_keys.clone(),
-            by: ws.workspace.person(&ws.actor()).and_then(|person| person.account.clone()).unwrap_or_default(),
+            by: ws.workspace.person(&ws.actor()).map_or_else(|| ws.workspace.maker.clone(), |person| person.account.clone()).unwrap_or_default(),
         },
     })
 }
@@ -291,7 +291,9 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
 /// The addresses by the ids of the accounts, of the people who left too: a place that answers later still says what is theirs.
 fn accounts(lists: &Workspace) -> std::collections::BTreeMap<String, String> {
     let left = lists.access.left_accounts.iter().map(|one| (one.account.clone(), one.address.clone()));
-    left.chain(lists.people.iter().filter_map(|person| Some((person.account.clone()?, person.address())))).collect()
+    // whoever made the workspace may stand in no list
+    let maker = lists.maker.iter().map(|account| (account.clone(), lists.known_as(account)));
+    left.chain(maker).chain(lists.people.iter().filter_map(|person| Some((person.account.clone()?, person.address())))).collect()
 }
 
 /// Every place of the workspace.

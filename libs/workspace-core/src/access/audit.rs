@@ -54,6 +54,8 @@ pub enum Act {
     Spared,
     /// The one at this computer said that a workspace of an earlier version is his, and is its owner since.
     BecameOwner,
+    /// The owner said that this entry is somebody else's: it lost the account of the owner, and is a member.
+    LostAccount,
 }
 
 /// One entry.
