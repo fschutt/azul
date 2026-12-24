@@ -37,13 +37,12 @@ fn no_line_of_the_bar_is_written_to_the_disk() {
     }
 }
 
-/// The box around the output's TerminalView is positioned and as tall as the pane, so the absolute view fills that box
+/// The box around the output's TerminalView is positioned and fills the pane, so the absolute view fills that box
 /// and not the window.
 #[test]
-fn the_output_view_sits_in_a_positioned_box_of_the_panes_height() {
-    let css = output_body_css();
-    assert!(css.contains("position: relative;"), "{css}");
-    assert!(css.contains(&format!("height: {OUTPUT_PX}px;")), "{css}");
+fn the_output_view_sits_in_a_positioned_box_that_fills_the_pane() {
+    assert!(OUTPUT_BODY.contains("position: relative;") && OUTPUT_BODY.contains("flex-grow: 1;"));
+    assert!(!OUTPUT_GROUND.contains("position:") && OUTPUT_GROUND.contains("box-sizing: border-box;"));
 }
 
 /// A window with its own `--home` calls that folder `~` in the prompt of the output, not the user's home folder.

@@ -1434,10 +1434,12 @@ fn form(d: &AddDialog, sign_in: &SignInSettings, app: &RefAny) -> Dom {
         return column(vec![back(app), error_line("azdrive-add-choose-source-first")]);
     };
     let mut children = Vec::new();
-    if d.editing.is_none() {
+    // the title names the source; a drive that lost its keys has its own name there
+    if d.editing.is_some() {
+        children.push(header(spec));
+    } else {
         children.push(back(app));
     }
-    children.push(header(spec));
     if let Some(provider) = d.sign_in_provider() {
         children.push(sign_in_row(d, sign_in, app, provider));
     }
@@ -1509,7 +1511,7 @@ fn form(d: &AddDialog, sign_in: &SignInSettings, app: &RefAny) -> Dom {
             if d.editing.is_some() {
                 "azdrive-add-save-keys"
             } else {
-                "azdrive-this-pc-add-drive"
+                "azdrive-add-save-new"
             },
             ButtonType::Primary,
             AddEvent::Save,

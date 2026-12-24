@@ -1860,6 +1860,7 @@ azdrive-add-testing = Teste die Verbindung …
 azdrive-add-test-failed = Die Verbindung ist fehlgeschlagen: { $why }
 azdrive-add-test-runs = Der Verbindungstest läuft.
 azdrive-add-save-keys = Schlüssel speichern
+azdrive-add-save-new = Hinzufügen
 azdrive-add-choose-folder = Ordner auswählen
 azdrive-add-choose-database = Datenbankdatei auswählen
 
