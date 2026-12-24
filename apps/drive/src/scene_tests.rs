@@ -537,6 +537,8 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         can_share: _,
         follow: _,
         website: _,
+        offers: _,
+        pane: _,
         text_scale: _,
         renaming: _,
         column_drag: _,

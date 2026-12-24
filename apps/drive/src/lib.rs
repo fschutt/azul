@@ -351,6 +351,7 @@ mod new_website;
 /// "Package as website" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
 mod page_deploy;
 mod page_send;
+mod offers;
 pub mod keys;
 /// The open folder's listing as it streams in, and the window of it the views build.
 pub mod listing;
@@ -529,6 +530,7 @@ pub(crate) fn settings_key(path: &str, item: &serde_json::Value) -> Option<Strin
             text("prefix").unwrap_or("")
         )),
         ".saved_searches" => text("name").map(str::to_string),
+        ".not_now" => Some(format!("{}\u{0}{}", text("kind")?, text("folder")?)),
         ".recovery.drives" | ".recovery.pending" => text("drive_id").map(str::to_string),
         ".recovery.held" => Some(format!(
             "{}\u{0}{}",
@@ -1596,6 +1598,8 @@ pub(crate) struct DriveState {
     pub git: ui_git::GitView,
     /// Whether the open folder and the selected one are websites (`website_folder`).
     pub website: website_folder::Looks,
+    /// What the open folder is offered for.
+    pub(crate) offers: offers::Offers,
     /// The repository's page of the open folder ([`forge_place`]).
     pub forge: forge_place::ForgeView,
     /// The command bar at the folder view's foot: its line, history and output.
@@ -4392,6 +4396,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if !s.toasts.is_empty() {
         body.add_child(ui_view::toasts(s, &app));
     }
+    // What the open folder can do, when nothing else is said or asked.
+    if let Some(offer) = offers::toast(s, &app) {
+        body.add_child(offer);
+    }
     if let Some(popup) = s.popup.as_ref() {
         let (title, panel) = ui_dialogs::popup_parts(popup, s, &app);
         if s.inline_dialogs {
@@ -4743,6 +4751,7 @@ impl DriveState {
             access: access::Seen::new(),
             git: ui_git::GitView::default(),
             website: website_folder::Looks::default(),
+            offers: offers::Offers::default(),
             forge: forge_place::ForgeView::default(),
             command_bar: ui_command_bar::CommandBar::default(),
             archives: HashMap::new(),

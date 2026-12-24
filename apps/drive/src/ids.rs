@@ -18,6 +18,12 @@ pub const PLACE_STATUS: AzString = AzString::from_const_str("__azdrive_place_sta
 pub const INFO_BAR: AzString = AzString::from_const_str("__azdrive_info_bar");
 /// The notices' toast stack at the window's foot.
 pub const TOASTS: AzString = AzString::from_const_str("__azdrive_toasts");
+/// What the open folder is offered for ([`crate::offers`]), and its buttons.
+pub const OFFER: AzString = AzString::from_const_str("__azdrive_offer");
+#[must_use]
+pub fn offer(label: &str) -> AzString {
+    AzString::from(format!("__{}", label.replace('-', "_")))
+}
 /// A picker's strip (`--pick`): the strip, the file name, the type filter, Open (Save, Select
 /// folder) and Cancel.
 pub const PICK_STRIP: AzString = AzString::from_const_str("__azdrive_pick_strip");

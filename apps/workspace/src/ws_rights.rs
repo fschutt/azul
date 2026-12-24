@@ -260,7 +260,7 @@ pub(crate) fn refused(ws: &Ws, act: &Act) -> Option<Words> {
 /// Whether `act` opens a form of a deploy or changes a choice in it: no server and no folder is touched.
 fn only_fills_in(act: &DeployAct) -> bool {
     match act {
-        DeployAct::Sheet(_) | DeployAct::Back(_) | DeployAct::Folder(_) | DeployAct::Form { .. } | DeployAct::NewPage(_) | DeployAct::CopyLink(_) => true,
+        DeployAct::Sheet(_) | DeployAct::Back(_) | DeployAct::Folder(_) | DeployAct::RollOutFolder(_) | DeployAct::Form { .. } | DeployAct::NewPage(_) | DeployAct::CopyLink(_) => true,
         DeployAct::Source(_) | DeployAct::LookFolder | DeployAct::Made(_) | DeployAct::AllFrameworks | DeployAct::Staged(_) | DeployAct::Advanced | DeployAct::Smaller(..) => true,
         DeployAct::Version(_) | DeployAct::Percent(_) | DeployAct::Minutes(_) | DeployAct::Look => true,
         DeployAct::Workflow | DeployAct::Deploy | DeployAct::Rollout | DeployAct::RollBack | DeployAct::Preview | DeployAct::EndPreviews(_) => false,

@@ -500,6 +500,31 @@ pub(crate) const SCRIM: &str = themed!(
     "background: rgba(0, 0, 0, 0.5);",
 );
 
+/// Where the offer of a folder stands: at the foot, in the middle, over the files.
+pub(crate) const OFFER_PLACE: &str = "position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);";
+/// The same on a phone, over the bar at the foot.
+pub(crate) const OFFER_PLACE_PHONE: &str = "position: absolute; left: 12px; right: 12px; bottom: 76px;";
+
+/// The offer: its title and its buttons in a row.
+pub(crate) const OFFER: &str = themed!(
+    "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; padding: 10px 12px 10px 18px; border-radius: 8px;",
+    "background: #FFFFFF; color: #1E1E1E; border: 1px solid #D5DAE1; box-shadow: 0px 2px 5px rgba(48, 45, 38, 0.16), 0px 9px 32px rgba(48, 45, 38, 0.18);",
+    "background: #2B2B2B; color: #F2F2F2; border: 1px solid #454545; box-shadow: 0px 2px 6px rgba(0, 0, 0, 0.5), 0px 10px 36px rgba(0, 0, 0, 0.55);",
+    "background: #FBFAF6; color: #262521; border: 1px solid #D9D4C6; box-shadow: 0px 2px 5px rgba(48, 45, 38, 0.16), 0px 9px 32px rgba(48, 45, 38, 0.18);",
+    "background: #262626; color: #E7E7E7; border: 1px solid #434343; box-shadow: 0px 2px 6px rgba(0, 0, 0, 0.5), 0px 10px 36px rgba(0, 0, 0, 0.55);",
+);
+/// The same on a phone: the buttons below the title.
+pub(crate) const OFFER_PHONE: &str = themed!(
+    "display: flex; flex-direction: column; box-sizing: border-box; padding: 14px 14px 12px 16px; border-radius: 12px;",
+    "background: #FFFFFF; color: #1E1E1E; border: 1px solid #D5DAE1;",
+    "background: #2B2B2B; color: #F2F2F2; border: 1px solid #454545;",
+    "background: #FBFAF6; color: #262521; border: 1px solid #D9D4C6;",
+    "background: #262626; color: #E7E7E7; border: 1px solid #434343;",
+);
+pub(crate) const OFFER_TITLE: &str = "font-weight: 600; white-space: nowrap; user-select: none; cursor: default;";
+pub(crate) const OFFER_BUTTONS: &str = "display: flex; flex-direction: row; align-items: center; margin-left: 28px;";
+pub(crate) const OFFER_BUTTONS_PHONE: &str = "display: flex; flex-direction: row; align-items: center; justify-content: flex-end; margin-top: 12px;";
+
 /// Quick Look's panel: most of the window, the preview filling it.
 pub(crate) const QUICK_LOOK: &str = themed!(
     "display: flex; flex-direction: column; width: 72%; height: 80%; border-radius: 8px; \

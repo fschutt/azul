@@ -83,6 +83,40 @@ fn a_new_version_of_a_page_that_follows_the_newest_waits_on_the_machines() {
     assert_eq!(ws.deploy_ui.paths.get(&docs).map(String::as_str), Some("/work/docs/out"), "the form starts with it next time");
 }
 
+/// "Roll out to 5 %" of AzDrive, as far as the person's last press.
+#[test]
+fn a_folder_that_is_rolled_out_opens_the_form_of_the_share_when_it_is_on_the_servers() {
+    let (mut ws, _machines) = world_all_up();
+    let docs = page(&ws, "Documentation");
+    ws.deploy_ui.paths.insert(docs.clone(), "/work/docs/out".to_string());
+    press(&mut ws, deploy(DeployAct::RollOutFolder("/work/docs/out".to_string())));
+    assert_eq!((ws.view(), &ws.sheet), (View::Pages, &Sheet::Deploy(DeploySheet::Deploy { page: docs.clone() })));
+    press(&mut ws, deploy(DeployAct::Deploy));
+    assert_eq!((&ws.sheet, ws.deploy_ui.percent), (&Sheet::Deploy(DeploySheet::Rollout { page: docs.clone() }), FIRST_SHARE));
+    assert_eq!(ws.deploy_ui.version.as_deref(), Some("v4"), "the version that waits");
+    press(&mut ws, deploy(DeployAct::Rollout));
+    let rollout = ws.workspace.page(&docs).and_then(|page| page.rollout.clone()).expect("a rollout");
+    assert_eq!((rollout.version.as_str(), rollout.percent), ("v4", FIRST_SHARE));
+    assert_eq!(live_of(&ws, &docs).as_deref(), Some("v3"));
+}
+
+/// The run before this one wrote down where the pages came from.
+#[test]
+fn a_page_knows_its_folder_after_a_restart() {
+    let dir = azul_storage::testing::TempDir::new("azworkspace-websites");
+    let (mut ws, _machines) = world();
+    ws.home = dir.path().to_path_buf();
+    let docs = page(&ws, "Documentation");
+    let host = ws.workspace.page(&docs).unwrap().address.clone();
+    websites::remember(&ws.home, Path::new("/work/docs"), &host).unwrap();
+    websites::remember(&ws.home, Path::new("/work/other"), "other.example").unwrap();
+    read_folders(&mut ws);
+    assert_eq!(ws.deploy_ui.paths.iter().collect::<Vec<_>>(), [(&docs, &"/work/docs".to_string())]);
+    // a sample run writes nothing down
+    made_from(&mut ws, docs.clone(), "/work/elsewhere".to_string());
+    assert_eq!(websites::host_of(&ws.home, Path::new("/work/docs")), Some(host));
+}
+
 #[test]
 fn the_first_version_goes_live_at_once_and_then_the_mode_is_set_so_the_next_ones_wait() {
     let (mut ws, machines) = world_all_up();

@@ -94,6 +94,21 @@ fn every_order_has_its_turn_and_the_same_one_waits_once() {
     assert_eq!(m.ws.waiting.len(), MOST);
 }
 
+/// "Roll out to 5 %" and "Run" of AzDrive.
+#[test]
+fn the_other_orders_of_a_folder_open_its_form_and_its_jobs() {
+    let mut m = window();
+    let folder = "/home/anna/blog".to_string();
+    add(&mut m.ws, Wish::RollOut(folder.clone()));
+    add(&mut m.ws, Wish::Jobs(folder.clone()));
+    let roll_out = Act::Deploy(DeployAct::RollOutFolder(folder.clone()));
+    assert_eq!(take(&mut m, When::Asked), Due::Act(roll_out.clone()));
+    let jobs = Act::Ci(CiAct::Open(PathBuf::from(&folder)));
+    assert_eq!((take(&mut m, When::Asked), m.ws.view()), (Due::Act(jobs.clone()), View::CiJobs));
+    // the computer went to sleep meanwhile: each of them comes back
+    assert_eq!([order_of(roll_out), order_of(jobs)], [Some(Wish::RollOut(folder.clone())), Some(Wish::Jobs(folder))]);
+}
+
 #[test]
 fn the_line_names_the_folder_or_the_page() {
     let _words = crate::l10n::in_english();
@@ -141,7 +156,7 @@ fn an_order_outlives_a_sleep_for_the_account_that_sent_it() {
     // it was taken as the computer went to sleep
     sign_in(&mut m, &anna);
     m.ws.login.step = Step::Idle;
-    put_back(&mut m.ws, "/home/anna/blog".to_string());
+    put_back(&mut m.ws, blog());
     sign_in(&mut m, &anna);
     assert_eq!(take(&mut m, When::Asked), opens("/home/anna/blog"));
 }

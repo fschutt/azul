@@ -363,6 +363,8 @@ pub(crate) struct DriveScene {
     pub dialog: Option<SceneDialog>,
     /// Notices shown as toasts at the window's foot.
     pub toasts: Vec<String>,
+    /// What the open folder is offered for.
+    pub(crate) offer: Option<crate::offers::Kind>,
 }
 
 impl SceneState for DriveState {
@@ -599,6 +601,7 @@ impl DriveScene {
             }),
             dialog,
             toasts: Vec::new(),
+            offer: None,
         }
     }
 
@@ -927,6 +930,9 @@ impl DriveScene {
 
         for text in &self.toasts {
             state.info(text.as_str());
+        }
+        if let Some(kind) = self.offer {
+            crate::offers::of_scene(&mut state, kind);
         }
         Ok(state)
     }
