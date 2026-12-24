@@ -279,11 +279,6 @@
    "tag": "wasi-sdk-(\\d+)"
   },
   {
-   "name": "PHP package of the registry",
-   "url": "cdn\\.wasmer\\.io/webcimages/",
-   "old_on_purpose": "the tool php names the version of PHP itself"
-  },
-  {
    "name": "wasmerio/wasmer",
    "line": "7.6",
    "cpe": "wasmer:wasmer"
@@ -355,6 +350,70 @@
   {
    "name": "gawk",
    "cpe": "fossies:gawk"
+  },
+  {
+   "name": "imagick",
+   "url": "/imagick-(\\d+\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/Imagick/imagick",
+   "tag": "(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "php:imagick"
+  },
+  {
+   "name": "igbinary",
+   "url": "/igbinary-(\\d+\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/igbinary/igbinary",
+   "tag": "(\\d+\\.\\d+\\.\\d+)"
+  },
+  {
+   "name": "libpng",
+   "url": "/libpng-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/pnggroup/libpng",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "libpng:libpng"
+  },
+  {
+   "name": "libwebp",
+   "url": "/libwebp-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/webmproject/libwebp",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "webmproject:libwebp"
+  },
+  {
+   "name": "FreeType",
+   "url": "/freetype-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/freetype/freetype",
+   "tag": "VER-(\\d+)-(\\d+)-(\\d+)",
+   "cpe": "freetype:freetype"
+  },
+  {
+   "name": "libsodium",
+   "url": "/libsodium-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/jedisct1/libsodium",
+   "tag": "(\\d+\\.\\d+\\.\\d+)-RELEASE",
+   "cpe": "libsodium:libsodium"
+  },
+  {
+   "name": "ImageMagick",
+   "url": "ImageMagick/archive/refs/tags/(\\d+\\.\\d+\\.\\d+-\\d+)\\.tar",
+   "git": "https://github.com/ImageMagick/ImageMagick",
+   "tag": "(\\d+\\.\\d+\\.\\d+-\\d+)",
+   "cpe": "imagemagick:imagemagick"
+  },
+  {
+   "name": "kkos/oniguruma",
+   "cpe": "oniguruma_project:oniguruma"
+  },
+  {
+   "name": "libjpeg-turbo/libjpeg-turbo",
+   "cpe": "libjpeg-turbo:libjpeg-turbo"
+  },
+  {
+   "name": "nih-at/libzip",
+   "cpe": "libzip:libzip"
+  },
+  {
+   "name": "unicode-org/icu",
+   "cpe": "icu-project:international_components_for_unicode"
   }
  ],
  "tools": {
@@ -410,20 +469,6 @@
    {
     "project": "OpenSSL",
     "version": "3.5.8"
-   }
-  ],
-  "php": [
-   {
-    "project": "PHP",
-    "version": "8.3.21"
-   },
-   {
-    "project": "SQLite",
-    "version": "3.48.0"
-   },
-   {
-    "project": "composer",
-    "version": "2.11.4"
    }
   ],
   "coreutils": [
