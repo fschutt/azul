@@ -114,7 +114,7 @@ fn the_two_lines_are_steps_of_the_plan_and_the_outputs_of_the_restore_decide_the
     assert_eq!((number, id, step.name.as_str()), (1, Some("cg"), "codegen"));
     assert_eq!(step.deps, ["doc/**", "api.json"]);
     // a plan that reads an output as open leaves out the step whose condition is open
-    assert!(matches!(first.steps[1].act, Act::Skip(_)), "{:?}", first.steps[1].act);
+    assert!(matches!(first.steps[1].act, Act::LeftOut(Cause::IfUnknown, _)), "{:?}", first.steps[1].act);
 
     // every restore is read as a miss for the plan that makes the packages and the tools ready
     let misses = miss_facts(&first, Scope::Pr);
