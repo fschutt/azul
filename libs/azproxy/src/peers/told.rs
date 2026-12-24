@@ -170,6 +170,15 @@ impl Hub {
         self.hears_who(|peer| may_have(peer, name))
     }
 
+    /// At how many servers the app `name` may run at the same time, this one among them: they share what its database takes.
+    #[must_use]
+    pub fn sharers(&self, name: &str) -> usize {
+        match self.place(name) {
+            Place::Here | Place::There(_) => 1,
+            Place::Any | Place::Open | Place::Stuck(_) => 1 + self.partners().iter().filter(|peer| may_have(peer, name)).count(),
+        }
+    }
+
     fn hears_who(&self, writes: impl Fn(&Arc<Peer>) -> bool) -> Hears {
         if self.partners().iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
     }

@@ -25,6 +25,8 @@ pub(in crate::relay) struct Db {
     pub(in crate::relay) says: Says,
     pub(in crate::relay) open: Arc<AtomicUsize>,
     pub(in crate::relay) slow: Arc<AtomicU64>,
+    /// How many connections it takes; the next one is refused with "Too many connections".
+    pub(in crate::relay) most: Arc<AtomicUsize>,
 }
 
 struct Opened(Arc<AtomicUsize>);
@@ -159,6 +161,8 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let (opens, slows) = (Arc::clone(&open), Arc::clone(&slow));
     let away = Arc::new(AtomicBool::new(false));
     let is_away = Arc::clone(&away);
+    let most = Arc::new(AtomicUsize::new(usize::MAX));
+    let takes = Arc::clone(&most);
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
             let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
@@ -167,10 +171,15 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             if is_away.load(Ordering::SeqCst) {
                 continue;
             }
+            let mut sock = sock;
+            if opens.load(Ordering::SeqCst) >= takes.load(Ordering::SeqCst) {
+                drop(sock.write_all(&frame(0, &[&[0xFF, 0x10, 0x04][..], b"Too many connections"].concat())));
+                continue;
+            }
+            opens.fetch_add(1, Ordering::SeqCst);
+            let opened = Opened(opens);
             thread::spawn(move || {
-                opens.fetch_add(1, Ordering::SeqCst);
-                let _opened = Opened(opens);
-                let mut sock = sock;
+                let _opened = opened;
                 let _ = tell.send(format!("{id}:new"));
                 sock.write_all(&frame(0, &greeting(version, id as u32, b"12345678901234567890")))?;
                 let Some(_) = read_message(&mut sock, 1 << 16)? else { return Ok(()) };
@@ -197,7 +206,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             });
         }
     });
-    Db { port, seen, gone, away, says: kept, open, slow }
+    Db { port, seen, gone, away, says: kept, open, slow, most }
 }
 
 struct Rig {
@@ -461,7 +470,7 @@ fn a_database_that_goes_away_is_an_error_of_one_statement_and_the_next_connectio
     // The first command of a connection finds a closed one that had rested: it goes to a new one, and the app sees nothing of it.
     let own = app.connection();
     app.send(COM_QUIT, b"");
-    wait_until("it rests", || !rig.front.target().unwrap().pool.lock().unwrap().resting.is_empty());
+    wait_until("it rests", || rig.front.target().unwrap().places.resting() > 0);
     rig.db.gone.store(own.parse().unwrap(), Ordering::SeqCst);
     let mut app = App::new(&rig.front);
     assert_ne!(app.connection(), own);
@@ -635,7 +644,7 @@ fn a_first_command_that_writes_is_never_sent_twice() {
         let mut app = App::new(&rig.front);
         let own = app.connection();
         app.send(COM_QUIT, b"");
-        wait_until("it rests", || !rig.front.target().unwrap().pool.lock().unwrap().resting.is_empty());
+        wait_until("it rests", || rig.front.target().unwrap().places.resting() > 0);
         rig.db.gone.store(own.parse().unwrap(), Ordering::SeqCst);
         let _ = rig.db.seen.try_iter().count();
         let mut app = App::new(&rig.front);
@@ -695,7 +704,7 @@ fn real_database_one_page_leaves_nothing_to_the_next_and_a_rested_connection_is_
     assert_eq!(say(&mut rested, "SET @left = 'behind', SESSION sql_mode='', SESSION time_zone='+05:00', autocommit=0"), "OK");
     rested.send(COM_QUIT, b"");
     fresh.send(COM_QUIT, b"");
-    wait_until("both rest", || front.target().unwrap().pool.lock().unwrap().resting.len() == 2);
+    wait_until("both rest", || front.target().unwrap().places.resting() == 2);
     for _ in 0..2 {
         assert_eq!(say(&mut App::new(&front), ask), expected);
     }
@@ -742,6 +751,10 @@ fn a_long_statement_is_waited_for_while_it_runs_and_while_the_app_is_there() {
     assert_eq!(app.query("WAIT 900", 1)[0][0], 0);
     assert!(rig.db.seen.try_iter().filter(|line| line.contains("processlist")).count() >= 2, "the database was asked meanwhile");
     assert_eq!(app.query("SELECT id", 5).len(), 5);
+    // A database that takes no more connections has the ones that it took.
+    rig.db.most.store(rig.db.open.load(Ordering::SeqCst), Ordering::SeqCst);
+    assert_eq!(app.query("WAIT 500", 1)[0][0], 0);
+    rig.db.most.store(usize::MAX, Ordering::SeqCst);
     // The one place is taken by a statement: that says nothing against the database.
     app.send(COM_QUERY, b"WAIT 700");
     thread::sleep(Duration::from_millis(50));
@@ -752,7 +765,7 @@ fn a_long_statement_is_waited_for_while_it_runs_and_while_the_app_is_there() {
     thread::sleep(Duration::from_millis(50));
     drop(app);
     let started = Instant::now();
-    wait_until("the place is free", || target.pool.lock().unwrap().in_use == 0);
+    wait_until("the place is free", || !target.places.has_any());
     assert!(started.elapsed() < Duration::from_secs(2));
     // There is an end to it.
     rig.front.set_target(Ok(patient(rig.db.port, &rig.wrote, 300)));
@@ -829,7 +842,7 @@ fn an_app_speaks_as_to_mysql_and_tidb_hears_its_own_words() {
         assert!(rig.wrote.lock().unwrap().iter().all(|text| texts_of_the_app.contains(&text.as_str())));
         // The next app begins anew: the count of the one before is not its own.
         drop(app);
-        wait_until("it rests", || !rig.front.target().unwrap().pool.lock().unwrap().resting.is_empty());
+        wait_until("it rests", || rig.front.target().unwrap().places.resting() > 0);
         let _ = App::new(&rig.front).query("SELECT FOUND_ROWS()", 5);
         assert_eq!(texts(&rig), ["SELECT FOUND_ROWS()"], "{version}");
     }
@@ -876,8 +889,8 @@ fn a_site_that_only_reads_gets_a_tidb_only_with_a_user_who_only_reads() {
         // The rights are looked at again before the connection serves the next page.
         say(WRITES);
         app.send(COM_QUIT, b"");
-        wait_until("it is given back", || target.pool.lock().unwrap().in_use == 0);
-        assert!(target.pool.lock().unwrap().resting.is_empty(), "it does not rest");
+        wait_until("it is given back", || !target.places.has_any());
+        assert!(target.places.resting() == 0, "it does not rest");
         let (_, said) = App::login(&rig.front, APP_USER, PASSWORD, Some("wp"), NATIVE);
         assert!(said[0] == 0xFF && String::from_utf8_lossy(&said).contains("SELECT alone"));
         assert!(!rig.db.seen.try_iter().any(|line| line.contains("READ ONLY")), "nobody relies on it");
@@ -888,7 +901,7 @@ fn a_site_that_only_reads_gets_a_tidb_only_with_a_user_who_only_reads() {
     let target = rig.front.target().unwrap();
     assert_eq!(target.against_visitors(), None, "nobody knows the server yet");
     assert_eq!(App::new(&rig.front).query("INSERT INTO t VALUES (1)", 1)[0][0], 0);
-    wait_until("it is free", || target.pool.lock().unwrap().in_use == 0);
+    wait_until("it is free", || !target.places.has_any());
     assert!(target.against_visitors().unwrap().contains("SELECT alone"));
     rig.db.says.lock().unwrap()[0].1 = vec![vec![READS]];
     assert_eq!(target.against_visitors(), None);
@@ -1109,6 +1122,9 @@ fn a_database_that_is_full_for_a_moment_is_not_away() {
     let said = target.check();
     assert!(used.conn.as_mut().unwrap().ping().is_ok());
     assert!(said.is_ok(), "the keeper takes this for an outage: {said:?}");
+    drop(used);
+    // Nothing of this site is open, and nothing can be: the pages get what is kept.
+    assert!(matches!(target.check(), Err(RelayError::Full(_))));
 }
 
 /// `START TRANSACTION` ends the transaction before it, so what that one wrote is seen by others from then on.
@@ -1146,4 +1162,21 @@ fn a_prepared_write_is_ended_by_the_next_transaction_too() {
     let (text, now) = old.after(COM_QUERY, Some("COMMIT".to_string()), false);
     assert_eq!((text.as_deref(), now), (Some(""), Unseen::Nothing), "after an hour nobody knows the tables");
     assert_eq!(old.after(COM_RESET_CONNECTION, None, false).1, Unseen::Nothing);
+}
+
+/// Others have all the connections of a small database, and the site has none: the app waits for one, and is told of no error.
+#[test]
+fn an_app_waits_while_the_database_is_full() {
+    let rig = rig(1);
+    let dialer = Dialer::new("127.0.0.1", rig.db.port, "real-user", Zeroizing::new("real password".into()), Some("wp"), &TlsMode::Disabled, Duration::from_secs(2)).unwrap();
+    rig.front.set_target(Ok(Arc::new(Target::new(dialer, false, 64, Duration::from_secs(4), Box::new(|_| {})))));
+    let (front, most) = (&rig.front, &rig.db.most);
+    most.store(0, Ordering::SeqCst);
+    thread::scope(|scope| {
+        let app = scope.spawn(|| App::new(front).query("WAIT 1", 1)[0][0]);
+        thread::sleep(Duration::from_millis(600));
+        assert!(!app.is_finished());
+        most.store(10, Ordering::SeqCst);
+        assert_eq!(app.join().unwrap(), 0);
+    });
 }

@@ -23,6 +23,7 @@ mod everybody;
 pub mod front;
 pub mod libsql;
 pub mod mysql;
+mod places;
 #[cfg(feature = "install")]
 pub mod remote;
 #[cfg(feature = "server")]
@@ -893,7 +894,7 @@ impl Relay {
             Ok((rows, cached)) => self.note(&stmt, kind, Decision::Allow, if *cached { "AZ_OK_CACHE" } else { "AZ_OK" }, rows.rows.len() as u64 + rows.affected),
             Err(error) => {
                 let decision = match error {
-                    RelayError::Busy { .. } | RelayError::RateLimited { .. } => Decision::Busy,
+                    RelayError::Busy { .. } | RelayError::Full(_) | RelayError::RateLimited { .. } => Decision::Busy,
                     RelayError::Denied { .. } | RelayError::BadRequest(_) => Decision::Deny,
                     _ => Decision::Error,
                 };

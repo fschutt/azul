@@ -392,6 +392,9 @@ impl Service {
         if let Some(answers) = shared.relay().and_then(|relay| relay.answers()) {
             let name = || shared.app_name().unwrap_or_else(|| shared.kept.host().to_string());
             answers.set_hears(shared.hub().map_or(Hears::All, |hub| hub.hears_everyone(&name())));
+            if let Some(target) = self.target() {
+                target.places.set_servers(shared.hub().map_or(1, |hub| hub.sharers(&name())));
+            }
         }
         shared.kept.set_rests(rests(shared, now));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
@@ -400,7 +403,10 @@ impl Service {
             if let Some(relay) = shared.relay() {
                 relay.answers().into_iter().for_each(|answers| answers.set_visited(shared.kept.is_visited_since(now.saturating_sub(VISITED_SECONDS))));
             }
-            self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()))));
+            let answers = shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()));
+            let places = self.target().and_then(|target| target.places.words());
+            let words: Vec<String> = answers.into_iter().chain(places).collect();
+            self.counted = Some((Instant::now(), (!words.is_empty()).then(|| words.join("; "))));
         }
         if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {
             state.note = format!("{}; {words}", state.note);
@@ -409,11 +415,16 @@ impl Service {
             log(&format!("relay: {}: {}", state.word.text(), state.note));
             self.said = key;
         }
-        if let Some(target) = self.front.as_ref().and_then(|front| front.target().ok()) {
+        if let Some(target) = self.target() {
             target.troubles.news(Instant::now()).iter().for_each(|line| log(&format!("relay: {line}")));
         }
         // A disk that is full is said by the audit log.
         let _ = state.note_in(&store.relay_state_file());
+    }
+
+    /// The database behind the door of the app, when it has one.
+    fn target(&self) -> Option<Arc<Target>> {
+        self.front.as_ref().and_then(|front| front.target().ok())
     }
 
     /// Plans the next try, once for each: after 2, 4, 8, 16 and then every 30 seconds.

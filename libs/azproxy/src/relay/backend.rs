@@ -405,6 +405,8 @@ pub enum RelayError {
     Denied { code: &'static str, message: String },
     RateLimited { retry_after_s: u64 },
     Busy { retry_after_s: u64 },
+    /// The database answers and takes no more connections now, from everybody or from this user.
+    Full(String),
     Auth(String),
     Tls(String),
     Timeout(String),
@@ -423,7 +425,7 @@ impl RelayError {
             RelayError::BadRequest(_) => 400,
             RelayError::Denied { .. } | RelayError::Auth(_) => 403,
             RelayError::RateLimited { .. } => 429,
-            RelayError::Busy { .. } => 503,
+            RelayError::Busy { .. } | RelayError::Full(_) => 503,
             RelayError::BadConfig(_) | RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Protocol(_) | RelayError::Backend(_) => 502,
         }
     }
@@ -437,6 +439,7 @@ impl RelayError {
             RelayError::Denied { code, .. } => code,
             RelayError::RateLimited { .. } => "AZ_RATE_LIMITED",
             RelayError::Busy { .. } => "AZ_BUSY",
+            RelayError::Full(_) => "AZ_DATABASE_FULL",
             RelayError::Auth(_) => "AZ_BACKEND_AUTH",
             RelayError::Tls(_) => "AZ_BACKEND_TLS",
             RelayError::Timeout(_) => "AZ_BACKEND_TIMEOUT",
@@ -451,6 +454,7 @@ impl RelayError {
     pub fn retry_after_s(&self) -> Option<u64> {
         match self {
             RelayError::RateLimited { retry_after_s } | RelayError::Busy { retry_after_s } => Some((*retry_after_s).max(1)),
+            RelayError::Full(_) => Some(1),
             _ => None,
         }
     }
@@ -465,6 +469,7 @@ impl RelayError {
                 if number.is_empty() { "the database refused the statement".to_string() } else { format!("MySQL error {number}") }
             }
             RelayError::BadConfig(_) | RelayError::Auth(_) | RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Protocol(_) => "the database does not answer".to_string(),
+            RelayError::Full(_) => "the database takes no more connections now".to_string(),
             other => other.to_string(),
         }
     }
@@ -479,7 +484,7 @@ impl RelayError {
 impl fmt::Display for RelayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RelayError::BadConfig(msg) | RelayError::BadRequest(msg) | RelayError::Auth(msg) | RelayError::Tls(msg) | RelayError::Timeout(msg) | RelayError::Io(msg) | RelayError::Protocol(msg) | RelayError::Backend(msg) => f.write_str(msg),
+            RelayError::BadConfig(msg) | RelayError::BadRequest(msg) | RelayError::Auth(msg) | RelayError::Tls(msg) | RelayError::Timeout(msg) | RelayError::Io(msg) | RelayError::Protocol(msg) | RelayError::Full(msg) | RelayError::Backend(msg) => f.write_str(msg),
             RelayError::Denied { code, message } => write!(f, "{code}: {message}"),
             RelayError::RateLimited { retry_after_s } => write!(f, "rate limited: retry after {retry_after_s}s"),
             RelayError::Busy { retry_after_s } => write!(f, "relay busy: retry after {retry_after_s}s"),

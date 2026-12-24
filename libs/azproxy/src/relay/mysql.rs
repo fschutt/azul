@@ -480,7 +480,7 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
         return Err(RelayError::Protocol("empty MySQL handshake packet".to_string()));
     }
     if pkt[0] == 0xFF {
-        return Err(parse_err_packet(pkt, true));
+        return Err(refusal_of(pkt));
     }
     if pkt[0] != 10 {
         return Err(RelayError::Protocol("unsupported MySQL handshake protocol version".to_string()));
@@ -537,6 +537,16 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
         "mysql_native_password".to_string()
     };
     Ok(HandshakeV10 { version, number, capabilities, salt, plugin })
+}
+
+/// Why a server refuses a connection. 1040: it has as many as it takes from everybody. 1203 and 1226: this user has as many as he may have, at the same
+/// time or in an hour.
+fn refusal_of(pkt: &[u8]) -> RelayError {
+    let is_full = matches!(pkt, [_, low, high, ..] if matches!(u16::from_le_bytes([*low, *high]), 1040 | 1203 | 1226));
+    match parse_err_packet(pkt, true) {
+        RelayError::Backend(text) if is_full => RelayError::Full(text),
+        other => other,
+    }
 }
 
 fn parse_err_packet(pkt: &[u8], protocol_41: bool) -> RelayError {
@@ -1252,7 +1262,7 @@ impl MySqlConn {
             let first = pkt.first().copied().ok_or_else(|| RelayError::Auth("empty MySQL auth reply".to_string()))?;
             match first {
                 0x00 => return Ok(()),
-                0xFF => return Err(parse_err_packet(&pkt, true)),
+                0xFF => return Err(refusal_of(&pkt)),
                 0xFE => {
                     switches += 1;
                     if switches > MAX_AUTH_SWITCHES {
