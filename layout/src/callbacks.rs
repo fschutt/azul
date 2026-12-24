@@ -6083,6 +6083,34 @@ impl CallbackInfo {
             .map_err(|e| AzString::from(alloc::format!("PNG encoding failed: {e}")))
     }
 
+    /// The page `dom_id` as the CPU renderer paints it now, as an image: a still picture to lay under
+    /// something that moves.
+    ///
+    /// The pixels of the window's own surface, without the transient windows that stand over it on a
+    /// desktop. Nothing is encoded, as [`Self::take_screenshot`] does. An image that lives in a GL
+    /// texture is missing in it, as it is there. The image has the window's size in device pixels.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - The DOM to paint (use the main DOM ID for the full window).
+    ///
+    /// # Returns
+    ///
+    /// `Some(ImageRef)`, or `None` when the page has no layout or no size yet.
+    #[cfg(feature = "cpurender")]
+    #[must_use]
+    pub fn take_picture(&self, dom_id: DomId) -> Option<ImageRef> {
+        let pixmap = self.render_window_pixmap(dom_id).ok()?;
+        ImageRef::new_rawimage(azul_core::resources::RawImage {
+            pixels: azul_core::resources::RawImageData::U8(pixmap.data().to_vec().into()),
+            width: pixmap.width as usize,
+            height: pixmap.height as usize,
+            premultiplied_alpha: false,
+            data_format: azul_core::resources::RawImageFormat::RGBA8,
+            tag: Vec::new().into(),
+        })
+    }
+
     /// [`Self::take_screenshot`] of the window's own surface: the page, without the transient windows
     /// over it. The frame the window presented holds the page only. It is compared with this.
     #[cfg(feature = "cpurender")]
@@ -11941,6 +11969,7 @@ mod autotest_generated {
             assert_eq!(err.as_str(), "DOM not found in layout results");
 
             assert!(info.take_screenshot_base64(DomId::ROOT_ID).is_err());
+            assert!(info.take_picture(DomId::ROOT_ID).is_none());
         });
     }
 
@@ -12027,8 +12056,10 @@ mod autotest_generated {
             .tier;
         assert_eq!(tier, crate::overlay::ContentDirtyTier::Paint, "a value: no list");
 
-        let shot = with_info_on(lw, node_none(), |info| info.render_screenshot(DomId::ROOT_ID))
-            .expect("a screenshot");
+        let (shot, picture) = with_info_on(lw, node_none(), |info| {
+            (info.render_screenshot(DomId::ROOT_ID), info.take_picture(DomId::ROOT_ID))
+        });
+        let shot = shot.expect("a screenshot");
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
         for y in 0..shot.height() {
             for x in 0..shot.width() {
@@ -12045,6 +12076,21 @@ mod autotest_generated {
             (110, 75, 189, 134),
             "the screenshot draws the picture scaled and moved, as the GPU does"
         );
+
+        // `take_picture` has the same pixels, without the way through PNG.
+        let picture = picture.and_then(|p| p.get_rawimage()).expect("the same page as an image");
+        assert_eq!((picture.width, picture.height), (shot.width() as usize, shot.height() as usize));
+        let azul_core::resources::RawImageData::U8(pixels) = &picture.pixels else {
+            panic!("eight bits for each channel");
+        };
+        let red_at = |x: usize, y: usize| {
+            let i = (y * picture.width + x) * 4;
+            let (b, g, r) = (pixels.as_ref()[i], pixels.as_ref()[i + 1], pixels.as_ref()[i + 2]);
+            r > 150 && g < 100 && b < 100
+        };
+        assert_eq!(picture.data_format, azul_core::resources::RawImageFormat::BGRA8);
+        assert!(red_at(150, 100), "inside the box");
+        assert!(!red_at(20, 20), "the page beside it");
     }
 
     // ------------------------------------------------------------------

@@ -26406,6 +26406,35 @@
                                 },
                                 "fn_body": "object.take_screenshot(dom_id).into()"
                             },
+                            "take_picture": {
+                                "doc": [
+                                    "The page `dom_id` as the CPU renderer paints it now, as an image: a still picture to lay under something that moves.",
+                                    "",
+                                    "The pixels of the window's own surface, without the transient windows that stand over it on a",
+                                    "desktop. Nothing is encoded, as `take_screenshot` does. An image that lives in a GL texture is",
+                                    "missing in it, as it is there. The image has the window's size in device pixels."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "dom_id": "DomId"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "dom_id": [
+                                        "The DOM to paint (use the main DOM ID for the full window)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "OptionImageRef",
+                                    "doc": [
+                                        "`OptionImageRef::Some(ImageRef)`, or `OptionImageRef::None` when the page has no layout or no size yet."
+                                    ]
+                                },
+                                "fn_body": "object.take_picture(dom_id).into()"
+                            },
                             "take_screenshot_of_node": {
                                 "doc": [
                                     "Renders the window on the CPU and returns the PNG-encoded bounding box of `node_id` with full ancestor clipping and overlap intact."
