@@ -705,6 +705,9 @@ pub mod view_bar;
 /// release), one body for the shells and the e2e runner.
 #[cfg(feature = "text_layout")]
 pub mod input_capture;
+/// Who a press at the top of a window belongs to: the window, which it moves, or what the page holds there.
+#[cfg(feature = "text_layout")]
+pub mod window_top;
 /// Text-selection press anchors and drag autoscroll, shared by shells and the E2E runner.
 #[cfg(feature = "text_layout")]
 pub mod drag_autoscroll;
