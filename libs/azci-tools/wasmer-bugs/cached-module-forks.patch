@@ -1,0 +1,124 @@
+fix(wasix, compiler): a cached module without the code for fork is compiled again when it asks for fork
+
+A module that another compiler had made was taken from the cache although it had no code
+for fork, and every fork of the program failed with ENOSYS.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits 0434739.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after exec-in-deleted-folder.patch.
+
+diff --git a/lib/compiler/src/engine/inner.rs b/lib/compiler/src/engine/inner.rs
+index a51c873..e32f947 100644
+--- a/lib/compiler/src/engine/inner.rs
++++ b/lib/compiler/src/engine/inner.rs
+@@ -127,6 +127,25 @@ impl Engine {
+         self.name.to_string()
+     }
+ 
++    /// Whether `module`, compiled by this or by another engine, can unwind the
++    /// wasm stack from every import from which the code of this engine could.
++    ///
++    /// An engine without a compiler has no other code to offer: then it is true.
++    pub fn unwinds_as_if_compiled_here(&self, module: &wasmer_types::ModuleInfo) -> bool {
++        #[cfg(feature = "compiler")]
++        {
++            if let Some(compiler) = &self.inner().compiler {
++                return compiler
++                    .unwind_imports(module)
++                    .iter()
++                    .all(|import| module.unwind_imports.contains(import));
++            }
++        }
++
++        #[allow(unreachable_code)]
++        true
++    }
++
+     /// Create a headless `Engine`
+     ///
+     /// A headless engine is an engine without any compiler attached.
+diff --git a/lib/wasix/src/runtime/mod.rs b/lib/wasix/src/runtime/mod.rs
+index efc4599..58f2a58 100644
+--- a/lib/wasix/src/runtime/mod.rs
++++ b/lib/wasix/src/runtime/mod.rs
+@@ -606,6 +606,15 @@ where
+ 
+ pub type DynRuntime = dyn Runtime + Send + Sync;
+ 
++/// Whether `module` can `fork` if it could after `engine` compiled it.
++fn forks_as_if_compiled(engine: &Engine, module: &Module) -> bool {
++    #[cfg(feature = "sys")]
++    if engine.is_sys() {
++        return engine.as_sys().unwinds_as_if_compiled_here(module.info());
++    }
++    true
++}
++
+ /// Load a Webassembly module, trying to use a pre-compiled version if possible.
+ ///
+ // This function exists to provide a reusable baseline implementation for
+@@ -628,7 +637,10 @@ pub async fn load_module(
+     };
+ 
+     match result {
+-        Ok(module) => return Ok(module),
++        Ok(module) if forks_as_if_compiled(engine, &module) => return Ok(module),
++        // Another compiler made it, and the program asks for `fork`. It is
++        // compiled again, and that takes its place in the cache.
++        Ok(_) => tracing::info!(%wasm_hash, "The cached module has no code of the engine for fork"),
+         Err(CacheError::NotFound) => {}
+         Err(other) => {
+             tracing::warn!(
+diff --git a/lib/wasix/tests/engine_fork.rs b/lib/wasix/tests/engine_fork.rs
+index 5d3dd2f..1948a89 100644
+--- a/lib/wasix/tests/engine_fork.rs
++++ b/lib/wasix/tests/engine_fork.rs
+@@ -116,3 +116,49 @@ fn the_bytes_of_the_mark_behind_a_finished_file_are_a_custom_section() {
+     assert_eq!(module.custom_sections(ENGINE_FORK_SECTION).count(), 1);
+     assert!(!module.info().unwind_imports.is_empty());
+ }
++
++/// A cached module that another compiler made is only good when it can do what the engine
++/// would give it. One that can do more is.
++#[tokio::test]
++async fn a_cached_module_without_the_code_for_fork_is_compiled_again() {
++    use std::borrow::Cow;
++    use wasmer_wasix::runtime::{
++        ModuleInput, load_module,
++        module_cache::{HashedModuleData, ModuleCache, SharedCache},
++    };
++
++    let mark = format!(r#"(@custom "{ENGINE_FORK_SECTION}" "")"#);
++    let here = engine(EngineFork::Marked);
++    for (section, elsewhere, forks) in [
++        // it asks for fork, and the other compiler added nothing
++        (mark.as_str(), EngineFork::Never, true),
++        // it asks for nothing: the cached one is taken as it is
++        ("", EngineFork::Never, false),
++        ("", EngineFork::All, true),
++    ] {
++        let wasm = wasmer::wat2wasm(program(section, true).as_bytes())
++            .unwrap()
++            .into_owned();
++        let data = HashedModuleData::new(wasm.clone());
++        let other = Module::new(&engine(elsewhere), &wasm).unwrap();
++        let cache = SharedCache::default();
++        cache.save(*data.hash(), &here, &other).await.unwrap();
++
++        let loaded = load_module(
++            &here,
++            &cache,
++            ModuleInput::Hashed(Cow::Borrowed(&data)),
++            None,
++        )
++        .await
++        .unwrap();
++        let cached = cache.load(*data.hash(), &here).await.unwrap();
++        for module in [loaded, cached] {
++            assert_eq!(
++                !module.info().unwind_imports.is_empty(),
++                forks,
++                "{elsewhere:?} {section}"
++            );
++        }
++    }
++}

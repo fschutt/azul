@@ -717,6 +717,48 @@
           "why": "A program that ended while somebody waited for it took the programs with it that it had started: a server that a script or pg_ctl starts was gone at once."
         },
         {
+          "file": "libs/azci-tools/wasmer-bugs/variables-are-bytes.patch",
+          "sha384": "28f9e47b94253ff7391ea1b2c110b4fa221c5c1eacdf9a1865f42e8650d0ef2eaf1a86955304057579d1eeb091b2394e",
+          "upstream": null,
+          "why": "A variable that is not UTF-8 ended the program that called execve, and after vfork its parent too, without a message. The list goes on as it is, and a list that cannot be read gives an error number."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/stdin-byte-by-byte.patch",
+          "sha384": "dfe32ce78a2d274c95fe5718162932b91dc009ef47ee94e7c12aee380d90cb2d5d3f2b2cd5a40e5d63dc38e7881d0407",
+          "upstream": null,
+          "why": "A program that reads its standard input without a buffer saw the end after the first byte when the input came from outside of the engine: openssl found no certificate in wasmer run openssl < file."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/empty-environment.patch",
+          "sha384": "31de337c04427ff2f7d5ff4d6c64dfe4b5b8e211816d08540976b9c2993635cd8af282ab5a7000ad344cb7edefd3af01",
+          "upstream": null,
+          "why": "env -i PROGRAM and execve with an empty list handed on all variables of the caller, also the ones it wanted to keep back. Only the older calls of the engine, where the list cannot say so, still do."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/unreadable-folder.patch",
+          "sha384": "8823e327fc128629e7c871e595e42fb0674a16640d067e461ada6f053e5d2f25b696b9d1c75f0e66a1bebb1c832d3bfc",
+          "upstream": null,
+          "why": "Opening a folder without the permission to read it worked, and only reading it failed, with EPERM. It gives EACCES at once, as on Linux, also in a stack of file systems and in a part of one."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exec-in-deleted-folder.patch",
+          "sha384": "ae490f188b2bf54004412c931805c658aaff7e8938bad0b68b031bb5f3b4867606b5de379a2d513df54bff402262be7c",
+          "upstream": null,
+          "why": "execve ended the calling program with 44 and without a message when its working folder was gone, as in a script that removes the folder it stands in. The folder was asked for and not used."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/cached-module-forks.patch",
+          "sha384": "8143b01a70859597cf3e31caf0fdc630fa49c353459edd6de76ec73081e8958836da109e6212c2ee34afe580ed5acc74",
+          "upstream": null,
+          "why": "A module that another compiler had made was taken from the cache although it had no code for fork, and every fork of the program failed with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/async-call-traps.patch",
+          "sha384": "7460c8f5be0cb524961d59756550255566ce672cedfb3eecb49ff26f960b17d4c15efef52ddf4a1de5365737a2decd46",
+          "upstream": null,
+          "why": "After two async calls had taken turns on a thread, as with the fibers of a program, a stack overflow ended the engine with all programs of the run instead of the one that caused it."
+        },
+        {
           "file": "libs/azci-tools/wasmer-bugs/napi-globals-at-exit.patch",
           "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
           "upstream": null,
@@ -735,6 +777,7 @@
           "sha384": "eb7d9dec35e8f22b2d05b67159caab81fc338491ca02549210ee84f8232b72db9b86070dfcaf304e74f9698dff56a7cd",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "built_in_run": "vps2 queue job 654 2026-12-23, fork commit 2df597a468, ingest.sh wasmer (sha256 ee4708a721f1)",
           "regress_run": "vps1 queue job 497 2026-12-23, on exactly this file: see conformance.json beside the upload"
         },
@@ -743,6 +786,7 @@
           "sha384": "36279b481f7b49bee3fa7187101adec2d572767ef5cdda2ddbedd2f8377d4e6ded2f49c668af96993dbed5e05be66a9e",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 (vps2 queue job 740, 2026-12-23): the same short script with bash as on the Mac and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 656 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         },
         "aarch64-apple-darwin": {
@@ -750,6 +794,7 @@
           "sha384": "b0526c42eb2f007bb738be34b9444c51c0f04a3fb5a0dff18b561121921e6eb33cfd49223f3577e075384e93a186f09a",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "untried": "The conformance suite needs Linux and did not run on it. Tried on an Apple-silicon Mac on 2026-12-23: a short script with bash (umask, a pipe, a subshell, a killed loop) and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 657 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         }
       },

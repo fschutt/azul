@@ -1,0 +1,99 @@
+fix(wasix): a program whose folder was deleted can start another one
+
+execve ended the calling program with 44 and without a message when its working folder was
+gone, as in a script that removes the folder it stands in. The folder was asked for and
+not used.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits adc3ef5.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after unreadable-folder.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+index 918be7e..1cc432d 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+@@ -151,19 +151,6 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+     // Convert the preopen directories
+     let preopen = ctx.data().state.preopen.clone();
+ 
+-    // Get the current working directory
+-    let (_, cur_dir) = {
+-        let (memory, state, inodes) =
+-            unsafe { ctx.data().get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-        match state.fs.get_current_dir(inodes, crate::VIRTUAL_ROOT_FD) {
+-            Ok(a) => a,
+-            Err(err) => {
+-                warn!("failed to create subprocess for fork - {}", err);
+-                return Err(WasiError::Exit(err.into()));
+-            }
+-        }
+-    };
+-
+     let new_store = ctx.data().runtime.new_store();
+ 
+     // If we are in a vfork we need to first spawn a subprocess of this type
+diff --git a/lib/wasix/tests/wasm_tests/process/exec-in-deleted-folder/build.sh b/lib/wasix/tests/wasm_tests/process/exec-in-deleted-folder/build.sh
+new file mode 100755
+index 0000000..aa5678c
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/exec-in-deleted-folder/build.sh
+@@ -0,0 +1,8 @@
++#!/usr/bin/env bash
++##BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++##MappedDirectory: .:/code
++##ExpectedStdout: ok
++set -euo pipefail
++
++"$CC" main.c -o main
++cp main main.wasm
+diff --git a/lib/wasix/tests/wasm_tests/process/exec-in-deleted-folder/main.c b/lib/wasix/tests/wasm_tests/process/exec-in-deleted-folder/main.c
+new file mode 100644
+index 0000000..5f88e70
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/exec-in-deleted-folder/main.c
+@@ -0,0 +1,46 @@
++// A program whose working folder was deleted can still start another one, after
++// fork and after vfork.
++#include <stdio.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static char* const PROGRAM = "/code/main.wasm";
++static char* const ARGV[] = {"main", "child", NULL};
++static char* const ENVP[] = {"A=1", NULL};
++
++static int status_of(pid_t pid) {
++  int status = -1;
++  return waitpid(pid, &status, 0) == pid ? status : -1;
++}
++
++int main(int argc, char* argv[]) {
++  (void)argv;
++  if (argc > 1) return 7;
++  if (mkdir("/code/deleted", 0755) || chdir("/code/deleted") ||
++      rmdir("/code/deleted")) {
++    perror("the folder");
++    return 1;
++  }
++
++  pid_t pid = fork();
++  if (pid == 0) {
++    execve(PROGRAM, ARGV, ENVP);
++    _exit(99);
++  }
++  int after_fork = status_of(pid);
++
++  pid = vfork();
++  if (pid == 0) {
++    execve(PROGRAM, ARGV, ENVP);
++    _exit(99);
++  }
++  int after_vfork = status_of(pid);
++
++  if (after_fork != 7 << 8 || after_vfork != 7 << 8) {
++    printf("after fork: %x, after vfork: %x\n", after_fork, after_vfork);
++    return 1;
++  }
++  printf("ok\n");
++  return 0;
++}

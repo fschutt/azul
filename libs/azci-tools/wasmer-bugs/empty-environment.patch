@@ -1,0 +1,259 @@
+fix(wasix): a program that is started with an empty environment gets no variables
+
+env -i PROGRAM and execve with an empty list handed on all variables of the caller, also
+the ones it wanted to keep back. Only the older calls of the engine, where the list cannot
+say so, still do.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits 1776f36, 3f4ac91.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after stdin-byte-by-byte.patch.
+
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 8544cba..2a2318d 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -1126,6 +1126,15 @@ pub(crate) fn read_bytes_array<M: MemorySize>(
+     Ok(result)
+ }
+ 
++/// The list of an older call, which cannot say that the environment is empty:
++/// system() of the wasix-libc releases up to 2026-10-02 gives `proc_spawn3` an
++/// empty list and means "the same as mine". Their execve and ours use
++/// `proc_exec4`, and `proc_spawn4` is younger than that system(): there an empty
++/// list is what it says.
++pub(crate) fn empty_is_inherited(envs: Option<Vec<Vec<u8>>>) -> Option<Vec<Vec<u8>>> {
++    envs.filter(|envs| !envs.is_empty())
++}
++
+ pub(crate) fn parse_delimited_string_list(s: &str) -> Vec<String> {
+     s.split(&['\n', '\r'])
+         .map(|a| a.to_string())
+@@ -1817,10 +1826,9 @@ pub(crate) fn _prepare_wasi(
+     wasi_env.process.lock().has_execd = true;
+ 
+     // The list is the whole environment of the program, as execve and posix_spawn
+-    // define it: a variable that the caller unset stays unset. An empty list keeps
+-    // the environment, because system() and execv() of the wasix-libc releases up
+-    // to 2026-10-02 pass one and mean "the same as mine".
+-    if let Some(envs) = envs.filter(|envs| !envs.is_empty()) {
++    // define it: a variable that the caller unset stays unset, and an empty list
++    // is an empty environment. No list keeps the one of the caller.
++    if let Some(envs) = envs {
+         *wasi_env.state.envs.lock().unwrap() = envs;
+     }
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec3.rs b/lib/wasix/src/syscalls/wasix/proc_exec3.rs
+index f204266..128d41b 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec3.rs
+@@ -80,5 +80,6 @@ pub fn proc_exec3<M: MemorySize>(
+         })?)
+     };
+ 
++    let envs = empty_is_inherited(envs);
+     proc_exec4_impl::<M>(ctx, &mut name, args, envs, search_path, path.as_deref())
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
+index c950ced..07f50e5 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
+@@ -89,7 +89,7 @@ pub fn proc_spawn2<M: MemorySize>(
+         ctx,
+         &mut name,
+         args,
+-        envs,
++        empty_is_inherited(envs),
+         fd_ops,
+         signals,
+         search_path,
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+index 0371e80..3b6790c 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+@@ -8,7 +8,7 @@ use crate::{VIRTUAL_ROOT_FD, WasiFs, syscalls::*};
+ ///
+ /// Successor to `proc_spawn2`. `args` and `envs` are pointer arrays of null-terminated
+ /// strings with `args_len` / `envs_len` as element counts. A null `envs` pointer inherits
+-/// the current environment.
++/// the current environment, and so does an empty list.
+ #[instrument(
+     level = "trace",
+     skip_all,
+@@ -46,12 +46,20 @@ pub fn proc_spawn3<M: MemorySize>(
+         search_path,
+         path,
+         path_len,
+-        None,
++        SpawnCall::Spawn3,
+         ret,
+     )
+ }
+ 
+-/// `proc_spawn3`, and `proc_spawn4` with its attributes.
++/// Which call it is, with what only that call can say.
++pub(crate) enum SpawnCall {
++    /// `proc_spawn3`: an empty list of variables means the ones of the caller.
++    Spawn3,
++    /// `proc_spawn4`: an empty list is an empty environment.
++    Spawn4(Option<wasmer_wasix_types::wasi::ProcSpawnAttrs>),
++}
++
++/// `proc_spawn3` and `proc_spawn4`.
+ #[allow(clippy::too_many_arguments)]
+ pub(crate) fn proc_spawn_syscall<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+@@ -68,7 +76,7 @@ pub(crate) fn proc_spawn_syscall<M: MemorySize>(
+     search_path: Bool,
+     path: WasmPtr<u8, M>,
+     path_len: M::Offset,
+-    attrs: Option<wasmer_wasix_types::wasi::ProcSpawnAttrs>,
++    call: SpawnCall,
+     ret: WasmPtr<Pid, M>,
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+@@ -85,6 +93,10 @@ pub(crate) fn proc_spawn_syscall<M: MemorySize>(
+     } else {
+         None
+     };
++    let (envs, attrs) = match call {
++        SpawnCall::Spawn3 => (empty_is_inherited(envs), None),
++        SpawnCall::Spawn4(attrs) => (envs, attrs),
++    };
+ 
+     let signals = if !signal_actions.is_null() {
+         let signal_actions = wasi_try_mem_ok!(signal_actions.slice(&memory, signal_actions_len));
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn4.rs b/lib/wasix/src/syscalls/wasix/proc_spawn4.rs
+index 86a4cbc..1e7a290 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn4.rs
+@@ -6,7 +6,8 @@ use crate::syscalls::*;
+ /// ### `proc_spawn4()`
+ /// `proc_spawn3`, plus `attrs`: what posix_spawn's attributes ask of the
+ /// child before its first instruction, so the parent need not race it.
+-/// `attrs` may be null (as `proc_spawn3`).
++/// `attrs` may be null (as `proc_spawn3`). A null `envs` inherits the
++/// environment, and an empty list is an empty environment.
+ ///
+ /// - `SETPGROUP`: the child joins process group `pgroup` (0: a new group
+ ///   with the child's pid); an existing group must be in the caller's
+@@ -61,7 +62,7 @@ pub fn proc_spawn4<M: MemorySize>(
+         search_path,
+         path,
+         path_len,
+-        attrs,
++        SpawnCall::Spawn4(attrs),
+         ret,
+     )
+ }
+diff --git a/lib/wasix/tests/wasm_tests/process/empty-environment/build.sh b/lib/wasix/tests/wasm_tests/process/empty-environment/build.sh
+new file mode 100755
+index 0000000..aa5678c
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/empty-environment/build.sh
+@@ -0,0 +1,8 @@
++#!/usr/bin/env bash
++##BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++##MappedDirectory: .:/code
++##ExpectedStdout: ok
++set -euo pipefail
++
++"$CC" main.c -o main
++cp main main.wasm
+diff --git a/lib/wasix/tests/wasm_tests/process/empty-environment/main.c b/lib/wasix/tests/wasm_tests/process/empty-environment/main.c
+new file mode 100644
+index 0000000..a4197c0
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/empty-environment/main.c
+@@ -0,0 +1,93 @@
++// An empty list of variables is an empty environment for execve and
++// proc_spawn4, which posix_spawn uses. The older calls of the engine cannot say
++// that: there it means the environment of the caller, as system() of the older
++// libcs needs it.
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#include <wasi/api_wasix.h>
++
++extern char** environ;
++
++// not in the headers of every libc
++__attribute__((import_module("wasix_32v1"), import_name("proc_spawn4"))) int32_t
++proc_spawn4(const char* name, size_t name_len, const uint8_t** args,
++            size_t args_len, const uint8_t** envs, size_t envs_len,
++            const void* fd_ops, size_t fd_ops_len, const void* signals,
++            size_t signals_len, int32_t search_path, const char* path,
++            size_t path_len, const void* attrs, __wasi_pid_t* child);
++
++static char* const PROGRAM = "/code/main.wasm";
++static char* const NOTHING[] = {NULL};
++static char* const EMPTY[] = {"main", "empty", NULL};
++static char* const SAME[] = {"main", "same", NULL};
++
++enum call { EXECVE, EXECVE_ENVIRON, EXECV, EXEC3, SPAWN, SPAWN3, SPAWN4 };
++
++static int start(enum call call, char* const argv[]) {
++  const uint8_t** args = (const uint8_t**)argv;
++  const uint8_t** none = (const uint8_t**)NOTHING;
++  pid_t pid = -1;
++  __wasi_pid_t child = 0;
++  switch (call) {
++    case SPAWN:
++      return posix_spawn(&pid, PROGRAM, NULL, NULL, argv, environ) ? -1 : pid;
++    case SPAWN3:
++      return __wasi_proc_spawn3(PROGRAM, args, 2, none, 0, NULL, 0, NULL, 0,
++                                __WASI_BOOL_FALSE, "", &child)
++                 ? -1
++                 : (pid_t)child;
++    case SPAWN4:
++      return proc_spawn4(PROGRAM, strlen(PROGRAM), args, 2, none, 0, NULL, 0,
++                         NULL, 0, __WASI_BOOL_FALSE, "", 0, NULL, &child)
++                 ? -1
++                 : (pid_t)child;
++    default:
++      break;
++  }
++  pid = fork();
++  if (pid != 0) return pid;
++  if (call == EXECVE) execve(PROGRAM, argv, NOTHING);
++  if (call == EXECVE_ENVIRON) execve(PROGRAM, argv, environ);
++  if (call == EXECV) execv(PROGRAM, argv);
++  if (call == EXEC3)
++    (void)__wasi_proc_exec3(PROGRAM, "main\nsame", "", __WASI_BOOL_FALSE, "");
++  _exit(99);
++}
++
++int main(int argc, char* argv[]) {
++  if (argc > 1) {
++    const char* value = getenv("OF_THE_CALLER");
++    if (!strcmp(argv[1], "same")) return !value || strcmp(value, "1");
++    return environ && environ[0] ? 3 : 0;
++  }
++  setenv("OF_THE_CALLER", "1", 1);
++
++  const struct {
++    const char* name;
++    enum call call;
++    char* const* argv;
++  } cases[] = {
++      {"execve with nothing", EXECVE, EMPTY},
++      {"execve with environ", EXECVE_ENVIRON, SAME},
++      {"execv", EXECV, SAME},
++      {"proc_exec3 with an empty list", EXEC3, SAME},
++      {"posix_spawn with environ", SPAWN, SAME},
++      {"proc_spawn3 with an empty list", SPAWN3, SAME},
++      {"proc_spawn4 with an empty list", SPAWN4, EMPTY},
++  };
++  int bad = 0;
++  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
++    int status = -1;
++    pid_t pid = start(cases[i].call, cases[i].argv);
++    if (pid <= 0 || waitpid(pid, &status, 0) != pid || status != 0) {
++      printf("%s: pid %d, status %x\n", cases[i].name, (int)pid, status);
++      bad = 1;
++    }
++  }
++  if (!bad) printf("ok\n");
++  return bad;
++}

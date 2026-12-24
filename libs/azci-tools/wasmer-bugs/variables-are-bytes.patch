@@ -1,0 +1,347 @@
+fix(wasix): the environment of a new program is bytes
+
+A variable that is not UTF-8 ended the program that called execve, and after vfork its
+parent too, without a message. The list goes on as it is, and a list that cannot be read
+gives an error number.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits 48e6f11.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after end-leaves-started-programs.patch.
+
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 16c581e..8544cba 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -106,10 +106,7 @@ pub(crate) use self::types::{
+     },
+     *,
+ };
+-use self::{
+-    state::{WasiInstanceGuardMemory, conv_env_vars},
+-    utils::WasiDummyWaker,
+-};
++use self::{state::WasiInstanceGuardMemory, utils::WasiDummyWaker};
+ pub(crate) use crate::os::task::{
+     process::{WasiProcessId, WasiProcessWait},
+     signal::{AfterHandler, HandlerRun},
+@@ -1105,30 +1102,9 @@ pub(crate) fn write_buffer_array<M: MemorySize>(
+     Errno::Success
+ }
+ 
+-pub(crate) fn read_string_array<M: MemorySize>(
+-    memory: &MemoryView,
+-    ptrs: WasmPtr<WasmPtr<u8, M>, M>,
+-    count: M::Offset,
+-) -> Result<Vec<String>, Errno> {
+-    if ptrs.is_null() || count == M::ZERO {
+-        return Ok(vec![]);
+-    }
+-
+-    let ptr_slice = ptrs.slice(memory, count).map_err(mem_error_to_wasi)?;
+-    let capacity = from_offset::<M>(count)?;
+-    let mut result = Vec::with_capacity(capacity);
+-    for ptr in ptr_slice.access().map_err(mem_error_to_wasi)?.iter() {
+-        let s = ptr
+-            .read_utf8_string_with_nul(memory)
+-            .map_err(mem_error_to_wasi)?;
+-        result.push(s);
+-    }
+-    Ok(result)
+-}
+-
+-/// Reads an array of nul-terminated byte strings (such as `argv`) from guest
+-/// memory. The bytes are returned unchanged: unlike [`read_string_array`],
+-/// entries that are not valid UTF-8 are not rejected, as on a native exec.
++/// Reads an array of nul-terminated byte strings (`argv`, `envp`) from guest
++/// memory. The bytes are returned unchanged: entries that are not valid UTF-8
++/// are not rejected, as on a native exec.
+ pub(crate) fn read_bytes_array<M: MemorySize>(
+     memory: &MemoryView,
+     ptrs: WasmPtr<WasmPtr<u8, M>, M>,
+@@ -1150,15 +1126,6 @@ pub(crate) fn read_bytes_array<M: MemorySize>(
+     Ok(result)
+ }
+ 
+-pub(crate) fn parse_env_entries(envs: Vec<String>) -> Result<Vec<(String, String)>, Errno> {
+-    envs.into_iter()
+-        .map(|env| {
+-            let (key, value) = env.split_once('=').ok_or(Errno::Inval)?;
+-            Ok((key.to_string(), value.to_string()))
+-        })
+-        .collect()
+-}
+-
+ pub(crate) fn parse_delimited_string_list(s: &str) -> Vec<String> {
+     s.split(&['\n', '\r'])
+         .map(|a| a.to_string())
+@@ -1176,7 +1143,7 @@ pub(crate) fn parse_delimited_exec_args(s: &str) -> Vec<String> {
+ /// The variables as the older calls hand them over: one line each. A value can have
+ /// lines as well (a function that bash exports, a text in a secret of a job), so a
+ /// line that does not start with a name goes on with the value before it.
+-pub(crate) fn parse_delimited_env_list(s: &str) -> Result<Vec<(String, String)>, Errno> {
++pub(crate) fn parse_delimited_env_list(s: &str) -> Result<Vec<Vec<u8>>, Errno> {
+     let is_name = |name: &str| {
+         !name.is_empty()
+             && !name.contains(|c: char| {
+@@ -1195,7 +1162,10 @@ pub(crate) fn parse_delimited_env_list(s: &str) -> Result<Vec<(String, String)>,
+             _ => entries.push(line.to_string()),
+         }
+     }
+-    parse_env_entries(entries)
++    if entries.iter().any(|entry| !entry.contains('=')) {
++        return Err(Errno::Inval);
++    }
++    Ok(entries.into_iter().map(String::into_bytes).collect())
+ }
+ 
+ #[cfg(test)]
+@@ -1205,8 +1175,8 @@ mod env_list_tests {
+     #[test]
+     fn a_line_without_a_name_belongs_to_the_value_before_it() {
+         let pairs = |s: &str| parse_delimited_env_list(s).unwrap();
+-        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+-        assert_eq!(pairs(""), []);
++        let pair = |name: &str, value: &str| format!("{name}={value}").into_bytes();
++        assert!(pairs("").is_empty());
+         assert_eq!(pairs("A=1\nB=\n"), [pair("A", "1"), pair("B", "")]);
+         assert_eq!(
+             pairs("BASH_FUNC_f%%=() {  local x=1;\n echo \"a=b\"\n}\nKEY=two\n\nlines\nC=c=d\n"),
+@@ -1828,7 +1798,7 @@ where
+ pub(crate) fn _prepare_wasi(
+     wasi_env: &mut WasiEnv,
+     args: Option<Vec<Vec<u8>>>,
+-    envs: Option<Vec<(String, String)>>,
++    envs: Option<Vec<Vec<u8>>>,
+     signals: Option<Vec<SignalDisposition>>,
+ ) {
+     // A new image starts without handlers: its libc reports its own (exec, spawn).
+@@ -1851,11 +1821,7 @@ pub(crate) fn _prepare_wasi(
+     // the environment, because system() and execv() of the wasix-libc releases up
+     // to 2026-10-02 pass one and mean "the same as mine".
+     if let Some(envs) = envs.filter(|envs| !envs.is_empty()) {
+-        let envs = envs
+-            .into_iter()
+-            .map(|(key, val)| (key, val.into_bytes()))
+-            .collect();
+-        *wasi_env.state.envs.lock().unwrap() = conv_env_vars(envs);
++        *wasi_env.state.envs.lock().unwrap() = envs;
+     }
+ 
+     if let Some(signals) = signals {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+index 75ca95f..918be7e 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+@@ -38,29 +38,39 @@ pub fn proc_exec4<M: MemorySize>(
+     }
+ 
+     let memory = unsafe { ctx.data().memory_view(&ctx) };
+-    let mut name = name.read_utf8_string(&memory, name_len).map_err(|err| {
+-        warn!("failed to execve as the name could not be read - {}", err);
+-        WasiError::Exit(Errno::Inval.into())
+-    })?;
++    // What cannot be read fails the call, as on Linux. It must not end the caller:
++    // after a vfork that is the parent too.
++    let mut name = match name.read_utf8_string(&memory, name_len) {
++        Ok(name) => name,
++        Err(err) => {
++            debug!("failed to execve as the name could not be read - {}", err);
++            return Ok(mem_error_to_wasi(err));
++        }
++    };
+     Span::current().record("name", name.as_str());
+ 
+-    // argv is passed on as raw bytes, as on a native execve: bytes that are
+-    // not valid UTF-8 are not an error.
+-    let mut args = read_bytes_array(&memory, args, args_len).map_err(|err| {
+-        warn!("failed to execve as the args could not be read - {}", err);
+-        WasiError::Exit(err.into())
+-    })?;
++    // argv and the environment are passed on as raw bytes, as on a native execve:
++    // bytes that are not valid UTF-8 are not an error.
++    let mut args = match read_bytes_array(&memory, args, args_len) {
++        Ok(args) => args,
++        Err(err) => {
++            debug!("failed to execve as the args could not be read - {}", err);
++            return Ok(err);
++        }
++    };
+     if args.is_empty() {
+         // POSIX expects argv[0] to be present even if caller passed empty argv.
+         args.push(name.clone().into_bytes());
+     }
+ 
+     let envs = if !envs.is_null() {
+-        let envs = read_string_array(&memory, envs, envs_len).map_err(|err| {
+-            warn!("failed to execve as the envs could not be read - {}", err);
+-            WasiError::Exit(err.into())
+-        })?;
+-        Some(parse_env_entries(envs).map_err(|err| WasiError::Exit(err.into()))?)
++        match read_bytes_array(&memory, envs, envs_len) {
++            Ok(envs) => Some(envs),
++            Err(err) => {
++                debug!("failed to execve as the envs could not be read - {}", err);
++                return Ok(err);
++            }
++        }
+     } else {
+         None
+     };
+@@ -68,10 +78,13 @@ pub fn proc_exec4<M: MemorySize>(
+     let path = if path.is_null() {
+         None
+     } else {
+-        Some(path.read_utf8_string(&memory, path_len).map_err(|err| {
+-            warn!("failed to execve as the path could not be read - {}", err);
+-            WasiError::Exit(Errno::Inval.into())
+-        })?)
++        match path.read_utf8_string(&memory, path_len) {
++            Ok(path) => Some(path),
++            Err(err) => {
++                debug!("failed to execve as the path could not be read - {}", err);
++                return Ok(mem_error_to_wasi(err));
++            }
++        }
+     };
+ 
+     proc_exec4_impl::<M>(ctx, &mut name, args, envs, search_path, path.as_deref())
+@@ -81,7 +94,7 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     name: &mut String,
+     args: Vec<Vec<u8>>,
+-    envs: Option<Vec<(String, String)>>,
++    envs: Option<Vec<Vec<u8>>>,
+     search_path: Bool,
+     path: Option<&str>,
+ ) -> Result<Errno, WasiError> {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+index 0214e94..0371e80 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+@@ -76,13 +76,12 @@ pub(crate) fn proc_spawn_syscall<M: MemorySize>(
+     let memory = unsafe { ctx.data().memory_view(&ctx) };
+     let mut name = unsafe { get_input_str_ok!(&memory, name, name_len) };
+     Span::current().record("name", name.as_str());
+-    // argv is passed on as raw bytes: bytes that are not valid UTF-8 are not
+-    // an error, as on a native posix_spawn.
++    // argv and the environment are passed on as raw bytes: bytes that are not
++    // valid UTF-8 are not an error, as on a native posix_spawn.
+     let args = wasi_try_ok!(read_bytes_array(&memory, args, args_len));
+ 
+     let envs = if !envs.is_null() {
+-        let envs = wasi_try_ok!(read_string_array(&memory, envs, envs_len));
+-        Some(wasi_try_ok!(parse_env_entries(envs)))
++        Some(wasi_try_ok!(read_bytes_array(&memory, envs, envs_len)))
+     } else {
+         None
+     };
+@@ -133,7 +132,7 @@ pub(crate) fn proc_spawn3_impl<M: MemorySize>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     name: &mut String,
+     args: Vec<Vec<u8>>,
+-    envs: Option<Vec<(String, String)>>,
++    envs: Option<Vec<Vec<u8>>>,
+     fd_ops: Vec<ProcSpawnFdOp<M>>,
+     signals: Option<Vec<SignalDisposition>>,
+     search_path: Bool,
+@@ -249,7 +248,7 @@ fn start_child<M: MemorySize>(
+     name: String,
+     invoked_as: Option<String>,
+     args: Vec<Vec<u8>>,
+-    envs: Option<Vec<(String, String)>>,
++    envs: Option<Vec<Vec<u8>>>,
+     signals: Option<Vec<SignalDisposition>>,
+     fd_ops: &[ProcSpawnFdOp<M>],
+ ) -> Result<(), Errno> {
+diff --git a/lib/wasix/tests/argv_bytes.rs b/lib/wasix/tests/argv_bytes.rs
+index 88bb55a..0e383da 100644
+--- a/lib/wasix/tests/argv_bytes.rs
++++ b/lib/wasix/tests/argv_bytes.rs
+@@ -1,6 +1,6 @@
+-//! Program arguments are bytes, as on a native exec: an argument that is not
+-//! valid UTF-8 must reach the guest unchanged, and a guest must be able to
+-//! hand such an argument to `proc_exec4`.
++//! Arguments and variables are bytes, as on a native exec: an argument that is
++//! not valid UTF-8 must reach the guest unchanged, and a guest must be able to
++//! hand such an argument or variable to `proc_exec4`.
+ #![cfg(not(target_family = "wasm"))]
+ 
+ use wasmer::{Instance, Memory, Module, Store, Value};
+@@ -20,6 +20,9 @@ const NAME: u32 = 1024;
+ const EXEC_ARGV: u32 = 2048;
+ const EXEC_ARG0: u32 = 3072;
+ const EXEC_ARG1: u32 = 3584;
++const EXEC_ENVP: u32 = 4096;
++const EXEC_VARIABLE: u32 = 4608;
++const MISSING: &[u8] = b"/no-such-program";
+ 
+ const ARGS_GUEST: &str = r#"
+ (module
+@@ -136,40 +139,34 @@ fn a_non_utf8_argument_reaches_the_guest_unchanged() {
+     assert_eq!(guest.read(ARGV_BUF, buf_size), expected_buf);
+ }
+ 
++/// Calls `proc_exec4` with the name, two arguments and one variable.
++fn exec4(guest: &mut Guest, name_len: usize, variable: &[u8]) -> Errno {
++    let terminated = |bytes: &[u8]| [bytes, &[0]].concat();
++    guest.write(NAME, MISSING);
++    guest.write(EXEC_ARG0, &terminated(MISSING));
++    guest.write(EXEC_ARG1, &terminated(NON_UTF8));
++    guest.write(EXEC_ARGV, &EXEC_ARG0.to_le_bytes());
++    guest.write(EXEC_ARGV + 4, &EXEC_ARG1.to_le_bytes());
++    guest.write(EXEC_VARIABLE, &terminated(variable));
++    guest.write(EXEC_ENVP, &EXEC_VARIABLE.to_le_bytes());
++    // no search, and no PATH
++    let args = [NAME, name_len as u32, EXEC_ARGV, 2, EXEC_ENVP, 1, 0, 0, 0];
++    guest.call("proc_exec4", &args.map(|arg| Value::I32(arg as i32)))
++}
++
+ #[test]
+-fn proc_exec4_reads_a_non_utf8_argv() {
+-    // Before arguments were bytes, reading this argv failed with EINVAL and
+-    // the guest was terminated. Now the argv is read and the exec gets as far
+-    // as looking up the program, which does not exist.
+-    let mut guest = Guest::new(EXEC_GUEST, |builder| builder);
++fn proc_exec4_reads_arguments_and_variables_that_are_not_utf8() {
++    // The lists are read, and the exec gets as far as looking up the program,
++    // which does not exist. A variable without a `=` is no error either.
++    for variable in [b"A=\xff".as_slice(), b"\xff=1", b"A"] {
++        let mut guest = Guest::new(EXEC_GUEST, |builder| builder);
++        assert_eq!(exec4(&mut guest, MISSING.len(), variable), Errno::Noent);
++    }
++}
+ 
+-    let name = b"/no-such-program";
+-    guest.write(NAME, name);
+-    guest.write(EXEC_ARG0, b"/no-such-program\0");
+-    let mut arg1 = NON_UTF8.to_vec();
+-    arg1.push(0);
+-    guest.write(EXEC_ARG1, &arg1);
+-    let mut argv = Vec::new();
+-    argv.extend_from_slice(&EXEC_ARG0.to_le_bytes());
+-    argv.extend_from_slice(&EXEC_ARG1.to_le_bytes());
+-    guest.write(EXEC_ARGV, &argv);
+-
+-    let errno = guest.call(
+-        "proc_exec4",
+-        &[
+-            Value::I32(NAME as i32),
+-            Value::I32(name.len() as i32),
+-            Value::I32(EXEC_ARGV as i32),
+-            Value::I32(2),
+-            // A null envs pointer inherits the current environment.
+-            Value::I32(0),
+-            Value::I32(0),
+-            // search_path = false
+-            Value::I32(0),
+-            // no PATH
+-            Value::I32(0),
+-            Value::I32(0),
+-        ],
+-    );
+-    assert_eq!(errno, Errno::Noent);
++#[test]
++fn proc_exec4_that_cannot_read_its_name_returns_to_the_caller() {
++    // The guest has one page. Ending it here would end the parent of a vfork.
++    let mut guest = Guest::new(EXEC_GUEST, |builder| builder);
++    assert_eq!(exec4(&mut guest, 1 << 17, b"A=1"), Errno::Memviolation);
+ }

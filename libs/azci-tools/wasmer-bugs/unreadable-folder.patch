@@ -1,0 +1,346 @@
+fix(wasix, virtual-fs): a folder without read permission is not opened for reading
+
+Opening a folder without the permission to read it worked, and only reading it failed,
+with EPERM. It gives EACCES at once, as on Linux, also in a stack of file systems and in a
+part of one.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits b4df5f6, e578ef8, c35211c.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after empty-environment.patch.
+
+diff --git a/lib/virtual-fs/Cargo.toml b/lib/virtual-fs/Cargo.toml
+index 444d202..6d6c0c9 100644
+--- a/lib/virtual-fs/Cargo.toml
++++ b/lib/virtual-fs/Cargo.toml
+@@ -52,7 +52,7 @@ tempfile.workspace = true
+ tracing-test.workspace = true
+ tokio = { workspace = true, features = [
+   "io-util",
+-  "rt",
++  "rt-multi-thread",
+ ], default-features = false }
+ 
+ [features]
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index 7282fd5..fe1619c 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -50,6 +50,10 @@ impl FileSystem for ArcFileSystem {
+         self.fs.list_dir(path)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        self.fs.check_list_dir(path)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         self.fs.create_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 2fa6a16..f39b748 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -298,6 +298,12 @@ impl crate::FileSystem for FileSystem {
+         Ok(ReadDir::new(data))
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        // opens the folder, and that is what needs the permission
++        fs::read_dir(self.target(path)?)?;
++        Ok(())
++    }
++
+     fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
+         let place = self.target(path)?;
+ 
+@@ -1462,6 +1468,46 @@ mod tests {
+         );
+     }
+ 
++    /// A folder that may not be read cannot be listed, also not through a mount; the tests of a
++    /// user that may read everything skip that part.
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn a_folder_without_read_permission_cannot_be_listed() {
++        use std::os::unix::fs::PermissionsExt;
++        let temp = TempDir::new().unwrap();
++        let closed = temp.path().join("closed");
++        std::fs::create_dir(&closed).unwrap();
++        let host = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let mounts = crate::MountFileSystem::new();
++        mounts
++            .mount(Path::new("/host"), std::sync::Arc::new(host.clone()))
++            .unwrap();
++        let mode = |mode| {
++            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap()
++        };
++
++        // the ways a folder of the host gets under a package: a view of a part of it, and a stack
++        let host: std::sync::Arc<dyn crate::FileSystem + Send + Sync> = std::sync::Arc::new(host);
++        let part = crate::SubtreeFileSystem::new(host.clone(), "/closed");
++        let stack =
++            crate::OverlayFileSystem::new(crate::mem_fs::FileSystem::default(), [host.clone()]);
++
++        mode(0o300);
++        if std::fs::read_dir(&closed).is_err() {
++            let denied = Err(FsError::PermissionDenied);
++            assert_eq!(host.check_list_dir(Path::new("/closed")), denied);
++            assert_eq!(mounts.check_list_dir(Path::new("/host/closed")), denied);
++            assert_eq!(part.check_list_dir(Path::new("/")), denied);
++            assert_eq!(stack.check_list_dir(Path::new("/closed")), denied);
++        }
++        assert_eq!(mounts.check_list_dir(Path::new("/host")), Ok(()));
++        assert_eq!(mounts.check_list_dir(Path::new("/")), Ok(()));
++        assert_eq!(stack.check_list_dir(Path::new("/")), Ok(()));
++        mode(0o700);
++        assert_eq!(stack.check_list_dir(Path::new("/closed")), Ok(()));
++        assert_eq!(mounts.check_list_dir(Path::new("/host/closed")), Ok(()));
++    }
++
+     #[tokio::test]
+     async fn set_times_reads_nanoseconds() {
+         use crate::VirtualFile;
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 666a932..b1fd53a 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -157,6 +157,11 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+     fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
+         listed(self.read_dir(path)?)
+     }
++    /// Whether the caller may read the entries of a folder; an open for reading asks this.
++    /// The default is for a file system in which every folder can be listed.
++    fn check_list_dir(&self, _path: &Path) -> Result<()> {
++        Ok(())
++    }
+     fn create_dir(&self, path: &Path) -> Result<()>;
+     fn create_symlink(&self, _source: &Path, _target: &Path) -> Result<()> {
+         Err(FsError::Unsupported)
+@@ -231,6 +236,10 @@ where
+         (**self).list_dir(path)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        (**self).check_list_dir(path)
++    }
++
+     fn readlink(&self, path: &Path) -> Result<PathBuf> {
+         (**self).readlink(path)
+     }
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index fb2d143..99c0f24 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -630,6 +630,25 @@ impl FileSystem for MountFileSystem {
+         }
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        let path = self.prepare_path(path)?;
++
++        // A folder with mounts below it can be listed for those alone.
++        match self.exact_node(&path) {
++            Some(node) if node.has_children() => return Ok(()),
++            Some(ExactNode {
++                fs: Some(fs),
++                source_path,
++                ..
++            }) => return fs.check_list_dir(&source_path),
++            Some(_) | None => {}
++        }
++        match self.resolve_mount(path) {
++            Some(resolved) => resolved.fs.check_list_dir(&resolved.delegated_path),
++            None => Err(FsError::EntryNotFound),
++        }
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+         let path = self.prepare_path(path)?;
+ 
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index 399a3e0..9b0f608 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -373,6 +373,15 @@ where
+         Err(FsError::EntryNotFound)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<(), FsError> {
++        // as read_dir: a layer without the folder is passed over, one that refuses ends it
++        std::iter::once(&self.primary as &(dyn FileSystem + Send))
++            .chain(self.secondaries().filesystems())
++            .map(|fs| fs.check_list_dir(path))
++            .find(|asked| matches!(asked, Err(e) if !should_continue(*e)))
++            .unwrap_or(Ok(()))
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir, FsError> {
+         let mut entries = Vec::new();
+         let mut had_at_least_one_success = false;
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index 845269d..87c6085 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -53,6 +53,10 @@ impl FileSystem for PassthruFileSystem {
+         self.fs.list_dir(path)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        self.fs.check_list_dir(path)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         self.fs.create_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+index 09900bd..30f172f 100644
+--- a/lib/virtual-fs/src/read_only_fs.rs
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -39,6 +39,10 @@ impl FileSystem for ReadOnlyFileSystem {
+         self.fs.list_dir(path)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        self.fs.check_list_dir(path)
++    }
++
+     fn set_mode(&self, _path: &Path, _mode: u32) -> Result<()> {
+         Err(FsError::PermissionDenied)
+     }
+diff --git a/lib/virtual-fs/src/subtree_fs.rs b/lib/virtual-fs/src/subtree_fs.rs
+index 9ffd678..31fbbb4 100644
+--- a/lib/virtual-fs/src/subtree_fs.rs
++++ b/lib/virtual-fs/src/subtree_fs.rs
+@@ -59,6 +59,10 @@ impl FileSystem for SubtreeFileSystem {
+         self.fs.read_dir(&self.inner(path)?)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> Result<()> {
++        self.fs.check_list_dir(&self.inner(path)?)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         self.fs.create_dir(&self.inner(path)?)
+     }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 31140e8..8c1e916 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -76,6 +76,11 @@ where
+         self.0.list_dir(path)
+     }
+ 
++    #[tracing::instrument(level = "trace", skip(self), err)]
++    fn check_list_dir(&self, path: &std::path::Path) -> crate::Result<()> {
++        self.0.check_list_dir(path)
++    }
++
+     #[tracing::instrument(level = "trace", skip(self), err)]
+     fn create_dir(&self, path: &std::path::Path) -> crate::Result<()> {
+         self.0.create_dir(path)
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index bc7df7e..128b311 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -705,6 +705,13 @@ impl FileSystem for WasiFsRoot {
+         self.root.list_dir(path)
+     }
+ 
++    fn check_list_dir(&self, path: &Path) -> virtual_fs::Result<()> {
++        if self.lists_proc(path) || self.proc_path(path).is_some() {
++            return Ok(());
++        }
++        self.root.check_list_dir(path)
++    }
++
+     fn create_dir(&self, path: &Path) -> virtual_fs::Result<()> {
+         self.refuse_in_proc(path)?;
+         self.root.create_dir(path)
+diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
+index 05c1bc7..b163838 100644
+--- a/lib/wasix/src/syscalls/wasix/path_open2.rs
++++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
+@@ -653,7 +653,7 @@ fn path_open_internal_with_symlink_depth(
+                     with_fd,
+                 ))
+             }
+-            Kind::Dir { .. } => {
++            Kind::Dir { path, .. } => {
+                 // As on Linux: a directory cannot be opened for writing, nor
+                 // with O_CREAT unless O_DIRECTORY says a directory is meant.
+                 if fs_rights_base.contains(Rights::FD_WRITE)
+@@ -661,6 +661,13 @@ fn path_open_internal_with_symlink_depth(
+                 {
+                     return Ok(Err(Errno::Isdir));
+                 }
++                // To open one for reading needs the permission to read it. O_SEARCH
++                // asks for neither right and gets a descriptor to look names up in.
++                if fs_rights_base.intersects(Rights::FD_READ | Rights::FD_READDIR)
++                    && state.fs.root_fs.check_list_dir(path) == Err(FsError::PermissionDenied)
++                {
++                    return Ok(Err(Errno::Access));
++                }
+                 drop(guard);
+                 wasi_try_ok_ok!(insert_fd_locked(
+                     &mut fd_map,
+diff --git a/lib/wasix/tests/wasm_tests/path/open-unreadable-dir/build.sh b/lib/wasix/tests/wasm_tests/path/open-unreadable-dir/build.sh
+new file mode 100755
+index 0000000..c65a0ce
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/open-unreadable-dir/build.sh
+@@ -0,0 +1,7 @@
++#!/usr/bin/env bash
++##MappedDirectory: .:/home
++##CurrentDirectory: /home
++##ExpectedStdout: ok
++set -euo pipefail
++
++$CC main.c -o main
+diff --git a/lib/wasix/tests/wasm_tests/path/open-unreadable-dir/main.c b/lib/wasix/tests/wasm_tests/path/open-unreadable-dir/main.c
+new file mode 100644
+index 0000000..f1219aa
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/open-unreadable-dir/main.c
+@@ -0,0 +1,43 @@
++// A folder on the disk without the permission to read it is not opened for
++// reading. It can be opened to look names up in, and read again later.
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define CHECK(what)                                  \
++  if (!(what)) {                                     \
++    printf("line %d: errno %d\n", __LINE__, errno);  \
++    return 1;                                        \
++  }
++
++int main(void) {
++  chmod("closed.tmp", 0700);
++  unlink("closed.tmp/file");
++  rmdir("closed.tmp");
++  CHECK(mkdir("closed.tmp", 0700) == 0);
++  int file = open("closed.tmp/file", O_CREAT | O_WRONLY, 0600);
++  CHECK(file >= 0 && close(file) == 0);
++
++  CHECK(chmod("closed.tmp", 0300) == 0);
++  errno = 0;
++  CHECK(open("closed.tmp", O_RDONLY | O_DIRECTORY) == -1 && errno == EACCES);
++  errno = 0;
++  CHECK(opendir("closed.tmp") == NULL && errno == EACCES);
++  int folder = open("closed.tmp", O_SEARCH | O_DIRECTORY);
++  CHECK(folder >= 0);
++  struct stat st;
++  CHECK(fstatat(folder, "file", &st, 0) == 0 && close(folder) == 0);
++
++  CHECK(chmod("closed.tmp", 0700) == 0);
++  DIR* dir = opendir("closed.tmp");
++  CHECK(dir != NULL);
++  int entries = 0;
++  while (readdir(dir)) entries++;
++  CHECK(entries == 3 && closedir(dir) == 0);
++  CHECK(unlink("closed.tmp/file") == 0 && rmdir("closed.tmp") == 0);
++  printf("ok\n");
++  return 0;
++}

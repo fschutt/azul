@@ -1,0 +1,451 @@
+fix(vm): the trap handler context and the stack bounds of an async call go with its coroutine
+
+After two async calls had taken turns on a thread, as with the fibers of a program, a
+stack overflow ended the engine with all programs of the run instead of the one that
+caused it.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits 43c80bf, 0ae616c.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after cached-module-forks.patch.
+
+diff --git a/lib/api/src/backend/sys/async_runtime.rs b/lib/api/src/backend/sys/async_runtime.rs
+index 74217b5..bf3207b 100644
+--- a/lib/api/src/backend/sys/async_runtime.rs
++++ b/lib/api/src/backend/sys/async_runtime.rs
+@@ -13,7 +13,7 @@ use std::{
+ use corosensei::{Coroutine, CoroutineResult, Yielder};
+ use dashmap::DashMap;
+ 
+-use super::entities::function::Function as SysFunction;
++use super::{entities::function::Function as SysFunction, vm::CoroutineTrapContext};
+ use crate::{
+     AsStoreAsync, AsStoreMut, AsStoreRef, ForcedStoreInstallGuard, LocalRwLockWriteGuard,
+     RuntimeError, Store, StoreAsync, StoreContext, StoreInner, StoreMut, StoreRef, Value,
+@@ -49,6 +49,7 @@ pub(crate) struct AsyncCallFuture {
+     id: AsyncCallFutureId,
+ 
+     coroutine: Option<Coroutine<AsyncResume, AsyncYield, Result<Box<[Value]>, RuntimeError>>>,
++    trap_context: CoroutineTrapContext,
+     pending_store_install: Option<Pin<Box<dyn Future<Output = ForcedStoreInstallGuard>>>>,
+     pending_future: Option<HostFuture>,
+     next_resume: Option<AsyncResume>,
+@@ -132,6 +133,7 @@ impl AsyncCallFuture {
+         Self {
+             id: NEXT_ASYNC_CALL_FUTURE_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+             coroutine: Some(coroutine),
++            trap_context: CoroutineTrapContext::new(),
+             pending_store_install: None,
+             pending_future: None,
+             next_resume: Some(AsyncResume::Start),
+@@ -218,8 +220,9 @@ impl Future for AsyncCallFuture {
+             };
+ 
+             let resume_arg = self.next_resume.take().expect("no resume arg available");
+-            let coroutine = self.coroutine.as_mut().unwrap();
+-            match coroutine.resume(resume_arg) {
++            let this = &mut *self;
++            let coroutine = this.coroutine.as_mut().unwrap();
++            match this.trap_context.enter(|| coroutine.resume(resume_arg)) {
+                 CoroutineResult::Yield(AsyncYield(fut)) => {
+                     self.pending_future = Some(fut);
+                 }
+@@ -239,6 +242,12 @@ impl Future for AsyncCallFuture {
+ impl Drop for AsyncCallFuture {
+     fn drop(&mut self) {
+         self.remove_from_wakers_list();
++
++        // Dropping a suspended coroutine unwinds its stack, which puts back
++        // the trap handler context from before the call.
++        if let Some(coroutine) = self.coroutine.take() {
++            self.trap_context.enter(|| drop(coroutine));
++        }
+     }
+ }
+ 
+diff --git a/lib/api/tests/trap_async.rs b/lib/api/tests/trap_async.rs
+new file mode 100644
+index 0000000..e8e06c6
+--- /dev/null
++++ b/lib/api/tests/trap_async.rs
+@@ -0,0 +1,203 @@
++#![cfg(all(feature = "experimental-async", not(target_arch = "wasm32")))]
++
++//! A stack overflow is a `RuntimeError` whatever other async calls the thread
++//! has started, suspended, finished or dropped in between.
++
++use std::{cell::RefCell, sync::mpsc, thread, time::Duration};
++
++use anyhow::Result;
++use futures::{FutureExt, future::LocalBoxFuture};
++use wasmer::{Function, Instance, Module, RuntimeError, Store, StoreAsync, TypedFunction, imports};
++use wasmer_vm::TrapCode;
++
++const WAT: &str = r#"
++    (module
++      (import "env" "wait" (func $wait))
++      (import "env" "host" (func $host))
++      (func $recurse
++        call $recurse
++        call $recurse
++      )
++      (func (export "wait")
++        call $wait
++      )
++      (func (export "wait_and_overflow")
++        call $wait
++        call $recurse
++      )
++      (func (export "host_and_overflow")
++        call $host
++        call $recurse
++      )
++    )"#;
++
++thread_local! {
++    /// What the import `host` runs.
++    static HOST: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
++}
++
++type Call = LocalBoxFuture<'static, Result<(), RuntimeError>>;
++
++struct Guest {
++    store: StoreAsync,
++    wait: TypedFunction<(), ()>,
++    wait_and_overflow: TypedFunction<(), ()>,
++    host_and_overflow: TypedFunction<(), ()>,
++}
++
++impl Guest {
++    fn new() -> Result<Self> {
++        let mut store = Store::default();
++        let module = Module::new(&store, wat::parse_str(WAT)?)?;
++        let imports = imports! {
++            "env" => {
++                "wait" => Function::new_typed_async(&mut store, async || futures::pending!()),
++                "host" => Function::new_typed(&mut store, || HOST.take().unwrap()()),
++            }
++        };
++        let instance = Instance::new(&mut store, &module, &imports)?;
++        let function = |name| instance.exports.get_typed_function(&store, name);
++        Ok(Self {
++            wait: function("wait")?,
++            wait_and_overflow: function("wait_and_overflow")?,
++            host_and_overflow: function("host_and_overflow")?,
++            store: store.into_async(),
++        })
++    }
++
++    /// A call that its first poll suspends, and the second one resumes.
++    fn wait(&self) -> Call {
++        self.wait.call_async(&self.store).boxed_local()
++    }
++
++    fn wait_and_overflow(&self) -> Call {
++        self.wait_and_overflow.call_async(&self.store).boxed_local()
++    }
++
++    /// A call that is not suspended. It runs `host` before the overflow.
++    fn host_and_overflow(&self, host: impl FnOnce() + 'static) -> Call {
++        HOST.set(Some(Box::new(host)));
++        self.host_and_overflow.call_async(&self.store).boxed_local()
++    }
++}
++
++fn assert_suspends(call: &mut Call) {
++    assert!(call.now_or_never().is_none(), "the call is not suspended");
++}
++
++fn assert_finishes(call: &mut Call) {
++    call.now_or_never()
++        .expect("the call is still suspended")
++        .unwrap();
++}
++
++fn assert_overflows(call: &mut Call) {
++    let error = call
++        .now_or_never()
++        .expect("the call is still suspended")
++        .unwrap_err();
++    assert_eq!(error.to_trap(), Some(TrapCode::StackOverflow));
++}
++
++/// Runs `test` on a thread of its own and fails when it takes too long: a trap
++/// that is not handled can hang instead of ending the process.
++fn with_time_limit(test: fn() -> Result<()>) -> Result<()> {
++    let (sender, receiver) = mpsc::channel();
++    let worker = thread::spawn(move || {
++        let result = test();
++        sender.send(()).ok();
++        result
++    });
++    if receiver.recv_timeout(Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Timeout) {
++        panic!("the test did not end in time");
++    }
++    worker.join().unwrap()
++}
++
++#[test]
++#[cfg_attr(
++    feature = "v8-default",
++    ignore = "async functions are not supported by the default v8 backend"
++)]
++fn overflow_of_a_resumed_call() -> Result<()> {
++    with_time_limit(|| {
++        let guest = Guest::new()?;
++        let mut call = guest.wait_and_overflow();
++        assert_suspends(&mut call);
++        assert_overflows(&mut call);
++        Ok(())
++    })
++}
++
++#[test]
++#[cfg_attr(
++    feature = "v8-default",
++    ignore = "async functions are not supported by the default v8 backend"
++)]
++fn overflow_while_a_later_call_is_suspended() -> Result<()> {
++    with_time_limit(|| {
++        let guest = Guest::new()?;
++        let mut first = guest.wait_and_overflow();
++        let mut second = guest.wait_and_overflow();
++        assert_suspends(&mut first);
++        assert_suspends(&mut second);
++        assert_overflows(&mut first);
++        assert_overflows(&mut second);
++        Ok(())
++    })
++}
++
++#[test]
++#[cfg_attr(
++    feature = "v8-default",
++    ignore = "async functions are not supported by the default v8 backend"
++)]
++fn overflow_after_an_earlier_call_finished() -> Result<()> {
++    with_time_limit(|| {
++        let guest = Guest::new()?;
++        let mut first = guest.wait();
++        let mut second = guest.wait_and_overflow();
++        assert_suspends(&mut first);
++        assert_suspends(&mut second);
++        assert_finishes(&mut first);
++        assert_overflows(&mut second);
++        Ok(())
++    })
++}
++
++#[test]
++#[cfg_attr(
++    feature = "v8-default",
++    ignore = "async functions are not supported by the default v8 backend"
++)]
++fn overflow_after_a_suspended_call_was_dropped() -> Result<()> {
++    with_time_limit(|| {
++        let guest = Guest::new()?;
++        let mut dropped = guest.wait();
++        assert_suspends(&mut dropped);
++        assert_overflows(&mut guest.host_and_overflow(move || drop(dropped)));
++        Ok(())
++    })
++}
++
++// The interrupt registry only knows stores whose calls end in the reverse order
++// of their start, and only another store can be entered from a host function.
++#[cfg(not(feature = "experimental-host-interrupt"))]
++#[test]
++#[cfg_attr(
++    feature = "v8-default",
++    ignore = "async functions are not supported by the default v8 backend"
++)]
++fn overflow_after_a_host_function_started_a_call() -> Result<()> {
++    with_time_limit(|| {
++        let (sender, receiver) = mpsc::channel();
++        let guest = Guest::new()?;
++        assert_overflows(&mut guest.host_and_overflow(move || {
++            let mut call = Guest::new().unwrap().wait();
++            assert_suspends(&mut call);
++            sender.send(call).unwrap();
++        }));
++        assert_finishes(&mut receiver.recv()?);
++        Ok(())
++    })
++}
+diff --git a/lib/api/tests/wasm_stack_async.rs b/lib/api/tests/wasm_stack_async.rs
+new file mode 100644
+index 0000000..0563a16
+--- /dev/null
++++ b/lib/api/tests/wasm_stack_async.rs
+@@ -0,0 +1,66 @@
++#![cfg(all(feature = "experimental-async", not(target_arch = "wasm32")))]
++
++//! What a host function hears of the Wasm stack below it belongs to its own
++//! call, also when other async calls ran on the thread since that one started.
++
++use std::sync::{Arc, Mutex};
++
++use anyhow::Result;
++use futures::{FutureExt, future::LocalBoxFuture};
++use wasmer::{Function, Instance, Module, RuntimeError, Store, imports};
++use wasmer_vm::{WasmStack, wasm_stack};
++
++const WAT: &str = r#"
++    (module
++      (import "env" "look" (func $look))
++      (import "env" "wait" (func $wait))
++      (func $deep (param $depth i32)
++        (if (local.get $depth)
++          (then (call $deep (i32.sub (local.get $depth) (i32.const 1))))
++          (else (call $look) (call $wait) (call $look))
++        )
++      )
++      (func (export "shallow") (call $deep (i32.const 0)))
++      (func (export "deep") (call $deep (i32.const 1000)))
++    )"#;
++
++#[test]
++fn the_stack_of_an_async_call_is_its_own() -> Result<()> {
++    let seen = Arc::new(Mutex::new(Vec::<Option<WasmStack>>::new()));
++    let mut store = Store::default();
++    let module = Module::new(&store, wat::parse_str(WAT)?)?;
++    let look = {
++        let seen = seen.clone();
++        move || seen.lock().unwrap().push(wasm_stack())
++    };
++    let imports = imports! {
++        "env" => {
++            "look" => Function::new_typed(&mut store, look),
++            "wait" => Function::new_typed_async(&mut store, async || futures::pending!()),
++        }
++    };
++    let instance = Instance::new(&mut store, &module, &imports)?;
++    let function = |name| instance.exports.get_typed_function::<(), ()>(&store, name);
++    let (shallow, deep) = (function("shallow")?, function("deep")?);
++    let store = store.into_async();
++    let mut first: LocalBoxFuture<Result<(), RuntimeError>> =
++        shallow.call_async(&store).boxed_local();
++    let mut second = deep.call_async(&store).boxed_local();
++
++    // each looks, waits for its second poll and looks again
++    assert!((&mut first).now_or_never().is_none());
++    assert!((&mut second).now_or_never().is_none());
++    assert_eq!(wasm_stack(), None);
++    (&mut first).now_or_never().unwrap()?;
++    (&mut second).now_or_never().unwrap()?;
++    assert_eq!(wasm_stack(), None);
++
++    let seen = seen.lock().unwrap();
++    let [first, second, first_again, second_again] = seen.as_slice() else {
++        panic!("{seen:?}");
++    };
++    assert!(first.is_some() && second.is_some(), "{seen:?}");
++    assert!(first.unwrap().left > second.unwrap().left, "{seen:?}");
++    assert_eq!((first, second), (first_again, second_again));
++    Ok(())
++}
+diff --git a/lib/vm/src/trap/mod.rs b/lib/vm/src/trap/mod.rs
+index 8e1c643..e815d56 100644
+--- a/lib/vm/src/trap/mod.rs
++++ b/lib/vm/src/trap/mod.rs
+@@ -19,8 +19,9 @@ pub use trap::{Trap, UnwindReason};
+ #[cfg(feature = "baremetal")]
+ pub use traphandlers::install_unwinder;
+ pub use traphandlers::{
+-    MAX_STACK_SIZE, TrapHandlerFn, VMConfig, catch_traps, drain_stack_pool, get_stack_size,
+-    on_host_stack, raise_lib_trap, raise_user_trap, set_stack_size, wasm_stack, WasmStack,
++    CoroutineTrapContext, MAX_STACK_SIZE, TrapHandlerFn, VMConfig, WasmStack, catch_traps,
++    drain_stack_pool, get_stack_size, on_host_stack, raise_lib_trap, raise_user_trap,
++    set_stack_size, wasm_stack,
+ };
+ pub use traphandlers::{init_traps, resume_panic};
+ pub use wasmer_types::TrapCode;
+diff --git a/lib/vm/src/trap/traphandlers.rs b/lib/vm/src/trap/traphandlers.rs
+index b3d7791..b8932f1 100644
+--- a/lib/vm/src/trap/traphandlers.rs
++++ b/lib/vm/src/trap/traphandlers.rs
+@@ -1073,6 +1073,59 @@ impl TrapHandlerContext {
+     }
+ }
+ 
++/// The trap handler context and the stack bounds of a Wasm call that runs on a
++/// coroutine.
++///
++/// `TrapHandlerContext::install` puts the previous context back when its call
++/// ends, which is enough as long as calls end in the reverse order of their
++/// start. A call on a coroutine can be suspended before it ends, and other
++/// calls start or end on the thread before it is resumed. So it keeps its
++/// context here while it is suspended.
++pub struct CoroutineTrapContext {
++    // Of the coroutine while it is suspended, of the thread while it runs.
++    other: *mut TrapHandlerContext,
++    other_stack: (usize, usize),
++    other_stack_top: usize,
++}
++
++impl CoroutineTrapContext {
++    /// The context of a coroutine that has not started.
++    pub const fn new() -> Self {
++        Self {
++            other: ptr::null_mut(),
++            other_stack: (0, 0),
++            other_stack_top: 0,
++        }
++    }
++
++    /// Runs `f`, which starts, resumes or drops the coroutine, with the context
++    /// of the coroutine. The thread has its own back when `f` returns or
++    /// unwinds.
++    pub fn enter<R>(&mut self, f: impl FnOnce() -> R) -> R {
++        self.swap();
++        let _guard = scopeguard::guard(self, Self::swap);
++        f()
++    }
++
++    fn swap(&mut self) {
++        compiler_fence(Ordering::Release);
++        self.other = TRAP_HANDLER.with(|ptr| {
++            let current = ptr.load(Ordering::Relaxed);
++            ptr.store(self.other, Ordering::Relaxed);
++            current
++        });
++        compiler_fence(Ordering::Acquire);
++        self.other_stack = WASM_STACK.replace(self.other_stack);
++        self.other_stack_top = WASM_STACK_TOP.replace(self.other_stack_top);
++    }
++}
++
++impl Default for CoroutineTrapContext {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
+ impl<T> TrapHandlerContextInner<T> {
+     unsafe fn handle_trap(
+         &self,
+diff --git a/lib/vm/src/trap/traphandlers_baremetal.rs b/lib/vm/src/trap/traphandlers_baremetal.rs
+index 28f2050..037f4ed 100644
+--- a/lib/vm/src/trap/traphandlers_baremetal.rs
++++ b/lib/vm/src/trap/traphandlers_baremetal.rs
+@@ -51,6 +51,22 @@ pub fn on_host_stack<F: FnOnce() -> T, T>(f: F) -> T {
+     f()
+ }
+ 
++/// Has no state, since there is no trap handler.
++#[derive(Default)]
++pub struct CoroutineTrapContext;
++
++impl CoroutineTrapContext {
++    /// The context of a coroutine that has not started.
++    pub const fn new() -> Self {
++        Self
++    }
++
++    /// Runs `f` in-place.
++    pub fn enter<R>(&mut self, f: impl FnOnce() -> R) -> R {
++        f()
++    }
++}
++
+ /// Just run the `closure` and return its result wrapped in `Ok()`. Nothing is
+ /// caught in `baremetal` mode.
+ ///

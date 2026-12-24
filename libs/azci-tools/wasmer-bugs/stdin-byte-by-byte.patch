@@ -1,0 +1,78 @@
+fix(virtual-fs): an empty read of the standard input does not end it
+
+A program that reads its standard input without a buffer saw the end after the first byte
+when the input came from outside of the engine: openssl found no certificate in wasmer run
+openssl < file.
+
+Fork branch ci-wip/azci-engine-25 at c35211ce4d48, commits e800cfa.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after variables-are-bytes.patch.
+
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index b77cdb3..2fa6a16 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -1212,6 +1212,12 @@ impl AsyncRead for Stdin {
+         buf: &mut tokio::io::ReadBuf<'_>,
+     ) -> Poll<io::Result<()>> {
+         let max_size = buf.remaining();
++        if max_size == 0 {
++            // tokio would start a read of no bytes, and the next read would take
++            // its answer, 0 bytes, for the end of the input. An unbuffered `FILE`
++            // of a C library reads with an empty second buffer each time.
++            return Poll::Ready(Ok(()));
++        }
+         {
+             let mut read_buffer = self.read_buffer.lock().unwrap();
+             if let Some(read_buffer) = read_buffer.as_mut() {
+@@ -1335,6 +1341,51 @@ mod tests {
+     use crate::Owner;
+     use std::path::Path;
+ 
++    /// A read into an empty buffer takes nothing, and the next one goes on where the input is.
++    #[cfg(unix)]
++    #[test]
++    fn an_empty_read_of_the_standard_input_does_not_end_it() {
++        use std::io::Write;
++        use std::process::{Command, Stdio};
++        use tokio::io::AsyncReadExt;
++
++        const CHILD: &str = "VIRTUAL_FS_TEST_READS_STDIN";
++        if std::env::var_os(CHILD).is_some() {
++            let runtime = tokio::runtime::Runtime::new().unwrap();
++            let read = runtime.block_on(async {
++                let mut stdin = super::Stdin::default();
++                let mut read = Vec::new();
++                loop {
++                    let mut byte = [0u8; 1];
++                    if stdin.read(&mut byte).await.unwrap() == 0 {
++                        break read;
++                    }
++                    read.push(byte[0]);
++                    // as `readv` does it after the first data: what is not there now is not waited for
++                    let _ = futures::FutureExt::now_or_never(stdin.read(&mut []));
++                }
++            });
++            assert_eq!(read, b"three bytes and more");
++            return;
++        }
++
++        let name = "host_fs::tests::an_empty_read_of_the_standard_input_does_not_end_it";
++        let mut child = Command::new(std::env::current_exe().unwrap())
++            .args(["--exact", name])
++            .env(CHILD, "1")
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .spawn()
++            .unwrap();
++        let mut input = child.stdin.take().unwrap();
++        input.write_all(b"three bytes and more").unwrap();
++        drop(input);
++        let output = child.wait_with_output().unwrap();
++        let said = String::from_utf8_lossy(&output.stdout);
++        assert!(output.status.success(), "{said}");
++        assert!(said.contains("1 passed"), "{said}");
++    }
++
+     /// Times are set on a folder and on a link itself, and a time that is not given stays.
+     #[cfg(unix)]
+     #[tokio::test]
