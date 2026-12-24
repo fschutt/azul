@@ -26,6 +26,7 @@ use azworkspace_core::{checks::Level, words::Words};
 use crate::{
     ws::Field,
     ws_actions::{self, Act, PathKind},
+    ws_lines::{Kind, Line},
 };
 
 /// The colour of a level: green, amber, red.
@@ -165,16 +166,36 @@ pub(crate) fn controls(children: Vec<Dom>) -> Dom {
         .with_children(DomVec::from_vec(children))
 }
 
+/// The mark of a line that is open: what was only begun has a grey one.
+#[must_use]
+pub(crate) fn line_dot(line: &Line) -> Dom {
+    match line.kind() {
+        Kind::Begun => grey_dot(),
+        Kind::Fine | Kind::Fault => named_dot(line.level),
+    }
+}
+
+/// The mark of a level with its name for a screen reader.
+fn named_dot(level: Level) -> Dom {
+    dot(level).with_accessibility_assign(azul::dom::AccessibilityInfo::named(s(&t(level_words(level))), azul::dom::AccessibilityRole::Graphic))
+}
+
 /// One line: a level's dot, what it says, and what stands at its end.
 #[must_use]
 pub(crate) fn line_row(id: &str, level: Level, source: &str, text: &str, end: Vec<Dom>) -> Dom {
+    marked_row(id, named_dot(level), source, text, end)
+}
+
+/// One line with its mark, what it says, and what stands at its end.
+#[must_use]
+pub(crate) fn marked_row(id: &str, mark: Dom, source: &str, text: &str, end: Vec<Dom>) -> Dom {
     let mut words = vec![];
     if !source.is_empty() {
         words.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(source)));
     }
     words.push(plain(text));
     let mut children = vec![
-        dot(level).with_accessibility_assign(azul::dom::AccessibilityInfo::named(s(&t(level_words(level))), azul::dom::AccessibilityRole::Graphic)),
+        mark,
         pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", words),
     ];
     children.extend(end);

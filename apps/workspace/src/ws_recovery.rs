@@ -1,7 +1,7 @@
 //! The recovery code of the workspace ([`azworkspace_core::recovery`]) in the window: the sheet that shows a new code and asks for it again, the
 //! copies of the keys that go beside the workspace, and the way back with the code.
 //!
-//! While no code was written down, one line at the foot of the sidebar says so. The code is shown once and kept nowhere.
+//! While no code was written down, a line at the foot of the window says so. The code is shown once and kept nowhere.
 
 use std::{
     path::PathBuf,
@@ -19,7 +19,7 @@ use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
     accounts_here::AccountsHere,
     admin_model::Workspace,
-    checks::Fix,
+    checks::{Fix, Level},
     key_store::KeyStore,
     recovery::{self, CopyKey, RecoveryFile},
     recovery_copy::{Back, CopyFile, Shared, Unpacked, ENDING},
@@ -33,7 +33,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect, PathKind},
     ws_jobs::{Next, WsJob},
-    ws_lines::{Line, Place},
+    ws_lines::{CodeNeed, Line, Place},
     ws_look::{button, controls, dot, field, path_field, plain, primary, say},
 };
 
@@ -609,12 +609,18 @@ pub(crate) enum RecoveryAct {
 }
 
 impl Ws {
-    /// The line at the foot of the sidebar (a key): there is no recovery code yet, or the file that belongs to it is damaged or older than the code.
-    pub(crate) fn recovery_line(&self) -> Option<&'static str> {
+    /// Whether a recovery code has to be made: there is none yet, or the file that belongs to it is damaged or older than the code.
+    pub(crate) fn code_need(&self) -> Option<CodeNeed> {
         if !self.has_sign_in() || !self.login.signed_in() || self.recovery.is_made != Some(false) {
             return None;
         }
-        Some(if self.recovery.is_there { "azworkspace-recovery-dead" } else { "azworkspace-recovery-needed" })
+        Some(if self.recovery.is_there { CodeNeed::Dead } else { CodeNeed::Missing })
+    }
+
+    /// The line that says so, among the others that are open. While keys are in no backup, their line stands for both: its button makes the code first.
+    pub(crate) fn recovery_line(&self) -> Option<Line> {
+        let need = self.code_need().filter(|need| *need == CodeNeed::Dead || self.recovery.keys != KeysBackup::NotSaved)?;
+        Some(Line { id: "account:recovery".to_string(), level: Level::Warn, source: String::new(), words: Words::new(need.words()), fix: None, place: Place::Recovery(need) })
     }
 
     /// Looks whether the recovery file is the one of the account that is signed in, and of its newest code as far as that is known.
@@ -698,7 +704,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
 pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     match ws.recovery.keys {
         KeysBackup::NotSaved if ws.has_sign_in() && ws.login.signed_in() => {
-            vec![Line { id: "keys:backup".to_string(), level: azworkspace_core::checks::Level::Warn, source: String::new(), words: Words::new("azworkspace-line-keys-backup"), fix: Some(Fix::SaveBackup), place: Place::Backup }]
+            vec![Line { id: "keys:backup".to_string(), level: Level::Warn, source: String::new(), words: Words::new("azworkspace-line-keys-backup"), fix: Some(Fix::SaveBackup), place: Place::Backup }]
         }
         KeysBackup::NotSaved | KeysBackup::NoKeys | KeysBackup::Saved => Vec::new(),
     }
@@ -758,9 +764,9 @@ pub(crate) fn closed(ws: &mut Ws) {
 /// The code on the page of the settings: whether there is one, and the button for a new one.
 pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let is_made = ws.recovery.is_made == Some(true);
-    let state = if is_made { "azworkspace-recovery-there" } else { ws.recovery_line().unwrap_or("azworkspace-recovery-needed") };
+    let state = if is_made { "azworkspace-recovery-there" } else { ws.code_need().unwrap_or(CodeNeed::Missing).words() };
     let label = if ws.recovery.is_there { "azworkspace-recovery-new" } else { "azworkspace-recovery-make" };
-    let level = if is_made { azworkspace_core::checks::Level::Ok } else { azworkspace_core::checks::Level::Warn };
+    let level = if is_made { Level::Ok } else { Level::Warn };
     let mut row = vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t(state)))];
     if is_made {
         row.push(button(app, "azworkspace-copy-save", "workspace-copy-open", Act::Recovery(RecoveryAct::OpenCopy)));
@@ -772,7 +778,7 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         rows.push(pieces::flex_row(
             "gap: 10px; align-items: center;",
             vec![
-                dot(azworkspace_core::checks::Level::Warn),
+                dot(Level::Warn),
                 pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(said)),
                 button(app, "azworkspace-recovery-copy-rest", "workspace-recovery-rest", Act::Recovery(RecoveryAct::CopyRest)),
             ],

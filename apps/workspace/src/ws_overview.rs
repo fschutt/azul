@@ -20,8 +20,8 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_guide::{self, Has, Step},
-    ws_lines::{self, fix_label, Line, Tile},
-    ws_look::{self, button, choice, choice_box, controls, dot, frame_page, heading, idle_button, line_row, muted, primary},
+    ws_lines::{self, Kind, Line, Tile},
+    ws_look::{self, button, choice, choice_box, controls, dot, frame_page, heading, idle_button, muted, primary},
     Manager,
 };
 
@@ -46,7 +46,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
     // without a server and a domain there is nothing to look at, and nothing is fine yet
-    let empty = count == 0 && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
+    let empty = lines.iter().all(|line| line.kind() != Kind::Fault) && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
     // what this person may not do is not offered
     let left: Vec<Step> = ws_guide::left(ws.workspace.who, &Has::of(ws)).into_iter().filter(|step| crate::ws_rights::refused(ws, &Act::Start(*step)).is_none()).collect();
     let mut children = Vec::new();
@@ -182,11 +182,11 @@ fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
 fn look_row(app: &RefAny, line: &Line) -> Dom {
     let text = ws_look::say(&line.words);
     let id = format!("workspace-line-{}", line.id.replace(':', "-"));
-    let label = line.fix.and_then(fix_label).unwrap_or("azworkspace-look");
+    let label = line.button();
     let main = if line.level == Level::Fail && line.fix.is_some() {
         primary(app, label, &format!("{id}-fix"), Act::Fix(line.id.clone()))
     } else {
         button(app, label, &format!("{id}-fix"), Act::Fix(line.id.clone()))
     };
-    line_row(&id, line.level, &line.source, &text, vec![controls(vec![main])])
+    ws_look::marked_row(&id, ws_look::line_dot(line), &line.source, &text, vec![controls(vec![main])])
 }

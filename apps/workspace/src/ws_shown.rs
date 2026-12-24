@@ -96,7 +96,7 @@ const fn view_of(place: &Place) -> Option<View> {
         Place::Fleet => Some(View::Fleet),
         Place::Domain(_) => Some(View::Names),
         Place::Runners => Some(View::Runners),
-        Place::Server(_) | Place::Mail | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup => None,
+        Place::Server(_) | Place::Mail | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => None,
     }
 }
 

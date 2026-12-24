@@ -537,11 +537,10 @@ azworkspace-keys-waiting = Die gespeicherten Schlüssel sind noch nicht gelesen.
 azworkspace-keys-read = Gespeicherte Schlüssel lesen
 azworkspace-close = Schließen
 azworkspace-cancel = Abbrechen
-azworkspace-look = Ansehen
 azworkspace-check-now = Jetzt prüfen
-azworkspace-level-ok = In Ordnung
+azworkspace-level-ok = OK
 azworkspace-level-warn = Warnung
-azworkspace-level-fail = Aktion erforderlich
+azworkspace-level-fail = Fehler
 azworkspace-busy-who = DNS-Anbieter wird gesucht
 azworkspace-busy-names = DNS-Einträge werden geprüft
 azworkspace-busy-link = Anbieter wird geöffnet
@@ -563,21 +562,13 @@ azworkspace-ago-hours = { $count ->
 }
 
 ## The status line and the Overview
-azworkspace-status-label = Hinweise
-azworkspace-status-fine = Alles in Ordnung
-azworkspace-status-look = { $count ->
-    [one] 1 Hinweis
-   *[other] { $count } Hinweise
-}
-azworkspace-overview-fine = Alles in Ordnung
+azworkspace-overview-fine = Keine Probleme gefunden
 azworkspace-overview-look = { $count ->
-    [one] 1 Hinweis
-   *[other] { $count } Hinweise
+    [one] 1 offener Punkt
+   *[other] { $count } offene Punkte
 }
-azworkspace-overview-checked = Server geprüft
-azworkspace-overview-not-checked = Noch nicht geprüft. Auf „Jetzt prüfen“ klicken, um die Einrichtung anzusehen.
-azworkspace-overview-things = Handlungsbedarf
-azworkspace-overview-nothing = Alles in Ordnung
+azworkspace-overview-things = Offene Punkte
+azworkspace-overview-nothing = Keine Probleme mit E-Mail gefunden
 azworkspace-tile-servers = { $count ->
     [0] Noch kein Server
     [one] Ein Server
@@ -588,24 +579,25 @@ azworkspace-tile-domains = { $count ->
     [one] Eine Domain
    *[other] { $count } Domains
 }
-azworkspace-tile-mail-not-set = Noch nicht eingerichtet
+azworkspace-tile-mail-not-set = Nicht eingerichtet
 azworkspace-tile-mail-setting-up = Wird eingerichtet
 azworkspace-tile-mail-works = { $count ->
     [one] Funktioniert, eine Person
    *[other] Funktioniert, { $count } Personen
 }
-azworkspace-tile-mail-trouble = Aktion erforderlich
+azworkspace-tile-mail-trouble = Der Mailserver hat einen Fehler
 azworkspace-tile-updates = { $count ->
     [one] Ein Update
    *[other] { $count } Updates
 }
 azworkspace-tile-updates-none = Auf dem neuesten Stand
-azworkspace-mail-state-not-set = Mail ist noch nicht eingerichtet.
+azworkspace-mail-state-not-set = Mail ist nicht eingerichtet
 azworkspace-mail-state-setting-up = Mail wird eingerichtet
 azworkspace-mail-state-works = Mail funktioniert
-azworkspace-mail-state-trouble = Mail: Aktion erforderlich
+azworkspace-mail-state-trouble = Der Mailserver hat einen Fehler
 azworkspace-line-no-mail-server = Die DNS-Einträge haben noch keinen Mailserver, auf den sie zeigen.
 azworkspace-line-install-open = Der Mailserver ist noch nicht installiert.
+azworkspace-line-install-continue = Einrichtung fortsetzen
 azworkspace-line-dns-missing = { $count ->
     [one] Ein DNS-Eintrag fehlt oder ist falsch.
    *[other] { $count } DNS-Einträge fehlen oder sind falsch.
@@ -623,6 +615,20 @@ azworkspace-line-keys-backup = Die Schlüssel Ihrer Server und Websites liegen n
 azworkspace-line-updates = { $count ->
     [one] Eine App hat ein Update.
    *[other] { $count } Apps haben ein Update.
+}
+azworkspace-open-server = Server öffnen
+azworkspace-open-domain = Domain öffnen
+azworkspace-open-mail = Mail öffnen
+azworkspace-open-website = Website öffnen
+azworkspace-open-network = Netzwerk öffnen
+azworkspace-open-people = Personen öffnen
+azworkspace-open-runners = Runner öffnen
+azworkspace-open-updates = Updates anzeigen
+azworkspace-open-versions = Versionen anzeigen
+azworkspace-open-alerts = Warnungen anzeigen
+azworkspace-foot-bell = { $count ->
+    [one] Offenen Punkt anzeigen
+   *[other] { $count } offene Punkte anzeigen
 }
 azworkspace-fix-restart = Neu starten
 azworkspace-fix-open-ports = Ports öffnen
@@ -3883,7 +3889,7 @@ azworkspace-own-yes = Ja, er gehört mir
 azworkspace-own-yes-as = Ja, ich bin { $address }
 azworkspace-own-taken = Dieser Arbeitsbereich gehört schon jemandem.
 azworkspace-recovery-title = Wiederherstellungscode
-azworkspace-recovery-needed = Noch kein Wiederherstellungscode
+azworkspace-recovery-needed = Kein Wiederherstellungscode
 azworkspace-recovery-there = Aufgeschrieben
 azworkspace-recovery-make = Code erstellen
 azworkspace-recovery-new = Code ersetzen
@@ -3893,7 +3899,7 @@ azworkspace-recovery-rest = { $count ->
 }
 azworkspace-recovery-copy-rest = Schlüssel aufnehmen
 azworkspace-recovery-what = Mit diesem Code und einer Kopie dieses Ordners können Sie den Arbeitsbereich und seine Schlüssel auf einem anderen Computer wiederherstellen. Schreiben Sie den Code jetzt auf: Er wird nicht noch einmal gezeigt.
-azworkspace-recovery-dead = Wiederherstellungscode nicht mehr gültig
+azworkspace-recovery-dead = Der Wiederherstellungscode gilt nicht mehr
 azworkspace-recovery-files = Diese Zugänge sind Dateien, der Code bringt sie nicht zurück: { $files }
 azworkspace-recovery-left = Der Code gilt ab jetzt. Diese Schlüssel sind nicht auf diesem Computer, nur der ältere Code öffnet sie: { $keys }. Die ältere Datei ist { $file }.
 azworkspace-recovery-not-back = Diese Schlüssel kamen nicht zurück: { $keys }. Sie sind beschädigt, oder dieser Computer hat andere unter denselben Namen.

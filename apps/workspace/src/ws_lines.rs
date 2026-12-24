@@ -35,6 +35,35 @@ pub(crate) enum Place {
     Network(String),
     /// The backup of the workspace and its keys: the sheet of the recovery code.
     Backup,
+    /// The recovery code of the account that is signed in.
+    Recovery(CodeNeed),
+}
+
+/// Why a recovery code has to be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeNeed {
+    /// There is none yet.
+    Missing,
+    /// The file that belongs to it is damaged, of another account, or older than the code.
+    Dead,
+}
+
+impl CodeNeed {
+    /// The key of what is wrong.
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            CodeNeed::Missing => "azworkspace-recovery-needed",
+            CodeNeed::Dead => "azworkspace-recovery-dead",
+        }
+    }
+
+    /// The key of the button that settles it.
+    pub(crate) const fn button(self) -> &'static str {
+        match self {
+            CodeNeed::Missing => "azworkspace-recovery-make",
+            CodeNeed::Dead => "azworkspace-recovery-new",
+        }
+    }
 }
 
 impl Place {
@@ -50,6 +79,7 @@ impl Place {
             Place::People => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
+            Place::Recovery(_) => Section::Settings,
         }
     }
 
@@ -57,7 +87,7 @@ impl Place {
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
             Place::Server(_) | Place::Versions | Place::Domain(_) | Place::Mail => true,
-            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup => false,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) => false,
         }
     }
 }
@@ -73,6 +103,55 @@ pub(crate) struct Line {
     pub(crate) words: Words,
     pub(crate) fix: Option<Fix>,
     pub(crate) place: Place,
+}
+
+impl Line {
+    /// The key of the words on the button of this line: what its repair does, else what the button opens.
+    pub(crate) fn button(&self) -> &'static str {
+        if self.kind() == Kind::Begun && self.fix == Some(Fix::InstallAgain) {
+            return "azworkspace-line-install-continue";
+        }
+        self.fix.and_then(fix_label).unwrap_or(match &self.place {
+            Place::Server(_) => "azworkspace-open-server",
+            Place::Domain(_) => "azworkspace-open-domain",
+            Place::Mail => "azworkspace-open-mail",
+            Place::Updates | Place::Fleet => "azworkspace-open-updates",
+            Place::Page(_) => "azworkspace-open-website",
+            Place::Alerts => "azworkspace-open-alerts",
+            Place::Versions => "azworkspace-open-versions",
+            Place::Runners => "azworkspace-open-runners",
+            Place::People => "azworkspace-open-people",
+            Place::Network(_) => "azworkspace-open-network",
+            Place::Backup => "azworkspace-copy-save",
+            Place::Recovery(need) => need.button(),
+        })
+    }
+
+    /// What comes first: the worst, and a fault before something that was only begun.
+    pub(crate) fn rank(&self) -> (Level, bool) {
+        (self.level, self.kind() == Kind::Fault)
+    }
+
+    /// Whether something is wrong, or only not finished.
+    pub(crate) fn kind(&self) -> Kind {
+        let is_begun = matches!(self.place, Place::Updates | Place::Fleet | Place::Backup | Place::Recovery(CodeNeed::Missing))
+            || self.id.starts_with("person:")
+            || ["not-looked", "install", "server", "waiting"].iter().any(|end| self.id.rsplit(':').next() == Some(*end));
+        match self.level {
+            Level::Ok => Kind::Fine,
+            Level::Warn if is_begun => Kind::Begun,
+            Level::Warn | Level::Fail => Kind::Fault,
+        }
+    }
+}
+
+/// What a line is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Fine,
+    /// A step of the setup that was not made or not finished: open, and no fault. It has no warning colour and marks no section.
+    Begun,
+    Fault,
 }
 
 /// The key of the words on a fix's button; none for a fix only the server's company can make.
@@ -257,10 +336,10 @@ pub(crate) fn lines(workspace: &Workspace, updates_ready: usize) -> Vec<Line> {
     out
 }
 
-/// The worst level of each section's lines, in the order of `ws_nav::SECTIONS`.
+/// The worst level of each section's lines, in the order of `ws_nav::SECTIONS`. What was only begun marks none.
 pub(crate) fn section_levels(lines: &[Line]) -> [Level; SECTION_COUNT] {
     let mut levels = [Level::Ok; SECTION_COUNT];
-    for line in lines {
+    for line in lines.iter().filter(|line| line.kind() == Kind::Fault) {
         if let Some(i) = Section::all().position(|s| s == line.place.section()) {
             levels[i] = levels[i].max(line.level);
         }
@@ -419,8 +498,8 @@ impl Tile {
 /// The cards of the Overview: one per section that holds things to count, in the order of the sidebar.
 pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize, servers_outdated: Option<usize>) -> Vec<Tile> {
     let updates = updates_ready + servers_outdated.unwrap_or(0);
-    let levels = section_levels(lines);
-    let level = |s: Section| Section::all().position(|x| x == s).map_or(Level::Ok, |i| levels[i]);
+    // also what was only begun: a server that is not installed yet has no green light
+    let level = |s: Section| lines.iter().filter(|line| line.place.section() == s).map(|line| line.level).max().unwrap_or(Level::Ok);
     vec![
         Tile { section: Section::Domains, words: "azworkspace-tile-domains", count: workspace.domains.len(), level: level(Section::Domains) },
         Tile {

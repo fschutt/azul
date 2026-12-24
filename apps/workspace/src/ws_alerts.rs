@@ -29,7 +29,7 @@ use crate::{
     ws_alert_words::{self as words, condition, moment, sentence, severity_key, since, tell_key, until},
     ws_commands::{bare_switch, choice, row_dots, with_menu},
     ws_graphs::rule_name,
-    ws_lines::{fix_label, Line, Place},
+    ws_lines::{fix_label, Kind, Line, Place},
     ws_look::{button, card, frame_page, heading, level_colour, muted, plain, pressable, say},
     ws_monitor::{self, HowLong, MonitorAct, Pane, Part},
     Manager,
@@ -88,21 +88,12 @@ struct Fault {
     cause: Cause,
 }
 
-/// Whether a line of a look is a fault. What was only not finished stands on the Overview, under what is left to do.
-fn is_fault(line: &Line) -> bool {
-    let is_open_point = matches!(line.place, Place::Updates | Place::Fleet | Place::Backup) || ["not-looked", "install", "server", "waiting"].iter().any(|end| line.id.ends_with(&format!(":{end}"))) || line.id.starts_with("person:");
-    match line.level {
-        Level::Ok => false,
-        Level::Warn => !is_open_point,
-        Level::Fail => true,
-    }
-}
-
-/// Everything that is wrong now, the worst first. `lines` is the one list of the window.
+/// Everything that is wrong now, the worst first. `lines` is the one list of the window. What was only not finished (`Kind::Begun`) stands on the
+/// Overview, under what is left to do.
 fn faults(ws: &Ws, lines: &[Line]) -> Vec<Fault> {
     let incidents = ws_monitor::incidents(ws);
     let of_rules = incidents.iter().map(|incident| of_incident(ws, incident));
-    let found = lines.iter().filter(|line| !line.id.starts_with("alert:") && is_fault(line)).map(|line| Fault {
+    let found = lines.iter().filter(|line| !line.id.starts_with("alert:") && line.kind() == Kind::Fault).map(|line| Fault {
         id: slug(&line.id),
         severity: match line.level {
             Level::Ok => Severity::Note,

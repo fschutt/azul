@@ -22,15 +22,24 @@ everything until it is pressed again (`ws_shown.rs`).
 
 ## The page, top to bottom
 
-1. **Status line.** A dot, one sentence ("Everything is fine." or "3 things to look at"),
-   and Check now. A workspace with nothing in it has none.
+1. **State.** A dot, "No problems found" or the number of open points, and Check now. A workspace
+   with nothing in it has none.
 2. **Begun.** A card per flow that was left in the middle, with Continue.
 3. **What do you want to do?** One big row per thing the workspace does not have yet. The row
    starts it.
 4. **Cards.** One per section with something in it. A card is a title, one status or number
    with its dot, and Open.
-5. **Things to look at.** The lines that need a look, each with the button that deals with
-   it. No lines, no heading.
+5. **Open points.** Each says the thing itself ("web-1: The mail server is not installed yet."),
+   with the button that settles it. No points, no heading.
+
+## The foot of the window
+
+The foot (`ws_foot.rs`) is the one place outside the Overview and the alerts that says what is
+open. One fault: its own words with its button. Several: the bell with the number, the worst
+fault and its button; the bell opens their list. No fault, but a setup that is not finished: its
+next step, without a number. Nothing open and nothing running: no foot. The sidebar repeats none
+of it; it only marks the section of a fault. No sentence that counts or hints ("needs attention",
+"3 things to look at"): it says nothing of the thing.
 
 No subtitles, no explanations. A string is a label.
 

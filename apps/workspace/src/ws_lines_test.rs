@@ -103,7 +103,8 @@ fn the_levels_of_the_sections_follow_where_the_lines_belong() {
     let found = lines(&ws, 1);
     let levels = section_levels(&found);
     // Overview, Domains, Mail, Pages, People, Databases, Servers, Runners, Updates, Settings
-    assert_eq!(levels, [Level::Ok, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Warn, Level::Ok]);
+    // an update that is ready is no fault: its section has no mark
+    assert_eq!(levels, [Level::Ok, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Ok]);
 }
 
 #[test]

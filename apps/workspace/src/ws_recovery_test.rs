@@ -81,7 +81,7 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     let (mac, dir) = (Computer::new(), TempDir::new("recovery-back"));
     let mut ws = anna(&mac, &dir);
     let before = ws.login.signed_in_id().unwrap().to_string();
-    assert_eq!(ws.recovery_line(), Some("azworkspace-recovery-needed"));
+    assert_eq!(ws.code_need(), Some(CodeNeed::Missing));
     let code = write_down(&mut ws);
     assert!(ws.recovery_line().is_none());
     // a key that is made after the code was written down is copied too, and one that goes is forgotten
@@ -218,10 +218,15 @@ fn a_code_that_was_not_typed_again_is_none() {
     assert!(ws.recovery.problem.is_some() && ws.recovery_line().is_some() && !dir.path().join(recovery::FILE).exists());
     press(&mut ws, Act::CloseSheet);
     assert!(ws.recovery.code.is_none() && ws.drafts.recovery_code.is_empty());
-    let plan = crate::ws_frame::sidebar_plan(&ws, &ws.lines());
-    assert_eq!(plan.help, "azworkspace-recovery-needed");
+    let is_code = |line: &Line| line.place == Place::Recovery(CodeNeed::Missing);
+    let line = ws.lines().into_iter().find(is_code).expect("the foot says that there is no code");
+    assert_eq!((line.words.key.as_str(), line.button()), ("azworkspace-recovery-needed", "azworkspace-recovery-make"));
+    // its button opens the sheet of the code
+    press(&mut ws, Act::Fix(line.id));
+    assert_eq!(ws.sheet, Sheet::Recovery);
+    press(&mut ws, Act::CloseSheet);
     write_down(&mut ws);
-    assert!(crate::ws_frame::sidebar_plan(&ws, &ws.lines()).help.is_empty());
+    assert!(!ws.lines().iter().any(is_code));
     // after a restart too, and before the key is proven
     drop(ws);
     let ws = mac.start(&dir);
@@ -368,11 +373,11 @@ fn an_older_file_is_not_taken_for_the_newest() {
     ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
     assert!(!recovery::load(dir.path()).unwrap().unwrap().has(SHARED, "azlin-workspace-ssh-web-1"));
     ws.look_recovery();
-    assert_eq!(ws.recovery_line(), Some("azworkspace-recovery-dead"));
+    assert_eq!(ws.code_need(), Some(CodeNeed::Dead));
     // a damaged one is told of too, and a new code gets him out
     std::fs::write(dir.path().join(recovery::FILE), "{").unwrap();
     ws.look_recovery();
-    assert_eq!(ws.recovery_line(), Some("azworkspace-recovery-dead"));
+    assert_eq!(ws.code_need(), Some(CodeNeed::Dead));
     write_down(&mut ws);
     assert!(ws.recovery_line().is_none());
 }

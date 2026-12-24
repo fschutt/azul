@@ -1372,14 +1372,17 @@ impl Ws {
         self.services.for_key(self.workspace.server(server).and_then(|s| s.key.as_ref()))
     }
 
-    /// The lines to look at now: what is wrong by the rules and what the looks found, each thing once.
+    /// The lines to look at now, the worst first: what is wrong by the rules and what the looks found, each thing once.
     pub(crate) fn lines(&self) -> Vec<Line> {
-        crate::ws_monitor::with_alerts(self, self.found_lines())
+        let mut lines = crate::ws_monitor::with_alerts(self, self.found_lines());
+        lines.sort_by_key(|line| std::cmp::Reverse(line.rank()));
+        lines
     }
 
     /// The lines of the looks alone, also what an alert says too or what is silenced.
     pub(crate) fn found_lines(&self) -> Vec<Line> {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        lines.extend(self.recovery_line());
         lines.extend(crate::ws_versions::lines(self));
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_host_pages::lines(self));

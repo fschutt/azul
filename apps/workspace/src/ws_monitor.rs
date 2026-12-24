@@ -1033,7 +1033,7 @@ fn go(ws: &mut Ws, place: &Place) {
         Place::Alerts => ws.open_view(Section::Overview, View::Alerts),
         Place::Runners => ws.open_view(Section::Runners, View::Runners),
         Place::Versions => ws.open_view(Section::Servers, View::Versions),
-        Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup => {}
+        Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => {}
     }
 }
 
