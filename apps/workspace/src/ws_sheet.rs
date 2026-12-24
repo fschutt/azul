@@ -40,7 +40,6 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Mail(sheet) => Some(crate::ws_mail_work::sheet(ws, app, sheet)),
         Sheet::Vm(sheet) => Some(crate::ws_vm_sheets::sheet(ws, app, sheet)),
         Sheet::Drive(sheet) => Some(crate::ws_drive_ui::sheet(ws, app, *sheet)),
-        Sheet::Upgrade(sheet) => Some(crate::ws_upgrade_sheets::sheet(ws, app, sheet)),
         Sheet::Buy(sheet) => Some(crate::ws_buy_sheets::sheet(ws, app, sheet)),
         Sheet::Secrets(sheet) => Some(crate::ws_secret_sheets::sheet(ws, app, sheet)),
         Sheet::Ssh(sheet) => Some(crate::ws_sshkeys_ui::sheet(ws, app, sheet)),

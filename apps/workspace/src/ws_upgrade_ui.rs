@@ -1,10 +1,9 @@
-//! What the upgrade of the mail server looks like: the card on the Versions tab of a server, and
-//! the sheet that lies over the tab. One content for both forms: a phone draws the sheet as a
-//! bottom sheet, a desktop as a dialog.
+//! What the upgrade of the mail server looks like: the card on the Versions tab of a server, and the
+//! pages of the flow, in the frame that every flow has (`ws_flow`).
 //!
-//! The sheet has one page for each step of `ws_upgrade::Step`: the look at the server, the list of
-//! what was found with the check of the room, the page that says what changes (the one button that
-//! starts the work is on it), the steps while the work runs, the way it ended, and the pages of
+//! There is one page for each step of `ws_upgrade::Step`: the look at the server, the list of
+//! what was found with the check of the room, the page that says what changes (its main button is the
+//! one that starts the work), the steps while the work runs, the way it ended, and the pages of
 //! the cases that go wrong: a look that failed, a connection that broke, an upgrade that was begun
 //! and not ended (continue it, or go back).
 
@@ -23,33 +22,69 @@ use azworkspace_core::{
 use crate::{
     ws::Ws,
     ws_actions::Act,
+    ws_flow::{self, Flow, FlowPage, Main, Press},
     ws_group_sheets::said,
-    ws_look::{self, button, controls, danger, grey_dot, heading, idle_button, line_row, muted, plain, primary, say},
+    ws_look::{self, button, controls, grey_dot, heading, line_row, muted, plain, primary, say},
     ws_runners_ui::switch,
     ws_upgrade::{act, Mark, Plan, Step, UpAct, UpUi},
 };
 
-/// The sheets of the upgrade.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UpSheet {
-    /// The look, the list, the page that says what changes, the steps, the end.
-    Run,
-}
+/// The steps of the flow, by the keys of their names.
+static STEPS: [&str; 4] = ["azworkspace-upgrade-look-server", "azworkspace-upgrade-page-changes", "azworkspace-upgrade-page-work", "azworkspace-upgrade-page-result"];
 
-/// The name of a sheet for the state op.
-pub(crate) fn name(sheet: &UpSheet) -> &'static str {
-    match sheet {
-        UpSheet::Run => "upgrade",
+/// The step of the flow that a page belongs to.
+const fn step_of(step: &Step) -> usize {
+    match step {
+        Step::Idle | Step::Looking | Step::Listed | Step::Failed(_) => 0,
+        Step::Confirm(_) => 1,
+        Step::Running(_) => 2,
+        Step::Ended(_) | Step::Lost(_) => 3,
     }
 }
 
 /// The steps an upgrade goes through, in order. The way back comes after one that failed.
 static UPGRADE_STEPS: [UpStep; 8] = [UpStep::Preflight, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::Open];
 
-/// The title (a key) and the content of a sheet.
-pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &UpSheet) -> (&'static str, Dom) {
-    match sheet {
-        UpSheet::Run => ("azworkspace-upgrade-title", body(ws, app)),
+fn press(a: UpAct) -> Press {
+    Press::Act(Box::new(act(a)))
+}
+
+/// The open page for the frame.
+pub(crate) fn flow_page(ws: &Ws, app: &RefAny) -> FlowPage {
+    let up = &ws.upgrade;
+    let back = match up.step {
+        Step::Confirm(_) => Some(press(UpAct::BackToList)),
+        Step::Idle | Step::Looking | Step::Listed | Step::Running(_) | Step::Ended(_) | Step::Failed(_) | Step::Lost(_) => None,
+    };
+    let cancel = match up.step {
+        // nothing was changed on the server, and nothing was typed
+        Step::Idle | Step::Looking | Step::Listed | Step::Confirm(_) | Step::Failed(_) => Some(ws_flow::cancel(Flow::Upgrade, false)),
+        // the card on the Versions tab says that an upgrade was begun
+        Step::Lost(_) => Some(ws_flow::cancel(Flow::Upgrade, false)),
+        // the work goes on, whatever the window shows
+        Step::Running(_) | Step::Ended(_) => None,
+    };
+    FlowPage { flow: Flow::Upgrade, steps: STEPS.iter().map(|key| t(key)).collect(), step: step_of(&up.step), page: content(ws, app), back, main: main(ws), cancel }
+}
+
+/// The main button of a page, or why it waits.
+fn main(ws: &Ws) -> Main {
+    const NEXT: &str = "azworkspace-button-next";
+    let up = &ws.upgrade;
+    let go = |label: &str, a: UpAct| Main::Go { label: t(label), press: press(a) };
+    let held = |label: &str, why: &str| Main::Held { label: t(label), why: t(why) };
+    match up.step {
+        Step::Idle | Step::Looking | Step::Running(_) => held(NEXT, "azworkspace-busy"),
+        Step::Listed if up.marker().is_some() => go("azworkspace-upgrade-resume", UpAct::Ask(Plan::Resume)),
+        Step::Listed if crate::ws_upgrade::can_start(up) => go(NEXT, UpAct::Ask(Plan::Upgrade)),
+        // a line is red: after it was mended the server is looked at again
+        Step::Listed | Step::Failed(_) => go("azworkspace-upgrade-look-again", UpAct::Look),
+        Step::Confirm(Plan::Upgrade) if up.notes_first && !up.ticked => held("azworkspace-upgrade-go", "azworkspace-upgrade-tick-first"),
+        Step::Confirm(Plan::Upgrade) => go("azworkspace-upgrade-go", UpAct::Go),
+        Step::Confirm(Plan::Resume) => go("azworkspace-upgrade-resume-go", UpAct::Go),
+        Step::Confirm(Plan::Back) => go("azworkspace-upgrade-back-go", UpAct::Go),
+        Step::Ended(_) => go("azworkspace-step-finish", UpAct::Close),
+        Step::Lost(_) => go("azworkspace-upgrade-look-server", UpAct::Look),
     }
 }
 
@@ -58,12 +93,13 @@ fn release_name(dir: &str) -> String {
     release_of_dir(dir).map_or_else(|| dir.to_string(), |release| release.stalwart)
 }
 
-/// The server of the sheet, with its address.
+/// The server that is upgraded, with its address.
 fn server_line(ws: &Ws, up: &UpUi) -> String {
     ws.workspace.server(&up.server).map_or_else(String::new, |server| format!("{}  ({})", server.name, server.host))
 }
 
-fn body(ws: &Ws, app: &RefAny) -> Dom {
+/// What the open page holds.
+fn content(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let up = &ws.upgrade;
     let mut children = vec![muted(&server_line(ws, up)).with_id("workspace-upgrade-server")];
     children.extend(said(ws));
@@ -72,22 +108,17 @@ fn body(ws: &Ws, app: &RefAny) -> Dom {
         Step::Looking => children.push(muted(&t("azworkspace-upgrade-looking")).with_id("workspace-upgrade-looking")),
         Step::Listed => children.extend(listed(app, up)),
         Step::Confirm(plan) => children.extend(confirm(app, ws, up, *plan)),
-        Step::Running(plan) => children.extend(running(app, up, *plan)),
-        Step::Ended(plan) => children.extend(ended(app, up, *plan)),
-        Step::Failed(words) => children.extend(failed(app, words)),
-        Step::Lost(words) => children.extend(lost(app, up, words)),
+        Step::Running(plan) => children.extend(running(up, *plan)),
+        Step::Ended(plan) => children.extend(ended(up, *plan)),
+        Step::Failed(words) => children.extend(failed(words)),
+        Step::Lost(words) => children.extend(lost(up, words)),
     }
-    pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children).with_id("workspace-upgrade-sheet")
-}
-
-/// The button that shuts the sheet.
-fn close(app: &RefAny, label: &str) -> Dom {
-    button(app, label, "workspace-upgrade-close", act(UpAct::Close))
+    children
 }
 
 // ---- the list ----
 
-/// What the look found, as lines, and the button to go on.
+/// What the look found, as lines.
 fn listed(app: &RefAny, up: &UpUi) -> Vec<Dom> {
     if let Some(marker) = up.marker() {
         return unfinished(app, marker);
@@ -96,12 +127,6 @@ fn listed(app: &RefAny, up: &UpUi) -> Vec<Dom> {
     for row in crate::ws_upgrade::rows(up) {
         out.push(line_row(&format!("workspace-upgrade-row-{}", row.id), row.level, "", &say(&row.words), Vec::new()));
     }
-    let mut buttons = Vec::new();
-    if crate::ws_upgrade::can_start(up) {
-        buttons.push(primary(app, "azworkspace-upgrade-continue", "workspace-upgrade-continue", act(UpAct::Ask(Plan::Upgrade))));
-    }
-    buttons.push(close(app, "azworkspace-close"));
-    out.push(controls(buttons));
     out
 }
 
@@ -119,18 +144,14 @@ fn stage_words(marker: &Marker) -> Words {
     })
 }
 
-/// An upgrade that was begun and not ended: where it stands, and the two ways on.
+/// An upgrade that was begun and not ended: where it stands, and the way back. The way on is the main button.
 fn unfinished(app: &RefAny, marker: &Marker) -> Vec<Dom> {
     let found = Words::new("azworkspace-upgrade-found").arg("from", release_name(&marker.from)).arg("to", release_name(&marker.to));
     let mut out = vec![line_row("workspace-upgrade-unfinished", Level::Warn, "", &say(&found), Vec::new()), plain(&say(&stage_words(marker)))];
     if let Some(backup) = &marker.backup {
         out.push(muted(&say(&Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup))).with_id("workspace-upgrade-backup"));
     }
-    out.push(controls(vec![
-        primary(app, "azworkspace-upgrade-resume", "workspace-upgrade-resume", act(UpAct::Ask(Plan::Resume))),
-        button(app, "azworkspace-upgrade-back", "workspace-upgrade-back", act(UpAct::Ask(Plan::Back))),
-        close(app, "azworkspace-close"),
-    ]));
+    out.push(controls(vec![button(app, "azworkspace-upgrade-back", "workspace-upgrade-back", act(UpAct::Ask(Plan::Back)))]));
     out
 }
 
@@ -145,11 +166,11 @@ fn change(index: usize, words: &Words) -> Dom {
     .with_id(format!("workspace-upgrade-change-{index}").as_str())
 }
 
-/// The page that says what changes, and the one button that starts the work.
+/// The page that says what changes. The main button starts the work.
 fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
     let mut out = Vec::new();
     let mut lines: Vec<Words> = Vec::new();
-    let go: Dom = match plan {
+    match plan {
         Plan::Upgrade => {
             let from = up.pre.as_ref().map(|pre| release_name(&pre.current)).unwrap_or_default();
             let to = up.target.as_ref().map(|target| target.stalwart.clone()).unwrap_or_default();
@@ -160,11 +181,6 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
             lines.push(Words::new("azworkspace-upgrade-change-backup").arg("path", &path));
             lines.push(Words::new("azworkspace-upgrade-change-rollback").arg("from", &from));
             lines.push(Words::new("azworkspace-upgrade-change-once"));
-            if up.notes_first && !up.ticked {
-                idle_button(app, "azworkspace-upgrade-go", "workspace-upgrade-go", act(UpAct::Go), "azworkspace-upgrade-tick-first")
-            } else {
-                primary(app, "azworkspace-upgrade-go", "workspace-upgrade-go", act(UpAct::Go))
-            }
         }
         Plan::Resume => {
             let marker = up.marker();
@@ -183,7 +199,6 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
                 lines.push(Words::new("azworkspace-upgrade-change-rollback").arg("from", &from));
             }
             lines.push(Words::new("azworkspace-upgrade-change-once"));
-            primary(app, "azworkspace-upgrade-resume-go", "workspace-upgrade-go", act(UpAct::Go))
         }
         Plan::Back => {
             let marker = up.marker();
@@ -196,9 +211,8 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
             lines.push(Words::new("azworkspace-upgrade-change-back-data"));
             lines.push(Words::new("azworkspace-upgrade-change-back-open"));
             lines.push(Words::new("azworkspace-upgrade-change-once"));
-            danger(app, "azworkspace-upgrade-back-go", "workspace-upgrade-go", act(UpAct::Go))
         }
-    };
+    }
     for (index, words) in lines.iter().enumerate() {
         out.push(change(index, words));
     }
@@ -211,7 +225,6 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
             out.push(switch(app, "workspace-upgrade-tick", &t("azworkspace-upgrade-tick"), up.ticked, act(UpAct::Tick), true));
         }
     }
-    out.push(controls(vec![button(app, "azworkspace-upgrade-cancel", "workspace-upgrade-cancel", act(UpAct::BackToList)), go]));
     out
 }
 
@@ -253,10 +266,9 @@ fn steps(up: &UpUi, plan: Plan, running: bool) -> Vec<Dom> {
     order.into_iter().map(|step| step_row(step, up.steps.iter().find(|(known, _)| *known == step).map(|(_, mark)| mark))).collect()
 }
 
-fn running(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
+fn running(up: &UpUi, plan: Plan) -> Vec<Dom> {
     let mut out = vec![plain(&t("azworkspace-upgrade-running-note")).with_id("workspace-upgrade-running")];
     out.extend(steps(up, plan, true));
-    out.push(controls(vec![close(app, "azworkspace-upgrade-hide")]));
     out
 }
 
@@ -279,7 +291,7 @@ fn finish_lines(finish: &Finish, plan: Plan) -> Vec<Words> {
 }
 
 /// How the work ended, in lines, and the steps under them.
-fn ended(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
+fn ended(up: &UpUi, plan: Plan) -> Vec<Dom> {
     let mut out = Vec::new();
     if let Some(finish) = &up.finish {
         let (first, why): (Level, Vec<&Words>) = match finish {
@@ -302,24 +314,18 @@ fn ended(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
         }
     }
     out.extend(steps(up, plan, false));
-    out.push(controls(vec![primary(app, "azworkspace-close", "workspace-upgrade-close", act(UpAct::Close))]));
     out
 }
 
 /// The look, or the first step, said no. Nothing was changed.
-fn failed(app: &RefAny, words: &Words) -> Vec<Dom> {
-    vec![
-        line_row("workspace-upgrade-failed", Level::Fail, "", &say(words), Vec::new()),
-        muted(&t("azworkspace-upgrade-nothing-changed")),
-        controls(vec![primary(app, "azworkspace-upgrade-look-again", "workspace-upgrade-look", act(UpAct::Look)), close(app, "azworkspace-close")]),
-    ]
+fn failed(words: &Words) -> Vec<Dom> {
+    vec![line_row("workspace-upgrade-failed", Level::Fail, "", &say(words), Vec::new()), muted(&t("azworkspace-upgrade-nothing-changed"))]
 }
 
 /// The connection broke after the first change.
-fn lost(app: &RefAny, up: &UpUi, words: &Words) -> Vec<Dom> {
+fn lost(up: &UpUi, words: &Words) -> Vec<Dom> {
     let mut out = vec![line_row("workspace-upgrade-lost", Level::Fail, "", &say(words), Vec::new()), plain(&t("azworkspace-upgrade-lost-note"))];
     out.extend(steps(up, Plan::Upgrade, false));
-    out.push(controls(vec![primary(app, "azworkspace-upgrade-look-server", "workspace-upgrade-look", act(UpAct::Look)), close(app, "azworkspace-close")]));
     out
 }
 
@@ -358,5 +364,5 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, server: &str, full: &UpgradeCard) -> D
 }
 
 #[cfg(test)]
-#[path = "ws_upgrade_sheets_test.rs"]
-mod ws_upgrade_sheets_test;
+#[path = "ws_upgrade_ui_test.rs"]
+mod ws_upgrade_ui_test;

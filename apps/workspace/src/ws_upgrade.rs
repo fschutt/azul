@@ -1,6 +1,6 @@
 //! The upgrade of the mail server, done from the Versions tab of the servers (design 9.10). The
 //! card of the tab (`ws_versions`) says that a newer version is out. This file is the state of the
-//! upgrade and what its buttons do; the sheet is `ws_upgrade_sheets`; the steps themselves, each one
+//! upgrade and what its buttons do; the pages of the flow are in `ws_upgrade_ui`; the steps themselves, each one
 //! a script on the server, are `azworkspace_core::upgrade_run`.
 //!
 //! **What the buttons never do.**
@@ -31,11 +31,11 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Services, Sheet, Ws},
+    ws::{Services, Ws},
     ws_actions::{work, Act, Effect},
+    ws_flow::Flow,
     ws_jobs::{self, Next, WsJob},
     ws_sign_out::Kind,
-    ws_upgrade_sheets::UpSheet,
 };
 
 /// What an upgrade does: the upgrade itself, the rest of one that was begun, or the way back.
@@ -65,7 +65,7 @@ pub(crate) enum Mark {
     Failed(Words),
 }
 
-/// Where the sheet is.
+/// Where the flow is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Step {
     /// Nothing is open.
@@ -103,10 +103,10 @@ impl Step {
     }
 }
 
-/// What the upgrade sheet knows.
+/// What the flow knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UpUi {
-    /// The id of the server the sheet is about.
+    /// The id of the server that is upgraded.
     pub(crate) server: String,
     pub(crate) step: Step,
     /// What the look found.
@@ -130,7 +130,7 @@ impl UpUi {
         self.server == server && matches!(self.step, Step::Running(_))
     }
 
-    /// The marker the look found on the server of the sheet.
+    /// The marker the look found on the server.
     pub(crate) fn marker(&self) -> Option<&Marker> {
         self.pre.as_ref().and_then(|pre| pre.marker.as_ref())
     }
@@ -139,9 +139,9 @@ impl UpUi {
 /// A button of the upgrade.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UpAct {
-    /// "Upgrade" or "Look at the server" on the card of a server: the sheet opens and looks.
+    /// "Upgrade" or "Look at the server" on the card of a server: the flow opens and looks.
     Open(String),
-    /// The sheet of an upgrade that runs opens again.
+    /// The upgrade that runs is shown again.
     Show,
     /// "Look again".
     Look,
@@ -153,7 +153,7 @@ pub(crate) enum UpAct {
     Go,
     /// From the step that says what changes back to the list.
     BackToList,
-    /// The sheet shuts.
+    /// The flow is done with.
     Close,
 }
 
@@ -375,7 +375,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: UpAct, out: &mut Vec<Effect>) {
         UpAct::Open(server) => open(ws, &server, out),
         UpAct::Show => {
             if ws.upgrade.step != Step::Idle {
-                ws.sheet = Sheet::Upgrade(UpSheet::Run);
+                ws.flows.open(Flow::Upgrade);
             }
         }
         UpAct::Look => {
@@ -397,19 +397,27 @@ pub(crate) fn reduce(ws: &mut Ws, act: UpAct, out: &mut Vec<Effect>) {
             }
         }
         UpAct::Close => {
-            ws.sheet = Sheet::None;
-            if !matches!(ws.upgrade.step, Step::Running(_)) {
-                ws.upgrade.step = Step::Idle;
+            // an upgrade that runs is not ended by a press: the flow stays begun
+            if matches!(ws.upgrade.step, Step::Running(_)) {
+                ws.flows.hide();
+            } else {
+                leave(ws);
+                ws.flows.end(Flow::Upgrade);
             }
         }
     }
 }
 
-/// The sheet opens and the server is looked at.
+/// The flow is left: what the look found goes. The servers where an upgrade was begun stay known.
+pub(crate) fn leave(ws: &mut Ws) {
+    ws.upgrade.step = Step::Idle;
+}
+
+/// The flow opens and the server is looked at.
 fn open(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
     if matches!(ws.upgrade.step, Step::Running(_)) {
         // one upgrade at a time: the one that runs is shown
-        ws.sheet = Sheet::Upgrade(UpSheet::Run);
+        ws.flows.open(Flow::Upgrade);
         return;
     }
     let ready = ws.workspace.server(server).is_some_and(|entry| entry.host_key.is_some());
@@ -420,7 +428,7 @@ fn open(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
     let notes_first = card_of(ws, server).is_some_and(|card| card.needs_tick);
     let pending = std::mem::take(&mut ws.upgrade.pending);
     ws.upgrade = UpUi { server: server.to_string(), step: Step::Looking, notes_first, pending, ..UpUi::default() };
-    ws.sheet = Sheet::Upgrade(UpSheet::Run);
+    ws.flows.open(Flow::Upgrade);
     let job = WsJob::Upgrade(Box::new(Job::Look { server: server.to_string(), target, services: ws.services_for(server) }));
     work(ws, "azworkspace-upgrade-busy-look", job, out);
 }

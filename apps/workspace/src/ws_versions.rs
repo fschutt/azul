@@ -116,7 +116,7 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
                 // certificate; it keeps no record of that request yet
                 let full = upgrade::card(&refresh_of(&ws.releases), &ws.services.approved, Some(facts), now, false);
                 parts.push(mail_card(app, id, &full, ws.releases.last.as_ref()));
-                parts.push(crate::ws_upgrade_sheets::card(ws, app, id, &full));
+                parts.push(crate::ws_upgrade_ui::card(ws, app, id, &full));
                 if !full.programs.is_empty() {
                     parts.push(lines_card(id, "sync", "azworkspace-versions-sync", &full.programs, None));
                 }
