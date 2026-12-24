@@ -28,6 +28,7 @@ use crate::{
     ws_nav::Section,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
+    ws_proof,
     ws_servers::{KeyWork, ServerTab, Shows},
     Manager,
 };
@@ -859,7 +860,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
-        crate::ws_lines::Place::Recovery(_) => crate::ws_recovery::reduce(ws, crate::ws_recovery::RecoveryAct::Open, out),
+        crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
     }
 }
 
@@ -896,6 +897,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         if !by_timer {
             ws.notice = Some(words);
         }
+        return out;
+    }
+    if ws_proof::pass(ws, &act, &mut out) == ws_proof::Gate::Shut {
         return out;
     }
     let page_before = ws.workspace.onboarding.page;
@@ -1604,6 +1608,10 @@ fn locked_by_time(ws: &mut Ws, info: &CallbackInfo) -> bool {
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
 fn reduce_timed(ws: &mut Ws, act: Act) -> Vec<Effect> {
+    // nobody is asked who he is by a timer
+    if ws_proof::wants(ws, &act) != ws_proof::Wants::Nothing {
+        return Vec::new();
+    }
     let person = ws.services.clone();
     ws.services = person.for_timer();
     let said = ws.notice.clone();

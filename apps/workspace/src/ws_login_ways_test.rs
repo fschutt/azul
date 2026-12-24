@@ -468,7 +468,7 @@ fn a_computer_that_cannot_ask_signs_nobody_in() {
     for _ in 0..2 {
         let mut ws = mac.start(&home);
         press(&mut ws, login(LoginAct::LogIn));
-        assert!(ws.login.shown() && step_words(&ws) == "azworkspace-login-nobody-asks");
+        assert!(ws.login.shown() && step_words(&ws) == "azworkspace-kept-check-unavailable");
     }
 }
 

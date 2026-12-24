@@ -238,22 +238,10 @@ fn an_edit_shows_the_current_value_and_a_field_for_the_new_one() {
     assert_ids(&dom, &["workspace-kept-value-shown", "workspace-kept-new-value-field", "workspace-kept-edit-save"], &["workspace-kept-reload"]);
     let said = said_on(&dom);
     assert!(said.contains("old-value-text") && said.contains("Version 2"), "{said}");
-    assert!(!said.contains("not shown on this computer"), "{said}");
     // somebody changed the secret: a button to reload appears
     ws.secrets_ui.conflict = Some(3);
     let (_title, conflict) = sheet(&ws, &app(), &SecretSheet::Edit);
     assert_ids(&conflict, &["workspace-kept-reload", "workspace-kept-edit-save"], &[]);
-}
-
-#[test]
-fn an_edit_without_the_old_value_says_that_it_is_not_shown_and_still_saves_against_the_version() {
-    let _words = crate::l10n::in_english();
-    let mut ws = window();
-    ws.secrets_ui.shown = Some(shown(4, ""));
-    let (_title, dom) = sheet(&ws, &app(), &SecretSheet::Edit);
-    assert_ids(&dom, &["workspace-kept-new-value-field", "workspace-kept-edit-save"], &["workspace-kept-value-shown"]);
-    let said = said_on(&dom);
-    assert!(said.contains("not shown on this computer") && said.contains("Version 4"), "{said}");
 }
 
 // ---- a new value, a delete ----

@@ -9,7 +9,7 @@ use azworkspace_core::{
 };
 
 use super::*;
-use crate::{ws::Services, ws_e2e::press, ws_jobs::WsResult};
+use crate::{ws::Services, ws_e2e::press, ws_jobs::WsResult, ws_proof::ws_proof_test::press_with};
 
 /// A window on the sample runners, with fakes it holds on to: the stores, and the person who answers the check.
 struct Bench {
@@ -537,91 +537,47 @@ fn an_empty_or_too_long_new_value_is_refused_and_the_edit_stays_open() {
     assert_eq!(b.fake.value_of(&local("NPM_TOKEN")).as_deref(), Some("sample-value-of-NPM_TOKEN"));
 }
 
-#[test]
-fn where_the_check_cannot_be_asked_an_edit_replaces_without_showing_and_still_checks_the_version() {
-    let mut b = looked();
-    b.ws.services.secrets.check = Arc::new(NoCheck);
-    let npm = local("NPM_TOKEN");
-    let mut out = Vec::new();
-    reduce(&mut b.ws, SecretsAct::EditOpen(npm.clone()), &mut out);
-    assert!(out.is_empty(), "no job: nothing is read");
-    assert_eq!(b.ws.sheet, Sheet::Secrets(SecretSheet::Edit));
-    let shown = b.ws.secrets_ui.shown.as_ref().expect("the version of the list");
-    assert_eq!((shown.version, shown.value.as_str()), (1, ""));
-    // nothing changed: "reload" says that it is the same
-    press(&mut b.ws, secrets(SecretsAct::EditReload));
-    assert_eq!(notice(&b.ws), Some("azworkspace-kept-edit-blind-same"));
-    // somebody else writes: the save is a conflict and nothing of mine is written
-    b.fake.write_elsewhere(&npm, "their-edit");
-    type_in(&mut b.ws, SecretField::NewValue, "my-edit");
-    press(&mut b.ws, secrets(SecretsAct::EditSave));
-    assert_eq!(notice(&b.ws), Some("azworkspace-kept-err-conflict"));
-    assert_eq!(b.fake.value_of(&npm).as_deref(), Some("their-edit"));
-    // "reload" takes the version that is there now, and the next save replaces it
-    press(&mut b.ws, secrets(SecretsAct::EditReload));
-    assert_eq!(notice(&b.ws), Some("azworkspace-kept-edit-blind-reload"));
-    assert_eq!(arg(&b.ws, "version"), "2");
-    assert_eq!(b.ws.secrets_ui.conflict, None);
-    press(&mut b.ws, secrets(SecretsAct::EditSave));
-    assert_eq!(notice(&b.ws), Some("azworkspace-kept-edited"));
-    assert_eq!(b.fake.value_of(&npm).as_deref(), Some("my-edit"));
-}
-
-#[test]
-fn where_the_check_cannot_be_asked_show_says_so_and_a_blind_edit_of_an_unknown_secret_is_refused() {
-    let mut b = looked();
-    b.ws.services.secrets.check = Arc::new(NoCheck);
-    assert!(!b.ws.services.secrets.check.can_ask());
-    press(&mut b.ws, secrets(SecretsAct::Show(local("NPM_TOKEN"))));
-    assert_eq!(notice(&b.ws), Some("azworkspace-kept-check-unavailable"));
-    assert!(b.ws.secrets_ui.shown.is_none());
-    b.ws.notice = None;
-    press(&mut b.ws, secrets(SecretsAct::EditOpen(local("NOT_LISTED"))));
-    assert_eq!(notice(&b.ws), Some("azworkspace-store-err-not-found"));
-    assert_eq!(b.ws.sheet, Sheet::None);
-}
-
 /// A bench whose question is the one of the system.
 fn with_system() -> (Bench, Arc<SystemCheck>) {
     let mut b = looked();
     let system = Arc::new(SystemCheck::default());
-    b.ws.services.secrets.check = system.clone();
+    b.ws.services.secrets.check = Arc::new(NoCheck);
     b.ws.services.secrets.system = Some(system.clone());
     (b, system)
 }
 
-/// Presses, answers the dialog of the system as the window does, and runs the work that waited for it.
-fn press_and_answer(b: &mut Bench, system: &SystemCheck, act: SecretsAct, answer: BiometricResult) {
-    let mut out = Vec::new();
-    reduce(&mut b.ws, act, &mut out);
-    assert!(matches!(out.first(), Some(Effect::AskPerson(why)) if why.get("name") == Some("NPM_TOKEN")), "the dialog comes first: {out:?}");
-    system.answered(answer);
-    for effect in out {
-        if let Effect::Job(job) = effect {
-            let answer = crate::ws_jobs::run(*job, &b.ws.limits);
-            b.ws.running = b.ws.running.saturating_sub(1);
-            crate::ws_jobs::apply(&mut b.ws, answer);
-        }
-    }
-}
-
 #[test]
-fn show_opens_the_dialog_of_the_system_and_only_a_yes_brings_the_value() {
+fn a_value_comes_only_after_the_proof_of_the_person() {
     let (mut b, system) = with_system();
-    press_and_answer(&mut b, &system, SecretsAct::Show(local("NPM_TOKEN")), BiometricResult::Cancelled);
+    let show = || secrets(SecretsAct::Show(local("NPM_TOKEN")));
+    press_with(&mut b.ws, &system, show(), BiometricResult::Cancelled);
     assert_eq!(notice(&b.ws), Some("azworkspace-kept-check-cancelled"));
     assert!(b.ws.secrets_ui.shown.is_none());
-    press_and_answer(&mut b, &system, SecretsAct::Show(local("NPM_TOKEN")), BiometricResult::Authenticated);
+    assert_eq!(b.fake.count("get"), 0, "the value was not read");
+    press_with(&mut b.ws, &system, show(), BiometricResult::Authenticated);
     assert_eq!(b.ws.sheet, Sheet::Secrets(SecretSheet::Shown));
     assert_eq!(b.ws.secrets_ui.shown.as_ref().map(|s| s.value.as_str()), Some("sample-value-of-NPM_TOKEN"));
 }
 
+/// Whoever gets to the reading without the gate before it reads nothing.
+#[test]
+fn a_value_is_not_read_without_a_proof() {
+    let (mut b, _system) = with_system();
+    b.ws.services.sample_dns = None;
+    let mut out = Vec::new();
+    for act in [SecretsAct::Show(local("NPM_TOKEN")), SecretsAct::EditOpen(local("NPM_TOKEN"))] {
+        reduce(&mut b.ws, act, &mut out);
+    }
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(notice(&b.ws), Some("azworkspace-kept-check-not-now"));
+}
+
 #[test]
 fn a_value_that_comes_after_a_sign_out_is_not_shown_to_whoever_is_here_now() {
-    let (mut b, system) = with_system();
+    let (mut b, _system) = with_system();
+    b.ws.proof.given();
     let mut out = Vec::new();
     reduce(&mut b.ws, SecretsAct::Show(local("NPM_TOKEN")), &mut out);
-    system.answered(BiometricResult::Authenticated);
     let job = out.into_iter().find_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).expect("the work");
     let answer = crate::ws_jobs::run(job, &b.ws.limits);
     // the store took its time, and the screen was locked meanwhile
@@ -629,28 +585,6 @@ fn a_value_that_comes_after_a_sign_out_is_not_shown_to_whoever_is_here_now() {
     crate::ws_jobs::apply(&mut b.ws, answer);
     assert!(b.ws.secrets_ui.shown.is_none(), "the value is gone");
     assert_eq!((b.ws.sheet.clone(), notice(&b.ws)), (Sheet::None, None));
-}
-
-#[test]
-fn a_second_show_waits_until_the_dialog_of_the_first_one_is_answered() {
-    let (mut b, _system) = with_system();
-    let mut out = Vec::new();
-    reduce(&mut b.ws, SecretsAct::Show(local("NPM_TOKEN")), &mut out);
-    out.clear();
-    reduce(&mut b.ws, SecretsAct::Show(local("NPM_TOKEN")), &mut out);
-    assert!(out.is_empty(), "no second dialog and no second work: {out:?}");
-    assert_eq!(notice(&b.ws), Some("azworkspace-kept-check-open"));
-}
-
-#[test]
-fn an_edit_on_a_computer_that_turns_out_to_have_no_question_goes_on_without_the_old_value() {
-    let (mut b, system) = with_system();
-    press_and_answer(&mut b, &system, SecretsAct::EditOpen(local("NPM_TOKEN")), BiometricResult::Unavailable);
-    assert_eq!(b.ws.sheet, Sheet::Secrets(SecretSheet::Edit));
-    assert_eq!(b.ws.secrets_ui.shown.as_ref().map(|s| (s.version, s.value.as_str())), Some((1, "")));
-    let mut out = Vec::new();
-    reduce(&mut b.ws, SecretsAct::EditOpen(local("NPM_TOKEN")), &mut out);
-    assert!(out.is_empty(), "the next edit does not ask again");
 }
 
 // ---- new value ----

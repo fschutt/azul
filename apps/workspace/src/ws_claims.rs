@@ -108,6 +108,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Requests(_)
         | WsJob::Databases(_)
         | WsJob::Site(_)
+        | WsJob::Proof(_)
         | WsJob::Access(_)
         | WsJob::Times(_)
         | WsJob::Recovery(_)

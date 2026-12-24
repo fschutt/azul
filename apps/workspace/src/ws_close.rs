@@ -69,6 +69,7 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
         | WsJob::LookInstall { .. }
         | WsJob::Login(_)
         | WsJob::Password(_)
+        | WsJob::Proof(_)
         | WsJob::Runs(_)
         | WsJob::Ci(_)
         | WsJob::Times(_) => false,
