@@ -283,6 +283,41 @@ struct JoinText {
     secret: String,
 }
 
+/// How long a join code is without its letters: the account and the secret.
+pub const CODE_BYTES: usize = 16 + 32;
+
+/// What a join code says: the account, and the keys that it stands for.
+pub(crate) fn opened_code(code: &str) -> Result<(String, SecretKeys)> {
+    let (account, secret) = read_code(code)?;
+    Ok((account, SecretKeys::of_secret(&secret)?))
+}
+
+/// The account and the secret of a join code.
+fn read_code(code: &str) -> Result<(String, Zeroizing<[u8; 32]>)> {
+    let bad = || invalid("this is not a join code");
+    if code.len() > JOIN_CODE_MAX {
+        return Err(bad());
+    }
+    let body = code.trim().strip_prefix(JOIN_PREFIX).ok_or_else(bad)?;
+    let bytes = Zeroizing::new(unb64("the join code", body).map_err(|_| bad())?);
+    let mut text: JoinText = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    let digits = Zeroizing::new(std::mem::take(&mut text.secret));
+    if text.v != 1 {
+        return Err(invalid("this join code is of a newer version: update this program"));
+    }
+    let secret = Zeroizing::new(unhex::<32>("the join code", &digits).map_err(|_| bad())?);
+    Ok((text.account, secret))
+}
+
+/// The join code with this secret, for the account with this id.
+fn write_code(account: &str, secret: &[u8; 32]) -> Result<Zeroizing<String>> {
+    let mut text = JoinText { v: 1, account: account.to_string(), secret: hex(secret) };
+    let json = serde_json::to_vec(&text).map(Zeroizing::new).map_err(|e| corrupt("an invitation", e.to_string()));
+    let _cleared = Zeroizing::new(std::mem::take(&mut text.secret));
+    let json = json?;
+    Ok(Zeroizing::new(format!("{JOIN_PREFIX}{}", b64(&json))))
+}
+
 /// What an invitation carries, sealed to its key.
 #[derive(Serialize, Deserialize)]
 struct Package {
@@ -611,6 +646,33 @@ impl Service {
         text.trim().starts_with(JOIN_PREFIX)
     }
 
+    /// The bytes of a join code, for a carrier with little room (a picture to scan). They are as secret as the code.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for a text that is no code.
+    pub fn code_bytes(code: &str) -> Result<Zeroizing<[u8; CODE_BYTES]>> {
+        let (account, secret) = read_code(code)?;
+        let account = id16("the join code", &account).map_err(|_| invalid("this is not a join code"))?;
+        let mut out = Zeroizing::new([0u8; CODE_BYTES]);
+        for (to, from) in out.iter_mut().zip(account.iter().chain(secret.iter())) {
+            *to = *from;
+        }
+        Ok(out)
+    }
+
+    /// The join code that [`Service::code_bytes`] was made of.
+    ///
+    /// # Errors
+    ///
+    /// None for any bytes that a code can have.
+    pub fn code_of_bytes(bytes: &[u8; CODE_BYTES]) -> Result<Zeroizing<String>> {
+        let (account, rest) = bytes.split_at(16);
+        let mut secret = Zeroizing::new([0u8; 32]);
+        secret.copy_from_slice(rest);
+        write_code(&hex(account), &secret)
+    }
+
     /// Joins the account with the code another device made. The code works once.
     ///
     /// # Errors
@@ -618,27 +680,16 @@ impl Service {
     /// `InvalidConfig` for a text that is no code, `Denied` for a code that was used, has expired or
     /// is of another account, `Conflict` when this device is in an account of this service already.
     pub fn join(host: Host, code: &str) -> Result<Service> {
-        let bad = || invalid("this is not a join code");
-        if code.len() > JOIN_CODE_MAX {
-            return Err(bad());
-        }
-        let body = code.trim().strip_prefix(JOIN_PREFIX).ok_or_else(bad)?;
-        let bytes = Zeroizing::new(unb64("the join code", body).map_err(|_| bad())?);
-        let text: JoinText = serde_json::from_slice(&bytes).map_err(|_| bad())?;
-        let secret = Zeroizing::new(unhex::<32>("the join code", &text.secret).map_err(|_| bad())?);
-        if text.v != 1 {
-            return Err(invalid("this join code is of a newer version: update this program"));
-        }
-        let invite = SecretKeys::of_secret(&secret)?;
+        let (its_account, invite) = opened_code(code)?;
         check_drive(&host)?;
         let _held = hold_connect(&host)?;
         let mut people = People::load(host.drive.as_ref(), Kept::default())?.ok_or_else(|| missing("the account"))?;
-        if hex(people.account.as_bytes()) != text.account {
+        if hex(people.account.as_bytes()) != its_account {
             return Err(denied("this code is of another account"));
         }
         let before = match load_stored(&host)? {
             None => None,
-            Some(stored) if stored.account != text.account => {
+            Some(stored) if stored.account != its_account => {
                 return Err(conflict("this device (it holds the keys of another account of this service)"));
             }
             Some(stored) => {
@@ -656,7 +707,11 @@ impl Service {
         };
         let id = hex(invite.id.as_bytes());
         let at = invite_key(&id);
-        let sealed = read(host.drive.as_ref(), &at, INVITE_LIMIT)?.ok_or_else(|| denied("this code was used already, or taken back"))?;
+        let Some(sealed) = read(host.drive.as_ref(), &at, INVITE_LIMIT)? else {
+            // drop: whether or not the others can be told, the code opens nothing any more, and that is the answer
+            let _ = crate::codes::note_second_use(host.drive.as_ref(), &people, &invite);
+            return Err(denied("this code was used already, or taken back"));
+        };
         let what = "the keys of the invitation";
         let package: Package = serde_json::from_slice(&invite.open(what, at.as_bytes(), &sealed)?)
             .map_err(|e| corrupt(what, e.to_string()))?;
@@ -674,7 +729,7 @@ impl Service {
         // The keyring first: a code that was used up for keys nobody kept would be lost.
         let stored = Stored {
             v: 1,
-            account: text.account,
+            account: its_account,
             member: hex(member.as_bytes()),
             names: hex(names.as_slice()),
             keys: keys.to_stored(),
@@ -686,6 +741,8 @@ impl Service {
             let in_already = People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id));
             if !in_already {
                 if matches!(e, DriveError::Denied { .. }) {
+                    // drop: somebody else was a moment earlier; the refusal is the answer, also when they cannot be told
+                    let _ = crate::codes::note_second_use(host.drive.as_ref(), &people, &invite);
                     // Not in, for good. The refusal is what matters, not an entry that stays.
                     let _ = host.keyring.delete(&entry_of(&host.service));
                 }
@@ -727,15 +784,21 @@ impl Service {
     }
 
     /// A code for a new member of the account, called `name`. The member sees no space until a
-    /// manager grants it a role there.
+    /// manager grants it a role there. Somebody of that name whose code was taken back or has ended, and who never came, is invited anew.
     ///
     /// # Errors
     ///
     /// `Conflict` for a name that is taken, `Denied` for a device whose member is a plain member, `InvalidConfig` for a name that is none.
     pub fn invite_member(&self, name: &str) -> Result<Zeroizing<String>> {
         check_name(name)?;
-        if self.members()?.iter().any(|m| m.name == name) {
-            return Err(conflict(format!("the name \"{name}\"")));
+        self.inner.end_old_codes()?;
+        let never_came = self.inner.invited_in_vain(name)?;
+        for id in &never_came {
+            // Nobody can join as this one any more: every code for it is over.
+            self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
+        }
+        if !never_came.is_empty() {
+            self.settle()?;
         }
         self.inner.invite(MemberId::from_bytes(random::<16>()?), Some(name), BTreeMap::new())
     }
@@ -1543,9 +1606,7 @@ impl Inner {
             let _ = self.host.drive.delete(&at);
             return Err(e);
         }
-        let text = JoinText { v: 1, account: hex(self.me.account.as_bytes()), secret: hex(secret.as_slice()) };
-        let json = serde_json::to_vec(&text).map(Zeroizing::new).map_err(|e| corrupt("an invitation", e.to_string()))?;
-        Ok(Zeroizing::new(format!("{JOIN_PREFIX}{}", b64(&json))))
+        write_code(&hex(self.me.account.as_bytes()), &secret)
     }
 
     /// The member with the id `name`, else the one called so. Two of one name are an error: a changed program of an administrator lets a second
@@ -1563,6 +1624,19 @@ impl Inner {
             (None, _) => Err(missing(format!("the member {name}"))),
             (Some(_), Some(_)) => Err(conflict(format!("the name \"{name}\" (several members have it: say which one by its id)"))),
         }
+    }
+
+    /// The members called `name` who never came and can come no more, because each code for them is over.
+    ///
+    /// `Conflict` when somebody of that name is there, or still can come.
+    fn invited_in_vain(&self, name: &str) -> Result<Vec<MemberId>> {
+        let people = self.people()?;
+        let called_so: Vec<MemberId> = people.members.iter().filter(|(id, member)| people.is_member(id, people.next) && self.me.shown_name(id, &member.name) == name).map(|(id, _)| *id).collect();
+        let is_there = |id: &MemberId| people.devices.values().any(|device| device.member == *id) || people.invites.values().any(|invite| invite.member == *id && invite.state == InviteState::Open);
+        if called_so.iter().any(is_there) {
+            return Err(conflict(format!("the name \"{name}\"")));
+        }
+        Ok(called_so)
     }
 
     /// The name of a member, one that was removed too.

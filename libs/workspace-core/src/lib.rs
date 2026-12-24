@@ -140,6 +140,7 @@ pub mod move_dns;
 pub mod page_link;
 pub mod cli_line;
 pub mod installs;
+pub mod invitation;
 pub mod installs_fake;
 pub mod mesh;
 pub mod mesh_fake;
