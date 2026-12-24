@@ -3,7 +3,7 @@ use super::*;
 const NOW: u64 = 1_000;
 
 #[test]
-fn the_sample_has_three_machines_one_request_and_one_machine_on_the_network() {
+fn the_sample_has_five_machines_one_request_and_one_machine_on_the_network() {
     let mesh = FakeMesh::sample(NOW);
     assert!(mesh.is_sample());
     let machines = mesh.machines().expect("machines").list;
@@ -53,7 +53,7 @@ fn refusing_takes_the_request_away_and_a_second_answer_is_gone() {
     assert_eq!(mesh.refuse("req-1", "222 222"), Err(MeshError::CodeDiffers), "another machine asks under the name now");
     mesh.refuse("req-1", "481 927").expect("refused");
     assert!(mesh.requests(NOW).expect("requests").is_empty());
-    assert_eq!(mesh.machines().expect("machines").list.len(), 3);
+    assert_eq!(mesh.machines().expect("machines").list.len(), 5);
     assert_eq!(mesh.refuse("req-1", "481 927"), Err(MeshError::Gone));
     assert_eq!(mesh.accept("nope", "1"), Err(MeshError::Gone));
 }
@@ -82,7 +82,7 @@ fn a_machine_can_be_taken_out_once() {
     let mesh = FakeMesh::sample(NOW);
     assert!(mesh.remove("box1", MachineKind::Member).is_err(), "box1 was added over SSH");
     assert_eq!(mesh.remove("box1", MachineKind::Ssh), Ok(Removed::Everywhere));
-    assert_eq!(mesh.machines().expect("machines").list.len(), 2);
+    assert_eq!(mesh.machines().expect("machines").list.len(), 4);
     assert_eq!(mesh.remove("box1", MachineKind::Ssh), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "box1"))));
 }
 
