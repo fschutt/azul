@@ -4,7 +4,6 @@
 
 use azul_appkit::{l10n::t, sidebar_rules::Row};
 use azworkspace_core::{
-    admin_model::Mailbox,
     checks::Level,
     groups::GroupKind,
     networks::NetworkKind,
@@ -51,7 +50,7 @@ pub(crate) fn holds(ws: &Ws, section: Section) -> bool {
         Section::Overview | Section::Updates | Section::Settings => true,
         Section::Servers => !workspace.servers.is_empty() || !ws.vm.made.is_empty(),
         Section::Domains => !workspace.domains.is_empty(),
-        Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(|person| person.mailbox == Mailbox::Yes),
+        Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(|person| person.mail.is_some()),
         Section::People => has_others(ws) || has_groups(ws) || ws.team.file.is_some(),
         Section::Runners => !workspace.runner_servers().is_empty() || !workspace.runners.secrets.is_empty(),
         Section::Pages => !workspace.pages.list.is_empty() || !workspace.networks_of_kind(NetworkKind::Pages).is_empty() || ws.requests_ui.open_count() > 0,

@@ -15,6 +15,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Server, ServerRole, StepStatus},
     checks::Level,
+    half::{Stand, Thing},
     stalwart_plan::StepId,
 };
 
@@ -22,6 +23,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_group_sheets::said,
+    ws_half,
     ws_lines::{self, Line},
     ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
@@ -44,9 +46,6 @@ fn role_words(role: ServerRole) -> &'static str {
 
 /// How a server stands: its worst level and the words that say it.
 fn standing(server: &Server) -> (Level, String) {
-    if ws_lines::never_looked(server) {
-        return (Level::Warn, t("azworkspace-server-not-looked"));
-    }
     let worst = server.checks.iter().map(|c| c.level).max().unwrap_or(Level::Ok);
     let open = server.checks.iter().filter(|c| c.level != Level::Ok).count();
     match worst {
@@ -80,7 +79,7 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
         children.push(card("workspace-servers-none", vec![plain(&t("azworkspace-servers-none"))]));
     }
     for server in &ws.workspace.servers {
-        children.push(server_row(app, server, ws.server_open.as_deref() == Some(server.id.as_str())));
+        children.push(server_row(ws, app, server, ws.server_open.as_deref() == Some(server.id.as_str())));
         if ws.server_open.as_deref() == Some(server.id.as_str()) {
             children.push(detail(ws, app, server, lines));
         }
@@ -88,9 +87,24 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
     frame_page("workspace-page-servers", children)
 }
 
-/// One server: how it stands in one row; it opens its detail.
-fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
-    let (level, words) = standing(server);
+/// One server: how it stands in one row, which opens its detail, and below it what it needs or the press that is left.
+fn server_row(ws: &Ws, app: &RefAny, server: &Server, open: bool) -> Dom {
+    let thing = Thing::Server(server.id.clone());
+    let id = format!("workspace-server-{}", server.id);
+    let stand = ws.workspace.stand(&thing).unwrap_or(Stand::Unused);
+    let looked = (!ws_lines::never_looked(server)).then(|| standing(server));
+    let mark = match (&stand, &looked) {
+        (Stand::Ready, Some((level, _))) => dot(*level),
+        (Stand::Ready, None) => ws_look::grey_dot(),
+        (Stand::Needs(_) | Stand::Behind(_) | Stand::Asks(_) | Stand::Failed(_) | Stand::Settling | Stand::Unused, _) => ws_half::mark(&stand),
+    };
+    let words = match (&stand, looked) {
+        (Stand::Ready, Some((_, words))) => Some(words),
+        (Stand::Ready, None) => Some(t("azworkspace-server-not-looked")),
+        (Stand::Settling, _) => Some(t("azworkspace-half-sets-up")),
+        // what it waits for or asks for stands below it
+        (Stand::Needs(_) | Stand::Behind(_) | Stand::Asks(_) | Stand::Failed(_) | Stand::Unused, _) => None,
+    };
     let roles: Vec<Dom> = server
         .roles
         .iter()
@@ -104,28 +118,39 @@ fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
     let checked = if server.checked_at == 0 { String::new() } else { ago(server.checked_at) };
     let inside = pieces::flex_row(
         &format!(
-            "gap: 12px; padding: 10px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; {}",
-            if open { "background: rgba(60, 90, 170, 0.10);" } else { "" }
+            "gap: 12px; {}",
+            ws_half::shade(&stand)
         ),
         vec![
-            dot(level),
+            mark,
             pieces::column(
                 "gap: 2px; flex-grow: 1; min-width: 0px;",
-                vec![
+                [
                     pieces::flex_row("gap: 8px;", {
                         let mut head = vec![pieces::block("font-weight: bold; font-size: 15px;", pieces::text(server.name.as_str()))];
                         head.extend(roles);
                         head
                     }),
                     code(&format!("{}  ({})", server.host, server.user)),
-                    muted(&words),
-                ],
+                ]
+                .into_iter()
+                .chain(words.map(|words| muted(&words)))
+                .collect(),
             ),
             muted(&checked),
         ],
     );
     let act = if open { Act::BackToServers } else { Act::OpenServer(server.id.clone()) };
-    pressable(app, inside, &server.name, act).with_id(format!("workspace-server-{}", server.id).as_str())
+    let row = pressable(app, inside, &server.name, act).with_id(id.as_str());
+    // a press in a press would do both
+    let below = ws_half::way(ws, app, &thing, &format!("{id}-needs")).or_else(|| ws_half::press_button(app, &stand, &format!("{id}-next")).map(|button| controls(vec![button])));
+    pieces::column(
+        &format!(
+            "gap: 4px; padding: 10px 12px; border: 1px solid system:separator; border-radius: 8px; flex-shrink: 0; {}",
+            if open { "background: rgba(60, 90, 170, 0.10);" } else { "" }
+        ),
+        [row].into_iter().chain(below.map(|below| pieces::block("padding-left: 22px;", below))).collect(),
+    )
 }
 
 /// The open server: what was installed, and what its health lines say.

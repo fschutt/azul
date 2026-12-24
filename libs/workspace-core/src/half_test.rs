@@ -91,11 +91,13 @@ fn each_link_of_the_chain_waits_for_the_next_and_only_the_last_one_is_to_do() {
     add(&mut ws, Added::Domain);
     let domain = Thing::Domain(AT.to_string());
     assert_eq!(ws.stand(&person(&ws)), Some(Stand::Behind(domain.clone())));
-    assert_eq!(ws.open_points(), [Point { what: What::Get(Need::MailServer), whom: vec![domain.clone()] }]);
+    assert_eq!(ws.open_points(), [Point { what: What::Get(Need::MailServer), whom: vec![domain.clone(), person(&ws)] }]);
     add(&mut ws, Added::Server);
     let server = Thing::Server(ws.servers[0].id.clone());
     assert_eq!((ws.stand(&person(&ws)), ws.stand(&domain)), (Some(Stand::Behind(server.clone())), Some(Stand::Behind(server.clone()))));
-    assert_eq!(ws.open_points().len(), 1);
+    let id = ws.servers[0].id.clone();
+    assert_eq!(ws.open_points(), [Point { what: What::Do(Press::GiveKey(id.clone())), whom: vec![server.clone(), domain, person(&ws)] }]);
+    assert_eq!(Press::GiveKey(id).thing(), server);
 }
 
 /// A server waits for a domain, and a domain for a server: never both in one workspace.

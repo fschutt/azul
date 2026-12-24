@@ -10,12 +10,12 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
-    admin_model::{Mailbox, Role},
+    admin_model::Role,
     checks::Level,
 };
 
 use crate::{
-    ws::Field,
+    ws::{Field, Ws},
     ws_actions::Act,
     ws_area::{ways, Fact},
     ws_lines::{self, mail_state, setup_steps, Line, MailState, StepState},
@@ -92,11 +92,13 @@ fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     };
     let mut children = vec![status_card(m, app, lines, next)];
     match state {
-        MailState::NotSet => return frame_page("workspace-page-mail", children),
+        // an address may be there already, before the server
+        MailState::NotSet if !ws.workspace.people.iter().any(|person| person.mail.is_some()) => return frame_page("workspace-page-mail", children),
+        MailState::NotSet => {}
         MailState::SettingUp => children.push(steps(m, app)),
         MailState::Works | MailState::Trouble => {}
     }
-    let boxes = ws.workspace.people.iter().filter(|person| person.mailbox == Mailbox::Yes).count();
+    let boxes = ws.workspace.people.iter().filter(|person| person.has_mailbox()).count();
     let to_look_at = lines.iter().filter(|line| line.place.is_of_mail() && line.level != Level::Ok).count();
     children.extend(ways(ws, app, lines, Section::Mail, |view| match view {
         View::Mailboxes => Fact::Text(boxes.to_string()),
@@ -107,49 +109,36 @@ fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     frame_page("workspace-page-mail", children)
 }
 
-/// The people and their mailboxes, and the card that adds one.
+/// The addresses, with what each still needs, and the card that adds one.
 fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![status_card(m, app, lines, None)];
-    if ws.workspace.people.is_empty() {
-        children.push(muted(&t("azworkspace-people-none")));
+    let rows: Vec<Dom> = ws.workspace.people.iter().filter_map(|person| crate::ws_half::address_row(ws, app, person)).collect();
+    let mut children = Vec::new();
+    if mail_state(&ws.workspace) != MailState::NotSet {
+        children.push(status_card(m, app, lines, None));
     }
-    for person in &ws.workspace.people {
-        let (level, words) = match &person.mailbox {
-            Mailbox::Yes => (Level::Ok, t("azworkspace-mailbox-yes")),
-            Mailbox::No => (Level::Warn, t("azworkspace-mailbox-no")),
-            Mailbox::Failed(why) => (Level::Warn, ws_look::say(why)),
-        };
-        let id = format!("workspace-person-{}", person.address());
-        // a mailbox that is not made is made with one press; one that is made can get a new password
-        let (label, kind, act) = if person.mailbox == Mailbox::Yes {
-            ("azworkspace-mailbox-new-password", "password", Act::Password(crate::ws_password::PasswordAct::Ask(person.address())))
-        } else {
-            ("azworkspace-mailbox-make", "make", Act::MakeMailbox(person.address()))
-        };
-        let end = vec![button(app, label, &format!("{id}-{kind}"), act)];
-        children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), end));
+    if !rows.is_empty() {
+        children.push(pieces::column("gap: 8px; flex-shrink: 0;", rows).with_id("workspace-mailboxes"));
     }
+    children.push(add_address(ws, app));
+    frame_page("workspace-page-mailboxes", children)
+}
+
+/// The card that adds an address. It needs no domain: the address waits for one.
+fn add_address(ws: &Ws, app: &RefAny) -> Dom {
+    let mut add = vec![heading(&t("azworkspace-address-add-title"))];
     let domains = &ws.workspace.domains;
-    let mut add = vec![heading(&t("azworkspace-person-add-title"))];
-    if domains.is_empty() {
-        add.push(muted(&t("azworkspace-person-needs-domain")));
-        add.push(controls(vec![button(app, "azworkspace-domain-add-title", "workspace-person-domain-add", Act::Open(Section::Domains))]));
-    }
     if domains.len() > 1 {
         let open = crate::ws_actions::person_domain(ws);
         let chips = domains.iter().enumerate().map(|(i, domain)| crate::ws_groups_ui::chip(app, &domain.name, &format!("workspace-person-domain-{i}"), Act::PickPersonDomain(domain.name.clone()), open.as_deref() == Some(domain.name.as_str()))).collect();
         add.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }
-    let more = if ws.team.file.is_some() { "azworkspace-person-then-invite" } else { "azworkspace-person-then-share" };
-    add.push(muted(&t(more)).with_id("workspace-person-and-then"));
     add.push(controls(vec![
         field(app, Field::PersonName, &ws.drafts.person_name, "azworkspace-person-name", "azworkspace-person-name-placeholder", "workspace-person-name", "gap: 3px; flex-grow: 1; min-width: 160px;"),
-        field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-person-local", "azworkspace-person-local-placeholder", "workspace-person-local", "gap: 3px; flex-grow: 1; min-width: 140px;"),
-        if domains.is_empty() { ws_look::idle_button(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson, "azworkspace-person-needs-domain") } else { primary(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson) },
+        field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-address-label", "azworkspace-address-placeholder", "workspace-person-local", "gap: 3px; flex-grow: 1; min-width: 180px;"),
+        primary(app, "azworkspace-address-add", "workspace-person-add", Act::AddPerson),
     ]));
-    children.push(card("workspace-add-person", add));
-    frame_page("workspace-page-mailboxes", children)
+    card("workspace-add-person", add)
 }
 
 /// Where a step is done.

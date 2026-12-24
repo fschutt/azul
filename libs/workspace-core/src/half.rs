@@ -98,7 +98,7 @@ pub enum Stand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point {
     pub what: What,
-    /// What goes on when it is done, in the order of the workspace.
+    /// What goes on when it is done, in the order of the workspace: the thing itself, and what waits behind it.
     pub whom: Vec<Thing>,
 }
 
@@ -126,6 +126,17 @@ impl Need {
 }
 
 impl Press {
+    /// The thing it is made at.
+    #[must_use]
+    pub fn thing(&self) -> Thing {
+        match self {
+            Press::GiveKey(id) | Press::ConfirmServer(id) | Press::SetUpMail(id) | Press::PutProgram(id, _) => Thing::Server(id.clone()),
+            Press::AddRecords(name) => Thing::Domain(name.clone()),
+            Press::MakeMailbox(id) => Thing::Address(id.clone()),
+            Press::SetAddress(id) | Press::PickServer(id) | Press::Publish(id) | Press::SetLink(id) => Thing::Website(id.clone()),
+        }
+    }
+
     const fn place(&self) -> u8 {
         match self {
             Press::GiveKey(_) => 5,
@@ -196,12 +207,26 @@ impl Workspace {
         }
     }
 
+    /// The last link of the chain that `thing` waits in: `thing` itself when it waits behind nothing.
+    #[must_use]
+    pub fn last_of(&self, thing: &Thing) -> Thing {
+        let mut last = thing.clone();
+        // the longest chain has three links
+        for _ in 0..2 {
+            match self.stand(&last) {
+                Some(Stand::Behind(next)) => last = next,
+                Some(Stand::Needs(_) | Stand::Asks(_) | Stand::Failed(_) | Stand::Settling | Stand::Unused | Stand::Ready) | None => break,
+            }
+        }
+        last
+    }
+
     /// What there is to do, each thing once, in the order in which one sets things up.
     #[must_use]
     pub fn open_points(&self) -> Vec<Point> {
         let mut points: Vec<Point> = Vec::new();
         for thing in self.things() {
-            let Some(what) = self.stand(&thing).and_then(Stand::asks_for) else { continue };
+            let Some(what) = self.stand(&self.last_of(&thing)).and_then(Stand::asks_for) else { continue };
             match points.iter_mut().find(|point| point.what == what) {
                 Some(point) => point.whom.push(thing),
                 None => points.push(Point { what, whom: vec![thing] }),
@@ -217,6 +242,12 @@ impl Workspace {
         }
         points.sort_by_key(|point| point.what.place());
         points
+    }
+
+    /// Whether somebody has a mailbox at `domain`: from then on its records are in use.
+    #[must_use]
+    pub fn has_mailboxes_at(&self, domain: &str) -> bool {
+        self.people.iter().filter_map(|person| person.mail.as_ref()).any(|mail| mail.is_at(domain) && mail.mailbox == Mailbox::Yes)
     }
 
     /// The first server that is there for the mail.

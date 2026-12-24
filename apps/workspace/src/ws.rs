@@ -877,6 +877,8 @@ pub(crate) struct Ws {
     pub(crate) listed: crate::ws_shown::Listed,
     /// The flows that were begun, and the one in the content area.
     pub(crate) flows: crate::ws_flow::Flows,
+    /// The way to something that a half done thing needs.
+    pub(crate) errand: Option<crate::ws_half::Errand>,
     pub(crate) onboard: crate::ws_onboard::Transient,
     /// What the people sections have open and what their forms hold.
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
@@ -1027,6 +1029,7 @@ impl Ws {
         }
         self.saving = true;
         self.save_again = false;
+        crate::ws_half::settle(self);
         self.keep_typed_server();
         let team = match (&self.team.file, self.team.on_disk) {
             (Some(file), _) => TeamSave::Write(Box::new(file.clone())),
@@ -1199,6 +1202,7 @@ impl Ws {
             key_more: crate::ws_servers::KeyMore::default(),
             listed: crate::ws_shown::Listed::default(),
             flows: crate::ws_flow::Flows::default(),
+            errand: None,
             workspace,
             limits,
             services,
@@ -1332,6 +1336,8 @@ impl Ws {
         self.onboarding_open = false;
         // a flow stays begun, and the Overview goes on with it
         self.flows.hide();
+        // whoever goes somewhere else is no longer on the way for something
+        self.errand = None;
     }
 
     /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key
