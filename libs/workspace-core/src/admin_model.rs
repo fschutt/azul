@@ -1231,7 +1231,7 @@ pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<(
         options.mode(0o600);
     }
     let mut file = options.open(&temporary)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = azul_storage::durable::make_file_private(&temporary).and_then(|()| file.write_all(bytes)).and_then(|()| file.sync_all());
     drop(file);
     written.and_then(|()| fs::rename(&temporary, dir.join(name))).inspect_err(|_| drop(fs::remove_file(&temporary)))
 }

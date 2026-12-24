@@ -97,6 +97,18 @@ fn private_options() -> std::fs::OpenOptions {
     options
 }
 
+/// A new file for this user alone: on Windows it gets its access list before anything is written to it.
+fn new_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = private_options().create_new(true).open(path)?;
+    if let Err(error) = azul_storage::durable::make_file_private(path) {
+        drop(file);
+        // drop: the file is empty, and the refusal is the error that counts
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(file)
+}
+
 impl MoveFs for RealFs {
     fn read(&self, path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
         let file = std::fs::File::open(path)?;
@@ -109,7 +121,7 @@ impl MoveFs for RealFs {
     }
 
     fn write_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        let mut file = private_options().create_new(true).open(path)?;
+        let mut file = new_private_file(path)?;
         file.write_all(bytes)?;
         file.sync_all()
     }
@@ -120,7 +132,7 @@ impl MoveFs for RealFs {
         let temp = PathBuf::from(temp);
         let _ = std::fs::remove_file(&temp);
         {
-            let mut file = private_options().create_new(true).open(&temp)?;
+            let mut file = new_private_file(&temp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
         }
