@@ -441,7 +441,7 @@ pub(crate) fn secret_field(app: &RefAny, which: Field, value: &str, label: &str,
 }
 
 /// The label over what it is about.
-fn labelled(label: &str, held: Dom, css: &str) -> Dom {
+pub(crate) fn labelled(label: &str, held: Dom, css: &str) -> Dom {
     pieces::column(css, vec![pieces::block("font-size: 12px;", pieces::text(t(label))), held])
 }
 

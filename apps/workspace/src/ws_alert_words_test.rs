@@ -140,3 +140,20 @@ fn the_line_of_an_own_rule_and_of_something_expired() {
     let domain = shipped("domain-expiry-7").expect("a shipped rule");
     assert_eq!(line(&domain, &key("domain.expiry.days", &[("domain", "example.org")]), -1.0), "Die Domain example.org ist abgelaufen.");
 }
+
+#[test]
+fn a_typed_number_is_read_as_the_language_writes_it() {
+    {
+        let _words = in_german();
+        for (text, value) in [("85", 85.0), ("1,5", 1.5), ("1.5", 1.5), ("1.000", 1000.0), ("1.000,5", 1000.5), (" 100000 ", 100_000.0), ("100000,5", 100_000.5)] {
+            assert_eq!(number_of(text), Some(value), "{text}");
+        }
+    }
+    let _words = crate::l10n::in_english();
+    for (text, value) in [("85", 85.0), ("1.5", 1.5), ("1,5", 1.5), ("1,000", 1000.0), ("1,000.5", 1000.5)] {
+        assert_eq!(number_of(text), Some(value), "{text}");
+    }
+    for text in ["", ".", "much", "1.5.5", "85 %"] {
+        assert_eq!(number_of(text), None, "{text}");
+    }
+}

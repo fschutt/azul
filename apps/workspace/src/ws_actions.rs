@@ -1498,6 +1498,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),
+        Field::Rule(_) => Some(Act::Monitor(crate::ws_monitor::MonitorAct::Rule(crate::ws_rule_editor::RuleAct::Save))),
         Field::Vm(field) => Some(crate::ws_vm_picker::enter(*field)),
         Field::Buy(field) => crate::ws_buy::enter(*field),
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
@@ -1525,6 +1526,10 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
 
 /// The person left a field: what follows from its text starts.
 pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
+    // the sentence below the form says what was typed
+    if matches!(field, Field::Rule(_)) {
+        return Update::RefreshDom;
+    }
     if *field != Field::Databases(crate::ws_databases::DatabaseField::BindHost) {
         return Update::DoNothing;
     }

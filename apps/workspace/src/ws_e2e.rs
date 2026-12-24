@@ -460,6 +460,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Recovery => "recovery",
         Sheet::ForgetAccount => "forget-account",
         Sheet::Team(sheet) => crate::ws_team::name(sheet),
+        Sheet::Rule => "alert-rule",
     }
 }
 

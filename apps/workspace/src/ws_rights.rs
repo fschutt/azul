@@ -15,7 +15,7 @@ use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_login, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_half::HalfAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
-    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+    ws_rule_editor::RuleAct, ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
 /// What an action needs.
@@ -223,11 +223,11 @@ fn pages(act: &PagesAct) -> Need {
 fn monitor(act: &MonitorAct) -> Need {
     match act {
         MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Tell(_) | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
-        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Go(_) => Need::Person,
+        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Go(_) | MonitorAct::Rule(RuleAct::Cancel) => Need::Person,
         MonitorAct::ExportDashboard | MonitorAct::ImportCancel | MonitorAct::ExportCopy | MonitorAct::ExportSave | MonitorAct::ExportClose => Need::Person,
         MonitorAct::AutoRefresh(_) | MonitorAct::NewDashboard | MonitorAct::CopyDashboard | MonitorAct::DeleteDashboard | MonitorAct::RenameOpen | MonitorAct::RenameSave | MonitorAct::PanelNew | MonitorAct::PanelEdit(_) => Need::Right(Action::Write, ANY),
         MonitorAct::PanelCopy(_) | MonitorAct::PanelDelete(_) | MonitorAct::PanelMove(..) | MonitorAct::PanelPlace(..) | MonitorAct::Arrange(_) | MonitorAct::EditorSave | MonitorAct::ImportOpen | MonitorAct::ImportApply => Need::Right(Action::Write, ANY),
-        MonitorAct::RuleOn(..) | MonitorAct::Silence { .. } | MonitorAct::Unsilence(_) | MonitorAct::InstallTimer(_) => servers(ANY),
+        MonitorAct::RuleOn(..) | MonitorAct::Rule(_) | MonitorAct::Silence { .. } | MonitorAct::Unsilence(_) | MonitorAct::InstallTimer(_) => servers(ANY),
     }
 }
 

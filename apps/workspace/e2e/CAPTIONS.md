@@ -955,27 +955,31 @@ AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) 
 
 ## workspace_desktop_alerts
 
-AzWorkspace on a desktop window (1280 x 800, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
+AzWorkspace on a desktop window (1280 x 800, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a rule whose limit is changed and put back, the form of a new rule, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
 
 1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
 2. The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end
 3. The hour is over and the disk is still full: the line is back
 4. The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed
 5. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
-6. A server does not answer: one line, and what hangs on it is folded open below it
-7. Nothing is wrong: the page says so and nothing else
+6. The form of a rule: the limit, for how long, how bad and who is told, and below them the sentence and how often it would have fired
+7. A new rule: the area and the metric come first, and only what the workspace has is offered
+8. A server does not answer: one line, and what hangs on it is folded open below it
+9. Nothing is wrong: the page says so and nothing else
 
 ## workspace_phone_alerts
 
-AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a rule whose limit is changed and put back, the form of a new rule, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
 
 1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
 2. The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end
 3. The hour is over and the disk is still full: the line is back
 4. The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed
 5. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
-6. A server does not answer: one line, and what hangs on it is folded open below it
-7. Nothing is wrong: the page says so and nothing else
+6. The form of a rule: the limit, for how long, how bad and who is told, and below them the sentence and how often it would have fired
+7. A new rule: the area and the metric come first, and only what the workspace has is offered
+8. A server does not answer: one line, and what hangs on it is folded open below it
+9. Nothing is wrong: the page says so and nothing else
 
 ## workspace_desktop_alerts_dark
 

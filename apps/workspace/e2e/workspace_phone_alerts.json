@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_alerts",
-    "description": "AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.",
+    "description": "AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a rule whose limit is changed and put back, the form of a new rule, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.",
     "only_on": [
       "linux",
       "windows",
@@ -386,6 +386,357 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-rule-open-disk-85"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-rule-open-disk-85"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "alert-rule"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-limit"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-preview"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-save"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rule-metric"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The form of a rule: the limit, for how long, how bad and who is told, and below them the sentence and how often it would have fired"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-rule-limit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-rule-limit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "a",
+        "modifiers": {
+          "primary": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_up",
+        "key": "a",
+        "modifiers": {
+          "primary": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "90"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-rule-save"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-rule-save"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "active"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "rules"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-rule-disk-85-commands",
+        "command": "reset"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "active"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 2
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "rules"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-rule-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-rule-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-subject"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-metric"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-rule-metric",
+        "command": "server.mem.used.pct"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A new rule: the area and the metric come first, and only what the workspace has is offered"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-rule-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-rule-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
       },
       {
         "op": "scroll_into_view",

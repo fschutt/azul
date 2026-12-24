@@ -48,6 +48,7 @@ use crate::{
     ws_lines::{Line, Place},
     ws_nav::{Section, View},
     ws_monitor_sources,
+    ws_rule_editor::{RuleAct, RuleEditor},
 };
 
 /// The file of the history, in the workspace folder.
@@ -127,6 +128,8 @@ pub(crate) enum Part {
 pub(crate) struct AlertsUi {
     pub(crate) pane: Pane,
     pub(crate) opened: BTreeSet<Part>,
+    /// The rule that is being made or changed, in its sheet.
+    pub(crate) editor: Option<RuleEditor>,
 }
 
 /// Seconds since 1970.
@@ -730,6 +733,8 @@ pub(crate) enum MonitorAct {
     ExportSave,
     ExportClose,
     RuleOn(String, bool),
+    /// A button of the form of a rule, or of its menu.
+    Rule(RuleAct),
     /// A pane of the page of the alerts.
     Alerts(Pane),
     /// Folds a part of that page open or shut.
@@ -983,6 +988,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
                 Ok(())
             });
         }
+        MonitorAct::Rule(act) => crate::ws_rule_editor::reduce(ws, act, out),
         MonitorAct::Alerts(pane) => ws.monitor.alerts.pane = pane,
         MonitorAct::Fold(part) => {
             if !ws.monitor.alerts.opened.remove(&part) {
@@ -1006,7 +1012,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
 }
 
 /// Changes the rules, and judges at once by the new ones.
-fn change_rules(ws: &mut Ws, out: &mut Vec<Effect>, change: impl FnOnce(&mut Monitor) -> Outcome<()>) {
+pub(crate) fn change_rules(ws: &mut Ws, out: &mut Vec<Effect>, change: impl FnOnce(&mut Monitor) -> Outcome<()>) {
     // the state of the alerts goes along: a rule that asks something else starts anew
     ws.monitor.engine.save_into(&mut ws.workspace.monitor);
     match change(&mut ws.workspace.monitor) {

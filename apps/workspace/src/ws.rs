@@ -385,6 +385,8 @@ pub(crate) enum Field {
     Zone(crate::ws_zone::ZoneField),
     /// A text of the requests (the folder, the name of the admin, the reason of a refusal).
     Requests(crate::ws_requests::RequestField),
+    /// A text of the form of an alert rule.
+    Rule(crate::ws_rule_editor::RuleField),
 }
 
 /// The drafts, one per field.
@@ -474,8 +476,8 @@ impl Drafts {
             Field::Deploy(_) | Field::SiteKeys(_) => "",
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
             Field::PageConnect(_) | Field::Zone(_) => "",
-            // the texts of the requests are kept by their screen (`Ws::draft`)
-            Field::Requests(_) => "",
+            // the texts of the requests and of a rule are kept by their screens (`Ws::draft`)
+            Field::Requests(_) | Field::Rule(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
@@ -537,8 +539,8 @@ impl Drafts {
             Field::Deploy(_) | Field::SiteKeys(_) => return,
             // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
             Field::PageConnect(_) | Field::Zone(_) => return,
-            // the texts of the requests are kept by their screen (`Ws::keep_draft`)
-            Field::Requests(_) => return,
+            // the texts of the requests and of a rule are kept by their screens (`Ws::keep_draft`)
+            Field::Requests(_) | Field::Rule(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
@@ -702,6 +704,8 @@ pub(crate) enum Sheet {
     Zone(crate::ws_zone::ZoneSheet),
     /// "What this page asks for": the request that is open.
     Requests(crate::ws_requests::RequestSheet),
+    /// The form of an alert rule.
+    Rule,
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -996,6 +1000,7 @@ impl Ws {
             Sheet::Recovery => crate::ws_recovery::closed(self),
             Sheet::ForgetAccount => crate::ws_accounts::closed(self),
             Sheet::Team(_) => crate::ws_team::closed(self),
+            Sheet::Rule => self.monitor.alerts.editor = None,
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {

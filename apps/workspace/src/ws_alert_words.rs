@@ -121,8 +121,20 @@ fn limit(unit: Unit, value: f64) -> String {
 }
 
 /// The key of the words of a metric in a condition.
-fn when_key(metric: &str) -> String {
+pub(crate) fn when_key(metric: &str) -> String {
     words_key(metric).replacen("-metric-", "-when-", 1)
+}
+
+/// The number a person typed: "85", "1,5", "1.000". The sign that groups thousands in the language is one only where three digits follow it;
+/// else it is meant as the decimal sign.
+pub(crate) fn number_of(text: &str) -> Option<f64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let (mark, group) = if decimal("1.5") == "1,5" { (',', '.') } else { ('.', ',') };
+    let (head, tail) = text.split_once(mark).unwrap_or((text.as_str(), ""));
+    let parts: Vec<&str> = head.split(group).collect();
+    let is_grouped = parts.len() == 1 || ((1..=3).contains(&parts[0].len()) && parts[1..].iter().all(|part| part.len() == 3));
+    let plain = if is_grouped { format!("{}.{tail}", parts.concat()) } else { text.replace(group, ".") };
+    plain.trim_end_matches('.').parse().ok().filter(|value: &f64| value.is_finite())
 }
 
 /// What a rule asks, without for how long: "Platte über 85 %".

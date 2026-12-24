@@ -27,11 +27,12 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_alert_words::{self as words, condition, moment, sentence, severity_key, since, tell_key, until},
-    ws_commands::{bare_switch, choice, row_dots, with_menu},
+    ws_commands::{bare_switch, choice, page_bar, row_dots, with_menu},
     ws_graphs::rule_name,
     ws_lines::{fix_label, Kind, Line, Place},
     ws_look::{button, card, frame_page, heading, level_colour, muted, plain, pressable, say},
     ws_monitor::{self, HowLong, MonitorAct, Pane, Part},
+    ws_rule_editor::{self, RuleAct},
     Manager,
 };
 
@@ -46,7 +47,7 @@ const HISTORY_SHOWN: usize = 30;
 const SUBJECTS: [Subject; 7] = [Subject::Server, Subject::Mail, Subject::Domain, Subject::Website, Subject::Runner, Subject::Storage, Subject::Workspace];
 
 /// A name that can be an id in the window.
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     text.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
@@ -62,7 +63,15 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         Pane::Active => 0,
         Pane::Rules => 1,
     };
-    let mut children = vec![pieces::flex_row("gap: 12px; align-items: center; flex-shrink: 0;", vec![choice(app, "workspace-alerts-pane", "azworkspace-view-alerts", &panes, Some(chosen))])];
+    let mut head = vec![choice(app, "workspace-alerts-pane", "azworkspace-view-alerts", &panes, Some(chosen))];
+    let new = match ws.monitor.alerts.pane {
+        Pane::Active => None,
+        Pane::Rules => ws_rule_editor::new_command(ws),
+    };
+    if let Some(new) = new {
+        head.push(page_bar(app, &Commands::of("workspace-rules", t("azworkspace-alerts-rules")).main(new)));
+    }
+    let mut children = vec![pieces::flex_row("gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; flex-shrink: 0;", head)];
     match ws.monitor.alerts.pane {
         Pane::Active => active_pane(ws, app, &faults, &mut children),
         Pane::Rules => rules_pane(ws, app, &mut children),
@@ -200,7 +209,7 @@ fn commands(fault: &Fault) -> Commands<Act> {
         place => Some(Command::new("place", "azworkspace-alerts-open-place", "open_in_new", act(MonitorAct::Go(place.clone())))),
     };
     let rule = match &fault.about {
-        About::Alert(_) => Some(Command::new("rule", "azworkspace-alerts-open-rule", "rule", act(MonitorAct::Alerts(Pane::Rules)))),
+        About::Alert(alert) => Some(Command::new("rule", "azworkspace-rule-edit-button", "edit", act(MonitorAct::Rule(RuleAct::Open(alert.rule.clone()))))),
         About::Check { .. } => None,
     };
     Commands::of(format!("workspace-alert-{}", fault.id), say(&fault.line.words)).with_some(repair).with_some(place).with_some(rule)
@@ -331,6 +340,11 @@ fn has(ws: &Ws, subject: Subject) -> bool {
     }
 }
 
+/// What a new rule can be about.
+pub(crate) fn subjects_of(ws: &Ws) -> Vec<Subject> {
+    SUBJECTS.into_iter().filter(|subject| has(ws, *subject)).collect()
+}
+
 /// The rules about `subject` that the page shows: the shipped ones when there is something to watch, one's own always.
 fn rules_of(ws: &Ws, subject: Subject) -> Vec<&Rule> {
     let is_there = has(ws, subject);
@@ -357,7 +371,7 @@ fn rules_pane(ws: &Ws, app: &RefAny, children: &mut Vec<Dom>) {
     }
 }
 
-const fn part_name(subject: Subject) -> &'static str {
+pub(crate) const fn part_name(subject: Subject) -> &'static str {
     match subject {
         Subject::Server => "servers",
         Subject::Mail => "mail",
@@ -369,8 +383,10 @@ const fn part_name(subject: Subject) -> &'static str {
     }
 }
 
-/// The widths of the columns: the name, the condition, for how long, how bad, who is told, the switch.
-static COLUMNS: [&str; 6] = ["flex: 3 1 0px;", "flex: 4 1 0px;", "width: 84px; flex-shrink: 0;", "width: 84px; flex-shrink: 0;", "width: 130px; flex-shrink: 0;", "width: 48px; flex-shrink: 0;"];
+/// The widths of the columns: the name, the condition, for how long, how bad, who is told.
+static COLUMNS: [&str; 5] = ["flex: 3 1 0px;", "flex: 4 1 0px;", "width: 84px; flex-shrink: 0;", "width: 84px; flex-shrink: 0;", "width: 130px; flex-shrink: 0;"];
+/// The width of what stands behind the columns: the switch and the "...".
+const END: &str = "width: 84px; flex-shrink: 0; gap: 4px; align-items: center; justify-content: flex-end;";
 
 fn cell(column: usize, inside: Dom) -> Dom {
     pieces::block(&format!("{} min-width: 0px; font-size: 13px;", COLUMNS[column]), inside)
@@ -379,7 +395,7 @@ fn cell(column: usize, inside: Dom) -> Dom {
 fn table_head() -> Dom {
     let heads = ["azworkspace-rule-name-label", "azworkspace-rule-condition-label", "azworkspace-rule-lasts-label", "azworkspace-rule-severity-label", "azworkspace-rule-tell-label"];
     let mut cells: Vec<Dom> = heads.iter().enumerate().map(|(at, key)| cell(at, muted(&t(key)))).collect();
-    cells.push(cell(5, Dom::create_div()));
+    cells.push(pieces::flex_row(END, Vec::new()));
     pieces::flex_row("gap: 12px; padding: 0px 0px 4px 0px; border-bottom: 1px solid system:separator; min-width: 0px;", cells)
 }
 
@@ -413,13 +429,25 @@ fn severity_cell(rule: &Rule) -> Dom {
     pieces::flex_row("gap: 6px; align-items: center;", vec![mark(rule.severity), plain(&t(severity_key(rule.severity)))])
 }
 
+/// What stands at the end of a rule: the switch and the "...".
+fn rule_end(app: &RefAny, rule: &Rule, list: &Commands<Act>) -> Dom {
+    pieces::flex_row(END, vec![rule_switch(app, rule), row_dots(app, list)])
+}
+
+/// The words of a rule open its form.
+fn opens(app: &RefAny, rule: &Rule, said: Dom) -> Dom {
+    pressable(app, said, &rule_name(rule), act(MonitorAct::Rule(RuleAct::Open(rule.id.clone())))).with_id(format!("workspace-rule-open-{}", rule.id))
+}
+
 /// A rule as one line of the table.
 fn rule_line(ws: &Ws, app: &RefAny, rule: &Rule) -> Dom {
     let asks = pieces::column("gap: 1px; min-width: 0px;", std::iter::once(plain(&condition(rule))).chain(only_for(ws, rule).map(|only| muted(&only))).collect());
     let shown = [pieces::block("font-weight: bold;", pieces::text(rule_name(rule))), asks, plain(&lasts(rule)), severity_cell(rule), plain(&t(tell_key(rule.tell)))];
-    let mut cells: Vec<Dom> = shown.into_iter().enumerate().map(|(at, inside)| cell(at, inside).with_css(faded(rule))).collect();
-    cells.push(cell(5, rule_switch(app, rule)));
-    pieces::flex_row("gap: 12px; padding: 5px 0px; align-items: center; min-width: 0px;", cells).with_id(format!("workspace-rule-row-{}", rule.id))
+    let cells: Vec<Dom> = shown.into_iter().enumerate().map(|(at, inside)| cell(at, inside)).collect();
+    let list = ws_rule_editor::commands(ws, rule);
+    let said = opens(app, rule, pieces::flex_row(&format!("flex: 1 1 0px; gap: 12px; padding: 5px 0px; align-items: center; min-width: 0px; cursor: pointer; {}", faded(rule)), cells));
+    let row = pieces::flex_row("gap: 12px; align-items: center; min-width: 0px;", vec![said, rule_end(app, rule, &list)]);
+    with_menu(row, app, &list).with_id(format!("workspace-rule-row-{}", rule.id))
 }
 
 /// A rule on a phone: its name and switch, the whole sentence, and how bad and who is told.
@@ -427,8 +455,10 @@ fn rule_stack(ws: &Ws, app: &RefAny, rule: &Rule) -> Dom {
     let mut said = vec![pieces::block("font-size: 14px; font-weight: bold;", pieces::text(rule_name(rule))), plain(&sentence(rule))];
     said.extend(only_for(ws, rule).map(|only| muted(&only)));
     said.push(pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", vec![severity_cell(rule), muted(&t(tell_key(rule.tell)))]));
-    let said = pieces::column(&format!("flex: 1 1 0px; min-width: 0px; gap: 3px; {}", faded(rule)), said);
-    pieces::flex_row("gap: 12px; padding: 8px 0px; align-items: center; min-width: 0px;", vec![said, rule_switch(app, rule)]).with_id(format!("workspace-rule-row-{}", rule.id))
+    let list = ws_rule_editor::commands(ws, rule);
+    let said = opens(app, rule, pieces::column(&format!("flex: 1 1 0px; min-width: 0px; gap: 3px; {}", faded(rule)), said));
+    let row = pieces::flex_row("gap: 12px; padding: 8px 0px; align-items: center; min-width: 0px;", vec![said, rule_switch(app, rule), row_dots(app, &list)]);
+    with_menu(row, app, &list).with_id(format!("workspace-rule-row-{}", rule.id))
 }
 
 #[cfg(test)]
