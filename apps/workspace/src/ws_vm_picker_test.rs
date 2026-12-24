@@ -19,6 +19,7 @@ use crate::{
     ws_e2e_vm::{earlier, server_at, sim_of, start},
     ws_flow::FlowAct,
     ws_key_work::{KeyAnswer, SshField},
+    ws_nav::Section,
     ws_vm_jobs::read_pending,
 };
 

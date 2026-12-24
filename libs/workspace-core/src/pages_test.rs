@@ -574,7 +574,7 @@ fn a_link_page_is_green_with_a_link_and_a_version_and_says_what_is_missing_witho
 // ---- the rows ----
 
 #[test]
-fn the_rows_say_the_names_of_the_vms_and_how_many_pages_each_serves() {
+fn the_rows_say_the_names_of_the_vms() {
     let (mut ws, vms, id) = served();
     let limits = Limits::default();
     let c = ctx(ANNA, &limits);
@@ -584,17 +584,9 @@ fn the_rows_say_the_names_of_the_vms_and_how_many_pages_each_serves() {
     let rows = ws.page_rows(TODAY);
     assert_eq!(rows[0].vms.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), vec!["proxy-1", "proxy-2"]);
     assert_eq!(rows[0].live.as_deref(), Some("v1"));
-    let vm_rows = ws.pages_vm_rows();
-    assert_eq!(vm_rows.iter().map(|r| r.pages).collect::<Vec<_>>(), vec![2, 1, 0]);
-    assert_eq!(vm_rows[0].state.key, "azworkspace-pages-vm-state-ok");
-    assert_eq!(vm_rows[1].state.key, "azworkspace-pages-vm-state-unknown", "no look yet");
-    assert_eq!(vm_rows[0].host, "198.51.100.11");
-}
-
-#[test]
-fn a_link_page_is_served_by_no_vm_and_the_vm_rows_do_not_count_it() {
-    let (ws, _, _) = with_page(PageMode::Link);
-    assert_eq!(ws.pages_vm_rows().iter().map(|r| r.pages).sum::<usize>(), 0);
+    let states: Vec<String> = ws.pages_vm_servers().into_iter().map(|server| server_report_state(server).1.key).collect();
+    assert_eq!(states[0], "azworkspace-pages-vm-state-ok");
+    assert_eq!(states[1], "azworkspace-pages-vm-state-unknown", "no look yet");
 }
 
 #[test]

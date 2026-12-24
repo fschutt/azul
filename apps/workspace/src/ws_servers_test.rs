@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use azworkspace_core::{admin_model, limits::Limits, test_mail::{check_of, TestMail}};
+use azworkspace_core::{admin_model, limits::Limits, test_mail::{check_of, TestMail}, words::Words};
 
 use super::*;
 use crate::{has_id, ws::{MailTest, Services}};
@@ -45,16 +45,70 @@ fn every_button_of_a_server_is_a_command_and_removing_asks() {
     let _words = crate::l10n::in_english();
     let app = RefAny::new(());
     let mut ws = window();
-    let closed = list(&ws, &app, &[]);
+    let times = |dom: &Dom, name: &str| offered(dom).iter().filter(|offer| offer.as_str() == name).count();
+    let closed = page(&ws, &app);
     let id = ws.workspace.servers[0].id.clone();
-    ws.server_open = Some(id);
-    let open = list(&ws, &app, &[]);
-    for name in ["workspace-server-add", "workspace-servers-check", "workspace-server-check", "workspace-server-change", "workspace-server-remove"] {
-        for dom in [&closed, &open] {
-            assert_eq!(offered(dom).iter().filter(|offer| offer.as_str() == name).count(), 1, "{name}");
-        }
+    ws.show_server(&id, ServerTab::State);
+    let open = page(&ws, &app);
+    for name in ["workspace-server-check", "workspace-server-change", "workspace-server-remove"] {
+        assert_eq!((times(&closed, name), times(&open, name)), (1, 1), "{name}");
+    }
+    for name in ["workspace-server-add", "workspace-servers-check"] {
+        assert_eq!((times(&closed, name), times(&open, name)), (1, 0), "{name}");
     }
     let commands = server_commands(&ws, &ws.workspace.servers[0]);
     let dangers: Vec<_> = commands.all().filter(|(weight, _)| *weight == Weight::Danger).collect();
     assert!(matches!(dangers.as_slice(), [(_, command)] if matches!(&command.act, Act::Ask(act) if matches!(**act, Act::RemoveServer(_)))));
+}
+
+#[test]
+fn every_tab_of_a_server_has_a_page_and_the_programs_are_looked_at_when_theirs_opens() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(());
+    let mut ws = window();
+    let id = ws.workspace.servers[0].id.clone();
+    ws.workspace.note_done(&id, 1, Went::Wrong, Words::new("azworkspace-check-ready"));
+    ws.versions_at = 7;
+    for (tab, shown) in [
+        (ServerTab::State, "workspace-server-state".to_string()),
+        (ServerTab::Programs, format!("workspace-programs-{id}")),
+        (ServerTab::Keys, "workspace-server-keys".to_string()),
+        (ServerTab::History, "workspace-server-history-0".to_string()),
+    ] {
+        ws.show_server(&id, tab);
+        let dom = page(&ws, &app);
+        for part in ["workspace-page-server", "workspace-server-tab", "workspace-server-back", shown.as_str()] {
+            assert!(has_id(&dom, part), "{tab:?}: {part}");
+        }
+    }
+    assert_eq!(ws.versions_at, 0, "the look at the versions starts over");
+    ws.show_server("srv-gone", ServerTab::State);
+    assert!(has_id(&page(&ws, &app), "workspace-page-servers"), "one that is gone leaves the list");
+}
+
+#[test]
+fn the_list_can_show_the_servers_of_one_task() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(());
+    let mut ws = window();
+    assert!(!has_id(&page(&ws, &app), "workspace-servers-shown"), "one task: nothing to choose");
+    ws.workspace = azworkspace_core::pages_sample::sample_with_pages();
+    let row = |server: &Server| format!("workspace-server-{}", server.id);
+    let (mail, site) = (ws.workspace.servers.iter().find(|s| s.roles == [ServerRole::Mail]).map(row), ws.workspace.servers.iter().find(|s| s.roles == [ServerRole::Pages]).map(row));
+    let (mail, site) = (mail.expect("a mail server"), site.expect("a server for websites"));
+    let all = page(&ws, &app);
+    assert!(has_id(&all, "workspace-servers-shown") && has_id(&all, &mail) && has_id(&all, &site));
+    ws.servers_ui.shows = Shows::Task(ServerRole::Pages);
+    let some = page(&ws, &app);
+    assert!(!has_id(&some, &mail) && has_id(&some, &site));
+}
+
+/// What runs on a server leads to its page.
+#[test]
+fn a_server_names_its_mail_and_its_websites() {
+    let mut ws = window();
+    ws.workspace = azworkspace_core::pages_sample::sample_with_pages();
+    let page = ws.workspace.pages.list.iter().find(|page| !page.vms.is_empty()).cloned().expect("a website on a server");
+    let server = ws.workspace.server(&page.vms[0]).cloned().expect("its server");
+    assert!(uses(&ws, &server).iter().any(|one| one.name == page.name && matches!(&one.open, Act::Half(ws_half::HalfAct::Show(Thing::Website(id))) if *id == page.id)));
 }

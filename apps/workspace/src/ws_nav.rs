@@ -30,8 +30,6 @@ pub(crate) enum Section {
 pub(crate) enum View {
     Overview,
     Servers,
-    Versions,
-    Activity,
     Domains,
     Names,
     /// The page of the area Mail: how it stands, and what is left of its setup.
@@ -75,7 +73,6 @@ pub(crate) enum View {
     /// The stores of secrets and what is kept in them.
     Stores,
     Pages,
-    PagesVms,
     Links,
     /// How many people a site has, over days and years.
     SiteVisitors,
@@ -99,7 +96,7 @@ pub(crate) enum View {
     Graphs,
     /// What fires, what is silenced, the rules and the history of the alerts.
     Alerts,
-    /// The networks of servers of a section (Pages, Runners): a tab that is there from the second network of a kind on, after the others.
+    /// The networks of the servers: there from the second network of a kind on.
     Networks,
 }
 
@@ -146,7 +143,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-pages",
         icon: "public",
         id: "workspace-nav-pages",
-        views: &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys],
+        views: &[View::Pages, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys],
     },
     SectionDef {
         section: Section::People,
@@ -167,7 +164,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-servers",
         icon: "dns",
         id: "workspace-nav-servers",
-        views: &[View::Servers, View::Versions, View::Activity],
+        views: &[View::Servers],
     },
     SectionDef {
         section: Section::Runners,
@@ -293,8 +290,6 @@ impl View {
             View::Graphs => TECHNICAL,
             View::Alerts => TECHNICAL,
             View::Servers => For::Everybody,
-            View::Versions => TECHNICAL,
-            View::Activity => TECHNICAL,
             View::Domains => For::Everybody,
             View::Names => TECHNICAL,
             View::Mail => For::Everybody,
@@ -314,7 +309,6 @@ impl View {
             View::Agents => EVERYTHING,
             View::Times => EVERYTHING,
             View::Pages => For::Everybody,
-            View::PagesVms => TECHNICAL,
             View::Links => TECHNICAL,
             View::Requests => EVERYTHING,
             View::SiteVisitors => For::Everybody,
@@ -346,9 +340,7 @@ impl View {
         match self {
             View::Overview => "azworkspace-view-overview",
             View::Servers => "azworkspace-view-servers",
-            View::Versions => "azworkspace-view-versions",
             View::Keys => "azworkspace-view-keys",
-            View::Activity => "azworkspace-view-activity",
             View::Domains => "azworkspace-view-domains",
             View::Names => "azworkspace-view-names",
             // the page of an area has the name of the area: the row of the area stands for it
@@ -378,7 +370,6 @@ impl View {
             View::CiJobs => "azworkspace-view-ci-jobs",
             View::Stores => "azworkspace-view-stores",
             View::Pages => "azworkspace-view-pages",
-            View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
             View::SiteVisitors => "azworkspace-view-site-visitors",
             View::SiteLoad => "azworkspace-view-site-load",

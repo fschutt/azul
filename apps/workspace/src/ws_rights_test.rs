@@ -573,7 +573,7 @@ fn the_pages_of_a_member_have_their_buttons_off() {
         let window = app.downcast_ref::<crate::Manager>().unwrap();
         let pages = [
             (crate::ws_mail::page(&window, &shared, &[]), "workspace-person-add"),
-            (crate::ws_servers::page(&window, &shared, &[]), "workspace-server-add"),
+            (crate::ws_servers::page(&window.ws, &shared), "workspace-server-add"),
             (crate::ws_domains::page(&window, &shared, &[]), "workspace-domain-add"),
         ];
         for (page, id) in &pages {

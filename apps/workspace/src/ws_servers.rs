@@ -1,7 +1,6 @@
-//! Servers: the list of the company's servers with what each is used for and how it stands, what
-//! was installed on the open one, its keys and what its health lines say, and the log of what was
-//! done. And the sheets that add a server by its key: the form, the key
-//! (made or pasted), and the question "Is this your server?" with the key the server shows.
+//! Servers: one list of the company's servers with the task of each and how it stands, and the page of one: how it stands and what runs
+//! on it, its programs, its keys and what was done on it. And the sheets of a server: its form, a key that is pasted, and the question
+//! "Is this your server?" with the key the server shows.
 //!
 //! The private key is never shown and never written to the workspace file: the form shows the
 //! public half, the fingerprint of the server is the user's to confirm, and a key that changed
@@ -9,28 +8,30 @@
 
 use azul::{prelude::*, str::String as AzString};
 use azul_appkit::{
-    commands::{Command, Commands},
+    commands::{Choice, Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
 use azworkspace_core::{
-    admin_model::{Server, ServerRole, StepStatus},
+    admin_model::{Server, ServerRole, StepStatus, Went},
     checks::Level,
     half::{Stand, Thing},
+    installs::Program,
+    pages::PageMode,
     stalwart_plan::StepId,
 };
 
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
-    ws_commands::{again, card_bar, page_bar, row_dots, with_menu, BUSY},
-    ws_group_sheets::said,
-    ws_half,
-    ws_lines::{self, Line},
-    ws_look::{self, area, button, card, code, controls, dot, field, heading, line_row, muted, frame_page, plain, pressable, primary},
-    ws_nav::View,
+    ws_commands::{again, choice, page_bar, row_dots, with_menu, BUSY},
     ws_domains::ago,
-    Manager,
+    ws_group_sheets::said,
+    ws_groups_ui::{tag, GREEN, GREY, YELLOW},
+    ws_half, ws_lines,
+    ws_look::{self, area, button, card, code, controls, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary},
+    ws_nav::{Section, View},
+    ws_versions::{newest, Newest},
 };
 
 fn s(text: &str) -> AzString {
@@ -57,17 +58,83 @@ fn standing(server: &Server) -> (Level, String) {
     }
 }
 
-/// The page of the open view.
-pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
-    match m.ws.view() {
-        View::Activity => activity(&m.ws),
-        _ => list(&m.ws, app, lines),
+/// A tab of the page of a server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ServerTab {
+    /// How it stands, and what runs on it.
+    #[default]
+    State,
+    /// What is installed, how old it is, and what can be installed.
+    Programs,
+    Keys,
+    /// What was done on it.
+    History,
+}
+
+impl ServerTab {
+    /// In the order of the page.
+    pub(crate) const ALL: [ServerTab; 4] = [ServerTab::State, ServerTab::Programs, ServerTab::Keys, ServerTab::History];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            ServerTab::State => "state",
+            ServerTab::Programs => "programs",
+            ServerTab::Keys => "keys",
+            ServerTab::History => "history",
+        }
+    }
+
+    const fn words(self) -> &'static str {
+        match self {
+            ServerTab::State => "azworkspace-view-overview",
+            ServerTab::Programs => "azworkspace-programs-title",
+            ServerTab::Keys => "azworkspace-server-tab-keys",
+            ServerTab::History => "azworkspace-view-activity",
+        }
+    }
+}
+
+/// Which servers the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shows {
+    #[default]
+    All,
+    /// The ones with this task.
+    Task(ServerRole),
+}
+
+/// What the list of the servers and the page of one hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ServersUi {
+    pub(crate) tab: ServerTab,
+    pub(crate) shows: Shows,
+}
+
+/// The page of the servers: the open one, or the list.
+pub(crate) fn page(ws: &Ws, app: &RefAny) -> Dom {
+    match ws.server_open.as_deref().and_then(|id| ws.workspace.server(id)) {
+        Some(server) => server_page(ws, app, server),
+        None => list(ws, app),
     }
 }
 
 // ---- the list ----
 
-fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
+/// The tasks that a server of the list has.
+fn tasks(ws: &Ws) -> Vec<ServerRole> {
+    [ServerRole::Mail, ServerRole::Pages, ServerRole::Runner].into_iter().filter(|role| ws.workspace.servers.iter().any(|server| server.roles.contains(role))).collect()
+}
+
+/// The name of a task in an id.
+const fn task_name(role: ServerRole) -> &'static str {
+    match role {
+        ServerRole::Mail => "mail",
+        ServerRole::Pages => "pages",
+        ServerRole::Runner => "runner",
+    }
+}
+
+fn list(ws: &Ws, app: &RefAny) -> Dom {
     let head = Commands::of("workspace-servers", t("azworkspace-section-servers"))
         .main(Command::new("workspace-server-add", "azworkspace-server-add", "add", Act::AddServerSheet))
         .sign(again("workspace-servers-check", "azworkspace-check-now", Act::CheckNow).held_while(ws.running > 0, BUSY));
@@ -75,13 +142,21 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
     if ws.workspace.servers.is_empty() {
         children.push(card("workspace-servers-none", vec![plain(&t("azworkspace-servers-none"))]));
     }
-    for server in &ws.workspace.servers {
-        children.push(server_row(ws, app, server, ws.server_open.as_deref() == Some(server.id.as_str())));
-        if ws.server_open.as_deref() == Some(server.id.as_str()) {
-            children.push(detail(ws, app, server, lines));
-        }
+    let tasks = tasks(ws);
+    // the last server of a task may be gone
+    let shown = match ws.servers_ui.shows {
+        Shows::Task(role) if tasks.contains(&role) => Some(role),
+        Shows::Task(_) | Shows::All => None,
+    };
+    if tasks.len() > 1 && ws.workspace.servers.len() > 1 {
+        let mut options = vec![Choice::new("all", "azworkspace-servers-all", Act::ServersOf(Shows::All))];
+        options.extend(tasks.iter().map(|role| Choice::new(task_name(*role), role_words(*role), Act::ServersOf(Shows::Task(*role)))));
+        let chosen = shown.and_then(|role| tasks.iter().position(|one| *one == role)).map_or(0, |at| at + 1);
+        children.push(controls(vec![choice(app, "workspace-servers-shown", "azworkspace-section-servers", &options, Some(chosen))]));
     }
+    children.extend(ws.workspace.servers.iter().filter(|server| shown.is_none_or(|role| server.roles.contains(&role))).map(|server| server_row(ws, app, server)));
     children.extend(crate::ws_vm_page::earlier(ws, app));
+    children.extend(crate::ws_host_networks::second_network(ws, app));
     frame_page("workspace-page-servers", children)
 }
 
@@ -89,135 +164,162 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
 /// version ordered can be deleted at its provider.
 fn server_commands(ws: &Ws, server: &Server) -> Commands<Act> {
     let id = &server.id;
-    let check = if server.host_key.is_some() { "azworkspace-check-now" } else { "azworkspace-server-confirm" };
-    Commands::of(format!("workspace-server-{id}"), server.name.as_str())
-        .main(again("workspace-server-check", check, Act::CheckServer(id.clone())).held_while(ws.running > 0, BUSY))
-        .with(Command::new("workspace-server-change", "azworkspace-server-change", "edit", Act::ChangeServerSheet(id.clone())).held_while(ws.running > 0, BUSY))
+    let list = Commands::of(format!("workspace-server-{id}"), server.name.as_str());
+    let list = if server.host_key.is_some() {
+        // on the tab of the programs it is their versions that are looked at
+        let look = if ws.shows_programs() { again("workspace-versions-check", "azworkspace-check-now", Act::LookVersions) } else { again("workspace-server-check", "azworkspace-check-now", Act::CheckServer(id.clone())) };
+        list.sign(look.held_while(ws.running > 0, BUSY))
+    } else {
+        list.main(Command::new("workspace-server-check", "azworkspace-server-confirm", "verified_user", Act::CheckServer(id.clone())).held_while(ws.running > 0, BUSY))
+    };
+    list.with(Command::new("workspace-server-change", "azworkspace-server-change", "edit", Act::ChangeServerSheet(id.clone())).held_while(ws.running > 0, BUSY))
         .danger(Command::new("workspace-server-remove", "azworkspace-server-remove", "delete", Act::Ask(Box::new(Act::RemoveServer(id.clone())))))
         .danger_some(crate::ws_vm_delete::order_of(ws, server).map(|intent| crate::ws_vm_delete::end_command(ws, intent)))
 }
 
-/// One server: how it stands in one row, which opens its detail, and below it what it needs or the press that is left.
-fn server_row(ws: &Ws, app: &RefAny, server: &Server, open: bool) -> Dom {
-    let thing = Thing::Server(server.id.clone());
-    let id = format!("workspace-server-{}", server.id);
-    let stand = ws.workspace.stand(&thing).unwrap_or(Stand::Unused);
+/// The mark of a server and the words of how it stands. No words: what it waits for or asks for stands below it.
+fn stands(ws: &Ws, server: &Server) -> (Dom, Option<String>) {
+    let stand = ws.workspace.stand(&Thing::Server(server.id.clone())).unwrap_or(Stand::Unused);
     let looked = (!ws_lines::never_looked(server)).then(|| standing(server));
-    let mark = match (&stand, &looked) {
-        (Stand::Ready, Some((level, _))) => dot(*level),
-        (Stand::Ready, None) => ws_look::grey_dot(),
-        (Stand::Needs(_) | Stand::Behind(_) | Stand::Asks(_) | Stand::Failed(_) | Stand::Settling | Stand::Unused, _) => ws_half::mark(&stand),
-    };
-    let words = match (&stand, looked) {
-        (Stand::Ready, Some((_, words))) => Some(words),
-        (Stand::Ready, None) => Some(t("azworkspace-server-not-looked")),
-        (Stand::Settling, _) => Some(t("azworkspace-half-sets-up")),
-        // what it waits for or asks for stands below it
-        (Stand::Needs(_) | Stand::Behind(_) | Stand::Asks(_) | Stand::Failed(_) | Stand::Unused, _) => None,
-    };
-    let roles: Vec<Dom> = server
-        .roles
-        .iter()
-        .map(|role| {
-            pieces::block(
-                "font-size: 11px; padding: 1px 8px; border-radius: 9px; background: rgba(60, 90, 170, 0.18);",
-                pieces::text(t(role_words(*role))),
-            )
-        })
-        .collect();
-    let checked = if server.checked_at == 0 { String::new() } else { ago(server.checked_at) };
-    let list = server_commands(ws, server);
-    let mut end = vec![muted(&checked)];
-    if !open {
-        end.push(row_dots(app, &list));
+    match (&stand, looked) {
+        (Stand::Ready, Some((level, words))) => (dot(level), Some(words)),
+        (Stand::Ready, None) => (ws_look::grey_dot(), Some(t("azworkspace-server-not-looked"))),
+        (Stand::Settling, _) => (ws_half::mark(&stand), Some(t("azworkspace-half-sets-up"))),
+        (Stand::Needs(_) | Stand::Behind(_) | Stand::Asks(_) | Stand::Failed(_) | Stand::Unused, _) => (ws_half::mark(&stand), None),
     }
-    let inside = pieces::flex_row(
-        &format!(
-            "gap: 12px; {}",
-            ws_half::shade(&stand)
-        ),
-        vec![
-            mark,
-            pieces::column(
-                "gap: 2px; flex-grow: 1; min-width: 0px;",
-                [
-                    pieces::flex_row("gap: 8px;", {
-                        let mut head = vec![pieces::block("font-weight: bold; font-size: 15px;", pieces::text(server.name.as_str()))];
-                        head.extend(roles);
-                        head
-                    }),
-                    code(&format!("{}  ({})", server.host, server.user)),
-                ]
-                .into_iter()
-                .chain(words.map(|words| muted(&words)))
-                .collect(),
-            ),
-        ]
-        .into_iter()
-        .chain(end)
-        .collect(),
-    );
-    let act = if open { Act::BackToServers } else { Act::OpenServer(server.id.clone()) };
-    let row = with_menu(pressable(app, inside, &server.name, act).with_id(id.as_str()), app, &list);
-    // a press in a press would do both
-    let below = ws_half::way(ws, app, &thing, &format!("{id}-needs")).or_else(|| ws_half::press_button(app, &stand, &format!("{id}-next")).map(|button| controls(vec![button])));
-    pieces::column(
-        &format!(
-            "gap: 4px; padding: 10px 12px; border: 1px solid system:separator; border-radius: 8px; flex-shrink: 0; {}",
-            if open { "background: rgba(60, 90, 170, 0.10);" } else { "" }
-        ),
-        [row].into_iter().chain(below.map(|below| pieces::block("padding-left: 22px;", below))).collect(),
-    )
 }
 
-/// The open server: what was installed, and what its health lines say.
-fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
-    let _ = lines;
+/// What a server needs, or the press that is left.
+fn next_step(ws: &Ws, app: &RefAny, server: &Server) -> Option<Dom> {
+    let thing = Thing::Server(server.id.clone());
+    let stand = ws.workspace.stand(&thing).unwrap_or(Stand::Unused);
+    let id = format!("workspace-server-{}", server.id);
+    ws_half::way(ws, app, &thing, &format!("{id}-needs")).or_else(|| ws_half::press_button(app, &stand, &format!("{id}-next")).map(|button| controls(vec![button])))
+}
+
+/// The tasks of a server, and whether its programs are the newest ones.
+fn tags(ws: &Ws, server: &Server) -> Vec<Dom> {
+    let mut tags: Vec<Dom> = server.roles.iter().map(|role| tag(&t(role_words(*role)), GREY)).collect();
+    if tags.is_empty() {
+        tags.push(tag(&t("azworkspace-server-no-task"), GREY));
+    }
+    match newest(ws, server) {
+        Newest::Unknown => {}
+        Newest::Yes => tags.push(tag(&t("azworkspace-server-newest"), GREEN)),
+        Newest::No => tags.push(tag(&t("azworkspace-server-update"), YELLOW).with_id(format!("workspace-server-{}-update", server.id).as_str())),
+    }
+    tags
+}
+
+/// One server: how it stands in one row, which opens its page, and below it what it needs or the press that is left.
+fn server_row(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
+    let id = format!("workspace-server-{}", server.id);
+    let (mark, words) = stands(ws, server);
+    let list = server_commands(ws, server);
+    let mut head = vec![pieces::block("font-weight: bold; font-size: 15px;", pieces::text(server.name.as_str()))];
+    head.extend(tags(ws, server));
+    let mut lines = vec![pieces::flex_row("gap: 8px; flex-wrap: wrap;", head), code(&format!("{}  ({})", server.host, server.user))];
+    lines.extend(words.map(|words| muted(&words)));
+    let checked = if server.checked_at == 0 { String::new() } else { ago(server.checked_at) };
+    let shade = ws.workspace.stand(&Thing::Server(server.id.clone())).map_or("", |stand| ws_half::shade(&stand));
+    let inside = pieces::flex_row(&format!("gap: 12px; {shade}"), vec![mark, pieces::column("gap: 2px; flex-grow: 1; min-width: 0px;", lines), muted(&checked), row_dots(app, &list)]);
+    let row = with_menu(pressable(app, inside, &server.name, Act::OpenServer(server.id.clone())).with_id(id.as_str()), app, &list);
+    // a press in a press would do both
+    let below = next_step(ws, app, server).map(|below| pieces::block("padding-left: 22px;", below));
+    pieces::column("gap: 4px; padding: 10px 12px; border: 1px solid system:separator; border-radius: 8px; flex-shrink: 0;", [row].into_iter().chain(below).collect())
+}
+
+// ---- the page of a server ----
+
+fn server_page(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
+    let open = ws.servers_ui.tab;
+    let back = icon_button(app, "azworkspace-section-servers", "arrow_back", "workspace-server-back", Act::BackToServers);
+    let mut head = vec![pieces::selectable(pieces::address(format!("{}@{}", server.user, server.host).as_str()))];
+    head.extend(tags(ws, server));
+    let tabs = ServerTab::ALL.map(|tab| Choice::new(tab.name(), tab.words(), Act::ServerTab(tab)));
+    let mut children = vec![
+        controls(vec![back, page_bar(app, &server_commands(ws, server))]),
+        controls(head).with_id("workspace-server-head"),
+        controls(vec![choice(app, "workspace-server-tab", "azworkspace-section-servers", &tabs, ServerTab::ALL.iter().position(|tab| *tab == open))]),
+    ];
+    children.extend(match open {
+        ServerTab::State => state_tab(ws, app, server),
+        ServerTab::Programs => programs_tab(ws, app, server),
+        ServerTab::Keys => keys_tab(ws, app, server),
+        ServerTab::History => history_tab(server),
+    });
+    frame_page("workspace-page-server", children)
+}
+
+/// How it stands with what is left to do, what the last look found, and what runs on it.
+fn state_tab(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
+    let (mark, words) = stands(ws, server);
+    let mut state: Vec<Dom> = words.map(|words| controls(vec![mark, plain(&words)])).into_iter().collect();
+    state.extend(next_step(ws, app, server));
+    state.extend(server.checks.iter().map(|check| {
+        let id = format!("workspace-check-{}-{}", server.id, check.id);
+        // what the app can do about a line is one press away
+        let end = check.fix.and_then(ws_lines::fix_label).map(|label| button(app, label, &format!("{id}-fix"), Act::Fix(format!("server:{}:{}", server.id, check.id))));
+        line_row(&id, check.level, "", &ws_look::say(&check.words), end.into_iter().collect())
+    }));
+    let on = uses(ws, server);
+    let mut cards = vec![card("workspace-server-state", state)];
+    if !on.is_empty() {
+        let rows = on.into_iter().enumerate().map(|(i, one)| {
+            let inside = pieces::flex_row("gap: 8px; padding: 4px 0px;", vec![pieces::block("flex-grow: 1; min-width: 0px; font-size: 14px;", pieces::text(one.name.as_str())), muted(&t(one.what))]);
+            pressable(app, inside, &one.name, one.open).with_id(format!("workspace-server-use-{i}").as_str())
+        });
+        cards.push(card("workspace-server-uses", [heading(&t("azworkspace-server-uses"))].into_iter().chain(rows).collect()));
+    }
+    cards
+}
+
+/// Something that runs on a server, with the page that has it.
+struct Use {
+    name: String,
+    /// The key of what it is.
+    what: &'static str,
+    open: Act,
+}
+
+/// The mail of the domains, the websites and the jobs that a server has.
+fn uses(ws: &Ws, server: &Server) -> Vec<Use> {
+    let mail = ws.workspace.on_server(&server.id).mail.into_iter().map(|name| Use { name, what: "azworkspace-section-mail", open: Act::Open(Section::Mail) });
+    let sites = ws.workspace.pages.list.iter().filter(|page| page.mode == PageMode::Proxy && page.vms.contains(&server.id));
+    let sites = sites.map(|page| Use { name: page.name.clone(), what: "azworkspace-section-pages", open: Act::Half(ws_half::HalfAct::Show(Thing::Website(page.id.clone()))) });
+    let jobs = ws.workspace.program_record(&server.id, Program::Azci).map(|_| Use { name: t("azworkspace-view-runs"), what: "azworkspace-section-runners", open: ws_half::page_act(ws, Section::Runners, View::Runs) });
+    mail.chain(sites).chain(jobs).collect()
+}
+
+/// The programs, each with its version and what can be done with it.
+fn programs_tab(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
+    let mut parts = vec![crate::ws_host_programs::card_of(ws, app, server)];
+    parts.extend(crate::ws_host_networks::memory_of(ws, app, server));
     // the steps are the mail server's: a server for pages or builds has none
-    let steps = if azworkspace_core::fleet::no_mail_install(server) {
-        Vec::new()
-    } else {
-        vec![heading(&t("azworkspace-server-installed")), pieces::column("gap: 4px;", server.install.steps.iter().map(|(step, status)| step_row(*step, status)).collect())]
+    if !azworkspace_core::fleet::no_mail_install(server) {
+        let steps = server.install.steps.iter().map(|(step, status)| step_row(*step, status)).collect();
+        parts.push(card("workspace-server-steps", vec![heading(&t("azworkspace-versions-mail")), pieces::column("gap: 4px;", steps)]));
+    }
+    parts.extend(crate::ws_versions::parts(ws, app, server));
+    parts
+}
+
+fn keys_tab(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
+    let mut parts = vec![crate::ws_keys_ui::server_keys(ws, app, server)];
+    parts.extend(server.host_key.as_ref().map(|code| card("workspace-server-code", vec![heading(&t("azworkspace-server-code")), pieces::selectable(pieces::address(code.as_str()))])));
+    parts
+}
+
+/// What was done on it, the newest first.
+fn history_tab(server: &Server) -> Vec<Dom> {
+    if server.history.is_empty() {
+        return vec![muted(&t("azworkspace-activity-none")).with_id("workspace-server-history-none")];
+    }
+    let level = |went: Went| match went {
+        Went::Well => Level::Ok,
+        Went::Wrong => Level::Warn,
     };
-    let health: Vec<Dom> = if server.checks.is_empty() {
-        vec![muted(&t("azworkspace-server-not-looked"))]
-    } else {
-        server
-            .checks
-            .iter()
-            .map(|check| {
-                let id = format!("workspace-check-{}-{}", server.id, check.id);
-                // what the app can do about a line is one press away
-                let end = check
-                    .fix
-                    .and_then(ws_lines::fix_label)
-                    .map(|label| vec![button(app, label, &format!("{id}-fix"), Act::Fix(format!("server:{}:{}", server.id, check.id)))])
-                    .unwrap_or_default();
-                line_row(&id, check.level, "", &ws_look::say(&check.words), end)
-            })
-            .collect()
-    };
-    let sign_in = server.host_key.as_ref().map_or_else(|| server.user.clone(), |code| format!("{} - {code}", server.user));
-    card(
-        &format!("workspace-server-detail-{}", server.id),
-        vec![
-            pieces::column(
-                "gap: 2px; min-width: 0px;",
-                vec![
-                    pieces::block("font-weight: bold; font-size: 16px;", pieces::text(server.name.as_str())),
-                    // the code of a server is longer than a phone is wide
-                    pieces::selectable(pieces::address(sign_in.as_str())),
-                ],
-            ),
-            card_bar(app, &server_commands(ws, server)),
-            crate::ws_host_programs::card_of(ws, app, server),
-            crate::ws_keys_ui::server_keys(ws, app, server),
-        ]
-        .into_iter()
-        .chain(steps)
-        .chain([heading(&t("azworkspace-server-health")), pieces::column("gap: 6px;", health)])
-        .collect(),
-    )
+    server.history.iter().enumerate().map(|(i, done)| line_row(&format!("workspace-server-history-{i}"), level(done.went), &ago(done.at), &ws_look::say(&done.words), Vec::new())).collect()
 }
 
 /// One step of the install: done, waiting, or stopped with its reason.
@@ -239,21 +341,6 @@ pub(crate) fn step_row(step: StepId, status: &StepStatus) -> Dom {
             pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", words),
         ],
     )
-}
-
-// ---- the log ----
-
-/// What was done, the newest first.
-fn activity(ws: &Ws) -> Dom {
-    let mut children = Vec::new();
-    if ws.activity.is_empty() {
-        children.push(muted(&t("azworkspace-activity-none")));
-    }
-    for (i, entry) in ws.activity.iter().enumerate() {
-        let level = if entry.words.key == "azworkspace-log-why" { Level::Warn } else { Level::Ok };
-        children.push(line_row(&format!("workspace-activity-{i}"), level, &ago(entry.at), &ws_look::say(&entry.words), Vec::new()));
-    }
-    frame_page("workspace-page-activity", children)
 }
 
 // ---- the sheets ----

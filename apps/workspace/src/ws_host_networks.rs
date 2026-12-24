@@ -1,8 +1,12 @@
 //! The window as the host of the networks screen (`ws_networks`, `ws_networks_ui`): what it hands the screen, and what it
-//! does with what the screen asks. The tab of the networks is there from the second network of a kind on.
+//! does with what the screen asks. Their page is under the servers, from the second network of a kind on.
 
 use azul::prelude::*;
-use azworkspace_core::{networks::{MemberChange, NetworkKind}, pages::PageMode};
+use azworkspace_core::{
+    admin_model::Server,
+    networks::{MemberChange, NetworkKind},
+    pages::PageMode,
+};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -14,49 +18,40 @@ use crate::{
     ws_networks_ui, Manager,
 };
 
-/// The kind of network a section is about, when it is about one.
-pub(crate) fn kind_of(section: Section) -> Option<NetworkKind> {
-    match section {
-        Section::Pages => Some(NetworkKind::Pages),
-        Section::Runners => Some(NetworkKind::Runners),
-        _ => None,
-    }
-}
-
 impl Ws {
     /// The views of the open section.
     pub(crate) fn views(&self) -> Vec<View> {
         self.views_of(self.section)
     }
 
-    /// The views of `section`: its own, and the networks from the second one of its kind. The share links while there is
+    /// The views of `section`: its own, and under the servers the networks from the second one of a kind. The share links while there is
     /// a page that has one, or can be given one.
     pub(crate) fn views_of(&self, section: Section) -> Vec<View> {
         let mut views = section.views().to_vec();
         let links = PageMode::OFFERED.contains(&PageMode::Link) || self.workspace.pages.list.iter().any(|page| page.mode == PageMode::Link);
         views.retain(|view| links || *view != View::Links);
-        if kind_of(section).is_some_and(|kind| self.workspace.networks_shown(kind)) {
+        if section == Section::Servers && NetworkKind::ALL.iter().any(|kind| self.workspace.networks_shown(*kind)) {
             views.push(View::Networks);
         }
         views
     }
 }
 
-/// The network the tab shows: the one chosen if it is still there and of the kind, else the first of the kind.
+/// The network that the page shows.
 #[cfg(test)]
-pub(crate) fn open_network(ws: &Ws, kind: NetworkKind) -> Option<azworkspace_core::admin_model::Id> {
-    ws_networks::open_network(&ws.networks_ui, &ws.workspace, kind)
+pub(crate) fn open_network(ws: &Ws) -> Option<azworkspace_core::admin_model::Id> {
+    ws_networks::open_network(&ws.networks_ui, &ws.workspace)
 }
 
-/// Goes to the networks of a kind: their tab when it is shown, else the tab of the machines where the card says how to make one.
+/// Goes to the networks: their page when it is there, else the list of the machines of the kind, where a card says how to make one.
 pub(crate) fn open_networks(ws: &mut Ws, kind: NetworkKind) {
-    let (section, fallback) = match kind {
-        NetworkKind::Pages => (Section::Pages, View::PagesVms),
+    let (section, view) = match kind {
+        _ if ws.views_of(Section::Servers).contains(&View::Networks) => (Section::Servers, View::Networks),
+        NetworkKind::Pages => (Section::Servers, View::Servers),
         NetworkKind::Runners => (Section::Runners, View::Runners),
     };
-    ws.open_section(section);
-    let views = ws.views();
-    ws.tab = views.iter().position(|v| *v == View::Networks).or_else(|| views.iter().position(|v| *v == fallback)).unwrap_or(0);
+    ws.open_view(section, view);
+    ws.server_open = None;
 }
 
 /// The job that carries a change of a network of pages to its machines; none for a network of runners (the program has no verb for it).
@@ -91,12 +86,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: NetworksAct, out: &mut Vec<Effect>) {
     );
 }
 
-/// The tab of the networks of the open section.
+/// The page of the networks.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Networks);
-    ws_networks_ui::page(&ws.networks_ui, &ws.workspace, &f, kind_of(ws.section), app)
+    ws_networks_ui::page(&ws.networks_ui, &ws.workspace, &f, app)
 }
 
 /// The open network: its servers, the pages it serves, and what can be done with it.
@@ -107,7 +102,21 @@ pub(crate) fn network_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     ws_networks_ui::network_card(&ws.workspace, &f, app, id)
 }
 
-/// The small card on the machines tab while there is one network of a kind: how to make another.
+/// Under the list of the servers, once two of them have websites and are in one network: how to make another.
+pub(crate) fn second_network(ws: &Ws, app: &RefAny) -> Option<Dom> {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, false);
+    (ws.workspace.pages_vm_servers().len() > 1).then(|| ws_networks_ui::hint(&ws.workspace, &f, app, NetworkKind::Pages)).flatten()
+}
+
+/// How much memory the websites of a server may take.
+pub(crate) fn memory_of(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, false);
+    ws_networks_ui::memory_of(&ws.workspace, &f, app, &server.id)
+}
+
+/// The small card beside the machines of a kind while they are all in one network: how to make another.
 #[cfg(test)]
 pub(crate) fn hint(ws: &Ws, app: &RefAny, kind: NetworkKind) -> Option<Dom> {
     let pre = Pre::of(ws);

@@ -14,6 +14,7 @@ use crate::{
     ws_fakes::{Offline, UnreachableSsh, SAMPLE_NEWEST},
     ws_jobs::{self, WsJob},
     ws_nav::Section,
+    ws_servers::ServerTab,
 };
 
 /// The sample workspace with the key of its server.
@@ -102,13 +103,15 @@ fn a_server_that_cannot_be_reached_is_a_calm_line_with_its_reason() {
 }
 
 #[test]
-fn the_tab_looks_when_it_opens_and_then_every_six_hours_and_no_sooner_than_fifteen_minutes_after_a_failed_try() {
+fn the_programs_are_looked_at_when_their_tab_opens_and_then_every_six_hours_and_no_sooner_than_fifteen_minutes_after_a_failed_try() {
     let mut ws = window();
     ws.services.sample_dns = None;
+    let id = ws.workspace.servers[0].id.clone();
     ws.open_section(Section::Servers);
-    ws.tab = 0;
+    assert!(!versions_due(&ws, 1_000_000), "not on the list");
+    ws.show_server(&id, ServerTab::State);
     assert!(!versions_due(&ws, 1_000_000), "not on another tab");
-    ws.tab = 1;
+    ws.show_server(&id, ServerTab::Programs);
     assert!(versions_due(&ws, 1_000_000), "it never looked");
     ws.versions_at = 1_000_000;
     ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 1_000_000, newest: None });
@@ -126,8 +129,8 @@ fn the_tab_looks_when_it_opens_and_then_every_six_hours_and_no_sooner_than_fifte
 #[test]
 fn a_sample_run_never_looks_by_itself() {
     let mut ws = window();
-    ws.open_section(Section::Servers);
-    ws.tab = 1;
+    let id = ws.workspace.servers[0].id.clone();
+    ws.show_server(&id, ServerTab::Programs);
     assert!(!versions_due(&ws, 1_000_000));
 }
 
@@ -188,7 +191,7 @@ fn the_last_answer_of_an_earlier_run_is_read_back_and_a_bad_file_is_left_out() {
 }
 
 #[test]
-fn a_server_with_known_holes_stands_first_and_is_a_line_of_the_overview() {
+fn a_server_with_known_holes_is_a_line_of_the_overview_that_opens_its_programs() {
     use azworkspace_core::admin_model::{NewServer, ServerRole};
     let mut ws = window();
     let first = ws.workspace.servers[0].id.clone();
@@ -205,15 +208,15 @@ fn a_server_with_known_holes_stands_first_and_is_a_line_of_the_overview() {
     let mut approved = (*ws.services.approved).clone();
     approved.holes.retain(|hole| hole.severity == azworkspace_core::stalwart_holes::Severity::Lower || hole.fixed_in < Version { major: 1, minor: 3, patch: 2 });
     ws.services.approved = Arc::new(approved);
-    assert_eq!(in_order(&ws).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), vec![serious.clone(), lower.clone(), first.clone()]);
+    let newest_of = |id: &str| newest(&ws, ws.workspace.server(id).expect("the server"));
+    assert_eq!((newest_of(&serious), newest_of(&first)), (Newest::No, Newest::Unknown), "nobody looked at the first one");
     let found = lines(&ws);
     assert_eq!(found.iter().map(|l| (l.id.clone(), l.level)).collect::<Vec<_>>(), vec![
         (format!("server:{lower}:security-update"), Level::Warn),
         (format!("server:{serious}:security-update"), Level::Fail),
     ]);
-    // the button of the line opens the tab
     let _effects = reduce(&mut ws, Act::Fix(format!("server:{serious}:security-update")));
-    assert_eq!((ws.section, ws.view()), (Section::Servers, crate::ws_nav::View::Versions));
+    assert_eq!((ws.section, ws.server_open.as_deref(), ws.shows_programs()), (Section::Servers, Some(serious.as_str()), true));
 }
 
 #[test]

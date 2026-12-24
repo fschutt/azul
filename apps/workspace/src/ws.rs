@@ -839,8 +839,10 @@ pub(crate) struct Ws {
     pub(crate) domains: Vec<DomainView>,
     /// The domain the Domains page shows.
     pub(crate) domain_open: Option<String>,
-    /// The server the Servers page shows.
+    /// The server whose page is open.
     pub(crate) server_open: Option<String>,
+    /// What the list of the servers shows, and the open tab of the page of a server.
+    pub(crate) servers_ui: crate::ws_servers::ServersUi,
     pub(crate) activity: Vec<Activity>,
     /// The looks at the install, one per server.
     pub(crate) drift: Vec<DriftLook>,
@@ -1252,6 +1254,7 @@ impl Ws {
             domains,
             domain_open: None,
             server_open: None,
+            servers_ui: crate::ws_servers::ServersUi::default(),
             activity: Vec::new(),
             drift: Vec::new(),
             mail_test: None,
@@ -1383,6 +1386,28 @@ impl Ws {
         self.errand = None;
     }
 
+    /// Goes to the page of the server `id`, at `tab`. One that is gone leaves the list.
+    pub(crate) fn show_server(&mut self, id: &str, tab: crate::ws_servers::ServerTab) {
+        if (self.section, self.view()) != (Section::Servers, View::Servers) {
+            self.open_section(Section::Servers);
+        }
+        self.server_open = self.workspace.server(id).map(|server| server.id.clone());
+        self.show_server_tab(tab);
+    }
+
+    /// Opens a tab of the page of the open server. The programs are looked at when their tab opens.
+    pub(crate) fn show_server_tab(&mut self, tab: crate::ws_servers::ServerTab) {
+        self.servers_ui.tab = tab;
+        if tab == crate::ws_servers::ServerTab::Programs {
+            self.versions_at = 0;
+        }
+    }
+
+    /// Whether the programs of a server show: their tab on its page.
+    pub(crate) fn shows_programs(&self) -> bool {
+        self.view() == View::Servers && self.server_open.is_some() && self.servers_ui.tab == crate::ws_servers::ServerTab::Programs
+    }
+
     /// Opens `section` at `view`; at its first one while it does not have that one.
     pub(crate) fn open_view(&mut self, section: Section, view: View) {
         self.open_section(section);
@@ -1404,7 +1429,8 @@ impl Ws {
         match (self.section, self.view()) {
             (Section::Runners, View::Stores) => true,
             (Section::Domains, _) => crate::ws_buy::offer_visible(self),
-            (Section::Servers, View::Versions) | (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
+            (Section::Servers, View::Servers) => self.shows_programs() && self.servers_wait_for_keys(),
+            (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
             _ => false,
         }
     }

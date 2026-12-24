@@ -1,4 +1,4 @@
-//! The page of the alerts, in two panes.
+//! The page of the alerts, in three panes.
 //!
 //! "Aktiv" is what is wrong now, the worst first: the alerts of the rules, one line for each cause, and what a look at a server or a domain
 //! found that no rule watches. It is the list that the bell counts. A line says the thing itself, since when, and where; it can be silenced
@@ -6,6 +6,8 @@
 //!
 //! "Regeln" is what is watched: each rule as a sentence, how bad it is, who is told, and whether it is on. There are only the rules for what
 //! the workspace has: without a website no rule about websites.
+//!
+//! "Verlauf" is what this app did since it was started, but for what was done on one server: that is on the page of the server.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -30,7 +32,7 @@ use crate::{
     ws_commands::{bare_switch, choice, page_bar, row_dots, with_menu},
     ws_graphs::rule_name,
     ws_lines::{fix_label, Kind, Line, Place},
-    ws_look::{button, card, frame_page, heading, level_colour, muted, plain, pressable, say},
+    ws_look::{button, card, frame_page, heading, level_colour, line_row, muted, plain, pressable, say},
     ws_monitor::{self, HowLong, MonitorAct, Pane, Part},
     ws_rule_editor::{self, RuleAct},
     Manager,
@@ -58,14 +60,16 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let panes = [
         Choice::new("active", t_args("azworkspace-alerts-active", &[("count", Arg::from(faults.len()))]), act(MonitorAct::Alerts(Pane::Active))),
         Choice::new("rules", "azworkspace-alerts-rules", act(MonitorAct::Alerts(Pane::Rules))),
+        Choice::new("history", "azworkspace-view-activity", act(MonitorAct::Alerts(Pane::History))),
     ];
     let chosen = match ws.monitor.alerts.pane {
         Pane::Active => 0,
         Pane::Rules => 1,
+        Pane::History => 2,
     };
     let mut head = vec![choice(app, "workspace-alerts-pane", "azworkspace-view-alerts", &panes, Some(chosen))];
     let new = match ws.monitor.alerts.pane {
-        Pane::Active => None,
+        Pane::Active | Pane::History => None,
         Pane::Rules => ws_rule_editor::new_command(ws),
     };
     if let Some(new) = new {
@@ -75,8 +79,20 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     match ws.monitor.alerts.pane {
         Pane::Active => active_pane(ws, app, &faults, &mut children),
         Pane::Rules => rules_pane(ws, app, &mut children),
+        Pane::History => history_pane(ws, &mut children),
     }
     frame_page("workspace-page-alerts", children)
+}
+
+/// What was done, the newest first.
+fn history_pane(ws: &Ws, children: &mut Vec<Dom>) {
+    if ws.activity.is_empty() {
+        children.push(muted(&t("azworkspace-activity-none")));
+    }
+    for (i, entry) in ws.activity.iter().enumerate() {
+        let level = if entry.words.key == "azworkspace-log-why" { Level::Warn } else { Level::Ok };
+        children.push(line_row(&format!("workspace-activity-{i}"), level, &crate::ws_domains::ago(entry.at), &say(&entry.words), Vec::new()));
+    }
 }
 
 // ---- what is wrong now ----

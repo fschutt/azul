@@ -189,37 +189,12 @@ fn a_page_that_has_no_older_version_has_the_roll_back_button_off() {
     assert!(has_older(company));
 }
 
-// ---- the Pages VMs ----
-
-#[test]
-fn the_pages_vms_tab_lists_the_machines_with_an_add_button_and_the_note() {
-    let _words = crate::l10n::in_english();
-    let m = manager(1);
-    let dom = page(&m, &app());
-    for id in ["workspace-page-pagesvms", "workspace-pagesvm-add", "workspace-pagesvm-row-0", "workspace-pagesvm-row-2", "workspace-pagesvm-open-0"] {
-        assert!(has_id(&dom, id), "{id}");
-    }
-    assert!(!has_id(&dom, "workspace-pagesvm-row-3"));
-    assert!(!has_id(&dom, "workspace-pagesvm-empty"));
-}
-
-#[test]
-fn with_no_pages_vm_the_tab_says_so_and_still_offers_the_button() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager(1);
-    let vms: Vec<String> = m.ws.workspace.pages_vm_servers().iter().map(|s| s.id.clone()).collect();
-    m.ws.workspace.servers.retain(|s| !vms.contains(&s.id));
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-pagesvm-empty"));
-    assert!(has_id(&dom, "workspace-pagesvm-add"));
-}
-
 // ---- the share links ----
 
 #[test]
 fn the_links_tab_lists_the_link_pages_with_what_can_be_done_with_each() {
     let _words = crate::l10n::in_english();
-    let m = manager(2);
+    let m = manager(1);
     let dom = page(&m, &app());
     for id in ["workspace-page-links", "workspace-link-row-0", "workspace-link-row-2", "workspace-link-paste-0", "workspace-link-remove-0", "workspace-link-paste-1"] {
         assert!(has_id(&dom, id), "{id}");
@@ -232,7 +207,7 @@ fn the_links_tab_lists_the_link_pages_with_what_can_be_done_with_each() {
 #[test]
 fn the_tab_that_is_open_decides_the_page() {
     let _words = crate::l10n::in_english();
-    for (tab, id) in [(0, "workspace-page-pages"), (1, "workspace-page-pagesvms"), (2, "workspace-page-links")] {
+    for (tab, id) in [(0, "workspace-page-pages"), (1, "workspace-page-links")] {
         let m = manager(tab);
         assert!(has_id(&page(&m, &app()), id), "tab {tab}");
     }

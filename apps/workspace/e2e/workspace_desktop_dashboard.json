@@ -169,7 +169,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-nav-servers-2"
+        "selector": "#workspace-nav-servers"
       },
       {
         "op": "assert_exists",
@@ -208,7 +208,7 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-nav-servers-2"
+        "selector": "#workspace-nav-servers"
       },
       {
         "op": "wait_frame"
@@ -225,7 +225,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-activity"
+        "selector": "#workspace-page-servers"
       },
       {
         "op": "azworkspace_state"
@@ -241,7 +241,7 @@
       {
         "op": "assert_response",
         "path": "result.view",
-        "equals": "activity"
+        "equals": "servers"
       },
       {
         "op": "azworkspace_state"

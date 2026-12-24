@@ -21,6 +21,12 @@ use crate::{
 
 const NOWHERE: &str = "/azworkspace-test-nothing-is-written-here";
 
+/// What the page of the server `id` shows under Programs.
+fn parts_of(m: &Manager, id: &str) -> Dom {
+    let server = m.ws.workspace.server(id).expect("the server");
+    Dom::create_div().with_children(DomVec::from_vec(crate::ws_versions::parts(&m.ws, &RefAny::new(()), server)))
+}
+
 /// The sample workspace with the key of its mail server, on the Versions tab after a look at the
 /// versions; the server goes wrong the way `trouble` says.
 fn window(trouble: Trouble) -> (Ws, Arc<UpgradeServer>, String) {
@@ -241,7 +247,8 @@ fn after_the_upgrade_the_card_reads_the_version_that_runs_now() {
     upgrade_through(&mut ws, &id);
     let card = card_of(&ws, &id).expect("the card");
     assert_eq!(card.state, azworkspace_core::upgrade::UpgradeState::Current, "{:?}", card.headline);
-    assert!(!ws.activity.is_empty(), "the end is in the activity list");
+    let history = ws.workspace.server(&id).map(|server| server.history.clone()).unwrap_or_default();
+    assert_eq!(history.first().map(|done| done.went), Some(azworkspace_core::admin_model::Went::Well), "the end is in the history of the server");
 }
 
 #[test]
@@ -287,7 +294,7 @@ fn a_lost_connection_after_the_copy_is_not_retried_and_the_card_says_so() {
     // the sheet shuts; the card says that an upgrade was begun
     press(&mut ws, act(UpAct::Close));
     let m = manager(ws);
-    let dom = crate::ws_versions::page(&m, &RefAny::new(()));
+    let dom = parts_of(&m, &id);
     has(&dom, &[&format!("workspace-upgrade-card-pending-{id}")]);
     has_not(&dom, &[&format!("workspace-upgrade-card-running-{id}")]);
 }
@@ -370,7 +377,7 @@ fn the_card_offers_the_upgrade_when_a_newer_version_is_out() {
     let _words = crate::l10n::in_english();
     let (ws, _server, id) = window(Trouble::None);
     let m = manager(ws);
-    let dom = crate::ws_versions::page(&m, &RefAny::new(()));
+    let dom = parts_of(&m, &id);
     has(&dom, &[&format!("workspace-upgrade-card-{id}"), &format!("workspace-upgrade-open-{id}")]);
     has_not(&dom, &[&format!("workspace-upgrade-show-{id}")]);
 }
@@ -416,7 +423,7 @@ fn closing_the_sheet_while_the_work_runs_keeps_the_work_and_the_card_shows_it() 
     assert_eq!(ws.sheet, Sheet::None);
     assert_eq!(ws.upgrade.step, Step::Running(Plan::Upgrade));
     let m = manager(ws);
-    let dom = crate::ws_versions::page(&m, &RefAny::new(()));
+    let dom = parts_of(&m, &id);
     has(&dom, &[&format!("workspace-upgrade-show-{id}")]);
     has_not(&dom, &[&format!("workspace-upgrade-open-{id}")]);
 }

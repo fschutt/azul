@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use azworkspace_core::{checks::Level, groups::day_of, limits::Limits, pages::PageMode, pages_sample::sample_with_pages};
 
 use super::*;
-use crate::{ws::Services, ws_actions::Act, ws_lines::Place};
+use crate::{ws::Services, ws_actions::Act, ws_lines::Place, ws_nav::Section};
 
 const LINK: &str = "https://view.example.org/s/9f3a1c#k=2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -177,39 +177,6 @@ fn a_link_page_takes_no_vm_and_the_notice_says_so() {
     let (id, first) = (page(&ws, "Product launch"), vm(&ws, "Pages VM 1"));
     go(&mut ws, PagesAct::Vm { page: id, vm: first, on: true });
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-vm-needs-proxy"));
-}
-
-#[test]
-fn the_button_that_adds_a_vm_opens_the_way_to_a_server_for_pages() {
-    let mut ws = window();
-    go(&mut ws, PagesAct::AddVm);
-    assert_eq!((ws.flows.shown(), ws.vm.role), (Some(crate::ws_flow::Flow::Server), azworkspace_core::vm::lights::Role::Pages));
-}
-
-#[test]
-fn a_member_cannot_open_the_way_to_a_server_for_pages() {
-    let mut ws = window();
-    ws.groups_ui.actor = Some("clara@example.org".to_string());
-    go(&mut ws, PagesAct::AddVm);
-    assert_eq!(ws.sheet, Sheet::None);
-    assert_eq!(notice_key(&ws), Some("azworkspace-pages-not-allowed"));
-}
-
-#[test]
-fn a_full_list_of_servers_says_so_instead_of_opening_the_form() {
-    let mut ws = window();
-    ws.limits.servers = ws.workspace.servers.len();
-    go(&mut ws, PagesAct::AddVm);
-    assert_eq!(ws.sheet, Sheet::None);
-    assert_eq!(notice_key(&ws), Some("azworkspace-limit-servers"));
-}
-
-#[test]
-fn a_vm_is_opened_where_the_servers_are_looked_after() {
-    let mut ws = window();
-    let id = vm(&ws, "Pages VM 2");
-    go(&mut ws, PagesAct::OpenVm(id.clone()));
-    assert_eq!((ws.section, ws.server_open), (Section::Servers, Some(id)));
 }
 
 // ---- the form that adds a page ----

@@ -39,12 +39,10 @@ fn the_first_page_is_served_by_two_vms_and_has_four_versions_with_the_newest_liv
 }
 
 #[test]
-fn the_vm_rows_show_one_that_does_not_report() {
+fn one_of_the_web_servers_does_not_report() {
     let ws = sample_with_pages();
-    let rows = ws.pages_vm_rows();
-    assert_eq!(rows.iter().map(|r| r.level).collect::<Vec<_>>(), vec![Level::Ok, Level::Ok, Level::Fail]);
-    assert_eq!(rows.iter().map(|r| r.pages).collect::<Vec<_>>(), vec![2, 1, 1]);
-    assert!(rows.iter().all(|r| r.version.as_deref() == Some("azpageproxy 0.3.1")));
+    let levels: Vec<Level> = ws.pages_vm_servers().into_iter().map(|server| crate::pages::server_report_state(server).0).collect();
+    assert_eq!(levels, vec![Level::Ok, Level::Ok, Level::Fail]);
 }
 
 #[test]

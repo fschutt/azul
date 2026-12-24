@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_versions",
-    "description": "The Versions tab of the servers on the phone's layout (Pixel 8, 412 x 915, flora), read only: the mail program with the version installed and the newest one, the date, Release notes (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.",
+    "description": "The programs on the page of a server on the phone's layout (Pixel 8, 412 x 915, flora), read only: the mail program with the version installed and the newest one, the date, Release notes (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.",
     "only_on": [
       "linux",
       "windows",
@@ -67,7 +67,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-versions"
+        "selector": "#workspace-page-server"
       },
       {
         "op": "assert_exists",
@@ -166,8 +166,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.view",
-        "equals": "versions"
+        "path": "result.server_tab",
+        "equals": "programs"
       },
       {
         "op": "azworkspace_state"

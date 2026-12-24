@@ -27,7 +27,6 @@ static SCENES: &[&str] = &[
     "pages-limited",
     "page-detail",
     "page-link-detail",
-    "pages-vms",
     "links",
     "sheet-page-add",
     "sheet-page-add-proxy",
@@ -148,8 +147,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, 0);
             ws.pages_ui.page = Some(page(ws, "Product launch"));
         }
-        "pages-vms" => start(ws, 1),
-        "links" => start(ws, 2),
+        "links" => start(ws, 1),
         "sheet-page-add" => {
             start(ws, 0);
             open(ws, PageSheet::Add);

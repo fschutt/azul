@@ -100,10 +100,10 @@ pub(crate) enum Out {
 /// What the networks ask of their host.
 pub(crate) type Cmd = screen::Cmd<NetworkSheet, Out>;
 
-/// The network the tab shows: the one chosen if it is still there and of the kind, else the first of the kind.
-pub(crate) fn open_network(st: &NetworksUi, model: &Workspace, kind: NetworkKind) -> Option<Id> {
-    let chosen = st.open.clone().filter(|id| model.network(id).is_some_and(|n| n.kind == kind));
-    chosen.or_else(|| model.networks_of_kind(kind).first().map(|n| n.id.clone()))
+/// The network that the page shows: the one chosen while it is there, else the first of the list.
+pub(crate) fn open_network(st: &NetworksUi, model: &Workspace) -> Option<Id> {
+    let chosen = st.open.clone().filter(|id| model.network(id).is_some());
+    chosen.or_else(|| NetworkKind::ALL.iter().flat_map(|kind| model.networks_of_kind(*kind)).next().map(|network| network.id.clone()))
 }
 
 /// The network a sheet was opened from: only a phone's sheet of a network leads on to other sheets, and the sheet that is

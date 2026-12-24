@@ -18,7 +18,7 @@ use azul::{
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     access::mail::{Ended, GONE, UNSURE},
-    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Went, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::Endpoints,
@@ -1012,17 +1012,17 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 if fix == Fix::GetCertificate && !ws.cert_asked.contains(&server) {
                     ws.cert_asked.push(server.clone());
                 }
-                ws.log(at, words.clone());
+                ws.workspace.note_done(&server, at, Went::Well, words.clone());
                 ws.notice = Some(words);
                 // the look at the server shows what the fix changed
-                let mut next = Next::nothing();
+                let mut next = Next::save();
                 next.jobs.extend(health_job(ws, &server));
                 next
             }
             Err(words) => {
-                ws.log(at, words.clone());
+                ws.workspace.note_done(&server, at, Went::Wrong, words.clone());
                 ws.notice = Some(words);
-                Next::nothing()
+                Next::save()
             }
         },
         WsResult::MailboxMade { domain, local, result, ended } => {
@@ -1229,6 +1229,7 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
             entry.checks = resumed.installed.checks.clone();
             entry.checked_at = now();
             entry.install.version = Some(resumed.installed.version.clone());
+            entry.note(now(), Went::Well, Words::new("azworkspace-history-mail").arg("version", &resumed.installed.version));
             if !host.report.ipv4.is_empty() {
                 entry.ipv4 = Some(host.report.ipv4.clone());
             }
@@ -1246,7 +1247,10 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
                 ws.workspace.onboarding.next();
             }
         }
-        Err(words) => ws.notice = Some(words),
+        Err(words) => {
+            entry.note(now(), Went::Wrong, words.clone());
+            ws.notice = Some(words);
+        }
     }
     Next::save()
 }

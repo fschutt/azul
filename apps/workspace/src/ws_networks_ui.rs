@@ -14,7 +14,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     installs::Program,
-    networks::{Network, NetworkKind, NetworkRow, NetworkSync, NETWORK_NAME_MAX},
+    networks::{Network, NetworkKind, NetworkRow, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, NETWORK_NAME_MAX},
 };
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
     ws::Field,
     ws_actions::Act,
     ws_cli,
+    ws_deploy::{DeployAct, DeploySheet},
     ws_fleet::FleetAct,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, PICKED},
@@ -66,26 +67,46 @@ fn network_row(app: &RefAny, row: &NetworkRow, index: usize, selected: bool) -> 
     pressable(app, inside, &row.name, act(NetworksAct::Open(row.id.clone()))).with_id(format!("workspace-network-row-{index}").as_str())
 }
 
-/// The tab of the networks of the kind the open section is about (`None`: the section is about none).
-pub(crate) fn page(st: &NetworksUi, model: &Workspace, f: &Facts<'_>, kind: Option<NetworkKind>, app: &RefAny) -> Dom {
-    let Some(kind) = kind else {
-        return frame_page("workspace-page-networks", vec![muted(&t("azworkspace-networks-none"))]);
-    };
-    let rows: Vec<NetworkRow> = model.network_rows().into_iter().filter(|r| r.kind == kind).collect();
-    let open = open_network(st, model, kind);
-    let mut children = vec![
-        controls(vec![change(model, f, app, "azworkspace-networks-new", "workspace-network-new", act(NetworksAct::Sheet(NetworkSheet::New { kind })))]),
-    ];
+/// The page of the networks: the ones of each kind, and the open one beside them.
+pub(crate) fn page(st: &NetworksUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
+    let rows: Vec<NetworkRow> = model.network_rows();
+    let open = open_network(st, model);
+    let mut list = Vec::new();
+    for kind in NetworkKind::ALL.into_iter().filter(|kind| rows.iter().any(|row| row.kind == *kind)) {
+        let new = change(model, f, app, "azworkspace-networks-new", &format!("workspace-network-new-{}", kind_slug(kind)), act(NetworksAct::Sheet(NetworkSheet::New { kind })));
+        list.push(pieces::flex_row("gap: 10px; justify-content: space-between;", vec![heading(&ws_look::say(&kind.label())), new]));
+        list.extend(rows.iter().enumerate().filter(|(_, row)| row.kind == kind).map(|(i, row)| network_row(app, row, i, !f.phone && open.as_deref() == Some(row.id.as_str()))));
+    }
     if rows.is_empty() {
-        children.push(muted(&t("azworkspace-networks-none")).with_id("workspace-networks-empty"));
+        list.push(muted(&t("azworkspace-networks-none")).with_id("workspace-networks-empty"));
     }
-    let list: Vec<Dom> = rows.iter().enumerate().map(|(i, row)| network_row(app, row, i, !f.phone && open.as_deref() == Some(row.id.as_str()))).collect();
     let list = pieces::column("gap: 6px; flex-grow: 1; min-width: 0px;", list);
-    match open {
-        Some(id) if !f.phone => children.push(pieces::flex_row("gap: 14px; align-items: flex-start; min-width: 0px;", vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![network_card(model, f, app, &id)])])),
-        _ => children.push(list),
-    }
-    frame_page(&format!("workspace-page-networks-{}", kind_slug(kind)), children)
+    let inside = match open {
+        Some(id) if !f.phone => pieces::flex_row("gap: 14px; align-items: flex-start; min-width: 0px;", vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![network_card(model, f, app, &id)])]),
+        Some(_) | None => list,
+    };
+    frame_page("workspace-page-networks", vec![inside])
+}
+
+/// How much memory the websites of a server may take, one row for each network it is in, with the button that changes it.
+pub(crate) fn memory_of(model: &Workspace, f: &Facts<'_>, app: &RefAny, server: &str) -> Vec<Dom> {
+    let networks = model.networks_of_server(server).into_iter().filter(|network| network.kind == NetworkKind::Pages);
+    networks
+        .enumerate()
+        .map(|(i, network)| {
+            let summary = t_args(
+                "azworkspace-pages-memory-summary",
+                &[
+                    ("network", Arg::from(network.name.as_str())),
+                    ("memory", Arg::from(network.memory_mb.unwrap_or(DEFAULT_MEMORY_MB) as usize)),
+                    ("headroom", Arg::from(network.surge_headroom_mb.unwrap_or(DEFAULT_SURGE_HEADROOM_MB) as usize)),
+                ],
+            );
+            let open = Act::Deploy(DeployAct::Sheet(DeploySheet::Memory { network: network.id.clone() }));
+            let edit = change(model, f, app, "azworkspace-pages-memory-edit", &format!("workspace-server-memory-{i}"), open);
+            card(&format!("workspace-server-memory-row-{i}"), vec![muted(&summary), controls(vec![edit])])
+        })
+        .collect()
 }
 
 /// The row of a change that no server knows of, with the button that sends it again. `None`: there is none.
@@ -141,7 +162,7 @@ pub(crate) fn network_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &
     card("workspace-network-detail", rows)
 }
 
-/// The small card on the machines tab while there is one network of a kind: how to make another.
+/// The small card beside the servers of a kind while they are all in one network: how to make another.
 pub(crate) fn hint(model: &Workspace, f: &Facts<'_>, app: &RefAny, kind: NetworkKind) -> Option<Dom> {
     if model.networks_of_kind(kind).len() != 1 {
         return None;

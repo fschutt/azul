@@ -59,13 +59,14 @@ fn network(ws: &Ws, name: &str, kind: NetworkKind) -> String {
 #[test]
 fn the_tab_lists_the_networks_and_shows_the_open_one_beside_the_list() {
     let _words = crate::l10n::in_english();
-    let m = manager(Section::Pages);
+    let m = manager(Section::Servers);
     let dom = page(&m, &app());
     assert_ids(
         &dom,
         &[
-            "workspace-page-networks-pages",
-            "workspace-network-new",
+            "workspace-page-networks",
+            "workspace-network-new-pages",
+            "workspace-network-new-runners",
             "workspace-network-row-0",
             "workspace-network-row-1",
             "workspace-network-detail",
@@ -76,7 +77,7 @@ fn the_tab_lists_the_networks_and_shows_the_open_one_beside_the_list() {
             "workspace-network-page-1",
             "workspace-network-command",
         ],
-        &["workspace-network-row-2", "workspace-network-member-2", "workspace-network-page-2", "workspace-networks-empty"],
+        &["workspace-network-row-3", "workspace-network-member-2", "workspace-network-page-2", "workspace-networks-empty"],
     );
     let said = said_on(&dom);
     assert!(said.contains("main") && said.contains("edge"));
@@ -103,12 +104,12 @@ fn on_a_phone_the_list_is_the_page_and_the_network_is_a_sheet() {
 }
 
 #[test]
-fn a_section_that_has_no_networks_says_so() {
+fn a_workspace_without_a_network_says_so() {
     let _words = crate::l10n::in_english();
-    let m = manager(Section::Mail);
+    let mut m = manager(Section::Servers);
+    m.ws.workspace.networks.list.clear();
     let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-page-networks"));
-    assert!(!has_id(&dom, "workspace-network-new"));
+    assert_ids(&dom, &["workspace-page-networks", "workspace-networks-empty"], &["workspace-network-new-pages"]);
 }
 
 #[test]
@@ -149,7 +150,7 @@ fn a_person_who_may_not_change_the_servers_sees_the_button_off_not_missing() {
     let mut pages = manager(Section::Pages);
     pages.ws.groups_ui.actor = Some("ben@example.org".to_string());
     let page_dom = page(&pages, &app());
-    assert_ids(&page_dom, &["workspace-network-new", "workspace-network-add-server"], &[]);
+    assert_ids(&page_dom, &["workspace-network-new-pages", "workspace-network-add-server"], &[]);
 }
 
 #[test]
@@ -277,4 +278,17 @@ fn a_workspace_without_networks_leaves_the_page_to_the_old_switches() {
 fn the_tag_of_a_network_has_its_name() {
     let _words = crate::l10n::in_english();
     assert!(said_on(&ws_networks_ui::name_tag("edge")).contains("edge"));
+}
+
+/// How much memory the websites may take is on the page of a server, one row for each of its networks.
+#[test]
+fn a_server_with_websites_has_the_memory_of_its_networks() {
+    let _words = crate::l10n::in_english();
+    let m = manager(Section::Servers);
+    let id = network(&m.ws, "main", NetworkKind::Pages);
+    let member = m.ws.workspace.network(&id).and_then(|network| network.members.first().cloned()).expect("a server");
+    let of = |id: &str| Dom::create_div().with_children(DomVec::from_vec(memory_of(&m.ws, &app(), m.ws.workspace.server(id).expect("the server"))));
+    assert_ids(&of(&member), &["workspace-server-memory-row-0", "workspace-server-memory-0"], &[]);
+    let mail = m.ws.workspace.servers.iter().find(|server| m.ws.workspace.networks_of_server(&server.id).is_empty()).map(|server| server.id.clone()).expect("a server in no network");
+    assert_ids(&of(&mail), &[], &["workspace-server-memory-row-0"]);
 }

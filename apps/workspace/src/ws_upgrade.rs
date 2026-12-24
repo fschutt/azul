@@ -20,6 +20,7 @@
 //! as well, so that a missed message changes nothing.
 
 use azworkspace_core::{
+    admin_model::Went,
     checks::Level,
     limits::Limits,
     ssh::Target,
@@ -347,7 +348,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                         ws.upgrade.pending.push(server.clone());
                     }
                     if let Some(first) = finish.lines().into_iter().next() {
-                        ws.log(azul_appkit::update::unix_now(), first);
+                        let went = match *finish {
+                            Finish::Upgraded { .. } => Went::Well,
+                            Finish::RolledBack { .. } | Finish::RollbackFailed { .. } | Finish::Undecided { .. } => Went::Wrong,
+                        };
+                        ws.workspace.note_done(&server, azul_appkit::update::unix_now(), went, first);
+                        next.save = true;
                     }
                     ws.upgrade.finish = Some(*finish);
                     ws.upgrade.step = Step::Ended(plan);

@@ -33,15 +33,12 @@ fn go(ws: &mut Ws, act: NetworksAct) -> Vec<Effect> {
 }
 
 #[test]
-fn the_tab_is_there_from_the_second_network_on_and_only_in_the_sections_with_networks() {
+fn the_networks_are_under_the_servers_from_the_second_one_of_a_kind_on() {
     let mut ws = window();
-    ws.open_section(Section::Pages);
-    assert_eq!(ws.views().last(), Some(&View::Networks));
-    assert_eq!(ws.views().len(), Section::Pages.views().len() + 1);
-    ws.open_section(Section::Runners);
-    assert!(!ws.views().contains(&View::Networks), "one network of runners is not shown");
-    ws.open_section(Section::Servers);
-    assert_eq!(ws.views(), Section::Servers.views().to_vec());
+    assert_eq!(ws.views_of(Section::Servers), [View::Servers, View::Networks]);
+    assert!(!ws.views_of(Section::Pages).contains(&View::Networks) && !ws.views_of(Section::Runners).contains(&View::Networks));
+    ws.workspace.networks.list.retain(|network| network.name == "main");
+    assert_eq!(ws.views_of(Section::Servers), [View::Servers], "one of each kind");
 }
 
 /// The share links are there for the pages that have one.
@@ -57,7 +54,7 @@ fn the_tab_of_the_share_links_goes_with_the_last_link_page() {
 #[test]
 fn the_open_view_follows_the_dynamic_tab_and_falls_back_when_it_goes() {
     let mut ws = window();
-    ws.open_section(Section::Pages);
+    ws.open_section(Section::Servers);
     ws.tab = ws.views().len() - 1;
     assert_eq!(ws.view(), View::Networks);
     ws.open_section(Section::Runners);
@@ -66,15 +63,14 @@ fn the_open_view_follows_the_dynamic_tab_and_falls_back_when_it_goes() {
 }
 
 #[test]
-fn the_network_shown_is_the_one_chosen_and_else_the_first_of_the_kind() {
+fn the_network_shown_is_the_one_chosen_and_else_the_first() {
     let mut ws = window();
     let (main, edge) = (network(&ws, "main", NetworkKind::Pages), network(&ws, "edge", NetworkKind::Pages));
-    assert_eq!(open_network(&ws, NetworkKind::Pages), Some(main.clone()));
+    assert_eq!(open_network(&ws), Some(main.clone()));
     go(&mut ws, NetworksAct::Open(edge.clone()));
-    assert_eq!(open_network(&ws, NetworkKind::Pages), Some(edge.clone()));
-    assert_ne!(open_network(&ws, NetworkKind::Runners), Some(edge), "a network of another kind is not shown");
+    assert_eq!(open_network(&ws), Some(edge));
     ws.networks_ui.open = Some("net-gone".to_string());
-    assert_eq!(open_network(&ws, NetworkKind::Pages), Some(main));
+    assert_eq!(open_network(&ws), Some(main));
 }
 
 #[test]
@@ -188,14 +184,17 @@ fn a_phone_goes_back_to_the_network_after_a_sheet_is_done() {
 }
 
 #[test]
-fn the_networks_of_a_kind_are_found_from_a_program_and_the_tab_opens_where_it_can() {
+fn the_networks_are_found_from_a_program_and_the_page_opens_where_it_can() {
     let mut ws = window();
+    for kind in NetworkKind::ALL {
+        open_networks(&mut ws, kind);
+        assert_eq!((ws.section, ws.view()), (Section::Servers, View::Networks), "{kind:?}");
+    }
+    ws.workspace.networks.list.retain(|network| network.name == "main");
     open_networks(&mut ws, NetworkKind::Pages);
-    assert_eq!(ws.section, Section::Pages);
-    assert_eq!(ws.view(), View::Networks);
+    assert_eq!((ws.section, ws.view()), (Section::Servers, View::Servers), "one network has no page: the list has the card");
     open_networks(&mut ws, NetworkKind::Runners);
-    assert_eq!(ws.section, Section::Runners);
-    assert_eq!(ws.view(), View::Runners, "one network is not a tab: the machines tab has the card");
+    assert_eq!((ws.section, ws.view()), (Section::Runners, View::Runners));
 }
 
 #[test]

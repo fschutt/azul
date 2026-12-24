@@ -67,11 +67,11 @@ fn holds_view(ws: &Ws, view: View) -> bool {
         View::Secrets => !ws.workspace.runners.secrets.is_empty(),
         View::Requests => ws.requests_ui.open_count() > 0,
         View::Storage => !ws.workspace.onboarding.storage.server.is_empty() || !ws.workspace.onboarding.storage.drive.is_empty(),
-        View::Overview | View::Graphs | View::Alerts | View::Servers | View::Versions | View::Activity => false,
+        View::Overview | View::Graphs | View::Alerts | View::Servers => false,
         View::Domains | View::Names | View::Mail | View::Mailboxes | View::Health | View::Sync | View::Sending | View::Reputation => false,
         View::Updates | View::Apps | View::Fleet | View::General | View::Account | View::Notices | View::Channel | View::Advanced | View::Keys | View::People | View::Permissions => false,
         View::Runners | View::Runs | View::Agents | View::Times | View::CiJobs | View::Stores | View::Networks | View::Databases => false,
-        View::Pages | View::PagesVms | View::Links | View::SiteVisitors | View::SiteLoad | View::SiteMonitor => false,
+        View::Pages | View::Links | View::SiteVisitors | View::SiteLoad | View::SiteMonitor => false,
         View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => false,
     }
 }
@@ -90,13 +90,12 @@ pub(crate) fn has_groups(ws: &Ws) -> bool {
 /// The view that shows what a line is about, when it is not the first one of its section.
 const fn view_of(place: &Place) -> Option<View> {
     match place {
-        Place::Versions => Some(View::Versions),
         Place::Alerts => Some(View::Alerts),
         Place::Fleet => Some(View::Fleet),
         Place::Domain(_) => Some(View::Names),
         Place::Runners => Some(View::Runners),
         Place::Mail => Some(View::Health),
-        Place::Server(_) | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => None,
+        Place::Server(_) | Place::Programs(_) | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => None,
     }
 }
 

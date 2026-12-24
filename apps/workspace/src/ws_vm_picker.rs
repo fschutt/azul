@@ -45,8 +45,8 @@ use crate::{
     ws_half,
     ws_jobs::{Next, WsJob},
     ws_key_work::KeyAct,
-    ws_nav::Section,
     ws_programs::{ProgramsAct, StepsIn},
+    ws_servers::ServerTab,
     ws_sshkeys::SshAct,
     ws_vm_jobs::{Answer, Env, Job, MadeAt, Pending, Sweep},
 };
@@ -612,12 +612,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
     }
 }
 
-/// The page of the server `id` of the workspace.
-fn show_server(ws: &mut Ws, id: String) {
-    ws.open_section(Section::Servers);
-    ws.server_open = Some(id);
-}
-
 /// The flow goes on with a server at `place`, and its key is made. What must hold for the server to be added later is asked first:
 /// nobody pays for a server that has no place here. Answers whether it went on.
 #[must_use]
@@ -843,7 +837,7 @@ fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
         OpenedFrom::Setup => {}
         OpenedFrom::App => {
             if let (Some(id), None, ws_half::Led::Nowhere) = (id, ws.flows.shown(), led) {
-                show_server(ws, id);
+                ws.show_server(&id, ServerTab::State);
             }
         }
     }

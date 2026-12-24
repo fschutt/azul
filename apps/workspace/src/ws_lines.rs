@@ -26,8 +26,8 @@ pub(crate) enum Place {
     Page(String),
     /// An alert that has no page of its own: the Alerts tab of the Overview.
     Alerts,
-    /// The Versions tab of the servers: an update of the mail server.
-    Versions,
+    /// The programs of the server with this id: an update of its mail server.
+    Programs(String),
     /// The mesh of the runners: a machine that wants to join, a runner that does not answer.
     Runners,
     /// The Servers view of the updates.
@@ -73,11 +73,11 @@ impl Place {
     /// The section the line is shown in besides the Overview.
     pub(crate) fn section(&self) -> Section {
         match self {
-            Place::Server(_) | Place::Versions => Section::Servers,
+            Place::Server(_) | Place::Programs(_) | Place::Network(_) => Section::Servers,
             Place::Domain(_) => Section::Domains,
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
-            Place::Page(_) | Place::Network(_) => Section::Pages,
+            Place::Page(_) => Section::Pages,
             Place::Alerts | Place::Backup => Section::Overview,
             Place::People => Section::People,
             Place::Runners => Section::Runners,
@@ -89,7 +89,7 @@ impl Place {
     /// Whether it is about the mail: the servers, the names and the mail itself.
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
-            Place::Server(_) | Place::Versions | Place::Domain(_) | Place::Mail => true,
+            Place::Server(_) | Place::Programs(_) | Place::Domain(_) | Place::Mail => true,
             Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) => false,
         }
     }
@@ -119,7 +119,7 @@ impl Line {
             Place::Updates | Place::Fleet => "azworkspace-open-updates",
             Place::Page(_) => "azworkspace-open-website",
             Place::Alerts => "azworkspace-open-alerts",
-            Place::Versions => "azworkspace-open-versions",
+            Place::Programs(_) => "azworkspace-open-versions",
             Place::Runners => "azworkspace-open-runners",
             Place::People => "azworkspace-open-people",
             Place::Network(_) => "azworkspace-open-network",

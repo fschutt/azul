@@ -122,7 +122,7 @@ fn show_all_lists_everything_until_it_is_pressed_again() {
     let few = rows(&ws).len();
     ws.listed = ws.listed.other();
     let all = rows(&ws);
-    assert!(all.len() > few && all.iter().any(|row| row == "servers.versions"));
+    assert!(all.len() > few && all.iter().any(|row| row == "domains.names"));
     assert_eq!(all.last().map(String::as_str), Some("all"), "the way back is at the same place");
     ws.listed = ws.listed.other();
     assert_eq!(rows(&ws).len(), few);

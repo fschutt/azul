@@ -24,7 +24,9 @@ use crate::{
     ws_look::{self, button, dot, grey_dot, heading, muted, pressable},
     ws_mail::role_words,
     ws_nav::{Section, View},
-    ws_rights, Manager,
+    ws_rights,
+    ws_servers::ServerTab,
+    Manager,
 };
 
 /// What a press at a half done thing does.
@@ -213,7 +215,7 @@ fn show(ws: &mut Ws, thing: &Thing) {
     match thing {
         Thing::Address(_) => {}
         Thing::Domain(name) => crate::ws_cloudflare::open(ws, Some(name.clone())),
-        Thing::Server(id) => ws.server_open = Some(id.clone()),
+        Thing::Server(id) => ws.show_server(id, ServerTab::State),
         Thing::Website(id) => ws.pages_ui.page = Some(id.clone()),
     }
 }

@@ -259,21 +259,6 @@ pub struct PageRow {
     pub pinned: bool,
 }
 
-/// One line of the list of Pages VMs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PagesVmRow {
-    /// The id of the server.
-    pub id: Id,
-    pub name: String,
-    pub host: String,
-    pub level: Level,
-    pub state: Words,
-    /// The version the server reports.
-    pub version: Option<String>,
-    /// How many pages it serves.
-    pub pages: usize,
-}
-
 fn limit(key: &str, max: usize) -> Words {
     Words::new(key).arg("max", max)
 }
@@ -424,26 +409,6 @@ impl Workspace {
                     agree_level,
                     trouble_level: page.reports.iter().filter(|report| report.reachable).map(ProxyReport::level).max().unwrap_or(Level::Ok),
                     pinned: page.pin_in_memory,
-                }
-            })
-            .collect()
-    }
-
-    /// The lines of the list of Pages VMs.
-    #[must_use]
-    pub fn pages_vm_rows(&self) -> Vec<PagesVmRow> {
-        self.pages_vm_servers()
-            .into_iter()
-            .map(|server| {
-                let (level, state) = server_report_state(server);
-                PagesVmRow {
-                    id: server.id.clone(),
-                    name: server.name.clone(),
-                    host: server.host.clone(),
-                    level,
-                    state,
-                    version: server.programs.iter().find(|r| r.program == crate::installs::Program::Azproxy).map(|r| r.version.clone()).or_else(|| server.install.version.clone()),
-                    pages: self.pages.list.iter().filter(|p| p.mode == PageMode::Proxy && p.vms.contains(&server.id)).count(),
                 }
             })
             .collect()

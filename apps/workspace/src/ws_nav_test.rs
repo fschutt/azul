@@ -81,8 +81,8 @@ fn the_open_view_is_the_one_selected_row_and_on_the_rail_its_section_is() {
 #[test]
 fn a_row_says_which_section_and_view_it_opens() {
     let rows = plan((Section::Overview, 0), false);
-    let activity = rows.iter().find(|row| row.label == "activity").map(|row| of_tag(row.tag));
-    assert_eq!(activity, Some(Some((Section::Servers, Some(2)))));
+    let boxes = rows.iter().find(|row| row.label == "mailboxes").map(|row| of_tag(row.tag));
+    assert_eq!(boxes, Some(Some((Section::Mail, Some(1)))));
     let mail = rows.iter().find(|row| row.label == "mail").map(|row| of_tag(row.tag));
     assert_eq!(mail, Some(Some((Section::Mail, None))));
     let updates = rows.iter().find(|row| row.label == "channel").map(|row| (of_tag(row.tag), row.dom_id.clone()));
@@ -90,10 +90,10 @@ fn a_row_says_which_section_and_view_it_opens() {
 }
 
 #[test]
-fn the_networks_of_a_section_have_a_row_while_the_section_has_them() {
+fn the_networks_have_a_row_while_there_are_some() {
     let with = |section: Section| {
         let mut views = section.views().to_vec();
-        if section == Section::Pages {
+        if section == Section::Servers {
             views.push(View::Networks);
         }
         views
@@ -116,9 +116,7 @@ fn the_databases_are_one_row_with_no_sub_page() {
 #[test]
 fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(0), View::Servers);
-    assert_eq!(Section::Servers.view_at(1), View::Versions);
-    assert_eq!(Section::Servers.view_at(2), View::Activity);
-    assert_eq!(Section::Servers.view_at(99), View::Activity);
+    assert_eq!(Section::Servers.view_at(99), View::Servers);
     assert_eq!(Section::Overview.view_at(5), View::Alerts, "the Overview has three tabs now: Overview, Graphs, Alerts");
 }
 
@@ -140,7 +138,7 @@ fn the_areas_stand_in_the_order_in_which_one_sets_things_up() {
     assert_eq!(Section::Databases.views(), &[View::Databases]);
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
     assert_eq!(Section::Runners.views(), &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Stores, View::Times]);
-    assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
+    assert_eq!(Section::Pages.views(), &[View::Pages, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
 }
 
 #[test]
@@ -148,7 +146,7 @@ fn the_graphs_stand_once() {
     let with_graphs: Vec<Section> = Section::all().filter(|section| section.views().contains(&View::Graphs)).collect();
     assert_eq!(with_graphs, [Section::Overview]);
     assert_eq!(Section::Overview.views(), &[View::Overview, View::Graphs, View::Alerts]);
-    assert_eq!(Section::Servers.views(), &[View::Servers, View::Versions, View::Activity]);
+    assert_eq!(Section::Servers.views(), &[View::Servers]);
     assert_eq!(Section::Domains.views(), &[View::Domains, View::Names]);
     assert_eq!(Section::Mail.views()[..4], [View::Mail, View::Mailboxes, View::Health, View::Sync]);
     assert_eq!(Section::Updates.views(), &[View::Updates, View::Apps, View::Fleet]);

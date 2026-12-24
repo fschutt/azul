@@ -67,7 +67,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-versions"
+        "selector": "#workspace-page-server"
       },
       {
         "op": "assert_exists",
@@ -102,8 +102,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.view",
-        "equals": "versions"
+        "path": "result.server_tab",
+        "equals": "programs"
       },
       {
         "op": "azworkspace_state"

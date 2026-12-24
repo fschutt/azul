@@ -404,6 +404,7 @@ pub(crate) fn state(ws: &Ws) -> serde_json::Value {
         "pane": match m.alerts.pane {
             Pane::Active => "active",
             Pane::Rules => "rules",
+            Pane::History => "history",
         },
         "rules": m.engine.rules.len(),
         "gaps": m.engine.all_gaps().len(),

@@ -143,16 +143,15 @@ fn opening_a_network_opens_a_sheet_on_a_phone_only() {
 }
 
 #[test]
-fn the_open_network_is_the_one_chosen_while_it_is_of_the_kind_else_the_first() {
+fn the_open_network_is_the_one_chosen_while_it_is_there_else_the_first() {
     let (model, _) = world();
     let (main, edge) = (network(&model, "main"), network(&model, "edge"));
     let mut st = NetworksUi::default();
-    assert_eq!(open_network(&st, &model, NetworkKind::Pages), Some(main.clone()));
+    assert_eq!(open_network(&st, &model), Some(main.clone()));
     st.open = Some(edge.clone());
-    assert_eq!(open_network(&st, &model, NetworkKind::Pages), Some(edge.clone()));
-    assert_ne!(open_network(&st, &model, NetworkKind::Runners), Some(edge), "a network of another kind is not shown");
+    assert_eq!(open_network(&st, &model), Some(edge));
     st.open = Some("gone".to_string());
-    assert_eq!(open_network(&st, &model, NetworkKind::Pages), Some(main));
+    assert_eq!(open_network(&st, &model), Some(main));
 }
 
 #[test]

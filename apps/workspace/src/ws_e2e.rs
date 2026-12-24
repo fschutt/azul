@@ -14,7 +14,7 @@
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
 use azworkspace_core::{
-    admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Workspace},
+    admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Went, Workspace},
     checks::{Check, Fix, Level},
     dns_records::{self, State},
     domain_connect::Route,
@@ -33,6 +33,7 @@ use crate::{
     ws_jobs::{self, WsJob},
     ws_nav::{Section, View},
     ws_onboard::Transient,
+    ws_servers::{ServerTab, Shows},
     Manager,
 };
 
@@ -67,7 +68,8 @@ pub(crate) static SCENES: &[&str] = &[
     "ssh-rotate",
     "ssh-first-login",
     "ssh-password-off",
-    "activity",
+    "servers-websites",
+    "server-history",
     "domains",
     "names-connect",
     "names-checklist",
@@ -209,7 +211,6 @@ pub(crate) static SCENES: &[&str] = &[
     "pages-limited",
     "page-detail",
     "page-link-detail",
-    "pages-vms",
     "links",
     "sheet-page-add",
     "sheet-page-add-proxy",
@@ -503,6 +504,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.pending_key = None;
     ws.domain_open = None;
     ws.server_open = None;
+    ws.servers_ui = crate::ws_servers::ServersUi::default();
     ws.activity.clear();
     ws.drift.clear();
     ws.mail_test = None;
@@ -801,7 +803,7 @@ fn certificate_page(ws: &mut Ws, name: &str) {
     }
 }
 
-/// The Versions tab after a look at the sample server (the mail program one version behind, notes
+/// The programs of the sample server after a look (the mail program one version behind, notes
 /// to read first, twelve system updates and a restart waiting). `offline`: the web is down and the
 /// last answer is three days old.
 fn versions_page(ws: &mut Ws, offline: bool) {
@@ -809,8 +811,8 @@ fn versions_page(ws: &mut Ws, offline: bool) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.open_section(Section::Servers);
-    ws.tab = 1;
+    let id = ws.workspace.servers[0].id.clone();
+    ws.show_server(&id, ServerTab::Programs);
     press(ws, Act::LookVersions);
     if offline {
         // the list was asked three days ago and the web is gone now
@@ -949,8 +951,7 @@ fn keys_scene(ws: &mut Ws, name: &str) {
         }
     }
     if name == "server-keys" {
-        ws.open_section(Section::Servers);
-        ws.server_open = Some(server);
+        ws.show_server(&server, ServerTab::Keys);
         return;
     }
     ws.open_section(crate::ws_sshkeys::PLACE);
@@ -1119,18 +1120,23 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "server-detail" => {
             with_trouble(ws);
-            ws.open_section(Section::Servers);
-            ws.server_open = ws.workspace.servers.first().map(|s| s.id.clone());
+            let id = ws.workspace.servers[0].id.clone();
+            ws.show_server(&id, ServerTab::State);
         }
         "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-new-key" | "ssh-put-key" | "ssh-delete-key" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => keys_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
-        "activity" => {
-            reset(ws, admin_model::sample());
+        "servers-websites" => {
+            reset(ws, azworkspace_core::pages_sample::sample_with_pages());
             ws.open_section(Section::Servers);
-            ws.tab = Section::Servers.views().iter().position(|view| *view == crate::ws_nav::View::Activity).unwrap_or(0);
-            ws.log(1_800_000_000, Words::new("azworkspace-check-ready"));
-            ws.log(1_800_000_090, Words::new("azworkspace-adv-copied"));
+            ws.servers_ui.shows = Shows::Task(admin_model::ServerRole::Pages);
+        }
+        "server-history" => {
+            reset(ws, admin_model::sample());
+            let id = ws.workspace.servers[0].id.clone();
+            ws.show_server(&id, ServerTab::History);
+            ws.workspace.note_done(&id, 1_800_000_000, Went::Well, Words::new("azworkspace-history-mail").arg("version", "1.3.2"));
+            ws.workspace.note_done(&id, 1_800_000_090, Went::Well, Words::new("azworkspace-fix-done-restart"));
         }
         "domains" => {
             with_trouble(ws);
@@ -1520,6 +1526,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
+    state["server_tab"] = serde_json::json!(ws.server_open.as_ref().map(|_| ws.servers_ui.tab.name()));
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     let guide: Vec<&str> = crate::ws_guide::left_for(ws).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));

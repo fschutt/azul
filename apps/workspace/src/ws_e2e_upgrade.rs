@@ -1,11 +1,11 @@
-//! The scenes of the upgrade of the mail server: the card on the Versions tab of a server and the
+//! The scenes of the upgrade of the mail server: the card among the programs of a server and the
 //! sheet over it, step by step. The sample server of a scene is `ws_upgrade_fakes::UpgradeServer`;
 //! it keeps the program, the data and the marker file the scripts change, and a scene says how it
 //! goes wrong. **No scene reaches a real server.**
 //!
 //! | scene | what it shows |
 //! |---|---|
-//! | `upgrade` | the Versions tab: 1.2.4 runs, 1.3.2 is out, the card offers "Upgrade" |
+//! | `upgrade` | the programs of the server: 1.2.4 runs, 1.3.2 is out, the card offers "Upgrade" |
 //! | `upgrade-pending` | the card of a server where an upgrade was begun and not ended |
 //! | `sheet-upgrade-list` | the look: what was found, the check of the room, "Continue" |
 //! | `sheet-upgrade-space` | the room is not enough: the line is red and there is no "Continue" |
@@ -34,7 +34,7 @@ use crate::{
     ws_actions::Act,
     ws_e2e::{made_key, press, reset},
     ws_fakes::SampleSsh,
-    ws_nav::Section,
+    ws_servers::ServerTab,
     ws_upgrade::{self, act, Answer, Mark, Plan, UpAct, UpUi},
     ws_upgrade_fakes::{Trouble, UpgradeServer},
 };
@@ -104,7 +104,7 @@ fn steps_text(up: &UpUi) -> String {
 }
 
 /// The server whose card the state op tells about: the one of the sheet, or, before any sheet was
-/// opened, the first server of the workspace (the Versions tab shows its card first).
+/// opened, the first server of the workspace (its programs are open).
 fn shown_server(ws: &Ws) -> String {
     if ws.upgrade.server.is_empty() {
         ws.workspace.servers.first().map(|server| server.id.clone()).unwrap_or_default()
@@ -136,7 +136,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     }
 }
 
-/// The Versions tab of the sample workspace, looked at: the mail program one version behind. The
+/// The programs of the server of the sample workspace, looked at: the mail program one version behind. The
 /// server of the scene goes wrong the way `trouble` says. The server is returned.
 fn start(ws: &mut Ws, trouble: Trouble) -> (Arc<UpgradeServer>, String) {
     reset(ws, admin_model::sample());
@@ -145,10 +145,9 @@ fn start(ws: &mut Ws, trouble: Trouble) -> (Arc<UpgradeServer>, String) {
     }
     let server = Arc::new(UpgradeServer::new(trouble));
     ws.services.ssh = Arc::new(SampleSsh::with_upgrade(server.clone()));
-    ws.open_section(Section::Servers);
-    ws.tab = 1;
-    press(ws, Act::LookVersions);
     let id = ws.workspace.servers.first().map(|entry| entry.id.clone()).unwrap_or_default();
+    ws.show_server(&id, ServerTab::Programs);
+    press(ws, Act::LookVersions);
     (server, id)
 }
 

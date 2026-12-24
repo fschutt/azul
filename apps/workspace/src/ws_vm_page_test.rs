@@ -224,8 +224,8 @@ fn the_servers_of_an_earlier_version_can_be_ended_on_the_page_of_the_servers() {
     let mine = earlier(&mut m.ws, ProviderId::Hetzner, 1, VmState::Ready).expect("a server");
     earlier(&mut m.ws, ProviderId::Linode, 2, VmState::Unknown).expect("a server");
     earlier(&mut m.ws, ProviderId::Vultr, 3, VmState::Deleted).expect("a server");
-    m.ws.server_open = server_of(&m.ws, &mine).map(|server| server.id.clone());
-    let dom = crate::ws_servers::page(&m, &app(), &[]);
+    assert!(server_of(&m.ws, &mine).is_some());
+    let dom = crate::ws_servers::page(&m.ws, &app());
     assert!(azul_appkit::commands::offered(&dom).iter().any(|id| id == "workspace-order-end-1") && !has_id(&dom, "workspace-order-made-1"), "on its row");
     assert!(has_id(&dom, "workspace-order-made-2") && has_id(&dom, "workspace-order-end-2"));
     assert!(!has_id(&dom, "workspace-order-made-3") && !has_id(&dom, "workspace-order-end-3"));

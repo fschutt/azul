@@ -28,7 +28,7 @@ use crate::{
     ws_nav::Section,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
-    ws_servers::KeyWork,
+    ws_servers::{KeyWork, ServerTab, Shows},
     Manager,
 };
 
@@ -123,6 +123,10 @@ pub(crate) enum Act {
     RefuseHostKey,
     OpenServer(String),
     BackToServers,
+    /// A tab of the page of the open server.
+    ServerTab(ServerTab),
+    /// Which servers the list shows.
+    ServersOf(Shows),
     /// The key that was made or pasted for the form is let go: another one can be chosen.
     DropKey,
     /// Looks at one server again.
@@ -835,13 +839,9 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
                 let server = server.clone();
                 server_fix(ws, &server, fix, out);
             }
-            _ => ws.open_section(Section::Servers),
+            _ => ws.show_server(server, ServerTab::State),
         },
-        crate::ws_lines::Place::Versions => {
-            ws.open_section(Section::Servers);
-            let at = ws.views().iter().position(|view| *view == crate::ws_nav::View::Versions).unwrap_or(0);
-            show_view(ws, at);
-        }
+        crate::ws_lines::Place::Programs(server) => ws.show_server(server, ServerTab::Programs),
         crate::ws_lines::Place::Mail => ws.open_section(Section::Mail),
         crate::ws_lines::Place::Updates => crate::ws_host_fleet::open_view(ws, crate::ws_nav::View::Apps),
         crate::ws_lines::Place::Page(id) => {
@@ -869,7 +869,6 @@ fn show_view(ws: &mut Ws, index: usize) {
     ws.monitor.export = None;
     ws.readable = Field::None;
     match ws.view() {
-        crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
         crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
         // what is wrong comes first, whatever was open the last time
@@ -901,6 +900,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     match act {
         Act::Open(section) => {
             ws.open_section(section);
+            if section == Section::Servers {
+                ws.server_open = None;
+            }
             // the first view may be one that is not listed for this person
             ws.tab = crate::ws_shown::first_view(ws, section);
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", section.name())));
@@ -1168,8 +1170,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::OpenServer(id) => {
-            ws.server_open = Some(id);
-            ws.tab = 0;
+            ws.show_server(&id, ServerTab::State);
             // whether the server was ordered here is in the journal of the orders
             if !ws.vm.loaded {
                 crate::ws_vm_picker::reduce(ws, crate::ws_vm_picker::VmAct::Load, &mut out);
@@ -1190,6 +1191,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::BackToServers => ws.server_open = None,
+        Act::ServerTab(tab) => ws.show_server_tab(tab),
+        Act::ServersOf(shows) => ws.servers_ui.shows = shows,
         Act::CopyText(text) => out.push(Effect::Copy(text)),
         Act::CopyPassword => {
             if let Sheet::Password { password, .. } = &ws.sheet {
@@ -1761,14 +1764,14 @@ pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
     })
 }
 
-/// Whether the Versions tab looks now: it is open and nothing runs, and it has not looked in this
+/// Whether the programs of the open server are looked at now: their tab is open and nothing runs, and it has not looked in this
 /// run (it looks when it opens) or the list of new versions is due again (every six hours, and no
 /// sooner than a quarter of an hour after a try that failed).
 pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
     if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
         return false;
     }
-    if ws.section != Section::Servers || ws.view() != crate::ws_nav::View::Versions {
+    if !ws.shows_programs() {
         return false;
     }
     let opened = ws.versions_at == 0;

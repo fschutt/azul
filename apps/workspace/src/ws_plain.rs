@@ -151,7 +151,7 @@ pub(crate) struct Card {
 fn topic_of(ws: &Ws, line: &Line) -> Option<Topic> {
     let for_mail = |server: &Server| server.roles.contains(&ServerRole::Mail);
     match &line.place {
-        Place::Mail | Place::Domain(_) | Place::Versions => Some(Topic::Mail),
+        Place::Mail | Place::Domain(_) | Place::Programs(_) => Some(Topic::Mail),
         Place::Server(id) => ws.workspace.server(id).map(|server| if for_mail(server) { Topic::Mail } else { Topic::Website }),
         Place::Page(_) | Place::Network(_) => Some(Topic::Website),
         Place::Updates | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) => None,

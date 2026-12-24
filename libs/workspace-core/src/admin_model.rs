@@ -220,7 +220,28 @@ pub struct Server {
     /// belong to another server later, this number cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
+    /// What was done on it from this app, the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Done>,
 }
+
+/// How work on a server went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Went {
+    Well,
+    Wrong,
+}
+
+/// Something that was done on a server, and when (seconds since 1970).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {
+    pub at: u64,
+    pub went: Went,
+    pub words: Words,
+}
+
+/// How many entries the history of a server keeps.
+pub const HISTORY_MAX: usize = 100;
 
 /// What the user gives to add a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,7 +275,14 @@ impl Server {
             classical_key: None,
             openssh: String::new(),
             order: None,
+            history: Vec::new(),
         }
+    }
+
+    /// Puts something that was done into the history: the newest first, the oldest one goes.
+    pub fn note(&mut self, at: u64, went: Went, words: Words) {
+        self.history.insert(0, Done { at, went, words });
+        self.history.truncate(HISTORY_MAX);
     }
 }
 
@@ -839,6 +867,13 @@ impl Workspace {
     /// The server with the id, to change.
     pub fn server_mut(&mut self, id: &str) -> Option<&mut Server> {
         self.servers.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Puts something that was done on the server `id` into its history. One that is gone has none.
+    pub fn note_done(&mut self, id: &str, at: u64, went: Went, words: Words) {
+        if let Some(server) = self.server_mut(id) {
+            server.note(at, went, words);
+        }
     }
 
     /// The domain with the name.

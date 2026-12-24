@@ -145,45 +145,6 @@ fn a_page_that_has_no_older_version_has_the_roll_back_button_off() {
     assert!(has_older(company));
 }
 
-// ---- the Pages VMs ----
-
-#[test]
-fn the_pages_vms_tab_lists_the_machines_with_an_add_button_and_the_note() {
-    let _words = crate::l10n::in_english();
-    let (model, stage) = world();
-    let dom = pages_vms(&model, &stage.facts(), &app());
-    for id in ["workspace-page-pagesvms", "workspace-pagesvm-add", "workspace-pagesvm-row-0", "workspace-pagesvm-row-2", "workspace-pagesvm-open-0"] {
-        assert!(has_id(&dom, id), "{id}");
-    }
-    assert!(!has_id(&dom, "workspace-pagesvm-row-3"));
-    assert!(!has_id(&dom, "workspace-pagesvm-empty"));
-}
-
-#[test]
-fn with_no_pages_vm_the_tab_says_so_and_still_offers_the_button() {
-    let _words = crate::l10n::in_english();
-    let (mut model, stage) = world();
-    let vms: Vec<String> = model.pages_vm_servers().iter().map(|s| s.id.clone()).collect();
-    model.servers.retain(|s| !vms.contains(&s.id));
-    let dom = pages_vms(&model, &stage.facts(), &app());
-    assert!(has_id(&dom, "workspace-pagesvm-empty"));
-    assert!(has_id(&dom, "workspace-pagesvm-add"));
-}
-
-#[test]
-fn pages_vms_tab_shows_network_memory_row_and_button_when_a_pages_network_exists() {
-    let _words = crate::l10n::in_english();
-    let (mut model, stage) = world();
-    let limits = azworkspace_core::limits::Limits::default();
-    let c = azworkspace_core::pages::PagesCtx { actor: "anna@example.org", today: 20_833, limits: &limits };
-    if model.networks_of_kind(NetworkKind::Pages).is_empty() {
-        model.add_network(&c, "main", NetworkKind::Pages).expect("main");
-    }
-    let dom = pages_vms(&model, &stage.facts(), &app());
-    assert!(has_id(&dom, "workspace-pagesvm-memory-row-0"));
-    assert!(has_id(&dom, "workspace-pagesvm-memory-0"));
-}
-
 // ---- the share links ----
 
 #[test]

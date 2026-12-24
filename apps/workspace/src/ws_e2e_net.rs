@@ -26,6 +26,7 @@ use crate::{
     ws_networks::{NetworkSheet, NetworksAct},
     ws_nav::Section,
     ws_programs::ProgramsAct,
+    ws_servers::ServerTab,
 };
 
 /// The scenes this file makes.
@@ -160,36 +161,34 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Deploy(DeployAct::Preview));
         }
         "net-networks" => {
-            start(ws, Section::Pages, 0);
-            ws.tab = ws.views().len() - 1;
+            start(ws, Section::Servers, 1);
         }
         "net-sheet-network-new" => {
-            start(ws, Section::Pages, 0);
-            ws.tab = ws.views().len() - 1;
+            start(ws, Section::Servers, 1);
             press(ws, Act::Networks(NetworksAct::Sheet(NetworkSheet::New { kind: NetworkKind::Pages })));
             ws.networks_ui.drafts.name = "edge-2".to_string();
         }
         "net-sheet-network-add" => {
-            start(ws, Section::Pages, 0);
-            ws.tab = ws.views().len() - 1;
+            start(ws, Section::Servers, 1);
             let id = network(ws, "edge");
             ws.networks_ui.open = Some(id.clone());
             press(ws, Act::Networks(NetworksAct::Sheet(NetworkSheet::AddServer { id })));
         }
         "net-server-programs" => {
             start(ws, Section::Servers, 0);
-            ws.server_open = Some(mail_server(ws));
+            let server = mail_server(ws);
+            ws.show_server(&server, ServerTab::Programs);
         }
         "net-sheet-install" => {
             start(ws, Section::Servers, 0);
             let server = mail_server(ws);
-            ws.server_open = Some(server.clone());
+            ws.show_server(&server, ServerTab::Programs);
             press(ws, Act::Programs(ProgramsAct::Install { server, program: Program::Azproxy }));
         }
         "net-sheet-install-failed" => {
             start(ws, Section::Servers, 0);
             let server = mail_server(ws);
-            ws.server_open = Some(server.clone());
+            ws.show_server(&server, ServerTab::Programs);
             let install = FakeInstall::new();
             install.fail_at(3, InstallError::Failed { step: Some(3), text: "the service did not start".to_string() });
             ws.services.backends.install = Arc::new(install);

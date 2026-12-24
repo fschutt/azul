@@ -77,7 +77,7 @@ fn the_state_op_answers_json_with_the_keys_a_scenario_reads() {
 
 #[test]
 fn the_pictures_have_every_server_page_and_every_sheet() {
-    for needed in ["servers", "server-detail", "versions", "versions-offline", "keys", "activity", "order", "sheet-key", "sheet-host-key", "sheet-password"] {
+    for needed in ["servers", "server-detail", "versions", "versions-offline", "keys", "server-history", "servers-websites", "order", "sheet-key", "sheet-host-key", "sheet-password"] {
         assert!(SCENES.contains(&needed), "{needed}");
     }
 }
@@ -86,7 +86,7 @@ fn the_pictures_have_every_server_page_and_every_sheet() {
 fn the_versions_scenes_show_a_look_and_an_old_answer_when_the_web_is_gone() {
     let mut ws = window();
     scene(&mut ws, "versions").expect("a scene");
-    assert_eq!(ws.view(), crate::ws_nav::View::Versions);
+    assert!(ws.shows_programs());
     assert_eq!(ws.versions.len(), 1);
     assert_eq!(ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).map(|n| n.tag.as_str()), Some(crate::ws_fakes::SAMPLE_NEWEST));
     scene(&mut ws, "versions-offline").expect("a scene");

@@ -49,6 +49,7 @@ use crate::{
     ws_nav::{Section, View},
     ws_monitor_sources,
     ws_rule_editor::{RuleAct, RuleEditor},
+    ws_servers::ServerTab,
 };
 
 /// The file of the history, in the workspace folder.
@@ -102,7 +103,7 @@ impl HowLong {
     }
 }
 
-/// The two panes of the page of the alerts.
+/// The panes of the page of the alerts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Pane {
     /// What is wrong now.
@@ -110,6 +111,8 @@ pub(crate) enum Pane {
     Active,
     /// What is watched.
     Rules,
+    /// What this app did since it was started.
+    History,
 }
 
 /// What can be folded open on the page.
@@ -1030,7 +1033,7 @@ pub(crate) fn change_rules(ws: &mut Ws, out: &mut Vec<Effect>, change: impl FnOn
 fn go(ws: &mut Ws, place: &Place) {
     ws.open_section(place.section());
     match place {
-        Place::Server(id) => ws.server_open = Some(id.clone()),
+        Place::Server(id) => ws.show_server(id, ServerTab::State),
         Place::Domain(name) => {
             ws.tab = 1;
             crate::ws_cloudflare::open(ws, Some(name.clone()));
@@ -1038,7 +1041,7 @@ fn go(ws: &mut Ws, place: &Place) {
         Place::Page(id) => ws.pages_ui.page = Some(id.clone()),
         Place::Alerts => ws.open_view(Section::Overview, View::Alerts),
         Place::Runners => ws.open_view(Section::Runners, View::Runners),
-        Place::Versions => ws.open_view(Section::Servers, View::Versions),
+        Place::Programs(id) => ws.show_server(id, ServerTab::Programs),
         Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => {}
     }
 }

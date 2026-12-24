@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_servers",
-    "description": "The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list with each server's standing, one server with what is set up and how it is, the keys the app keeps (only the public half and the code), and what was done.",
+    "description": "The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list with the task and the standing of each server, the page of one, the keys the app keeps (only the public half and the code), and what was done on the server.",
     "only_on": [
       "linux",
       "windows",
@@ -119,7 +119,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-servers"
+        "selector": "#workspace-page-server"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-tab"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-state"
       },
       {
         "op": "azworkspace_state"
@@ -131,7 +139,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT One server: what is set up on it and how it is, with Check now and Remove from the list"
+        "text": "SHOT One server: its tabs, how it stands and what runs on it"
       },
       {
         "op": "take_screenshot"
@@ -174,7 +182,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "activity"
+        "name": "server-history"
       },
       {
         "op": "wait_frame"
@@ -191,19 +199,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-activity"
+        "selector": "#workspace-server-history-0"
       },
       {
         "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.view",
-        "equals": "activity"
+        "path": "result.server_tab",
+        "equals": "history"
       },
       {
         "op": "print",
-        "text": "SHOT Activity: what was done, the newest first"
+        "text": "SHOT The history of a server: what was done on it, the newest first"
       },
       {
         "op": "take_screenshot"

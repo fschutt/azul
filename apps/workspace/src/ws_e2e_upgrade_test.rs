@@ -15,12 +15,11 @@ fn shown_of(name: &str) -> (Ws, serde_json::Value) {
 }
 
 #[test]
-fn every_scene_of_the_upgrade_is_in_the_list_of_all_scenes_and_shows_the_versions_tab() {
+fn every_scene_of_the_upgrade_is_in_the_list_of_all_scenes_and_shows_the_programs_of_the_server() {
     for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         let (ws, state) = shown_of(name);
-        assert_eq!(ws.section, Section::Servers, "{name}");
-        assert_eq!(state["view"], "versions", "{name}");
+        assert_eq!((&state["view"], &state["server_tab"]), (&"servers".into(), &"programs".into()), "{name}");
         assert!(ws.notice.is_none(), "{name}: a scene starts without a notice");
         assert_eq!(ws.running, 0, "{name}");
     }

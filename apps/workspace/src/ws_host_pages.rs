@@ -11,7 +11,7 @@ use crate::{
     ws_host::{carry, facts, Pre},
     ws_jobs::WsJob,
     ws_lines::Line,
-    ws_nav::{Section, View},
+    ws_nav::View,
     ws_page_sheets,
     ws_pages::{self, Out, PageSheet, PagesAct},
     ws_pages_ui, Manager,
@@ -31,13 +31,6 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::KeepShare { page, part } => {
             let keyring = ws.services.keyring_for_jobs();
             crate::ws_actions::work_quietly(ws, WsJob::KeepShare { name: share_store_name(&page), part, keyring }, out);
-        }
-        Out::AddServer(role) => {
-            crate::ws_vm_picker::open(ws, Some(role), out);
-        }
-        Out::OpenServer(id) => {
-            ws.open_section(Section::Servers);
-            ws.server_open = Some(id);
         }
         Out::Deploy { page, folder } => crate::ws_host_deploy::reduce(ws, DeployAct::Form { page, folder }, out),
     }
@@ -89,7 +82,6 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, view == View::Pages);
     match view {
-        View::PagesVms => ws_pages_ui::pages_vms(&ws.workspace, &f, app),
         View::Links => ws_pages_ui::links(&ws.workspace, &f, app),
         _ => ws_pages_ui::pages(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &ws.file_ui, &ws.connect_ui, &crate::ws_fleet::sites_beside(&ws.fleet_ui, &ws.workspace), &f, app),
     }

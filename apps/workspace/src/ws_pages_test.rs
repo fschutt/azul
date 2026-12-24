@@ -34,8 +34,6 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
             Cmd::Out(Out::KeepShare { .. }) => "keep-share",
-            Cmd::Out(Out::AddServer(_)) => "add-server",
-            Cmd::Out(Out::OpenServer(_)) => "open-server",
             Cmd::Out(Out::Deploy { .. }) => "deploy",
         })
         .collect()
@@ -516,40 +514,6 @@ fn a_link_page_takes_no_vm_and_the_notice_says_so() {
     let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::Vm { page: id, vm: first, on: true });
     assert_eq!(shape(&cmds), ["notice"]);
     assert_eq!(said(&cmds), Some("azworkspace-pages-vm-needs-proxy"));
-}
-
-#[test]
-fn the_button_that_adds_a_vm_asks_for_the_form_of_a_server_for_a_pages_vm() {
-    let (mut model, stage) = world();
-    let mut st = PagesUi::default();
-    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::AddVm);
-    assert_eq!(shape(&cmds), ["add-server"]);
-    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::AddServer(ServerRole::Pages))]));
-}
-
-#[test]
-fn a_member_cannot_ask_for_the_form_of_a_pages_vm_and_a_full_list_says_so() {
-    let (mut model, mut stage) = world();
-    let mut st = PagesUi::default();
-    stage.actor = "clara@example.org".to_string();
-    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::AddVm);
-    assert_eq!(shape(&cmds), ["notice"]);
-    assert_eq!(said(&cmds), Some("azworkspace-pages-not-allowed"));
-    stage.actor = "anna@example.org".to_string();
-    stage.limits.servers = model.servers.len();
-    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::AddVm);
-    assert_eq!(shape(&cmds), ["notice"]);
-    assert_eq!(said(&cmds), Some("azworkspace-limit-servers"));
-}
-
-#[test]
-fn a_vm_is_shown_where_the_servers_are_looked_after() {
-    let (mut model, stage) = world();
-    let id = vm(&model, "Pages VM 2");
-    let mut st = PagesUi::default();
-    let cmds = update(&mut st, &mut model, &stage.facts(), None, PagesAct::OpenVm(id.clone()));
-    assert_eq!(shape(&cmds), ["open-server"]);
-    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::OpenServer(shown))] if *shown == id));
 }
 
 // ---- the link, pausing, versions, removing ----

@@ -226,7 +226,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             earlier(ws, ProviderId::Hetzner, 1, VmState::Ready)?;
             earlier(ws, ProviderId::Linode, 2, VmState::Unknown)?;
             ws.flows = Flows::default();
-            ws.server_open = ws.workspace.servers.iter().find(|server| server.order == Some(1)).map(|server| server.id.clone());
         }
         "sheet-order-light" => {
             start(ws, name, Role::Mail);

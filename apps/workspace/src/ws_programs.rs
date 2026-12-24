@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use azworkspace_core::{
-    admin_model::Workspace,
+    admin_model::{Went, Workspace},
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program},
     networks::{MemberChange, NetworkKind},
     pages::PagesCtx,
@@ -233,7 +233,7 @@ fn ended(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, plan: &Insta
                 cmds.push(Cmd::Save);
                 run.joined = join_first_network(model, f, plan, &mut cmds);
                 run.done.push((plan.program, installed.clone()));
-                cmds.push(Cmd::Log(at, Words::new("azworkspace-program-done-log").arg("program", plan.program.bin()).arg("server", &plan.server_name)));
+                model.note_done(&plan.server, at, Went::Well, Words::new("azworkspace-history-program").arg("program", &installed.version));
                 run.ended = Some(Ok(installed));
                 if run.later.is_empty() {
                     st.run = Some(run);
@@ -266,9 +266,10 @@ fn ended(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, plan: &Insta
                 _ => Some(run.stage.max(1)),
             };
             if let Some(why) = error.log_text() {
-                cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));
+                model.note_done(&plan.server, at, Went::Wrong, Words::new("azworkspace-log-why").arg("why", why));
             }
-            cmds.push(Cmd::Log(at, words.clone()));
+            model.note_done(&plan.server, at, Went::Wrong, words.clone());
+            cmds.push(Cmd::Save);
             run.ended = Some(Err(words));
             st.run = Some(run);
         }

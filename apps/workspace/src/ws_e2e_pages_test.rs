@@ -25,7 +25,7 @@ fn every_scene_of_the_pages_is_in_the_list_of_all_scenes_and_can_be_shown() {
 
 #[test]
 fn the_scenes_open_the_tab_their_names_say() {
-    for (name, tab, view) in [("pages", 0, "pages"), ("pages-vms", 1, "pagesvms"), ("links", 2, "links")] {
+    for (name, tab, view) in [("pages", 0, "pages"), ("links", 1, "links")] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(ws.tab, tab, "{name}");

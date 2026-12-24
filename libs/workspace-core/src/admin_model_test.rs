@@ -80,3 +80,17 @@ fn the_spf_line_that_is_copied_and_written_is_made_anew_of_each_look() {
     let planned = |ws: &Workspace| ws.domains[0].records.iter().find(|r| r.role == Role::Spf).map(|r| r.value.clone());
     assert_eq!(planned(&ws).as_deref(), Some("v=spf1 mx include:mailgun.org ~all"), "the plan never takes in what was found");
 }
+
+#[test]
+fn the_history_of_a_server_has_the_newest_first_and_ends_at_its_limit() {
+    let mut ws = sample();
+    let id = ws.servers[0].id.clone();
+    for at in 0..HISTORY_MAX as u64 + 5 {
+        ws.note_done(&id, at, Went::Well, Words::new("azworkspace-check-ready"));
+    }
+    ws.note_done("srv-gone", 1, Went::Wrong, Words::new("azworkspace-check-ready"));
+    let history = &ws.servers[0].history;
+    assert_eq!((history.len(), history[0].at), (HISTORY_MAX, HISTORY_MAX as u64 + 4));
+    let kept: Workspace = serde_json::from_str(&serde_json::to_string(&ws).expect("text")).expect("a workspace");
+    assert_eq!(&kept.servers[0].history, history, "it is there after a restart");
+}

@@ -1,5 +1,5 @@
-//! The Versions tab of the servers, read only: which version of the mail program is installed and
-//! which one Azlin approved, whether the installed one has known holes (that server stands first, with "Security update"), what the operating system waits for, how long the certificate lasts. The
+//! The versions on a server, a part of the tab "Programs" of its page, read only: which version of the mail program is installed and
+//! which one Azlin approved, whether the installed one has known holes ("Security update"), what the operating system waits for, how long the certificate lasts. The
 //! card is the core crate's (`upgrade::card`); this file reads what the window holds into it and
 //! draws it. Nothing here upgrades anything: the notes say how to do it by hand.
 //!
@@ -14,6 +14,8 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Server, ServerRole},
     checks::Level,
+    installs::{Program, ProgramRecord},
+    mesh::UpdateState,
     upgrade::{self, CardLine, Freshness, Refresh, RefreshState, UpgradeCard, UpgradeState},
     words::Words,
 };
@@ -23,8 +25,7 @@ use crate::{
     ws_actions::Act,
     ws_domains,
     ws_lines::{Line, Place},
-    ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, idle_button, line_row, muted, plain},
-    Manager,
+    ws_look::{self, button, card, code, controls, dot, grey_dot, heading, line_row, muted, plain},
 };
 
 /// The command that updates the system by hand (the app copies it and runs nothing).
@@ -34,22 +35,62 @@ pub(crate) const OS_COMMAND: &str = "sudo apt update && sudo apt upgrade";
 /// others. (Only the part after the name of the app: a whole key would be read as a key of words.)
 const CERT_MARK: &str = "-upgrade-cert-";
 
-/// The page: a look at every server.
-pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
-    let ws = &m.ws;
-    let check = if ws.running > 0 {
-        idle_button(app, "azworkspace-check-now", "workspace-versions-check", Act::LookVersions, "azworkspace-busy")
-    } else {
-        button(app, "azworkspace-check-now", "workspace-versions-check", Act::LookVersions)
+/// Whether the programs on a server are the newest ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Newest {
+    /// Nobody looked, or the server has no program.
+    Unknown,
+    Yes,
+    No,
+}
+
+impl Newest {
+    /// Of two programs on one server: an older one counts.
+    #[must_use]
+    pub(crate) const fn and(self, other: Newest) -> Newest {
+        match (self, other) {
+            (Newest::No, _) | (_, Newest::No) => Newest::No,
+            (Newest::Yes, _) | (_, Newest::Yes) => Newest::Yes,
+            (Newest::Unknown, Newest::Unknown) => Newest::Unknown,
+        }
+    }
+}
+
+/// Whether the mail server on `server` is the newest one, as far as somebody looked.
+fn mail_is_newest(ws: &Ws, server: &Server) -> Newest {
+    if security_of(ws, server).is_some() {
+        return Newest::No;
+    }
+    let Some(facts) = ws.versions.iter().find(|look| look.server == server.id).and_then(|look| look.facts.as_ref().ok()) else { return Newest::Unknown };
+    if !server.roles.contains(&ServerRole::Mail) {
+        return Newest::Unknown;
+    }
+    match upgrade::card(&refresh_of(&ws.releases), &ws.services.approved, Some(facts), now(), false).state {
+        UpgradeState::Unknown => Newest::Unknown,
+        UpgradeState::Available => Newest::No,
+        UpgradeState::Current | UpgradeState::Ahead => Newest::Yes,
+    }
+}
+
+/// Whether every program on `server` is the newest one: the mail server, azproxy and azci.
+pub(crate) fn newest(ws: &Ws, server: &Server) -> Newest {
+    let of = |record: &ProgramRecord| match record.program {
+        Program::Azproxy => match ws.fleet_ui.seen.get(&record.name) {
+            Some(Ok(seen)) if seen.outdated() => Newest::No,
+            Some(Ok(_)) => Newest::Yes,
+            Some(Err(_)) | None => Newest::Unknown,
+        },
+        Program::Azci => match ws.mesh_ui.machines.iter().find(|machine| machine.name == record.name).map(|machine| &machine.update) {
+            Some(UpdateState::Available(_) | UpdateState::Failed) => Newest::No,
+            Some(UpdateState::Current) => Newest::Yes,
+            Some(UpdateState::Other(_) | UpdateState::Updating | UpdateState::Unknown) | None => Newest::Unknown,
+        },
     };
-    let mut children = vec![controls(vec![check])];
-    if ws.workspace.servers.is_empty() {
-        children.push(card("workspace-versions-none", vec![plain(&t("azworkspace-servers-none"))]));
-    }
-    for server in in_order(ws) {
-        children.push(server_part(ws, app, server));
-    }
-    frame_page("workspace-page-versions", children)
+    server.programs.iter().map(of).fold(mail_is_newest(ws, server), Newest::and)
+}
+
+fn now() -> i64 {
+    i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX)
 }
 
 /// The line of a server whose mail program has known holes, from the last look or from the version that is saved.
@@ -60,18 +101,11 @@ pub(crate) fn security_of(ws: &Ws, server: &Server) -> Option<CardLine> {
     upgrade::security_line(&ws.services.approved, installed)
 }
 
-/// The servers of the page: the ones with a security update first, the serious ones before the others, else as they are kept.
-fn in_order(ws: &Ws) -> Vec<&Server> {
-    let mut servers: Vec<&Server> = ws.workspace.servers.iter().collect();
-    servers.sort_by_key(|server| std::cmp::Reverse(security_of(ws, server).map(|line| line.level)));
-    servers
-}
-
 /// The lines of the Overview: a security update of the mail server waits.
 pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     let line = |server: &Server| {
         let found = security_of(ws, server)?;
-        Some(Line { id: format!("server:{}:security-update", server.id), level: found.level, source: server.name.clone(), words: found.words, fix: None, place: Place::Versions })
+        Some(Line { id: format!("server:{}:security-update", server.id), level: found.level, source: server.name.clone(), words: found.words, fix: None, place: Place::Programs(server.id.clone()) })
     };
     ws.workspace.servers.iter().filter_map(line).collect()
 }
@@ -85,18 +119,11 @@ pub(crate) fn refresh_of(releases: &Releases) -> Refresh {
     }
 }
 
-/// The cards of one server, under its name.
-fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
+/// The cards of one server: its mail server with the way to a newer one, the program that keeps the copies, the system and the certificate.
+pub(crate) fn parts(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
     let id = server.id.as_str();
     let look = ws.versions.iter().find(|look| look.server == server.id);
-    let mut head = vec![
-        pieces::block("font-weight: bold; font-size: 16px;", pieces::text(server.name.as_str())),
-        muted(&format!("{}  ({})", server.host, server.user)),
-    ];
-    if let Some(look) = look {
-        head.push(muted(&t_args("azworkspace-health-looked", &[("ago", Arg::from(ws_domains::ago(look.at)))])));
-    }
-    let mut parts = vec![pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", head)];
+    let mut parts: Vec<Dom> = look.map(|look| muted(&t_args("azworkspace-health-looked", &[("ago", Arg::from(ws_domains::ago(look.at)))]))).into_iter().collect();
     match look {
         None => {
             let words = if server.key.is_none() || server.host_key.is_none() { "azworkspace-versions-no-key" } else { "azworkspace-versions-not-looked" };
@@ -111,12 +138,13 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
                 ],
             )),
             Ok(facts) => {
-                let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
                 // "It renews by itself" is said only when the app knows the server asked for its
                 // certificate; it keeps no record of that request yet
-                let full = upgrade::card(&refresh_of(&ws.releases), &ws.services.approved, Some(facts), now, false);
-                parts.push(mail_card(app, id, &full, ws.releases.last.as_ref()));
-                parts.push(crate::ws_upgrade_sheets::card(ws, app, id, &full));
+                let full = upgrade::card(&refresh_of(&ws.releases), &ws.services.approved, Some(facts), now(), false);
+                if server.roles.contains(&ServerRole::Mail) {
+                    parts.push(mail_card(app, id, &full, ws.releases.last.as_ref()));
+                    parts.push(crate::ws_upgrade_sheets::card(ws, app, id, &full));
+                }
                 if !full.programs.is_empty() {
                     parts.push(lines_card(id, "sync", "azworkspace-versions-sync", &full.programs, None));
                 }
@@ -131,7 +159,7 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
             }
         },
     }
-    pieces::column("gap: 10px;", parts)
+    parts
 }
 
 /// A line of the certificate.

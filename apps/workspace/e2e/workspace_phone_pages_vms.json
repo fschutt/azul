@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_pages_vms",
-    "description": "The Web servers tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): what a web server is, then one row per machine that serves Proxy pages, with its name and address, the version of AzPageProxy it runs, how many pages it serves and whether it reports, and Open, which goes to the machine where the servers are looked after.",
+    "description": "The servers that have websites on the phone's layout (Pixel 8, 412 x 915, flora): the list of the servers with only that task shown, one row per server with its name, its address and how it stands.",
     "only_on": [
       "linux",
       "windows",
@@ -50,7 +50,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "pages-vms"
+        "name": "servers-websites"
       },
       {
         "op": "wait_frame"
@@ -71,27 +71,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-pagesvms"
+        "selector": "#workspace-page-servers"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-pagesvm-add"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-pagesvm-row-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-pagesvm-row-2"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-pagesvm-open-0"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-pagesvm-row-3"
+        "selector": "#workspace-servers-shown"
       },
       {
         "op": "find_node_by_text",
@@ -118,20 +102,12 @@
         "contains": "\"found\":true"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Version azpageproxy 0.3.1"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
         "path": "result.section",
-        "equals": "pages"
+        "equals": "servers"
       },
       {
         "op": "azworkspace_state"
@@ -139,7 +115,7 @@
       {
         "op": "assert_response",
         "path": "result.view",
-        "equals": "pagesvms"
+        "equals": "servers"
       },
       {
         "op": "azworkspace_state"
@@ -159,7 +135,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Web servers: three machines, the third one has not reported for two minutes"
+        "text": "SHOT The servers with websites: three machines, the third one has not reported for two minutes"
       },
       {
         "op": "take_screenshot"

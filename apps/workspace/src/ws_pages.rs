@@ -17,7 +17,7 @@
 use std::{fmt, path::Path};
 
 use azworkspace_core::{
-    admin_model::{Id, ServerRole, Workspace},
+    admin_model::{Id, Workspace},
     checks::Level,
     dns_records::zone_text,
     networks::NetworkKind,
@@ -60,10 +60,6 @@ pub(crate) enum PagesAct {
     Sheet(PageSheet),
     /// A sheet is left: a phone goes back to the page it was opened from.
     Back(Option<String>),
-    /// The form that adds a server, for a Pages VM.
-    AddVm,
-    /// A Pages VM is opened where the servers are looked after.
-    OpenVm(String),
     /// The mode the form of a new page holds.
     DraftMode(PageMode),
     /// A Pages VM the form of a new page has ticked or not.
@@ -171,10 +167,6 @@ impl Default for PagesUi {
 pub(crate) enum Out {
     /// The key store keeps the part of the share link of this page that opens it (`Some`), or forgets what it kept (`None`).
     KeepShare { page: String, part: Option<SharePart> },
-    /// The form of a server is opened, for a server with this role.
-    AddServer(ServerRole),
-    /// The server (its id) is shown where the servers are looked after.
-    OpenServer(String),
     /// The page is there: its first version comes from this folder.
     Deploy { page: String, folder: String },
 }
@@ -285,18 +277,6 @@ pub(crate) fn update(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, she
             st.drafts.link.clear();
             back_to(f, page.as_deref(), &mut cmds);
         }
-        PagesAct::AddVm => {
-            if !f.may_manage_servers(model) {
-                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed"))));
-                return cmds;
-            }
-            if model.servers.len() >= f.limits.servers {
-                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-limit-servers").arg("max", f.limits.servers))));
-                return cmds;
-            }
-            cmds.push(Cmd::Out(Out::AddServer(ServerRole::Pages)));
-        }
-        PagesAct::OpenVm(id) => cmds.push(Cmd::Out(Out::OpenServer(id))),
         PagesAct::DraftMode(mode) => st.mode = mode,
         PagesAct::DraftVm(id) => {
             if let Some(at) = st.vms.iter().position(|v| *v == id) {
