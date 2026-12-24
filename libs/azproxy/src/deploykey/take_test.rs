@@ -409,7 +409,7 @@ fn a_preview_of_a_key_registers_no_service_worker() {
 fn a_version_that_the_owner_lets_waits_for_the_address_of_its_database() {
     let bed = Bed::new();
     fs::write(bed.proxy.root().join("azrun.sock"), b"").unwrap();
-    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 16\nexclusive = true\n";
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 16\nexclusive = true\n";
     let secret = bed.key("GitHub", May::Ask);
     let (path, signed) = bed.package_at(&secret, Do::Ask, 2, &authored(run).replace("kind = \"static\"", "kind = \"wasix\""), NOW);
     assert_eq!(take_in(&bed.site, &Limits::default(), NOW, &path, &signed).map_err(|failure| failure.message), Ok(Done::Waits));
@@ -424,7 +424,7 @@ fn a_version_that_the_owner_lets_waits_for_the_address_of_its_database() {
 #[test]
 fn a_preview_starts_no_program_for_a_key_that_may_not_go_live() {
     let bed = Bed::new();
-    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
     let text = authored(run).replace("kind = \"static\"", "kind = \"wasix\"");
     for (may, what, word) in [(May::Preview, Do::Preview, "deploy-app-preview"), (May::Ask, Do::Preview, "deploy-app-preview"), (May::Live, Do::Preview, "asks for something new")] {
         let secret = bed.key(may.word(), may);

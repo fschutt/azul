@@ -267,7 +267,7 @@ pub struct LimitRule {
 }
 
 pub(crate) static RUN_KEYS: [(&str, &str); 18] = [
-    ("runtime", "runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-...\" }"),
+    ("runtime", "runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-...\" }"),
     ("module", "module = \"files/app.wasm\""),
     ("command", "command = [\"php\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"),
     ("port", "port = \"auto\""),
@@ -286,7 +286,7 @@ pub(crate) static RUN_KEYS: [(&str, &str); 18] = [
     ("job", "job = [{ name = \"cron\", command = [\"php\", \"cron.php\"], every = \"5m\" }]"),
     ("setup", "setup = { command = [\"php\", \"/app/setup.php\"], secrets = [\"password\"] }"),
 ];
-static RUNTIME_KEYS: [(&str, &str); 3] = [("tool", "tool = \"php\""), ("version", "version = \"8.3.2102\""), ("sha256", "sha256 = \"sha256-<64 hex digits>\"")];
+static RUNTIME_KEYS: [(&str, &str); 3] = [("tool", "tool = \"php\""), ("version", "version = \"8.3.38\""), ("sha256", "sha256 = \"sha256-<64 hex digits>\"")];
 static LIMITS_KEYS: [(&str, &str); 9] = [
     ("memory_mb", "memory_mb = 512"),
     ("site_memory_mb", "site_memory_mb = 2048"),
@@ -445,7 +445,7 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     let program = match (runtime, module) {
         (Some(runtime), None) => {
             let tool = runtime.str_req("tool", "tool = \"php\"")?;
-            let version = runtime.str_req("version", "version = \"8.3.2102\"")?;
+            let version = runtime.str_req("version", "version = \"8.3.38\"")?;
             let sha256 = runtime.str_req("sha256", "sha256 = \"sha256-<64 hex digits>\"")?;
             if tool.is_empty() || tool.len() > 32 || !tool.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')) {
                 return Err(runtime.fail("sdt-toml-value", "tool", format!("the tool {tool:?} is 1 to 32 characters a-z, 0-9, - or _")));

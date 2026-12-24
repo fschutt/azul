@@ -21,7 +21,7 @@ use crate::{
 fn wasix_text() -> String {
     format!(
         "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n\
-         [run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nsecrets = [\"WP_SECRET\"]\n\n[run.env]\nWP_SECRET = \"${{secret:WP_SECRET}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
+         [run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nsecrets = [\"WP_SECRET\"]\n\n[run.env]\nWP_SECRET = \"${{secret:WP_SECRET}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
         "f2".repeat(32)
     )
 }

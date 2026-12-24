@@ -230,7 +230,7 @@ impl Bed {
 
     /// The same with `more` in its `sdt.toml`.
     pub fn app_with(settings: &Value, more: &str) -> Bed {
-        Bed::with(1, settings, "wasix", &format!("\n[routes]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n{more}", "f2".repeat(32)))
+        Bed::with(1, settings, "wasix", &format!("\n[routes]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n{more}", "f2".repeat(32)))
     }
 
     /// Servers of a site of the kind `kind`, with `more` in its `sdt.toml`.

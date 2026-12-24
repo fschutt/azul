@@ -20,7 +20,7 @@
     }
   ],
   "run": {
-    "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" },
+    "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" },
     "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"],
     "secrets": ["PAY_KEY", "PAY_HOOK_KEY", "DB_PASSWORD"],
     "env": {

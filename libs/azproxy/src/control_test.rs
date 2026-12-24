@@ -321,7 +321,7 @@ fn no_share_goes_to_an_app_that_has_to_be_set_up_beside_plain_pages() {
     let site = bench.store.ensure_site(HOST).unwrap();
     let keys = keyset();
     let app = |step: &str| {
-        let run = format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{step}", "f2".repeat(32));
+        let run = format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{step}", "f2".repeat(32));
         authored(&run).replace("kind = \"static\"", "kind = \"wasix\"")
     };
     let step = "\n[run.setup]\ncommand = [\"php\", \"/app/setup.php\"]\ntimeout_seconds = 60\nvalues = [\"title\"]\nsecrets = [\"password\"]\n";

@@ -124,7 +124,7 @@ exclude = ["wp-content/uploads/*", "wp-content/database/*", "wp-content/cache/*"
 [optimize]
 variants = ["gzip"]
 [run]
-runtime = { tool = "php", version = "8.3.2102", sha256 = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" }
+runtime = { tool = "php", version = "8.3.38", sha256 = "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" }
 command = ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${PORT}", "-t", "/app", "/app/azrun-router.php"]
 port = "auto"
 workdir = "/app"
@@ -225,7 +225,7 @@ fn the_wordpress_example_of_the_design_is_read_in_full() {
     assert_eq!(meta.site.kind, Kind::Wasix);
     assert_eq!(meta.package.root, "app", "C1");
     let run = meta.run.as_ref().unwrap();
-    assert!(matches!(&run.program, run::Program::Package { tool, version, .. } if tool == "php" && version == "8.3.2102"), "C9");
+    assert!(matches!(&run.program, run::Program::Package { tool, version, .. } if tool == "php" && version == "8.3.38"), "C9");
     assert_eq!(run.command[0], "php");
     assert_eq!((run.command[3].as_str(), run.command[4].as_str()), ("-S", "127.0.0.1:${PORT}"));
     assert_eq!(run.port, run::Port::Auto);
@@ -580,7 +580,7 @@ fn a_secret_is_a_placeholder_and_is_listed() {
 fn the_run_table_needs_a_program_a_command_and_a_known_runtime() {
     let wp = |from: &str, to: &str| WORDPRESS_EXAMPLE.replace(from, to);
     refused(&wp("sha256 = \"sha256-f201cfa8", "sha256 = \"md5-f201cfa8"), "sdt-toml-value", "sha256- and 64 lower-case");
-    refused(&wp("version = \"8.3.2102\"", "version = \"\""), "sdt-toml-value", "1 to 32 characters");
+    refused(&wp("version = \"8.3.38\"", "version = \"\""), "sdt-toml-value", "1 to 32 characters");
     refused(&wp("tool = \"php\"", "tool = \"PHP!\""), "sdt-toml-value", "a-z, 0-9, - or _");
     refused(&wp("runtime = { tool", "module = \"files/php.wasm\"\nruntime = { tool"), "sdt-toml-value", "both written");
     refused(&wp("command = [\"php\", \"-c\", \"/app/azrun.ini\", \"-S\"", "command_x = [\"php\", \"-c\", \"/app/azrun.ini\", \"-S\""), "sdt-toml-key", "the nearest is command");
@@ -589,10 +589,10 @@ fn the_run_table_needs_a_program_a_command_and_a_known_runtime() {
     refused(&wp("port = \"auto\"", "port = \"here\""), "sdt-toml-value", "\"auto\" or a number");
     refused(&wp("port = \"auto\"", "port = \"auto\"\nserver = false"), "sdt-toml-value", "server = false starts a program that listens on no port: remove port");
     assert!(read(&wp("port = \"auto\"", "port = 8080")).is_ok());
-    let module = wp("runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }", "module = \"files/app.wasm\"");
+    let module = wp("runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }", "module = \"files/app.wasm\"");
     assert!(matches!(ok(&module).run.unwrap().program, run::Program::Module(path) if path == "files/app.wasm"));
     refused(&module.replace("files/app.wasm", "app.wasm"), "sdt-toml-value", "written files/PATH");
-    refused(&wp("runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\n", ""), "sdt-toml-missing", "needs runtime");
+    refused(&wp("runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\n", ""), "sdt-toml-missing", "needs runtime");
 }
 
 #[test]

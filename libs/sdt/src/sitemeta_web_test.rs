@@ -8,7 +8,7 @@ use crate::{
 /// The example of the contract (PAGES-NEXT.md), with the tables that a PHP site has to have.
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
 
-const PHP_RUN: &str = r#""run": { "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" }, "command": ["php"] }"#;
+const PHP_RUN: &str = r#""run": { "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c" }, "command": ["php"] }"#;
 
 fn php(more: &str) -> String {
     let more = if more.is_empty() { String::new() } else { format!(",\n{more}") };

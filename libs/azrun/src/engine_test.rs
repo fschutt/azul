@@ -44,7 +44,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     std::fs::create_dir_all(&tools).unwrap();
     let hex = "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
     std::fs::write(tools.join(hex), b"webc").unwrap();
-    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{hex}") };
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{hex}") };
     plan.run.env.extend([("MAIL_ENCRYPTION", ""), ("TITLE", " Kestrel ")].map(|(name, value)| (name.to_string(), value.to_string())));
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
     let command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string(), "-t".to_string(), "/app".to_string()];
@@ -104,7 +104,7 @@ fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line()
     std::fs::create_dir_all(&tools).unwrap();
     let hex = "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
     std::fs::write(tools.join(hex), b"webc").unwrap();
-    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{hex}") };
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{hex}") };
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
     let make = || line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["php".to_string()]).unwrap();
     let (one, two) = (make(), make());
@@ -124,7 +124,7 @@ fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line()
 fn a_package_that_is_not_in_the_tools_folder_is_named() {
     let scratch = Scratch::new("engine3");
     let mut plan = plan_in(scratch.path(), "");
-    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
     let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &["php".to_string()]).unwrap_err().to_string();
     assert!(error.contains("not in the tools folder") && error.contains(&"ab".repeat(32)), "{error}");

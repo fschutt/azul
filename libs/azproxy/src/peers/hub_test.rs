@@ -224,7 +224,7 @@ const DATABASE: &str = "\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\
 
 fn site_text(mounts: &str) -> String {
     format!(
-        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\", \"MAIL_PASSWORD\"]\n\n[run.env]\nAPP_SECRET = \"${{secret:APP_SECRET}}\"\nMAIL_PASSWORD = \"${{secret:MAIL_PASSWORD}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n{mounts}{CACHE}",
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\", \"MAIL_PASSWORD\"]\n\n[run.env]\nAPP_SECRET = \"${{secret:APP_SECRET}}\"\nMAIL_PASSWORD = \"${{secret:MAIL_PASSWORD}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n{mounts}{CACHE}",
         "f2".repeat(32)
     )
 }
