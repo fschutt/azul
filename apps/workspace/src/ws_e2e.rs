@@ -57,7 +57,6 @@ pub(crate) static SCENES: &[&str] = &[
     "key-detail",
     "key-detail-file",
     "server-keys",
-    "ssh-add-server",
     "ssh-upgraded",
     "ssh-remove-classical",
     "ssh-rotate",
@@ -116,7 +115,6 @@ pub(crate) static SCENES: &[&str] = &[
     "settings-general",
     "settings-storage",
     "settings-services",
-    "sheet-add-server",
     "sheet-key",
     "sheet-host-key",
     "sheet-host-key-changed",
@@ -199,7 +197,6 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
-    "sheet-add-runner",
     "pages",
     "pages-empty",
     "pages-limited",
@@ -215,7 +212,6 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-page-link-refused",
     "sheet-page-versions",
     "sheet-page-remove",
-    "sheet-pages-vm-add",
     "page-connect-card",
     "sheet-page-connect-domain",
     "sheet-page-connect-token",
@@ -248,17 +244,17 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-ticket-failed",
     "order",
     "order-pages",
-    "order-offers",
-    "order-token",
-    "order-guided",
-    "order-waiting",
-    "order-unknown",
-    "order-lost-before",
-    "order-guided-stock",
-    "order-ready",
+    "order-vendor",
+    "order-vendor-mails-password",
+    "order-own",
+    "order-address",
+    "order-address-password",
+    "order-check",
+    "order-done",
+    "order-earlier",
     "sheet-order-light",
-    "sheet-order-confirm",
-    "sheet-order-price-changed",
+    "sheet-order-end",
+    "sheet-order-end-by-hand",
     "buy",
     "buy-key",
     "buy-dns-only",
@@ -423,7 +419,6 @@ pub(crate) static SCENES: &[&str] = &[
 fn sheet_name(sheet: &Sheet) -> &'static str {
     match sheet {
         Sheet::None => "none",
-        Sheet::AddServer => "add-server",
         Sheet::ChangeServer { .. } => "change-server",
         Sheet::HostKey { changed: false, .. } => "host-key",
         Sheet::HostKey { changed: true, .. } => "host-key-changed",
@@ -490,6 +485,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     for server in ws.workspace.servers.iter_mut().filter(|server| server.checked_at > now) {
         server.checked_at = now.saturating_sub(300);
     }
+    ws.flows = crate::ws_flow::Flows::default();
     ws.section = Section::Overview;
     ws.tab = 0;
     ws.sheet = Sheet::None;
@@ -1109,15 +1105,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Servers);
             ws.server_open = ws.workspace.servers.first().map(|s| s.id.clone());
         }
-        "ssh-add-server" => {
-            reset(ws, admin_model::sample());
-            ws.open_section(Section::Servers);
-            crate::ws_actions::open_server_form(ws);
-            ws.drafts.server_name = "mail1".to_string();
-            ws.drafts.server_host = "203.0.113.10".to_string();
-            ws.pending_key = Some(workspace_key());
-            ws.ssh_ui.provider = Some("hetzner".to_string());
-        }
         "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => keys_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
@@ -1260,16 +1247,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "settings-services" => {
             reset(ws, admin_model::sample());
             ws.open_view(Section::Settings, View::Services);
-        }
-        "sheet-add-server" => {
-            reset(ws, admin_model::sample());
-            ws.open_section(Section::Servers);
-            ws.drafts.server_name = "Second server".to_string();
-            ws.drafts.server_host = "203.0.113.20".to_string();
-            ws.drafts.server_port = "22".to_string();
-            ws.drafts.server_user = "root".to_string();
-            ws.pending_key = Some(made_key());
-            ws.sheet = Sheet::AddServer;
         }
         "sheet-key" => {
             reset(ws, admin_model::sample());

@@ -107,7 +107,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         // so are the rules of the copy: the next look finds the ones that are missing
         | WsJob::Sync(_) => Resumes,
         WsJob::HostCheck { .. } | WsJob::Health { .. } => Dropped(Left::ServerCheck),
-        WsJob::ScanHostKey { .. } | WsJob::PinHostKey { .. } | WsJob::FirstContact { .. } | WsJob::RotateHostKey { .. } => Dropped(Left::HostKey),
+        WsJob::ScanHostKey { .. } | WsJob::PinHostKey { .. } => Dropped(Left::HostKey),
         WsJob::Install { .. } | WsJob::ServerFix { .. } | WsJob::ApplyStep { .. } => Dropped(Left::MailServer),
         WsJob::MakeMailbox { .. } => Dropped(Left::Mailbox),
         WsJob::TestMail { .. } => Dropped(Left::TestMail),
@@ -117,10 +117,11 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Programs(_) => Dropped(Left::Install),
         WsJob::Mail(job) => next(job.kind(), Left::MailServer),
         WsJob::Vm(job) => match &**job {
-            // an order is in the journal: the look at it begins with the next sign-in
-            VmJob::Open { .. } | VmJob::Follow { .. } | VmJob::Look { .. } | VmJob::Watch { .. } => Resumes,
-            VmJob::ForgetKey { .. } => Goes,
-            VmJob::Token { .. } | VmJob::Forget { .. } | VmJob::Key { .. } | VmJob::Place { .. } | VmJob::Dismiss { .. } | VmJob::End { .. } | VmJob::Gone { .. } => Dropped(Left::Order),
+            VmJob::Look { .. } => Resumes,
+            // the note about the key that waits: a file beside the workspace
+            VmJob::KeepKey { .. } | VmJob::Leave { .. } | VmJob::ForgetKey { .. } => Goes,
+            VmJob::Key { .. } => Dropped(Left::Keys),
+            VmJob::End { .. } | VmJob::Gone { .. } => Dropped(Left::Order),
         },
         WsJob::Buy(job) => next(job.kind(), Left::Order),
         WsJob::Upgrade(job) => next(job.kind(), Left::MailServer),
@@ -193,8 +194,6 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::MakeKey { .. }
         | WsJob::ScanHostKey { .. }
         | WsJob::PinHostKey { .. }
-        | WsJob::FirstContact { .. }
-        | WsJob::RotateHostKey { .. }
         | WsJob::HostCheck { .. }
         | WsJob::Install { .. }
         | WsJob::LookInstall { .. }

@@ -467,15 +467,12 @@ fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
 }
 
 #[test]
-fn the_server_of_the_guide_has_its_key_made_without_a_question() {
+fn the_server_of_the_guide_opens_the_way_to_a_server() {
     let _words = crate::l10n::in_english();
     let mut m = manager(sample());
-    let effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Server));
-    assert_eq!((m.ws.section, &m.ws.sheet), (Section::Servers, &Sheet::AddServer));
-    let keys = |effects: &[ws_actions::Effect]| effects.iter().filter(|effect| matches!(effect, ws_actions::Effect::Job(job) if matches!(**job, crate::ws_jobs::WsJob::MakeKey { .. }))).count();
-    assert_eq!((keys(&effects), m.ws.key_work), (1, crate::ws_servers::KeyWork::Making));
-    // the form is opened again while the key is made: one is enough
-    assert_eq!(keys(&ws_actions::reduce(&mut m.ws, Act::AddServerSheet)), 0);
+    let _effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Server));
+    assert_eq!((m.ws.section, m.ws.flows.shown()), (Section::Servers, Some(crate::ws_flow::Flow::Server)));
+    assert_eq!(m.ws.vm.asks_role, crate::ws_vm_picker::AsksRole::Yes);
 }
 
 /// An approval reads the list again. That second job was counted twice, and the window never believed that it was over.

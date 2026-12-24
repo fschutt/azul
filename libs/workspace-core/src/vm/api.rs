@@ -1,23 +1,19 @@
-//! The web side every provider shares: the base address (https only, a plain loopback address only
+//! The web side the providers share: the base address (https only, a plain loopback address only
 //! for a local stack), the token in the `Authorization` header and nowhere else, the caps of an
 //! answer, and the one list of things that can go wrong, with the words for each.
 //!
-//! The four providers differ in their JSON, not in how a call is sent or how a failure is told.
-//! A provider module reads its own answers and hands the status and the message to
-//! [`ApiError::classify`].
+//! The providers differ in their JSON, not in how a call is sent or how a failure is told: what
+//! reads an answer hands the status and the message to [`ApiError::classify`]. The delete of a
+//! server ([`super::remove`]) and the request for port 25 ([`crate::port25_ticket`]) use it.
 
-use std::{
-    net::{Ipv4Addr, Ipv6Addr},
-    time::Duration,
-};
+use std::time::Duration;
 
 use azul_storage::transport::{CallLimits, ExpectedBody, HttpCall, HttpReply, Method, RequestTimeout, Transport};
 use serde_json::Value;
 
-use super::model::{ProviderId, ServerView};
+use super::model::ProviderId;
 use crate::{
     limits::{cap_text, Limits},
-    registrar::Money,
     stalwart_plan::Secret,
     words::{redact_hex_runs, Outcome, Words},
 };
@@ -142,13 +138,6 @@ impl ApiError {
         ApiError { kind, status, code, message, retry_after: retry_after.map(|s| s.min(MAX_RETRY_AFTER)) }
     }
 
-    /// Whether the provider can have made the server although this is what came back: only a
-    /// failure on its side says nothing about the work.
-    #[must_use]
-    pub fn may_have_worked(&self) -> bool {
-        self.kind == ErrorKind::ServerSide
-    }
-
     /// The words of this failure for the user.
     #[must_use]
     pub fn words(&self, provider: ProviderId) -> Words {
@@ -213,99 +202,30 @@ impl<'a> Api<'a> {
         Api { transport, token, endpoint, limits, provider }
     }
 
-    /// The provider this client talks to.
-    #[must_use]
-    pub fn provider(&self) -> ProviderId {
-        self.provider
-    }
-
-    /// The caps this client reads with.
-    #[must_use]
-    pub fn limits(&self) -> &Limits {
-        &self.limits
-    }
-
-    /// `text` with the token blanked.
-    #[must_use]
-    pub fn redact(&self, text: &str) -> String {
-        crate::words::redact(text, &[self.token.expose()])
-    }
-
-    /// The address of `path` with its query, percent-encoded.
-    fn url(&self, path: &str, query: &[(&str, String)]) -> String {
-        let mut url = format!("{}{path}", self.endpoint.base);
-        if !query.is_empty() {
-            let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", crate::domain_connect::percent_encode(v))).collect();
-            url.push('?');
-            url.push_str(&pairs.join("&"));
-        }
-        url
-    }
-
-    /// One call, sent and not read. `Err` only when nothing was sent or nothing came back.
+    /// The delete call of `path`, sent and not read. `Err` only when nothing was sent or nothing came back.
     ///
     /// # Errors
     ///
     /// [`Lost::NotSent`] for an address that is not allowed, [`Lost::NoAnswer`] when the transport
     /// gave no answer: the call may have been handled.
-    pub fn send(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, extra: &[(&str, &str)]) -> Result<HttpReply, Lost> {
-        let url = self.url(path, query);
+    pub fn delete(&self, path: &str) -> Result<HttpReply, Lost> {
+        let url = format!("{}{path}", self.endpoint.base);
         if !self.endpoint.allows(&url) {
             return Err(Lost::NotSent(Words::new("azworkspace-vm-url-refused").arg("provider", self.provider.display())));
         }
-        let mut headers = vec![
-            ("Authorization".to_string(), format!("Bearer {}", self.token.expose())),
-            ("Accept".to_string(), "application/json".to_string()),
-            ("User-Agent".to_string(), concat!("AzWorkspace/", env!("CARGO_PKG_VERSION")).to_string()),
-        ];
-        headers.extend(extra.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
         let call = HttpCall {
-            method,
+            method: Method::Delete,
             url,
-            headers,
-            body: body.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
-            content_type: if body.is_some() { "application/json".to_string() } else { String::new() },
+            headers: vec![
+                ("Authorization".to_string(), format!("Bearer {}", self.token.expose())),
+                ("Accept".to_string(), "application/json".to_string()),
+                ("User-Agent".to_string(), concat!("AzWorkspace/", env!("CARGO_PKG_VERSION")).to_string()),
+            ],
+            body: Vec::new(),
+            content_type: String::new(),
             limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(CALL_SECS)), answer: ExpectedBody::Json { max: self.limits.web_answer_bytes as u64 } },
         };
         self.transport.send(&call).map_err(|_| Lost::NoAnswer(Words::new("azworkspace-vm-unreachable").arg("provider", self.provider.display())))
-    }
-
-    /// One call that must come back as JSON with a good status.
-    ///
-    /// # Errors
-    ///
-    /// The provider could not be reached, or said no: `read_failure` of the provider tells how.
-    pub fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, failure: fn(&HttpReply) -> ApiError) -> Outcome<Value> {
-        let reply = self.send(method, path, query, body, &[]).map_err(|lost| lost.words())?;
-        self.read(&reply, failure)
-    }
-
-    /// Like [`Api::call`], with a 404 as `Ok(None)`: "the provider knows nothing of that id".
-    ///
-    /// # Errors
-    ///
-    /// The words of any other failure.
-    pub fn call_opt(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, failure: fn(&HttpReply) -> ApiError) -> Outcome<Option<Value>> {
-        let reply = self.send(method, path, query, body, &[]).map_err(|lost| lost.words())?;
-        if reply.status == 404 {
-            return Ok(None);
-        }
-        self.read(&reply, failure).map(Some)
-    }
-
-    /// The JSON of a good answer, or the failure the provider's reader finds in a bad one.
-    ///
-    /// # Errors
-    ///
-    /// The words of the failure; an answer that is no JSON is `azworkspace-vm-answer-unreadable`.
-    pub fn read(&self, reply: &HttpReply, failure: fn(&HttpReply) -> ApiError) -> Outcome<Value> {
-        if reply.is_success() {
-            if reply.body.iter().all(u8::is_ascii_whitespace) {
-                return Ok(Value::Null);
-            }
-            return serde_json::from_slice(&reply.body).map_err(|_| Words::new("azworkspace-vm-answer-unreadable").arg("provider", self.provider.display()).arg("status", reply.status));
-        }
-        Err(self.failure_words(failure(reply)))
     }
 
     /// The words of a failure, with the token blanked in what the provider said.
@@ -321,9 +241,6 @@ impl<'a> Api<'a> {
 pub fn retry_after(reply: &HttpReply) -> Option<u64> {
     reply.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok())
 }
-
-/// The most pages of a list one catalog or search reads.
-pub const MAX_PAGES: usize = 5;
 
 /// Whether `id` can be an id of a provider: letters, digits, `-`, `_` and `.`, at most 64, and no
 /// dot at the start (so never `.` or `..`).
@@ -358,114 +275,6 @@ pub fn reverse_name(name: &str) -> Outcome<String> {
         Ok(name)
     } else {
         Err(Words::new("azworkspace-vm-rdns-name-bad"))
-    }
-}
-
-/// Whether two public-key lines hold the same key: the key blob is the second field, the comment
-/// does not count.
-#[must_use]
-pub fn same_key(a: &str, b: &str) -> bool {
-    let blob = |line: &str| line.split_whitespace().nth(1).map(str::to_string);
-    matches!((blob(a), blob(b)), (Some(x), Some(y)) if x == y)
-}
-
-/// A number or a string of a JSON value as text (`5`, `5.49`, `"5.4900"`), `None` for anything else.
-#[must_use]
-pub fn scalar_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
-    }
-}
-
-/// An amount from a decimal text. More than six decimals are cut (a provider that writes
-/// `5.4900000000` means 5.49); anything that is not a plain non-negative decimal is `None`.
-#[must_use]
-pub fn money_text(text: &str) -> Option<Money> {
-    let text = text.trim();
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let fraction: String = fraction.chars().take(6).collect();
-    Money::parse(&if fraction.is_empty() { whole.to_string() } else { format!("{whole}.{fraction}") })
-}
-
-/// An amount from a JSON number or string.
-#[must_use]
-pub fn money_json(value: &Value) -> Option<Money> {
-    scalar_text(value).and_then(|text| money_text(&text))
-}
-
-/// The id of a JSON value as text: providers use numbers (`42`) and strings (`"a1b2"`).
-#[must_use]
-pub fn id_text(value: &Value) -> Option<String> {
-    scalar_text(value).filter(|text| plain_id(text))
-}
-
-/// A public IPv4 address from a text: not `0.0.0.0` (a provider's "not yet"), not private, not
-/// loopback. The mask of a network (`/32`) is dropped.
-#[must_use]
-pub fn public_v4(text: &str) -> Option<Ipv4Addr> {
-    let address: Ipv4Addr = text.trim().split('/').next()?.parse().ok()?;
-    if super::guided::private_kind_v4(address).is_some() {
-        None
-    } else {
-        Some(address)
-    }
-}
-
-/// An IPv6 address from a text, the mask dropped; `None` for the unspecified address.
-#[must_use]
-pub fn public_v6(text: &str) -> Option<Ipv6Addr> {
-    let address: Ipv6Addr = text.trim().split('/').next()?.parse().ok()?;
-    if address.is_unspecified() {
-        None
-    } else {
-        Some(address)
-    }
-}
-
-/// A text cut to `max` characters with no control characters, for what the provider names things.
-#[must_use]
-pub fn plain_text(text: &str, max: usize) -> String {
-    text.chars().filter(|c| !c.is_control()).take(max).collect()
-}
-
-/// What the first of the two calls of an order (or the only one) came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CreateStep {
-    /// The provider took it: this is the server.
-    Accepted(ServerView),
-    /// The provider said no. Nothing was made.
-    Refused(Words),
-    /// The call was sent and nobody knows.
-    Unknown(Words),
-}
-
-impl Api<'_> {
-    /// Reads the answer of the one billed call. A lost answer, a failure on the provider's side
-    /// and a good status with an answer that cannot be read are all UNKNOWN: the server may exist.
-    /// A refusal that is not a 5xx is a refusal.
-    #[must_use]
-    pub fn create_step(&self, sent: Result<HttpReply, Lost>, failure: fn(&HttpReply) -> ApiError, read: fn(&Value) -> Option<ServerView>) -> CreateStep {
-        let reply = match sent {
-            Ok(reply) => reply,
-            Err(Lost::NotSent(words)) => return CreateStep::Refused(words),
-            Err(Lost::NoAnswer(words)) => return CreateStep::Unknown(words),
-        };
-        let unreadable = || Words::new("azworkspace-vm-answer-unreadable").arg("provider", self.provider.display()).arg("status", reply.status);
-        if reply.is_success() {
-            let Ok(value) = serde_json::from_slice::<Value>(&reply.body) else { return CreateStep::Unknown(unreadable()) };
-            return match read(&value) {
-                Some(server) => CreateStep::Accepted(server),
-                None => CreateStep::Unknown(unreadable()),
-            };
-        }
-        let error = failure(&reply);
-        if error.may_have_worked() {
-            CreateStep::Unknown(self.failure_words(error))
-        } else {
-            CreateStep::Refused(self.failure_words(error))
-        }
     }
 }
 

@@ -9,7 +9,7 @@
 
 use azul::{prelude::*, str::String as AzString};
 use azul_appkit::{
-    commands::{Choice, Command, Commands},
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -22,10 +22,10 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
-    ws_commands::{again, card_bar, choice, page_bar, row_dots, with_menu, BUSY},
+    ws_commands::{again, card_bar, page_bar, row_dots, with_menu, BUSY},
     ws_group_sheets::said,
     ws_lines::{self, Line},
-    ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
+    ws_look::{self, area, button, card, code, controls, dot, field, heading, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
     ws_domains::ago,
     Manager,
@@ -82,10 +82,12 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
             children.push(detail(ws, app, server, lines));
         }
     }
+    children.extend(crate::ws_vm_page::earlier(ws, app));
     frame_page("workspace-page-servers", children)
 }
 
-/// What can be done with one server. A server whose key nobody confirmed yet is asked for it by the same look.
+/// What can be done with one server. A server whose key nobody confirmed yet is asked for it by the same look. One that an earlier
+/// version ordered can be deleted at its provider.
 fn server_commands(ws: &Ws, server: &Server) -> Commands<Act> {
     let id = &server.id;
     let check = if server.host_key.is_some() { "azworkspace-check-now" } else { "azworkspace-server-confirm" };
@@ -93,6 +95,7 @@ fn server_commands(ws: &Ws, server: &Server) -> Commands<Act> {
         .main(again("workspace-server-check", check, Act::CheckServer(id.clone())).held_while(ws.running > 0, BUSY))
         .with(Command::new("workspace-server-change", "azworkspace-server-change", "edit", Act::ChangeServerSheet(id.clone())).held_while(ws.running > 0, BUSY))
         .danger(Command::new("workspace-server-remove", "azworkspace-server-remove", "delete", Act::Ask(Box::new(Act::RemoveServer(id.clone())))))
+        .danger_some(crate::ws_vm_delete::order_of(ws, server).map(|intent| crate::ws_vm_delete::end_command(ws, intent)))
 }
 
 /// One server: how it stands in one row; it opens its detail, which has the commands at its head then.
@@ -182,7 +185,6 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                 ],
             ),
             card_bar(app, &server_commands(ws, server)),
-            ended_here(ws, app, server),
             crate::ws_host_programs::card_of(ws, app, server),
             crate::ws_keys_ui::server_keys(ws, app, server),
         ]
@@ -191,12 +193,6 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
         .chain([heading(&t("azworkspace-server-health")), pieces::column("gap: 6px;", health)])
         .collect(),
     )
-}
-
-/// A server that was ordered in this window can be ended here; it stands apart from the everyday buttons.
-fn ended_here(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
-    let end = crate::ws_vm_delete::order_of(ws, server).and_then(|intent| crate::ws_vm_delete::end_button(ws, app, intent));
-    end.map_or_else(Dom::create_div, |end| controls(vec![end]))
 }
 
 /// One step of the install: done, waiting, or stopped with its reason.
@@ -240,7 +236,6 @@ fn activity(ws: &Ws) -> Dom {
 /// The title and the content of the sheet of a server, if the open sheet is one.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
-        Sheet::AddServer => Some(("azworkspace-server-add-title", add_form(ws, app))),
         Sheet::ChangeServer { .. } => Some(("azworkspace-server-change-title", change_form(ws, app))),
         Sheet::Key => Some(("azworkspace-key-title", key_form(ws, app))),
         Sheet::HostKey { host, key, changed, .. } => Some(("azworkspace-hostkey-title", host_key(app, host, &key.fingerprint, *changed))),
@@ -302,24 +297,6 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
     pieces::column("gap: 6px;", rows)
 }
 
-/// The id of a role in the id of its button.
-fn role_slug(role: ServerRole) -> &'static str {
-    match role {
-        ServerRole::Mail => "mail",
-        ServerRole::Pages => "pages",
-        ServerRole::Runner => "runner",
-    }
-}
-
-/// What the server of the form is for: one choice of three, with a line that says what it is.
-fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
-    let chosen = ws.drafts.server_role.unwrap_or(ServerRole::Mail);
-    let roles = [ServerRole::Mail, ServerRole::Pages, ServerRole::Runner];
-    let options = roles.map(|role| Choice::new(format!("workspace-server-role-{}", role_slug(role)), role_words(role), Act::PickServerRole(role)));
-    let at = roles.iter().position(|role| *role == chosen);
-    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(vec![choice(app, "workspace-server-role", "azworkspace-server-role", &options, at)])])
-}
-
 /// The form of a server that is in the list.
 fn change_form(ws: &Ws, app: &RefAny) -> Dom {
     let mut children: Vec<Dom> = said(ws).into_iter().collect();
@@ -338,23 +315,6 @@ fn address_fields(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]),
     ]
-}
-
-/// The form of a new server: what it is for, a name, the address, the user, and the key.
-fn add_form(ws: &Ws, app: &RefAny) -> Dom {
-    let key_part = key_part(ws, app);
-    let connect = if ws.pending_key.is_some() {
-        primary(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer)
-    } else {
-        idle_button(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer, "azworkspace-server-needs-key")
-    };
-    let mut children: Vec<Dom> = said(ws).into_iter().collect();
-    children.push(role_choice(ws, app));
-    children.extend(crate::ws_mesh_ui::find_part(&ws.mesh_ui, ws.running, app));
-    children.extend(address_fields(ws, app));
-    children.push(key_part);
-    children.push(controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet), connect]));
-    pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
 }
 
 /// The paste sheet: the user's own private key.

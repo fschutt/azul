@@ -1,12 +1,16 @@
-//! The user's token at a provider: pasted once, kept in the keyring of the system, read back for
-//! each order. It is never in a file, a log line, a problem or a command line. The app asks the
-//! user for the smallest permission that lets it make and delete servers ([`scope_words`]).
+//! The token of a provider in the keyring of the system. An earlier version kept one to order
+//! servers. This version orders nothing, so a token stays only while a server of that time can
+//! still be deleted with it ([`sweep`] takes the others away and says so). It is never in a file, a
+//! log line, a problem or a command line.
 //!
 //! Call the vault from a worker thread: a keyring read may wait for the system's unlock prompt.
 
 use azul_storage::keyring::KeyringStore;
 
-use super::{api::TOKEN_MAX, model::ProviderId};
+use super::{
+    model::{ProviderId, PROVIDERS},
+    ordered::VmJournalFile,
+};
 use crate::{
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -18,20 +22,8 @@ pub fn entry_name(provider: ProviderId) -> String {
     format!("azworkspace/vm-token/{}", provider.as_str())
 }
 
-/// The text typed or pasted as a token, or why it cannot be one: no spaces, no control
-/// characters, printable ASCII, at most [`TOKEN_MAX`] characters.
-///
-/// # Errors
-///
-/// `azworkspace-vm-token-shape`.
-pub fn token_of(text: &str) -> Outcome<Secret> {
-    let text = text.trim();
-    let fine = !text.is_empty() && text.len() <= TOKEN_MAX && text.bytes().all(|b| b.is_ascii_graphic());
-    if fine {
-        Ok(Secret::new(text))
-    } else {
-        Err(Words::new("azworkspace-vm-token-shape").arg("max", TOKEN_MAX))
-    }
+fn unreadable(provider: ProviderId) -> Words {
+    Words::new("azworkspace-vm-token-keyring").arg("provider", provider.display())
 }
 
 /// The keyring side of the tokens.
@@ -46,23 +38,13 @@ impl<'a> TokenVault<'a> {
         TokenVault { keyring }
     }
 
-    /// Keeps the token of `provider`, replacing the old one.
-    ///
-    /// # Errors
-    ///
-    /// `azworkspace-vm-token-keyring` when the keyring does not take it: the token is then not
-    /// kept anywhere, and the user pastes it again next time.
-    pub fn save(&self, provider: ProviderId, token: &Secret) -> Outcome<()> {
-        self.keyring.set(&entry_name(provider), token.expose()).map_err(|_| Words::new("azworkspace-vm-token-keyring").arg("provider", provider.display()))
-    }
-
     /// The token of `provider`, when one is kept.
     ///
     /// # Errors
     ///
     /// `azworkspace-vm-token-keyring` when the keyring cannot be read.
     pub fn load(&self, provider: ProviderId) -> Outcome<Option<Secret>> {
-        let read = self.keyring.get(&entry_name(provider)).map_err(|_| Words::new("azworkspace-vm-token-keyring").arg("provider", provider.display()))?;
+        let read = self.keyring.get(&entry_name(provider)).map_err(|_| unreadable(provider))?;
         Ok(read.filter(|text| !text.is_empty()).map(|text| Secret::new(&text)))
     }
 
@@ -72,19 +54,45 @@ impl<'a> TokenVault<'a> {
     ///
     /// `azworkspace-vm-token-keyring` when the keyring cannot remove it.
     pub fn forget(&self, provider: ProviderId) -> Outcome<()> {
-        self.keyring.delete(&entry_name(provider)).map_err(|_| Words::new("azworkspace-vm-token-keyring").arg("provider", provider.display()))
+        self.keyring.delete(&entry_name(provider)).map_err(|_| unreadable(provider))
     }
 }
 
-/// The sentence that tells the user which permission to give the token.
+/// What became of the token of one provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Swept {
+    /// There was a token and it is out of the keyring now.
+    Removed,
+    /// There was none.
+    Absent,
+    /// A server that was ordered with it can still be deleted with it: it stays.
+    InUse,
+    /// The keyring could not be read or did not let go of it. It may still be there.
+    NotRemoved(Words),
+}
+
+/// Takes the tokens out of the keyring that were kept for ordering servers only: those of every
+/// provider at which no server of `ordered` can still be deleted. One answer for each provider.
+///
+/// A token belongs to every account of this computer, so `ordered` is the list of every one of
+/// them, as it was READ ([`super::ordered::lists_in`]). A list that cannot be read is no list
+/// without servers: a caller that misses one does not call this.
 #[must_use]
-pub fn scope_words(provider: ProviderId) -> Words {
-    let key = match provider {
-        ProviderId::Hetzner => "azworkspace-vm-scope-hetzner",
-        ProviderId::Vultr => "azworkspace-vm-scope-vultr",
-        ProviderId::DigitalOcean => "azworkspace-vm-scope-digitalocean",
-        ProviderId::Linode => "azworkspace-vm-scope-linode",
-        ProviderId::BuyVm => "azworkspace-vm-scope-none",
+pub fn sweep(ordered: &[VmJournalFile], keyring: &dyn KeyringStore) -> Vec<(ProviderId, Swept)> {
+    let used: Vec<ProviderId> = ordered.iter().flat_map(VmJournalFile::providers_in_use).collect();
+    let vault = TokenVault::new(keyring);
+    let one = |provider: ProviderId| {
+        if used.contains(&provider) {
+            return Swept::InUse;
+        }
+        match keyring.get(&entry_name(provider)) {
+            Ok(None) => Swept::Absent,
+            Ok(Some(_)) => match vault.forget(provider) {
+                Ok(()) => Swept::Removed,
+                Err(words) => Swept::NotRemoved(words),
+            },
+            Err(_) => Swept::NotRemoved(unreadable(provider)),
+        }
     };
-    Words::new(key).arg("provider", provider.display())
+    PROVIDERS.iter().map(|provider| (*provider, one(*provider))).collect()
 }

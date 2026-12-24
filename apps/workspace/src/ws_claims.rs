@@ -77,8 +77,6 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::MakeKey { .. }
         | WsJob::ScanHostKey { .. }
         | WsJob::PinHostKey { .. }
-        | WsJob::FirstContact { .. }
-        | WsJob::RotateHostKey { .. }
         | WsJob::HostCheck { .. }
         | WsJob::Install { .. }
         | WsJob::Health { .. }

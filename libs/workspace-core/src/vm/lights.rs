@@ -1,5 +1,5 @@
 //! The two lights of a provider, "inbound" and "outbound", for the role of the server. The lights
-//! are the answer to one question before the user orders: will this server be able to do its job
+//! are the answer to one question before a person orders: will this server be able to do its job
 //! on the network, and if not at first, what does it take?
 //!
 //! | role | inbound looks at | outbound looks at |
@@ -10,7 +10,7 @@
 //!
 //! A light is [`Light::Open`] (open now), [`Light::ClosedAtFirst`] (closed, and it can be opened:
 //! a rule, a form, a month), [`Light::Closed`] (the provider does not open it) or
-//! [`Light::NotKnown`]. Stock is not a light: it is a badge of the offer. A light is never told by
+//! [`Light::NotKnown`]. A light is never told by
 //! its colour alone: it has a word ([`Light::key`]) and a shape ([`Light::shape`]).
 //!
 //! The facts come from [`super::unblock`], so every light says whose word it is, the day it was
@@ -24,8 +24,9 @@ use super::unblock::{Channel, Reach, Sourced, UnblockWay, Unblock};
 use crate::words::Words;
 
 /// What the server is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Role {
+    #[default]
     Mail,
     Pages,
     Runner,

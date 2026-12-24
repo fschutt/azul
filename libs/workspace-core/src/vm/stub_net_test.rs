@@ -1,4 +1,4 @@
-//! A stand-in transport for the tests of the four providers: it records every call and answers
+//! A stand-in transport for the tests of the calls at a provider: it records every call and answers
 //! what the test says. The providers' answers here are small documents written from the public API
 //! descriptions; the full simulators that keep a ledger are in `azlin-workspace-testbeds`.
 
@@ -26,12 +26,7 @@ impl Stub {
         self.calls.lock().unwrap().clone()
     }
 
-    /// How many calls had this method and this path (without the query).
-    pub fn count(&self, method: Method, path: &str) -> usize {
-        self.calls().iter().filter(|c| c.method == method && path_of(c) == path).count()
-    }
-
-    /// The methods and paths of the calls, in order: `POST /v1/servers`.
+    /// The methods and paths of the calls, in order: `DELETE /v1/servers/42`.
     pub fn trail(&self) -> Vec<String> {
         self.calls().iter().map(|c| format!("{} {}", method_name(c.method), path_of(c))).collect()
     }
@@ -60,16 +55,6 @@ pub fn path_of(call: &HttpCall) -> String {
     let rest = call.url.split_once("://").map_or(call.url.as_str(), |(_, rest)| rest);
     let path = rest.find('/').map_or("", |at| &rest[at..]);
     path.split('?').next().unwrap_or_default().to_string()
-}
-
-/// The query of a call's address, without the `?`.
-pub fn query_of(call: &HttpCall) -> String {
-    call.url.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default()
-}
-
-/// The JSON body of a call, `Null` for none.
-pub fn body_of(call: &HttpCall) -> Value {
-    serde_json::from_slice(&call.body).unwrap_or(Value::Null)
 }
 
 /// One header of a call.

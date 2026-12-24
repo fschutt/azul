@@ -11,9 +11,9 @@
 //! - The key is the user's own, in the key store. It is in the headers of the call and nowhere else:
 //!   not in a file, a log line, a problem text or a command line. Every text that comes back from
 //!   the provider is blanked of it.
-//! - A key made for ordering servers is used only when no key was saved for tickets; the sheet says
-//!   which one is used. The ticket key of the three providers is kept apart, so a key made only for
-//!   tickets never replaces the key that orders servers.
+//! - The key an earlier version kept for the servers it ordered is used only while it is still there
+//!   (`vm::token::sweep`) and no key was saved for tickets; the sheet says which one is used. The
+//!   ticket key has an entry of its own.
 //!
 //! Where the real services may differ: the calls come from the API pages of the providers (read
 //! 2026-12-09, `vm::unblock`): Linode `POST /support/tickets` with `summary` and `description`,
@@ -39,7 +39,7 @@ use crate::{
     vm::{
         api::{ApiError, ErrorKind, TOKEN_MAX},
         model::ProviderId,
-        token::{token_of, TokenVault},
+        token::TokenVault,
         unblock::{Ticket, TicketApi, TicketAuth, Unblock},
     },
     words::{redact, redact_hex_runs, Outcome, Words},
@@ -135,8 +135,8 @@ impl TicketKey {
 pub enum Source {
     /// Saved for tickets.
     Ticket,
-    /// Saved for ordering servers (the page says so).
-    Order,
+    /// Saved by an earlier version for the servers it ordered (the page says so).
+    Servers,
 }
 
 /// What a press on "Send this ticket for me" will do, as the preview shows it. No secret.
@@ -148,8 +148,8 @@ pub struct Preview {
     pub url: String,
     /// What the key must be allowed to do, in the provider's words.
     pub scope: &'static str,
-    /// The permission is wider than the one that orders servers.
-    pub wider_than_order_scope: bool,
+    /// The right reaches far into the account: the page advises a key made only for this.
+    pub own_key: bool,
     /// The subject and the text after the provider's caps: exactly what is sent.
     pub subject: String,
     pub body: String,
@@ -171,7 +171,7 @@ pub fn preview(entry: &Unblock, ticket: &Ticket) -> Outcome<Preview> {
         method: api.method,
         url: api.url.to_string(),
         scope: api.scope,
-        wider_than_order_scope: api.wider_than_order_scope,
+        own_key: api.own_key,
         subject,
         body,
         notes,
@@ -214,8 +214,8 @@ pub fn entry_name(entry: &Unblock) -> String {
     format!("azworkspace/ticket-key/{}", entry.id)
 }
 
-/// The order token of Linode or Vultr.
-fn order_provider(way: Way) -> Option<ProviderId> {
+/// The provider whose token of an earlier version may stand in.
+fn servers_token(way: Way) -> Option<ProviderId> {
     match way {
         Way::Linode => Some(ProviderId::Linode),
         Way::Vultr => Some(ProviderId::Vultr),
@@ -246,21 +246,28 @@ pub fn load_key(entry: &Unblock, keyring: &dyn KeyringStore) -> Outcome<Option<(
             }
         };
     }
-    if let Some(provider) = order_provider(way) {
+    if let Some(provider) = servers_token(way) {
         if let Some(token) = TokenVault::new(keyring).load(provider)? {
-            return Ok(Some((TicketKey::Token(token), Source::Order)));
+            return Ok(Some((TicketKey::Token(token), Source::Servers)));
         }
     }
     Ok(None)
 }
 
-/// What the user typed for the key of a token provider, as a secret.
+/// What the user typed for the key of a token provider, as a secret: no spaces, no control characters, printable ASCII, at most
+/// [`TOKEN_MAX`] characters.
 ///
 /// # Errors
 ///
 /// `azworkspace-vm-token-shape`.
 pub fn token_key(text: &str) -> Outcome<TicketKey> {
-    token_of(text).map(TicketKey::Token)
+    let text = text.trim();
+    let fine = !text.is_empty() && text.len() <= TOKEN_MAX && text.bytes().all(|b| b.is_ascii_graphic());
+    if fine {
+        Ok(TicketKey::Token(Secret::new(text)))
+    } else {
+        Err(Words::new("azworkspace-vm-token-shape").arg("max", TOKEN_MAX))
+    }
 }
 
 /// What the user typed for the key of OVHcloud: the three values and the region (`eu`, `ca`, `us`;
@@ -289,7 +296,7 @@ pub fn save_key(entry: &Unblock, key: &TicketKey, keyring: &dyn KeyringStore) ->
     keyring.set(&entry_name(entry), &text).map_err(|_| Words::new("azworkspace-port25-key-keyring").arg("provider", entry.name))
 }
 
-/// Takes the key made for tickets out of the key store (the key made for ordering servers stays).
+/// Takes the key made for tickets out of the key store (the one kept for servers stays).
 ///
 /// # Errors
 ///

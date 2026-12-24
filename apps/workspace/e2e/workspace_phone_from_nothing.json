@@ -130,8 +130,53 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
+        "path": "result.flow",
+        "equals": "server"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "vendors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-own"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Add server: an existing server first, then the providers"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-vendor-own",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-vendor-own"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled",
@@ -151,31 +196,40 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-key-make"
+        "op": "azworkspace_state"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-key-other"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-key-paste"
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "make"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-key-advanced"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-connect"
+        "selector": "#workspace-key-copy"
       },
       {
         "op": "print",
-        "text": "SHOT Add a server: the app made its key without a question"
+        "text": "SHOT An existing server: the key that the app made for it"
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "click",
@@ -226,17 +280,15 @@
         "op": "wait_frame"
       },
       {
-        "op": "scroll_into_view",
-        "selector": "#workspace-server-connect",
-        "block": "center",
-        "behavior": "instant"
+        "op": "print",
+        "text": "SHOT The address of the server"
       },
       {
-        "op": "wait_frame"
+        "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#workspace-server-connect"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "wait_frame"
@@ -282,7 +334,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The code of the server, to compare"
+        "text": "SHOT The fingerprint of the server, to compare"
       },
       {
         "op": "take_screenshot"
@@ -345,6 +397,38 @@
         "op": "assert_response",
         "path": "result.servers",
         "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT The server is confirmed and looked at"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "none"
       },
       {
         "op": "print",

@@ -276,9 +276,8 @@ fn every_sheet_has_a_title_that_is_a_key_and_what_the_model_said() {
 }
 
 #[test]
-fn adding_a_runner_opens_the_form_of_a_server_for_a_runner() {
+fn adding_a_runner_opens_the_way_to_a_server_for_a_runner() {
     let mut m = manager(View::Runners, FakeMesh::sample(NOW));
     go(&mut m, RunnersAct::AddRunner);
-    assert_eq!(m.ws.sheet, Sheet::AddServer);
-    assert_eq!(m.ws.drafts.server_role, Some(azworkspace_core::admin_model::ServerRole::Runner));
+    assert_eq!((m.ws.flows.shown(), m.ws.vm.role), (Some(crate::ws_flow::Flow::Server), azworkspace_core::vm::lights::Role::Runner));
 }

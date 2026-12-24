@@ -56,7 +56,6 @@ fn the_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
         ("sheet-page-link-refused", "page-link"),
         ("sheet-page-versions", "page-versions"),
         ("sheet-page-remove", "page-remove"),
-        ("sheet-pages-vm-add", "add-server"),
     ] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");

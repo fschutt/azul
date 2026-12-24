@@ -35,7 +35,7 @@ The ticket is in English. A ticket sent from the app is sent once; sending again
 
 ## Limits
 A ticket answer comes by email from the provider. After 30 days of a shut port the page suggests asking the provider what happened, or using a relay.
-Some providers keep port 25 closed for good. The status lights in Servers, "Get a server" show this before you order.
+Some providers keep port 25 closed for good. The lights in the provider list of "Add server" show this before you rent one.
 
 ## Works with
 - [Set up mail](/apps/workspace/docs/set-up-mail)

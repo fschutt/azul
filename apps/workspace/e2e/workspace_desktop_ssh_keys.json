@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_ssh_keys",
-    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: mail1 is added with a new key and the Hetzner steps, the key goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.",
+    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.",
     "only_on": [
       "linux",
       "windows",
@@ -33,58 +33,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ssh-add-server"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-key-qr"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-paste-hetzner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-paste-steps"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-paste-checked"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Add a server: mail1 at 203.0.113.10, the new key shortened with Copy and its QR code, Hetzner picked with its steps and the day they were checked"
-      },
-      {
-        "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",

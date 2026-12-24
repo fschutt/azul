@@ -216,11 +216,7 @@ pub struct Server {
     /// The OpenSSH version the last look read on the server (`OpenSSH_9.6p1`); empty: not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub openssh: String,
-    /// The server was ordered with a host key the app made ([`crate::vm::cloud_init`]): the
-    /// provider has seen it, so the first session replaces it with a key the server makes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub host_key_from_order: bool,
-    /// The number of the order this server came from, in the journal of the orders ([`crate::vm::order::VmIntent::seq`]). An address can
+    /// The number of the order this server came from, when an earlier version ordered it ([`crate::vm::ordered::VmIntent::seq`]). An address can
     /// belong to another server later, this number cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
@@ -257,7 +253,6 @@ impl Server {
             programs: Vec::new(),
             classical_key: None,
             openssh: String::new(),
-            host_key_from_order: false,
             order: None,
         }
     }
@@ -803,7 +798,6 @@ impl Workspace {
             server.kex_rule = None;
             server.host_key = None;
             server.host_key_record = None;
-            server.host_key_from_order = false;
             server.ipv4 = None;
             server.checks.clear();
             server.checked_at = 0;

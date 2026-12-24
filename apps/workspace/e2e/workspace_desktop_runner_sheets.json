@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_runner_sheets",
-    "description": "What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name is removed, and the form that adds a computer as a runner.",
+    "description": "What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, and the question before a name is removed.",
     "only_on": [
       "linux",
       "windows",
@@ -198,46 +198,6 @@
       {
         "op": "print",
         "text": "SHOT Remove a secret name: one question and a red button"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-add-runner"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-role-runner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-server-name"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "add-server"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Add a computer as a runner: the form of a server with Runner chosen, its name and address in it"
       },
       {
         "op": "take_screenshot"

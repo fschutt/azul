@@ -77,7 +77,7 @@ static KNOWN: &[Known] = &[
     known("apps/term", 2, 0),
     known("apps/videocut", 4, 0),
     known("apps/widgets", 1, 0),
-    known("apps/workspace", 67, 0),
+    known("apps/workspace", 62, 0),
     known("apps/writer", 3, 0),
     known("libs/appkit", 11, 0),
     known("libs/dav-ui", 0, 0),

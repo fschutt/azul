@@ -64,7 +64,6 @@ pub(crate) fn holds(ws: &Ws, section: Section) -> bool {
 /// Whether there is something in `view`. What the app makes by itself there (a key, a record) does not count.
 fn holds_view(ws: &Ws, view: View) -> bool {
     match view {
-        View::Order => !ws.vm.made.is_empty(),
         View::Groups => has_groups(ws),
         View::Secrets => !ws.workspace.runners.secrets.is_empty(),
         View::Requests => ws.requests_ui.open_count() > 0,

@@ -53,7 +53,7 @@ pub(crate) struct Services {
     pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     /// `None`: the real name servers. `Some(n)`: the sample DNS holds the first `n` lines asked.
     pub(crate) sample_dns: Option<usize>,
-    /// What "Get a server" touches besides the web: the journal of the orders and the clock (and the simulators of a sample run).
+    /// What "Add server" touches besides the web: the list of the servers that an earlier version ordered (and the simulators of a sample run).
     pub(crate) vm: crate::ws_vm_fakes::VmServices,
     /// What "Get a domain" touches besides the web: the journals of the purchases and the clock (and the simulators of a sample run).
     pub(crate) buy: crate::ws_buy_fakes::BuyServices,
@@ -244,7 +244,7 @@ impl Services {
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
         let keyring: Arc<dyn KeyringStore> = Arc::new(ws_fakes::SampleKeyring::default());
         Services {
-            ssh: Arc::new(ws_fakes::SampleSsh::with_world(world.clone())),
+            ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
             http: Arc::new(ws_fakes::SampleHttp::with_worlds(world.clone(), buy_world.clone())),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
@@ -345,10 +345,8 @@ pub(crate) enum Field {
     Pages(crate::ws_pages::PageField),
     /// A text of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailField),
-    /// The token of a hosting company, typed or pasted on "Get a server". In memory only.
-    VmToken,
-    /// The address of a server pasted back from the order page of BuyVM.
-    VmAddress,
+    /// A text of "Add server".
+    Vm(crate::ws_vm_picker::VmField),
     /// The name of the server that is to be ended, typed again.
     VmEndName,
     /// A text of the form of the copy to the drive.
@@ -420,17 +418,11 @@ pub(crate) struct Drafts {
     pub(crate) group_name: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
     pub(crate) mail: crate::ws_mail_work::MailDrafts,
-    /// The token of a hosting company: in memory only, never in `workspace.json`, a log or a command line.
-    pub(crate) vm_token: String,
-    /// The address pasted back from the order page of BuyVM.
-    pub(crate) vm_address: String,
     pub(crate) vm_end_name: String,
     /// The key of the Cloudflare account for the move of a domain's DNS: in memory only, and it prints as `***`.
     pub(crate) move_key: crate::ws_move_dns::KeyDraft,
     /// The zone file pasted for the move of a domain's DNS.
     pub(crate) move_file: String,
-    /// What the server of the form is for (`None`: the mail server, as the first setup has it).
-    pub(crate) server_role: Option<admin_model::ServerRole>,
     /// The texts of the form of the copy to the drive (the key is the public half).
     pub(crate) drive: crate::ws_drive::DriveDrafts,
     /// The texts typed in "Get a domain" (the key prints as `***`).
@@ -465,8 +457,6 @@ impl Drafts {
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
             Field::Mail(field) => self.mail.get(*field),
-            Field::VmToken => &self.vm_token,
-            Field::VmAddress => &self.vm_address,
             Field::VmEndName => &self.vm_end_name,
             Field::Drive(field) => self.drive.get(*field),
             Field::MoveKey => &self.move_key.0,
@@ -519,8 +509,6 @@ impl Drafts {
                 self.mail.set(*field, text);
                 return;
             }
-            Field::VmToken => &mut self.vm_token,
-            Field::VmAddress => &mut self.vm_address,
             Field::VmEndName => &mut self.vm_end_name,
             Field::Drive(field) => {
                 self.drive.set(*field, text);
@@ -634,8 +622,6 @@ impl DomainView {
 pub(crate) enum Sheet {
     #[default]
     None,
-    /// Add a server by key.
-    AddServer,
     /// The name and the address of a server that is in the list.
     ChangeServer { id: String },
     /// The key of the server shown for the user to confirm (`changed`: another than before).
@@ -668,7 +654,7 @@ pub(crate) enum Sheet {
     Pages(crate::ws_pages::PageSheet),
     /// A sheet of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailSheet),
-    /// What the (?) of a light says, or the confirmation of an order ("Get a server").
+    /// What the (?) of a light says, or the end of a server that an earlier version ordered.
     Vm(crate::ws_vm_picker::VmSheet),
     /// The form of the copy to the drive, or the question before its inputs are forgotten.
     Drive(crate::ws_drive::DriveSheet),
@@ -890,7 +876,7 @@ pub(crate) struct Ws {
     pub(crate) runners_ui: crate::ws_runners::RunnersUi,
     /// What the Pages section has open and what its form holds.
     pub(crate) pages_ui: crate::ws_pages::PagesUi,
-    /// What "Get a server" holds: the offers read, the order, the key made for the server.
+    /// What "Add server" holds: the step, the key made for the server, the servers that an earlier version ordered.
     pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// What the copy to the drive knows beyond the workspace file.
     pub(crate) drive_ui: crate::ws_drive::DriveUi,
@@ -997,7 +983,6 @@ impl Ws {
             }
             _ => {}
         }
-        self.drafts.server_role = None;
     }
 
     /// What is typed about the server of the first setup goes into the workspace with every save: closing the app loses no answer, and no
@@ -1055,12 +1040,10 @@ impl Ws {
         true
     }
 
-    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. An order of a server is in the
-    /// journal, and the look at it begins anew with the next sign-in. One that is being sent right now goes on being sent: `sending`
-    /// ends with its answer, or a second order could follow.
+    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. The servers of an earlier version
+    /// are read anew with the next sign-in.
     pub(crate) fn let_go(&mut self) {
         self.fleet_ui.no_more();
-        self.vm.following = None;
         self.vm.loaded = false;
         self.buy.loaded = false;
     }
@@ -1090,7 +1073,6 @@ impl Ws {
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
         self.site_ui.out.forget();
-        self.vm.session = None;
         self.buy.session = None;
         self.ssh_ui.signed_out();
         crate::ws_secrets::signed_out(self);
@@ -1372,7 +1354,7 @@ impl Ws {
             return false;
         }
         match (self.section, self.view()) {
-            (Section::Runners, View::Stores) | (Section::Servers, View::Order) => true,
+            (Section::Runners, View::Stores) => true,
             (Section::Domains, _) => crate::ws_buy::offer_visible(self),
             (Section::Servers, View::Versions) | (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
             _ => false,

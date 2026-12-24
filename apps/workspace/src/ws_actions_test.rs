@@ -185,18 +185,15 @@ fn the_look_asks_the_servers_of_the_zone_the_public_resolver_or_the_one_typed() 
 // ---- servers ----
 
 #[test]
-fn the_form_of_a_server_starts_with_port_22_and_the_user_root() {
+fn the_button_that_adds_a_server_shows_the_flow() {
     let mut ws = finished();
     reduce(&mut ws, Act::AddServerSheet);
-    assert_eq!(ws.sheet, Sheet::AddServer);
-    assert_eq!(ws.drafts.server_port, "22");
-    assert_eq!(ws.drafts.server_user, "root");
+    assert_eq!((ws.flows.shown(), &ws.sheet), (Some(crate::ws_flow::Flow::Server), &Sheet::None));
 }
 
 #[test]
 fn a_server_cannot_be_added_without_a_key_nor_with_a_bad_port() {
     let mut ws = finished();
-    reduce(&mut ws, Act::AddServerSheet);
     ws.drafts.server_host = "203.0.113.20".to_string();
     let effects = reduce(&mut ws, Act::SubmitServer);
     assert!(effects.is_empty());
@@ -218,7 +215,7 @@ fn a_server_cannot_be_added_without_a_key_nor_with_a_bad_port() {
 #[test]
 fn a_server_with_a_key_is_added_saved_and_its_host_key_is_read() {
     let mut ws = window_on(Workspace::default());
-    reduce(&mut ws, Act::AddServerSheet);
+    (ws.drafts.server_port, ws.drafts.server_user) = ("22".to_string(), "root".to_string());
     ws.drafts.server_name = "Mail".to_string();
     ws.drafts.server_host = "203.0.113.20".to_string();
     ws.pending_key = Some(azworkspace_core::ssh_keys::KeyRef {
@@ -763,16 +760,16 @@ fn the_typed_server_and_its_key_are_there_again_after_a_restart() {
 #[test]
 fn a_secret_can_be_read_after_a_press_and_not_on_the_next_page() {
     let mut ws = finished();
-    reduce(&mut ws, Act::Reveal(Field::VmToken));
-    assert_eq!(ws.readable, Field::VmToken);
+    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::UploadSecret)));
+    assert_eq!(ws.readable, Field::Drive(crate::ws_drive::DriveField::UploadSecret));
     reduce(&mut ws, Act::Reveal(Field::MoveKey));
     assert_eq!(ws.readable, Field::MoveKey, "one at a time");
     reduce(&mut ws, Act::Reveal(Field::MoveKey));
     assert_eq!(ws.readable, Field::None);
-    reduce(&mut ws, Act::Reveal(Field::VmToken));
+    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::UploadSecret)));
     reduce(&mut ws, Act::Open(crate::ws_nav::Section::Servers));
     assert_eq!(ws.readable, Field::None);
-    reduce(&mut ws, Act::Reveal(Field::VmToken));
+    reduce(&mut ws, Act::Reveal(Field::Drive(crate::ws_drive::DriveField::UploadSecret)));
     ws.lock();
     assert_eq!(ws.readable, Field::None);
 }

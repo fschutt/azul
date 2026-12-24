@@ -22,7 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_certificate, ws_dns,
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
-    ws_nav::{Section, View},
+    ws_nav::Section,
     ws_onboard::{self, Beside, Quick},
     ws_people::Whose,
     ws_servers, ws_sheet, Manager,
@@ -232,7 +232,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 field(app, Field::ServerUser, &ws.drafts.server_user, "azworkspace-server-user", "azworkspace-server-user-placeholder", "workspace-server-user", "gap: 3px; flex-grow: 1;"),
                 field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
             ]),
-            controls(vec![button(app, "azworkspace-vmp-tab", "workspace-ob-get-server", Act::OpenView(Section::Servers, ws.views_of(Section::Servers).iter().position(|view| *view == View::Order).unwrap_or(0)))]),
+            controls(vec![button(app, "azworkspace-server-rent-button", "workspace-ob-get-server", Act::AddServerSheet)]),
         ],
         Page::Key => {
             let mut rows = vec![ws_servers::key_part(ws, app)];

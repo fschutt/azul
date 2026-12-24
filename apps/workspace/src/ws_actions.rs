@@ -98,9 +98,9 @@ pub(crate) enum Act {
     /// "I added them": the sheet of the provider's page closes and the lines are read.
     ConnectDone(String),
     // ---- servers ----
-    /// Opens the form of a server.
+    /// Shows the way to a server ("Add server").
     AddServerSheet,
-    /// The form is full: the server is added and its key is read.
+    /// The first setup: the server is added and its key is read.
     SubmitServer,
     /// The paste sheet for a key the user has.
     KeySheet,
@@ -152,7 +152,7 @@ pub(crate) enum Act {
     Drive(crate::ws_drive::DriveAct),
     /// A button of the groups file: the card of the Groups tab and the sheet of an import.
     GroupsFile(crate::ws_groups_file::FileAct),
-    /// A button of "Get a server".
+    /// A button of "Add server".
     Vm(crate::ws_vm_picker::VmAct),
     /// A button of the upgrade of the mail server.
     Upgrade(crate::ws_upgrade::UpAct),
@@ -178,8 +178,6 @@ pub(crate) enum Act {
     Runners(crate::ws_runners::RunnersAct),
     /// A button of the Pages section.
     Pages(crate::ws_pages::PagesAct),
-    /// What the server of the form is for.
-    PickServerRole(ServerRole),
     /// A button of the Graphs and Alerts tabs.
     Monitor(crate::ws_monitor::MonitorAct),
     /// A button of the programs on a server (the install of azproxy and azci).
@@ -490,11 +488,16 @@ pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option
     }
 }
 
+/// Asks for the password of `server`, to sign in with it once and put the key there.
+pub(crate) fn ask_password_once(ws: &mut Ws, server: &str) {
+    ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::Key(crate::ws_key_work::KeySheet::FirstLogin { server: server.to_string() }));
+}
+
 /// Runs what a fix says on `server`: the service is started again, the ports are opened, the
 /// certificate is asked for, or the install runs again.
 fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     if fix == Fix::AddKey {
-        ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::Key(crate::ws_key_work::KeySheet::FirstLogin { server: server.to_string() }));
+        ask_password_once(ws, server);
         return;
     }
     let (job, busy) = match fix {
@@ -567,8 +570,8 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
 
 /// The name the key of the server being added is kept under.
 fn key_label(ws: &Ws) -> String {
-    let typed = ws.drafts.server_name.trim();
-    let base = if typed.is_empty() { ws.drafts.server_host.trim() } else { typed };
+    let (name, address) = if ws.onboarding_open { (&ws.drafts.server_name, &ws.drafts.server_host) } else { (&ws.vm.typed.name, &ws.vm.typed.address) };
+    let base = if name.trim().is_empty() { address.trim() } else { name.trim() };
     if base.is_empty() { "server".to_string() } else { base.to_string() }
 }
 
@@ -582,16 +585,7 @@ fn server_defaults(ws: &mut Ws) {
     }
 }
 
-/// Opens the form that adds a server, with the port and the user of most servers in it.
-pub(crate) fn open_server_form(ws: &mut Ws) {
-    server_defaults(ws);
-    ws.mesh_ui.found = None;
-    ws.mesh_ui.taken_name = None;
-    ws.notice = None;
-    ws.sheet = Sheet::AddServer;
-}
-
-/// A new server needs a key. The app makes it without a question, when the person may have one made and nothing has to be proven for it first.
+/// The server of the first setup needs a key. The app makes it without a question, when the person may have one made and nothing has to be proven for it first.
 pub(crate) fn make_key(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.pending_key.is_none() && ws.key_work == KeyWork::Idle && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
         start_key(ws, out);
@@ -604,7 +598,7 @@ fn start_key(ws: &mut Ws, out: &mut Vec<Effect>) {
     work(ws, "azworkspace-busy-key", job, out);
 }
 
-/// The form is full: the server is added, with its key, and the key it shows is read.
+/// The first setup: the server is added, with its key, and the key it shows is read.
 fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
     let Some(key) = ws.pending_key.clone() else {
         ws.notice = Some(Words::new("azworkspace-server-needs-key"));
@@ -614,13 +608,12 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
         return;
     };
-    let role = ws.drafts.server_role.unwrap_or(ServerRole::Mail);
     let new = azworkspace_core::admin_model::NewServer {
         name: ws.drafts.server_name.clone(),
         host: ws.drafts.server_host.clone(),
         port,
         user: ws.drafts.server_user.clone(),
-        roles: vec![role],
+        roles: vec![ServerRole::Mail],
     };
     match ws.workspace.add_server(new, &ws.limits) {
         Ok(added) => {
@@ -634,12 +627,7 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
                 None => return,
             };
             ws.pending_key = None;
-            // the first setup keeps what was typed: a wrong address is corrected on the page before
-            if !ws.onboarding_open {
-                ws.drafts.server_name.clear();
-                ws.drafts.server_host.clear();
-            }
-            ws.drafts.server_role = None;
+            // what was typed stays: a wrong address is corrected on the page before
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
             ws.notice = added.notes.into_iter().next();
@@ -802,7 +790,6 @@ fn show_view(ws: &mut Ws, index: usize) {
     match ws.view() {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
-        crate::ws_nav::View::Order => crate::ws_vm_picker::opened(ws),
         crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
         _ => {}
     }
@@ -813,7 +800,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Vm(crate::ws_vm_picker::VmAct::Load) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -865,8 +852,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
                 crate::ws_guide::Step::Join => out.extend(reduce(ws, Act::Team(crate::ws_team::TeamAct::OpenJoin))),
                 crate::ws_guide::Step::Server => {
-                    open_server_form(ws);
-                    make_key(ws, &mut out);
+                    crate::ws_vm_picker::open(ws, None, &mut out);
                 }
                 crate::ws_guide::Step::Database => {
                     let form = crate::ws_databases::DatabasesAct::Sheet(crate::ws_databases::DatabaseSheet::Add);
@@ -928,7 +914,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Runs(act) => crate::ws_runs::reduce(ws, act, &mut out),
         Act::Ci(act) => crate::ws_ci::reduce(ws, act, &mut out),
         Act::Ssh(act) => crate::ws_sshkeys::reduce(ws, act, &mut out),
-        Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
@@ -1039,10 +1024,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
         Act::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
-        Act::AddServerSheet => {
-            open_server_form(ws);
-            make_key(ws, &mut out);
-        }
+        Act::AddServerSheet => crate::ws_vm_picker::open(ws, None, &mut out),
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
             // the typed text moves into the job and is wiped when the job lets it go
@@ -1071,6 +1053,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::RefuseHostKey => {
             if let Sheet::HostKey { host, port, .. } = ws.sheet.clone() {
                 if let Some(id) = ws.workspace.servers.iter().find(|s| s.host == host && s.port == port).map(|s| s.id.clone()) {
+                    if crate::ws_vm_picker::not_mine(ws, &id, &mut out) {
+                        return out;
+                    }
                     let _removed = ws.workspace.remove_server(&id);
                     out.push(Effect::Save);
                 }
@@ -1091,6 +1076,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::DropKey => {
             ws.pending_key = None;
+            ws.vm.pasted = None;
             ws.workspace.onboarding.typed.key = None;
             make_key(ws, &mut out);
         }
@@ -1412,8 +1398,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),
-        Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
-        Field::VmAddress => Some(Act::Vm(crate::ws_vm_picker::VmAct::Paste)),
+        Field::Vm(field) => Some(crate::ws_vm_picker::enter(*field)),
         Field::Buy(field) => crate::ws_buy::enter(*field),
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
@@ -1725,7 +1710,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             releases_due(&m.ws, now()),
             crate::ws_sync::due(&m.ws, now()),
             crate::ws_mail_work::due(&m.ws, now()),
-            crate::ws_vm_picker::due(&m.ws, now()),
+            crate::ws_vm_picker::due(&m.ws),
             crate::ws_move_dns::due(&m.ws, now()),
             crate::ws_buy::due(&m.ws, now()),
             crate::ws_secrets::due(&m.ws, now()),

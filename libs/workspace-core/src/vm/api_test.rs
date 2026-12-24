@@ -1,16 +1,23 @@
-//! The web side the four providers share: the list of failures with its words, the readers of
-//! numbers and addresses, the guards of an id and of a reverse name, and the rule for which address
-//! may be called.
+//! The web side of the delete call: the list of failures with its words, the guards of an id and of
+//! a reverse name, the rule for which address may be called, and what a lost answer is.
 
-use azul_storage::transport::{HttpReply, Method};
-use serde_json::json;
+use azul_storage::transport::{ExpectedBody, HttpReply, Method};
 
 use super::api::*;
 use crate::{
     limits::Limits,
     stalwart_plan::Secret,
-    vm::{model::ProviderId, stub_net_test::{empty, reply, Stub}},
+    vm::{
+        model::ProviderId,
+        stub_net_test::{empty, header_of, lost, Stub},
+    },
 };
+
+const TOKEN: &str = "TOKEN-0123456789";
+
+fn api(stub: &Stub, endpoint: Endpoint) -> Api<'_> {
+    Api::new(ProviderId::Hetzner, stub, Secret::new(TOKEN), endpoint, Limits::default())
+}
 
 #[test]
 fn every_failure_is_one_kind_by_its_status_and_its_words() {
@@ -37,13 +44,6 @@ fn every_failure_is_one_kind_by_its_status_and_its_words() {
         (302, "", "", Other),
     ] {
         assert_eq!(ApiError::classify(status, code, message, None).kind, kind, "{status} {code} {message}");
-    }
-}
-
-#[test]
-fn only_a_failure_on_the_providers_side_may_have_made_the_server() {
-    for (status, may) in [(500, true), (502, true), (503, true), (599, true), (400, false), (401, false), (403, false), (404, false), (409, false), (412, false), (422, false), (429, false)] {
-        assert_eq!(ApiError::classify(status, "", "", None).may_have_worked(), may, "{status}");
     }
 }
 
@@ -78,29 +78,6 @@ fn the_retry_wait_is_read_from_retry_after_and_not_from_a_reset_time() {
 }
 
 #[test]
-fn amounts_are_read_exactly_and_cut_at_six_decimals() {
-    for (text, expected) in [("5", "5.00"), ("5.49", "5.49"), ("5.4900000000", "5.49"), ("0.0075", "0.0075"), (" 12.5 ", "12.50"), ("0.0000009999", "0.00")] {
-        assert_eq!(money_text(text).unwrap().to_string(), expected, "{text:?}");
-    }
-    for bad in ["", "-1", "1e3", "abc", "1,5", ".5", "99999999"] {
-        assert!(money_text(bad).is_none(), "{bad:?}");
-    }
-    assert_eq!(money_json(&json!(6.0)).unwrap().to_string(), "6.00");
-    assert_eq!(money_json(&json!("2.5")).unwrap().to_string(), "2.50");
-    assert_eq!(money_json(&json!(5)).unwrap().to_string(), "5.00");
-    assert!(money_json(&json!(null)).is_none() && money_json(&json!([1])).is_none());
-}
-
-#[test]
-fn an_id_is_text_of_letters_digits_and_a_few_signs() {
-    assert_eq!(id_text(&json!(42)).as_deref(), Some("42"));
-    assert_eq!(id_text(&json!("cb676a46-66fd-4dfb-b839-443f2e6c0b60")).as_deref(), Some("cb676a46-66fd-4dfb-b839-443f2e6c0b60"));
-    for bad in [json!(""), json!("a/b"), json!("a b"), json!("../x"), json!(".."), json!("a?b"), json!(null), json!(true), json!("x".repeat(65))] {
-        assert!(id_text(&bad).is_none(), "{bad}");
-    }
-}
-
-#[test]
 fn a_path_id_cannot_bend_a_path() {
     for good in ["42", "abc-DEF_1.2", "cb676a46-66fd-4dfb-b839-443f2e6c0b60"] {
         assert_eq!(path_id(good).unwrap(), good);
@@ -109,17 +86,6 @@ fn a_path_id_cannot_bend_a_path() {
     for bad in ["", ".", "..", "../a", ".hidden", "a/b", "a b", "a?b", "a#b", "a%2fb", "a\\b", "\u{e4}", long.as_str()] {
         assert_eq!(path_id(bad).unwrap_err().key, "azworkspace-vm-id-bad", "{bad:?}");
     }
-}
-
-#[test]
-fn only_public_addresses_are_taken_as_the_address_of_a_server() {
-    assert_eq!(public_v4("203.0.113.10").map(|a| a.to_string()), Some("203.0.113.10".to_string()));
-    assert_eq!(public_v4("203.0.113.10/32").map(|a| a.to_string()), Some("203.0.113.10".to_string()));
-    for bad in ["0.0.0.0", "10.0.0.5", "192.168.1.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "x", "", "1.2.3"] {
-        assert!(public_v4(bad).is_none(), "{bad}");
-    }
-    assert_eq!(public_v6("2001:db8:1::1/64").map(|a| a.to_string()), Some("2001:db8:1::1".to_string()));
-    assert!(public_v6("::").is_none() && public_v6("nonsense").is_none() && public_v6("").is_none());
 }
 
 #[test]
@@ -132,20 +98,6 @@ fn a_reverse_name_is_lower_case_labels_and_has_at_least_two() {
     for bad in ["", "localhost", "mail example.org", "mail_x.example.org", "-a.example.org", "a-.example.org", "a..example.org", ".example.org", "m\u{fc}nchen.example.org", label64.as_str(), too_long.as_str()] {
         assert_eq!(reverse_name(bad).unwrap_err().key, "azworkspace-vm-rdns-name-bad", "{bad:?}");
     }
-}
-
-#[test]
-fn two_key_lines_are_the_same_key_when_the_blob_is_the_same() {
-    assert!(same_key("ssh-ed25519 AAAAx one", "ssh-ed25519 AAAAx another comment"));
-    assert!(!same_key("ssh-ed25519 AAAAx one", "ssh-ed25519 AAAAy one"));
-    assert!(!same_key("ssh-ed25519", "ssh-ed25519"));
-    assert!(!same_key("", ""));
-}
-
-#[test]
-fn text_from_a_provider_is_cut_and_has_no_control_characters() {
-    assert_eq!(plain_text("ab\ncd\u{7}ef", 4), "abcd");
-    assert_eq!(plain_text(&"x".repeat(100), 10).len(), 10);
 }
 
 #[test]
@@ -162,54 +114,36 @@ fn the_real_service_is_https_only_and_a_local_stack_may_use_the_loopback_alone()
 }
 
 #[test]
-fn a_404_is_nothing_and_any_other_failure_is_words() {
-    let stub = Stub::new(|call| match call.url.rsplit('/').next().unwrap_or_default() {
-        "none" => empty(404),
-        "sick" => reply(500, &json!({ "message": "x" })),
-        "blank" => empty(204),
-        _ => reply(200, &json!({ "ok": true })),
-    });
-    let api = Api::new(ProviderId::Hetzner, &stub, Secret::new("TOKEN-0123456789"), Endpoint::production("https://api.example.org"), Limits::default());
-    let failure: fn(&HttpReply) -> ApiError = |r| ApiError::classify(r.status, "", "", None);
-    assert_eq!(api.call_opt(Method::Get, "/none", &[], None, failure).unwrap(), None);
-    assert_eq!(api.call_opt(Method::Get, "/found", &[], None, failure).unwrap(), Some(json!({ "ok": true })));
-    assert_eq!(api.call_opt(Method::Get, "/sick", &[], None, failure).unwrap_err().key, "azworkspace-vm-err-server");
-    assert_eq!(api.call(Method::Get, "/blank", &[], None, failure).unwrap(), serde_json::Value::Null);
-}
-
-#[test]
-fn a_query_is_percent_encoded_and_the_token_is_blanked_in_what_comes_back() {
-    let stub = Stub::new(|_| reply(400, &json!({ "message": "bad TOKEN-0123456789 here" })));
-    let api = Api::new(ProviderId::Vultr, &stub, Secret::new("TOKEN-0123456789"), Endpoint::production("https://api.example.org"), Limits::default());
-    let failure: fn(&HttpReply) -> ApiError = |r| ApiError::classify(r.status, "", text_at(&serde_json::from_slice(&r.body).unwrap_or_default(), &[&["message"]]).unwrap_or_default(), None);
-    let words = api.call(Method::Get, "/x", &[("label", "a b&c=d".to_string())], None, failure).unwrap_err();
-    let url = stub.calls().remove(0).url;
-    assert!(url.ends_with("/x?label=a+b%26c%3Dd"), "{url}");
-    assert!(!words.get("message").unwrap_or_default().contains("TOKEN-0123456789"));
-    assert!(!api.redact("a TOKEN-0123456789 b").contains("TOKEN-0123456789"));
-}
-
-#[test]
-fn an_answer_is_cut_at_the_cap_of_the_limits_and_an_address_that_is_not_allowed_is_not_sent() {
-    let stub = Stub::new(|_| empty(200));
-    let api = Api::new(ProviderId::Hetzner, &stub, Secret::new("TOKEN-0123456789"), Endpoint::production("http://api.example.org"), Limits::default());
-    let failure: fn(&HttpReply) -> ApiError = |r| ApiError::classify(r.status, "", "", None);
-    let lost = api.send(Method::Get, "/x", &[], None, &[]).unwrap_err();
-    assert!(matches!(lost, Lost::NotSent(_)));
-    assert_eq!(lost.words().key, "azworkspace-vm-url-refused");
-    assert!(api.call(Method::Get, "/x", &[], None, failure).is_err());
-    assert!(stub.calls().is_empty());
-    let local = Api::new(ProviderId::Hetzner, &stub, Secret::new("TOKEN-0123456789"), Endpoint::local("http://127.0.0.1:1"), Limits::default());
-    local.send(Method::Get, "/x", &[], None, &[]).unwrap();
+fn a_delete_has_the_token_in_its_header_only_and_a_cap_on_the_answer() {
+    let stub = Stub::new(|_| empty(204));
+    assert_eq!(api(&stub, Endpoint::production("https://api.example.org/v1")).delete("/x/1").unwrap().status, 204);
     let call = stub.calls().remove(0);
-    assert_eq!(call.limits.answer, azul_storage::transport::ExpectedBody::Json { max: Limits::default().web_answer_bytes as u64 });
+    assert_eq!((call.method, call.url.as_str()), (Method::Delete, "https://api.example.org/v1/x/1"));
+    assert_eq!(header_of(&call, "authorization"), Some("Bearer TOKEN-0123456789"));
+    assert!(!call.url.contains(TOKEN) && call.body.is_empty());
+    assert_eq!(call.limits.answer, ExpectedBody::Json { max: Limits::default().web_answer_bytes as u64 });
+}
+
+#[test]
+fn an_address_that_is_not_allowed_is_not_sent() {
+    let stub = Stub::new(|_| empty(200));
+    let refused = api(&stub, Endpoint::production("http://api.example.org")).delete("/x").unwrap_err();
+    assert!(matches!(refused, Lost::NotSent(_)));
+    assert_eq!(refused.words().key, "azworkspace-vm-url-refused");
+    assert!(stub.calls().is_empty());
 }
 
 #[test]
 fn a_transport_with_no_answer_is_a_call_that_may_have_been_handled() {
-    let stub = Stub::new(|_| Err("reset".to_string()));
-    let api = Api::new(ProviderId::Hetzner, &stub, Secret::new("TOKEN-0123456789"), Endpoint::production("https://api.example.org"), Limits::default());
-    let lost = api.send(Method::Post, "/x", &[], None, &[]).unwrap_err();
-    assert!(matches!(lost, Lost::NoAnswer(_)));
-    assert_eq!(lost.words().key, "azworkspace-vm-unreachable");
+    let stub = Stub::new(|_| lost());
+    let gone = api(&stub, Endpoint::production("https://api.example.org")).delete("/x").unwrap_err();
+    assert!(matches!(gone, Lost::NoAnswer(_)));
+    assert_eq!(gone.words().key, "azworkspace-vm-unreachable");
+}
+
+#[test]
+fn a_token_that_comes_back_in_a_failure_is_blanked() {
+    let stub = Stub::new(|_| empty(400));
+    let words = api(&stub, Endpoint::production("https://api.example.org")).failure_words(ApiError::classify(400, "", "bad TOKEN-0123456789 here", None));
+    assert!(!format!("{words:?}").contains(TOKEN), "{words:?}");
 }

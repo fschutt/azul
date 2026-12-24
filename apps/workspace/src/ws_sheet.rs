@@ -30,13 +30,13 @@ fn s(text: &str) -> AzString {
 fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
         Sheet::None => None,
-        // the first setup shows the key of the server on its page
-        Sheet::HostKey { .. } if ws.onboarding_open => None,
+        // the first setup and the flow show the key of the server on their page
+        Sheet::HostKey { .. } if ws.onboarding_open || crate::ws_vm_page::asks_code(ws) => None,
         Sheet::Question(act) => Some(crate::ws_question::sheet(ws, app, act)),
         Sheet::Text { title, text, name } => Some((*title, text_sheet(app, title, text, name))),
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
         Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
-        Sheet::AddServer | Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
+        Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
         Sheet::NewPassword(ask) => Some(crate::ws_password::sheet(app, ask)),
         Sheet::Groups(sheet) => Some(crate::ws_group_sheets::sheet(ws, app, sheet)),
         Sheet::Runners(sheet) => Some(crate::ws_host_runners::sheet(ws, app, sheet)),
@@ -155,7 +155,7 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
 pub(crate) fn is_open(ws: &Ws) -> bool {
     match &ws.sheet {
         Sheet::None => false,
-        Sheet::HostKey { .. } => !ws.onboarding_open,
+        Sheet::HostKey { .. } => !ws.onboarding_open && !crate::ws_vm_page::asks_code(ws),
         _ => true,
     }
 }

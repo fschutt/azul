@@ -1,256 +1,352 @@
-//! The page "Get a server": the providers with their two lights, the offers of one provider, the
-//! token step, the orders that were made, and the guided path of BuyVM. On a phone the same page is
-//! a column; the (?) and the confirmation are bottom sheets there and dialogs on a desktop
-//! (`ws_vm_sheets`).
+//! The pages of "Add server": the vendors with what a small server costs there, what to choose at the vendor with the key to paste, the
+//! address, and the check of the code. The frame with the steps and the buttons at the bottom is `ws_flow`; on a phone the same pages are
+//! a column. The servers that an earlier version ordered and that are in no list any more stand on the page of the servers.
 //!
-//! The page decides nothing about money. Its one button that can start a bill is on the
-//! confirmation sheet, which shows provider, place, size, system, price, currency and period first.
-//! A light is never told by its colour alone: it has a word and a shape. A provider the app does
-//! not order from is in the list on purpose, with its lights, to compare.
+//! The page decides nothing about money: a person orders and pays on the page of the vendor, and the page says so before the first
+//! button. The app prefers no vendor: what the list is sorted by is on the page. A light is never told by its colour alone: it has a word
+//! and a shape.
 
-use azul::prelude::*;
+use azul::{
+    callbacks::DropDownOnChoiceChangeCallbackType,
+    prelude::*,
+    str::String as AzString,
+    vec::StringVec,
+    widgets::DropDown,
+};
 use azul_appkit::{
-    l10n::{t, t_args, Arg},
+    help::with_help,
+    l10n::{and_list, money, t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::vm::{
-    guided::{self, GuidedPlan},
-    lights::{Direction, Role},
-    list::{self, Line, OrderWay, StockBadge},
-    model::{Offer, ProviderId, Tax},
-    order::{VmIntent, VmState},
-    picker::{pick, Badge, Row, Sort, Wish},
-    stock::StockStatus,
-    token::scope_words,
+use azworkspace_core::{
+    admin_model::Server,
+    checks::Level,
+    ssh_keys::KeyRef,
+    timing::unix_from_iso,
+    vm::{
+        lights::{Direction, Role},
+        list::{self, Line, Sort, SORTS},
+        ordered::{VmIntent, VmState},
+        vendors::{FirstWay, Plan, System, Tax, Term, Vendor, READ_ON},
+    },
 };
 
 use crate::{
-    ws::{Field, Ws},
+    ws::{Field, Sheet, Ws},
     ws_actions::Act,
-    ws_groups_ui::{icon_in, tag, GREEN, GREY, YELLOW},
-    ws_look::{button, button_text, card, code, controls, danger, frame_page, heading, heading_help, idle_button, muted, plain, pressable, primary, say, secret_field, field},
-    ws_vm_picker::{open_order, server_of, Step, VmAct},
+    ws_flow::{self, Flow, FlowPage, Main, Press},
+    ws_groups_ui::{advanced_toggle, icon_in, tag, GREEN, YELLOW},
+    ws_look::{button, button_text, card, code, controls, field, heading, heading_help, line_row, muted, plain, pressable, say},
+    ws_vm_picker::{added, key_of, AsksRole, loses, may_go_back, page_language, server_of, KeyState, More, Place, Step, VmAct, VmField},
     ws_vm_sheets::light_glyph,
     Manager,
 };
+
+/// So many countries are named in the line of a vendor; more are counted, and the (?) names them.
+const NAMED_COUNTRIES: usize = 4;
 
 fn act(a: VmAct) -> Act {
     Act::Vm(a)
 }
 
-/// The page of the open view.
-pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
+fn press(a: VmAct) -> Press {
+    Press::Act(Box::new(act(a)))
+}
+
+fn named(key: &str, name: &str, value: &str) -> String {
+    t_args(key, &[(name, Arg::from(value))])
+}
+
+// ---- the flow ----
+
+/// The open page of the flow.
+pub(crate) fn flow_page(m: &Manager, app: &RefAny) -> FlowPage {
     let ws = &m.ws;
-    let mut children = vec![role_row(ws, app)];
-    children.extend(orders(ws, app));
-    match ws.vm.step.clone() {
-        Step::List => children.extend(providers(ws, app)),
-        Step::Offers(provider) => children.extend(offers(ws, app, provider)),
-        Step::Token(provider) => children.extend(token(ws, app, provider)),
-        Step::Guided => children.extend(guided_path(ws, app)),
-    }
-    frame_page("workspace-page-order", children)
-}
-
-/// A button that is pressed or not (the choice among a few).
-fn toggle(app: &RefAny, label: &str, id: &str, press: VmAct, on: bool) -> Dom {
-    if on {
-        primary(app, label, id, act(press))
-    } else {
-        button(app, label, id, act(press))
-    }
-}
-
-fn role_row(ws: &Ws, app: &RefAny) -> Dom {
-    let roles = [(Role::Mail, "workspace-order-role-mail"), (Role::Pages, "workspace-order-role-pages"), (Role::Runner, "workspace-order-role-runner")];
-    let buttons = roles.iter().map(|(role, id)| toggle(app, role.key(), id, VmAct::Role(*role), ws.vm.role == *role)).collect();
-    pieces::column("gap: 6px;", vec![muted(&t("azworkspace-vmp-role-lead")), controls(buttons)])
-}
-
-fn back(app: &RefAny) -> Dom {
-    button(app, "azworkspace-vmp-back", "workspace-order-back", act(VmAct::Back))
-}
-
-// ---- the providers ----
-
-/// The stock badge of a row. BuyVM has no list of offers: its badge is what the look at its order
-/// page found, when the user asked Azlin to look.
-fn badge_of(ws: &Ws, line: &Line) -> StockBadge {
-    if line.provider != Some(ProviderId::BuyVm) {
-        return line.stock;
-    }
-    let Some(watcher) = &ws.vm.watcher else { return StockBadge::NotTold };
-    let plans = watcher.status().plans;
-    if plans.iter().any(|(_, item)| item.status == StockStatus::InStock) {
-        StockBadge::InStock
-    } else if !plans.is_empty() && plans.iter().all(|(_, item)| item.status == StockStatus::OutOfStock) {
-        StockBadge::OutOfStock
-    } else {
-        StockBadge::NotTold
-    }
-}
-
-fn badge_tag(badge: StockBadge) -> Dom {
-    let tint = match badge {
-        StockBadge::InStock => GREEN,
-        StockBadge::OutOfStock => YELLOW,
-        StockBadge::NotTold | StockBadge::NotOrderable => GREY,
+    let second = match ws.vm.step {
+        Step::List(Some(Place::Own)) | Step::Make(Place::Own) | Step::Address(Place::Own) | Step::Look(Place::Own) => "azworkspace-vmp-step-key-label",
+        Step::List(_) | Step::Make(_) | Step::Address(_) | Step::Look(_) => "azworkspace-vmp-step-server-label",
     };
-    tag(&t(badge.key()), tint)
+    let steps = ["azworkspace-vmp-step-vendor-label", second, "azworkspace-vmp-step-address-label", "azworkspace-vmp-step-check-label"].iter().map(|key| t(key)).collect();
+    let next = || Main::Go { label: t("azworkspace-vmp-next-button"), press: press(VmAct::Next) };
+    let cancel = Some(ws_flow::cancel(Flow::Server, loses(ws)));
+    let (step, page, back, main) = match ws.vm.step {
+        Step::List(None) => {
+            let main = Main::Held { label: t("azworkspace-vmp-next-button"), why: t("azworkspace-vmp-choose-vendor") };
+            (0, vendors(ws, app), None, main)
+        }
+        Step::List(Some(_)) => (0, vendors(ws, app), None, next()),
+        Step::Make(Place::At(vendor)) => (1, at_vendor(ws, app, vendor), Some(press(VmAct::Back)), next()),
+        Step::Make(Place::Own) => (1, own_key(ws, app), Some(press(VmAct::Back)), next()),
+        Step::Address(place) => {
+            let main = Main::Go { label: t("azworkspace-server-add"), press: press(VmAct::Add) };
+            (2, address(ws, app, place), Some(press(VmAct::Back)), main)
+        }
+        Step::Look(_) => (3, look(ws, app), may_go_back(ws).then(|| press(VmAct::Back)), look_main(ws)),
+    };
+    // the server is in the list: there is nothing to cancel any more
+    let cancel = cancel.filter(|_| !matches!(ws.vm.step, Step::Look(_)));
+    FlowPage { flow: Flow::Server, steps, step, page, back, main, cancel }
 }
 
-fn way_tag(way: OrderWay) -> Dom {
-    match way {
-        OrderWay::Api => tag(&t("azworkspace-vmp-way-api"), GREEN),
-        OrderWay::Guided => tag(&t("azworkspace-vmp-way-guided"), YELLOW),
-        OrderWay::FactsOnly => tag(&t("azworkspace-vmp-way-facts"), GREY),
-    }
+// ---- a choice of a few ----
+
+struct ChoiceRef {
+    app: RefAny,
+    /// What each line does.
+    acts: Vec<VmAct>,
 }
 
-/// One light of a row: its shape and its word, and the (?) that says what it rests on.
+extern "C" fn on_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    let found = data.downcast_ref::<ChoiceRef>().and_then(|list| list.acts.get(index).map(|act| (list.app.clone(), act.clone())));
+    let Some((mut app, act)) = found else { return Update::DoNothing };
+    crate::ws_actions::run(&mut app, &mut info, Act::Vm(act))
+}
+
+fn choice(app: &RefAny, label: &str, id: &str, lines: &[(String, VmAct)], selected: usize) -> Dom {
+    let names: Vec<AzString> = lines.iter().map(|(name, _)| AzString::from(name.as_str())).collect();
+    let acts = lines.iter().map(|(_, act)| act.clone()).collect();
+    let menu = DropDown::create(StringVec::from(names))
+        .with_selected(selected)
+        .with_accessibility_name(AzString::from(t(label)))
+        .with_on_choice_change(RefAny::new(ChoiceRef { app: app.clone(), acts }), on_choice as DropDownOnChoiceChangeCallbackType)
+        .dom()
+        .with_id(id);
+    pieces::column("gap: 3px; min-width: 160px; flex-grow: 1;", vec![pieces::block("font-size: 12px;", pieces::text(t(label))), menu])
+}
+
+// ---- 1: the vendors ----
+
+/// The day the prices and the steps were read, as the language writes a day.
+fn read_on() -> String {
+    let at = unix_from_iso(&format!("{READ_ON}T12:00:00Z")).and_then(|at| u64::try_from(at).ok());
+    at.map_or_else(|| READ_ON.to_string(), |at| crate::ws_groups::date_year_words(azworkspace_core::groups::day_of(at)))
+}
+
+fn vendors(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let roles = [Role::Mail, Role::Pages, Role::Runner];
+    let role_lines: Vec<(String, VmAct)> = roles.iter().map(|role| (t(role.key()), VmAct::Role(*role))).collect();
+    let sort_lines: Vec<(String, VmAct)> = SORTS.iter().map(|sort: &Sort| (t(sort.key()), VmAct::SortBy(*sort))).collect();
+    let role = roles.iter().position(|role| *role == ws.vm.role).unwrap_or(0);
+    let sort = SORTS.iter().position(|sort| *sort == ws.vm.sort).unwrap_or(0);
+    let own = pieces::flex_row(
+        "gap: 10px; align-items: center; min-width: 0px;",
+        vec![
+            pieces::block("font-weight: bold; font-size: 15px; flex-grow: 1; min-width: 0px;", pieces::text(t("azworkspace-vmp-own-title"))),
+            button(app, "azworkspace-vmp-own-button", "workspace-vendor-own", act(VmAct::Own)),
+        ],
+    );
+    let mut choices = match ws.vm.asks_role {
+        AsksRole::Yes => vec![choice(app, "azworkspace-vmp-role-label", "workspace-vendor-role", &role_lines, role)],
+        AsksRole::No => Vec::new(),
+    };
+    choices.push(choice(app, "azworkspace-vmp-sort-label", "workspace-vendor-sort", &sort_lines, sort));
+    // whoever has a server does not go through the list
+    let mut rows = vec![
+        card("workspace-vendor-own-card", vec![own]),
+        pieces::flex_row("gap: 12px; flex-wrap: wrap; min-width: 0px;", choices),
+        plain(&t("azworkspace-vendor-you-pay")).with_id("workspace-vendor-you-pay"),
+    ];
+    rows.extend(list::lines(ws.vm.role, ws.vm.sort, &|id| crate::ws_vm_measured::probe_of(ws, id)).iter().map(|line| vendor_card(app, line)));
+    rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())).with_id("workspace-vendor-read-on"));
+    rows
+}
+
+/// One light of a vendor: its shape and its word, and the (?) that says what it rests on.
 fn light_cell(app: &RefAny, line: &Line, direction: Direction) -> Dom {
     let view = line.lights.view(direction);
     let name = format!("{}: {}", t(direction.key()), t(view.light.key()));
-    let help = pressable(app, icon_in("help_outline", "system:accent"), &t("azworkspace-vmp-light-help"), act(VmAct::Light { entry: line.entry.id, direction }))
-        .with_id(format!("workspace-order-help-{}-{}", line.entry.id, if direction == Direction::Inbound { "in" } else { "out" }).as_str());
-    pieces::flex_row(
-        "gap: 6px; align-items: center; min-width: 0px;",
-        vec![light_glyph(view.light), pieces::block("font-size: 13px; min-width: 0px;", pieces::text(name)), help],
+    let id = line.vendor.id;
+    let way = match direction {
+        Direction::Inbound => "in",
+        Direction::Outbound => "out",
+    };
+    let help = pressable(app, icon_in("help_outline", "system:accent"), &t("azworkspace-vmp-light-help"), act(VmAct::Light { entry: id, direction })).with_id(format!("workspace-vendor-help-{id}-{way}").as_str());
+    pieces::flex_row("gap: 6px; align-items: center; min-width: 0px;", vec![light_glyph(view.light), pieces::block("font-size: 13px; min-width: 0px;", pieces::text(name)), help])
+}
+
+/// What the price holds: the tax, and how long a person is bound.
+fn terms(plan: &Plan) -> String {
+    let tax = match plan.tax {
+        Tax::Added => t("azworkspace-vendor-tax-added"),
+        Tax::Included { percent } => t_args("azworkspace-vendor-tax-included", &[("percent", Arg::from(percent))]),
+        Tax::NotSaid => t("azworkspace-vendor-tax-not-said"),
+    };
+    match plan.term {
+        Term::Month => tax,
+        Term::Months(months) => format!("{tax}, {}", t_args("azworkspace-vendor-term", &[("months", Arg::from(months))])),
+    }
+}
+
+/// The names of the countries, in the language of the window.
+fn country_names(vendor: &Vendor) -> Vec<String> {
+    vendor.countries.iter().map(|code| t(&format!("azworkspace-country-{}", code.to_ascii_lowercase()))).collect()
+}
+
+fn places(vendor: &Vendor) -> Dom {
+    let names = country_names(vendor);
+    if names.len() <= NAMED_COUNTRIES {
+        return plain(&and_list(names));
+    }
+    with_help(plain(&t_args("azworkspace-vendor-countries", &[("count", Arg::from(names.len()))])), &and_list(names))
+}
+
+fn size_of(plan: &Plan) -> String {
+    t_args(
+        "azworkspace-vendor-size",
+        &[("plan", Arg::from(plan.name)), ("cpus", Arg::from(plan.cpus)), ("memory", Arg::from(plan.memory_gb)), ("disk", Arg::from(plan.disk_gb))],
     )
 }
 
-fn provider_card(ws: &Ws, app: &RefAny, line: &Line) -> Dom {
-    let id = line.entry.id;
+fn open_button(app: &RefAny, vendor: &Vendor) -> Dom {
+    button_text(app, &named("azworkspace-vendor-open", "vendor", vendor.name), &format!("workspace-vendor-open-{}", vendor.id), act(VmAct::Open(vendor.id)))
+}
+
+fn vendor_card(app: &RefAny, line: &Line) -> Dom {
+    let vendor = line.vendor;
     let head = pieces::flex_row(
-        "gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0px;",
-        vec![pieces::block("font-weight: bold; font-size: 15px;", pieces::text(line.name())), way_tag(line.order), badge_tag(badge_of(ws, line))],
+        "gap: 10px; align-items: baseline; flex-wrap: wrap; min-width: 0px;",
+        vec![
+            pieces::block("font-weight: bold; font-size: 15px; flex-grow: 1; min-width: 0px;", pieces::text(vendor.name)),
+            pieces::block("font-weight: bold; font-size: 15px;", pieces::text(named("azworkspace-vendor-price", "price", &money(vendor.plan.cents, vendor.plan.currency.code())))),
+            muted(&terms(&vendor.plan)),
+        ],
     );
     let lights = pieces::flex_row("gap: 18px; flex-wrap: wrap; min-width: 0px;", vec![light_cell(app, line, Direction::Inbound), light_cell(app, line, Direction::Outbound)]);
-    let mut rows = vec![head, lights];
-    // how an order goes is on the tag; only what the tag leaves out is a line
-    if line.order != OrderWay::Api {
-        rows.push(muted(&t(line.order.key())));
-    }
-    if let Some((price, currency)) = &line.from {
-        let price = price.to_string();
-        rows.push(plain(&t_args("azworkspace-vmp-from", &[("price", Arg::from(price.as_str())), ("currency", Arg::from(currency.as_str()))])));
-    }
-    if let (true, Some(provider)) = (line.can_order(), line.provider) {
-        let label = if line.order == OrderWay::Api { "azworkspace-vmp-see-offers" } else { "azworkspace-vmp-guided-open" };
-        rows.push(controls(vec![primary(app, label, &format!("workspace-order-pick-{id}"), act(VmAct::Provider(provider)))]));
-    }
-    card(&format!("workspace-order-provider-{id}"), rows)
-}
-
-fn providers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let mut rows = vec![heading(&t_args("azworkspace-vmp-list-title", &[("role", Arg::from(t(ws.vm.role.key()).as_str()))]))];
-    rows.extend(list::lines_measured(ws.vm.role, &ws.vm.offers, &|entry| crate::ws_vm_measured::probe_of(ws, entry)).iter().map(|line| provider_card(ws, app, line)));
-    rows
-}
-
-// ---- the offers of one provider ----
-
-/// The memory in gigabytes, as a short number.
-fn gigabytes(megabytes: u32) -> String {
-    if megabytes.is_multiple_of(1024) {
-        (megabytes / 1024).to_string()
-    } else {
-        format!("{:.1}", f64::from(megabytes) / 1024.0)
-    }
-}
-
-fn size_words(offer: &Offer) -> String {
-    let ram = gigabytes(offer.size.memory_mb);
-    t_args(
-        "azworkspace-vmp-size",
-        &[("cpus", Arg::from(offer.size.cpus)), ("ram", Arg::from(ram.as_str())), ("disk", Arg::from(offer.size.disk_gb))],
+    let facts = pieces::column("gap: 4px; flex-grow: 1; min-width: 0px;", vec![plain(&size_of(&vendor.plan)), places(vendor), lights]);
+    card(
+        &format!("workspace-vendor-{}", vendor.id),
+        vec![head, pieces::flex_row("gap: 12px; align-items: flex-end; flex-wrap: wrap; min-width: 0px;", vec![facts, open_button(app, vendor)])],
     )
 }
 
-fn badge_words(badge: Badge) -> Dom {
-    match badge {
-        Badge::Cheapest => tag(&t("azworkspace-vmp-badge-cheapest"), GREEN),
-        Badge::Recommended => tag(&t("azworkspace-vmp-badge-recommended"), GREEN),
-        Badge::OutOfStock => tag(&t("azworkspace-vm-stock-out"), GREY),
-        Badge::NoMail => tag(&t("azworkspace-vmp-badge-no-mail"), YELLOW),
+// ---- 2: at the vendor ----
+
+/// The name of the system, as a person looks for it on the page.
+const fn system_name(system: System) -> &'static str {
+    match system {
+        System::Choose(name) | System::Comes(name) => name,
     }
 }
 
-fn offer_row(app: &RefAny, row: &Row, index: usize) -> Dom {
-    let offer = &row.offer;
-    let price = offer.price.monthly.to_string();
-    let price = t_args("azworkspace-vmp-price-month", &[("price", Arg::from(price.as_str())), ("currency", Arg::from(offer.price.currency.as_str()))]);
-    let tax = match offer.price.tax {
-        Tax::Excluded => "azworkspace-vm-tax-excluded",
-        Tax::Included => "azworkspace-vm-tax-included",
-        Tax::Unknown => "azworkspace-vm-tax-unknown",
-    };
-    let mut lines = vec![
-        pieces::flex_row(
-            "gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0px;",
-            std::iter::once(pieces::block("font-weight: bold; font-size: 14px;", pieces::text(offer.region.place()))).chain(row.badges.iter().map(|b| badge_words(*b))).collect(),
-        ),
-        plain(&size_words(offer)),
-        plain(&price),
-    ];
-    // what is true of every offer of the provider stands once above the list
-    if !row.facts.lines().iter().any(|words| words.key == tax) {
-        lines.push(muted(&t(tax)));
-    }
-    let id = format!("workspace-order-choose-{index}");
-    let go = if offer.stock == azworkspace_core::vm::model::Stock::OutOfStock {
-        idle_button(app, "azworkspace-vmp-choose", &id, act(VmAct::Choose(offer.key())), "azworkspace-vm-stock-out")
-    } else {
-        primary(app, "azworkspace-vmp-choose", &id, act(VmAct::Choose(offer.key())))
-    };
-    let body = pieces::column("gap: 3px; flex-grow: 1; min-width: 0px;", lines);
-    card(&format!("workspace-order-offer-{index}"), vec![pieces::flex_row("gap: 12px; align-items: flex-start; flex-wrap: wrap; min-width: 0px;", vec![body, go])])
+/// The steps on the page of the vendor, with the names the page has.
+fn steps_of(vendor: &Vendor) -> Vec<String> {
+    let args = [("plan", Arg::from(vendor.plan.name)), ("system", Arg::from(system_name(vendor.system))), ("button", Arg::from(vendor.button(page_language()))), ("vendor", Arg::from(vendor.name))];
+    vendor.steps.iter().enumerate().map(|(place, step)| format!("{}. {}", place + 1, t_args(step, &args))).collect()
 }
 
-fn offers(ws: &Ws, app: &RefAny, provider: ProviderId) -> Vec<Dom> {
-    let mut rows = vec![controls(vec![back(app)]), heading(&t_args("azworkspace-vmp-offers-title", &[("provider", Arg::from(provider.display()))]))];
-    let kept = if ws.vm.session.as_ref().is_some_and(|(id, _)| *id == provider) { "azworkspace-vmp-token-session" } else { "azworkspace-vmp-token-kept" };
-    rows.push(controls(vec![
-        pieces::block("font-size: 12px; opacity: 0.75;", pieces::text(t(kept))),
-        button(app, "azworkspace-vmp-forget-token", "workspace-order-forget", act(VmAct::TokenForget(provider))),
-        button(app, "azworkspace-vmp-reload", "workspace-order-reload", act(VmAct::Reload)),
-    ]));
-    let wish = Wish { providers: vec![provider], ..ws.vm.wish.clone() };
-    rows.push(controls(vec![
-        toggle(app, "azworkspace-vmp-hide-out", "workspace-order-hide-out", VmAct::HideOutOfStock(!wish.hide_out_of_stock), wish.hide_out_of_stock),
-        toggle(app, "azworkspace-vmp-europe", "workspace-order-europe", VmAct::Europe(wish.countries.is_empty()), !wish.countries.is_empty()),
-        toggle(app, "azworkspace-vmp-sort-cheapest", "workspace-order-sort-cheapest", VmAct::SortBy(Sort::Cheapest), wish.sort == Sort::Cheapest),
-        toggle(app, "azworkspace-vmp-sort-place", "workspace-order-sort-place", VmAct::SortBy(Sort::Place), wish.sort == Sort::Place),
-    ]));
-    let picked = pick(&ws.vm.offers, &wish);
-    if picked.rows.is_empty() {
-        let words = if ws.running > 0 { "azworkspace-vmp-busy-open" } else { "azworkspace-vmp-no-offers" };
-        rows.push(muted(&t(words)).with_id("workspace-order-no-offers"));
-    }
-    if let Some(first) = picked.rows.first() {
-        let facts = first.facts.lines().iter().map(|words| muted(&say(words))).collect();
-        rows.push(pieces::column("gap: 3px; min-width: 0px;", facts).with_id("workspace-order-facts"));
-    }
-    rows.extend(picked.rows.iter().enumerate().map(|(i, row)| offer_row(app, row, i)));
-    if picked.hidden > 0 {
-        rows.push(muted(&t_args("azworkspace-vmp-hidden", &[("count", Arg::from(picked.hidden))])));
+/// The public key with its copy button, or what stands in its way.
+fn public_key(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
+    let mut rows = vec![heading_help(&t("azworkspace-vendor-key-title"), &t("azworkspace-vendor-key-info"))];
+    match (key_of(ws, place), &ws.vm.key) {
+        (Some(KeyRef { public_line: Some(line), .. }), _) => rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, "")),
+        // a key of the person's own is on the server already
+        (Some(key), _) => rows.push(muted(&named("azworkspace-server-key-kept", "fingerprint", key.fingerprint.as_deref().unwrap_or_default()))),
+        (None, KeyState::Failed(words)) => {
+            rows.push(plain(&say(words)).with_id("workspace-vendor-key-failed"));
+            rows.push(controls(vec![button(app, "azworkspace-try-again", "workspace-vendor-key-again", act(VmAct::MakeKey))]));
+        }
+        (None, KeyState::NotMade | KeyState::Making | KeyState::Ready(_)) => rows.push(muted(&t("azworkspace-vendor-key-wait")).with_id("workspace-vendor-key-wait")),
     }
     rows
 }
 
-// ---- the token ----
-
-fn token(ws: &Ws, app: &RefAny, provider: ProviderId) -> Vec<Dom> {
-    vec![
-        controls(vec![back(app)]),
-        heading(&t_args("azworkspace-vmp-token-title", &[("provider", Arg::from(provider.display()))])),
-        plain(&say(&scope_words(provider))),
-        secret_field(app, Field::VmToken, &ws.drafts.vm_token, "azworkspace-vmp-token-label", "azworkspace-vmp-token-placeholder", "workspace-order-token", "gap: 3px; max-width: 520px;"),
-        controls(vec![primary(app, "azworkspace-vmp-token-go", "workspace-order-token-go", act(VmAct::TokenSave))]),
-    ]
+fn at_vendor(ws: &Ws, app: &RefAny, vendor: &'static Vendor) -> Vec<Dom> {
+    let steps = steps_of(vendor).iter().map(|step| plain(step)).collect();
+    let mut rows = vec![
+        controls(vec![open_button(app, vendor)]),
+        pieces::column("gap: 8px; min-width: 0px;", steps).with_id("workspace-vendor-steps"),
+    ];
+    rows.extend(public_key(ws, app, Place::At(vendor)));
+    rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())));
+    rows
 }
 
-// ---- the orders ----
+/// The key for a server that is there already.
+fn own_key(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let mut rows = public_key(ws, app, Place::Own);
+    rows.push(plain(&t("azworkspace-vmp-own-key-put")));
+    let other = if ws.vm.pasted.is_some() { button(app, "azworkspace-key-make", "workspace-key-make", Act::DropKey) } else { button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet) };
+    rows.push(controls(vec![other]));
+    rows
+}
+
+// ---- 3: the address ----
+
+fn address(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
+    let typed = &ws.vm.typed;
+    let text = |which: VmField, value: &str, label: &str, placeholder: &str, id: &str, css: &str| field(app, Field::Vm(which), value, label, placeholder, id, css);
+    let mut rows = Vec::new();
+    match place {
+        Place::At(vendor) => match vendor.first {
+            FirstWay::Password => rows.push(plain(&named("azworkspace-vendor-mails-password", "vendor", vendor.name)).with_id("workspace-vendor-password")),
+            FirstWay::NotSaid => rows.push(plain(&t("azworkspace-vendor-maybe-password")).with_id("workspace-vendor-password")),
+            FirstWay::Key => {}
+        },
+        Place::Own => rows.extend(crate::ws_mesh_ui::find_part(&ws.mesh_ui, ws.running, app)),
+    }
+    rows.push(text(VmField::Address, &typed.address, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"));
+    rows.push(text(VmField::Name, &typed.name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"));
+    let is_open = ws.vm.more == More::Shown;
+    rows.push(advanced_toggle(app, "workspace-server-advanced", is_open, 0, act(VmAct::More)));
+    if is_open {
+        rows.push(controls(vec![
+            text(VmField::User, &typed.user, "azworkspace-server-user", "azworkspace-server-user-placeholder", "workspace-server-user", "gap: 3px; flex-grow: 1;"),
+            text(VmField::Port, &typed.port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
+        ]));
+    }
+    rows
+}
+
+// ---- 4: the check ----
+
+/// Whether the question about the code of the server stands on the page of the flow, and not in a sheet over it.
+pub(crate) fn asks_code(ws: &Ws) -> bool {
+    let shown = ws.flows.shown() == Some(Flow::Server) && matches!(ws.vm.step, Step::Look(_));
+    match &ws.sheet {
+        Sheet::HostKey { host, port, .. } => shown && added(ws).is_some_and(|server| server.host == *host && server.port == *port),
+        _ => false,
+    }
+}
+
+fn check_rows(app: &RefAny, server: &Server) -> Vec<Dom> {
+    let row = |check: &azworkspace_core::checks::Check| {
+        let id = format!("workspace-server-check-{}", check.id);
+        let fix = check.fix.and_then(|fix| crate::ws_lines::fix_label(fix).map(|label| button(app, label, &format!("{id}-fix"), Act::ServerFix(server.id.clone(), fix))));
+        line_row(&id, check.level, "", &say(&check.words), fix.into_iter().collect())
+    };
+    server.checks.iter().map(row).collect()
+}
+
+fn look(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let Some(server) = added(ws) else {
+        return vec![plain(&t("azworkspace-vmp-server-gone")).with_id("workspace-server-gone")];
+    };
+    let mut rows = vec![heading(&server.name), code(&server.host)];
+    if let (Sheet::HostKey { host, key, changed, .. }, true) = (&ws.sheet, asks_code(ws)) {
+        rows.push(crate::ws_servers::host_key(app, host, &key.fingerprint, *changed));
+        return rows;
+    }
+    rows.extend(check_rows(app, server));
+    if ws.running > 0 {
+        rows.push(muted(&t("azworkspace-busy-server")).with_id("workspace-server-looking"));
+    } else if server.checks.iter().any(|check| check.level == Level::Fail) || server.host_key.is_none() {
+        rows.push(controls(vec![button(app, "azworkspace-try-again", "workspace-server-again", Act::CheckServer(server.id.clone()))]));
+    }
+    rows
+}
+
+fn look_main(ws: &Ws) -> Main {
+    let label = t("azworkspace-vmp-done-button");
+    if asks_code(ws) {
+        return Main::Held { label, why: t("azworkspace-vmp-compare-first") };
+    }
+    if added(ws).is_some() && ws.running > 0 {
+        return Main::Held { label, why: t("azworkspace-busy") };
+    }
+    Main::Go { label, press: press(VmAct::Done) }
+}
+
+// ---- the servers of an earlier version ----
 
 fn state_words(state: VmState) -> &'static str {
     match state {
@@ -265,132 +361,35 @@ fn state_words(state: VmState) -> &'static str {
     }
 }
 
-fn order_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
-    let price = intent.price.to_string();
-    let price = t_args("azworkspace-vmp-price-month", &[("price", Arg::from(price.as_str())), ("currency", Arg::from(intent.currency.as_str()))]);
-    let mut lines = vec![
-        pieces::flex_row(
-            "gap: 8px; align-items: center; flex-wrap: wrap;",
-            vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(intent.provider.display())), tag(&t(state_words(intent.state)), if intent.state.open() { YELLOW } else { GREEN })],
-        ),
-        code(&format!("{}  ({}, {})", intent.name, intent.region, intent.size)),
-        plain(&price),
-    ];
-    if let Some(address) = &intent.ipv4 {
-        lines.push(code(address));
-    }
-    let seq = intent.seq;
-    let mut buttons = Vec::new();
-    if intent.state.open() {
-        if ws.vm.following == Some(seq) {
-            lines.push(muted(&t("azworkspace-vmp-following")));
-        } else {
-            buttons.push(button(app, "azworkspace-vmp-look-again", "workspace-order-look", act(VmAct::Load)));
-        }
-        if intent.server_id.is_none() && ws.vm.following != Some(seq) {
-            lines.push(muted(&t("azworkspace-vmp-dismiss-note")));
-            buttons.push(danger(app, "azworkspace-vmp-dismiss", "workspace-order-dismiss", act(VmAct::Dismiss(seq))));
-        }
-        if let Some(words) = &ws.vm.said {
-            lines.push(muted(&say(words)));
-        }
-    } else if intent.state.bills() {
-        match server_of(ws, intent) {
-            Some(server) => buttons.push(button(app, "azworkspace-vmp-open-server", "workspace-order-open-server", act(VmAct::OpenServer(server.id.clone())))),
-            None if intent.ipv4.is_some() => buttons.push(primary(app, "azworkspace-vmp-set-up", "workspace-order-set-up", act(VmAct::SetUp(seq)))),
-            None => {}
-        }
-    }
-    // a server costs money until it is ended at its provider, whatever its state here
-    buttons.extend(crate::ws_vm_delete::end_button(ws, app, intent));
-    if intent.server_id.is_some() && intent.state.bills() && !crate::ws_vm_delete::endable(intent) {
-        let words = t_args("azworkspace-vmp-cancel-at", &[("provider", Arg::from(intent.provider.display()))]);
-        buttons.push(button_text(app, &words, "workspace-order-cancel-at", Act::OpenUrl(intent.provider.console().to_string())));
-    }
-    if !buttons.is_empty() {
-        lines.push(controls(buttons));
-    }
-    card(&format!("workspace-order-made-{seq}"), lines)
-}
-
-/// The orders of the page: every server that may cost money, then the last five that are over.
-pub(crate) fn shown_orders(ws: &Ws) -> Vec<&VmIntent> {
-    let newest = || ws.vm.made.iter().rev();
-    newest().filter(|i| i.state.bills()).chain(newest().filter(|i| !i.state.bills() && i.server_id.is_some()).take(5)).collect()
-}
-
-fn orders(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = Vec::new();
-    if ws.vm.sending {
-        rows.push(card("workspace-order-sending", vec![plain(&t("azworkspace-vmp-order-sending"))]));
-    }
-    let shown = shown_orders(ws);
-    rows.extend(shown.iter().map(|intent| order_row(ws, app, intent)));
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let mut all = vec![heading(&t("azworkspace-vmp-orders-title"))];
-    if open_order(ws).is_some() {
-        all.push(muted(&t("azworkspace-vmp-orders-open")));
-    }
-    all.extend(rows);
-    all
-}
-
-// ---- BuyVM ----
-
-fn plan_row(ws: &Ws, app: &RefAny, plan: &GuidedPlan) -> Dom {
-    let stock = ws.vm.watcher.as_ref().and_then(|w| w.status().plans.into_iter().find(|(_, item)| item.pid == plan.pid)).map(|(_, item)| item.status);
-    let badge = match stock {
-        Some(StockStatus::InStock) => tag(&t("azworkspace-vm-stock-in"), GREEN),
-        Some(StockStatus::OutOfStock) => tag(&t("azworkspace-vm-stock-out"), YELLOW),
-        Some(StockStatus::Unknown) | None => tag(&t("azworkspace-vm-stock-unknown"), GREY),
+fn earlier_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
+    let price = t_args("azworkspace-vmp-price-month", &[("price", Arg::from(intent.price.to_string())), ("currency", Arg::from(intent.currency.as_str()))]);
+    let tint = match intent.state {
+        VmState::Sent | VmState::Pending | VmState::Unknown | VmState::Deleting => YELLOW,
+        VmState::Ready | VmState::Failed | VmState::Dismissed | VmState::Deleted => GREEN,
     };
-    let ram = gigabytes(plan.memory_mb);
-    let size = t_args("azworkspace-vmp-size", &[("cpus", Arg::from(1_u32)), ("ram", Arg::from(ram.as_str())), ("disk", Arg::from(plan.disk_gb))]);
-    let price = t_args("azworkspace-vmp-price-month", &[("price", Arg::from(plan.price_usd)), ("currency", Arg::from("USD"))]);
-    let body = pieces::column("gap: 3px; flex-grow: 1; min-width: 0px;", vec![pieces::flex_row("gap: 8px; align-items: center; flex-wrap: wrap;", vec![plain(&size), badge]), plain(&price)]);
-    let go = primary(app, "azworkspace-vmp-open-shop", &format!("workspace-order-shop-{}", plan.pid), act(VmAct::OpenShop(plan.pid)));
-    card(&format!("workspace-order-plan-{}", plan.pid), vec![pieces::flex_row("gap: 12px; align-items: center; flex-wrap: wrap; min-width: 0px;", vec![body, go])])
+    let head = pieces::flex_row(
+        "gap: 8px; align-items: center; flex-wrap: wrap;",
+        vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(intent.name.as_str())), tag(&t(state_words(intent.state)), tint)],
+    );
+    let place = [Some(intent.provider.display().to_string()), intent.ipv4.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let mut lines = vec![head, plain(&place), plain(&price)];
+    lines.extend(crate::ws_vm_delete::end_button(ws, app, intent).map(|end| controls(vec![end])));
+    card(&format!("workspace-order-made-{}", intent.seq), lines)
 }
 
-fn guided_path(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let mut rows = vec![
-        controls(vec![back(app)]),
-        heading(&t_args("azworkspace-vmp-guided-title", &[("provider", Arg::from(ProviderId::BuyVm.display()))])),
-        heading(&t("azworkspace-vmp-guided-step-place")),
-    ];
-    let places = guided::BUYVM_REGIONS.iter().map(|r| toggle_text(app, &format!("{} ({})", r.city, r.country), &format!("workspace-order-region-{}", r.id), VmAct::Region(r.id.to_string()), ws.vm.region == r.id)).collect();
-    rows.push(controls(places));
-    rows.push(heading(&t("azworkspace-vmp-guided-step-key")));
-    match ws.vm.key.as_ref().and_then(|p| p.key.public_line.clone()) {
-        Some(line) => {
-            rows.push(code(&line).with_id("workspace-order-public-key"));
-            rows.push(controls(vec![button(app, "azworkspace-vmp-copy-key", "workspace-order-copy-key", Act::CopyText(line))]));
-        }
-        None => rows.push(muted(&t("azworkspace-vmp-guided-key-wait"))),
-    }
-    rows.push(heading(&t("azworkspace-vmp-guided-step-order")));
-    rows.push(muted(&t("azworkspace-vmp-guided-key-paste")));
-    rows.extend(guided::BUYVM_PLANS.iter().filter(|p| p.region == ws.vm.region).map(|plan| plan_row(ws, app, plan)));
-    rows.push(heading(&t("azworkspace-vmp-guided-step-address")));
-    rows.push(field(app, Field::VmAddress, &ws.drafts.vm_address, "azworkspace-vmp-address-label", "azworkspace-vmp-address-placeholder", "workspace-order-address", "gap: 3px; max-width: 360px;"));
-    rows.push(controls(vec![primary(app, "azworkspace-vmp-address-go", "workspace-order-address-go", act(VmAct::Paste))]));
-    rows.push(heading_help(&t("azworkspace-vmp-guided-step-watch"), &t("azworkspace-vmp-watch-info")));
-    rows.push(controls(vec![toggle(app, "azworkspace-vmp-watch", "workspace-order-watch", VmAct::Watch(!ws.vm.watching), ws.vm.watching)]));
-    if let Some(words) = &ws.vm.watch_said {
-        rows.push(muted(&say(words)));
-    }
-    rows
+/// The servers that an earlier version ordered, that may cost money and that no row of the page of the servers stands for, the newest
+/// first. The others have the button on their row.
+pub(crate) fn shown_orders(ws: &Ws) -> Vec<&VmIntent> {
+    ws.vm.made.iter().rev().filter(|intent| intent.state.bills() && server_of(ws, intent).is_none()).collect()
 }
 
-/// A button with words already made that is pressed or not.
-fn toggle_text(app: &RefAny, text: &str, id: &str, press: VmAct, on: bool) -> Dom {
-    if on {
-        crate::ws_look::primary_text(app, text, id, act(press))
-    } else {
-        button_text(app, text, id, act(press))
+/// Their cards, for the page of the servers.
+pub(crate) fn earlier(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let rows: Vec<Dom> = shown_orders(ws).into_iter().map(|intent| earlier_row(ws, app, intent)).collect();
+    if rows.is_empty() {
+        return rows;
     }
+    std::iter::once(heading_help(&t("azworkspace-vmp-orders-title"), &t("azworkspace-vmp-orders-info"))).chain(rows).collect()
 }
 
 #[cfg(test)]

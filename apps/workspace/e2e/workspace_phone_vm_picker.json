@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_vm_picker",
-    "description": "Get a server, the last tab of the Servers section, on the phone's layout (Pixel 8, 412 x 915, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as bottom sheets. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.",
+    "description": "Add server on the phone's layout (Pixel 8, 412 x 915, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.",
     "only_on": [
       "linux",
       "windows",
@@ -70,81 +70,78 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-order"
+        "selector": "#workspace-flow-server"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-role-mail"
+        "selector": "#workspace-vendor-own"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-role-pages"
+        "selector": "#workspace-vendor-role"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-role-runner"
+        "selector": "#workspace-vendor-sort"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-provider-hetzner"
+        "selector": "#workspace-vendor-you-pay"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-help-hetzner-in"
+        "selector": "#workspace-vendor-read-on"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-help-hetzner-out"
+        "selector": "#workspace-vendor-open-buyvm"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-pick-hetzner"
+        "selector": "#workspace-vendor-open-digitalocean"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-pick-buyvm"
+        "selector": "#workspace-vendor-open-hetzner"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-provider-scaleway"
+        "selector": "#workspace-vendor-open-linode"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-pick-scaleway"
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-open-netcup"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-sending"
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-open-vultr"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-back"
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-help-hetzner-in"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Purpose"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-help-hetzner-out"
       },
       {
         "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.view",
-        "equals": "order"
+        "path": "result.flow",
+        "equals": "server"
       },
       {
-        "op": "assert_response",
-        "path": "result.section",
-        "equals": "servers"
+        "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
         "path": "result.order_step",
-        "equals": "list"
+        "equals": "vendors"
+      },
+      {
+        "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
@@ -152,18 +149,16 @@
         "equals": "mail"
       },
       {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
+        "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
+        "path": "result.order_sort",
+        "equals": "price"
       },
       {
         "op": "print",
-        "text": "SHOT Get a server for mail: every provider with its two lights (a word, a shape and a question mark each), how it is ordered, and what is in stock"
+        "text": "SHOT Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page"
       },
       {
         "op": "take_screenshot"
@@ -187,39 +182,10 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-order"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-provider-hetzner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-help-hetzner-in"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-help-hetzner-out"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-sending"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Purpose"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "selector": "#workspace-vendor-open-hetzner"
       },
       {
         "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_step",
-        "equals": "list"
       },
       {
         "op": "assert_response",
@@ -227,25 +193,15 @@
         "equals": "pages"
       },
       {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
         "op": "print",
-        "text": "SHOT The same list for a Pages server: the lights now look at the web ports, so they can differ"
+        "text": "SHOT The same list for a web server: the lights look at the web ports"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "order-offers"
+        "name": "order-vendor"
       },
       {
         "op": "wait_frame"
@@ -262,55 +218,27 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-back"
+        "selector": "#workspace-vendor-open-hetzner"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-forget"
+        "selector": "#workspace-vendor-steps"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-reload"
+        "selector": "#workspace-key-copy"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-hide-out"
+        "selector": "#workspace-flow-cancel"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-europe"
+        "selector": "#workspace-flow-back"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-order-sort-cheapest"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-sort-place"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-choose-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-offer-0"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-no-offers"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-sending"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The token is in the keychain of this computer."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "azworkspace_state"
@@ -318,158 +246,379 @@
       {
         "op": "assert_response",
         "path": "result.order_step",
-        "equals": "offers"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
-        "op": "print",
-        "text": "SHOT The offers of one provider: place, size, price and tax, the facts of the row, and a Choose button; nothing is ordered by it"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "order-token"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-token"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-token-go"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-back"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-choose-0"
+        "equals": "make"
       },
       {
         "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.order_step",
-        "equals": "token"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
-        "op": "print",
-        "text": "SHOT The token step: how to make a token at the provider, one field that hides what is typed, and where the token is kept"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "order-guided"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-region-new-york"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-public-key"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-copy-key"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-address"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-address-go"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-watch"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-back"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-sending"
+        "path": "result.order_place",
+        "equals": "hetzner"
       },
       {
         "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_step",
-        "equals": "guided"
       },
       {
         "op": "assert_response",
         "path": "result.order_key",
-        "equals": true
+        "equals": "ready"
+      },
+      {
+        "op": "print",
+        "text": "SHOT What to do on the page of Hetzner, in four steps, and the public key with its copy button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-vendor-mails-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-steps"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-copy"
+      },
+      {
+        "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
+        "path": "result.order_place",
+        "equals": "netcup"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The steps at netcup, which sends the address and a password by e-mail"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-own"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-paste"
+      },
+      {
+        "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.phone",
+        "path": "result.order_step",
+        "equals": "make"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_place",
+        "equals": "own"
+      },
+      {
+        "op": "print",
+        "text": "SHOT An existing server: the public key for it, and the way to use a key of its owner"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-address"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-host"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-advanced"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-vendor-password"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "address"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_key",
+        "equals": "ready"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The address of the server from the page of the provider, and its name"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-address-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-host"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-vendor-password"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same page for a server that comes with a root password: the app asks for it once"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-check"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-hostkey"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-hostkey-yes"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-hostkey-no"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "host-key"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "check"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_added",
         "equals": true
       },
       {
         "op": "print",
-        "text": "SHOT BuyVM, in five steps: choose the place, copy the public key, order on its page, paste the address, and watch the stock if you like"
+        "text": "SHOT The fingerprint of the new server, to compare with the one at the provider"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-hostkey"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "check"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The server is confirmed and looked at: one line for each check, and Done"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "order-earlier"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-order-made-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-order-end-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".offers-workspace-order-end-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_made",
+        "equals": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT Servers that an earlier version ordered: one on its row in the list, one that is in no list"
       },
       {
         "op": "take_screenshot"
@@ -496,10 +645,6 @@
         "selector": "#workspace-sheet-close"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-page-order"
-      },
-      {
         "op": "azworkspace_state"
       },
       {
@@ -508,25 +653,15 @@
         "equals": "order-light"
       },
       {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
         "op": "print",
-        "text": "SHOT What the outgoing light of a provider rests on: the word, why, each path with whether it is sure, and where the facts come from"
+        "text": "SHOT What the outgoing light of a provider rests on: the word, why, each port, and where the facts come from"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "sheet-order-confirm"
+        "name": "sheet-order-end"
       },
       {
         "op": "wait_frame"
@@ -543,43 +678,67 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-confirm-provider"
+        "selector": "#workspace-order-end-name"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-confirm-place"
+        "selector": "#workspace-order-end-go"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-confirm-size"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-confirm-system"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-confirm-price"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-confirm"
+        "selector": "#workspace-order-end-console"
       },
       {
         "op": "assert_exists",
         "selector": "#workspace-sheet-cancel"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-sheet-notice"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Deleting the server at your provider ends the bill."
+        "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "contains": "\"found\":true"
+        "path": "result.sheet",
+        "equals": "order-end"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Delete server: what is on it, what it costs, its name to type, and one red button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-order-end-by-hand"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-order-end-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-order-end-gone"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-order-end-console"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-order-end-go"
       },
       {
         "op": "azworkspace_state"
@@ -587,33 +746,18 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "order-confirm"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_sending",
-        "equals": false
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
+        "equals": "order-end"
       },
       {
         "op": "print",
-        "text": "SHOT The confirmation: provider, place, size, system, price, currency and period in words of their own, your limits, and one button with the price on it"
+        "text": "SHOT Delete server where only the person can: the page of the provider to open, and the word that the server is gone"
       },
       {
         "op": "take_screenshot"
       },
       {
-        "op": "azworkspace_scene",
-        "name": "sheet-order-price-changed"
+        "op": "set_mode",
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -629,49 +773,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-confirm-price"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-confirm"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-sheet-cancel"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-sheet-notice"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "order-confirm"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 0
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
-        "op": "print",
-        "text": "SHOT The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
         "op": "azworkspace_scene",
-        "name": "order-waiting"
+        "name": "order"
       },
       {
         "op": "wait_frame"
@@ -687,66 +790,15 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-order-made-1"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-look"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-dismiss"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-confirm"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-sending"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Waiting for the server. This takes a few minutes."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 1
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_following",
-        "equals": true
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_sending",
-        "equals": false
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
         "op": "print",
-        "text": "SHOT The provider took the order: Azlin only looks, it does not order again, and there is no button that could"
+        "text": "SHOT The list of the providers, dark"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "order-unknown"
+        "name": "order-vendor"
       },
       {
         "op": "wait_frame"
@@ -762,57 +814,15 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-order-made-1"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-look"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-dismiss"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-confirm"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Press this only after you looked at your account and there is no server."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 1
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_following",
-        "equals": false
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
         "op": "print",
-        "text": "SHOT The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you"
+        "text": "SHOT The steps at Hetzner with the public key, dark"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "order-ready"
+        "name": "order-check"
       },
       {
         "op": "wait_frame"
@@ -828,42 +838,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-order-made-1"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-order-open-server"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-set-up"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-order-dismiss"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.order_made",
-        "equals": 1
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "none"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.phone",
-        "equals": true
-      },
-      {
         "op": "print",
-        "text": "SHOT The server is ready and among your servers with the key Azlin made; its host key came with the order, so nothing is asked"
+        "text": "SHOT The fingerprint to compare, dark"
       },
       {
         "op": "take_screenshot"

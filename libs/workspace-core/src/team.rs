@@ -1046,7 +1046,7 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
         let same_place = (&before.host, before.port, &before.user) == (&shared.host, shared.port, &shared.user);
         if !same_place {
             // What was confirmed and seen is about the place that it was, as in [`Workspace::change_server`].
-            (server.host_key, server.kex_rule, server.host_key_from_order) = (None, None, false);
+            (server.host_key, server.kex_rule) = (None, None);
             (server.ipv4, server.checks, server.checked_at) = (None, Vec::new(), 0);
             server.openssh.clear();
             moved.push(id.clone());

@@ -60,10 +60,14 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
 fn a_new_owner_adds_a_server_from_the_guide_with_nothing_filled_in() {
     let (_dir, mut ws) = empty();
     press(&mut ws, Act::Start(Guide::Server));
-    assert!(ws.pending_key.is_some() && ws.sheet == Sheet::AddServer && ws.notice.is_none(), "nobody was asked for a key");
-    type_in(&mut ws, Field::ServerName, "vps1");
-    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
-    press(&mut ws, Act::SubmitServer);
+    assert_eq!(ws.flows.shown(), Some(crate::ws_flow::Flow::Server));
+    press(&mut ws, Act::Vm(VmAct::Own));
+    press(&mut ws, Act::Vm(VmAct::Next));
+    press(&mut ws, Act::Vm(VmAct::Add));
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-vmp-address-empty"));
+    type_in(&mut ws, Field::Vm(VmField::Name), "vps1");
+    type_in(&mut ws, Field::Vm(VmField::Address), "203.0.113.7");
+    press(&mut ws, Act::Vm(VmAct::Add));
     confirm(&mut ws);
     let server = ws.workspace.servers[0].clone();
     assert!(server.host_key.is_some() && (server.port, server.user.as_str()) == (22, "root"));
@@ -102,9 +106,13 @@ fn from_an_empty_window_over_the_update_to_a_connected_page() {
 fn a_question_that_was_left_comes_back_with_check_now() {
     let (_dir, mut ws) = empty();
     press(&mut ws, Act::Start(Guide::Server));
-    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
-    press(&mut ws, Act::SubmitServer);
-    press(&mut ws, Act::CloseSheet);
+    press(&mut ws, Act::Vm(VmAct::Own));
+    press(&mut ws, Act::Vm(VmAct::Next));
+    type_in(&mut ws, Field::Vm(VmField::Address), "203.0.113.7");
+    press(&mut ws, Act::Vm(VmAct::Add));
+    // another page is opened, and the question went with the page
+    press(&mut ws, Act::Open(crate::ws_nav::Section::Servers));
+    assert_eq!(ws.sheet, Sheet::None);
     let id = ws.workspace.servers[0].id.clone();
     assert!(ws.workspace.servers[0].host_key.is_none());
     press(&mut ws, Act::CheckServer(id));
@@ -185,13 +193,12 @@ fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
     let (_dir, mut ws) = empty();
     type_in(&mut ws, Field::KeyText, "a private key");
     type_in(&mut ws, Field::CfToken(KeyFor { domain: "example.org".to_string(), company: Company::Cloudflare }), "a token");
-    type_in(&mut ws, Field::VmToken, "a token");
     ws.connect_ui.token = Some(azworkspace_core::stalwart_plan::Secret::new("t"));
     ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string(), ended: None };
     let flow = ws.connect_ui.flow;
     ws.lock();
     assert_eq!((ws.sheet, ws.pending_key.is_none(), ws.connect_ui.token.is_none()), (Sheet::None, true, true));
-    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token == PastedKey::None && ws.drafts.vm_token.is_empty());
+    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token == PastedKey::None);
     assert!(ws.connect_ui.flow > flow, "an answer of the flow of before goes nowhere");
     assert!(!ws.services.gate.is_open());
 }

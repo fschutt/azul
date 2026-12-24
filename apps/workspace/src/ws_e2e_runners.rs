@@ -52,7 +52,6 @@ static SCENES: &[&str] = &[
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
-    "sheet-add-runner",
 ];
 
 /// Whether `name` is one of them.
@@ -290,12 +289,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, View::Secrets);
             let id = secret(ws, "REGISTRY_TOKEN");
             open(ws, RunnerSheet::RemoveSecret { id });
-        }
-        "sheet-add-runner" => {
-            start(ws, View::Runners);
-            press(ws, Act::Runners(RunnersAct::AddRunner));
-            ws.drafts.server_name = "Build runner 4".to_string();
-            ws.drafts.server_host = "198.51.100.24".to_string();
         }
         other => return Err(format!("no scene named {other} in the Runners section")),
     }

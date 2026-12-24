@@ -25,7 +25,7 @@ impl Ws {
     }
 }
 
-/// What the window does with what the screen asks only for itself: the key store, the form of a server, a server shown.
+/// What the window does with what the screen asks only for itself: the key store, the way to a server, a server shown.
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::KeepShare { page, part } => {
@@ -33,9 +33,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             crate::ws_actions::work_quietly(ws, WsJob::KeepShare { name: share_store_name(&page), part, keyring }, out);
         }
         Out::AddServer(role) => {
-            ws.drafts.server_role = Some(role);
-            crate::ws_actions::open_server_form(ws);
-            crate::ws_actions::make_key(ws, out);
+            crate::ws_vm_picker::open(ws, Some(role), out);
         }
         Out::OpenServer(id) => {
             ws.open_section(Section::Servers);

@@ -86,6 +86,30 @@ pub(crate) fn folders(home: &Path) -> Vec<String> {
     ids
 }
 
+/// The same, with an error when the folder cannot be read: for a caller that must not miss an account.
+///
+/// # Errors
+///
+/// The folder is there and cannot be read.
+pub(crate) fn read_folders(home: &Path) -> std::io::Result<Vec<String>> {
+    let read = match std::fs::read_dir(home.join(FOLDERS)) {
+        Ok(read) => read,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in read {
+        // a name that is no text is no account's id
+        if let Ok(name) = entry?.file_name().into_string() {
+            if account::is_id(&name) {
+                ids.push(name);
+            }
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 /// `keys()` compares the id with the keys: a line that somebody wrote by hand is nobody else's account.
 fn is_sound(known: &Known) -> bool {
     account::is_id(known.id()) && known.account.public.keys().is_ok() && (known.entry == ACCOUNT_KEY_NAME || known.entry == account::own_entry(known.id()))

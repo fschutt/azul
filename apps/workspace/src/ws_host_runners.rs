@@ -21,13 +21,11 @@ impl Ws {
     }
 }
 
-/// What the window does with what the screen asks only for itself: the form that adds a server opens.
+/// What the window does with what the screen asks only for itself: the way to a server opens.
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::AddServer(role) => {
-            ws.drafts.server_role = Some(role);
-            crate::ws_actions::open_server_form(ws);
-            crate::ws_actions::make_key(ws, out);
+            crate::ws_vm_picker::open(ws, Some(role), out);
         }
         Out::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, out),
     }

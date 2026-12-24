@@ -153,7 +153,7 @@ pub(crate) const SAMPLE_CF_TOKEN: &str = "sample-cloudflare-key-0000000000000000
 #[derive(Clone)]
 pub(crate) struct SampleHttp {
     cloudflare: azworkspace_testbeds::net::VirtualNet,
-    /// The hosting companies of "Get a server": four accounts and the shop of BuyVM.
+    /// The companies with servers of an earlier version: four accounts.
     vm: crate::ws_vm_fakes::VmWorld,
     /// The registrars of "Get a domain": a Cloudflare account and an Epik account, and the registry's date for the names a scene taught it.
     buy: crate::ws_buy_fakes::BuyWorld,
@@ -166,8 +166,7 @@ impl Default for SampleHttp {
 }
 
 impl SampleHttp {
-    /// The web of a sample run with the hosting companies of `world`: what the window orders is
-    /// what the scene looks at.
+    /// The web of a sample run with the companies of `world`.
     pub(crate) fn with_world(vm: crate::ws_vm_fakes::VmWorld) -> SampleHttp {
         SampleHttp::with_worlds(vm, crate::ws_buy_fakes::BuyWorld::new())
     }
@@ -422,50 +421,11 @@ pub(crate) struct SampleSsh {
     relay: crate::ws_mail_fakes::RelaySample,
     /// The program and the data the upgrade changes, and the marker it leaves.
     upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
-    /// The host keys of the servers the sample run ordered.
-    host_keys: SampleHostKeys,
     /// What signs in at the mailboxes that are there.
     keys: crate::ws_password_fakes::SampleKeys,
 }
 
-/// The host keys of the servers a sample run ordered: the one the order's cloud-config gave the
-/// server, until the first session replaced it with one the server made. Any other server shows
-/// the one sample key.
-#[derive(Clone, Default)]
-pub(crate) struct SampleHostKeys {
-    world: Option<crate::ws_vm_fakes::VmWorld>,
-    /// The keys the servers made in their first session, by address.
-    made: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
-}
-
-impl std::fmt::Debug for SampleHostKeys {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SampleHostKeys").field("made", &self.made.lock().map(|m| m.len()).unwrap_or_default()).finish_non_exhaustive()
-    }
-}
-
-impl SampleHostKeys {
-    /// The public line the server at `host` shows, when it is one the sample run ordered.
-    fn line(&self, host: &str) -> Option<String> {
-        let made = self.made.lock().ok().and_then(|m| m.get(host).cloned());
-        made.or_else(|| self.world.as_ref().and_then(|w| w.host_key_at(host)))
-    }
-
-    /// The server at `host` makes a new host key: its public line.
-    fn rotate(&self, host: &str) -> Option<String> {
-        let line = azworkspace_core::ssh_keys::generate("").ok()?.public_line;
-        self.made.lock().ok()?.insert(host.to_string(), line.clone());
-        Some(line)
-    }
-}
-
 impl SampleSsh {
-    /// The sample server of a sample run whose orders go to `world`: a server ordered there shows
-    /// the host key of its order.
-    pub(crate) fn with_world(world: crate::ws_vm_fakes::VmWorld) -> SampleSsh {
-        SampleSsh { host_keys: SampleHostKeys { world: Some(world), ..SampleHostKeys::default() }, ..SampleSsh::default() }
-    }
-
     /// A sample server that says `sync` about the copy of mail to the storage.
     pub(crate) fn with_sync(sync: SyncSample) -> SampleSsh {
         SampleSsh { sync, ..SampleSsh::default() }
@@ -508,9 +468,6 @@ const SAMPLE_PROBE: &str = "KERNEL=Linux\nARCH=x86_64\nOS=Debian GNU/Linux 12\nR
 
 impl SshTransport for SampleSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
-        if let Some(line) = self.host_keys.line(host) {
-            return azworkspace_core::vm::cloud_init::host_key_of(host, port, &line);
-        }
         Ok(HostKey {
             line: format!("[{host}]:{port} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM"),
             algorithm: "ssh-ed25519".to_string(),
@@ -522,13 +479,6 @@ impl SshTransport for SampleSsh {
         let said = |stdout: String| Ok(azworkspace_core::ssh::Output { stdout, ..azworkspace_core::ssh::Output::default() });
         if let Some(answer) = self.upgrade.answer(&target.host, script) {
             return answer;
-        }
-        if script == azworkspace_core::vm::cloud_init::ROTATE_SCRIPT {
-            // the first session of an ordered server: it makes its own host key
-            return match self.host_keys.rotate(&target.host) {
-                Some(line) => said(format!("{} {line}\n", azworkspace_core::vm::cloud_init::NEW_HOST_KEY_MARK)),
-                None => Err(Words::new("azworkspace-ssh-host-rotate-failed")),
-            };
         }
         if script.contains("AZ-JMAP=") {
             // the questions and changes of the accounts

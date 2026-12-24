@@ -118,8 +118,7 @@ fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(0), View::Servers);
     assert_eq!(Section::Servers.view_at(1), View::Versions);
     assert_eq!(Section::Servers.view_at(2), View::Activity);
-    assert_eq!(Section::Servers.view_at(3), View::Order);
-    assert_eq!(Section::Servers.view_at(99), View::Order);
+    assert_eq!(Section::Servers.view_at(99), View::Activity);
     assert_eq!(Section::Overview.view_at(5), View::Alerts, "the Overview has three tabs now: Overview, Graphs, Alerts");
 }
 
@@ -149,7 +148,7 @@ fn the_graphs_stand_once() {
     let with_graphs: Vec<Section> = Section::all().filter(|section| section.views().contains(&View::Graphs)).collect();
     assert_eq!(with_graphs, [Section::Overview]);
     assert_eq!(Section::Overview.views(), &[View::Overview, View::Graphs, View::Alerts]);
-    assert_eq!(Section::Servers.views(), &[View::Servers, View::Versions, View::Activity, View::Order]);
+    assert_eq!(Section::Servers.views(), &[View::Servers, View::Versions, View::Activity]);
     assert_eq!(Section::Domains.views(), &[View::Domains, View::Names]);
     assert_eq!(Section::Mail.views()[..4], [View::Mail, View::Mailboxes, View::Health, View::Sync]);
     assert_eq!(Section::Updates.views(), &[View::Updates, View::Apps, View::Channel, View::Fleet]);

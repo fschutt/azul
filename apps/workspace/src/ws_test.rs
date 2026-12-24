@@ -33,7 +33,7 @@ fn an_unfinished_workspace_opens_on_the_overview_and_keeps_its_resume_page() {
 fn opening_a_section_goes_to_its_first_tab_and_lets_go_of_the_sheet_and_the_setup() {
     let mut ws = window_on(Workspace::default());
     ws.onboarding_open = true;
-    ws.sheet = Sheet::AddServer;
+    ws.sheet = Sheet::Key;
     ws.tab = 2;
     ws.open_section(Section::Domains);
     assert_eq!(ws.section, Section::Domains);
@@ -153,14 +153,13 @@ fn closed_window() -> (Ws, std::sync::Arc<azul_storage::keyring::CountingKeyring
 #[test]
 fn nothing_the_timer_asks_for_waits_on_a_page_that_needs_the_keys_until_the_person_reads_them() {
     let (mut ws, counting) = closed_window();
-    // The Stores tab, the order page, the buy cards and the first look of a purchase that is open.
+    // The Stores tab, the servers, the buy cards and the first look of a purchase that is open.
     ws.open_section(Section::Runners);
     ws.tab = crate::ws_monitor::tab_of(Section::Runners, View::Stores).expect("the Stores tab");
     assert_eq!(crate::ws_secrets::due(&ws, 0), None, "the first look of the stores waits");
     assert!(ws.waits_for_keys(), "the page says so");
     ws.open_section(Section::Servers);
-    ws.tab = crate::ws_monitor::tab_of(Section::Servers, View::Order).expect("the order tab");
-    assert_eq!(crate::ws_vm_picker::due(&ws, 0), None, "the journal's look of the order page waits");
+    assert_eq!(crate::ws_vm_picker::due(&ws), None, "the look at the servers of an earlier version waits");
     ws.open_section(Section::Overview);
     assert_eq!(crate::ws_buy::due(&ws, 1_000_000), None, "the buy journals' first look waits");
     assert_eq!(counting.operations(), 0, "nothing reached the keyring");

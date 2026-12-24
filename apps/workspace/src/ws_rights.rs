@@ -9,7 +9,7 @@
 //! This is what the window offers. It holds nobody who changes the program: what holds then is a key (the control key of the pages, the owner key
 //! of the runners, a token, an SSH login).
 
-use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words};
+use azworkspace_core::{admin_model::Action, words::Words};
 
 use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_login, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
@@ -67,7 +67,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         // the names, the servers, and the first setup, which makes both
         // the check may read the token of the company that this computer keeps
         Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
-        Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) | Act::PickServerRole(_) => servers(ANY),
+        Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) => servers(ANY),
         Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) => servers(ANY),
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
         Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::Choose(_) | Act::QuickAddress | Act::PickAnswer(_) | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
@@ -170,11 +170,10 @@ fn team(act: &TeamAct) -> Need {
 
 fn vm(act: &VmAct) -> Need {
     match act {
-        // BuyVM has no list of offers: its page makes the key of the server at once
-        VmAct::Order(_) | VmAct::TokenSave | VmAct::TokenForget(_) | VmAct::SetUp(_) | VmAct::Dismiss(_) | VmAct::Paste | VmAct::Provider(ProviderId::BuyVm) => servers("azworkspace-vmp-not-allowed"),
+        // the key of the server is made with the first two
+        VmAct::Open(_) | VmAct::Own | VmAct::MakeKey | VmAct::Add => servers("azworkspace-vmp-not-allowed"),
         VmAct::AskEnd(_) | VmAct::End(_) | VmAct::Gone(_) => servers("azworkspace-vmp-end-not-allowed"),
-        VmAct::Load | VmAct::Role(_) | VmAct::Provider(_) | VmAct::Back | VmAct::Reload | VmAct::HideOutOfStock(_) | VmAct::SortBy(_) | VmAct::Europe(_) | VmAct::Choose(_) | VmAct::Cancel => Need::Person,
-        VmAct::Light { .. } | VmAct::OpenServer(_) | VmAct::Region(_) | VmAct::OpenShop(_) | VmAct::Watch(_) | VmAct::WatchTick => Need::Person,
+        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
     }
 }
 

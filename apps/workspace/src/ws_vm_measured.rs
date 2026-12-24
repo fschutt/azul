@@ -1,4 +1,4 @@
-//! What the lights of "Get a server" know from the servers of this workspace: a path that was tried on a server counts more than the word of
+//! What the lights of "Add server" know from the servers of this workspace: a path that was tried on a server counts more than the word of
 //! its company. The ports of a server come from its last check, port 25 to the outside from the look of the Sending tab.
 
 use azworkspace_core::{

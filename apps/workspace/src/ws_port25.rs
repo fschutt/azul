@@ -668,7 +668,7 @@ pub(crate) fn state_json(ws: &Ws) -> serde_json::Value {
             KeyView::Unknown => "unknown",
             KeyView::Missing => "missing",
             KeyView::Found(Source::Ticket) => "ticket",
-            KeyView::Found(Source::Order) => "order",
+            KeyView::Found(Source::Servers) => "servers",
         },
         "step": match &ui.step {
             Step::Looking => "looking",
@@ -858,7 +858,7 @@ fn key_form(ws: &Ws, app: &RefAny, entry: &'static Unblock) -> Vec<Dom> {
     ];
     if let Some(api) = entry.ticket_api.value {
         out.push(muted(&t_args("azworkspace-port25-key-scope", &[("scope", Arg::from(api.scope))])).with_id("workspace-ticket-scope"));
-        if api.wider_than_order_scope {
+        if api.own_key {
             out.push(muted(&t("azworkspace-port25-key-wider")));
         }
     }
@@ -891,10 +891,10 @@ fn preview(ws: &Ws, app: &RefAny, entry: &'static Unblock, ticket: &Ticket, sour
     }
     out.push(muted(&t(match source {
         Source::Ticket => "azworkspace-port25-key-from-ticket",
-        Source::Order => "azworkspace-port25-key-from-order",
+        Source::Servers => "azworkspace-port25-key-from-servers",
     })).with_id("workspace-ticket-key-source"));
     out.push(muted(&t_args("azworkspace-port25-key-scope", &[("scope", Arg::from(shown.scope))])));
-    if shown.wider_than_order_scope {
+    if shown.own_key {
         out.push(muted(&t("azworkspace-port25-key-wider")));
     }
     let again = saved_for(ws).sent.as_ref().is_some_and(|s| s.provider == entry.id);

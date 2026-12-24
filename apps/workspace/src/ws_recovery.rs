@@ -219,7 +219,7 @@ fn names(workspace: &Workspace) -> Vec<(String, String)> {
     names.extend(workspace.domains.iter().flat_map(|domain| [azworkspace_core::connect::zone_token_entry(&domain.name), azworkspace_core::mail_relay::secret_entry(&domain.name)]).map(shared));
     names.extend(azworkspace_core::providers::ALL_PROVIDERS.map(|provider| shared(provider.entry_name())));
     names.extend([crate::ws_move_dns::KEY_ENTRY, crate::ws_buy_jobs::CLOUDFLARE_ENTRY, azworkspace_core::cloudflare_signin::LOGIN_ENTRY].map(|name| shared(name.to_string())));
-    names.extend(azworkspace_core::vm::model::API_PROVIDERS.map(|provider| shared(azworkspace_core::vm::token::entry_name(provider))));
+    names.extend(azworkspace_core::vm::model::PROVIDERS.map(|provider| shared(azworkspace_core::vm::token::entry_name(provider))));
     names.extend(azworkspace_core::vm::unblock::TABLE.iter().map(|entry| shared(azworkspace_core::port25_ticket::entry_name(entry))));
     names.sort();
     names.dedup();

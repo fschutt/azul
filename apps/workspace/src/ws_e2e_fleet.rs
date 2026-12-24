@@ -14,6 +14,7 @@ use crate::{
     ws_fleet::FleetAct,
     ws_newsite::{NewAct, NewField, Pick},
     ws_openfile::FileAct,
+    ws_vm_picker::{VmAct, VmField},
 };
 
 /// The scenes this file makes.
@@ -177,15 +178,18 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
             // a folder of its own: a server that another scene confirmed is known there
             ws.dir = ws.dir.join(format!("{name}-{:x}", azul_storage::ids::random_seed()));
             ws.workspace.who = azworkspace_core::who::Who::Builder;
-            // the app makes the key of the server by itself
             press(ws, Act::Start(crate::ws_guide::Step::Server));
+            // the app makes the key of the server by itself
+            press(ws, Act::Vm(VmAct::Own));
             if name != "first-key" {
-                ws.keep_draft(&Field::ServerName, "vps1");
-                ws.keep_draft(&Field::ServerHost, "203.0.113.7");
-                press(ws, Act::SubmitServer);
+                press(ws, Act::Vm(VmAct::Next));
+                ws.keep_draft(&Field::Vm(VmField::Name), "vps1");
+                ws.keep_draft(&Field::Vm(VmField::Address), "203.0.113.7");
+                press(ws, Act::Vm(VmAct::Add));
             }
             if name == "first-server" {
                 press(ws, Act::ConfirmHostKey);
+                press(ws, Act::Vm(VmAct::Done));
             }
         }
         // "Connect" opened on old servers, pressed on new ones with the certificate a person made, and after Replace
