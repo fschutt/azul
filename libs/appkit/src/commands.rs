@@ -20,15 +20,15 @@
 use azul::{
     callbacks::{ActionSheetOnEventCallbackType, ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, SegmentedOnChangeCallbackType, SwitchOnToggleCallbackType},
     dom::{DomId, DomNodeId, IdOrClass},
-    menu::{Menu, MenuItem, MenuItemState, MenuPopupPosition, StringMenuItem},
-    option::OptionRefAny,
+    menu::{Menu, MenuItem, MenuItemIcon, MenuItemState, MenuPopupPosition, StringMenuItem},
+    option::{OptionMenuItemIcon, OptionRefAny},
     prelude::*,
     str::String as AzString,
     vec::StringVec,
     widgets::{ActionSheet, ActionSheetEvent, ActionSheetEventKind, ActionSheetItem, Button, ButtonType, DropDown, FormFactor, Segmented, SegmentedState, Switch, SwitchState, Tooltip},
 };
 
-pub use crate::commands_rules::{picker_for, Command, Commands, Held, Picker, Row, Weight};
+pub use crate::commands_rules::{picker_for, Command, Commands, Group, Held, Mark, Picker, Row, Weight};
 use crate::l10n::{label, t_args, t_label, Arg};
 
 /// The icon of the button that opens the menu.
@@ -140,6 +140,7 @@ fn menu_of<H: CommandHost>(app: &RefAny, rows: &[Row<'_, H::Act>]) -> Menu {
         .map(|row| match row {
             Row::Line => MenuItem::Separator,
             Row::Command(_, command) => MenuItem::String(entry::<H>(app, command)),
+            Row::Group(group) => MenuItem::String(StringMenuItem::create(label(&group.label)).with_children(group.commands.iter().map(|command| MenuItem::String(entry::<H>(app, command))).collect::<Vec<MenuItem>>())),
         })
         .collect();
     Menu::create(items)
@@ -147,14 +148,20 @@ fn menu_of<H: CommandHost>(app: &RefAny, rows: &[Row<'_, H::Act>]) -> Menu {
 
 /// The entry of `command`: a menu shows no tooltip, so a held one has its reason behind its words.
 fn entry<H: CommandHost>(app: &RefAny, command: &Command<H::Act>) -> StringMenuItem {
-    match held::<H>(app, command) {
+    let mut item = match held::<H>(app, command) {
         Held::No => StringMenuItem::create(label(&command.label)).with_callback(run_ref::<H>(app, command.act.clone()), on_run::<H>),
         Held::Because(why) => {
             let mut item = StringMenuItem::create(s(&format!("{} ({})", t_label(&command.label), t_label(&why).trim_end_matches('.'))));
             item.menu_item_state = MenuItemState::Greyed;
             item
         }
+    };
+    match command.mark {
+        Mark::Chosen => item.icon = OptionMenuItemIcon::Some(MenuItemIcon::Checkbox(true)),
+        Mark::Open => item.icon = OptionMenuItemIcon::Some(MenuItemIcon::Checkbox(false)),
+        Mark::None => {}
     }
+    item
 }
 
 /// The data of the "..." and of a row that takes a long press; also what [`choose`] reads.
@@ -257,6 +264,16 @@ fn more_button<H: CommandHost>(app: &RefAny, list: &Commands<H::Act>, by: Opened
     Tooltip::create(for_a_finger::<H>(app, button), words).dom()
 }
 
+/// The name of what is chosen out of many (a dashboard, a project) as a button; it opens the whole list, in which the chosen one has a
+/// check mark. What can be done with the chosen one stands below the others.
+#[must_use]
+pub fn picker<H: CommandHost>(app: &RefAny, chosen: &str, list: &Commands<H::Act>) -> Dom {
+    let mut button = Button::create(label(chosen)).with_trailing_icon(s("arrow_drop_down"));
+    button.alt = s(&format!("{}: {}", t_label(list.about()), t_label(chosen)));
+    let button = button.with_on_click(list_ref::<H>(app, list, OpenedBy::Thing), on_more::<H> as ButtonOnClickCallbackType).dom().with_id(s(&list.more_id()));
+    named_box(&list.box_id(), list.all().map(|(_, command)| command.id.clone()), list_ref::<H>(app, list, OpenedBy::Thing), vec![for_a_finger::<H>(app, button)])
+}
+
 /// `dom` at least as large as a finger, on a phone.
 fn for_a_finger<H: CommandHost>(app: &RefAny, dom: Dom) -> Dom {
     if is_phone::<H>(app) {
@@ -307,20 +324,38 @@ pub fn on<H: CommandHost>(dom: Dom, app: &RefAny, list: &Commands<H::Act>) -> Do
 pub fn sheet<H: CommandHost>(host: &H, app: &RefAny) -> Option<Dom> {
     let opened = host.opened()?;
     let rows = opened.by.rows(&opened.list);
+    let entries = flat(&rows);
     let mut sheet = ActionSheet::create()
         .with_form(FormFactor::Phone)
         .with_open(true)
-        .with_title(s(opened.list.about()), s(""))
+        .with_title(label(opened.list.about()), s(""))
         .with_on_event(app.clone(), on_sheet::<H> as ActionSheetOnEventCallbackType);
-    for (tag, row) in rows.iter().enumerate() {
-        let Row::Command(weight, command) = row else { continue };
-        let mut item = ActionSheetItem::create(label(&command.label), s(command.icon), tag).with_danger(*weight == Weight::Danger);
+    for (tag, (weight, group, command)) in entries.iter().enumerate() {
+        // a sheet has no menu in a menu: the choice says its name before each of the few
+        let words = group.map_or_else(|| t_label(&command.label), |group| format!("{}: {}", t_label(&group.label), t_label(&command.label)));
+        let icon = match command.mark {
+            Mark::Chosen => "check",
+            Mark::Open if group.is_some() => "",
+            Mark::Open | Mark::None => command.icon,
+        };
+        let mut item = ActionSheetItem::create(s(&words), s(icon), tag).with_danger(*weight == Weight::Danger);
         if let Held::Because(why) = held::<H>(app, command) {
             item = item.with_disabled_reason(label(&why));
         }
         sheet = sheet.with_item(item);
     }
     Some(sheet.dom())
+}
+
+/// The commands of `rows` one after the other, each with the choice that it belongs to.
+fn flat<'a, A>(rows: &'a [Row<'a, A>]) -> Vec<(Weight, Option<&'a Group<A>>, &'a Command<A>)> {
+    rows.iter()
+        .flat_map(|row| match row {
+            Row::Command(weight, command) => vec![(*weight, None, *command)],
+            Row::Group(group) => group.commands.iter().map(|command| (Weight::Usual, Some(*group), command)).collect(),
+            Row::Line => Vec::new(),
+        })
+        .collect()
 }
 
 /// A row of the sheet was chosen, or the sheet was put away: it closes, and the command runs.
@@ -333,10 +368,7 @@ extern "C" fn on_sheet<H: CommandHost>(mut data: RefAny, mut info: CallbackInfo,
         host.set_opened(None);
         match event.kind {
             ActionSheetEventKind::Dismissed => None,
-            ActionSheetEventKind::ItemChosen => opened.and_then(|opened| match opened.by.rows(&opened.list).get(event.tag) {
-                Some(Row::Command(_, command)) => Some(command.act.clone()),
-                Some(Row::Line) | None => None,
-            }),
+            ActionSheetEventKind::ItemChosen => opened.and_then(|opened| flat(&opened.by.rows(&opened.list)).get(event.tag).map(|(_, _, command)| command.act.clone())),
         }
     };
     match chosen {

@@ -314,6 +314,8 @@ pub(crate) fn state(ws: &Ws) -> serde_json::Value {
         "rules": m.engine.rules.len(),
         "gaps": m.engine.all_gaps().len(),
         "editor": m.editor.is_some(),
+        "arranging": m.arranging == crate::ws_monitor::Arranging::On,
+        "own": open_dashboard(ws).is_some_and(|dashboard| !dashboard.shipped),
         "export": m.export.is_some(),
         "import": m.import.is_some(),
         "kept": m.engine.is_kept(),

@@ -1,13 +1,19 @@
 //! One list of commands: what is a button, what is behind the "...", what the context menu holds, and how a choice is drawn.
 
-use super::{picker_for, Command, Commands, Held, Picker, Row, Weight, MOST_SEGMENTS, SEGMENT_LETTERS_PHONE};
+use super::{picker_for, Command, Commands, Held, Mark, Picker, Row, Weight, MOST_SEGMENTS, SEGMENT_LETTERS_PHONE};
 
 fn command(id: &str) -> Command<u8> {
     Command::new(id, id, "edit", 0)
 }
 
 fn names(rows: &[Row<'_, u8>]) -> Vec<String> {
-    rows.iter().map(|row| if let Row::Command(_, command) = row { command.id.clone() } else { String::from("---") }).collect()
+    rows.iter()
+        .map(|row| match row {
+            Row::Command(_, command) => command.id.clone(),
+            Row::Group(group) => format!("{} >", group.label),
+            Row::Line => String::from("---"),
+        })
+        .collect()
 }
 
 fn server() -> Commands<u8> {
@@ -81,6 +87,15 @@ fn danger_comes_last_whatever_the_order() {
     let list = Commands::of("a", "A").danger(command("remove")).with(command("open")).main(command("check"));
     let weights: Vec<Weight> = list.all().map(|(weight, _)| weight).collect();
     assert_eq!(weights, [Weight::Main, Weight::Usual, Weight::Danger]);
+}
+
+#[test]
+fn the_parts_of_a_menu_have_one_line_between_them_and_none_at_the_ends() {
+    let list = Commands::of("a", "A").line().with(command("one")).line().line().with(command("two")).line().group("every", vec![command("ten").marked(true), command("never").marked(false)]).danger(command("remove"));
+    assert_eq!(names(&list.whole_menu()), ["one", "---", "two", "---", "every >", "---", "remove"]);
+    assert!(list.find("never").is_some(), "what is in the choice is a command too");
+    assert!(Commands::of("a", "A").with(command("one")).group("every", vec![command("ten")]).button().is_none(), "with a choice the one command is behind the dots");
+    assert_eq!((command("a").mark, command("a").marked(true).mark, command("a").marked(false).mark), (Mark::None, Mark::Chosen, Mark::Open));
 }
 
 #[test]

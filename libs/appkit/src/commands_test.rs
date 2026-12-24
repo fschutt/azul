@@ -2,7 +2,7 @@
 
 use azul::prelude::*;
 
-use super::{bar, choice, icon_only, offered, on, sheet, switch, Choice, Command, CommandHost, Commands, Held, Opened, OpenedBy, Place};
+use super::{bar, choice, icon_only, offered, on, picker, sheet, switch, Choice, Command, CommandHost, Commands, Held, Opened, OpenedBy, Place};
 
 #[derive(Default)]
 struct Host {
@@ -125,4 +125,22 @@ fn an_icon_alone_says_no_words_and_keeps_its_id() {
     let app = RefAny::new(Host::default());
     let dom = icon_only::<Host>(&app, &Command::new("copy", "Copy", "content_copy", 1));
     assert!(find(&dom, "copy").is_some());
+}
+
+#[test]
+fn a_picker_says_what_is_chosen_and_offers_the_others() {
+    let app = RefAny::new(Host::default());
+    let list = Commands::of("board", "Dashboard")
+        .with(Command::new("board-one", "One", "dashboard", 1).marked(true))
+        .with(Command::new("board-two", "Two", "dashboard", 2).marked(false))
+        .line()
+        .with(Command::new("board-new", "New", "add", 3))
+        .group("Every", vec![Command::new("every-10", "10 s", "timer", 4).marked(false), Command::new("every-30", "30 s", "timer", 5).marked(true)]);
+    let dom = picker::<Host>(&app, "One", &list);
+    assert!(texts(&dom).iter().any(|word| word == "One"));
+    assert!(!texts(&dom).iter().any(|word| word == "Two"), "the others are in the menu");
+    assert_eq!(offered(&dom), ["board-one", "board-two", "board-new", "every-10", "every-30"]);
+    let host = Host { phone: true, opened: Some(Opened { list, by: OpenedBy::Thing }), ..Host::default() };
+    let words = texts(&sheet::<Host>(&host, &app).expect("a sheet is open"));
+    assert!(words.iter().any(|word| word == "Every: 30 s"), "a sheet has no menu in a menu: {words:?}");
 }

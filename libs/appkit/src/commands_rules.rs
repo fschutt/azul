@@ -36,6 +36,30 @@ pub enum Weight {
     Danger,
 }
 
+/// Whether a command is one of a few of which one is chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    /// It is no choice.
+    #[default]
+    None,
+    /// It is the one that is chosen now.
+    Chosen,
+    /// It is another one of them.
+    Open,
+}
+
+impl Mark {
+    /// The mark of one of a few.
+    #[must_use]
+    pub const fn of(is_chosen: bool) -> Self {
+        if is_chosen {
+            Self::Chosen
+        } else {
+            Self::Open
+        }
+    }
+}
+
 /// One command of a thing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command<A> {
@@ -49,13 +73,15 @@ pub struct Command<A> {
     pub act: A,
     /// Whether it can be chosen now.
     pub held: Held,
+    /// Whether it is one of a few, and the one that is chosen.
+    pub mark: Mark,
 }
 
 impl<A> Command<A> {
     /// A command that can be chosen.
     #[must_use]
     pub fn new(id: impl Into<String>, label: impl Into<String>, icon: &'static str, act: A) -> Self {
-        Self { id: id.into(), label: label.into(), icon, act, held: Held::No }
+        Self { id: id.into(), label: label.into(), icon, act, held: Held::No, mark: Mark::None }
     }
 
     /// The command, held for `reason` while `holds`. A reason that is there already stays: the first one is the one to mend.
@@ -66,6 +92,22 @@ impl<A> Command<A> {
         }
         self
     }
+
+    /// The command as one of a few: the chosen one has a check mark.
+    #[must_use]
+    pub fn marked(mut self, is_chosen: bool) -> Self {
+        self.mark = Mark::of(is_chosen);
+        self
+    }
+}
+
+/// A choice inside a menu: its name, and the few of which one is chosen. A menu shows it as a menu of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group<A> {
+    /// What is chosen: a key of the resources, or words as they are.
+    pub label: String,
+    /// The few.
+    pub commands: Vec<Command<A>>,
 }
 
 /// One line of a menu.
@@ -73,7 +115,9 @@ impl<A> Command<A> {
 pub enum Row<'a, A> {
     /// A command.
     Command(Weight, &'a Command<A>),
-    /// The line before the commands that take something away.
+    /// A choice in a menu of its own.
+    Group(&'a Group<A>),
+    /// A line between two parts.
     Line,
 }
 
@@ -86,6 +130,9 @@ pub struct Commands<A> {
     main: Option<Command<A>>,
     signs: Vec<Command<A>>,
     usual: Vec<Command<A>>,
+    /// Before which of the usual ones there is a line.
+    lines: Vec<usize>,
+    groups: Vec<Group<A>>,
     danger: Vec<Command<A>>,
 }
 
@@ -93,7 +140,7 @@ impl<A> Commands<A> {
     /// The list of the thing `about` (its name, the title of the sheet). `id` is the id of the thing in the window: the list has
     /// `ID-commands` and its "..." `ID-more`.
     pub fn of(id: impl Into<String>, about: impl Into<String>) -> Self {
-        Self { id: id.into(), about: about.into(), main: None, signs: Vec::new(), usual: Vec::new(), danger: Vec::new() }
+        Self { id: id.into(), about: about.into(), main: None, signs: Vec::new(), usual: Vec::new(), lines: Vec::new(), groups: Vec::new(), danger: Vec::new() }
     }
 
     /// The main command. There is one: a second one takes its place, and the first goes into the menu.
@@ -122,6 +169,18 @@ impl<A> Commands<A> {
             Some(command) => self.with(command),
             None => self,
         }
+    }
+
+    /// A line in the menu: what comes next is another matter.
+    pub fn line(mut self) -> Self {
+        self.lines.push(self.usual.len());
+        self
+    }
+
+    /// A choice in the menu, behind the other commands: `label` opens the few.
+    pub fn group(mut self, label: impl Into<String>, commands: Vec<Command<A>>) -> Self {
+        self.groups.push(Group { label: label.into(), commands });
+        self
     }
 
     /// One more command that takes something away. The act opens a question, it does not do it.
@@ -173,7 +232,8 @@ impl<A> Commands<A> {
         let main = self.main.iter().map(|command| (Weight::Main, command));
         let signs = self.signs.iter().map(|command| (Weight::Sign, command));
         let usual = self.usual.iter().map(|command| (Weight::Usual, command));
-        main.chain(signs).chain(usual).chain(self.danger.iter().map(|command| (Weight::Danger, command)))
+        let groups = self.groups.iter().flat_map(|group| &group.commands).map(|command| (Weight::Usual, command));
+        main.chain(signs).chain(usual).chain(groups).chain(self.danger.iter().map(|command| (Weight::Danger, command)))
     }
 
     /// Is there nothing to do?
@@ -191,7 +251,7 @@ impl<A> Commands<A> {
     /// The command that stands there as a button: the main one, or the only one there is. What takes something away is never one.
     #[must_use]
     pub fn button(&self) -> Option<&Command<A>> {
-        let is_alone = self.signs.is_empty() && self.usual.len() == 1 && self.danger.is_empty();
+        let is_alone = self.signs.is_empty() && self.usual.len() == 1 && self.groups.is_empty() && self.danger.is_empty();
         self.main.as_ref().or_else(|| self.usual.first().filter(|_| is_alone))
     }
 
@@ -205,27 +265,36 @@ impl<A> Commands<A> {
     #[must_use]
     pub fn behind_the_dots(&self) -> Vec<Row<'_, A>> {
         let button = self.button().map(|command| command.id.as_str());
-        rows(self.all().filter(|(weight, command)| *weight != Weight::Sign && button != Some(command.id.as_str())))
+        self.menu(|weight, command| weight != Weight::Sign && button != Some(command.id.as_str()))
     }
 
     /// The menu of the thing itself (the context menu): every command.
     #[must_use]
     pub fn whole_menu(&self) -> Vec<Row<'_, A>> {
-        rows(self.all())
+        self.menu(|_, _| true)
     }
-}
 
-/// `commands` with a line before the first one that takes something away.
-fn rows<'a, A>(commands: impl Iterator<Item = (Weight, &'a Command<A>)>) -> Vec<Row<'a, A>> {
-    let mut rows = Vec::new();
-    for (weight, command) in commands {
-        let is_first_danger = weight == Weight::Danger && matches!(rows.last(), Some(Row::Command(Weight::Main | Weight::Sign | Weight::Usual, _)));
-        if is_first_danger {
-            rows.push(Row::Line);
+    /// The commands that `is_in` lets in, with the lines between the parts. No menu begins or ends with a line, and none has two in a row.
+    fn menu(&self, is_in: impl Fn(Weight, &Command<A>) -> bool) -> Vec<Row<'_, A>> {
+        const GROUPS: usize = usize::MAX - 1;
+        const DANGER: usize = usize::MAX;
+        let head = self.main.iter().map(|command| (0, Weight::Main, command)).chain(self.signs.iter().map(|command| (0, Weight::Sign, command)));
+        let usual = self.usual.iter().enumerate().map(|(at, command)| (self.lines.iter().filter(|line| **line <= at).count(), Weight::Usual, command));
+        let danger = self.danger.iter().map(|command| (DANGER, Weight::Danger, command));
+        let mut entries: Vec<(usize, Row<'_, A>)> = head.chain(usual).chain(danger).filter(|(_, weight, command)| is_in(*weight, command)).map(|(part, weight, command)| (part, Row::Command(weight, command))).collect();
+        entries.extend(self.groups.iter().map(|group| (GROUPS, Row::Group(group))));
+        entries.sort_by_key(|(part, _)| *part);
+        let mut rows = Vec::new();
+        let mut before = None;
+        for (part, row) in entries {
+            if before.is_some_and(|before| before != part) {
+                rows.push(Row::Line);
+            }
+            before = Some(part);
+            rows.push(row);
         }
-        rows.push(Row::Command(weight, command));
+        rows
     }
-    rows
 }
 
 // ---- one of a few ----
@@ -240,7 +309,7 @@ pub enum Picker {
 }
 
 /// The most segments of one control.
-pub const MOST_SEGMENTS: usize = 5;
+pub const MOST_SEGMENTS: usize = 6;
 /// The most letters of all segments together, in a window and on a phone. A segment has about 24 px round its words.
 pub const SEGMENT_LETTERS: usize = 60;
 /// [`SEGMENT_LETTERS`] of a phone.
