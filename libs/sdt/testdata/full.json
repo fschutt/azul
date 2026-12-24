@@ -20,6 +20,7 @@
     "workdir": "/app",
     "network": "loopback",
     "overlap": false,
+    "cookies": { "person": ["sid"], "visitor": ["currency", "cart_*"] },
     "setup": { "command": ["php", "/app/setup.php"], "timeout_seconds": 300, "values": ["title", "admin"], "secrets": ["password"] },
     "server": true,
     "secrets": ["APP_KEY"],

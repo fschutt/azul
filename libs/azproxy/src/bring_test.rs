@@ -51,7 +51,8 @@ fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out()
     ]);
     let steps = plan(&picture, "new1", &kept, &|_| None, &|_| false);
     assert_eq!(steps[0], Step::Follow { host: "link.test".to_string(), link: "https://drive.example.org/l/abc#pk=00".to_string(), from: "fra1".to_string() });
-    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None, put: Put::Known });
+    // sfo1 may have a database address for it, so the new server is not told that the site lives: it would begin with an empty file.
+    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None, put: Put::AsSet });
     assert_eq!(steps[2], Step::Skip { host: "old.test".to_string(), why: Skipped::OtherBuild { from: "fra1".to_string(), version: 2 } });
     let Step::Skip { why, .. } = &steps[2] else { panic!("{steps:?}") };
     assert_eq!(why.words("old.test", "main"), "version 2 is live on fra1, and the build of it is not on this computer: azproxy deploy FOLDER --site old.test --network main");
@@ -183,6 +184,10 @@ fn a_site_with_a_database_address_is_not_told_to_be_live_elsewhere() {
         let steps = plan(&listing(rows.collect()), "new1", &kept, &|_| None, &|_| false);
         assert!(matches!(&steps[..], [Step::Push { put: Put::AsSet, .. }]), "{steps:?}");
     }
+    // No server has one, and every one said so: the site lives on its file, and goes on at the new server with it.
+    let on_a_file = site("files.test", Some((7, 'a')), None, "staged", false);
+    let steps = plan(&listing(vec![("fra1", Ok(vec![on_a_file])), ("fra2", Ok(Vec::new())), ("new1", Ok(Vec::new()))]), "new1", &kept, &|_| None, &|_| false);
+    assert!(matches!(&steps[..], [Step::Push { put: Put::Known, .. }]), "{steps:?}");
     // One that does not answer may have it.
     let on_a_file = site("files.test", Some((7, 'a')), None, "staged", false);
     let steps = plan(&listing(vec![("fra1", Ok(vec![on_a_file])), ("fra2", Err("no answer".to_string())), ("new1", Ok(Vec::new()))]), "new1", &kept, &|_| None, &|_| false);
