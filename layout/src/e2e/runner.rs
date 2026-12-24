@@ -9065,6 +9065,12 @@ mod close_protocol_tests {
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
 
+// ==== the prompt of an empty field goes only while that field is edited ====
+// A child of this module for `run_e2e_test_keeping_runner`.
+#[cfg(test)]
+#[path = "prompts_of_many_fields_tests.rs"]
+mod prompts_of_many_fields_tests;
+
 // ==== the invariant X6 of `assert_manager_invariants` and the focus rule it rests on ====
 // A text session needs no focus, and an editing session ends with the focus of its host.
 // A child of this module for `run_e2e_test_keeping_runner`.
