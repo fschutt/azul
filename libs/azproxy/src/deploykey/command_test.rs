@@ -208,7 +208,8 @@ mod on_servers {
         bed.ssh.off.lock().unwrap().push("b".to_string());
         bed.later();
         let (code, text, _) = bed.go(&format!("deploy-key revoke GitHub {at} --json"));
-        let shown: Value = serde_json::from_str(text.lines().find(|line| line.starts_with('{')).unwrap_or_else(|| panic!("{text}"))).unwrap();
+        let at = text.find("{\n").unwrap_or_else(|| panic!("{text}"));
+        let shown: Value = serde_json::Deserializer::from_str(&text[at..]).into_iter().next().unwrap().unwrap();
         assert_eq!((code, shown["end"].as_str(), shown["exit"].as_i64(), shown["key"].as_str()), (75, Some("not-known"), Some(75), Some("GitHub")), "{shown}");
         let states: Vec<Option<&str>> = shown["servers"].as_array().unwrap().iter().map(|row| row["state"].as_str()).collect();
         assert_eq!(states, [Some("done"), Some("not-reached")], "{shown}");

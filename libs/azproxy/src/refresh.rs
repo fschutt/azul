@@ -65,7 +65,7 @@ fn here(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i
     }
     ask(site.root(), env.now)?;
     let text = format!("every page of {host} is made again");
-    say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
 }
 

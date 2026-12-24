@@ -110,6 +110,8 @@ mod h2;
 mod hot;
 #[cfg(feature = "server")]
 pub mod kept;
+/// The one form of JSON for a person, shared with azci.
+pub use azlin_agent_kit::json;
 pub mod keychain;
 pub mod lan;
 pub mod limits;

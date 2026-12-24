@@ -698,6 +698,7 @@ static NOT_WITH_KEY: [&str; 10] = ["setup-later", "network", "proxy", "root", "p
 pub fn run(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let done = deploy(secret, parsed, env, out, err);
     if let (Err(failure), true) = (&done, parsed.has("json")) {
+        // One line, here and at the end of the deploy: a job reads the last line of its log.
         say(out, &format!("{}\n", json!({"site": secret.site, "error": failure.code, "message": failure.message})))?;
     }
     done

@@ -47,7 +47,7 @@ pub(super) fn refused(why: impl Into<String>) -> Failure {
 pub(crate) fn said(parsed: &Parsed, out: &mut dyn Write, done: Result<i32, Failure>) -> Result<i32, Failure> {
     match done {
         Err(failure) if parsed.has("json") && parsed.value("root").is_some() => {
-            say(out, &format!("{}\n", outcome::failure_to_value(&failure)))?;
+            say(out, &crate::json::pretty(&outcome::failure_to_value(&failure)))?;
             Ok(failure.exit)
         }
         Err(failure) => Err(failure),
@@ -58,7 +58,7 @@ pub(crate) fn said(parsed: &Parsed, out: &mut dyn Write, done: Result<i32, Failu
 /// Says what was done on the server itself and what of it is left, as a line or as the JSON that the owner's computer reads, and gives the status.
 fn told(parsed: &Parsed, out: &mut dyn Write, text: &str, left: Vec<Left>) -> Result<i32, Failure> {
     let value = with_left(json!({ "ok": true, "message": text }), &left);
-    say(out, &if parsed.has("json") { format!("{value}\n") } else { answer_text(&value) })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&value) } else { answer_text(&value) })?;
     Ok(Answer::with_left((), left).end().code())
 }
 
@@ -556,7 +556,7 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
         let left: Vec<Left> = verified.as_ref().err().map(|tamper| Left::Undone(Reason::new(Cause::LogBroken, format!("the chain is broken at {}: {}", tamper.seq.unwrap_or(tamper.line), tamper.reason)))).into_iter().collect();
         with_left(json!({ "ok": true, "chain_intact_up_to": intact, "broken_at": broken, "entries": entries }), &left)
     };
-    say(out, &if as_json { format!("{value}\n") } else { answer_text(&value) })?;
+    say(out, &if as_json { crate::json::pretty(&value) } else { answer_text(&value) })?;
     Ok(match (&verified, parsed.has("verify")) {
         (Ok(_), _) => exit::OK,
         (Err(_), true) => exit::REFUSED,
@@ -633,7 +633,7 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
     let shown = crate::sqlgate::settings::shown(&entry.template);
     if parsed.has("json") {
         let rows: Vec<Value> = left_out.iter().map(|one| json!({ "name": one.name, "handle": one.handle, "why": one.why })).collect();
-        say(out, &format!("{}\n", json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "shows": shown, "refused": rows })))?;
+        say(out, &crate::json::pretty(&json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "shows": shown, "refused": rows })))?;
         return Ok(exit::OK);
     }
     for one in &left_out {
@@ -727,14 +727,14 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
             let stay = unsure.then(|| Left::Undone(Reason::new(Cause::SecretsStay, format!("its configuration was damaged, so the password may be one of the secrets that stay: {}", left.join(", ")))));
             let parts: Vec<Left> = stay.into_iter().collect();
             let value = with_left(json!({ "ok": true, "message": text, "secrets": left }), &parts);
-            say(out, &if parsed.has("json") { format!("{value}\n") } else { answer_text(&value) })?;
+            say(out, &if parsed.has("json") { crate::json::pretty(&value) } else { answer_text(&value) })?;
             Ok(Answer::with_left((), parts).end().code())
         }
         "check" => {
             let cfg = config_of(&relay_dir)?;
             let health = look(&cfg, &root, host);
             let value = health_json(host, &cfg.alias, &health);
-            say(out, &if parsed.has("json") { format!("{value}\n") } else { format!("{host}: {}", answer_text(&value)) })?;
+            say(out, &if parsed.has("json") { crate::json::pretty(&value) } else { format!("{host}: {}", answer_text(&value)) })?;
             Ok(if health.ok { Answer::with_left((), health.left).end().code() } else { exit::REFUSED })
         }
         "push-statements" => {
@@ -749,7 +749,7 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
         }
         "statements" => {
             let value = statements_json(&relay_dir)?;
-            say(out, &if parsed.has("json") { format!("{value}\n") } else { answer_text(&value) })?;
+            say(out, &if parsed.has("json") { crate::json::pretty(&value) } else { answer_text(&value) })?;
             Ok(exit::OK)
         }
         "approve" | "enable" => {

@@ -60,7 +60,7 @@ fn here(parsed: &Parsed, word: &str, host: &str, out: &mut dyn Write) -> Result<
         _ => {}
     }
     let text = format!("the line of {host} is {}", if is_on(&site) { "on" } else { "off" });
-    say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "on": is_on(&site), "message": text })) } else { format!("{text}\n") })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&json!({ "ok": true, "on": is_on(&site), "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
 }
 

@@ -111,7 +111,7 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
         }
         Verb::Status => status(&site, &settings::stand(root, host), host, limit_of(parsed)?, env.now)?,
     };
-    say(out, &if parsed.has("json") { format!("{answer}\n") } else { answer_text(&answer) })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&answer) } else { answer_text(&answer) })?;
     Ok(rows::of_value(answer).end().code())
 }
 

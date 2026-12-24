@@ -112,7 +112,7 @@ pub fn run(words: &[String], relay_dir: &Path, as_json: bool) -> Result<String, 
         store::save_config(relay_dir, &config).map_err(refused)?;
     }
     Ok(if as_json {
-        format!("{}\n", to_json(&config))
+        crate::json::pretty(&to_json(&config))
     } else {
         SETTINGS.iter().map(|setting| format!("{}={}\n", setting.name, (setting.get)(&config))).chain([format!("only_our_writes={}\n", if config.only_our_writes { "on" } else { "off" }), format!("secret_columns={}\n", config.secret_columns.join(","))]).collect()
     })

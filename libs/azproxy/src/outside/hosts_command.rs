@@ -108,7 +108,7 @@ fn here(parsed: &Parsed, host: &str, out: &mut dyn Write) -> Result<i32, Failure
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
     }
     let answer = status(&site, host)?;
-    say(out, &if parsed.has("json") { format!("{answer}\n") } else { answer_text(&answer) })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&answer) } else { answer_text(&answer) })?;
     Ok(exit::OK)
 }
 

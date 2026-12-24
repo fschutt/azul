@@ -749,7 +749,7 @@ pub fn export_json(path: &Path, until: Option<u64>) -> Result<String, String> {
             })
         })
         .collect();
-    serde_json::to_string_pretty(&arr).map_err(|e| format!("cannot format audit JSON: {e}"))
+    Ok(crate::json::pretty(&Json::Array(arr)))
 }
 
 pub(crate) fn csv_cell(value: &str) -> String {

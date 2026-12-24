@@ -158,7 +158,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     }
     let mut shown = owner::shown(site, held.as_ref(), env.now);
     shown["servers"] = serde_json::Value::Array(servers);
-    say(out, &format!("{}\n", serde_json::to_string_pretty(&shown).unwrap_or_default()))?;
+    say(out, &crate::json::pretty(&shown))?;
     Ok(end.code())
 }
 

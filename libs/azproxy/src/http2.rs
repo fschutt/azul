@@ -160,7 +160,7 @@ fn here(parsed: &Parsed, env: &Env, word: &str, host: Option<&str>, out: &mut dy
             (true, if off.is_empty() { "HTTP/2 is on".to_string() } else { format!("HTTP/2 is on, and off for {}", off.join(", ")) })
         }
     };
-    say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "on": on, "message": text })) } else { format!("{text}\n") })?;
+    say(out, &if parsed.has("json") { crate::json::pretty(&json!({ "ok": true, "on": on, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
 }
 

@@ -37,7 +37,7 @@ fn the_command_makes_every_page_old_once_and_a_start_of_the_proxy_does_not() {
     look(&mut refresh);
     assert!(!is_old(), "the one before heard of it");
     std::thread::sleep(Duration::from_millis(20));
-    assert!(go(&format!("--site shop.test --root {root} --json")).unwrap().contains("\"ok\":true"));
+    assert!(go(&format!("--site shop.test --root {root} --json")).unwrap().contains("\"ok\": true"));
     look(&mut refresh);
     look(&mut refresh);
     assert!(is_old());

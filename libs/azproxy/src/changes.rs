@@ -276,7 +276,7 @@ impl Log {
 fn json_of(log: &Log) -> String {
     let mut log = log.clone();
     loop {
-        let text = log.to_json().to_string();
+        let text = crate::json::pretty(&log.to_json());
         if text.len() <= MOST_JSON || log.entries.is_empty() {
             return text;
         }
@@ -360,11 +360,11 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
                     Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => silent.push(format!("{server}: {}", answer.trouble().unwrap_or_default())),
                 }
             }
-            (logs, outcome::to_value_with(&answers, Log::to_json).to_string(), answers.end().code(), silent)
+            (logs, crate::json::pretty(&outcome::to_value_with(&answers, Log::to_json)), answers.end().code(), silent)
         }
     };
     let text = match (parsed.has("json"), parsed.has("csv")) {
-        (true, false) => format!("{shown}\n"),
+        (true, false) => shown,
         (false, true) => {
             // A file for a spreadsheet has no place for it, and a status alone says nothing.
             for (log, broken) in logs.iter().filter_map(|log| Some((log, log.broken.as_ref()?))) {

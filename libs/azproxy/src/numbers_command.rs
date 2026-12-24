@@ -70,11 +70,11 @@ pub fn view(root: &Path, host: &str, days: u32, now: u64) -> Result<View, Failur
 }
 
 fn json_of(view: &View) -> String {
-    let text = view.to_json().to_string();
+    let text = crate::json::pretty(&view.to_json());
     if text.len() <= MOST_JSON {
         return text;
     }
-    view.shorter().to_json().to_string()
+    crate::json::pretty(&view.shorter().to_json())
 }
 
 /// The table of the command line.
@@ -126,7 +126,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         }
     };
     let text = match (parsed.has("json"), parsed.value("csv")) {
-        (true, None) => format!("{}\n", json_of(&view)),
+        (true, None) => json_of(&view),
         (false, Some("rows")) => view.csv(&COLUMNS),
         (false, Some("pages")) => view.names_csv(names::PATHS, "page"),
         (false, Some("sites")) => view.names_csv(names::REFERRERS, "site"),

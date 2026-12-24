@@ -95,7 +95,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             seen.only_by(parsed.value("by"));
             let shown = shown(site, &seen, env.now);
             if parsed.has("json") {
-                say(out, &format!("{}\n", serde_json::to_string_pretty(&shown).unwrap_or_default()))?;
+                say(out, &crate::json::pretty(&shown))?;
             } else {
                 say(out, &lines(site, &seen, env.now))?;
             }
@@ -115,7 +115,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
                 let mut shown = outcome::to_value(&sent.answers);
                 shown["site"] = json!(site);
                 shown["key"] = json!(name);
-                say(out, &format!("{shown}\n"))?;
+                say(out, &crate::json::pretty(&shown))?;
                 return Ok(end);
             }
             sent.said(out, err, &format!("the deploy key {name} of {site} is stopped"), "whoever has it can still put versions there, and its previews are open there. That ends when the server hears of it from another one")?;
@@ -256,7 +256,7 @@ fn everywhere(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Fa
     }
     if parsed.has("json") {
         let sites: Vec<Value> = all.iter().map(|(host, seen)| json!({"site": host, "keys": shown(host, seen, env.now)["keys"]})).collect();
-        say(out, &format!("{}\n", serde_json::to_string_pretty(&json!({"by": by, "sites": sites, "whole": whole})).unwrap_or_default()))?;
+        say(out, &crate::json::pretty(&json!({"by": by, "sites": sites, "whole": whole})))?;
     } else if all.is_empty() {
         say(out, &format!("{by} made no deploy keys{}\n", if whole { "" } else { " on the servers that answered" }))?;
     } else {
@@ -317,7 +317,7 @@ fn hand_over(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str,
         for (field, value) in [("site", json!(site)), ("name", json!(name)), ("id", json!(hex(&id))), ("may", json!(may.word())), ("until", json!(until)), ("key", key)] {
             shown[field] = value;
         }
-        say(out, &zeroize::Zeroizing::new(format!("{shown}\n")))?;
+        say(out, &zeroize::Zeroizing::new(crate::json::pretty(&shown)))?;
         return Ok(sent.answers.end().code());
     }
     let else_there = match add {

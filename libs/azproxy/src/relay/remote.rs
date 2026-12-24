@@ -30,7 +30,7 @@ use crate::{
     cli::{say, Env},
     home::{split_login, Home},
     networks,
-    outcome::{self, Answer, Answers, Cause, End, Reason},
+    outcome::{self, Answer, Answers, Cause, Reason},
     random::hex_token,
     remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
     unit::Instance,
@@ -338,7 +338,8 @@ pub fn forget_local(home: &Home, site: &str) -> Result<usize, Failure> {
 pub(super) fn report(env: &Env, answers: &Answers<Value>, json: bool, out: &mut dyn Write) -> Result<i32, Failure> {
     env.heard.note(answers);
     if json {
-        return answers.finish_json(out, Value::to_string).map(End::code).map_err(|error| Failure::io("the output", &error));
+        say(out, &crate::json::pretty(&outcome::to_value_with(answers, Value::clone)))?;
+        return Ok(answers.end().code());
     }
     for (server, answer) in answers.rows() {
         let words = match answer {
