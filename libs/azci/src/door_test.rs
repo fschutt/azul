@@ -512,8 +512,9 @@ fn a_job_in_a_container_reaches_a_service_by_its_name() {
 #[cfg(unix)]
 fn ask_on_the_loopback(folder: &std::path::Path, text: &str) -> Option<String> {
     let mut stream = std::os::unix::net::UnixStream::connect(folder.join(LOOPBACK_PORT.to_string())).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    stream.write_all(text.as_bytes()).unwrap();
+    // a listener whose step has ended closes the connection at once
+    stream.set_read_timeout(Some(Duration::from_secs(20))).ok()?;
+    stream.write_all(text.as_bytes()).ok()?;
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
     Some(answer)
@@ -524,7 +525,7 @@ fn ask_on_the_loopback(folder: &std::path::Path, text: &str) -> Option<String> {
 fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
     let folder = Scratch::new(std::env::temp_dir().join(format!("azci-door-loopback-{}", std::process::id())));
     std::fs::create_dir_all(&*folder).unwrap();
-    let bed = bed(r#"{"version": 1, "network": {"allow": ["index.crates.io"]}, "secrets": {"may_go_to": {"KEY": ["registry.npmjs.org"]}}}"#, &[("KEY", KEY)]);
+    let bed = bed(r#"{"version": 1, "network": {"allow": ["index.crates.io", "*.wide.example"]}, "secrets": {"may_go_to": {"KEY": ["registry.npmjs.org"]}}}"#, &[("KEY", KEY)]);
     let mut pass = bed.step();
     assert!(ask_on_the_loopback(&folder, "").is_none(), "there is no port before it is opened");
     // what a step left there that was killed is no hindrance
@@ -551,7 +552,9 @@ fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
         (request("GET", "https://me@index.crates.io/x", "index.crates.io", ""), 400),
         (request("CONNECT", "index.crates.io:443", "index.crates.io", ""), 501),
         (request("GET", &format!("https://index.crates.io/{KEY}"), "index.crates.io", ""), 403),
-        (request("GET", &format!("https://{KEY}.example.com/"), "example.com", ""), 403),
+        (request("GET", &format!("https://{KEY}.wide.example/"), "wide.example", ""), 403),
+        (request("GET", &format!("https://{KEY}.wide.example/://x"), &format!("{KEY}.wide.example"), ""), 403),
+        (format!("GET https://{KEY}.wide.example/x://y HTTP/1.1\r\n\r\n"), 403),
         (request("GET", "https://index.crates.io/x", "index.crates.io", &format!("X-Key: {KEY}\r\n")), 403),
     ] {
         let said = asked(&text);
@@ -560,6 +563,7 @@ fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
     assert_eq!(bed.sent(), 2, "nothing of it left");
     let said = bed.door.end(&pass);
     assert!(said.asked && said.refused.iter().any(|line| line.starts_with("static.crates.io")) && !said.stopped.is_empty(), "{said:?}");
+    assert!(!format!("{said:?}").to_ascii_lowercase().contains(&KEY.to_ascii_lowercase()), "the report does not say the secret: {said:?}");
     assert!(ask_on_the_loopback(&folder, &two).is_none_or(|said| said.is_empty()), "the step has ended");
     drop(pass);
     assert_eq!(std::fs::read_dir(&*folder).unwrap().count(), 0, "the port goes with the pass");

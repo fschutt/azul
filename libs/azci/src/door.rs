@@ -216,6 +216,11 @@ struct Shared {
 }
 
 impl Shared {
+    /// Whether so many connections of the job are open that one more is not taken.
+    fn is_full(&self) -> bool {
+        self.open.load(Ordering::Acquire) >= if self.setup.straight || self.has_services.load(Ordering::Acquire) { MOST_STRAIGHT } else { MOST_CONNECTIONS }
+    }
+
     /// The step of a word, with one more connection that is going; `None`: no step has this word now.
     fn enter(&self, word: &str) -> Option<Arc<Step>> {
         let steps = self.steps.lock().unwrap_or_else(PoisonError::into_inner);
@@ -348,7 +353,7 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.open.load(Ordering::Acquire) >= if shared.setup.straight || shared.has_services.load(Ordering::Acquire) { MOST_STRAIGHT } else { MOST_CONNECTIONS } {
+        if shared.is_full() {
             continue;
         }
         let inside = shared.clone();
@@ -377,7 +382,7 @@ fn listen_on_loopback(listener: &std::os::unix::net::UnixListener, shared: &Arc<
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.open.load(Ordering::Acquire) >= MOST_CONNECTIONS || stream.set_read_timeout(Some(SILENCE)).and(stream.set_write_timeout(Some(SILENCE))).is_err() {
+        if shared.is_full() || stream.set_read_timeout(Some(SILENCE)).and(stream.set_write_timeout(Some(SILENCE))).is_err() {
             continue;
         }
         let Some(step) = shared.enter(word) else { return };
@@ -710,7 +715,7 @@ impl Visit<'_> {
         self.say(|said| said.asked = true);
         let named = whole(&head.target);
         // a name can carry a secret by itself: `value.evil.example`
-        let name = head.target.split("://").last().and_then(|rest| rest.split('/').next()).unwrap_or(&head.target);
+        let name = head.target.split_once("://").map_or(head.target.as_str(), |(_, rest)| rest).split('/').next().unwrap_or("");
         if let Some(secret) = self.shared.setup.vault.found_in(name.as_bytes()).or_else(|| self.shared.setup.vault.found_in(name.to_ascii_lowercase().as_bytes())) {
             self.stopped(&Stop { secret: secret.to_string(), why: "it is in the name of a host".to_string() }, "a host", &head.method, "");
             let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false);
