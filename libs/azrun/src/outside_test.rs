@@ -44,14 +44,18 @@ fn the_ways_come_back_from_the_announcement() {
 #[test]
 fn an_app_finds_its_mail_under_the_names_that_software_knows() {
     let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
-    let mut plain = vec![pair("MAIL_HOST", "smtp.mailgun.org"), pair("MAIL_ENCRYPTION", "tls"), pair("SMTP_HOST", "smtp.example.org"), pair("TZ", "UTC")];
-    let mut hidden = vec![pair("MAIL_PASSWORD", "of the owner"), pair("MAILER_DSN", "smtp://a:b@smtp.example.org"), pair("SMTP_PASSWORD", "x"), pair("APP_SECRET", "y")];
+    let mut plain = vec![pair("MAIL_MAILER", "log"), pair("MAIL_HOST", "smtp.mailgun.org"), pair("MAIL_ENCRYPTION", "tls"), pair("SMTP_HOST", "smtp.example.org"), pair("TZ", "UTC")];
+    let mut hidden = vec![pair("MAIL_PASSWORD", "of the owner"), pair("MAILER_DSN", "smtp://a:b@smtp.example.org"), pair("MAILER_URL", "smtp://smtp.example.org"), pair("SMTP_PASSWORD", "x"), pair("APP_SECRET", "y")];
     assert!(names(&mut plain.clone(), &mut hidden.clone(), &ways()).is_err(), "no port is open");
     names(&mut plain, &mut hidden, &open()).unwrap();
     plain.sort();
     hidden.sort();
-    assert_eq!(plain, [pair("MAIL_ENCRYPTION", ""), pair("MAIL_HOST", "127.0.0.1"), pair("SMTP_HOST", "127.0.0.1"), pair("SMTP_PORT", "20000"), pair("SMTP_USER", "v3"), pair("TZ", "UTC")]);
-    assert_eq!(hidden, [pair("APP_SECRET", "y"), pair("MAILER_DSN", "smtp://v3:pw3@127.0.0.1:20000"), pair("MAIL_PASSWORD", "pw3"), pair("SMTP_PASSWORD", "pw3")]);
+    assert_eq!(plain, [pair("MAIL_ENCRYPTION", ""), pair("MAIL_HOST", "127.0.0.1"), pair("MAIL_MAILER", "log"), pair("SMTP_HOST", "127.0.0.1"), pair("SMTP_PORT", "20000"), pair("SMTP_USER", "v3"), pair("TZ", "UTC")]);
+    assert_eq!(hidden, [pair("APP_SECRET", "y"), pair("MAILER_DSN", "smtp://v3:pw3@127.0.0.1:20000"), pair("MAILER_URL", "smtp://v3:pw3@127.0.0.1:20000"), pair("MAIL_PASSWORD", "pw3"), pair("SMTP_PASSWORD", "pw3")]);
+    let (mut plain, mut hidden) = (vec![pair("MAIL_USERNAME", ""), pair("MAILER_DSN", "null://null")], Vec::new());
+    names(&mut plain, &mut hidden, &open()).unwrap();
+    assert!(plain.contains(&pair("MAILER_DSN", "null://null")), "it sends no mails: {plain:?}");
+    assert!(plain.contains(&pair("MAIL_USERNAME", "v3")) && hidden.contains(&pair("MAIL_PASSWORD", "pw3")), "a version cannot name the password, so the user asks for it: {plain:?}");
     let (mut plain, mut hidden) = (Vec::new(), Vec::new());
     names(&mut plain, &mut hidden, &open()).unwrap();
     assert_eq!((plain.len(), hidden.len()), (3, 1), "a name that the version does not have is not added: {plain:?}");

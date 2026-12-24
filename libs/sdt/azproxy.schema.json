@@ -406,6 +406,10 @@
           },
           "additionalProperties": false
         },
+        "processes": {
+          "description": "several: more than one process of the app may work at the same moment, and nothing is lost. The database of such an app is behind the proxy. Default: one.",
+          "enum": ["one", "several"]
+        },
         "secrets": {
           "description": "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.",
           "type": "array",

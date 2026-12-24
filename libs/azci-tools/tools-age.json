@@ -1,0 +1,549 @@
+{
+ "about": "What an address in tools.json cannot say about the age of a program; read by tools_age.py. projects: url finds the address of a release, its groups are the version; git and tag, or listing, or registry (a package of the Wasmer registry), say where newer ones are; line is the line of versions that we follow, line_ends the day its makers stop; cpe is vendor:product in NVD; old_on_purpose says why nobody asks. tools: the versions inside of a package that somebody else has built, read from the files themselves, with a line of their own where it is another one. mended: an advisory and the patch of the row that mends it. not_asked: tools that are our own or data.",
+ "projects": [
+  {
+   "name": "OpenSSL",
+   "url": "/openssl-(3\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/openssl/openssl",
+   "tag": "openssl-(\\d+\\.\\d+\\.\\d+)",
+   "line": "3.5",
+   "line_ends": "2030-04-08",
+   "cpe": "openssl:openssl"
+  },
+  {
+   "name": "curl",
+   "url": "/curl-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/curl/curl",
+   "tag": "curl-(\\d+_\\d+_\\d+)",
+   "cpe": "haxx:curl"
+  },
+  {
+   "name": "git",
+   "url": "/git-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/git/git",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "git-scm:git"
+  },
+  {
+   "name": "SQLite",
+   "url": "sqlite-autoconf-(\\d)(\\d\\d)(\\d\\d)\\d\\d\\.tar",
+   "git": "https://github.com/sqlite/sqlite",
+   "tag": "version-(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "sqlite:sqlite"
+  },
+  {
+   "name": "PostgreSQL",
+   "url": "/postgresql-(\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/postgres/postgres",
+   "tag": "REL_(\\d+_\\d+)",
+   "line": "18",
+   "line_ends": "2030-11-14",
+   "cpe": "postgresql:postgresql"
+  },
+  {
+   "name": "Ruby",
+   "url": "/ruby-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/ruby/ruby",
+   "tag": "v(\\d+[._]\\d+[._]\\d+)",
+   "line": "3.4",
+   "line_ends": "2028-03-31",
+   "cpe": "ruby-lang:ruby"
+  },
+  {
+   "name": "Python",
+   "git": "https://github.com/python/cpython",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "line": "3.13",
+   "line_ends": "2029-10-31",
+   "cpe": "python:python",
+   "url": "/Python-(\\d+\\.\\d+\\.\\d+)\\.tar"
+  },
+  {
+   "name": "Node",
+   "git": "https://github.com/nodejs/node",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "line": "24",
+   "line_ends": "2028-04-30",
+   "cpe": "nodejs:node.js"
+  },
+  {
+   "name": "PHP",
+   "git": "https://github.com/php/php-src",
+   "tag": "php-(\\d+\\.\\d+\\.\\d+)",
+   "line": "8.3",
+   "line_ends": "2027-12-31",
+   "cpe": "php:php",
+   "url": "/php-(\\d+\\.\\d+\\.\\d+)\\.tar"
+  },
+  {
+   "name": "Go",
+   "git": "https://github.com/golang/go",
+   "tag": "go(\\d+\\.\\d+\\.\\d+)",
+   "line": "1.27",
+   "cpe": "golang:go"
+  },
+  {
+   "name": "Perl",
+   "git": "https://github.com/Perl/perl5",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "line": "5.44",
+   "cpe": "perl:perl",
+   "url": "/perl-(\\d+\\.\\d+\\.\\d+)\\.tar"
+  },
+  {
+   "name": "Rust",
+   "url": "/rustc-(\\d+\\.\\d+\\.\\d+)-src\\.tar",
+   "git": "https://github.com/rust-lang/rust",
+   "tag": "(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "rust-lang:rust"
+  },
+  {
+   "name": "Rust's library",
+   "url": "/rust-std-",
+   "old_on_purpose": "it is the same release as rustc, which is asked for"
+  },
+  {
+   "name": "Lua",
+   "url": "/lua-(5\\.4\\.\\d+)\\.tar",
+   "git": "https://github.com/lua/lua",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "line": "5.4",
+   "cpe": "lua:lua"
+  },
+  {
+   "name": "Lua 5.1",
+   "url": "/lua-(5\\.1\\.\\d+)\\.tar",
+   "old_on_purpose": "programs for Lua 5.1 need Lua 5.1, whose last release is of 2012"
+  },
+  {
+   "name": "bash",
+   "url": "wasix-org/bash/",
+   "line": "5.1",
+   "cpe": "gnu:bash",
+   "listing": "https://ftp.gnu.org/gnu/bash/"
+  },
+  {
+   "name": "dash",
+   "url": "/dash-(\\d+(?:\\.\\d+)+)\\.tar",
+   "git": "https://git.kernel.org/pub/scm/utils/dash/dash.git",
+   "tag": "v(\\d+(?:\\.\\d+)+)"
+  },
+  {
+   "name": "file",
+   "url": "/file-(\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/file/file",
+   "tag": "FILE(\\d+_\\d+)",
+   "cpe": "file_project:file"
+  },
+  {
+   "name": "pkgconf",
+   "url": "/pkgconf-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/pkgconf/pkgconf",
+   "tag": "pkgconf-(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "pkgconf:pkgconf"
+  },
+  {
+   "name": "libxml2",
+   "url": "/libxml2-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/GNOME/libxml2",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "xmlsoft:libxml2"
+  },
+  {
+   "name": "rsync",
+   "url": "/rsync-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/RsyncProject/rsync",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "samba:rsync"
+  },
+  {
+   "name": "zlib",
+   "url": "/zlib-(\\d+\\.\\d+(?:\\.\\d+)*)\\.tar",
+   "git": "https://github.com/madler/zlib",
+   "tag": "v(\\d+\\.\\d+(?:\\.\\d+)*)",
+   "cpe": "zlib:zlib"
+  },
+  {
+   "name": "bzip2",
+   "url": "/bzip2-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://sourceware.org/git/bzip2.git",
+   "tag": "bzip2-(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "bzip:bzip2"
+  },
+  {
+   "name": "expat",
+   "url": "/expat-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/libexpat/libexpat",
+   "tag": "R_(\\d+_\\d+_\\d+)",
+   "cpe": "libexpat_project:libexpat"
+  },
+  {
+   "name": "time zones",
+   "url": "/tz(?:data|code)(20\\d\\d[a-z])\\.tar",
+   "old_on_purpose": "a letter counts the releases of a year; the row names the newest that we looked at"
+  },
+  {
+   "name": "composer",
+   "url": "getcomposer\\.org/download/(\\d+\\.\\d+\\.\\d+)/",
+   "git": "https://github.com/composer/composer",
+   "tag": "(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "getcomposer:composer"
+  },
+  {
+   "name": "nasm",
+   "url": "/nasm-(\\d+\\.\\d+(?:\\.\\d+)?)\\.tar",
+   "git": "https://github.com/netwide-assembler/nasm",
+   "tag": "nasm-(\\d+\\.\\d+(?:\\.\\d+)?)",
+   "cpe": "nasm:netwide_assembler"
+  },
+  {
+   "name": "pandoc",
+   "url": "/pandoc-(\\d+(?:\\.\\d+)+)\\.tar",
+   "git": "https://github.com/jgm/pandoc",
+   "tag": "(\\d+(?:\\.\\d+)+)",
+   "cpe": "pandoc:pandoc"
+  },
+  {
+   "name": "binaryen",
+   "url": "WebAssembly/binaryen/",
+   "git": "https://github.com/WebAssembly/binaryen",
+   "tag": "version_(\\d+)"
+  },
+  {
+   "name": "corepack",
+   "url": "/corepack-(\\d+\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/nodejs/corepack",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)"
+  },
+  {
+   "name": "yarn 1",
+   "url": "/yarn-(1\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/yarnpkg/yarn",
+   "tag": "v(1\\.\\d+\\.\\d+)",
+   "line": "1",
+   "cpe": "yarnpkg:yarn"
+  },
+  {
+   "name": "7-Zip",
+   "url": "ip7z/7zip/releases/download/(\\d+\\.\\d+)/",
+   "git": "https://github.com/ip7z/7zip",
+   "tag": "(\\d+\\.\\d+)",
+   "cpe": "7-zip:7-zip"
+  },
+  {
+   "name": "uutils",
+   "git": "https://github.com/uutils/coreutils",
+   "tag": "(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "uutils:coreutils"
+  },
+  {
+   "name": "LLVM",
+   "git": "https://github.com/llvm/llvm-project",
+   "tag": "llvmorg-(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "llvm:clang"
+  },
+  {
+   "name": "EdgeJS",
+   "registry": "wasmer/edgejs"
+  },
+  {
+   "name": "wild",
+   "git": "https://github.com/davidlattimore/wild",
+   "tag": "v?(\\d+\\.\\d+\\.\\d+)"
+  },
+  {
+   "name": "Info-ZIP",
+   "url": "sourceforge\\.net/project/infozip/",
+   "old_on_purpose": "zip 3.0 and unzip 6.0 are the last releases, of 2008 and 2009"
+  },
+  {
+   "name": "netcat",
+   "url": "/netcat_1\\.10",
+   "old_on_purpose": "the last release, of 1996"
+  },
+  {
+   "name": "tree",
+   "url": "/tree-(\\d+\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/Old-Man-Programmer/tree",
+   "tag": "v?(\\d+\\.\\d+\\.\\d+)"
+  },
+  {
+   "name": "perl-cross",
+   "url": "/arsv/perl-cross/",
+   "old_on_purpose": "a build script that goes with the version of Perl"
+  },
+  {
+   "name": "wasi-sdk",
+   "url": "/wasi-sdk-(\\d+)/",
+   "git": "https://github.com/WebAssembly/wasi-sdk",
+   "tag": "wasi-sdk-(\\d+)"
+  },
+  {
+   "name": "PHP package of the registry",
+   "url": "cdn\\.wasmer\\.io/webcimages/",
+   "old_on_purpose": "the tool php names the version of PHP itself"
+  },
+  {
+   "name": "wasmerio/wasmer",
+   "line": "7.6",
+   "cpe": "wasmer:wasmer"
+  },
+  {
+   "name": "jqlang/jq",
+   "cpe": "jqlang:jq"
+  },
+  {
+   "name": "cli/cli",
+   "cpe": "github:cli"
+  },
+  {
+   "name": "facebook/zstd",
+   "cpe": "facebook:zstandard"
+  },
+  {
+   "name": "lz4/lz4",
+   "cpe": "lz4_project:lz4"
+  },
+  {
+   "name": "tukaani-project/xz",
+   "cpe": "tukaani:xz"
+  },
+  {
+   "name": "nghttp2/nghttp2",
+   "cpe": "nghttp2:nghttp2"
+  },
+  {
+   "name": "PCRE2Project/pcre2",
+   "cpe": "pcre:pcre2"
+  },
+  {
+   "name": "valkey-io/valkey",
+   "cpe": "lfprojects:valkey"
+  },
+  {
+   "name": "vim/vim",
+   "cpe": "vim:vim"
+  },
+  {
+   "name": "yaml/libyaml",
+   "cpe": "pyyaml:libyaml"
+  },
+  {
+   "name": "westes/flex",
+   "cpe": "westes:flex"
+  },
+  {
+   "name": "BurntSushi/ripgrep",
+   "cpe": "ripgrep_project:ripgrep"
+  },
+  {
+   "name": "Kitware/CMake",
+   "cpe": "kitware:cmake"
+  },
+  {
+   "name": "evanw/esbuild",
+   "cpe": "esbuild:esbuild"
+  },
+  {
+   "name": "mikefarah/yq",
+   "cpe": "mikefarah:yq"
+  },
+  {
+   "name": "gitleaks/gitleaks",
+   "cpe": "gitleaks:gitleaks"
+  },
+  {
+   "name": "gawk",
+   "cpe": "fossies:gawk"
+  }
+ ],
+ "tools": {
+  "python": [
+   {
+    "project": "Python",
+    "version": "3.13.15"
+   },
+   {
+    "project": "OpenSSL",
+    "version": "3.6.3",
+    "line": "3.6",
+    "line_ends": "2026-11-01"
+   },
+   {
+    "project": "SQLite",
+    "version": "3.53.3"
+   },
+   {
+    "project": "expat",
+    "version": "2.8.2"
+   },
+   {
+    "project": "zlib",
+    "version": "1.3.2"
+   }
+  ],
+  "node": [
+   {
+    "project": "EdgeJS",
+    "version": "0.2.5"
+   },
+   {
+    "project": "Node",
+    "version": "24.13.2",
+    "no_release": "the number that EdgeJS 0.2.5 says; Node has 24.13.1 and 24.14.0"
+   },
+   {
+    "project": "OpenSSL",
+    "version": "3.5.8"
+   }
+  ],
+  "node-quickjs": [
+   {
+    "project": "EdgeJS",
+    "version": "0.2.5"
+   },
+   {
+    "project": "Node",
+    "version": "24.13.2",
+    "no_release": "the number that EdgeJS 0.2.5 says; Node has 24.13.1 and 24.14.0"
+   },
+   {
+    "project": "OpenSSL",
+    "version": "3.5.8"
+   }
+  ],
+  "php": [
+   {
+    "project": "PHP",
+    "version": "8.3.21"
+   },
+   {
+    "project": "SQLite",
+    "version": "3.48.0"
+   },
+   {
+    "project": "composer",
+    "version": "2.11.4"
+   }
+  ],
+  "coreutils": [
+   {
+    "project": "uutils",
+    "version": "0.13.0"
+   }
+  ],
+  "clang": [
+   {
+    "project": "LLVM",
+    "version": "16.0.0"
+   }
+  ],
+  "go": [
+   {
+    "project": "Go",
+    "version": "1.27.5"
+   }
+  ],
+  "perl": [
+   {
+    "project": "Perl",
+    "version": "5.44.0"
+   }
+  ],
+  "azci-bash": [
+   {
+    "project": "bash",
+    "version": "5.1.16"
+   }
+  ],
+  "wild": [
+   {
+    "project": "wild",
+    "version": "0.11.0"
+   }
+  ],
+  "clang-x86-64": [
+   {
+    "project": "LLVM",
+    "version": "22.1.8"
+   }
+  ],
+  "wasm-opt": [
+   {
+    "project": "binaryen",
+    "version": "119"
+   }
+  ],
+  "7zz": [
+   {
+    "project": "7-Zip",
+    "version": "24.09"
+   }
+  ]
+ },
+ "mended": [
+  {
+   "id": "CVE-2022-3715",
+   "tool": "azci-bash",
+   "patch": "0005-an-empty-operator-after-the-at-sign.patch"
+  },
+  {
+   "id": "CVE-2026-58469",
+   "tool": "wget",
+   "patch": "0001-metalink-names-buffer-underflow.patch"
+  },
+  {
+   "id": "CVE-2026-58472",
+   "tool": "wget",
+   "patch": "0002-convert-links-integer-overflow.patch"
+  },
+  {
+   "id": "CVE-2026-58471",
+   "tool": "wget",
+   "patch": "0003-file-names-in-another-character-set.patch"
+  },
+  {
+   "id": "CVE-2026-58470",
+   "tool": "wget",
+   "patch": "0004-content-range-integer-overflow.patch"
+  },
+  {
+   "id": "CVE-2021-31879",
+   "tool": "wget",
+   "patch": "0008-headers-of-the-user-stay-at-their-site.patch"
+  },
+  {
+   "id": "CVE-2026-15146",
+   "tool": "wget",
+   "patch": "0017-ftp-address-of-the-data.patch"
+  },
+  {
+   "id": "CVE-2026-16599",
+   "tool": "wget",
+   "patch": "0018-ftp-opie-loop.patch"
+  }
+ ],
+ "in_release": [
+  {
+   "id": "CVE-2026-6068",
+   "project": "nasm",
+   "version": "3.02",
+   "why": "NVD names 3.02rc5; the report 222 was closed on 2026-06-27, and 3.02 is of 2026-06-29"
+  },
+  {
+   "id": "CVE-2026-6069",
+   "project": "nasm",
+   "version": "3.02",
+   "why": "NVD names 3.02rc5; the report 217 was closed on 2026-06-27, and 3.02 is of 2026-06-29"
+  }
+ ],
+ "not_asked": {
+  "gpg-sign": "a program of this repository",
+  "luajit-syntax": "a program of this repository",
+  "createrepo-c": "a program of this repository",
+  "azul-srcgate": "a program of this repository",
+  "ca-bundle": "check.py says the age of the list",
+  "timeout": "part of the package of the registry that coreutils replaces",
+  "rustc-cross": "made with rustc"
+ }
+}

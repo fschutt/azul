@@ -14,6 +14,7 @@ use super::{
     detect::Detection,
     frameworks,
     htaccess::{ttl_text, Effect, Rules},
+    quotes::Escaping,
 };
 
 /// The PHP of the tools store, as the template `php` pins it (one place for the pin).
@@ -96,7 +97,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
         if spec.allow.is_empty() { String::new() } else { format!("# Files of the release and public certificates: their names look like keys, and they are none.\nallow = {}\n", list(&spec.allow)) },
         list(&baseline)
     ));
-    let mut deny: Vec<String> = ["/azrun.ini", "/azrun-*", "/.ht*", "/_ht*", "/.env*", "/.git*"].iter().map(|item| (*item).to_string()).collect();
+    let mut deny: Vec<String> = ["*.ini", "/azrun-*", "/.ht*", "/_ht*", "/.env*", "/.git*"].iter().map(|item| (*item).to_string()).collect();
     if detection.docroot.is_empty() {
         deny.extend(["/composer.json", "/composer.lock", "/vendor/*"].iter().map(|item| (*item).to_string()));
     }
@@ -160,6 +161,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     command.push(docroot.clone());
     command.push(format!("{docroot}/{ROUTER_NAME}"));
     text.push_str(&format!("\ncommand = {}\nport = \"auto\"\nworkdir = {}\nnetwork = \"loopback\"\n", list(&command), toml_string(&docroot)));
+    text.push_str(&frameworks::of_template(detection).run);
     let secrets = own(platform.map_or(&["DB_PASSWORD"], |platform| platform.secrets));
     text.push_str(&format!("# The names of the secrets the app reads with getenv(). Set each on the servers: azproxy set --site HOST --secret NAME --network NAME\n# DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD get their values by themselves once the site has its database: azproxy relay bind\nsecrets = {}\n", list(&secrets)));
     let (memory, seconds) = platform.map_or((768, 30), |platform| (platform.memory_mb, platform.request_seconds));
@@ -189,6 +191,11 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     text
 }
 
+/// Whether a name or a value goes into `azrun.ini` as it is.
+pub(super) fn is_plain(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | ':'))
+}
+
 /// The text of `azrun.ini`: the settings of the old server that the code needs, and the `php_value`/`php_flag` lines of `.htaccess`.
 #[must_use]
 pub fn ini_text(detection: &Detection, rules: &Rules) -> String {
@@ -205,8 +212,11 @@ pub fn ini_text(detection: &Detection, rules: &Rules) -> String {
         settings.push(("short_open_tag".into(), "On".into()));
     }
     for (key, value) in &rules.ini {
-        let safe = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/' | ':'));
-        if !safe(key) || !safe(value) {
+        // The setting is switched off, as it is here without a line.
+        if value.is_empty() && is_plain(key) {
+            continue;
+        }
+        if !is_plain(key) || !is_plain(value) {
             lines.push(format!("; not taken from .htaccess: {key} (a name or a value with other characters)"));
             continue;
         }
@@ -256,9 +266,10 @@ pub const ROUTE_LIBRARY_NAME: &str = "azrun-route.php";
 pub static ROUTE_LIBRARY: &str = include_str!("../../compat/azrun-route.php");
 
 /// The router for the PHP built-in server: the rules of the site as data. `routes` are the ones of the `azproxy.json` that is packed, so the
-/// router and the proxy refuse the same paths. `escapes`: the start file escapes what a visitor sends, and the router runs no script without it.
+/// router and the proxy refuse the same paths. `escaping`: a site that needs it runs no script before
+/// the start file did.
 #[must_use]
-pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str, escapes: bool) -> String {
+pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str, escaping: &Escaping) -> String {
     let texts = |items: &[String]| items.iter().map(|item| php_string(item)).collect::<Vec<_>>().join(", ");
     let or_null = |text: Option<&str>| text.map_or_else(|| "null".to_string(), php_string);
     let mut fronts = rules.fronts.clone();
@@ -288,7 +299,7 @@ $azSite = [
     ],
     'fronts' => [{}
     ],
-    'escapes' => {escapes},
+    'escapes' => {},
 ];
 return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
 ",
@@ -299,6 +310,7 @@ return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
         lines(rules.forbid.iter().map(|rule| format!("[{}, {}, {}, {}]", php_string(&rule.dir), php_string(&rule.regex), rule.except, rule.whole)).collect()),
         lines(rules.pages.iter().map(|(path, script)| format!("{} => {}", php_string(path), php_string(script))).collect()),
         lines(fronts.iter().map(|front| format!("[{}, {}, {}]", php_string(&front.dir), php_string(&front.script), or_null(front.param.as_deref()))).collect()),
+        escaping.why().map_or_else(|| "false".to_string(), |line| php_string(&line)),
     )
 }
 

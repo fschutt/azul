@@ -340,7 +340,7 @@ fn the_limits_hold() {
     let calls = server.heard(3).len();
     assert!(app.ask("MAIL FROM:<a@b.example>").starts_with("451 4.7.1 "));
     app.leave();
-    assert_eq!(kinds(&over), ["limit-size", "sent", "limit-hour", "given-up", "sent", "limit-hour"]);
+    assert_eq!(kinds(&over), ["limit-size", "sent", "limit-hour", "limit-recipients", "sent", "limit-hour"]);
     assert_eq!(over.lock().unwrap()[3].refused, 1);
     thread::sleep(Duration::from_millis(200));
     assert_eq!(server.heard(calls).len(), 4);

@@ -5,8 +5,8 @@
 //
 // $azSite: deny, preview (patterns of sdt.toml), access ([folder, regular expression or null, deny|allow|noscripts], in the order of
 // the .htaccess files), forbid ([folder, regular expression, whether it is for every path that it does not fit, whether it is for the whole
-// path and not for the one inside the folder]), scripts (the only scripts to run; empty: all), pages, fronts, escapes (whether the site counts
-// on magic_quotes_gpc: azrun-start.php escapes what a visitor sends, and no script runs before it did).
+// path and not for the one inside the folder]), scripts (the only scripts to run; empty: all), pages, fronts, escapes (false, or the line of
+// the site that asks for magic_quotes_gpc: azrun-start.php escapes what a visitor sends, and no script runs before it did).
 
 $azSay = static function (int $code): bool {
     http_response_code($code);
@@ -15,9 +15,11 @@ $azSay = static function (int $code): bool {
     return true;
 };
 
-$azUnsafe = $azSite['escapes'] && !defined('AZL_COMPAT_ESCAPES');
-$azStop = static function () use ($azSay): bool {
-    error_log('azproxy: azrun-start.php did not run before this request, and this site needs it: it escapes what a visitor sends (magic_quotes_gpc). No script was run.');
+// Rules that do not say it count as ones that ask for it.
+$azSite['escapes'] ??= 'azrun-router.php does not say whether it does';
+$azUnsafe = $azSite['escapes'] !== false && !defined('AZL_COMPAT_ESCAPES');
+$azStop = static function () use ($azSay, $azSite): bool {
+    error_log("azproxy: azrun-start.php did not run before this request, and this site needs it to escape what a visitor sends ({$azSite['escapes']}). No script was run.");
     return $azSay(500);
 };
 
@@ -171,7 +173,7 @@ if ($azScript === null && $azIsScript($azFile)) {
             if ($azWhat !== null) {
                 // Apache wrote it into the address before PHP escaped what stands there; the start file did that already.
                 $azPart = ltrim((string) substr($azClean, strlen($azDir)), '/');
-                $_GET[$azWhat] = $_REQUEST[$azWhat] = $azSite['escapes'] ? addslashes($azPart) : $azPart;
+                $_GET[$azWhat] = $_REQUEST[$azWhat] = $azSite['escapes'] !== false ? addslashes($azPart) : $azPart;
             }
             break;
         }

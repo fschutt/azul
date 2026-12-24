@@ -55,7 +55,7 @@ azlin-forge-ui = { path = "../../libs/forge-ui" }
 # The command bar's command on a PTY and its screen in a TerminalView: AzTerm's and AzCode's
 # terminal plumbing.
 azlin-termkit = { path = "../../libs/termkit" }
-# "Package as page" and /deploy: a folder of this computer as one .sdt file for a proxy of azproxy. The packager, the
+# "Package as website" and /deploy: a folder of this computer as one .sdt file for a proxy of azproxy. The packager, the
 # records azproxy keeps on this computer and the custody of the owner's key are azlin-sdt's, the same code the command
 # line runs (AzDrive depends on the library, not on the azproxy program).
 azlin-sdt = { path = "../../libs/sdt" }

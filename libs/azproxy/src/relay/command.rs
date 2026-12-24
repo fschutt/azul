@@ -289,6 +289,12 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         None if there => {}
         None => return Err(Failure::usage("relay bind: --access ro or rw is needed for a new relay")),
     }
+    // What is given here stays as it is said, whatever the program does by itself later.
+    for (option, name) in [("browser", "browser"), ("browser-text", "browser_text"), ("only-our-writes", "only_our_writes"), ("tls", "tls"), ("ca", "tls")] {
+        if parsed.value(option).is_some() {
+            cfg.set.insert(name);
+        }
+    }
     match parsed.value("browser-text") {
         Some("on") => cfg.browser_text = true,
         Some("off") => cfg.browser_text = false,

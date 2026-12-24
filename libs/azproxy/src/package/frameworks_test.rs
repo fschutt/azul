@@ -198,16 +198,22 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
             ("vendor/autoload.php", "<?php\n"),
             ("bootstrap/app.php", "<?php\n$app = new Illuminate\\Foundation\\Application(dirname(__DIR__));\nreturn $app;\n"),
             ("public/index.php", "<?php\n"),
-            (".env.example", "APP_KEY=\nSTRIPE_KEY=\nMAIL_HOST=127.0.0.1\n"),
+            (".env.example", "APP_KEY=\nSTRIPE_KEY=\nMAIL_HOST=127.0.0.1\nMAIL_PASSWORD=null\n"),
         ],
     );
     assert_eq!(place_of(&outcome), ("Laravel".into(), "", "public"));
     let run = meta.run.as_ref().unwrap();
     assert_eq!(run.mounts.iter().map(|mount| mount.guest.as_str()).collect::<Vec<_>>(), ["/app", "/data/storage", "/data/cache"]);
     assert!(run.env.contains(&("DB_DATABASE".to_string(), "site".to_string())));
+    // The app runner gives the usual names of the mail their values, where the version has them. An app that promises nothing has one process.
+    for name in ["MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_ENCRYPTION"] {
+        assert!(run.env.iter().any(|(have, _)| have == name), "{name}");
+    }
+    assert_eq!(run.processes, azlin_sdt::sitemeta_run::Processes::One);
     assert!(built(&outcome, "bootstrap/app.php").contains("    $app->useStoragePath(getenv('LARAVEL_STORAGE_PATH'));\n}\nreturn $app;"));
     assert!(built(&outcome, "azrun-start.php").contains("'/data/storage/framework/views'"));
-    assert!(outcome.warnings.iter().any(|warning| warning.ends_with("does not have yet: STRIPE_KEY, MAIL_HOST")), "{:?}", outcome.warnings);
+    assert!(outcome.warnings.iter().any(|warning| warning.contains("azproxy mail set")));
+    assert!(outcome.warnings.iter().any(|warning| warning.ends_with("does not have yet: STRIPE_KEY")), "{:?}", outcome.warnings);
     assert!(built(&outcome, "public/azrun-router.php").contains("    'scripts' => ['/index.php'],"));
 
     let (outcome, meta, _repo) = package(
@@ -224,7 +230,24 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
     assert_eq!(outcome.rules.fronts[0].script, "/app.php");
     assert!(is_denied(&meta, "/app_dev.php"));
     assert!(meta.run.as_ref().unwrap().env.iter().any(|(name, value)| name == "APP_CACHE_DIR" && value == "/data/var/cache"));
+    assert!(meta.run.as_ref().unwrap().env.iter().any(|(name, _)| name == "MAILER_DSN") && meta.run.as_ref().unwrap().env.iter().any(|(name, _)| name == "MAILER_URL"));
     assert!(built(&outcome, "azrun-start.php").contains("['disable_dotenv' => true]"));
+}
+
+/// What only WordPress needs is a file and two settings of its template, and a repository of a WordPress gets the same, also one below another site.
+#[test]
+fn a_repository_of_wordpress_gets_what_its_template_has() {
+    let template = azlin_sdt::templates::find("wordpress").unwrap();
+    let text = template.files.iter().find(|file| file.path == "app/azrun-wordpress.php").unwrap().text;
+    let (outcome, meta, _repo) = package("pkg-wp-template", &[("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("wp-config.php", "<?php\ndefine('DB_NAME', 'shop');\n")]);
+    assert_eq!(built(&outcome, "azrun-wordpress.php"), text);
+    assert!(built(&outcome, "azrun-start.php").contains("require __DIR__ . '/azrun-wordpress.php';") && built(&outcome, "azrun.ini").ends_with("auto_prepend_file = /app/azrun-prepend.php\n"));
+    let filled = azlin_sdt::templates::fill(template.files.iter().find(|file| file.path == "azproxy.json").unwrap().text, "x", "x");
+    let of_template = sitefile::parse(&filled, env!("CARGO_PKG_VERSION")).unwrap().meta.run.unwrap();
+    let run = meta.run.unwrap();
+    assert_eq!((run.processes, &run.cookies), (azlin_sdt::sitemeta_run::Processes::Several, &of_template.cookies));
+    let (outcome, meta, _repo) = package("pkg-wp-below", &[("index.php", "<?php\n"), ("about.php", "<?php\n"), ("blog/wp-load.php", "<?php\n"), ("blog/index.php", "<?php\n"), ("blog/wp-includes/version.php", "<?php\n")]);
+    assert_eq!((built(&outcome, "azrun-wordpress.php").as_str(), meta.run.unwrap().processes), (text, azlin_sdt::sitemeta_run::Processes::One));
 }
 
 #[test]

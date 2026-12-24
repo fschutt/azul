@@ -69,6 +69,26 @@ fn page_maps_query_fronts_redirects_and_settings() {
     assert_eq!(rules.not_found.as_deref(), Some("/404.php"));
 }
 
+/// Who runs first is for a folder or for a file as it was said, and never a plain setting.
+#[test]
+fn a_start_file_keeps_its_place_and_its_reach() {
+    let text = "<IfModule mod_php5.c>\nphp_value auto_prepend_file /home/shop/a.php\n</IfModule>\n<Files login.php>\nphp_value Auto_Prepend_File None\n</Files>\nphp_admin_value auto_append_file \"/home/shop/b c.php\"\n";
+    let mut rules = Rules::default();
+    rules.read(".htaccess", "/", text);
+    rules.read("admin/.htaccess", "/admin/", "php_value auto_prepend_file guard.php\n");
+    assert!(rules.ini.is_empty() && rules.refused.is_empty(), "{rules:?}");
+    let line = |path: &str, line: usize, when: When, value: Value, reach: Reach| startfile::Line { path: path.into(), line, when, value, reach };
+    assert_eq!(
+        rules.starts,
+        [
+            line(".htaccess", 2, When::Before, Value::File("/home/shop/a.php".into()), Reach::Site),
+            line(".htaccess", 5, When::Before, Value::Nothing, Reach::Part),
+            line(".htaccess", 7, When::After, Value::File("/home/shop/b c.php".into()), Reach::Site),
+            line("admin/.htaccess", 1, When::Before, Value::File("guard.php".into()), Reach::Part),
+        ]
+    );
+}
+
 #[test]
 fn what_is_not_understood_is_refused_with_its_line() {
     let text = "RewriteCond %{HTTP_HOST} ^www\\.(.*)$ [NC]\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]\nRewriteRule ^(.*)$ index.php [L]\nAuthType Basic\nAddHandler application/x-httpd-php .html\nHeader set X-Powered-By \"me\"\nRewriteRule ^p/([0-9]+)$ page.php?id=$1 [L]\nRewriteCond %{REQUEST_FILENAME} !-f\n";
@@ -186,6 +206,23 @@ fn what_would_be_lost_is_refused() {
         assert!(!read("/admin/", text).refused.is_empty(), "{text}");
     }
     assert_eq!(read("/", "AddHandler php5-script .php .phtml\n").refused, []);
+}
+
+#[test]
+fn only_a_line_that_asks_for_a_password_is_a_sign_in() {
+    for (text, sign_ins) in [
+        ("AuthType Basic\nAuthName x\nAuthUserFile /srv/x\nRequire valid-user", 4),
+        ("Require user anna", 1),
+        ("Require group shop", 1),
+        ("AuthType None\nRequire all granted", 0),
+        ("Require all granted", 0),
+        ("Require all denied", 0),
+        ("Require ip 10.0.0.0/8", 0),
+        ("<RequireAll>\nRequire all granted\nRequire not ip 1.2.3.4\nRequire not env bad_bot\n</RequireAll>", 0),
+    ] {
+        assert_eq!(read("/admin/", text).sign_ins.len(), sign_ins, "{text}");
+    }
+    assert_eq!(read("/", "AuthType None\nRequire all granted\n").refused, []);
 }
 
 #[test]

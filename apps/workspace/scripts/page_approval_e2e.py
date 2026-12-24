@@ -208,7 +208,7 @@ def send(form, note, what):
 
 
 def sent(form, words, what):
-    open_ = (click(text="Share", ms=300) + click(text="Sent pages", ms=3000)) if form == "desktop" else ROW_PHONE + SHARE_PHONE + shot("Share on a phone has Sent pages") + click(text="Sent pages", ms=3000)
+    open_ = (click(text="Share", ms=300) + click(text="Sent websites", ms=3000)) if form == "desktop" else ROW_PHONE + SHARE_PHONE + shot("Share on a phone has Sent websites") + click(text="Sent websites", ms=3000)
     return open_ + there("#__azdrive_sent_state_0") + shot(what) + found(words)
 
 

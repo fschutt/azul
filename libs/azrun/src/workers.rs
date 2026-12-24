@@ -10,8 +10,8 @@
 //! starts, or for the second process of an app whose visitors wait, the app with the most workers gives one back ([`Crews`]). It gives one back
 //! too when the memory of the server runs low.
 //!
-//! Only an app whose data is safe with several processes gets workers ([`crate::phpwire::may_have_workers`]): WordPress on the database of the
-//! relay. An app on a SQLite file keeps one process, because the engine has no file locks. Every worker belongs to one version of one site and
+//! Only an app whose data is safe with several processes gets workers ([`crate::phpwire::may_have_workers`]): one that says so and whose database is
+//! behind the relay. An app on a SQLite file keeps one process, because the engine has no file locks. Every worker belongs to one version of one site and
 //! runs in the sandbox, with the memory limit, of its first process. A version with workers has a gate of its own: who waits for the live version
 //! starts no process of a preview.
 

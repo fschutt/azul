@@ -1,0 +1,25 @@
+name: Age of the tools
+
+# Started by hand only, once a week or when a list is made. It stops nothing: what it finds is a line in its log. The same line runs on any machine:
+#   python3 libs/azci-tools/tools_age.py
+# It asks NVD, git repositories and the lists of publishers: a job of azci needs the open network for it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  age:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests for tools_age.py
+        run: python3 -m unittest discover -s libs/azci-tools -p tools_age_test.py
+
+      - name: Which programs are more than 90 days behind, or have an advisory of 7.0 or more
+        run: python3 libs/azci-tools/tools_age.py

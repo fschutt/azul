@@ -100,6 +100,15 @@ impl Default for RunLimits {
     }
 }
 
+/// How many processes of one version may work at the same moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Processes {
+    One,
+    /// Two of them write to no file that both have, so nothing is lost: the app keeps its data in its database. The runner still looks whether the
+    /// database is behind the proxy and whether each process finds the sessions of the others.
+    Several,
+}
+
 /// What the cookies of the app say of who sends them. A cookie that is in neither list, and that no counting script sets, may be a sign-in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cookies {
@@ -119,6 +128,7 @@ pub struct Run {
     /// The proxy asks the database ahead for a person who is signed in.
     pub ask_ahead: bool,
     pub cookies: Cookies,
+    pub processes: Processes,
     pub server: bool,
     /// The hosts outside of the sandbox that the app reaches, each at port 443. The proxy connects to them for it, and to no other.
     pub reach: Vec<String>,
@@ -237,7 +247,7 @@ pub struct LimitRule {
     pub app_only: bool,
 }
 
-pub(crate) static RUN_KEYS: [(&str, &str); 17] = [
+pub(crate) static RUN_KEYS: [(&str, &str); 18] = [
     ("runtime", "runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-...\" }"),
     ("module", "module = \"files/app.wasm\""),
     ("command", "command = [\"php\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"),
@@ -249,6 +259,7 @@ pub(crate) static RUN_KEYS: [(&str, &str); 17] = [
     ("server", "server = true"),
     ("ask_ahead", "ask_ahead = false"),
     ("cookies", "cookies = { person = [\"sid\"], visitor = [\"currency\"] }"),
+    ("processes", "processes = \"several\""),
     ("secrets", "secrets = [\"WP_SECRET\"]"),
     ("env", "[run.env]"),
     ("limits", "limits = { memory_mb = 512 }"),
@@ -461,6 +472,11 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     let overlap = rd.bool_opt("overlap")?.unwrap_or(false);
     let ask_ahead = rd.bool_opt("ask_ahead")?.unwrap_or(true);
     let cookies = parse_cookies(rd)?;
+    let processes = match rd.str_opt("processes")? {
+        None | Some("one") => Processes::One,
+        Some("several") => Processes::Several,
+        Some(other) => return Err(rd.fail("sdt-toml-value", "processes", format!("processes = {other:?} is one or several"))),
+    };
     let secrets = rd.strs_opt("secrets", 64, 64)?.unwrap_or_default();
     for (at, name) in secrets.iter().enumerate() {
         if !name_ok(name, 64, true) {
@@ -481,7 +497,7 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     if workdir != "/" && !mounts.iter().any(|mount| workdir == mount.guest || workdir.starts_with(&format!("{}/", mount.guest.trim_end_matches('/')))) {
         return Err(rd.fail("sdt-toml-value", "workdir", format!("workdir {workdir} lies in no mount: it is a folder inside one of the guest paths of [[run.mount]]")));
     }
-    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, cookies, server, reach, secrets, env, limits, mounts, jobs, setup })
+    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, cookies, processes, server, reach, secrets, env, limits, mounts, jobs, setup })
 }
 
 /// The hosts of `reach` in `[run]`: HTTPS at port 443, each once.

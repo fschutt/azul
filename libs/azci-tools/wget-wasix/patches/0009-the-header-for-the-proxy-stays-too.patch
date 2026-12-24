@@ -1,0 +1,32 @@
+From 402095ad274b0e052ee1932f12844d4dc1a056be Mon Sep 17 00:00:00 2001
+From: Acts1631 <acts1611kjv@proton.me>
+Date: Mon, 13 Jul 2026 15:22:41 -0400
+Subject: [PATCH] http: filter Proxy-Authorization on cross-host redirects
+
+* src/http.c (unredirectable_headerline): Filter Proxy-Authorization headers.
+
+A user-provided Proxy-Authorization header is forwarded after a redirect to a
+different hostname or port.  A redirect destination can then obtain a value
+that was intended for the original site.
+
+Drop this header along with Authorization and Cookie on such redirects.
+
+Copyright-paperwork-exempt: Yes
+---
+ src/http.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/http.c b/src/http.c
+index 31f9ed45..1d14add0 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -3196,7 +3196,8 @@ static bool
+ unredirectable_headerline(const char *line)
+ {
+   return c_strncasecmp(line, "Authorization:", 14) == 0
+-	  || c_strncasecmp(line, "Cookie:", 7) == 0;
++	  || c_strncasecmp(line, "Cookie:", 7) == 0
++	  || c_strncasecmp(line, "Proxy-Authorization:", 20) == 0;
+ }
+ 
+ /* Retrieve a document through HTTP protocol.  It recognizes status

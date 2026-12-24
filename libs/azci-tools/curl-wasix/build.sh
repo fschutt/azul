@@ -2,12 +2,12 @@
 # curl-wasix/build.sh <libs|curl|libcurl>: curl as a WASIX program with TLS, HTTP/2, zlib, IPv6 and Unix sockets, run in the unpacked release (row kind
 # "tree"; one build line per step; the releases of zlib, OpenSSL and nghttp2 are unpacked next to it). The row mounts the tree at /curl.
 # The authorities are read from /etc/ssl/certs/ca-certificates.crt, or from the file that SSL_CERT_FILE or CURL_CA_BUNDLE names; none are built in.
-# "libcurl" makes the library for another program instead (git-wasix/build.sh), into the folder libs beside the source; curl is then one of the releases next to it.
+# "libs" is for wget-wasix/build.sh too. "libcurl" makes the library for another program instead (git-wasix/build.sh), into the folder libs beside the source; curl is then one of the releases next to it.
 # Needs: wasixcc on PATH with its pinned toolchain, a host make, perl.
 set -euo pipefail
 SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"
 folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
-run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "curl: $* failed" >&2; exit 4; }; }
+run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { if grep -m 40 -E 'error|undefined|Error' "$log" >&2; then echo "--" >&2; fi; tail -n 15 "$log" >&2; echo "curl: $* failed" >&2; exit 4; }; }
 export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib
 OPT="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
@@ -24,12 +24,16 @@ libs)
   # zlib and OpenSSL ask for -fPIC, which wasixcc has only together with exceptions; everything is linked into one program
   printf '%s\n' '#!/bin/bash' 'a=(); for x in "$@"; do [ "$x" = -fPIC ] || a+=("$x"); done; exec wasixcc "${a[@]}"' > "$TOP/wbin/wcc"; chmod +x "$TOP/wbin/wcc"
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
-  cd "$(folder nghttp2-)"; run nghttp2 ./configure "${HOST[@]}" --prefix="$L" --enable-lib-only --disable-shared --enable-static CFLAGS="$OPT"; run nghttp2-make make -j"$J"; run nghttp2-install make install
+  # a program that needs no HTTP/2 (wget-wasix/build.sh) has no nghttp2 beside it
+  if compgen -G "$TOP/nghttp2-*/" > /dev/null; then
+    cd "$(folder nghttp2-)"; run nghttp2 ./configure "${HOST[@]}" --prefix="$L" --enable-lib-only --disable-shared --enable-static CFLAGS="$OPT"; run nghttp2-make make -j"$J"; run nghttp2-install make install
+  fi
   cd "$(folder openssl-)"
   # as for ruby-wasix: C code only; mlock, mprotect and the control messages of sockets are missing
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
-  run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
+  # the folder of the modules (there are none) would stand in each program as the build folder of this machine
+  run openssl-make make -j"$J" build_libs MODULESDIR=/usr/lib/ossl-modules; run openssl-install make install_dev MODULESDIR=/usr/lib/ossl-modules
   ;;
 curl)
   : "${AZCI_STAGE:?}"

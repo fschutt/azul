@@ -47,7 +47,7 @@ use serde_json::json;
 
 use super::{
     compat::php_string,
-    frameworks::{Platform, DRUPAL, DRUPAL_7, JOOMLA, PHPBB},
+    frameworks::{DRUPAL, JOOMLA, PHPBB},
     phpscan::{self, Tok, Token},
     secrets::{self, Class, ScanLimits, Values},
     sdtwrite,
@@ -65,6 +65,9 @@ const NAME_DIGITS: usize = 32;
 const MOST_HERE: usize = 16 * 1024 * 1024;
 /// A site with no more code than this has all of it in the archive.
 const ALL_HERE: u64 = 3 * 1024 * 1024;
+/// The marks of each Drupal before version 8.
+static OLD_DRUPAL: [&str; 2] = ["includes/bootstrap.inc", "modules/system/system.module"];
+
 /// A file of code that is larger stays on the server.
 const MOST_FILE: u64 = 4 * 1024 * 1024;
 /// The most files that are compiled before the first page.
@@ -270,18 +273,26 @@ struct Found {
     values: Values,
 }
 
+/// The folder of the app's files as the app sees it (`/app`).
+fn tree_root(run: &Run) -> &str {
+    run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or("/app", |mount| mount.guest.trim_end_matches('/'))
+}
+
+/// The served folder below it, `` or `public/`, when the command names one of the package.
+pub(super) fn served_folder(run: &Run) -> Option<String> {
+    // A path that does not begin with `/` starts in the folder that the program starts in.
+    let served = after(&run.command, "-t").map(|dir| if dir.starts_with('/') { tidy(dir) } else { tidy(&format!("{}/{dir}", run.workdir)) })?;
+    let inside = served.trim_end_matches('/').strip_prefix(tree_root(run)).filter(|rest| rest.is_empty() || rest.starts_with('/'))?.trim_matches('/');
+    Some(if inside.is_empty() { String::new() } else { format!("{inside}/") })
+}
+
 impl<'a> Code<'a> {
     fn new(meta: &'a SiteMeta, run: &'a Run, files: &'a [Walked], sizes: &'a BTreeMap<String, u64>, limits: &'a SdtLimits) -> Code<'a> {
-        let root = run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or("/app", |mount| mount.guest.trim_end_matches('/'));
-        // A path that does not begin with `/` starts in the folder that the program starts in.
-        let served = after(&run.command, "-t").map(|dir| if dir.starts_with('/') { tidy(dir) } else { tidy(&format!("{}/{dir}", run.workdir)) });
-        let inside = served.as_deref().and_then(|served| served.trim_end_matches('/').strip_prefix(root)).filter(|rest| rest.is_empty() || rest.starts_with('/'));
-        let served_known = inside.is_some();
-        let docroot = inside.unwrap_or("").trim_matches('/');
-        let docroot = if docroot.is_empty() { String::new() } else { format!("{docroot}/") };
+        let served = served_folder(run);
+        let (served_known, docroot) = (served.is_some(), served.unwrap_or_default());
         let files: BTreeMap<&str, &Walked> = files.iter().map(|file| (file.path.trim_start_matches('/'), file)).collect();
         let wordpress = files.contains_key(format!("{docroot}wp-includes/version.php").as_str());
-        Code { meta, run, limits, root, docroot, served_known, files, sizes, wordpress }
+        Code { meta, run, limits, root: tree_root(run), docroot, served_known, files, sizes, wordpress }
     }
 
     /// `path` of WordPress, or of the served folder, as a path of the archive.
@@ -318,11 +329,12 @@ impl<'a> Code<'a> {
         if self.files.keys().any(|path| *path == "wp-includes/version.php" || path.ends_with("/wp-includes/version.php")) {
             return Some("WordPress");
         }
-        let is = |platform: &Platform| {
-            let first = platform.marks.first()?;
-            self.files.keys().filter_map(|path| path.strip_suffix(*first)).find(|folder| (folder.is_empty() || folder.ends_with('/')) && platform.marks.iter().all(|mark| self.has(&format!("{folder}{mark}"))))
+        let is = |marks: &[&str]| {
+            let first = marks.first()?;
+            self.files.keys().filter_map(|path| path.strip_suffix(*first)).find(|folder| (folder.is_empty() || folder.ends_with('/')) && marks.iter().all(|mark| self.has(&format!("{folder}{mark}"))))
         };
-        [(&DRUPAL_7, "Drupal"), (&DRUPAL, "Drupal"), (&JOOMLA, "Joomla"), (&PHPBB, "phpBB")].into_iter().find(|(platform, _)| is(platform).is_some()).map(|(_, name)| name)
+        // What Drupal 5, 6 and 7 have in common: which of them it is does not matter here.
+        [(&OLD_DRUPAL[..], "Drupal"), (DRUPAL.marks, "Drupal"), (JOOMLA.marks, "Joomla"), (PHPBB.marks, "phpBB")].into_iter().find(|(marks, _)| is(marks).is_some()).map(|(_, name)| name)
     }
 
     fn read(&self, path: &str) -> azlin_sdt::Result<Vec<u8>> {

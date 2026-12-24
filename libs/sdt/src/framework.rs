@@ -157,6 +157,18 @@ impl Framework {
             (Build::Script(words) | Build::Program(words), _) => (!words.is_empty()).then(|| words.join(" ")),
         }
     }
+
+    /// The same command for a project whose finished pages have to lie in `place`; `sources` is the folder of its settings file. Both from the folder
+    /// where the command is typed, `.` for that folder itself. Most programs read `place` from the settings of the project.
+    #[must_use]
+    pub fn build_line_to(self, script: BuildScript, sources: &str, place: &str) -> Option<String> {
+        match self {
+            Framework::Sphinx => Some(format!("sphinx-build -b html {sources} {place}")),
+            // it writes the pages into a folder `wwwroot` of the named one
+            Framework::Blazor => Some(format!("dotnet publish -c Release -o {}", place.strip_suffix("/wwwroot").unwrap_or(place))),
+            _ => self.build_line(script),
+        }
+    }
 }
 
 /// Whether the `package.json` of a project has a script `build`.

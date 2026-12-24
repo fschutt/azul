@@ -23,8 +23,11 @@ pub struct Item {
 }
 
 /// Each kind, what changed, and what to do. The ones that stop the page come first.
-pub static KINDS: [(&str, &str, &str); 26] = [
-    ("magic-quotes", "the old server put a \\ before every quote of a visitor's text (magic_quotes_gpc), and PHP has no such setting; the build does the same in $_GET, $_POST, $_COOKIE, $_REQUEST and $_FILES", "escape where the SQL is made, then take the setting out of .htaccess"),
+pub static KINDS: [(&str, &str, &str); 29] = [
+    ("magic-quotes", "the old server put a \\ before every quote of a visitor's text (magic_quotes_gpc), and PHP has no such setting; the build does the same in $_GET, $_POST, $_COOKIE, $_REQUEST, $_FILES and parse_str(), in every folder of the site", "escape where the SQL is made, then take the line out"),
+    ("not-escaped", "the old server escaped this as well (magic_quotes_gpc), and here the build may not", "call parse_str() by its name in the code, or escape the values where the SQL is made"),
+    ("magic-quotes-other", "the old server escaped in another way (magic_quotes_sybase wrote '' for a quote, magic_quotes_runtime escaped what came from files and the database), and the build does not", "escape where the SQL is made, then take the line out"),
+    ("old-settings", "a settings file of the old host says this, and the build does not have it", "write it as php_value into the .htaccess of the site, or set it in the code"),
     ("visitor-in-sql", "a visitor's text goes into SQL as it comes; servers before PHP 5.4 may have escaped it (magic_quotes_gpc)", "use mysql_real_escape_string(), a number with (int), or a prepared statement"),
     ("not-parsed", "PHP 8 does not read this, and azproxy did not change it", "write it in another way"),
     ("signature", "a method does not fit the one of the class above; PHP 8 stops at the class", "give it the same parameters"),
@@ -46,7 +49,7 @@ pub static KINDS: [(&str, &str, &str); 26] = [
     ("resource", "is_resource() is false for what mysql_*, curl_* and image functions give now", "compare with false"),
     ("variable-order", "$$name['x'] and $object->$name['x'] read from left to right since PHP 7", "write ${$name['x']} or $object->{$name['x']} for the old reading"),
     ("constant-case", "a constant has one spelling since PHP 8", "write the constant as it is defined"),
-    ("script-tag", "<script language=\"php\"> is no PHP since PHP 7: visitors would see the source", "write <?php"),
+    ("script-tag", "<script language=\"php\"> and <% (asp_tags) are no PHP since PHP 7: visitors would see the source", "write <?php"),
     ("register-globals", "the old server made variables from the address and the form", "read $_GET, $_POST and $_COOKIE"),
     ("pdo-errors", "PDO throws on an error since PHP 8; before, the call gave false", "set PDO::ATTR_ERRMODE to PDO::ERRMODE_SILENT for the old way"),
     ("not-read", "the file is too large to be read whole and was packaged as it is", "look at it by hand"),
@@ -63,6 +66,12 @@ static GONE_SETTINGS: [&str; 22] = [
     "safe_mode_include_dir", "safe_mode_exec_dir", "safe_mode_allowed_env_vars", "safe_mode_protected_env_vars", "zend.ze1_compatibility_mode", "track_errors", "y2k_compliance", "always_populate_raw_post_data", "sql.safe_mode", "mbstring.func_overload",
     "mbstring.script_encoding",
 ];
+
+/// Whether PHP no longer has the setting.
+pub(super) fn is_gone(key: &str) -> bool {
+    GONE_SETTINGS.iter().any(|gone| key.eq_ignore_ascii_case(gone))
+}
+
 static RESERVED: [&str; 14] = ["string", "int", "float", "bool", "null", "true", "false", "object", "mixed", "iterable", "void", "never", "match", "self"];
 
 /// The items of a site, at most [`MAX_ITEMS`]; the rest are counted.
@@ -75,7 +84,7 @@ pub struct Review {
 pub const MAX_ITEMS: usize = 5_000;
 
 impl Review {
-    fn add(&mut self, kind: &'static str, path: &str, line: usize, what: impl Into<String>) {
+    pub(super) fn add(&mut self, kind: &'static str, path: &str, line: usize, what: impl Into<String>) {
         *self.counts.entry(kind).or_default() += 1;
         if self.items.len() < MAX_ITEMS {
             let what: String = what.into().chars().filter(|c| !c.is_control()).take(80).collect();
@@ -163,25 +172,25 @@ impl Review {
         }
     }
 
-    /// Takes the settings of `.htaccess` that PHP no longer has out of `rules`: one that is on stops PHP at its start. Returns whether the
-    /// old server escaped what visitors send.
-    pub fn settings(&mut self, rules: &mut Rules) -> bool {
-        let mut escapes = false;
+    /// Takes the settings of `.htaccess` that PHP no longer has out of `rules`: one that is on stops PHP at its start.
+    pub fn settings(&mut self, rules: &mut Rules) {
         rules.ini.retain(|(key, value)| {
-            let lower = key.to_ascii_lowercase();
-            let gone = GONE_SETTINGS.contains(&lower.as_str());
-            let is_on = ["on", "1", "yes", "true"].contains(&value.to_ascii_lowercase().as_str());
-            match lower.as_str() {
-                "register_globals" if is_on => self.add("register-globals", ".htaccess", 1, "register_globals"),
-                "magic_quotes_gpc" => escapes = is_on,
-                _ => {}
+            let gone = is_gone(key);
+            if gone {
+                self.gone(".htaccess", 1, key, value);
             }
             !gone
         });
-        if escapes {
-            self.add("magic-quotes", ".htaccess", 1, "magic_quotes_gpc");
+    }
+
+    /// A setting that PHP no longer has ([`is_gone`]).
+    pub(super) fn gone(&mut self, path: &str, line: usize, key: &str, value: &str) {
+        let is_on = ["on", "1", "yes", "true"].contains(&value.to_ascii_lowercase().as_str());
+        for (setting, kind) in [("register_globals", "register-globals"), ("asp_tags", "script-tag")] {
+            if is_on && key.eq_ignore_ascii_case(setting) {
+                self.add(kind, path, line, setting);
+            }
         }
-        escapes
     }
 
     fn declarations(&mut self, path: &str, tokens: &[Token], shape: &Outline, facts: &Facts) {

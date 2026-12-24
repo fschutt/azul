@@ -2341,12 +2341,15 @@ mod autotest_generated {
         azul_core::callbacks::Update::DoNothing
     }
 
-    /// Drains the runtime queue and returns the result struct the one request
-    /// issued by the test resumed with.
-    fn take_single_result() -> RefAny {
+    /// Drains the runtime queue and returns the result struct that `request`,
+    /// the one request issued by the test, resumed with.
+    fn take_result_of(request: RequestId) -> RefAny {
+        assert!(request.is_valid(), "the dialog hands out the id of its request");
         let mut completed = crate::request::take_completed();
         assert_eq!(completed.len(), 1, "exactly one completion expected");
-        completed.remove(0).result
+        let completed = completed.remove(0);
+        assert_eq!(completed.request_id, request, "the result is the one of this dialog");
+        completed.result
     }
 
     // ---------------------------------------------------------------------
@@ -2461,8 +2464,7 @@ mod autotest_generated {
             RefAny::new(()),
             ResumeCallback::create(resume_noop),
         );
-        assert!(id.is_valid());
-        let picked = ColorPickResult::downcast(take_single_result())
+        let picked = ColorPickResult::downcast(take_result_of(id))
             .into_option()
             .expect("a ColorPickResult");
         assert!(picked.color.is_none());
@@ -2480,41 +2482,41 @@ mod autotest_generated {
         let _ = crate::request::take_completed();
         let cb = ResumeCallback::create(resume_noop);
 
-        FileDialog::open_file(
+        let id = FileDialog::open_file(
             s("t"),
             OptionString::None,
             OptionFileTypeList::None,
             RefAny::new(()),
             cb.clone(),
         );
-        let open = FileOpenResult::downcast(take_single_result())
+        let open = FileOpenResult::downcast(take_result_of(id))
             .into_option()
             .expect("a FileOpenResult");
         assert!(open.path.is_none());
         assert!(open.error.as_ref().is_some(), "a failure, not a cancel");
 
-        FileDialog::open_directory(s("t"), OptionString::None, RefAny::new(()), cb.clone());
-        let dir = FileOpenResult::downcast(take_single_result())
+        let id = FileDialog::open_directory(s("t"), OptionString::None, RefAny::new(()), cb.clone());
+        let dir = FileOpenResult::downcast(take_result_of(id))
             .into_option()
             .expect("a FileOpenResult");
         assert!(dir.path.is_none());
         assert!(dir.error.as_ref().is_some(), "a failure, not a cancel");
 
-        FileDialog::save_file(s("t"), s("doc.md"), RefAny::new(()), cb.clone());
-        let save = SaveTargetResult::downcast(take_single_result())
+        let id = FileDialog::save_file(s("t"), s("doc.md"), RefAny::new(()), cb.clone());
+        let save = SaveTargetResult::downcast(take_result_of(id))
             .into_option()
             .expect("a SaveTargetResult");
         assert!(save.target.is_none());
         assert!(save.error.as_ref().is_some(), "a failure, not a cancel");
 
-        FileDialog::open_multiple_files(
+        let id = FileDialog::open_multiple_files(
             s("t"),
             OptionString::None,
             OptionFileTypeList::None,
             RefAny::new(()),
             cb,
         );
-        let many = FileOpenMultiResult::downcast(take_single_result())
+        let many = FileOpenMultiResult::downcast(take_result_of(id))
             .into_option()
             .expect("a FileOpenMultiResult");
         assert!(many.paths.as_ref().is_empty());

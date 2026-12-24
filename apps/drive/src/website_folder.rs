@@ -1,4 +1,4 @@
-//! A folder of this computer that is a website already: "Deploy to AzPages" stands where "Package as page" stands for any other folder.
+//! A folder of this computer that is a website already: "Deploy to AzPages" stands where "Package as website" stands for any other folder.
 //!
 //! The look at the folder is the one of azproxy ([`azlin_sdt::recognise`]), kept small: the names at the top and a few settings files. It runs on
 //! a thread of its own, and the window waits for it only for a moment: a disk that sleeps holds nothing up. A look that ends later is taken in
@@ -221,7 +221,7 @@ pub(crate) fn heard(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, f
     }
 }
 
-/// What is known of the folder that "Package as page" would take: the selected one, else the open one.
+/// What is known of the folder that "Package as website" would take: the selected one, else the open one.
 pub(crate) fn of(s: &DriveState) -> Known {
     let Ok((folder, _)) = page_source(s) else { return Known::NotLooked };
     let looks = &s.website;
@@ -236,9 +236,9 @@ const STARTS_PROGRAMS: bool = !cfg!(any(target_os = "android", target_os = "ios"
 pub(crate) enum Offer {
     /// A website: "Deploy to AzPages".
     Deploy,
-    /// A website, and no AzWorkspace on this computer: that entry says why it does nothing, and "Package as page" stands beside it.
+    /// A website, and no AzWorkspace on this computer: that entry says why it does nothing, and "Package as website" stands beside it.
     DeployOrPackage,
-    /// Any other folder: "Package as page".
+    /// Any other folder: "Package as website".
     Package,
 }
 

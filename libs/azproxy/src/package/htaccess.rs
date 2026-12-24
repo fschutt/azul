@@ -16,6 +16,11 @@
 
 use azlin_sdt::sitemeta::{HEADER_ALLOW, YEAR_SECONDS};
 
+use super::{
+    quotes,
+    startfile::{self, Reach, Value, When},
+};
+
 /// A line of a note: the place and what was done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -48,6 +53,10 @@ pub struct Rules {
     pub not_found: Option<String>,
     /// PHP settings.
     pub ini: Vec<(String, String)>,
+    /// The lines about quotes, of every file and in every folder and `<Files>`.
+    pub quotes: Vec<quotes::Line>,
+    /// The lines about the files that run before and after each script, the same.
+    pub starts: Vec<startfile::Line>,
     /// Who may read or run what, folder by folder.
     pub access: Vec<Access>,
     /// `RewriteRule ... [F]`.
@@ -56,6 +65,8 @@ pub struct Rules {
     pub known: Vec<&'static str>,
     pub dropped: Vec<Note>,
     pub refused: Vec<Note>,
+    /// The ones of `refused` that ask for a password: Apache asked for it in every folder below as well.
+    pub sign_ins: Vec<Note>,
 }
 
 /// A rule that only forbids.
@@ -387,6 +398,12 @@ impl Rules {
         self.refused.push(Note { place: place.to_string(), text: text.into() });
     }
 
+    fn sign_in(&mut self, place: &str, text: impl Into<String>) {
+        let note = Note { place: place.to_string(), text: text.into() };
+        self.sign_ins.push(note.clone());
+        self.refused.push(note);
+    }
+
     fn is_known(&self, argument: &str) -> bool {
         self.known.contains(&argument)
     }
@@ -535,7 +552,9 @@ impl Rules {
                     match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                         ["all", "granted"] => scope.granted = true,
                         ["all", "denied"] | ["local"] | ["ip" | "host" | "forward-dns", ..] => scope.denied = true,
-                        _ => self.refuse(&place, format!("{first} is not translated: an account check of Apache (use a preview link of the proxy, or remove it)")),
+                        // `Require not ip 1.2.3.4` keeps somebody out and asks nobody for a password.
+                        ["not", ..] => self.refuse(&place, format!("{first} not is not translated: the proxy has no rules by address")),
+                        _ => self.sign_in(&place, format!("{first} is not translated: an account check of Apache (use a preview link of the proxy)")),
                     }
                 }
                 // Drupal writes a handler that does not exist into its upload folder, so that no script there is run.
@@ -607,9 +626,22 @@ impl Rules {
                 "php_value" | "php_flag" | "php_admin_value" | "php_admin_flag" => match args {
                     [key, _] if secret_setting(key) => self.refuse(&place, format!("{first} {key}: a secret is not taken into the settings file (the build is public); give it with azproxy secret set")),
                     [key, value] if key.eq_ignore_ascii_case("engine") => scope.no_scripts |= value.eq_ignore_ascii_case("off") || value == "0",
-                    [key, value] => self.ini.push((key.clone(), value.clone())),
+                    [key, value] => {
+                        // `none` is Apache's word for an empty value.
+                        let known: &str = if value.eq_ignore_ascii_case("none") { "" } else { value };
+                        if let Some(when) = When::of(key) {
+                            let reach = if dir == "/" && files.is_none() { Reach::Site } else { Reach::Part };
+                            self.starts.push(startfile::Line { path: path.to_string(), line: at + 1, when, value: Value::of(known), reach });
+                        } else if let Some(said) = quotes::Line::read(path, at + 1, key, value) {
+                            self.quotes.push(said);
+                        } else {
+                            self.ini.push((key.clone(), known.to_string()));
+                        }
+                    }
                     _ => self.refuse(&place, format!("{first} is not translated: one setting and one value")),
                 },
+                "authtype" if args.first().is_some_and(|word| word.eq_ignore_ascii_case("none")) => self.drop(&place, format!("{first}: no password is asked for here")),
+                _ if name.starts_with("auth") => self.sign_in(&place, format!("{first} is not translated: the sign-in of Apache (use a preview link of the proxy)")),
                 _ => self.refuse(&place, format!("{first} is not translated: write the rule in sdt.toml, or remove it")),
             }
         }

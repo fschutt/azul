@@ -25,7 +25,7 @@
 //!    `-info` is what stands behind the (?) beside a title (`azul_appkit::help`): it is in nobody's
 //!    way and is not counted. What is needed to go on, and what happens to data, never goes there.
 //! 10. What is rarely changed stands in one section "Advanced", closed until it is opened. Site
-//!     hosting has three nouns: Runner (Runner), Page (Seite), Database (Datenbank).
+//!     hosting has three nouns: Runner (Runner), Website (Website), Database (Datenbank).
 //!
 //! 11. A thing has the name that other products use: DNS record, server, website, certificate,
 //!     token, folder. Not "line", "name", "way" or "place", and not what it is called in the code.
