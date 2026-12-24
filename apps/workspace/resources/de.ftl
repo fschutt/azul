@@ -4267,11 +4267,11 @@ azworkspace-busy-pageconnect-find = Anbieter wird gesucht
 azworkspace-busy-pageconnect-step = Wird verbunden
 ## The Overview's guide and its cards
 
-azworkspace-who-title = Was trifft auf Sie zu?
-azworkspace-who-business = Ich habe einen Laden oder eine Firma
-azworkspace-who-team = Ich arbeite in einem Team
-azworkspace-who-builder = Ich entwickle Websites und Software
-azworkspace-who-experienced = Ich kenne mich gut aus
+azworkspace-you-title = Was trifft auf Sie zu?
+azworkspace-you-business = Ich habe einen Laden oder eine Firma
+azworkspace-you-team = Ich arbeite in einem Team
+azworkspace-you-builder = Ich entwickle Websites und Software
+azworkspace-you-experienced = Ich kenne mich gut aus
 azworkspace-nav-all = Alle anzeigen
 azworkspace-nav-fewer = Weniger anzeigen
 azworkspace-guide-website = Website veröffentlichen
