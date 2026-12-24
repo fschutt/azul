@@ -1052,11 +1052,26 @@ fn stand(mut command: Command) -> Result<Child, String> {
     Err(format!("the box of the job did not start: {}", last_lines(&said)))
 }
 
+/// Makes the socket. The kernel takes no name of a socket over 107 bytes, and the folder of azci can lie deeper than that: the folder of the socket is
+/// named by its handle.
+#[cfg(target_os = "linux")]
+fn bound(socket: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let (Some(folder), Some(name)) = (socket.parent(), socket.file_name()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+    let folder = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder)?;
+    std::os::unix::net::UnixListener::bind(Path::new("/proc/self/fd").join(folder.as_raw_fd().to_string()).join(name))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn bound(socket: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    std::os::unix::net::UnixListener::bind(socket)
+}
+
 /// Outside: every connection to the socket goes to the door.
 #[cfg(unix)]
 fn pass_on(socket: &Path, door: &str) -> Result<(), String> {
     let _ = fs::remove_file(socket);
-    let listener = std::os::unix::net::UnixListener::bind(socket).map_err(|e| fsio::io_error(socket, &e))?;
+    let listener = bound(socket).map_err(|e| fsio::io_error(socket, &e))?;
     let door = door.to_string();
     std::thread::spawn(move || {
         let open = std::sync::Arc::new(());

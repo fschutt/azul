@@ -159,6 +159,7 @@ impl Shared {
     pub fn folder(self) -> &'static str {
         match self {
             Shared::Registry => "registry",
+            // git: a folder of cargo, which holds clones
             Shared::Git => "git",
             Shared::Rustup => "rustup",
         }
@@ -189,6 +190,7 @@ fn below(folder: &Path, path: &Path) -> Result<PathBuf, NoBox> {
 /// Keys and logins by their usual places in a home.
 static KEYS: &[&str] = &[
     ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".password-store", ".vault-token", ".terraform.d", ".claude", ".claude.json", ".codex", ".mozilla",
+    // git: a folder of settings in a home, which a job never sees
     ".wrangler", ".cargo/credentials", ".cargo/credentials.toml", ".config/gh", ".config/glab-cli", ".config/git", ".config/gcloud", ".config/op", ".config/sops", ".config/rclone", ".config/containers",
     ".config/chromium", ".config/google-chrome", ".config/.wrangler", ".local/share/keyrings", ".local/share/containers",
 ];

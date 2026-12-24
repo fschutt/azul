@@ -97,3 +97,36 @@ fn sudo_of_a_box_runs_what_it_is_asked_and_never_nothing() {
     assert_eq!(run(&["-s", "echo", "two", "words"], ""), (0, "two words\n".to_string()));
     assert_eq!((run(&[], "").0, run(&["-E"], "").0, run(&["-v"], "").0), (1, 1, 0));
 }
+
+/// The path of a socket has at most 107 bytes for the kernel. A box whose folder lies deeper gets its door too.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_door_stands_below_a_folder_of_any_length() {
+    use std::os::fd::AsRawFd;
+    let base = std::env::temp_dir().join(format!("azci-long-{}", std::process::id()));
+    let seen = base.join("a-folder-with-a-long-name-".repeat(4)).join("azci-image-0123456789abcdef/seen");
+    fs::create_dir_all(&seen).unwrap();
+    assert!(seen.join(SOCKET).as_os_str().len() > 107);
+    let door = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = door.local_addr().unwrap().to_string();
+    // a socket that an ended azci left there makes way
+    fs::write(seen.join(SOCKET), "").unwrap();
+    pass_on(&seen.join(SOCKET), &address).unwrap();
+    let answer = std::thread::spawn(move || {
+        let (mut asked, _) = door.accept().unwrap();
+        let mut word = [0; 4];
+        asked.read_exact(&mut word).unwrap();
+        asked.write_all(b"yes").unwrap();
+        word
+    });
+    let folder = fs::File::open(&seen).unwrap();
+    let mut inside = std::os::unix::net::UnixStream::connect(format!("/proc/self/fd/{}/{SOCKET}", folder.as_raw_fd())).unwrap();
+    inside.write_all(b"door").unwrap();
+    let mut said = String::new();
+    inside.read_to_string(&mut said).unwrap();
+    assert_eq!((said.as_str(), &answer.join().unwrap()), ("yes", b"door"));
+    // a link in the place of the folder is not followed
+    std::os::unix::fs::symlink(&seen, base.join("link")).unwrap();
+    assert!(pass_on(&base.join("link").join(SOCKET), &address).is_err());
+    fs::remove_dir_all(&base).unwrap();
+}
