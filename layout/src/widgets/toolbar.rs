@@ -74,7 +74,7 @@ use azul_css::{
         style::{
             BorderStyle, LayoutBorderBottomWidth, LayoutBorderLeftWidth, LayoutBorderRightWidth,
             LayoutBorderTopWidth, StyleBorderBottomStyle, StyleBorderLeftStyle,
-            StyleBorderRightStyle, StyleBorderTopStyle, StyleCursor,
+            StyleBorderRightStyle, StyleBorderTopStyle,
         },
     },
     AzString, StringVec,
@@ -954,7 +954,6 @@ pub(crate) fn toolbar_item_base() -> Vec<CssPropertyWithConditions> {
         CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
             TOOLBAR_ITEM_HEIGHT_PX,
         ))),
-        CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)),
         CssPropertyWithConditions::simple(CssProperty::const_border_top_width(LayoutBorderTopWidth::const_px(1))),
         CssPropertyWithConditions::simple(CssProperty::const_border_right_width(LayoutBorderRightWidth::const_px(
             1,

@@ -75,7 +75,7 @@ use azul_css::{
             LayoutMinWidth, LayoutOverflow, LayoutWidth,
         },
         property::CssProperty,
-        style::{StyleCursor, StyleUserSelect},
+        style::StyleUserSelect,
     },
     AzString, StringVec,
 };
@@ -788,7 +788,6 @@ pub(crate) static SUMMARY_LIST_ROW_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
-    CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)),
     CssPropertyWithConditions::simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
 

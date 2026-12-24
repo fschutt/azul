@@ -262,7 +262,6 @@ fn push_row_center(v: &mut Vec<Cond>) {
 /// default frame (the classic office-suite band controls are frameless until hovered).
 fn push_flat_button(v: &mut Vec<Cond>, t: &QuickAccessTheme) {
     v.push(cond_border_box());
-    v.push(Cond::simple(P::const_cursor(StyleCursor::Default)));
     v.push(Cond::simple(P::user_select(StyleUserSelect::None)));
     v.push(cond_bg(TRANSPARENT));
     push_box_border(v, TRANSPARENT);

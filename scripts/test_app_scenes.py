@@ -89,7 +89,7 @@ class AppScenes(unittest.TestCase):
         self.assertEqual(self.seen([frame, letter, {"is": "pressable", "pointer": "hand", "words": "Send"}, {"is": "pressable", "pointer": "own", "words": ""}]), [("interface/AzX", "ok", [])])
         self.assertIn("frame: every word", self.seen([letter])[0][2][0])
         for line, fault in (({"is": "text", "can_be_selected": "on_a_control", "words": "Send"}, "caption"), ({"is": "pressable", "pointer": "default", "words": "Send"}, "pointer"),
-                            ({"is": "selection", "can_be_selected": "no", "words": "Send"}, "selected")):
+                            ({"is": "selection", "can_be_selected": "no", "words": "Send"}, "selected"), ({"is": "switched_off", "pointer": "hand", "words": "Send"}, "off")):
             [(label, word, why)] = self.seen([frame, line, line])
             self.assertEqual((label, word, len(why)), ("interface/AzX", "RED", 1))
             self.assertTrue(why[0].startswith(f"{fault}: 'Send' "), why)

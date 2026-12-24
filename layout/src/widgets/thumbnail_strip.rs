@@ -698,7 +698,6 @@ pub(crate) static THUMBNAIL_SECTION_BASE: &[CssPropertyWithConditions] = &[
         azul_css::props::basic::pixel::PixelValue::const_percent(100),
     ))),
     CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
-    CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)),
 ];
 
 /// A column item: the number beside the preview.
@@ -709,7 +708,6 @@ pub(crate) static THUMBNAIL_ITEM_COLUMN_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
-    CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)),
 ];
 
 /// A grid item: the preview over the number.
@@ -720,7 +718,6 @@ pub(crate) static THUMBNAIL_ITEM_GRID_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
-    CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)),
 ];
 
 /// The width of the rail's number column (column layout): three digits of
