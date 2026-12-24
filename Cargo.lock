@@ -1128,13 +1128,13 @@ dependencies = [
  "rustix 1.1.6",
  "serde_json",
  "tokio",
- "virtual-fs 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "virtual-net 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-wasix 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
+ "virtual-fs",
+ "virtual-mio",
+ "virtual-net",
+ "wasmer",
+ "wasmer-package",
+ "wasmer-types",
+ "wasmer-wasix",
  "webc",
 ]
 
@@ -18810,7 +18810,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "virtual-fs"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "async-trait",
  "bytes",
@@ -18829,36 +18829,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "webc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "virtual-fs"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
-dependencies = [
- "async-trait",
- "bytes",
- "dashmap",
- "derive_more",
- "dunce",
- "filetime",
- "fs_extra",
- "futures",
- "getrandom 0.4.3",
- "libc",
- "pin-project-lite",
- "replace_with",
- "shared-buffer",
- "slab",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "virtual-mio",
+ "wasmer-package",
  "webc",
  "windows-sys 0.61.2",
 ]
@@ -18866,23 +18838,7 @@ dependencies = [
 [[package]]
 name = "virtual-mio"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "mio",
- "parking",
- "serde",
- "socket2",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "virtual-mio"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "async-trait",
  "bytes",
@@ -18898,32 +18854,7 @@ dependencies = [
 [[package]]
 name = "virtual-net"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.23.1",
- "bincode 2.0.1",
- "bytecheck",
- "bytes",
- "derive_more",
- "futures-util",
- "ipnet",
- "iprange",
- "pin-project-lite",
- "rkyv",
- "serde",
- "smoltcp",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
-]
-
-[[package]]
-name = "virtual-net"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -18951,7 +18882,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tokio-util",
  "tracing",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "virtual-mio",
 ]
 
 [[package]]
@@ -19206,42 +19137,7 @@ dependencies = [
 [[package]]
 name = "wasmer"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "bindgen 0.72.1",
- "bytes",
- "cmake",
- "corosensei",
- "crossbeam-skiplist",
- "dashmap",
- "derive_more",
- "futures",
- "indexmap",
- "itertools 0.15.0",
- "js-sys",
- "more-asserts",
- "paste",
- "rkyv",
- "serde",
- "serde-wasm-bindgen",
- "shared-buffer",
- "tar",
- "target-lexicon",
- "thiserror 2.0.21",
- "tracing",
- "wasm-bindgen",
- "wasmer-compiler 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-compiler-cranelift 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-derive 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-vm 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmer"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "bindgen 0.72.1",
  "bytes",
@@ -19266,12 +19162,12 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "wasm-bindgen",
- "wasmer-compiler 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-compiler-cranelift 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-compiler",
+ "wasmer-compiler-cranelift",
  "wasmer-compiler-singlepass",
- "wasmer-derive 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-vm 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-derive",
+ "wasmer-types",
+ "wasmer-vm",
  "wasmparser 0.263.0",
  "wat",
  "windows-sys 0.61.2",
@@ -19280,23 +19176,15 @@ dependencies = [
 [[package]]
 name = "wasmer-asyncify"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
-]
-
-[[package]]
-name = "wasmer-asyncify"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
-dependencies = [
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer",
 ]
 
 [[package]]
 name = "wasmer-backend-api"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "async-tungstenite",
@@ -19316,24 +19204,24 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tracing",
  "url",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-config",
+ "wasmer-package",
  "webc",
 ]
 
 [[package]]
 name = "wasmer-c-api-imports"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer",
 ]
 
 [[package]]
 name = "wasmer-cli"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -19390,22 +19278,22 @@ dependencies = [
  "unix_mode",
  "url",
  "uuid",
- "virtual-fs 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "virtual-net 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "virtual-fs",
+ "virtual-mio",
+ "virtual-net",
  "walkdir",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer",
  "wasmer-backend-api",
  "wasmer-c-api-imports",
- "wasmer-compiler 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-compiler-cranelift 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-compiler",
+ "wasmer-compiler-cranelift",
  "wasmer-compiler-singlepass",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-config",
+ "wasmer-package",
  "wasmer-package-sdk",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-vm 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-wasix 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-types",
+ "wasmer-vm",
+ "wasmer-wasix",
  "webc",
  "yaml-edit",
  "yaml_serde",
@@ -19415,7 +19303,7 @@ dependencies = [
 [[package]]
 name = "wasmer-compiler"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "addr2line",
  "backtrace",
@@ -19445,48 +19333,8 @@ dependencies = [
  "target-lexicon",
  "tempfile",
  "thiserror 2.0.21",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-vm 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmparser 0.263.0",
- "which 8.0.7",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmer-compiler"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
-dependencies = [
- "addr2line",
- "backtrace",
- "bytes",
- "cc",
- "crossbeam-channel",
- "enum-iterator",
- "enumset",
- "gimli 0.34.0",
- "itertools 0.15.0",
- "leb128",
- "libc",
- "libwild",
- "macho-unwind-info",
- "memmap2 0.9.12",
- "more-asserts",
- "object 0.41.1",
- "phf 0.14.0",
- "rangemap",
- "rayon",
- "region",
- "rkyv",
- "self_cell",
- "shared-buffer",
- "smallvec",
- "strum 0.28.0",
- "target-lexicon",
- "tempfile",
- "thiserror 2.0.21",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-vm 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-types",
+ "wasmer-vm",
  "wasmparser 0.263.0",
  "which 8.0.7",
  "windows-sys 0.61.2",
@@ -19495,7 +19343,7 @@ dependencies = [
 [[package]]
 name = "wasmer-compiler-cranelift"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "cranelift-codegen",
  "cranelift-entity",
@@ -19510,36 +19358,14 @@ dependencies = [
  "smallvec",
  "target-lexicon",
  "tracing",
- "wasmer-compiler 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
-]
-
-[[package]]
-name = "wasmer-compiler-cranelift"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
-dependencies = [
- "cranelift-codegen",
- "cranelift-entity",
- "cranelift-frontend",
- "indexmap",
- "itertools 0.15.0",
- "leb128",
- "more-asserts",
- "object 0.41.1",
- "rayon",
- "regalloc2",
- "smallvec",
- "target-lexicon",
- "tracing",
- "wasmer-compiler 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-compiler",
+ "wasmer-types",
 ]
 
 [[package]]
 name = "wasmer-compiler-singlepass"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "byteorder",
  "dynasm",
@@ -19553,36 +19379,14 @@ dependencies = [
  "rayon",
  "smallvec",
  "target-lexicon",
- "wasmer-compiler 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-compiler",
+ "wasmer-types",
 ]
 
 [[package]]
 name = "wasmer-config"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "anyhow",
- "bytesize",
- "ciborium",
- "derive_builder",
- "hex",
- "indexmap",
- "saffron",
- "schemars",
- "semver",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
- "url",
- "yaml_serde",
-]
-
-[[package]]
-name = "wasmer-config"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "bytesize",
@@ -19604,18 +19408,7 @@ dependencies = [
 [[package]]
 name = "wasmer-derive"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "proc-macro-error2",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "wasmer-derive"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "proc-macro-error2",
  "proc-macro2",
@@ -19626,33 +19419,7 @@ dependencies = [
 [[package]]
 name = "wasmer-journal"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.23.1",
- "bincode 2.0.1",
- "bytecheck",
- "bytes",
- "derive_more",
- "lz4_flex 0.14.2",
- "num_enum",
- "rkyv",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
- "virtual-fs 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "virtual-net 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-wasix-types 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
-]
-
-[[package]]
-name = "wasmer-journal"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -19669,29 +19436,17 @@ dependencies = [
  "shared-buffer",
  "thiserror 2.0.21",
  "tracing",
- "virtual-fs 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "virtual-net 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-wasix-types 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "virtual-fs",
+ "virtual-net",
+ "wasmer",
+ "wasmer-config",
+ "wasmer-wasix-types",
 ]
 
 [[package]]
 name = "wasmer-package"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "bytes",
- "libc",
- "thiserror 2.0.21",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "webc",
-]
-
-[[package]]
-name = "wasmer-package"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "bytes",
@@ -19709,15 +19464,15 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "url",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-config",
+ "wasmer-types",
  "webc",
 ]
 
 [[package]]
 name = "wasmer-package-sdk"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "bytes",
@@ -19734,8 +19489,8 @@ dependencies = [
  "tracing",
  "walkdir",
  "wasmer-backend-api",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-config",
+ "wasmer-package",
  "yaml_serde",
  "zip 9.8.2",
 ]
@@ -19743,30 +19498,7 @@ dependencies = [
 [[package]]
 name = "wasmer-types"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "bytecheck",
- "crc32fast",
- "enum-iterator",
- "enumset",
- "getrandom 0.4.3",
- "hex",
- "indexmap",
- "itertools 0.15.0",
- "more-asserts",
- "num_enum",
- "rkyv",
- "serde",
- "sha2 0.11.1",
- "target-lexicon",
- "thiserror 2.0.21",
- "wasmparser 0.263.0",
-]
-
-[[package]]
-name = "wasmer-types"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "bytecheck",
  "crc32fast",
@@ -19790,7 +19522,7 @@ dependencies = [
 [[package]]
 name = "wasmer-vm"
 version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "backtrace",
  "bytesize",
@@ -19810,116 +19542,14 @@ dependencies = [
  "region",
  "scopeguard",
  "thiserror 2.0.21",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmer-vm"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
-dependencies = [
- "backtrace",
- "bytesize",
- "corosensei",
- "crossbeam-queue",
- "dashmap",
- "enum-iterator",
- "fnv",
- "gimli 0.34.0",
- "indexmap",
- "itertools 0.15.0",
- "libc",
- "libunwind",
- "mach2 0.7.0",
- "more-asserts",
- "parking_lot 0.13.0",
- "region",
- "scopeguard",
- "thiserror 2.0.21",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer-types",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "wasmer-wasix"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64 0.23.1",
- "bincode 2.0.1",
- "blake3",
- "bus",
- "bytecheck",
- "bytes",
- "cooked-waker",
- "crossbeam-channel",
- "dashmap",
- "derive_more",
- "flate2",
- "fnv",
- "fs_extra",
- "futures",
- "getrandom 0.3.4",
- "getrandom 0.4.3",
- "heapless 0.9.4",
- "hex",
- "http",
- "itertools 0.15.0",
- "libc",
- "libtest-mimic",
- "linked_hash_set",
- "lz4_flex 0.14.2",
- "num_enum",
- "once_cell",
- "petgraph",
- "pin-project",
- "rand 0.10.4",
- "rkyv",
- "semver",
- "serde",
- "serde_derive",
- "serde_json",
- "sha2 0.11.1",
- "shared-buffer",
- "tempfile",
- "terminal_size",
- "termios",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "toml 1.2.3+spec-1.1.0",
- "tracing",
- "url",
- "urlencoding",
- "virtual-fs 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "virtual-net 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "waker-fn",
- "walkdir",
- "wasm-encoder 0.263.0",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-asyncify 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-journal 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-wasix-types 0.706.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmparser 0.263.0",
- "web-time",
- "webc",
- "windows-sys 0.61.2",
- "xxhash-rust",
- "yaml_serde",
- "zstd 0.14.5",
-]
-
-[[package]]
-name = "wasmer-wasix"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -19970,19 +19600,19 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
- "virtual-fs 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "virtual-mio 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "virtual-net 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "virtual-fs",
+ "virtual-mio",
+ "virtual-net",
  "waker-fn",
  "walkdir",
  "wasm-encoder 0.263.0",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-asyncify 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-config 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-journal 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-package 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-wasix-types 0.706.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer",
+ "wasmer-asyncify",
+ "wasmer-config",
+ "wasmer-journal",
+ "wasmer-package",
+ "wasmer-types",
+ "wasmer-wasix-types",
  "wasmparser 0.263.0",
  "web-time",
  "webc",
@@ -19995,7 +19625,7 @@ dependencies = [
 [[package]]
 name = "wasmer-wasix-types"
 version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6#9d531bd7d54f88517454069e5815b1ea6a72d3a6"
+source = "git+https://github.com/fschutt/wasmer?rev=c35211ce4d48ea29704891ce553b13051fbcaf84#c35211ce4d48ea29704891ce553b13051fbcaf84"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -20009,31 +19639,9 @@ dependencies = [
  "wai-bindgen-gen-rust-wasm",
  "wai-bindgen-rust",
  "wai-parser",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-derive 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=9d531bd7d54f88517454069e5815b1ea6a72d3a6)",
-]
-
-[[package]]
-name = "wasmer-wasix-types"
-version = "0.706.0"
-source = "git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f#2df597a468bb8aacb43c0832f8078c1a9e791c4f"
-dependencies = [
- "anyhow",
- "bitflags 2.13.2",
- "byteorder",
- "num_enum",
- "serde",
- "time",
- "tracing",
- "wai-bindgen-gen-core",
- "wai-bindgen-gen-rust",
- "wai-bindgen-gen-rust-wasm",
- "wai-bindgen-rust",
- "wai-parser",
- "wasmer 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-derive 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
- "wasmer-types 7.6.0 (git+https://github.com/fschutt/wasmer?rev=2df597a468bb8aacb43c0832f8078c1a9e791c4f)",
+ "wasmer",
+ "wasmer-derive",
+ "wasmer-types",
 ]
 
 [[package]]
