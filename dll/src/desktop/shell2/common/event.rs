@@ -2235,7 +2235,7 @@ pub struct CommonWindowState {
     /// the style was adopted, BEFORE the environment's pins (`AZ_A11Y_*`) and this window's
     /// override were laid over them: the base a changed override is applied to again.
     pub detected_preferences: azul_css::accessibility::AccessibilityPreferences,
-    /// What this window was told to take for the user's accessibility settings, whatever the
+    /// What the app told its windows to take for the user's accessibility settings, whatever the
     /// platform reports (`CallbackInfo::set_accessibility_override`, the `set_system_accessibility`
     /// e2e op): every field it knows replaces the detected one. Empty: the platform's word.
     pub accessibility_override: azul_css::accessibility::AccessibilityPreferences,
@@ -2550,9 +2550,11 @@ impl CommonWindowState {
             initial_window_theme(app.mode(), requested_theme, system_style.mode);
         let desktop_theme = system_style.mode;
         // What the app's start discovered (and pinned from the environment): the base the
-        // window's own override is laid over.
+        // app's override is laid over.
         let detected_preferences = system_style.preferences;
         let detected_language = system_style.language.clone();
+        let accessibility_override = app.accessibility_override();
+        let system_style = azul_css::system::SystemStyle::with_preferences_overlaid(system_style, &accessibility_override);
         // Newer than every window the App has made, never focused.
         let app_order = azul_layout::managers::app_target::WindowActivationOrder::for_new_window(
             &undo_manager.services().activation_clock,
@@ -2569,7 +2571,7 @@ impl CommonWindowState {
             gl_context_ptr: OptionGlContextPtr::None,
             system_style,
             detected_preferences,
-            accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            accessibility_override,
             detected_language,
             language_override: None,
             app_data,
@@ -7374,6 +7376,7 @@ pub trait PlatformWindow {
             CallbackChange::SetLocale { locale } => {
                 // Publish app locale and re-localize in place, rebuilding the DOM only if `layout()` depended on locale/RTL.
                 self.get_app_shared().set_locale(Some(locale.as_str()));
+                self.adopt_app_mode_in_other_windows();
                 let rebuild = match self.get_layout_window_mut() {
                     Some(lw) => {
                         let change = lw.set_locale(locale.as_str());
@@ -7413,7 +7416,8 @@ pub trait PlatformWindow {
                 self.mode_change_tier().max(nested)
             }
             CallbackChange::SetAccessibilityOverride { preferences, reset } => {
-                // This window's own: the platform's report stays the base
+                // The app's: its other windows adopt it too, and a window built from now on starts
+                // with it. The platform's report stays the base
                 // (`CommonWindowState::detected_preferences`), the override is laid over it, and
                 // the window adopts the result like any other change of the system's style - a
                 // restyle (a text scale re-solves every size), a rebuild only where `layout()`
@@ -7421,6 +7425,9 @@ pub trait PlatformWindow {
                 let style = self
                     .get_common_mut()
                     .restyled_for_accessibility_override(preferences, *reset);
+                let laid_over = self.get_common_mut().accessibility_override;
+                self.get_app_shared().set_accessibility_override(laid_over);
+                self.adopt_app_mode_in_other_windows();
                 if !self.adopt_effective_style(style) {
                     ProcessEventResult::DoNothing
                 } else if self.get_common_mut().regeneration_pending() {
@@ -9626,11 +9633,54 @@ pub trait PlatformWindow {
         (target != common.current_window_state().mode).then_some(target)
     }
 
-    /// Adopts the app's mode on an inactive window (snapshots baseline, writes mode, runs event
-    /// pass for `ThemeChanged`, and calls [`Self::adopt_system_style`]); returns whether mode changed.
-    fn adopt_app_mode(&mut self) -> bool {
-        let Some(target) = self.mirror_app_mode() else {
+    /// The app chose its language while this window was open: its words are said again in place, or
+    /// its `layout()` runs again where it read the language. Returns whether anything changed.
+    fn adopt_app_locale(&mut self) -> bool {
+        // none: the app follows the system's language (again)
+        let locale = self.get_app_shared().locale().unwrap_or(String::new());
+        let Some(lw) = self.get_layout_window_mut() else {
             return false;
+        };
+        let change = lw.set_locale(&locale);
+        if !change.locale_changed && !change.direction_changed {
+            return false;
+        }
+        if !change.needs_new_dom(lw.depends_on_locale, lw.depends_on_text_direction) && !lw.relocalize_laid_out_text() {
+            return false;
+        }
+        lw.layout_cache.reset_incremental();
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::ModeChange);
+        true
+    }
+
+    /// The app laid accessibility settings (its own size of the text) over the system's while this
+    /// window was open: the window is built again under them in its next frame. No event pass runs
+    /// here, so a window whose callback is on the stack takes it as well. Returns whether anything
+    /// changed.
+    fn adopt_app_accessibility(&mut self) -> bool {
+        let wanted = self.get_app_shared().accessibility_override();
+        let common = self.get_common_mut();
+        if common.accessibility_override == wanted {
+            return false;
+        }
+        let style = common.restyled_for_accessibility_override(&wanted, true);
+        common.system_style = Arc::clone(&style);
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.set_system_style(style);
+            lw.layout_cache.reset_incremental();
+        }
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::ModeChange);
+        true
+    }
+
+    /// Adopts what the app chose while this window was open and inactive: its language, its
+    /// accessibility settings, and its mode (snapshots baseline, writes mode, runs event
+    /// pass for `ThemeChanged`, and calls [`Self::adopt_system_style`]); returns whether anything changed.
+    fn adopt_app_mode(&mut self) -> bool {
+        let said = self.adopt_app_locale();
+        let sized = self.adopt_app_accessibility();
+        let Some(target) = self.mirror_app_mode() else {
+            return said || sized;
         };
         self.snapshot_window_state_baseline("adopt_app_mode");
         self.get_common_mut().write_shown_mode(target);
@@ -9643,8 +9693,10 @@ pub trait PlatformWindow {
     /// Like [`Self::adopt_app_mode`] for windows in a parent/popup stack that cannot run an
     /// event pass immediately: writes the mode and queues a `ModeChange` rebuild for the next frame.
     fn adopt_app_mode_deferred(&mut self) -> bool {
+        let said = self.adopt_app_locale();
+        let sized = self.adopt_app_accessibility();
         let Some(target) = self.mirror_app_mode() else {
-            return false;
+            return said || sized;
         };
         self.snapshot_window_state_baseline("adopt_app_mode_deferred");
         self.get_common_mut().write_shown_mode(target);
@@ -9656,7 +9708,8 @@ pub trait PlatformWindow {
         true
     }
 
-    /// Propagates the app's mode to all other open windows (backends with registries walk them).
+    /// Propagates the app's mode, language and accessibility settings to all other open windows
+    /// (backends with registries walk them).
     fn adopt_app_mode_in_other_windows(&mut self) {}
 
     /// Propagates the app's light settings to all other open windows.
