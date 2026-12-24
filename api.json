@@ -31706,6 +31706,25 @@
                                 },
                                 "fn_body": "object.get_suspended_ms()"
                             },
+                            "get_away_ms": {
+                                "doc": [
+                                    "Returns how long the person has been at something else than this app (another app in front, the windows hidden or minimised), in milliseconds.",
+                                    "",
+                                    "The app's own windows, popups and menus, a file dialog, and a question the system asks for the app (fingerprint, password, keyring) do not count. When the person is back, this is the length of the last absence, until the focus leaves the app's window the next time; `0` before the first. Where the system does not say which app is in front (Linux), the focus of the app's windows counts."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The duration in milliseconds."
+                                    ]
+                                },
+                                "fn_body": "object.get_away_ms()"
+                            },
                             "keyring_delete_in": {
                                 "doc": [
                                     "`keyring_delete` in `namespace`."

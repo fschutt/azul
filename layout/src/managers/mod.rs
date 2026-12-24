@@ -41,6 +41,7 @@ pub mod background;
 pub mod biometric;
 pub mod changeset;
 pub mod clipboard;
+pub mod away;
 pub mod device_events;
 pub mod drag_drop;
 pub mod eyedropper;

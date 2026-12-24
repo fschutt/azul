@@ -23,7 +23,10 @@ use azul_core::{
     task::Instant,
 };
 
-use super::suspend::{whole_ms, Moment, SuspendCause, SuspendWatch};
+use super::{
+    away::{AwayWatch, ForeignDialog, InFront, Look},
+    suspend::{whole_ms, Moment, SuspendCause, SuspendWatch},
+};
 
 /// What kind of thing was plugged or unplugged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +276,8 @@ struct SessionEntries {
     kept: Vec<(u64, SessionEntry)>,
     /// What keeps the app from its user now.
     watch: SuspendWatch,
+    /// Whether the person is at another program ([`super::away`]).
+    away: AwayWatch,
 }
 
 impl SessionEntries {
@@ -402,6 +407,37 @@ impl SessionLog {
         self.with(|log| log.watch.lasting(Moment::now()).map(whole_ms))
     }
 
+    /// A window looks whether the person is at the app ([`AwayWatch::look`]).
+    pub fn look_who_is_in_front(&self, look: Look) {
+        self.look_who_is_in_front_at(look, Moment::now());
+    }
+
+    /// [`Self::look_who_is_in_front`] at a moment of the caller's clocks.
+    pub fn look_who_is_in_front_at(&self, look: Look, now: Moment) {
+        self.with(|log| log.away.look(look, now));
+    }
+
+    /// A window of the app is gone ([`AwayWatch::window_closed`]).
+    pub fn window_closed(&self, window: u64) {
+        self.with(|log| log.away.window_closed(window, Moment::now()));
+    }
+
+    /// The system asks the person something for this app until [`Self::question_closes`].
+    pub fn question_opens(&self) {
+        self.with(|log| log.away.question_opens());
+    }
+
+    /// The question of [`Self::question_opens`] is over.
+    pub fn question_closes(&self) {
+        self.with(|log| log.away.question_closes(Moment::now()));
+    }
+
+    /// How long the person has been at another program, in ms; when he is back, how long he was the last time.
+    #[must_use]
+    pub fn away_for_ms(&self) -> u64 {
+        self.with(|log| whole_ms(log.away.length(Moment::now())))
+    }
+
     /// The position the next session change will take.
     #[must_use]
     pub fn position(&self) -> u64 {
@@ -412,6 +448,53 @@ impl SessionLog {
     #[must_use]
     pub fn next_after(&self, seen: u64) -> Option<(u64, SessionEntry)> {
         self.with(|log| log.kept.iter().find(|(position, _)| *position >= seen).copied())
+    }
+}
+
+/// The place of one window in the app's log, for the question who is in front. The focus of a window that is gone goes with it.
+#[derive(Debug)]
+pub struct WindowSeat {
+    log: SessionLog,
+    window: u64,
+}
+
+impl WindowSeat {
+    /// The place of the window with the number `window` in the app whose log this is.
+    #[must_use]
+    pub fn new(log: &SessionLog, window: u64) -> Self {
+        Self { log: log.clone(), window }
+    }
+
+    /// The window looks who is in front.
+    pub fn look(&self, has_focus: bool, in_front: InFront, dialog: ForeignDialog) {
+        self.log.look_who_is_in_front(Look { window: self.window, has_focus, in_front, dialog });
+    }
+}
+
+impl Drop for WindowSeat {
+    fn drop(&mut self) {
+        self.log.window_closed(self.window);
+    }
+}
+
+/// A question of the system for this app that is open now: over when this goes.
+#[derive(Debug)]
+pub struct OpenQuestion {
+    log: SessionLog,
+}
+
+impl OpenQuestion {
+    /// Before the system is asked.
+    #[must_use]
+    pub fn new(log: &SessionLog) -> Self {
+        log.question_opens();
+        Self { log: log.clone() }
+    }
+}
+
+impl Drop for OpenQuestion {
+    fn drop(&mut self) {
+        self.log.question_closes();
     }
 }
 
