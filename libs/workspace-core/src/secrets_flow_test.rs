@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    admin_model::{Person, Role},
+    admin_model::Role,
     runners_sample::sample_with_runners,
     secret_stores::CheckError,
     secret_stores_fake::{account_token, database_token, FakeCheck, FakeStores, NoStores, BUILT_IN_STORE},
@@ -31,11 +31,11 @@ fn connect_input(name: &str, kind: StoreKind, address: &str, token: &str) -> Con
 }
 
 fn owner(ws: &Workspace) -> String {
-    ws.people.iter().find(|p| p.role == Role::Owner).map(Person::address).expect("an owner")
+    ws.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).expect("an owner")
 }
 
 fn member(ws: &Workspace) -> String {
-    ws.people.iter().find(|p| p.local_part == "clara").map(Person::address).expect("a member")
+    ws.person("clara@example.org").map(|p| p.id.clone()).expect("a member")
 }
 
 const TEAM: &str = "libsql://team-example.turso.io";
