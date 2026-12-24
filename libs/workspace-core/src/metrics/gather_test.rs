@@ -92,8 +92,8 @@ fn a_source_is_due_when_its_cadence_is_over_and_the_slow_parts_wait_five_minutes
         last.insert(source.id(), NOW - 61);
     }
     let due = gather::due(sources.clone(), &last, NOW, 60);
-    assert!(due.iter().all(|s| s.part() != Part::Domains && s.part() != Part::Storage), "the slow parts are not due after 61 s");
-    assert!(due.iter().any(|s| s.part() == Part::Pages));
+    assert!(due.iter().all(|s| !matches!(s.part(), Part::Domains | Part::Storage | Part::Pages)), "the slow parts are not due after 61 s");
+    assert!(due.iter().any(|s| s.part() == Part::Runners));
     for source in &sources {
         last.insert(source.id(), NOW - 301);
     }
@@ -108,5 +108,6 @@ fn a_source_is_due_when_its_cadence_is_over_and_the_slow_parts_wait_five_minutes
 fn the_cadence_never_goes_below_the_base_step_of_the_settings() {
     assert_eq!(gather::cadence(Part::Servers, 60), 60);
     assert_eq!(gather::cadence(Part::Domains, 60), 300);
+    assert_eq!(gather::cadence(Part::Pages, 60), 300, "the numbers of a page come in steps of five minutes");
     assert_eq!(gather::cadence(Part::Domains, 900), 900);
 }

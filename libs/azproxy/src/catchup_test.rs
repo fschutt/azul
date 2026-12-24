@@ -394,7 +394,7 @@ fn a_version_that_the_owner_tries_on_one_server_stays_there() {
 #[test]
 fn a_release_from_before_the_address_starts_no_new_server_on_a_file() {
     use released::Database;
-    let address = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+    let address = crate::fixtures::database_of_an_app();
     for (address, says) in [(None, Database::OnAFile), (Some(address), Database::NotOnAFile)] {
         let dir = TempDir::new("azproxy-catchup");
         let (a, b, keys, owner) = staged_two(&dir);
