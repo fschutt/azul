@@ -47,7 +47,7 @@ pub const SIDEBAR: &str = themed!(
 /// The sidebar's top strip: the window's title bar on the sidebar's side (the window is
 /// `NoTitle`). It is as tall as the system's title bar and keeps the room of the window's own
 /// controls at its left (the traffic lights on macOS), so the environment's switch sits beside
-/// them; the strip moves the window, the switch keeps its clicks ([`NO_DRAG`]). `insets` is
+/// them; the strip moves the window, the switch keeps its clicks. `insets` is
 /// appkit's reading of the engine's title-bar metrics.
 #[must_use]
 pub fn title_strip(insets: azul_appkit::ui::TitleInsets) -> String {
@@ -59,8 +59,6 @@ pub fn title_strip(insets: azul_appkit::ui::TitleInsets) -> String {
     )
 }
 
-/// A control inside a window-drag region keeps its clicks.
-pub const NO_DRAG: &str = "-azul-app-region: no-drag;";
 
 /// The sidebar's head: the local environment's light under the title strip.
 pub const SIDEBAR_HEAD: &str = themed!(

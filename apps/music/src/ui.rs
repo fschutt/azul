@@ -74,7 +74,7 @@ const HAND: &str = "font-family: system:ui; font-size: 12px; user-select: none; 
 /// A control in the tool bar - the window's title bar - keeps its press: the framework's walk up
 /// to the bar's `drag` stops at it.
 const NO_DRAG: &str = "-azul-app-region: no-drag;";
-/// The box of the kit's toolbar search around the field: it carries `no-drag` and `user-select: text`.
+/// The box of the kit's toolbar search around the field: it carries `user-select: text`.
 const SEARCH_BOX: &str = "__azmusic_search-box";
 
 // ==== Small parts ====
@@ -296,8 +296,8 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 /// window manager, and on which a double click zooms (maximizes) - and leaves the window's own
 /// controls their room: the traffic lights' width before Back on macOS, the software controls'
 /// after the status on Linux, nothing on Windows (its caption stays above). Those are azul's
-/// `TabsInTitlebar::platform()` offsets, the ones the ribbon apps' tab strips take. Its buttons
-/// and the search field say `no-drag`: a press on them is theirs.
+/// `TabsInTitlebar::platform()` offsets, the ones the ribbon apps' tab strips take. A press on its
+/// buttons or in the search field is theirs.
 fn toolbar(s: &Music, app: &RefAny, look: &Look) -> Dom {
     let chrome = kit::tabs_in_titlebar();
     let back = (!s.back.is_empty()).then(|| (app.clone(), on_back as CallbackType));
@@ -313,7 +313,7 @@ fn toolbar(s: &Music, app: &RefAny, look: &Look) -> Dom {
         (app.clone(), on_search_key as TextInputOnVirtualKeyDownCallbackType),
         false,
     )
-    .with_css(format!("{NO_DRAG} user-select: text;"))
+    .with_css("user-select: text;")
     .with_id(AzString::from(SEARCH_BOX));
     let status = if s.status.is_empty() {
         s.with_library(|library| page::count(library.tracks.len(), "song"))

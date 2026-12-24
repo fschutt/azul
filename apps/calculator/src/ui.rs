@@ -1496,7 +1496,7 @@ fn modes_row(
         .with_on_click(app.clone(), on_mode_tab as TabOnClickCallbackType)
         .dom()
         .with_id(ids::VIEW);
-    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; flex-shrink: 0; -azul-app-region: no-drag;");
+    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; align-items: center; flex-shrink: 0;");
     if matches!(view, View::Micro | View::Programmer) {
         buttons.add_child(icon_button(app, "history", "azcalculator-history", ids::TOGGLE_PANEL, on_toggle_panel));
     }
@@ -1516,7 +1516,7 @@ fn modes_row(
             )
             .with_child(
                 Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; min-width: 0px; overflow: hidden; padding: 0px 8px 4px 8px; -azul-app-region: no-drag;")
+                    .with_css("display: flex; flex-direction: row; min-width: 0px; overflow: hidden; padding: 0px 8px 4px 8px;")
                     .with_child(tabs),
             );
     }
@@ -1527,7 +1527,7 @@ fn modes_row(
         ))
         .with_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; flex-grow: 1; min-width: 0px; overflow: hidden; -azul-app-region: no-drag;")
+                .with_css("display: flex; flex-direction: row; flex-grow: 1; min-width: 0px; overflow: hidden;")
                 .with_child(tabs),
         )
         .with_child(buttons)

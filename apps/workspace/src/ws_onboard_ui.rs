@@ -42,7 +42,7 @@ pub(crate) fn screen(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     };
     let mut row = Vec::new();
     if !ws.phone {
-        row.push(rail(m, app));
+        row.push(rail(m, app, info));
     }
     row.push(body);
     let mut root = Dom::create_div()
@@ -57,7 +57,7 @@ pub(crate) fn screen(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
 }
 
 /// The rail: the chapters, the one the user is in marked, those reached open to go back to.
-fn rail(m: &Manager, app: &RefAny) -> Dom {
+fn rail(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let onboarding = &m.ws.workspace.onboarding;
     let here = onboarding.page.chapter();
     let items: Vec<Dom> = Chapter::ALL
@@ -79,8 +79,10 @@ fn rail(m: &Manager, app: &RefAny) -> Dom {
             }
         })
         .collect();
+    // the first chapter stands below the round buttons of the window
+    let top = azul_appkit::ui::title_insets(info).height.max(16.0) + 8.0;
     pieces::column(
-        "width: 190px; min-width: 190px; padding: 24px 6px; gap: 2px; background: system:under-page-background; color: system:text; border-right: 1px solid system:separator; box-sizing: border-box;",
+        &format!("width: 190px; min-width: 190px; padding: {top}px 6px 24px 6px; gap: 2px; background: system:under-page-background; color: system:text; border-right: 1px solid system:separator; box-sizing: border-box;"),
         items,
     )
     .with_id("workspace-ob-rail")

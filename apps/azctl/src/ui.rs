@@ -1063,13 +1063,7 @@ pub fn sidebar(s: &AzCtl, app: &RefAny, insets: azul_appkit::ui::TitleInsets) ->
     let names: Vec<&str> = choices.iter().map(String::as_str).collect();
     let mut env_line = hrow(
         &look::title_strip(insets),
-        vec![div(look::NO_DRAG).with_child(segmented(
-            &names,
-            s.env_index(&choices),
-            ids::ENV_SIDEBAR,
-            app,
-            Seg::Env,
-        ))],
+        vec![segmented(&names, s.env_index(&choices), ids::ENV_SIDEBAR, app, Seg::Env)],
     );
     if s.is_live() {
         env_line.add_child(div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))));
