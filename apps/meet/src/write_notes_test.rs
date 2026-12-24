@@ -74,7 +74,7 @@ fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
     let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, sent: None, empty: true }), true);
     assert_eq!(done.file, None);
     assert!(done.excerpt.is_empty());
-    assert_eq!(t_text(&done.status), "Nobody was transcribed in this meeting, so there are no notes.");
+    assert_eq!(t_text(&done.status), "Nothing was transcribed in this meeting, so there are no notes.");
 }
 
 #[test]
