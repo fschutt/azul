@@ -8,6 +8,7 @@
 //! never written to a file.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };

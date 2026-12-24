@@ -77,7 +77,7 @@
       },
       {
         "op": "assert_response",
-        "path": "result.flows_begun.0",
+        "path": "result.flows_begun[0]",
         "equals": "email"
       },
       {
