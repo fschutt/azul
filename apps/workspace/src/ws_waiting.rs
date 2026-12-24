@@ -1,18 +1,24 @@
 //! What other programs want of this window: AzDrive hands over a folder, an app wants its update, AzWorkspace is started again for one of its
 //! pages. An order never closes what the person has open: a password that is shown once would be gone, and so would a form that is half
 //! typed. It waits until the sheet, the first setup or the install is closed, and until somebody is signed in.
+//!
+//! A folder that is to be put online before there is a web server is an open point of the Overview (`ws_half`): it is saved with the workspace, and
+//! its form opens when there is one.
 
 use std::path::{Path, PathBuf};
 
 use azul::prelude::*;
 use azul_appkit::l10n::{t, t_args, Arg};
+use azworkspace_core::half::{FirstTo, SentFolder};
 
 use crate::{
     wish::Wish,
     ws::{Sheet, Ws},
     ws_actions::{self, Act},
     ws_ci::CiAct,
-    ws_deploy::{DeployAct, DeploySheet},
+    ws_deploy::{DeployAct, DeploySheet, TakesFolder},
+    ws_half::HalfAct,
+    ws_host_deploy::takes_folder,
     ws_look,
     ws_nav::{Section, View},
     ws_newsite::NewSheet,
@@ -114,7 +120,7 @@ pub(crate) fn makes_room(ws: &mut Ws, folder: &str) -> bool {
 
 /// Takes the first order that waits, when it can be done now.
 pub(crate) fn take(m: &mut Manager, when: When) -> Due {
-    if m.ws.waiting.is_empty() || ws_actions::nobody_acts(&m.ws) {
+    if (m.ws.waiting.is_empty() && m.ws.workspace.sent.is_empty()) || ws_actions::nobody_acts(&m.ws) {
         return Due::Nothing;
     }
     keep_own(&mut m.ws);
@@ -124,8 +130,11 @@ pub(crate) fn take(m: &mut Manager, when: When) -> Due {
         When::Later => m.ws.running == 0 && m.ws.notice.as_ref().is_none_or(|words| crate::ws_close::went_well(&words.key)),
     };
     let is_free = m.ws.flows.shown().is_none() && m.ws.deploy_ui.new_page.is_none() && nothing_is_open(&m.ws);
-    if m.ws.waiting.is_empty() || !has_time || !is_free {
+    if !has_time || !is_free {
         return Due::Nothing;
+    }
+    if m.ws.waiting.is_empty() {
+        return kept(&m.ws).map_or(Due::Nothing, |path| Due::Act(Act::Half(HalfAct::PutOnline(path))));
     }
     match m.ws.waiting.remove(0).wish {
         Wish::Window => Due::Shown,
@@ -137,6 +146,8 @@ pub(crate) fn take(m: &mut Manager, when: When) -> Due {
             crate::begin(m, None, true);
             Due::Shown
         }
+        Wish::Deploy(path) if takes_folder(&m.ws) == TakesFolder::NoWebServer => Due::Act(Act::Half(HalfAct::KeepFolder(SentFolder { path, first: FirstTo::Everybody }))),
+        Wish::RollOut(path) if takes_folder(&m.ws) == TakesFolder::NoWebServer => Due::Act(Act::Half(HalfAct::KeepFolder(SentFolder { path, first: FirstTo::AFew }))),
         Wish::Deploy(folder) => Due::Act(Act::Deploy(DeployAct::Folder(folder))),
         Wish::RollOut(folder) => Due::Act(Act::Deploy(DeployAct::RollOutFolder(folder))),
         Wish::Jobs(folder) => {
@@ -147,11 +158,23 @@ pub(crate) fn take(m: &mut Manager, when: When) -> Due {
     }
 }
 
+/// The folder that waited for a web server and goes on by itself now. Whoever works on another page is not taken away from there: the Overview has
+/// the button.
+fn kept(ws: &Ws) -> Option<String> {
+    let is_near = match ws.section {
+        Section::Overview | Section::Servers | Section::Pages => true,
+        Section::Domains | Section::Mail | Section::People | Section::Databases | Section::Runners | Section::Updates | Section::Settings => false,
+    };
+    ws.workspace.sent.first().filter(|_| is_near && takes_folder(ws) == TakesFolder::Yes).map(|folder| folder.path.clone())
+}
+
 /// The order that `act` was made of.
 fn order_of(act: Act) -> Option<Wish> {
     match act {
         Act::Deploy(DeployAct::Folder(folder)) => Some(Wish::Deploy(folder)),
         Act::Deploy(DeployAct::RollOutFolder(folder)) => Some(Wish::RollOut(folder)),
+        Act::Half(HalfAct::KeepFolder(SentFolder { path, first: FirstTo::Everybody })) => Some(Wish::Deploy(path)),
+        Act::Half(HalfAct::KeepFolder(SentFolder { path, first: FirstTo::AFew })) => Some(Wish::RollOut(path)),
         Act::Ci(CiAct::Open(folder)) => folder.into_os_string().into_string().ok().map(Wish::Jobs),
         _ => None,
     }

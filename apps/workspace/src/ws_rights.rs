@@ -68,7 +68,7 @@ pub(crate) fn needs(act: &Act) -> Need {
             azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => servers(ANY),
         },
         Act::Half(HalfAct::Choose { .. }) => people(),
-        Act::Half(HalfAct::MailAt(_)) => servers(ANY),
+        Act::Half(HalfAct::MailAt(_) | HalfAct::KeepFolder(_) | HalfAct::PutOnline(_) | HalfAct::DropFolder(_)) => servers(ANY),
         // opens what a line is about; one that repairs a server needs more ([`need`])
         Act::Fix(_) => Need::Person,
         // the names, the servers, and the first setup, which makes both
@@ -285,6 +285,8 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
+        // a folder is only kept, and its form opens
+        Act::Half(HalfAct::KeepFolder(_) | HalfAct::PutOnline(_)) => true,
         // it leads to a form; the flow of a server makes a key for it
         Act::Half(HalfAct::Get { need, .. }) => match need {
             azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::WhichDomain => true,

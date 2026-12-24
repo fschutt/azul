@@ -211,17 +211,26 @@ fn bad_news_and_a_typed_token_are_not_wiped_out_by_what_waited() {
     assert_eq!(take(&mut m, When::Later), opens("/home/anna/blog"));
 }
 
-/// No server, no right: the words are said where the person is, and the order is over.
+/// Without a web server the folder is an open point of the Overview, and its form opens as soon as there is one, but not over another page.
 #[test]
-fn an_order_that_cannot_be_done_leaves_the_page_where_it_is() {
+fn a_folder_waits_for_a_web_server_and_then_goes_on() {
     let mut m = window();
     m.ws.open_section(Section::Settings);
+    let networks = m.ws.workspace.networks.clone();
     for network in &mut m.ws.workspace.networks.list {
         network.members.clear();
     }
     add(&mut m.ws, blog());
     let Due::Act(act) = take(&mut m, When::Asked) else { panic!("nothing is open") };
     crate::ws_e2e::press(&mut m.ws, act);
-    assert_eq!((m.ws.section, m.ws.waiting.len(), &m.ws.sheet), (Section::Settings, 0, &Sheet::None));
-    assert_eq!(m.ws.notice, Some(Words::new("azworkspace-file-no-servers")));
+    assert_eq!((m.ws.section, m.ws.waiting.len(), m.ws.workspace.sent.len(), m.ws.notice.is_none()), (Section::Overview, 0, 1, true));
+    assert_eq!(take(&mut m, When::Later), Due::Nothing);
+    m.ws.workspace.networks = networks;
+    m.ws.open_section(Section::Mail);
+    assert_eq!(take(&mut m, When::Later), Due::Nothing, "somebody works on another page");
+    m.ws.open_section(Section::Overview);
+    let Due::Act(act) = take(&mut m, When::Later) else { panic!("it goes on") };
+    assert_eq!(act, Act::Half(HalfAct::PutOnline("/home/anna/blog".to_string())));
+    let effects = ws_actions::reduce(&mut m.ws, act);
+    assert!(effects.contains(&ws_actions::Effect::Save) && m.ws.workspace.sent.is_empty() && m.ws.section == Section::Pages);
 }

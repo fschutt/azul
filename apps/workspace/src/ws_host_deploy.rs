@@ -11,7 +11,7 @@ use azworkspace_core::networks::MemberChange;
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, work_quietly, Effect},
-    ws_deploy::{self, Answer, DeployAct, DeploySheet, Out, FIRST_SHARE},
+    ws_deploy::{self, Answer, DeployAct, DeploySheet, Out, TakesFolder, FIRST_SHARE},
     ws_deploy_ui,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
@@ -132,11 +132,17 @@ pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
     ws_deploy::commands(&ws.deploy_ui, &ws.workspace, &f, sheet)
 }
 
+/// Whether a folder of another program can get its page now.
+pub(crate) fn takes_folder(ws: &Ws) -> TakesFolder {
+    let pre = Pre::of(ws);
+    ws_deploy::takes_folder(&ws.workspace, &facts!(ws, pre, false))
+}
+
 /// What the buttons of the calls to the machines do.
 pub(crate) fn reduce(ws: &mut Ws, act: DeployAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);
     // a folder that has no page to go to is said where the person is
-    let goes = matches!(act, DeployAct::Folder(_) | DeployAct::RollOutFolder(_)) && ws_deploy::takes_no_folder(&ws.workspace, &facts!(ws, pre, false)).is_none();
+    let goes = matches!(act, DeployAct::Folder(_) | DeployAct::RollOutFolder(_)) && takes_folder(ws) == TakesFolder::Yes;
     if goes {
         ws.open_section(Section::Pages);
     }

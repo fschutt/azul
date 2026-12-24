@@ -943,20 +943,33 @@ pub(crate) fn pages_that_take(model: &Workspace, f: &Facts<'_>) -> Vec<Id> {
     model.pages.list.iter().filter(|page| why_not(model, f, &page.id).is_none()).map(|page| page.id.clone()).collect()
 }
 
-/// Why no folder can be taken from another program now; `None` when one can.
-pub(crate) fn takes_no_folder(model: &Workspace, f: &Facts<'_>) -> Option<Words> {
+/// Whether a folder can be taken from another program now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakesFolder {
+    Yes,
+    NotAllowed,
+    /// It waits until there is one (`ws_waiting`).
+    NoWebServer,
+}
+
+pub(crate) fn takes_folder(model: &Workspace, f: &Facts<'_>) -> TakesFolder {
     if !f.may_manage_servers(model) {
-        return Some(Words::new("azworkspace-pages-not-allowed"));
+        return TakesFolder::NotAllowed;
     }
     let has_servers = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().any(|network| !network.members.is_empty());
-    (!has_servers).then(|| Words::new("azworkspace-file-no-servers"))
+    if has_servers { TakesFolder::Yes } else { TakesFolder::NoWebServer }
 }
 
 /// A folder came from another program. The one page that was deployed from it last gets the next version; else the person says which
 /// page, and where there is none yet, the folder gets one of its own.
 fn take_folder(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, folder: String, cmds: &mut Vec<Cmd>) {
-    if let Some(words) = takes_no_folder(model, f) {
-        cmds.push(Cmd::Notice(Some(words)));
+    let refusal = match takes_folder(model, f) {
+        TakesFolder::Yes => None,
+        TakesFolder::NotAllowed => Some("azworkspace-pages-not-allowed"),
+        TakesFolder::NoWebServer => Some("azworkspace-file-no-servers"),
+    };
+    if let Some(words) = refusal {
+        cmds.push(Cmd::Notice(Some(Words::new(words))));
         return;
     }
     let pages = pages_that_take(model, f);

@@ -265,3 +265,21 @@ fn an_address_without_a_domain_comes_back_from_the_file_as_it_was() {
     assert_eq!(MailDomain::typed(" anna@Example.org "), ("anna", MailDomain::Of("Example.org".to_string())));
     assert_eq!((MailDomain::typed("anna"), MailDomain::typed("anna@")), (("anna", MailDomain::NotChosen), ("anna", MailDomain::NotChosen)));
 }
+
+/// A folder waits once, with what was said last, and it is saved with the workspace.
+#[test]
+fn a_sent_folder_waits_once_and_is_saved() {
+    let mut ws = Workspace::default();
+    let shop = |first| SentFolder { path: "/home/anna/Garden shop".to_string(), first };
+    ws.keep_sent(shop(FirstTo::Everybody)).unwrap();
+    ws.keep_sent(shop(FirstTo::AFew)).unwrap();
+    assert_eq!(ws.sent, [shop(FirstTo::AFew)]);
+    assert!(!ws.has_nothing());
+    let back: Workspace = serde_json::from_str(&serde_json::to_string(&ws).unwrap()).unwrap();
+    assert_eq!(back.sent, ws.sent);
+    assert_eq!((ws.take_sent("/home/anna/Garden shop"), ws.take_sent("/home/anna/Garden shop")), (Some(shop(FirstTo::AFew)), None));
+    for at in 0..MOST_SENT {
+        ws.keep_sent(SentFolder { path: format!("/{at}"), first: FirstTo::Everybody }).unwrap();
+    }
+    assert!(ws.keep_sent(shop(FirstTo::Everybody)).is_err() && ws.sent.len() == MOST_SENT);
+}

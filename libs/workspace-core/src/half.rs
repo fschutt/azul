@@ -28,7 +28,51 @@ use crate::{
     installs::Program,
     limits::Limits,
     pages::{Page, PageMode},
+    words::{Outcome, Words},
 };
+
+/// The most folders that wait for a web server: a program that sends again and again fills no file.
+pub const MOST_SENT: usize = 16;
+
+/// A folder that another program sent to be put online, before there was a web server. Its path is one of this computer: no shared list has it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SentFolder {
+    pub path: String,
+    pub first: FirstTo,
+}
+
+/// Who gets the new version first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FirstTo {
+    Everybody,
+    AFew,
+}
+
+impl Workspace {
+    /// Keeps a folder until there is a web server. One that waits already is there once, as it was sent last.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-half-folders-full` when [`MOST_SENT`] wait.
+    pub fn keep_sent(&mut self, folder: SentFolder) -> Outcome<()> {
+        if let Some(there) = self.sent.iter_mut().find(|one| one.path == folder.path) {
+            *there = folder;
+            return Ok(());
+        }
+        if self.sent.len() >= MOST_SENT {
+            return Err(Words::new("azworkspace-half-folders-full"));
+        }
+        self.sent.push(folder);
+        Ok(())
+    }
+
+    /// Takes the folder `path` out of those that wait.
+    pub fn take_sent(&mut self, path: &str) -> Option<SentFolder> {
+        let at = self.sent.iter().position(|one| one.path == path)?;
+        Some(self.sent.remove(at))
+    }
+}
 
 /// A thing that can be written down before what it needs is there.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

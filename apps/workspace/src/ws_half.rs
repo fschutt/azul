@@ -12,13 +12,14 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Action, Id, MailDomain, Person, ServerRole},
     checks::{Fix, Level},
-    half::{Need, Point, Press, Stand, Thing, What},
+    half::{FirstTo, Need, Point, Press, SentFolder, Stand, Thing, What},
     installs::Program,
 };
 
 use crate::{
     ws::Ws,
     ws_actions::{Act, Effect},
+    ws_deploy::{DeployAct, TakesFolder},
     ws_flow::Flow,
     ws_look::{self, button, dot, grey_dot, heading, muted, pressable},
     ws_mail::role_words,
@@ -36,6 +37,12 @@ pub(crate) enum HalfAct {
     Choose { person: Id, domain: String },
     /// "Use for mail": the domain gets the records of the mail server, before anybody has an address there.
     MailAt(String),
+    /// A folder that another program sent waits for a web server.
+    KeepFolder(SentFolder),
+    /// The form that puts the folder with this path online.
+    PutOnline(String),
+    /// The folder with this path is not put online.
+    DropFolder(String),
     /// Back from the way to a missing thing, without it.
     Back,
 }
@@ -80,6 +87,28 @@ pub(crate) fn reduce(ws: &mut Ws, act: HalfAct, out: &mut Vec<Effect>) {
             if let Some(server) = ws.workspace.first_mail_server().map(|server| server.id.clone()) {
                 mail_at(ws, &domain, &server, out);
                 let _led = arrived(ws, &Supply::MailDomain, out); // drop: without an errand the page of the domain stays
+            }
+        }
+        HalfAct::KeepFolder(folder) => {
+            ws.open_section(Section::Overview);
+            match ws.workspace.keep_sent(folder) {
+                Ok(()) => out.push(Effect::Save),
+                Err(words) => ws.notice = Some(words),
+            }
+        }
+        HalfAct::PutOnline(path) => {
+            if let Some(folder) = ws.workspace.take_sent(&path) {
+                out.push(Effect::Save);
+                let act = match folder.first {
+                    FirstTo::Everybody => DeployAct::Folder(folder.path),
+                    FirstTo::AFew => DeployAct::RollOutFolder(folder.path),
+                };
+                crate::ws_host_deploy::reduce(ws, act, out);
+            }
+        }
+        HalfAct::DropFolder(path) => {
+            if ws.workspace.take_sent(&path).is_some() {
+                out.push(Effect::Save);
             }
         }
         HalfAct::Back => back(ws),
@@ -391,7 +420,10 @@ struct Open {
     title: String,
     about: String,
     act: Act,
-    place: u8,
+    /// The end of its id.
+    id: String,
+    /// What takes the thing away, for one that nothing else shows.
+    away: Option<Act>,
 }
 
 /// Whether the first setup of the mail has `thing`: its card says what comes next.
@@ -472,7 +504,26 @@ fn open_row(ws: &Ws, same: &[Point]) -> Option<Open> {
         }
         None => t_args("azworkspace-half-for", &[("name", Arg::from(names(ws, &same.iter().flat_map(|point| &point.whom).collect::<Vec<_>>())))]),
     };
-    Some(Open { icon: icon(&first.what), title, about, act, place: first.what.place() })
+    Some(Open { icon: icon(&first.what), title, about, act, id: first.what.place().to_string(), away: None })
+}
+
+/// The row of a folder that another program sent: it needs a web server, waits for one that is being set up, or can go online.
+fn folder_row(ws: &Ws, at: usize, folder: &SentFolder) -> Open {
+    let name = std::path::Path::new(&folder.path).file_name().map_or_else(|| folder.path.clone(), |name| name.to_string_lossy().into_owned());
+    let server = ws.workspace.servers.iter().find(|server| server.roles.contains(&ServerRole::Pages));
+    let (about, act) = match (crate::ws_host_deploy::takes_folder(ws), server) {
+        (TakesFolder::Yes | TakesFolder::NotAllowed, _) => (folder.path.clone(), HalfAct::PutOnline(folder.path.clone())),
+        (TakesFolder::NoWebServer, Some(server)) => (t_args("azworkspace-half-waits", &[("name", Arg::from(server.name.as_str()))]), HalfAct::Show(Thing::Server(server.id.clone()))),
+        (TakesFolder::NoWebServer, None) => (needs(&Need::WebServer), HalfAct::Get { need: Need::WebServer, whom: Vec::new() }),
+    };
+    Open {
+        icon: "drive_folder_upload",
+        title: t_args("azworkspace-half-put-online", &[("name", Arg::from(name))]),
+        about,
+        act: Act::Half(act),
+        id: format!("folder-{at}"),
+        away: Some(Act::Half(HalfAct::DropFolder(folder.path.clone()))),
+    }
 }
 
 fn own_of(what: &What) -> Option<Thing> {
@@ -485,8 +536,9 @@ fn own_of(what: &What) -> Option<Thing> {
 fn open(ws: &Ws) -> Vec<Open> {
     let points = points(ws);
     let kinds = points.chunk_by(|a, b| a.what.place() == b.what.place());
+    let folders = ws.workspace.sent.iter().enumerate().map(|(at, folder)| folder_row(ws, at, folder));
     // what this person may not do is not offered
-    kinds.filter_map(|same| open_row(ws, same)).filter(|row| ws_rights::refused(ws, &row.act).is_none()).collect()
+    kinds.filter_map(|same| open_row(ws, same)).chain(folders).filter(|row| ws_rights::refused(ws, &row.act).is_none()).collect()
 }
 
 /// What is left to do, each thing once, in the order in which one sets things up. `None`: nothing is open.
@@ -508,7 +560,16 @@ fn draw(app: &RefAny, at: usize, row: Open) -> Dom {
         &format!("gap: 12px; align-items: center; padding: 10px 14px; min-height: 52px; box-sizing: border-box; cursor: pointer; {line}"),
         vec![glyph(row.icon, 22, "0.85"), pieces::column("flex: 1 1 0px; min-width: 0px; gap: 2px;", words), glyph("chevron_right", 20, "0.5")],
     );
-    pressable(app, inside, &format!("{}: {}", row.title, row.about), row.act).with_id(format!("workspace-next-{}", row.place).as_str())
+    let id = format!("workspace-next-{}", row.id);
+    let press = pressable(app, inside, &format!("{}: {}", row.title, row.about), row.act).with_id(id.as_str());
+    match row.away {
+        None => press,
+        // beside the press and not in it: a press in a press would do both
+        Some(act) => pieces::flex_row(
+            "gap: 8px; align-items: center; padding-right: 14px;",
+            vec![pieces::block("flex: 1 1 0px; min-width: 0px;", press), button(app, "azworkspace-half-drop-folder", &format!("{id}-drop"), act)],
+        ),
+    }
 }
 
 /// Whether what `step` offers was begun, so that the list says how it goes on.
@@ -519,7 +580,8 @@ pub(crate) fn has_begun(ws: &Ws, step: crate::ws_guide::Step) -> bool {
         Step::Domain => open().any(|what| matches!(what, What::Get(Need::Domain | Need::ThisDomain(_)))),
         Step::Server => open().any(|what| matches!(what, What::Get(Need::MailServer | Need::WebServer))),
         Step::Email => ws.workspace.people.iter().any(|person| person.mail.is_some()) || ws.workspace.first_mail_server().is_some(),
-        Step::Website | Step::Files | Step::People | Step::Join | Step::Ci | Step::Database => false,
+        Step::Website => !ws.workspace.sent.is_empty(),
+        Step::Files | Step::People | Step::Join | Step::Ci | Step::Database => false,
     }
 }
 

@@ -765,6 +765,9 @@ pub struct Workspace {
     /// What the person at this account wants to do: what the window shows from the start. Left out of the file until the question is answered.
     #[serde(default, skip_serializing_if = "Wants::is_open")]
     pub wants: Wants,
+    /// The folders that wait for a web server ([`crate::half::SentFolder`]). Left out of the file while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<crate::half::SentFolder>,
     pub onboarding: Onboarding,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
@@ -801,7 +804,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 
@@ -1360,7 +1363,7 @@ impl Workspace {
         // the timer writes the day of its last look into every workspace
         let has_no_access = crate::access::Book { day: 0, ..self.access.clone() }.is_empty() && self.groups == Groups::default() && self.ssh.is_empty();
         let has_no_service = self.pages.list.is_empty() && self.networks.list.is_empty() && self.databases.is_empty() && self.drive.is_empty() && self.runners == Runners::default();
-        self.is_empty() && has_no_access && has_no_service
+        self.is_empty() && has_no_access && has_no_service && self.sent.is_empty()
     }
 }
 
