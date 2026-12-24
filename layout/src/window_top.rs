@@ -70,7 +70,7 @@ pub enum WindowPart {
 /// Why a press is not the window's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContentPart {
-    /// A box with `-azul-app-region: no-drag`.
+    /// A box with `-azul-app-region: no-drag` that answers no press itself.
     NoDrag,
     /// A field or a document one writes in.
     Edits,
@@ -209,13 +209,18 @@ impl<'a> NodeOf<'a> {
     }
 
     fn says(&self, lw: &LayoutWindow) -> Option<PressOwner> {
-        if let Some(owner) = self.region() {
-            return Some(owner);
+        match self.region() {
+            Some(PressOwner::Window(part)) => return Some(PressOwner::Window(part)),
+            // below: a button that is taken out of the bar is a button first
+            Some(PressOwner::Content(_) | PressOwner::Page) | None => {}
         }
         if self.edits() {
             return Some(PressOwner::Content(ContentPart::Edits));
         }
-        self.is_a_control(lw).then_some(PressOwner::Content(ContentPart::Control))
+        if self.is_a_control(lw) {
+            return Some(PressOwner::Content(ContentPart::Control));
+        }
+        self.region()
     }
 
     fn region(&self) -> Option<PressOwner> {
