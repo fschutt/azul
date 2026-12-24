@@ -1098,6 +1098,7 @@ dependencies = [
  "azlin-metrics",
  "azlin-optimize",
  "azlin-sdt",
+ "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
