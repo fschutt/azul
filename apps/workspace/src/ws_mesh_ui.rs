@@ -7,6 +7,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -20,6 +21,7 @@ use crate::{
     screen::Facts,
     ws_actions::Act,
     ws_cli,
+    ws_commands::{card_bar, with_menu},
     ws_group_sheets::said_words,
     ws_groups_ui::{gbutton, tag, YELLOW},
     ws_look::{self, button, card, code, controls, danger, dot, grey_dot, heading, muted, plain, pressable},
@@ -100,6 +102,20 @@ pub(crate) fn update_words(update: &UpdateState) -> (String, bool) {
     }
 }
 
+/// What can be done with a machine: the next step is the button (its key is not confirmed, or there is a newer program). A sheet
+/// asks before it is removed.
+fn machine_commands(may: bool, machine: &Machine, index: usize, can_update: bool) -> Commands<Act> {
+    let of = |name: &str, label: &str, icon: &'static str, what: MeshAct| Command::new(format!("workspace-mesh-{name}-{index}"), label, icon, act(what)).held_while(!may, "azworkspace-runners-not-allowed");
+    let update = can_update.then(|| of("update", "azworkspace-mesh-update", "download", MeshAct::Update(Named::of(machine))));
+    let list = Commands::of(format!("workspace-mesh-machine-{index}"), machine.name.as_str());
+    let list = match (machine.state == MachineState::Unconfirmed, update) {
+        (true, update) => list.main(of("trust", "azworkspace-mesh-trust", "verified_user", MeshAct::AskTrust(Named::of(machine)))).with_some(update),
+        (false, Some(update)) => list.main(update),
+        (false, None) => list,
+    };
+    list.danger(of("remove", "azworkspace-mesh-remove", "delete", MeshAct::AskRemove(Named::of(machine), machine.kind)))
+}
+
 fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine, index: usize, known: bool) -> Dom {
     let mark = match machine.state {
         MachineState::Silent(_) => dot(Level::Fail),
@@ -109,15 +125,7 @@ fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine
     };
     let (update, can_update) = update_words(&machine.update);
     let version = machine.version.as_deref().map(|v| t_args("azworkspace-pages-vm-version", &[("version", Arg::from(v))])).unwrap_or_default();
-    let may = f.may_manage_servers(model);
-    let mut buttons = Vec::new();
-    if machine.state == MachineState::Unconfirmed {
-        buttons.push(gbutton(app, "azworkspace-mesh-trust", &format!("workspace-mesh-trust-{index}"), act(MeshAct::AskTrust(Named::of(machine))), may, "azworkspace-runners-not-allowed"));
-    }
-    if can_update {
-        buttons.push(gbutton(app, "azworkspace-mesh-update", &format!("workspace-mesh-update-{index}"), act(MeshAct::Update(Named::of(machine))), may, "azworkspace-runners-not-allowed"));
-    }
-    buttons.push(gbutton(app, "azworkspace-mesh-remove", &format!("workspace-mesh-remove-{index}"), act(MeshAct::AskRemove(Named::of(machine), machine.kind)), may, "azworkspace-runners-not-allowed"));
+    let list = machine_commands(f.may_manage_servers(model), machine, index, can_update);
     // for a member the program says the English words `this network`
     let place = match machine.kind {
         MachineKind::Member => t("azworkspace-mesh-in-network"),
@@ -133,11 +141,11 @@ fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine
     if known {
         facts = pressable(app, facts, &machine.name, Act::Runners(RunnersAct::OpenRunner(machine.id.clone()))).with_id(format!("workspace-mesh-open-{index}").as_str());
     }
-    pieces::flex_row(
+    let row = pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;",
-        vec![mark, facts, controls(buttons)],
-    )
-    .with_id(format!("workspace-mesh-machine-{index}").as_str())
+        vec![mark, facts, card_bar(app, &list)],
+    );
+    with_menu(row.with_id(format!("workspace-mesh-machine-{index}").as_str()), app, &list)
 }
 
 /// The card of the machines of the mesh, with the look button and the notification switch; none while nothing was looked at.

@@ -437,7 +437,7 @@ fn turning_the_deleting_on_asks_and_turning_it_off_does_not() {
     assert!(matches!(asked(SyncAct::Delete(address.clone(), true)), Act::Ask(_)));
     assert_ne!(crate::ws_question::words(&ws, &Act::Sync(SyncAct::Delete(address.clone(), true))).0, "azworkspace-ask-title", "the question says what is deleted");
     press(&mut ws, SyncAct::Look);
-    let own = match &look(&ws).result.as_ref().expect("an answer").program {
+    let own = match &look(&ws).program {
         Program::Running(status) => MailboxStatus { held: false, ..status.mailboxes[0].clone() },
         Program::Missing | Program::Idle => panic!("the sample runs"),
     };
