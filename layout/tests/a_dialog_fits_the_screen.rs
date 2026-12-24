@@ -8,14 +8,15 @@
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId, NodeType},
-    geom::{LogicalRect, LogicalSize, OptionLogicalSize},
+    geom::{LogicalPosition, LogicalRect, LogicalSize, OptionLogicalSize},
     resources::RendererResources,
     styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 use azul_layout::{
     callbacks::ExternalSystemCallbacks,
+    headless::CpuHitTester,
     transient::WindowPresentation,
-    widgets::{button::Button, modal::Modal, themes::UiTheme},
+    widgets::{button::Button, modal::Modal, text_area::TextArea, themes::UiTheme},
     window::LayoutWindow,
     window_state::FullWindowState,
 };
@@ -81,12 +82,14 @@ fn bottom(rect: LogicalRect) -> f32 {
     rect.origin.y + rect.size.height
 }
 
-/// A form of `rows` rows of 40 px and its buttons, as an app writes it: one column.
+/// A form of `rows` rows of 40 px that say something and its buttons, as an app writes it: one column.
 fn form(rows: usize) -> Dom {
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 10px; padding: 4px 4px 12px 4px;");
     for i in 0..rows {
-        let mut row = Dom::create_div().with_css("height: 40px; flex-shrink: 0; width: 300px;");
+        let mut row = Dom::create_div()
+            .with_css("height: 40px; flex-shrink: 0; width: 300px;")
+            .with_child(Dom::create_p_with_text("Address"));
         if i + 1 == rows {
             row = row.with_ids_and_classes(class("last-row"));
         }
@@ -102,8 +105,12 @@ fn form(rows: usize) -> Dom {
 }
 
 fn page(theme: UiTheme, rows: usize) -> Dom {
+    page_of(theme, form(rows))
+}
+
+fn page_of(theme: UiTheme, content: Dom) -> Dom {
     Dom::create_body().with_css("margin: 0;").with_child(
-        Modal::create(form(rows))
+        Modal::create(content)
             .with_title("Add web server".into())
             .with_open(true)
             .with_theme(theme)
@@ -111,11 +118,45 @@ fn page(theme: UiTheme, rows: usize) -> Dom {
     )
 }
 
+/// A form as AzWorkspace builds one: columns in columns that may shrink, a box for a long text, and a row
+/// of buttons that wraps.
+fn form_in_columns() -> Dom {
+    let column = |css: &str| {
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: column;")
+            .with_css(css)
+    };
+    let text = TextArea::create()
+        .with_theme(UiTheme::Flat)
+        .dom()
+        .with_ids_and_classes(class("text"))
+        .with_css("height: 140px;");
+    let held = column("height: 140px; flex-shrink: 0; min-width: 0px;").with_child(text);
+    let label = Dom::create_div().with_css("height: 15px;");
+    let field = column("gap: 3px; min-width: 0px; flex-shrink: 0;")
+        .with_ids_and_classes(class("field"))
+        .with_child(label)
+        .with_child(held);
+    let buttons = Dom::create_div()
+        .with_ids_and_classes(class("buttons"))
+        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center;")
+        .with_child(Button::create("Cancel".into()).dom())
+        .with_child(Button::create("Use key".into()).dom());
+    let body = column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;")
+        .with_child(field)
+        .with_child(buttons);
+    column("min-width: 420px; max-width: 640px;").with_child(body)
+}
+
 /// The window of the dialog on a desktop: what the shell measures in `room`, laid out in a window of
 /// that size as the shell does it.
 fn dialog_window(theme: UiTheme, rows: usize, room: LogicalSize) -> (LayoutWindow, LogicalSize) {
+    dialog_window_of(page(theme, rows), room)
+}
+
+fn dialog_window_of(page: Dom, room: LogicalSize) -> (LayoutWindow, LogicalSize) {
     let (mut parent, ws) = window(LogicalSize::new(1280.0, 800.0), WindowPresentation::Windows);
-    lay_out(&mut parent, &ws, page(theme, rows));
+    lay_out(&mut parent, &ws, page);
     let source = node_where(&parent, |n| {
         matches!(n.get_node_type(), NodeType::TransientWindow(_))
     })
@@ -181,6 +222,55 @@ fn a_dialog_that_fits_is_as_its_content_is_written() {
         assert!(
             close.origin.x + close.size.width <= size.width && close.origin.y >= 0.0,
             "{theme:?}: the close box is in the corner: {close:?}"
+        );
+    }
+}
+
+/// A press on a button of the row that stays in sight reaches that button.
+#[test]
+fn a_press_on_a_button_that_stays_in_sight_reaches_it() {
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let (dialog, _) = dialog_window(theme, 30, LAPTOP);
+        let row = rect_of(&dialog, "buttons");
+        let mut tester = CpuHitTester::new();
+        tester.rebuild_from_layout_with_gpu(&dialog.layout_results, Some(&dialog.gpu_state_manager));
+        let middle = row.origin.y + row.size.height / 2.0;
+        let button = rect_of(&dialog, "__azul-native-button");
+        let hits = tester.hit_test_scrolled(
+            LogicalPosition::new(button.origin.x + button.size.width / 2.0, middle),
+            &|d, n| dialog.scroll_manager.get_current_offset(d, n),
+            &|d, n| dialog.gpu_state_manager.painted_transform_of(d, n),
+        );
+        let nodes = dialog.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+        let is_button = |n: NodeId| {
+            nodes[n]
+                .get_ids_and_classes()
+                .iter()
+                .any(|c| matches!(c.as_class(), Some(s) if s == "__azul-native-button"))
+        };
+        assert!(
+            hits.iter().any(|(_, n, _)| is_button(*n)),
+            "{theme:?}: {button:?} in {row:?}: {:?}",
+            hits.iter().map(|(_, n, _)| n.index()).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Every part of a form that fits shows, whatever its boxes may do when there is too little room: the box
+/// for the text has its height, the buttons stand under it, and nothing scrolls.
+#[test]
+fn a_form_whose_columns_may_shrink_opens_at_its_whole_height() {
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let (dialog, size) = dialog_window_of(page_of(theme, form_in_columns()), LAPTOP);
+        let text = rect_of(&dialog, "text");
+        assert!((text.size.height - 140.0).abs() < 0.6, "{theme:?}: {text:?} in {size:?}");
+        let field = rect_of(&dialog, "field");
+        let buttons = rect_of(&dialog, "buttons");
+        assert!(buttons.origin.y >= bottom(field), "{theme:?}: {buttons:?} under {field:?}");
+        let content = rect_of(&dialog, CONTENT);
+        assert!(
+            bottom(buttons) <= bottom(content) && bottom(content) < size.height,
+            "{theme:?}: {buttons:?} in {content:?} in {size:?}"
         );
     }
 }

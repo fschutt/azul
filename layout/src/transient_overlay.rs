@@ -293,6 +293,7 @@ fn unframe_panel(panel: &mut Dom, titled: bool) {
         }
     }
     panel.children = DomVec::from_vec(parts);
+    panel.fixup_children_estimated();
 }
 
 /// One popup: the layer, and for a window the OS would have framed, the sheet.

@@ -128,6 +128,8 @@ mod a_caret_counts_bytes_in_its_own_block;
 mod a_classic_thumb_stops_above_its_bottom_button;
 #[path = "a_context_menu_opens_from_a_secondary_press.rs"]
 mod a_context_menu_opens_from_a_secondary_press;
+#[path = "a_dialog_fits_the_screen.rs"]
+mod a_dialog_fits_the_screen;
 #[path = "a_dom_drawn_by_faces_in_memory_needs_no_system_font.rs"]
 mod a_dom_drawn_by_faces_in_memory_needs_no_system_font;
 #[path = "a_family_behind_a_matched_one_is_not_reported_missing.rs"]
