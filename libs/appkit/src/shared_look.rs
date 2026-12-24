@@ -133,7 +133,7 @@ struct Waiting {
 /// The choices on their way into the shared config.
 pub(crate) struct SharedLook {
     path: PathBuf,
-    /// What the file said when this app last read or wrote it.
+    /// What the file said when this app last read it, and what this app wrote since.
     said: Mutex<Look>,
     /// One leaves the list when it is written.
     waiting: Mutex<Waiting>,
@@ -154,7 +154,7 @@ impl SharedLook {
         &self.path
     }
 
-    /// What the file said when this app last read or wrote it.
+    /// What the file said when this app last read it, and what this app wrote since.
     pub(crate) fn said(&self) -> Look {
         *lock(&self.said)
     }
@@ -202,9 +202,13 @@ impl SharedLook {
         let written = AzlinConfig::choose(&self.path, &changes);
         let mut waiting = lock(&self.waiting);
         match written {
-            Ok(config) => {
+            Ok(_config) => {
                 waiting.asked.retain(|asked| asked.number > last);
-                *lock(&self.said) = Look::of(&config);
+                // Only what this app wrote: what another app chose since the last look is still news for the next one.
+                let mut said = lock(&self.said);
+                for change in &changes {
+                    said.put(*change);
+                }
                 Ok(())
             }
             Err(e) => {

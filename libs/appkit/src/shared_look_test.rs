@@ -60,6 +60,9 @@ fn a_choice_writes_its_own_key_and_no_older_look() {
     chosen(&old, Choice::Language(LanguagePref::English));
     let file = file(home.path());
     assert_eq!((file.mode, file.language, file.theme), (Some(ModePref::Dark), Some(LanguagePref::English), None));
+    // the mode of the other app is still news for the next look
+    let shared = with(&old, |k| k.shared.clone()).expect("a shared config");
+    assert_eq!(Look::of(&file).since(shared.said()), vec![LookChange::Chosen(Choice::Mode(ModePref::Dark))]);
 }
 
 #[test]

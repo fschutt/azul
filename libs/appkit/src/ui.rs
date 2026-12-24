@@ -912,7 +912,7 @@ pub fn take_reply(msg: &mut RefAny) -> Option<FileReply> {
 /// What a file thread does.
 enum FileWork {
     Jobs(Vec<FileJob>),
-    /// [`save_settings`]: what was chosen into the shared config ([`crate::shared_look`]), then the settings file at `key`.
+    /// [`save_settings`]: the settings file at `key`, then what was chosen into the shared config ([`crate::shared_look`]).
     Settings { key: String, outbox: Arc<Outbox>, chosen: Option<Arc<SharedLook>> },
     /// The item that starts the app at login ([`crate::at_login`]).
     LoginItem(AtLogin, Wanted),
@@ -924,10 +924,10 @@ impl FileWork {
             FileWork::Jobs(jobs) => run_jobs(drive, jobs),
             FileWork::LoginItem(at_login, wanted) => at_login.work(wanted),
             FileWork::Settings { key, outbox, chosen } => {
-                let chosen = chosen.map(|shared| shared.write());
+                // The app's own file first: the shared one may wait for another app that holds it.
                 let mut outcomes = outbox.send(|bytes| run_jobs(drive, vec![FileJob::Put { key, bytes }])).unwrap_or_default();
                 // Whether the shared config took the choice (it may be no config any more, the disk may be full): the settings page says it.
-                if let Some(result) = chosen {
+                if let Some(result) = chosen.map(|shared| shared.write()) {
                     outcomes.push(FileOutcome::Put { key: azlin_config::CONFIG_FILE.to_string(), result: result.map_err(|e| e.to_string()) });
                 }
                 outcomes
