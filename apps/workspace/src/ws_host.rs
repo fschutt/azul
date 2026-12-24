@@ -31,7 +31,7 @@ impl Pre {
             seat: if ws.login.shown() { Seat::Left } else { Seat::Taken },
             today: ws.today(),
             now: azul_appkit::update::unix_now(),
-            calm: ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.login.shown() && !ws.is_stranger() && !ws.servers_wait_for_keys(),
+            calm: ws.services.sample_dns.is_none() && ws.running == 0 && ws.flows.shown().is_none() && !ws.login.shown() && !ws.is_stranger() && !ws.servers_wait_for_keys(),
         }
     }
 }

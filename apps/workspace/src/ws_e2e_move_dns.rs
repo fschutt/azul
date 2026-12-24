@@ -1,5 +1,5 @@
 //! The scenes of the move of a domain's DNS to Cloudflare: the card on the names page of the shop
-//! `shop.example` (its names are at GoDaddy) and the sheet over it, page by page. The world of a scene
+//! `shop.example` (its names are at GoDaddy) and the flow, page by page. The world of a scene
 //! is `ws_move_fakes::MoveWorld`: the account of the testbeds, old name servers that answer from a
 //! table, a registry the scene changes the way the user does at the seller, and a clock that only
 //! counts. **No scene reaches a real name server, registrar or Cloudflare account.**
@@ -155,7 +155,7 @@ fn names_page(ws: &mut Ws) -> Result<MoveWorld, String> {
     world(ws)
 }
 
-/// "Move DNS" pressed: the sheet opens and what was saved is read.
+/// "Move DNS" pressed: the flow opens and what was saved is read.
 fn open(ws: &mut Ws) -> Result<MoveWorld, String> {
     let world = names_page(ws)?;
     press(ws, act(MoveAct::Open(CASE_NO_TEMPLATE.to_string())));

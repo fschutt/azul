@@ -470,7 +470,7 @@ pub(crate) fn save_due(ws: &Ws, now: u64) -> bool {
 /// Whether something is due by itself. The keyring is never opened for it: a server whose key is there
 /// waits until the person did something that opens it.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.onboarding_open || ws.login.shown() {
+    if ws.services.sample_dns.is_some() || ws.login.shown() {
         return false;
     }
     // what is not on the disk comes first ([`save_due`])

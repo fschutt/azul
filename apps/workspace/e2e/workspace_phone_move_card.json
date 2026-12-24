@@ -87,7 +87,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-move-sheet"
+        "selector": "#workspace-flow-move-dns"
       },
       {
         "op": "find_node_by_text",
@@ -171,7 +171,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-move-sheet"
+        "selector": "#workspace-flow-move-dns"
       },
       {
         "op": "find_node_by_text",
@@ -239,7 +239,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-sheet"
+        "selector": "#workspace-flow-move-dns"
       },
       {
         "op": "assert_exists",
@@ -267,11 +267,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-start"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_not_exists",
@@ -310,8 +306,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -363,7 +359,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-sheet"
+        "selector": "#workspace-flow-move-dns"
       },
       {
         "op": "assert_exists",
@@ -375,11 +371,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-start"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_not_exists",
@@ -402,8 +394,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"

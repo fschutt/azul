@@ -1,8 +1,7 @@
 //! What the move of the DNS to Cloudflare looks like: the card on the names page of a domain, and the
-//! sheet that lies over the page. One content for both forms: a phone draws the sheet as a bottom
-//! sheet, a desktop as a dialog.
+//! pages of the flow, in the frame that every flow has (`ws_flow`).
 //!
-//! The sheet has one page for each `Phase` of `ws_move_dns`: what happens and the key, the table of
+//! There is one page for each `Phase` of `ws_move_dns`: what happens and the key, the table of
 //! the old lines against what Cloudflare holds (with the box for a pasted zone file), the page that
 //! says what is added, the page of DNSSEC and the two new name servers, the wait, the check of every
 //! line at the new servers, the end, and the way back. A page that does something at Cloudflare says
@@ -23,29 +22,23 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Ws},
     ws_actions::Act,
+    ws_flow::{self, Flow, FlowPage, Main, Press},
     ws_group_sheets::said,
-    ws_look::{self, button, button_text, card, code, controls, heading, idle_button, line_row, muted, plain, primary, primary_text, say, secret_field},
+    ws_look::{self, button, button_text, card, code, controls, heading, idle_button, line_row, muted, plain, primary, say, secret_field},
     ws_move_dns::{act, MoveAct, Phase, TokenSaid, ROWS_SHOWN},
 };
 
-/// The sheets of the move.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MoveSheet {
-    /// Every page of the move.
-    Run,
-}
+/// The steps, by the keys of their names.
+static STEPS: [&str; 5] = ["azworkspace-move-start", "azworkspace-move-step-lines", "azworkspace-move-step-servers", "azworkspace-move-step-wait", "azworkspace-move-step-check"];
 
-/// The name of a sheet for the state op.
-pub(crate) fn name(sheet: &MoveSheet) -> &'static str {
-    match sheet {
-        MoveSheet::Run => "move",
-    }
-}
-
-/// The title (a key) and the content of a sheet.
-pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &MoveSheet) -> (&'static str, Dom) {
-    match sheet {
-        MoveSheet::Run => ("azworkspace-move-title", body(ws, app)),
+/// The step that a page belongs to. The way back is about the name servers.
+const fn step_of(phase: Phase) -> usize {
+    match phase {
+        Phase::Idle | Phase::Opening | Phase::Intro | Phase::Starting | Phase::Accounts => 0,
+        Phase::Review | Phase::ConfirmCopy | Phase::Copying => 1,
+        Phase::Servers | Phase::ConfirmBack | Phase::Back => 2,
+        Phase::Waiting => 3,
+        Phase::Verify | Phase::Done => 4,
     }
 }
 
@@ -53,13 +46,57 @@ fn arg(text: &str) -> Arg {
     Arg::from(text)
 }
 
-fn body(ws: &Ws, app: &RefAny) -> Dom {
+fn press(a: MoveAct) -> Press {
+    Press::Act(Box::new(act(a)))
+}
+
+/// The open page for the frame.
+pub(crate) fn flow_page(ws: &Ws, app: &RefAny) -> FlowPage {
+    let ui = &ws.mover;
+    let back = match ui.phase {
+        Phase::ConfirmCopy | Phase::Servers => Some(press(MoveAct::BackToReview)),
+        Phase::ConfirmBack => Some(press(MoveAct::CancelBack)),
+        Phase::Idle | Phase::Opening | Phase::Intro | Phase::Starting | Phase::Accounts | Phase::Review | Phase::Copying | Phase::Waiting | Phase::Verify | Phase::Done | Phase::Back => None,
+    };
+    // a file that was pasted and not read is what a press on Cancel would lose: the rest is saved at every step
+    let loses = !ws.drafts.move_file.trim().is_empty() && ui.file.is_none();
+    let cancel = match ui.phase {
+        Phase::Idle | Phase::Opening | Phase::Intro | Phase::Starting | Phase::Accounts | Phase::Review | Phase::ConfirmCopy | Phase::Copying | Phase::Servers => Some(ws_flow::cancel(Flow::MoveDns, loses)),
+        // the name servers were changed: the move goes on, whatever the window shows
+        Phase::Waiting | Phase::Verify | Phase::Done | Phase::ConfirmBack | Phase::Back => None,
+    };
+    FlowPage { flow: Flow::MoveDns, steps: STEPS.iter().map(|key| t(key)).collect(), step: step_of(ui.phase), page: content(ws, app), back, main: main(ws), cancel }
+}
+
+/// The main button of a page, or why it waits.
+fn main(ws: &Ws) -> Main {
+    const NEXT: &str = "azworkspace-button-next";
+    let ui = &ws.mover;
+    let go = |label: String, a: MoveAct| if ws.running > 0 { Main::Held { label, why: t("azworkspace-busy") } } else { Main::Go { label, press: press(a) } };
+    let when_ready = |label: &str, a: MoveAct| match ui.ready() {
+        Err(why) if ws.running == 0 => Main::Held { label: t(label), why: say(&why) },
+        Ok(()) | Err(_) => go(t(label), a),
+    };
+    match ui.phase {
+        Phase::Idle | Phase::Opening | Phase::Starting | Phase::Copying => Main::Held { label: t(NEXT), why: t("azworkspace-busy") },
+        Phase::Intro => go(t("azworkspace-move-start"), MoveAct::Start),
+        Phase::Accounts => Main::Held { label: t(NEXT), why: t("azworkspace-move-account-pick") },
+        Phase::Review if ui.to_copy() > 0 => go(t_args("azworkspace-move-copy-count", &[("count", Arg::from(ui.to_copy()))]), MoveAct::AskCopy),
+        Phase::Review => when_ready(NEXT, MoveAct::ToServers),
+        Phase::ConfirmCopy => go(t_args("azworkspace-move-copy-count", &[("count", Arg::from(ui.to_copy()))]), MoveAct::Copy),
+        Phase::Servers => when_ready("azworkspace-move-switched", MoveAct::Switched),
+        Phase::Waiting => go(t("azworkspace-check-now"), MoveAct::Look),
+        Phase::Verify => go(t("azworkspace-check-now"), MoveAct::Verify),
+        Phase::ConfirmBack => go(t("azworkspace-move-back-go"), MoveAct::Back),
+        Phase::Done | Phase::Back => Main::Go { label: t("azworkspace-step-finish"), press: press(MoveAct::Close) },
+    }
+}
+
+/// What the open page holds.
+fn content(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let ui = &ws.mover;
     let mut children = vec![muted(&t_args("azworkspace-move-domain", &[("domain", arg(&ui.domain))])).with_id("workspace-move-domain")];
     children.extend(said(ws));
-    if let Some((n, key)) = step_of(ui.phase) {
-        children.push(muted(&t_args("azworkspace-move-stepline", &[("n", Arg::from(n)), ("total", Arg::from(STEPS)), ("name", Arg::from(t(key).as_str()))])).with_id("workspace-move-stepline"));
-    }
     if let Some(why) = &ui.problem {
         children.push(line_row("workspace-move-problem", Level::Warn, "", &say(why), Vec::new()));
     }
@@ -70,35 +107,16 @@ fn body(ws: &Ws, app: &RefAny) -> Dom {
         Phase::Starting => children.push(muted(&t("azworkspace-move-starting")).with_id("workspace-move-starting")),
         Phase::Accounts => children.extend(accounts(ws, app)),
         Phase::Review => children.extend(review(ws, app)),
-        Phase::ConfirmCopy => children.extend(confirm_copy(ws, app)),
+        Phase::ConfirmCopy => children.extend(confirm_copy(ws)),
         Phase::Copying => children.push(muted(&t("azworkspace-move-copying")).with_id("workspace-move-copying")),
         Phase::Servers => children.extend(servers(ws, app)),
         Phase::Waiting => children.extend(waiting(ws, app)),
         Phase::Verify => children.extend(verify(ws, app)),
         Phase::Done => children.extend(done(ws, app)),
-        Phase::ConfirmBack => children.extend(confirm_back(ws, app)),
+        Phase::ConfirmBack => children.extend(confirm_back(ws)),
         Phase::Back => children.extend(back(ws, app)),
     }
-    pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children).with_id("workspace-move-sheet")
-}
-
-/// How many steps the strip has.
-const STEPS: usize = 4;
-
-/// The step of a page: its number and the key of its name. The pages before and after the four have none.
-fn step_of(phase: Phase) -> Option<(usize, &'static str)> {
-    match phase {
-        Phase::Review | Phase::ConfirmCopy | Phase::Copying => Some((1, "azworkspace-move-step-lines")),
-        Phase::Servers => Some((2, "azworkspace-move-step-servers")),
-        Phase::Waiting => Some((3, "azworkspace-move-step-wait")),
-        Phase::Verify => Some((4, "azworkspace-move-step-check")),
-        _ => None,
-    }
-}
-
-/// The button that shuts the sheet.
-fn close(app: &RefAny) -> Dom {
-    button(app, "azworkspace-close", "workspace-move-close", act(MoveAct::Close))
+    children
 }
 
 /// A line of a list with a bullet.
@@ -110,13 +128,9 @@ fn bullet(id: &str, text: &str) -> Dom {
     .with_id(id)
 }
 
-/// A button that works, or one that says why it does not work now.
-fn when(app: &RefAny, on: bool, main: bool, label: &str, id: &str, a: MoveAct, reason: &str) -> Dom {
-    match (on, main) {
-        (false, _) => idle_button(app, label, id, act(a), reason),
-        (true, true) => primary(app, label, id, act(a)),
-        (true, false) => button(app, label, id, act(a)),
-    }
+/// A button that works, or one that waits for the work that runs.
+fn when(app: &RefAny, ws: &Ws, label: &str, id: &str, a: MoveAct) -> Dom {
+    if ws.running > 0 { idle_button(app, label, id, act(a), "azworkspace-busy") } else { button(app, label, id, act(a)) }
 }
 
 // ---- before the table ----
@@ -136,12 +150,6 @@ fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         out.push(muted(&t("azworkspace-move-key-where")));
         out.push(secret_field(app, Field::MoveKey, &ws.drafts.move_key.0, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"));
     }
-    let start = if ws.running > 0 {
-        idle_button(app, "azworkspace-move-start", "workspace-move-start", act(MoveAct::Start), "azworkspace-busy")
-    } else {
-        primary(app, "azworkspace-move-start", "workspace-move-start", act(MoveAct::Start))
-    };
-    out.push(controls(vec![start, close(app)]));
     out
 }
 
@@ -151,7 +159,6 @@ fn accounts(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     for (index, account) in ws.mover.accounts.iter().enumerate() {
         out.push(button_text(app, &account.name, &format!("workspace-move-account-{index}"), act(MoveAct::Pick(index))));
     }
-    out.push(controls(vec![close(app)]));
     out
 }
 
@@ -245,32 +252,15 @@ fn review(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         }
     }
     out.extend(key_box(ws, app));
-    let idle = ws.running > 0;
-    let to_copy = ui.to_copy();
-    let ready = ui.ready();
-    let mut row = vec![
-        when(app, !idle, false, "azworkspace-move-paste-read", "workspace-move-paste-read", MoveAct::Paste, "azworkspace-busy"),
-        when(app, !idle, false, "azworkspace-move-check", "workspace-move-check", MoveAct::CheckAgain, "azworkspace-busy"),
-    ];
-    if to_copy > 0 {
-        row.push(if idle {
-            idle_button(app, "azworkspace-move-copy", "workspace-move-copy", act(MoveAct::AskCopy), "azworkspace-busy")
-        } else {
-            primary_text(app, &t_args("azworkspace-move-copy-count", &[("count", Arg::from(to_copy))]), "workspace-move-copy", act(MoveAct::AskCopy))
-        });
-    }
-    let next_reason = if idle { "azworkspace-busy" } else { "azworkspace-move-not-ready" };
-    row.push(when(app, !idle && ready.is_ok(), to_copy == 0, "azworkspace-move-next", "workspace-move-next", MoveAct::ToServers, next_reason));
-    row.push(close(app));
-    out.push(controls(row));
-    if let (Err(why), false) = (&ready, idle) {
-        out.push(muted(&say(why)).with_id("workspace-move-not-ready"));
-    }
+    out.push(controls(vec![
+        when(app, ws, "azworkspace-move-paste-read", "workspace-move-paste-read", MoveAct::Paste),
+        when(app, ws, "azworkspace-move-check", "workspace-move-check", MoveAct::CheckAgain),
+    ]));
     out
 }
 
 /// The page that says what is added, and where. One button adds it.
-fn confirm_copy(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+fn confirm_copy(ws: &Ws) -> Vec<Dom> {
     let ui = &ws.mover;
     let count = ui.to_copy();
     let with = |key: &str| t_args(key, &[("domain", arg(&ui.domain)), ("count", Arg::from(count))]);
@@ -278,12 +268,6 @@ fn confirm_copy(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     for (index, key) in ["azworkspace-move-confirm-what", "azworkspace-move-confirm-dns-only", "azworkspace-move-confirm-left-alone", "azworkspace-move-confirm-no-change"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-confirm-{index}"), &with(key)));
     }
-    let go = if ws.running > 0 {
-        idle_button(app, "azworkspace-move-copy", "workspace-move-copy-go", act(MoveAct::Copy), "azworkspace-busy")
-    } else {
-        primary_text(app, &with("azworkspace-move-confirm-go"), "workspace-move-copy-go", act(MoveAct::Copy))
-    };
-    out.push(controls(vec![button(app, "azworkspace-move-cancel", "workspace-move-cancel", act(MoveAct::BackToReview)), go]));
     out
 }
 
@@ -329,18 +313,7 @@ fn servers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         out.extend(old.iter().enumerate().map(|(index, host)| server_row(app, "old", index, host)));
     }
     out.extend(key_box(ws, app));
-    let idle = ws.running > 0;
-    let ready = ui.ready();
-    let reason = if idle { "azworkspace-busy" } else { "azworkspace-move-not-ready" };
-    out.push(controls(vec![
-        when(app, !idle && ready.is_ok(), true, "azworkspace-move-switched", "workspace-move-switched", MoveAct::Switched, reason),
-        when(app, !idle, false, "azworkspace-move-check", "workspace-move-check", MoveAct::CheckAgain, "azworkspace-busy"),
-        when(app, !idle, false, "azworkspace-move-to-lines", "workspace-move-to-lines", MoveAct::BackToReview, "azworkspace-busy"),
-        close(app),
-    ]));
-    if let (Err(why), false) = (&ready, idle) {
-        out.push(muted(&say(why)).with_id("workspace-move-not-ready"));
-    }
+    out.push(controls(vec![when(app, ws, "azworkspace-move-check", "workspace-move-check", MoveAct::CheckAgain)]));
     out
 }
 
@@ -362,11 +335,10 @@ fn key_box(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         (TokenSaid::NothingAgainst, false) => muted(&t("azworkspace-move-key-lost")).with_id("workspace-move-key-lost"),
         (TokenSaid::NothingAgainst, true) => return Vec::new(),
     };
-    let idle = ws.running > 0;
     vec![
         first,
         secret_field(app, Field::MoveKey, &ws.drafts.move_key.0, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"),
-        controls(vec![when(app, !idle, false, "azworkspace-move-key-save", "workspace-move-key-save", MoveAct::SaveKey, "azworkspace-busy")]),
+        controls(vec![when(app, ws, "azworkspace-move-key-save", "workspace-move-key-save", MoveAct::SaveKey)]),
     ]
 }
 
@@ -382,12 +354,7 @@ fn waiting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     out.push(heading(&t("azworkspace-move-wait-servers")));
     out.extend(new_servers(ws, app));
     out.extend(key_box(ws, app));
-    let idle = ws.running > 0;
-    out.push(controls(vec![
-        when(app, !idle, true, "azworkspace-move-look", "workspace-move-look", MoveAct::Look, "azworkspace-busy"),
-        when(app, !idle, false, "azworkspace-move-back", "workspace-move-back", MoveAct::AskBack, "azworkspace-busy"),
-        close(app),
-    ]));
+    out.push(controls(vec![when(app, ws, "azworkspace-move-back", "workspace-move-back", MoveAct::AskBack)]));
     out
 }
 
@@ -428,12 +395,7 @@ fn verify(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         }
     }
     out.extend(key_box(ws, app));
-    let idle = ws.running > 0;
-    out.push(controls(vec![
-        when(app, !idle, true, "azworkspace-move-check", "workspace-move-verify", MoveAct::Verify, "azworkspace-busy"),
-        when(app, !idle, false, "azworkspace-move-back", "workspace-move-back", MoveAct::AskBack, "azworkspace-busy"),
-        close(app),
-    ]));
+    out.push(controls(vec![when(app, ws, "azworkspace-move-back", "workspace-move-back", MoveAct::AskBack)]));
     out
 }
 
@@ -447,24 +409,18 @@ fn done(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     for (index, key) in ["azworkspace-move-done-old", "azworkspace-move-done-zone", "azworkspace-move-done-lines"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-done-{index}"), &with(key)));
     }
-    out.push(controls(vec![button(app, "azworkspace-move-back", "workspace-move-back", act(MoveAct::AskBack)), close(app)]));
+    out.push(controls(vec![when(app, ws, "azworkspace-move-back", "workspace-move-back", MoveAct::AskBack)]));
     out
 }
 
 /// What "Undo move" does.
-fn confirm_back(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+fn confirm_back(ws: &Ws) -> Vec<Dom> {
     let ui = &ws.mover;
     let with = |key: &str| t_args(key, &[("domain", arg(&ui.domain))]);
     let mut out = vec![heading(&with("azworkspace-move-back-title"))];
     for (index, key) in ["azworkspace-move-back-what", "azworkspace-move-back-zone", "azworkspace-move-back-wait"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-back-{index}"), &with(key)));
     }
-    let go = if ws.running > 0 {
-        idle_button(app, "azworkspace-move-back-go", "workspace-move-back-go", act(MoveAct::Back), "azworkspace-busy")
-    } else {
-        ws_look::danger(app, "azworkspace-move-back-go", "workspace-move-back-go", act(MoveAct::Back))
-    };
-    out.push(controls(vec![button(app, "azworkspace-move-cancel", "workspace-move-cancel", act(MoveAct::CancelBack)), go]));
     out
 }
 
@@ -478,7 +434,7 @@ fn back(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     }
     out.extend(old.iter().enumerate().map(|(index, host)| server_row(app, "old", index, host)));
     out.push(muted(&t("azworkspace-move-gone-note")));
-    out.push(controls(vec![when(app, ws.running == 0, false, "azworkspace-move-again", "workspace-move-again", MoveAct::Again, "azworkspace-busy"), close(app)]));
+    out.push(controls(vec![when(app, ws, "azworkspace-move-again", "workspace-move-again", MoveAct::Again)]));
     out
 }
 
@@ -515,5 +471,5 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
 }
 
 #[cfg(test)]
-#[path = "ws_move_dns_sheets_test.rs"]
-mod tests;
+#[path = "ws_move_dns_ui_test.rs"]
+mod ws_move_dns_ui_test;

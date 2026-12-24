@@ -1,4 +1,4 @@
-//! The frame of every flow: a thing the person wants that takes more than one page (the install of the apps, a server). There is no
+//! The frame of every flow: a thing the person wants that takes more than one page (the install of the apps, the email of a domain). There is no
 //! second frame in this app. The sidebar stays where it is and the flow stands in the content area: the steps, the page, and at the
 //! bottom Cancel at the left, Back and the main button at the right. It is azul's `WizardLayout`.
 //!
@@ -35,6 +35,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azworkspace_core::admin_model::Workspace;
 
 use crate::{
     wizard,
@@ -52,6 +53,10 @@ pub(crate) enum Flow {
     Apps,
     /// A server of one's own: where from, its key, its address, its code.
     Server,
+    /// The mail of a domain on a server of one's own.
+    Email,
+    /// The DNS of a domain moves to Cloudflare.
+    MoveDns,
 }
 
 impl Flow {
@@ -60,6 +65,8 @@ impl Flow {
         match self {
             Flow::Apps => "apps",
             Flow::Server => "server",
+            Flow::Email => "email",
+            Flow::MoveDns => "move-dns",
         }
     }
 
@@ -68,6 +75,8 @@ impl Flow {
         match self {
             Flow::Apps => "azworkspace-install-title",
             Flow::Server => "azworkspace-server-add",
+            Flow::Email => "azworkspace-guide-email",
+            Flow::MoveDns => "azworkspace-move-title",
         }
     }
 }
@@ -121,6 +130,12 @@ pub(crate) struct Flows {
 }
 
 impl Flows {
+    /// The flows that the saved workspace is in the middle of. None of them is shown.
+    pub(crate) fn of(workspace: &Workspace) -> Flows {
+        let email = workspace.onboarding.page().map(|_| Begun { flow: Flow::Email, asked_by: None });
+        Flows { begun: email.into_iter().collect(), shown: None }
+    }
+
     /// The flow in the content area.
     pub(crate) fn shown(&self) -> Option<Flow> {
         self.shown
@@ -182,13 +197,26 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             if ws.flows.is_begun(flow) {
                 ws.close_sheet();
                 ws.flows.open(flow);
-                if flow == Flow::Server {
-                    crate::ws_vm_picker::resumed(ws, out);
+                match flow {
+                    Flow::Apps | Flow::MoveDns => {}
+                    Flow::Server => crate::ws_vm_picker::resumed(ws, out),
+                    Flow::Email => crate::ws_email::open(ws, out),
                 }
             }
         }
-        FlowAct::Discard(Flow::Server) => crate::ws_vm_picker::left(ws, out),
-        FlowAct::Discard(flow) => ws.flows.end(flow),
+        FlowAct::Discard(flow) => match flow {
+            // it ends itself, and goes back to the flow that asked for a server
+            Flow::Server => crate::ws_vm_picker::left(ws, out),
+            Flow::Apps => ws.flows.end(flow),
+            Flow::Email => {
+                crate::ws_email::discard(ws, out);
+                ws.flows.end(flow);
+            }
+            Flow::MoveDns => {
+                crate::ws_move_dns::leave(ws);
+                ws.flows.end(flow);
+            }
+        },
     }
     out.push(Effect::Say(format!("AZWORKSPACE_FLOW {}", ws.flows.shown().map_or("none", Flow::name))));
 }
@@ -204,6 +232,8 @@ pub(crate) fn page_of(m: &Manager, app: &RefAny, flow: Flow) -> FlowPage {
     match flow {
         Flow::Apps => wizard::flow_page(m, app),
         Flow::Server => crate::ws_vm_page::flow_page(m, app),
+        Flow::Email => crate::ws_email::flow_page(m, app),
+        Flow::MoveDns => crate::ws_move_dns_ui::flow_page(&m.ws, app),
     }
 }
 

@@ -89,7 +89,7 @@ impl Has {
         let workspace = &ws.workspace;
         Has {
             website: !workspace.pages.list.is_empty(),
-            email: workspace.onboarding.finished || workspace.people.iter().any(Person::has_mailbox),
+            email: workspace.onboarding.is_finished() || workspace.people.iter().any(Person::has_mailbox),
             files: has_groups(ws),
             people: has_others(ws),
             anything: !workspace.is_empty() || ws.team.file.is_some(),

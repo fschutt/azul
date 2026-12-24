@@ -15,7 +15,7 @@ fn window() -> Manager {
     let (workspace, machines) = sample_world();
     m.ws.workspace = workspace;
     m.ws.services.backends.pages = std::sync::Arc::new(machines);
-    m.ws.onboarding_open = false;
+    m.ws.flows.hide();
     m.ws.open_section(Section::Overview);
     m
 }
@@ -55,9 +55,9 @@ fn an_order_waits_until_the_sheet_is_closed() {
 fn the_first_setup_and_an_install_are_not_left_for_an_order() {
     let mut m = window();
     add(&mut m.ws, blog());
-    m.ws.onboarding_open = true;
+    m.ws.flows.open(crate::ws_flow::Flow::Email);
     assert_eq!(take(&mut m, When::Asked), Due::Nothing);
-    m.ws.onboarding_open = false;
+    m.ws.flows.hide();
     m.ws.flows.open(crate::ws_flow::Flow::Apps);
     assert_eq!(take(&mut m, When::Asked), Due::Nothing);
     m.ws.flows.hide();

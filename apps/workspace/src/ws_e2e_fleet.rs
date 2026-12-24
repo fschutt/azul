@@ -72,7 +72,7 @@ fn press(ws: &mut Ws, act: Act) {
 /// The window on the imported network `mesh`, whose servers are `fleet`.
 fn imported(ws: &mut Ws, fleet: FakeFleet) {
     reset(ws, Workspace::default());
-    ws.workspace.onboarding.finished = true;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::Finished;
     ws.services.backends.fleet = Arc::new(fleet);
     crate::ws_host_fleet::open(ws);
     press(ws, Act::Fleet(FleetAct::Import(FOLDER.to_string())));
@@ -99,7 +99,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
         }
         "fleet-empty" => {
             reset(ws, Workspace::default());
-            ws.workspace.onboarding.finished = true;
+            ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::Finished;
             crate::ws_host_fleet::open(ws);
         }
         "fleet-keys" => imported(ws, FakeFleet::new()),

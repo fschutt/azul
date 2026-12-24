@@ -13,7 +13,7 @@
 //! the ledgers of the simulators "bill".
 
 use azworkspace_core::{
-    admin_model::{self, Goal, Onboarding, Page, Workspace},
+    admin_model::{self, Workspace},
     registrar::{Shown, Verdict},
 };
 use azworkspace_testbeds::registrar_sim::{Plan, Terminal};
@@ -125,11 +125,12 @@ pub(crate) fn start_with_domains(ws: &mut Ws, name: &str) {
     ws.open_section(Section::Domains);
 }
 
-/// Page 4 of the first setup, "I have no domain yet".
+/// The first page of the email, "I have no domain yet".
 pub(crate) fn start_setup(ws: &mut Ws, name: &str) {
-    let onboarding = Onboarding { page: Page::WebAddress, furthest: Page::WebAddress, goal: Some(Goal::Mail), ..Onboarding::default() };
-    begin(ws, name, Workspace { onboarding, ..Workspace::default() });
-    ws.onboarding_open = true;
+    let mut workspace = Workspace::default();
+    workspace.onboarding.begin();
+    begin(ws, name, workspace);
+    ws.flows.open(crate::ws_flow::Flow::Email);
     press(ws, Act::NoDomain);
 }
 

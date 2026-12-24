@@ -32,7 +32,7 @@ fn on_show(ws: &Ws) -> bool {
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<MeshAct> {
     let mut pre = Pre::of(ws);
     pre.now = now;
-    pre.calm = ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.login.shown();
+    pre.calm = ws.services.sample_dns.is_none() && ws.running == 0 && ws.flows.shown().is_none() && !ws.login.shown();
     let f = facts!(ws, pre, on_show(ws));
     ws_mesh::due(&ws.mesh_ui, &ws.workspace, &f)
 }

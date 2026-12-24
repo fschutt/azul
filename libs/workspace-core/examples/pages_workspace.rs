@@ -17,7 +17,7 @@ use azworkspace_core::{
 fn make(dir: &Path, host: &str, port: u16, user: &str, proxy: &str, network: &str) -> Result<(), Words> {
     let limits = Limits::default();
     let mut ws = Workspace { name: "Test".to_string(), ..Workspace::default() };
-    ws.onboarding.finished = true;
+    ws.onboarding.stage = azworkspace_core::admin_model::Stage::Finished;
     ws.add_domain("example.org", &limits)?;
     ws.add_person_with_mail("Ada Admin", "ada", "example.org", Role::Owner, &limits)?;
     let server = ws.add_server(NewServer { name: proxy.to_string(), host: host.to_string(), port, user: user.to_string(), roles: vec![ServerRole::Pages] }, &limits)?.id;

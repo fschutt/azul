@@ -21,6 +21,7 @@ use azworkspace_core::{
     checks::Level,
     dns_records,
     half::{Need, Stand, Thing},
+    mail_today::{mail_today, MailToday},
     zone_net::CheckSource,
 };
 
@@ -204,7 +205,7 @@ fn names(m: &Manager, app: &RefAny) -> Dom {
         Some(domain) => {
             let mut parts = names_of(m, app, &domain);
             parts.extend(crate::ws_certificate::card_of(&m.ws, app, &domain));
-            parts.extend(crate::ws_move_dns_sheets::card_of(&m.ws, app, &domain));
+            parts.extend(crate::ws_move_dns_ui::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_zone_ui::card_of(&m.ws, app, &domain));
             frame_page("workspace-page-names", parts)
         }
@@ -228,7 +229,8 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         }
     };
     let records = ws.workspace.lines_to_have(domain);
-    let mut children = vec![header(ws, app, view, &records)];
+    let mut children: Vec<Dom> = mail_elsewhere(ws, domain).into_iter().collect();
+    children.push(header(ws, app, view, &records));
     if records.is_empty() {
         let (words, add) = if ws.workspace.first_mail_server().is_some() {
             ("azworkspace-half-no-mail-there", button(app, "azworkspace-half-use-for-mail", "workspace-names-use-for-mail", Act::Half(ws_half::HalfAct::MailAt(domain.to_string()))))
@@ -253,6 +255,21 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         children.extend(wrong_cards(app, domain, &records));
     }
     children
+}
+
+/// The mail of the domain is at another company today, in one line.
+pub(crate) fn mail_elsewhere(ws: &Ws, domain: &str) -> Option<Dom> {
+    let MailToday::Elsewhere(host) = mail_today(&ws.workspace.lines_to_have(domain)) else { return None };
+    let words = t_args("azworkspace-mail-today", &[("domain", Arg::from(domain)), ("company", Arg::from(host.name()))]);
+    Some(pieces::flex_row("gap: 8px; min-width: 0px;", vec![dot(Level::Warn), plain(&words)]).with_id("workspace-mail-today"))
+}
+
+/// `act` writes the MX record of `domain`. While new mail goes to another company, or nobody knows yet, the question comes first.
+pub(crate) fn asks_first(ws: &Ws, domain: &str, act: Act) -> Act {
+    match mail_today(&ws.workspace.lines_to_have(domain)) {
+        MailToday::Elsewhere(_) | MailToday::NotKnown => Act::Ask(Box::new(act)),
+        MailToday::LeftAlone | MailToday::Nobody | MailToday::Ours => act,
+    }
 }
 
 /// The card over the lines: who keeps the names, and how the lines get in.

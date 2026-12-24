@@ -5,7 +5,10 @@
 
 use azul::prelude::*;
 use azul_appkit::pieces;
-use azworkspace_core::words::Words;
+use azworkspace_core::{
+    mail_today::{mail_today, MailToday},
+    words::Words,
+};
 
 use crate::{
     ws::Ws,
@@ -50,6 +53,14 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         Act::People(PeopleAct::NotMe) => ("azworkspace-ask-not-me-title", Words::new("azworkspace-ask-not-me").arg("name", crate::ws_groups::person_name(ws, &ws.actor())), "azworkspace-people-not-me"),
         Act::Team(TeamAct::StartAnew) => ("azworkspace-ask-team-title", Words::new("azworkspace-ask-team"), "azworkspace-ask-team-go"),
         Act::Zone(crate::ws_zone::ZoneAct::RemoveToken) => ("azworkspace-ask-zone-token-title", Words::new("azworkspace-ask-zone-token"), "azworkspace-zone-remove"),
+        // new mail goes to another server from then on
+        Act::ConnectAt(domain) | Act::CfWrite { domain, .. } => {
+            let words = match mail_today(&ws.workspace.lines_to_have(domain)) {
+                MailToday::Elsewhere(host) => Words::new("azworkspace-ask-mail").arg("company", host.name()),
+                MailToday::LeftAlone | MailToday::NotKnown | MailToday::Nobody | MailToday::Ours => Words::new("azworkspace-ask-mail-other"),
+            };
+            ("azworkspace-ask-mail-title", words.arg("domain", domain), "azworkspace-ask-mail-go")
+        }
         Act::Flow(FlowAct::Discard(_)) => ("azworkspace-ask-flow-title", Words::new("azworkspace-ask-flow"), "azworkspace-ask-flow-go"),
         Act::Monitor(MonitorAct::DeleteDashboard) => {
             let name = crate::ws_monitor::open_dashboard(ws).map(|dashboard| crate::ws_monitor::title_text(&dashboard.title)).unwrap_or_default();
@@ -62,8 +73,6 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         Act::Mail(MailAct::Relay(RelayAct::SwitchOff(domain))) => ("azworkspace-ask-relay-title", Words::new("azworkspace-ask-relay").arg("domain", domain), "azworkspace-relay-off"),
         Act::Sync(SyncAct::Delete(address, _)) => ("azworkspace-ask-sync-title", Words::new("azworkspace-ask-sync").arg("address", address), "azworkspace-ask-sync-go"),
         Act::Sync(SyncAct::Backlog(address, _)) => ("azworkspace-ask-sync-title", Words::new("azworkspace-ask-sync-old").arg("address", address), "azworkspace-sync-old-delete"),
-        Act::DropKey => ("azworkspace-ask-own-key-title", Words::new("azworkspace-ask-own-key"), "azworkspace-key-make"),
-        Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }
 }

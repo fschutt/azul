@@ -10,36 +10,35 @@ fn window_on(workspace: Workspace) -> Ws {
 #[test]
 fn a_new_and_a_finished_workspace_both_open_on_the_overview_frame() {
     let fresh = window_on(Workspace::default());
-    assert!(!fresh.onboarding_open);
+    assert!(fresh.flows.begun().is_empty());
     assert_eq!(fresh.section, Section::Overview);
     let done = window_on(sample());
-    assert!(!done.onboarding_open);
+    assert!(done.flows.begun().is_empty());
     assert_eq!(done.section, Section::Overview);
 }
 
 #[test]
-fn an_unfinished_workspace_opens_on_the_overview_and_keeps_its_resume_page() {
+fn an_unfinished_workspace_opens_on_the_overview_and_keeps_its_page() {
+    use azworkspace_core::admin_model::{Page, Stage};
     let mut workspace = sample();
-    workspace.onboarding.finished = false;
-    workspace.onboarding.furthest = azworkspace_core::admin_model::Page::Install;
-    workspace.onboarding.page = azworkspace_core::admin_model::Page::Install;
+    workspace.onboarding.stage = Stage::At(Page::Install);
     let ws = window_on(workspace);
-    assert!(!ws.onboarding_open);
+    assert_eq!(ws.flows.shown(), None);
     assert_eq!(ws.section, Section::Overview);
-    assert_eq!(ws.workspace.onboarding.resume_page(), Some(azworkspace_core::admin_model::Page::Install));
+    assert!(ws.workspace.onboarding.is_at(Page::Install));
 }
 
 #[test]
-fn opening_a_section_goes_to_its_first_tab_and_lets_go_of_the_sheet_and_the_setup() {
+fn opening_a_section_goes_to_its_first_tab_and_lets_go_of_the_sheet_and_keeps_the_flow() {
     let mut ws = window_on(Workspace::default());
-    ws.onboarding_open = true;
+    ws.flows.open(crate::ws_flow::Flow::Email);
     ws.sheet = Sheet::Key;
     ws.tab = 2;
     ws.open_section(Section::Domains);
     assert_eq!(ws.section, Section::Domains);
     assert_eq!(ws.tab, 0);
     assert_eq!(ws.sheet, Sheet::None);
-    assert!(!ws.onboarding_open);
+    assert_eq!((ws.flows.shown(), ws.flows.is_begun(crate::ws_flow::Flow::Email)), (None, true));
     assert_eq!(ws.view(), View::Domains);
 }
 
@@ -54,25 +53,22 @@ fn the_overview_goes_on_with_the_setup_of_the_email_until_it_is_finished() {
     m.ws = window_on(Workspace::default());
     let app = azul::prelude::RefAny::new(0u8);
     let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
-    assert!(!crate::has_id(&dom, "workspace-setup-card"));
+    assert!(!crate::has_id(&dom, "workspace-flow-card-email"));
     assert!(crate::has_id(&dom, "workspace-guide-email"));
 
-    // Mid-way workspace: card offers Continue and Start again.
+    // Mid-way workspace: the card goes on with it.
     let mut mid = Workspace::default();
-    mid.onboarding.page = azworkspace_core::admin_model::Page::WebAddress;
-    mid.onboarding.furthest = azworkspace_core::admin_model::Page::WebAddress;
-    mid.onboarding.stopped = true;
+    mid.onboarding.begin();
     m.ws = window_on(mid);
     let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
-    assert!(crate::has_id(&dom, "workspace-setup-card"));
-    assert!(crate::has_id(&dom, "workspace-ob-resume"));
-    assert!(crate::has_id(&dom, "workspace-ob-restart"));
+    assert!(crate::has_id(&dom, "workspace-flow-card-email"));
+    assert!(crate::has_id(&dom, "workspace-flow-continue-email"));
     assert!(!crate::has_id(&dom, "workspace-guide-email"), "it is offered once");
 
     // Finished workspace: setup card is gone.
     m.ws = window_on(sample());
     let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
-    assert!(!crate::has_id(&dom, "workspace-setup-card"));
+    assert!(!crate::has_id(&dom, "workspace-flow-card-email"));
 }
 
 #[test]

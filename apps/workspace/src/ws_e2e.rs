@@ -14,7 +14,7 @@
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
 use azworkspace_core::{
-    admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Workspace},
+    admin_model::{self, Mailbox, Onboarding, Page, Stage, StepStatus, Workspace},
     checks::{Check, Fix, Level},
     dns_records::{self, State},
     domain_connect::Route,
@@ -31,7 +31,8 @@ use crate::{
     ws_actions::{self, Act, Effect},
     ws_jobs::{self, WsJob},
     ws_nav::{Section, View},
-    ws_onboard::Transient,
+    ws_email::Transient,
+    ws_flow::{Flow, Flows},
     Manager,
 };
 
@@ -128,27 +129,24 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-new-password",
     "sheet-password-ended",
     "sheet-password",
-    "onboarding-1",
-    "onboarding-2",
-    "onboarding-3",
-    "onboarding-3-answered",
-    "onboarding-4",
-    "onboarding-4-answered",
-    "onboarding-4-list",
-    "onboarding-4-unknown",
-    "onboarding-4-name",
-    "onboarding-4-waiting",
-    "onboarding-5",
-    "onboarding-6",
-    "onboarding-6-answered",
-    "onboarding-7",
-    "onboarding-8",
-    "onboarding-9",
-    "onboarding-10",
-    "onboarding-11",
-    "onboarding-12",
-    "onboarding-13",
-    "onboarding-welcome-back",
+    "email-domain",
+    "email-domain-empty",
+    "email-domain-unknown",
+    "email-domain-companies",
+    "email-domain-name",
+    "email-domain-waiting",
+    "email-server-none",
+    "email-server",
+    "email-server-new",
+    "email-install",
+    "email-install-runs",
+    "email-records",
+    "email-records-found",
+    "email-records-elsewhere",
+    "email-mailbox",
+    "email-done",
+    "email-done-elsewhere",
+    "email-continue",
     "empty",
     "empty-domains",
     "people",
@@ -443,7 +441,6 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Vm(sheet) => crate::ws_vm_sheets::name(sheet),
         Sheet::Drive(sheet) => crate::ws_drive::name(*sheet),
         Sheet::Upgrade(sheet) => crate::ws_upgrade_sheets::name(sheet),
-        Sheet::Move(sheet) => crate::ws_move_dns_sheets::name(sheet),
         Sheet::Buy(sheet) => crate::ws_buy::name(sheet),
         Sheet::Secrets(sheet) => crate::ws_secrets::name(sheet),
         Sheet::Ssh(sheet) => crate::ws_sshkeys::name(sheet),
@@ -481,7 +478,6 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     crate::ws::sample_wants(&mut ws.workspace);
     ws.listed = crate::ws_shown::Listed::default();
     ws.key_work = crate::ws_servers::KeyWork::default();
-    ws.key_more = crate::ws_servers::KeyMore::default();
     ws.unfolded.clear();
     // the history is invented, per scene: nothing is looked at and nothing is kept
     ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
@@ -537,7 +533,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.connect_ui = crate::ws_connect::ConnectUi::default();
     ws.requests_ui = crate::ws_requests::RequestsUi::default();
     ws.outbox.clear();
-    ws.onboarding_open = false;
+    ws.flows = Flows::of(&ws.workspace);
     ws.unreadable = None;
     // a scene is signed in, unless it is a scene of the login screen
     ws.login = crate::ws_login::LoginUi::default();
@@ -828,9 +824,9 @@ fn cloudflare_page(ws: &mut Ws) {
     ws.domain_open = Some(CASE_CONNECT.to_string());
 }
 
-/// Page 4 with nothing typed and nothing looked up.
-fn address_page_empty(ws: &mut Ws) {
-    onboarding_at(ws, Page::WebAddress);
+/// The first page of the email with nothing typed and nothing looked up.
+fn domain_page_empty(ws: &mut Ws) {
+    email_at(ws, Page::Domain);
     ws.onboard = Transient::default();
     ws.drafts.domain.clear();
 }
@@ -873,6 +869,19 @@ fn read_back(ws: &mut Ws, domain: &str, found: usize) {
         let wanted = entry.records.clone();
         let dns = ws_fakes::dns_answering(&wanted, found);
         dns_records::verify(&dns, &mut entry.records);
+    }
+}
+
+/// The records of the domain of the flow, whose mail is at another company today.
+fn mail_elsewhere(ws: &mut Ws) {
+    let domain = ws.workspace.onboarding.domain.clone();
+    read_back(ws, &domain, usize::MAX);
+    for record in ws.workspace.domain_mut(&domain).into_iter().flat_map(|entry| entry.records.iter_mut()) {
+        match record.role {
+            dns_records::Role::MailExchanger => record.state = dns_records::State::Wrong("1 aspmx.l.google.com, 5 alt1.aspmx.l.google.com".to_string()),
+            dns_records::Role::Spf => record.state = dns_records::State::Wrong("v=spf1 include:_spf.google.com ~all".to_string()),
+            dns_records::Role::Address | dns_records::Role::Dkim | dns_records::Role::Dmarc | dns_records::Role::TlsReport | dns_records::Role::Alias | dns_records::Role::Service => {}
+        }
     }
 }
 
@@ -1009,45 +1018,100 @@ fn trouble(ws: &mut Ws) {
     ws.updates_ready = 1;
 }
 
-/// The first setup on `page`, with what the pages before it would have kept.
-#[allow(clippy::too_many_lines)] // one match: a page, its state
-fn onboarding_at(ws: &mut Ws, page: Page) {
-    let mut start = Workspace { onboarding: Onboarding { page, furthest: page, goal: Some(Goal::Mail), ..Onboarding::default() }, ..Workspace::default() };
-    if page <= Page::Goal {
-        start.onboarding.goal = None;
+/// The setup of the email on `page`, with what the pages before it would have kept.
+fn email_at(ws: &mut Ws, page: Page) {
+    reset(ws, Workspace { onboarding: Onboarding { stage: Stage::At(page), ..Onboarding::default() }, ..Workspace::default() });
+    ws.drafts.domain = "example.org".to_string();
+    if page == Page::Domain {
+        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        ws.flows.open(Flow::Email);
+        press(ws, Act::QuickAddress);
+        return;
     }
-    reset(ws, start);
-    ws.onboarding_open = true;
-    ws.drafts.domain = if page > Page::Storage { "example.org".to_string() } else { String::new() };
-    ws.drafts.server_port = "22".to_string();
-    ws.drafts.server_user = "azlin".to_string();
-    if page >= Page::Server {
-        ws.drafts.server_name = "Mail server".to_string();
-        ws.drafts.server_host = "203.0.113.7".to_string();
+    // the server of the setup, made from the sample's
+    let mut full = admin_model::sample();
+    if let Some(server) = full.servers.first_mut() {
+        server.key = Some(made_key());
+        server.checks = vec![
+            Check::new("reach", Level::Ok, Words::new("azworkspace-check-reachable").arg("port", 22).arg("name", "ssh")),
+            Check::new("disk", Level::Ok, Words::new("azworkspace-check-disk").arg("free", 38)),
+        ];
+        if page <= Page::Install {
+            server.install = admin_model::Install::default();
+        }
     }
-    if page == Page::Key {
-        ws.pending_key = Some(made_key());
+    let server = full.servers.first().map(|s| s.id.clone());
+    let domain = full.domains.first().cloned();
+    ws.workspace.servers = full.servers;
+    ws.workspace.onboarding.domain = "example.org".to_string();
+    ws.workspace.onboarding.server = server.clone().filter(|_| page > Page::Server);
+    if let (Some(mut domain), Some(server)) = (domain, server) {
+        domain.records.clear();
+        domain.mail_server = None;
+        ws.workspace.domains = vec![domain];
+        if page > Page::Server {
+            let _planned = ws.workspace.plan_mail_records("example.org", &server);
+        }
+        ws.domains = vec![crate::ws::DomainView::new("example.org")];
     }
-    if page >= Page::Fingerprint {
-        // the server of the setup, made from the sample's: its key not confirmed before the page after
-        let mut full = admin_model::sample();
-        if let Some(server) = full.servers.first_mut() {
-            server.key = Some(made_key());
-            server.checks = vec![
-                Check::new("reach", Level::Ok, Words::new("azworkspace-check-reachable").arg("port", 22).arg("name", "ssh")),
-                Check::new("disk", Level::Ok, Words::new("azworkspace-check-disk").arg("free", 38)),
-                Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-none")),
-            ];
-            if page == Page::Fingerprint {
+    if page >= Page::Records {
+        read_back(ws, "example.org", if page == Page::Records { 0 } else { usize::MAX });
+        discover(ws, "example.org");
+    }
+    if page == Page::Mailbox {
+        ws.drafts.first_address = "anna".to_string();
+    }
+    if page == Page::Done {
+        ws.workspace.people = admin_model::sample().people;
+        ws.workspace.onboarding.first_address = "anna".to_string();
+    }
+    ws.flows.open(Flow::Email);
+}
+
+/// The scenes of the setup of the email, page after page.
+fn email_scene(ws: &mut Ws, name: &str) -> Result<(), String> {
+    match name {
+        "email-domain" => email_at(ws, Page::Domain),
+        "email-domain-empty" => domain_page_empty(ws),
+        "email-domain-unknown" => {
+            domain_page_empty(ws);
+            ws.drafts.domain = CASE_UNKNOWN.to_string();
+            press(ws, Act::QuickAddress);
+        }
+        "email-domain-companies" => {
+            email_at(ws, Page::Domain);
+            press(ws, Act::Unfold(crate::ws_look::Part::Companies));
+        }
+        "email-domain-name" => {
+            domain_page_empty(ws);
+            press(ws, Act::NoDomain);
+            check_names(ws, &["my-mail.com", "my-mail.dev", "my-mail.de", "my-mail.org"]);
+        }
+        "email-domain-waiting" => {
+            domain_page_empty(ws);
+            press(ws, Act::NoDomain);
+            check_names(ws, &["my-mail.org"]);
+            press(ws, Act::Bought("my-mail.org".to_string()));
+            press(ws, Act::WaitLook);
+        }
+        "email-server" => email_at(ws, Page::Server),
+        "email-server-none" => {
+            email_at(ws, Page::Server);
+            ws.workspace.servers.clear();
+        }
+        "email-server-new" => {
+            // added a moment ago, its fingerprint not confirmed yet
+            email_at(ws, Page::Server);
+            if let Some(server) = ws.workspace.servers.first_mut() {
                 server.host_key = None;
                 server.checks.clear();
                 server.checked_at = 0;
             }
-            if page < Page::Install {
-                server.install = admin_model::Install::default();
-            }
-            if page == Page::Install {
-                server.install = admin_model::Install::default();
+        }
+        "email-install" => email_at(ws, Page::Install),
+        "email-install-runs" => {
+            email_at(ws, Page::Install);
+            if let Some(server) = ws.workspace.servers.first_mut() {
                 for step in StepId::ALL.iter().take(3) {
                     server.install.set(*step, StepStatus::Done(StepState::Changed));
                 }
@@ -1055,45 +1119,30 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
                     server.install.set(*step, StepStatus::Running);
                 }
             }
+            ws.running = 1;
         }
-        let server = full.servers.first().map(|s| s.id.clone());
-        let domain = full.domains.first().cloned();
-        ws.workspace.servers = full.servers;
-        ws.workspace.onboarding.server = server.clone();
-        ws.workspace.onboarding.domain = "example.org".to_string();
-        if let (Some(mut domain), Some(server)) = (domain, server) {
-            domain.records.clear();
-            ws.workspace.domains = vec![domain];
-            let _planned = ws.workspace.plan_mail_records("example.org", &server);
-            ws.domains = vec![crate::ws::DomainView::new("example.org")];
+        "email-records" => email_at(ws, Page::Records),
+        "email-records-found" => {
+            email_at(ws, Page::Records);
+            read_back(ws, "example.org", usize::MAX);
         }
-        if page >= Page::DnsLines {
-            let found = match page {
-                Page::DnsLines => 0,
-                Page::Waiting => 4,
-                _ => usize::MAX,
-            };
-            read_back(ws, "example.org", found);
-            discover(ws, "example.org");
+        "email-records-elsewhere" => {
+            email_at(ws, Page::Records);
+            mail_elsewhere(ws);
         }
-        if page == Page::Fingerprint {
-            ws.sheet = Sheet::HostKey { host: "203.0.113.7".to_string(), port: 22, key: host_key(), changed: false };
+        "email-mailbox" => email_at(ws, Page::Mailbox),
+        "email-done" => email_at(ws, Page::Done),
+        "email-done-elsewhere" => {
+            email_at(ws, Page::Done);
+            mail_elsewhere(ws);
         }
-    } else if page >= Page::WebAddress {
-        ws.workspace.onboarding.domain = String::new();
+        "email-continue" => {
+            email_at(ws, Page::Server);
+            ws.open_section(Section::Overview);
+        }
+        other => return Err(format!("no scene of the email named {other}")),
     }
-    if page == Page::WebAddress {
-        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
-        press(ws, Act::QuickAddress);
-    }
-    if page == Page::FirstAddress {
-        ws.drafts.first_address = "anna".to_string();
-    }
-    if page == Page::Done {
-        // the first mailbox was made on the page before
-        ws.workspace.people = admin_model::sample().people;
-        ws.workspace.onboarding.first_address = "anna".to_string();
-    }
+    Ok(())
 }
 
 /// Puts the window into the scene `name`. Gives the reason when there is no such scene.
@@ -1243,7 +1292,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "install-card" | "install-open" => {
             reset(ws, admin_model::sample());
-            ws.workspace.onboarding.finished = true;
+            ws.workspace.onboarding.stage = Stage::Finished;
         }
         "settings-general" => {
             reset(ws, admin_model::sample());
@@ -1328,40 +1377,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
             ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
         }
-        "onboarding-4-list" => address_page_empty(ws),
-        "onboarding-4-unknown" => {
-            address_page_empty(ws);
-            ws.drafts.domain = CASE_UNKNOWN.to_string();
-            press(ws, Act::QuickAddress);
-        }
-        "onboarding-4-name" => {
-            address_page_empty(ws);
-            press(ws, Act::NoDomain);
-            check_names(ws, &["my-mail.com", "my-mail.dev", "my-mail.de", "my-mail.org"]);
-        }
-        "onboarding-4-waiting" => {
-            address_page_empty(ws);
-            press(ws, Act::NoDomain);
-            check_names(ws, &["my-mail.org"]);
-            press(ws, Act::Bought("my-mail.org".to_string()));
-            press(ws, Act::WaitLook);
-        }
-        "onboarding-3-answered" | "onboarding-4-answered" | "onboarding-6-answered" => {
-            // the question at the foot of the page, answered: the right answer, and on the key
-            // page the other one (it gets a kind line too)
-            let page = match name {
-                "onboarding-3-answered" => Page::Storage,
-                "onboarding-4-answered" => Page::WebAddress,
-                _ => Page::Key,
-            };
-            onboarding_at(ws, page);
-            press(ws, Act::PickAnswer(usize::from(page == Page::Key)));
-        }
-        "onboarding-welcome-back" => {
-            onboarding_at(ws, Page::Fingerprint);
-            ws.sheet = Sheet::None;
-            ws.workspace.onboarding.stopped = true;
-        }
+        name if name.starts_with("email-") => email_scene(ws, name)?,
         "login" | "login-returning" | "login-refused" | "login-named" | "login-asks" | "login-not-read" | "login-gone" | "login-several" | "login-works" | "login-late" | "login-details" | "login-forget" | "login-forget-refused" => login_scene(ws, name),
         "account-forget" => account_forget_scene(ws),
         month if month.starts_with("login-month-") => login_scene(ws, month),
@@ -1371,11 +1387,11 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         name if crate::ws_e2e_fleet::is_scene(name) => crate::ws_e2e_fleet::scene(ws, name),
         "empty" => {
             reset(ws, Workspace::default());
-            ws.workspace.onboarding.finished = true;
+            ws.workspace.onboarding.stage = Stage::Finished;
         }
         "empty-domains" => {
             reset(ws, Workspace::default());
-            ws.workspace.onboarding.finished = true;
+            ws.workspace.onboarding.stage = Stage::Finished;
             ws.open_section(Section::Domains);
         }
         other if crate::ws_e2e_groups::is_scene(other) => crate::ws_e2e_groups::scene(ws, other)?,
@@ -1392,10 +1408,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_zone::is_scene(other) => crate::ws_e2e_zone::scene(ws, other)?,
         other if crate::ws_e2e_net::is_scene(other) => crate::ws_e2e_net::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
-        other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
-            Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
-            _ => return Err(format!("no scene named {other}; the scenes are {}, {}", SCENES.join(", "), crate::ws_monitor_scenes::NAMES.join(", "))),
-        },
+        other => return Err(format!("no scene named {other}; the scenes are {}, {}", SCENES.join(", "), crate::ws_monitor_scenes::NAMES.join(", "))),
     }
     Ok(())
 }
@@ -1463,12 +1476,10 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "tab": ws.tab,
         "view": format!("{:?}", ws.view()).to_ascii_lowercase(),
         "sheet": sheet_name(&ws.sheet),
-        "onboarding_open": ws.onboarding_open,
         "login": ws.login.shown(),
         "signed_in": ws.login.signed_in(),
-        "page": onboarding.page.number(),
-        "stopped": onboarding.stopped,
-        "finished": onboarding.finished,
+        "page": onboarding.page().map_or_else(|| "none".to_string(), |page| format!("{page:?}").to_ascii_lowercase()),
+        "finished": onboarding.is_finished(),
         "servers": ws.workspace.servers.len(),
         "domains": domains,
         "people": ws.workspace.people.len(),
@@ -1479,11 +1490,6 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "picked": match ws.onboard.picker.pick {
             Some(crate::ws_picker::Pick::Provider(id)) => id,
             Some(crate::ws_picker::Pick::Advanced) => "advanced",
-            None => "none",
-        },
-        "answer": match ws.onboard.picked {
-            Some(0) => "right",
-            Some(_) => "other",
             None => "none",
         },
         "names_checked": ws.onboard.picker.names.len(),
@@ -1546,7 +1552,7 @@ static OPS: [Op; 4] = [
     Op {
         name: SCENE,
         summary: "put the window into a named scene with invented data",
-        description: "name: a scene (overview, servers, names-connect, names-checklist, advanced-table, mail-people, monitor-overview, monitor-alerts, onboarding-7 and so on). The window starts over with that scene's workspace; the form (phone or desktop) stays. Nothing is written to the user's folder.",
+        description: "name: a scene (overview, servers, names-connect, names-checklist, advanced-table, mail-people, monitor-overview, monitor-alerts, email-install and so on). The window starts over with that scene's workspace; the form (phone or desktop) stays. Nothing is written to the user's folder.",
         args: r#"[{"name":"name","type":"string"}]"#,
     },
     Op {
@@ -1558,7 +1564,7 @@ static OPS: [Op; 4] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, incidents, history, silences, pane, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, flow, page, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, incidents, history, silences, pane, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
     Op {

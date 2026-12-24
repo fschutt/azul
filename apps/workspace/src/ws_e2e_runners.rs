@@ -199,7 +199,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "runners" => start_with(ws, FakeMesh::sample(NOW)),
         "runners-empty" => {
             reset(ws, Workspace::default());
-            ws.workspace.onboarding.finished = true;
+            ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::Finished;
             ws.open_view(Section::Runners, View::Runners);
         }
         "runners-limited" => {

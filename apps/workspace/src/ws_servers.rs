@@ -277,23 +277,6 @@ pub(crate) enum KeyWork {
     Making,
 }
 
-/// "Advanced" of the key of a new server: a key of one's own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum KeyMore {
-    #[default]
-    Shut,
-    Open,
-}
-
-impl KeyMore {
-    pub(crate) const fn other(self) -> KeyMore {
-        match self {
-            KeyMore::Shut => KeyMore::Open,
-            KeyMore::Open => KeyMore::Shut,
-        }
-    }
-}
-
 /// The part of the form about the key. The app made one already: here stands what the provider's page wants to have pasted. A key of one's own
 /// is under "Advanced".
 pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
@@ -311,9 +294,7 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
         // the keyring did not keep it, or nobody has shown yet that he may have one made
         (None, KeyWork::Idle) => rows.push(controls(vec![button(app, "azworkspace-key-make", "workspace-key-make", Act::MakeKey)])),
     }
-    let is_open = ws.key_more == KeyMore::Open;
-    rows.push(crate::ws_groups_ui::advanced_toggle(app, "workspace-key-advanced", is_open, 0, Act::KeyMore));
-    if is_open {
+    rows.extend(ws_look::unfolds(ws, app, ws_look::Part::OwnKey, "workspace-key-advanced", || {
         let own = button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet);
         // one that was pasted gives way to one that the app makes
         let made = ws.pending_key.as_ref().filter(|key| !key.generated).map(|_| button(app, "azworkspace-key-make", "workspace-key-other", Act::Ask(Box::new(Act::DropKey))));

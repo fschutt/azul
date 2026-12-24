@@ -1,0 +1,1446 @@
+[
+  {
+    "name": "azworkspace_desktop_email",
+    "description": "Email at your own domain on a desktop window (1280 x 800, flora): every page of the flow, in the frame that all flows have (the steps, the page, Cancel, Back and the main button).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain-empty"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-look-up"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-no-domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-advanced"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Domain: the field, and nothing looked up"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-pick-tiles"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After Look up: sold by Namecheap, its DNS is at Cloudflare"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picked",
+        "equals": "cloudflare"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain-companies"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-tiles"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-cloudflare"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-manage-myself"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-next"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Advanced: the companies that keep the DNS, Cloudflare picked"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain-unknown"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A company the app does not know: the name servers are shown, nothing is guessed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picked",
+        "equals": "advanced"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain-name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-idea"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-seller-porkbun"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT No domain yet: four names checked, the newest open with the shops that sell it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "nodomain"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.names_checked",
+        "equals": 4
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain-waiting"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-wait-last"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-wait-look"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The name was bought: the app waits for it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "waiting"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "list"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-server-none"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "server"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-server-none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT No server yet: one sentence and one button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-server-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "server"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-server-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A new server whose fingerprint is not confirmed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-server"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "server"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-server-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-check-reach"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-server-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The server that holds the mail, and what the look at it found"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-install"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "install"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The mail server is not on it yet"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-install-runs"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "install"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The mail server is being installed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-records"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "records"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-tally"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The DNS records, none found yet: the main button says why it waits"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-records-found"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "records"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-tally"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Every DNS record is found"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-records-elsewhere"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "records"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-mail-today"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-tally"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The mail of the domain is at another company today: it is said, and nothing holds the flow"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-mailbox"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "mailbox"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-address"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first mailbox"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "done"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-signin-server"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Done: how a mail app signs in"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-done-elsewhere"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "done"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-mail-today"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-records"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Done, and the mail still goes to the other company: the DNS records are one press away"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-domain"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Domain in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-server"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "server"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-server-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Server in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-records"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "records"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-tally"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT DNS records in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -5,13 +5,12 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
+    admin_model::{Added, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
     half::{self, Stand, Thing},
-    presets,
     stalwart_plan::{Secret, StepId},
     wants::{Want, Wants},
     words::{Outcome, Words},
@@ -46,8 +45,6 @@ pub(crate) enum Act {
     Wanted,
     /// Opens or closes a part of a page ("Show details").
     Unfold(ws_look::Part),
-    /// "Advanced" of the key of a new server.
-    KeyMore,
     /// A thing that waits for another one: the way there, and back ([`crate::ws_half`]).
     Half(crate::ws_half::HalfAct),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
@@ -216,21 +213,14 @@ pub(crate) enum Act {
     Zone(crate::ws_zone::ZoneAct),
     /// A button of the requests of the people who send a page.
     Requests(crate::ws_requests::RequestsAct),
-    // ---- the first setup ----
+    // ---- the setup of the email ([`crate::ws_email`]) ----
+    /// The main button of the open page.
     Next,
     Back,
-    /// "Stop for now": every answer stays.
-    Stop,
-    /// "Welcome back": continue where the user stopped.
-    Resume,
-    /// "Start again": the answers go; servers and domains made so far stay.
-    StartAgain,
-    GoTo(Page),
-    Choose(Goal),
+    /// The server that holds the mail.
+    PickMailServer(String),
     /// "Look it up": who keeps the DNS of the web address, and who sold it.
     QuickAddress,
-    /// An answer of the question at the foot of a page (0 the right one, 1 the other).
-    PickAnswer(usize),
     /// A company of the list, or "I manage my DNS myself".
     Pick(Pick),
     /// "I have no domain yet".
@@ -253,8 +243,6 @@ pub(crate) enum Act {
     WaitNo,
     /// Sets up the mail server now.
     InstallNow,
-    /// "Skip storage": the question is left for later in Settings.
-    SkipStorage,
     // ---- the install on a server ----
     /// Looks at the steps of the install on the server (nothing is changed).
     LookInstall(String),
@@ -374,110 +362,6 @@ fn look_versions(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// "Next" on a page of the first setup: what the page needs is kept, then the next page opens.
-fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
-    let page = ws.workspace.onboarding.page;
-    match page {
-        Page::Goal if ws.workspace.onboarding.goal == Some(Goal::Look) => {
-            // looking around needs no setup: the app opens
-            ws.workspace.onboarding.finished = true;
-            ws.onboarding_open = false;
-            out.push(Effect::Save);
-            return;
-        }
-        Page::WebAddress => {
-            if let Some(key) = ws_picker::blocked(ws) {
-                ws.notice = Some(Words::new(key));
-                return;
-            }
-            let typed = ws.drafts.domain.trim().to_string();
-            if typed.is_empty() {
-                ws.notice = Some(Words::new("azworkspace-ob-quick-address-empty"));
-                return;
-            }
-            match ws.workspace.add_domain(&typed, &ws.limits) {
-                Ok(added) => {
-                    ws.workspace.onboarding.domain = added.id.clone();
-                    ws.domain_view(&added.id);
-                    keep_pick(ws, &added.id);
-                    let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id, services }, out);
-                }
-                Err(words) => {
-                    // the domain was added before (the user went back): it is the one of the setup
-                    let id = typed.to_ascii_lowercase();
-                    if ws.workspace.domain(&id).is_some() {
-                        ws.workspace.onboarding.domain = id.clone();
-                        keep_pick(ws, &id);
-                    } else {
-                        ws.notice = Some(words);
-                        return;
-                    }
-                }
-            }
-        }
-        Page::Server => {
-            server_defaults(ws);
-            if ws.drafts.server_host.trim().is_empty() {
-                ws.notice = Some(Words::new("azworkspace-ssh-host-invalid"));
-                return;
-            }
-            if ws.drafts.server_port.trim().parse::<u16>().is_err() {
-                ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
-                return;
-            }
-        }
-        Page::Key => {
-            // Back, another address, Next: the server that was added and never confirmed makes room for the corrected one
-            if let Some(id) = ws.workspace.onboarding.server.clone().filter(|id| ws.workspace.server(id).is_some_and(|s| s.host_key.is_none())) {
-                if ws.pending_key.is_none() {
-                    ws.pending_key = ws.workspace.server(&id).and_then(|s| s.key.clone());
-                }
-                if ws.drafts.server_host.trim().is_empty() {
-                    if let Some(server) = ws.workspace.server(&id).cloned() {
-                        (ws.drafts.server_name, ws.drafts.server_host, ws.drafts.server_port, ws.drafts.server_user) = (server.name, server.host, server.port.to_string(), server.user);
-                    }
-                }
-                let _removed = ws.workspace.remove_server(&id);
-            }
-            if ws.workspace.onboarding.server.is_none() {
-                // the server is added with its key and the key it shows is read; the page after is its answer
-                submit_server(ws, out);
-                if let Some(id) = ws.workspace.servers.last().map(|s| s.id.clone()).filter(|_| ws.notice.is_none()) {
-                    ws.workspace.onboarding.server = Some(id);
-                } else {
-                    return;
-                }
-            }
-        }
-        Page::HostCheck | Page::Install => {
-            // the lines the domain needs, from what is known of the server now
-            let (domain, server) = (ws.workspace.onboarding.domain.clone(), ws.workspace.onboarding.server.clone());
-            if let (false, Some(server)) = (domain.is_empty(), server) {
-                let _planned = ws.workspace.plan_mail_records(&domain, &server);
-                out.push(Effect::Save);
-            }
-        }
-        Page::FirstAddress => {
-            // the page after opens when the server has made the mailbox
-            first_address(ws, out);
-            return;
-        }
-        Page::Done => {
-            ws.workspace.onboarding.finished = true;
-            ws.onboarding_open = false;
-            out.push(Effect::Save);
-            return;
-        }
-        _ => {}
-    }
-    ws.workspace.onboarding.next();
-    if ws.workspace.onboarding.page == Page::Key {
-        make_key(ws, out);
-    }
-    out.push(Effect::Save);
-}
-
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
 /// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
 pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option<bool>, out: &mut Vec<Effect>) {
@@ -515,72 +399,12 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     start_or_say(ws, busy, server, job, out);
 }
 
-/// "Next" on the page of the first address: the person is added and the server makes the mailbox. It is the address of the one who sets the workspace up,
-/// and so the owner's, unless they say that it is somebody else's. A mailbox that is made already lets the user go on.
-fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
-    let domain = ws.workspace.onboarding.domain.clone();
-    let local = ws.drafts.first_address.split('@').next().unwrap_or_default().trim().to_ascii_lowercase();
-    if local.is_empty() {
-        ws.notice = Some(Words::new("azworkspace-ob-first-empty"));
-        return;
-    }
-    let made = ws.workspace.person(&format!("{local}@{domain}")).map(Person::has_mailbox);
-    match made {
-        Some(true) => {
-            ws.workspace.onboarding.next();
-            out.push(Effect::Save);
-            return;
-        }
-        Some(false) => {}
-        None => {
-            // whoever sets the workspace up and is in the list without mail gets the address: nobody is there twice
-            let mine = ws.workspace.person(&ws.actor()).filter(|person| person.mail.is_none()).map(|person| person.id.clone());
-            let added = match mine {
-                Some(person) => ws.workspace.give_mail(&person, &local, domain.as_str(), &ws.limits).map(|()| None),
-                None => add_whose(ws, Whose::Mine, "", &local, MailDomain::Of(domain.clone())).map(|added| added.notes.into_iter().next()),
-            };
-            match added {
-                Ok(note) => ws.notice = note,
-                Err(words) => {
-                    ws.notice = Some(words);
-                    return;
-                }
-            }
-        }
-    }
-    ws.workspace.onboarding.first_address.clone_from(&local);
-    out.push(Effect::Save);
-    make_mailbox(ws, &domain, &local, None, out);
-}
-
 /// Adds a person. Whoever is added is a member; only the one who made the workspace gets the entry of an owner, their own, and only when the form says
 /// that it is theirs. `unless` is what the form says before anything was picked.
 fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: MailDomain) -> Outcome<Added> {
     match crate::ws_people::whose(ws, unless) {
         Whose::Mine => ws.workspace.add_maker_with_mail(name, local, domain, &ws.limits),
         Whose::SomebodyElse => ws.workspace.add_person_with_mail(name, local, domain, Role::Member, &ws.limits),
-    }
-}
-
-/// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
-/// the lines are copied by hand.
-fn keep_pick(ws: &mut Ws, domain: &str) {
-    let (provider, path) = match ws.onboard.picker.pick {
-        Some(Pick::Provider(id)) => (presets::by_id(id).map(|p| p.name.to_string()), None),
-        Some(Pick::Advanced) => (None, Some(ConnectPath::Checklist)),
-        None => (None, None),
-    };
-    let before = crate::ws_cloudflare::company_of(ws, domain);
-    if let Some(entry) = ws.workspace.domain_mut(domain) {
-        if provider.is_some() {
-            entry.provider = provider;
-        }
-        if let Some(path) = path {
-            entry.path = path;
-        }
-    }
-    if before != crate::ws_cloudflare::company_of(ws, domain) {
-        crate::ws_cloudflare::company_changed(ws, domain);
     }
 }
 
@@ -667,7 +491,13 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
                 None => return,
             };
             ws.pending_key = None;
-            // what was typed stays: a wrong address is corrected on the page before
+            ws.drafts.server_name.clear();
+            ws.drafts.server_host.clear();
+            // the setup of the email asked for it
+            if ws.workspace.onboarding.is_at(Page::Server) {
+                ws.workspace.onboarding.server = Some(added.id.clone());
+            }
+            ws.drafts.server_role = None;
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
             ws.notice = added.notes.into_iter().next();
@@ -862,7 +692,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         crate::ws_host_login::prove(ws, act, &mut out);
         return out;
     }
-    let page_before = ws.workspace.onboarding.page;
+    let page_before = ws.workspace.onboarding.page();
     match act {
         Act::Open(section) => {
             ws.open_section(section);
@@ -886,14 +716,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             show_view(ws, index);
             match step {
                 crate::ws_guide::Step::Website | crate::ws_guide::Step::Files | crate::ws_guide::Step::People | crate::ws_guide::Step::Ci | crate::ws_guide::Step::Domain => {}
-                crate::ws_guide::Step::Email => {
-                    // whoever chose the email is not asked again what he wants
-                    let setup = &mut ws.workspace.onboarding;
-                    if setup.page < Page::WebAddress {
-                        (setup.goal, setup.page, setup.furthest) = (Some(Goal::Mail), Page::WebAddress, setup.furthest.max(Page::WebAddress));
-                    }
-                    out.extend(reduce(ws, Act::Resume));
-                }
+                crate::ws_guide::Step::Email => crate::ws_email::open(ws, &mut out),
                 crate::ws_guide::Step::Join => out.extend(reduce(ws, Act::Team(crate::ws_team::TeamAct::OpenJoin))),
                 crate::ws_guide::Step::Server => {
                     crate::ws_vm_picker::open(ws, None, &mut out);
@@ -930,7 +753,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 set_wants(ws, wants, &mut out);
             }
         }
-        Act::KeyMore => ws.key_more = ws.key_more.other(),
         Act::Unfold(part) => {
             if !ws.unfolded.remove(&part) {
                 ws.unfolded.insert(part);
@@ -1018,6 +840,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::OpenDomain(name) => {
+            // also from the last page of a flow
+            if ws.section != Section::Domains || ws.flows.shown().is_some() {
+                ws.open_section(Section::Domains);
+            }
             ws_cloudflare::open(ws, Some(name.clone()));
             ws.tab = 1;
             let known = ws.domain_view_of(&name).is_some_and(|v| v.discovery.is_some());
@@ -1127,10 +953,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
             ws.sheet = Sheet::None;
-            if ws.onboarding_open {
-                ws.workspace.onboarding.server = None;
-                ws.workspace.onboarding.go_to(Page::Server);
-            }
         }
         Act::OpenServer(id) => {
             ws.server_open = Some(id);
@@ -1148,42 +970,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
             ws.sheet = Sheet::None;
             ws.pending_key = None;
-            ws.workspace.onboarding.typed.key = None;
             make_key(ws, &mut out);
         }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),
-        Act::Next => next_page(ws, &mut out),
+        Act::Next => crate::ws_email::go_on(ws, &mut out),
         Act::Back => ws.workspace.onboarding.back(),
-        Act::Stop => {
-            ws.workspace.onboarding.stop();
-            ws.onboarding_open = false;
-            ws.section = Section::Overview;
-            ws.tab = 0;
-            out.push(Effect::Save);
-        }
-        Act::Resume => {
-            ws.workspace.onboarding.stopped = false;
-            ws.onboarding_open = true;
-            ws.bring_typed_server();
-            server_defaults(ws);
-            // the key the server shows is asked for in memory only: after a restart it is read again
-            if let Some(job) = ws.workspace.onboarding.server.clone().filter(|_| ws.workspace.onboarding.page == Page::Fingerprint).and_then(|id| crate::ws_jobs::check_job(ws, &id)) {
-                work(ws, "azworkspace-busy-server", job, &mut out);
-            }
-        }
-        Act::StartAgain => {
-            ws.workspace.onboarding.restart();
-            for draft in [&mut ws.drafts.server_name, &mut ws.drafts.server_host, &mut ws.drafts.server_port, &mut ws.drafts.server_user] {
-                draft.clear();
-            }
-            ws.pending_key = None;
-            ws.onboard = crate::ws_onboard::Transient::default();
-            ws.onboarding_open = true;
-            out.push(Effect::Save);
-        }
-        Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
-        Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
+        Act::PickMailServer(id) => ws.workspace.onboarding.server = Some(id),
         Act::CfCheck(domain) => {
             match ws_cloudflare::token(ws, &domain) {
                 Ok((company, token)) => {
@@ -1217,14 +1010,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::QuickAddress => {
             let typed = ws.drafts.domain.trim().to_ascii_lowercase();
             if typed.is_empty() {
-                ws.onboard.quick = crate::ws_onboard::Quick::Problem(Words::new("azworkspace-ob-quick-address-empty"));
+                ws.onboard.quick = crate::ws_email::Quick::Problem(Words::new("azworkspace-email-domain-empty"));
             } else {
-                ws.onboard.quick = crate::ws_onboard::Quick::Running;
+                ws.onboard.quick = crate::ws_email::Quick::Running;
                 let services = ws.services.clone();
                 work(ws, "azworkspace-busy-who", WsJob::Identify { typed, services }, &mut out);
             }
         }
-        Act::PickAnswer(which) => ws.onboard.picked = (which < 2).then_some(which),
         Act::Pick(pick) => ws.onboard.picker.pick = Some(pick),
         Act::NoDomain => {
             ws.onboard.picker.mode = Mode::NoDomain;
@@ -1267,10 +1059,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.onboard.picker.wait = None;
             ws.onboard.picker.mode = Mode::NoDomain;
         }
-        Act::SkipStorage => {
-            ws.workspace.onboarding.storage.skipped = true;
-            next_page(ws, &mut out);
-        }
         Act::InstallNow => {
             let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
             match server.as_deref().and_then(|id| ws_jobs::install_job(ws, id)) {
@@ -1278,7 +1066,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     // the steps start again from what the server says
                     work(ws, "azworkspace-busy-install", job, &mut out);
                 }
-                None => ws.notice = Some(Words::new("azworkspace-ob-install-needs-server")),
+                None => ws.notice = Some(Words::new("azworkspace-email-install-needs-server")),
             }
         }
         Act::LookInstall(id) => {
@@ -1394,11 +1182,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
     }
-    // what a quick check said and the answer to the question belong to their page: another page
-    // starts without them
-    if ws.workspace.onboarding.page != page_before {
-        ws.onboard.quick = crate::ws_onboard::Quick::Idle;
-        ws.onboard.picked = None;
+    // what the look at the domain said belongs to its page
+    if ws.workspace.onboarding.page() != page_before {
+        ws.onboard.quick = crate::ws_email::Quick::Idle;
     }
     crate::ws_ci::look_at_list(ws, &mut out);
     out
@@ -1428,24 +1214,12 @@ pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
     }
 }
 
-/// The first setup is on its page for the web address.
-fn on_address_page(app: &mut RefAny) -> bool {
-    app.downcast_ref::<Manager>().is_some_and(|m| m.ws.onboarding_open && m.ws.workspace.onboarding.page == Page::WebAddress)
-}
-
-/// The first setup is on show: Enter is its Next.
-fn in_first_setup(app: &mut RefAny) -> bool {
-    app.downcast_ref::<Manager>().is_some_and(|m| m.ws.onboarding_open)
-}
-
 /// Enter in a field: the button the field belongs to is pressed.
 pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
     let act = match field {
-        Field::Domain => Some(if on_address_page(app) { Act::QuickAddress } else { Act::AddDomain }),
+        Field::Domain => Some(if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_email::shows(&m.ws, Page::Domain)) { Act::Next } else { Act::AddDomain }),
         Field::Idea => Some(Act::CheckName),
-        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if in_first_setup(app) {
-            Act::Next
-        } else if app.downcast_ref::<Manager>().is_some_and(|m| matches!(m.ws.sheet, Sheet::ChangeServer { .. })) {
+        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if app.downcast_ref::<Manager>().is_some_and(|m| matches!(m.ws.sheet, Sheet::ChangeServer { .. })) {
             Act::ChangeServer
         } else {
             Act::SubmitServer
@@ -1658,10 +1432,8 @@ pub(crate) fn look_due(ws: &Ws, now: u64) -> Option<String> {
     if ws.services.sample_dns.is_some() || ws.running > 0 {
         return None;
     }
-    let onboarding = &ws.workspace.onboarding;
-    let domain = if ws.onboarding_open {
-        let watching = !onboarding.stopped && matches!(onboarding.page, Page::DnsLines | Page::Waiting);
-        watching.then(|| onboarding.domain.clone())?
+    let domain = if ws.flows.shown().is_some() {
+        crate::ws_email::shows(ws, Page::Records).then(|| ws.workspace.onboarding.domain.clone())?
     } else if ws.section == Section::Domains && ws.view() == crate::ws_nav::View::Names {
         current_domain(ws)?
     } else {
@@ -1678,7 +1450,7 @@ pub(crate) const HEALTH_EVERY_SECS: u64 = 15 * 60;
 /// The server whose install is to be looked at now: the health page is open (it looks when it
 /// opens and every 15 minutes while it stays), the server has its key confirmed, and nothing runs.
 pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.flows.shown().is_some() || ws.servers_wait_for_keys() {
         return None;
     }
     if ws.section != Section::Mail || ws.view() != crate::ws_nav::View::Health {
@@ -1694,7 +1466,7 @@ pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
 /// run (it looks when it opens) or the list of new versions is due again (every six hours, and no
 /// sooner than a quarter of an hour after a try that failed).
 pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.flows.shown().is_some() || ws.servers_wait_for_keys() {
         return false;
     }
     if ws.section != Section::Servers || ws.view() != crate::ws_nav::View::Versions {
@@ -1711,7 +1483,7 @@ const RELEASES_EVERY_SECS: u64 = 24 * 60 * 60;
 /// Whether the app asks for the newest version of the mail server by itself now: there is a server with a mail program, the last
 /// answer is a day old, and nothing runs. It asks two public addresses and no server, and after a try that failed it waits an hour.
 pub(crate) fn releases_due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.flows.shown().is_some() {
         return false;
     }
     let installed = ws.workspace.servers.iter().any(|server| server.install.version.is_some());

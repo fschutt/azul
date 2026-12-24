@@ -513,100 +513,44 @@ impl Person {
     }
 }
 
-/// The pages of the first setup, in order. The numbers are the ones the user sees ("step 4 of 13").
+/// The pages of the flow that sets up the mail of a domain, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Page {
-    Welcome,
-    Goal,
-    Storage,
-    WebAddress,
+    /// Which domain the addresses are at.
+    Domain,
+    /// Which server holds the mail.
     Server,
-    Key,
-    Fingerprint,
-    HostCheck,
+    /// The mail program comes onto the server.
     Install,
-    DnsLines,
-    Waiting,
-    FirstAddress,
+    /// The DNS records of the domain, until the ones that mail needs are found.
+    Records,
+    /// The first mailbox.
+    Mailbox,
+    /// How a mail app signs in.
     Done,
 }
 
 impl Page {
     /// Every page, in order.
-    pub const ALL: [Page; 13] = [
-        Page::Welcome,
-        Page::Goal,
-        Page::Storage,
-        Page::WebAddress,
-        Page::Server,
-        Page::Key,
-        Page::Fingerprint,
-        Page::HostCheck,
-        Page::Install,
-        Page::DnsLines,
-        Page::Waiting,
-        Page::FirstAddress,
-        Page::Done,
-    ];
+    pub const ALL: [Page; 6] = [Page::Domain, Page::Server, Page::Install, Page::Records, Page::Mailbox, Page::Done];
 
-    /// The number the user sees, from 1.
+    /// Its place among the pages, from 0.
     #[must_use]
-    pub fn number(self) -> usize {
-        Page::ALL.iter().position(|&p| p == self).map_or(1, |i| i + 1)
+    pub fn index(self) -> usize {
+        Page::ALL.iter().position(|&page| page == self).unwrap_or(0)
     }
 
-    /// The page with the number `n` (1 to 13); out of range gives the nearest page.
+    /// The page after this one. The last has none.
     #[must_use]
-    pub fn from_number(n: usize) -> Page {
-        Page::ALL[n.clamp(1, Page::ALL.len()) - 1]
+    pub fn after(self) -> Option<Page> {
+        Page::ALL.get(self.index() + 1).copied()
     }
 
-    /// The chapter of the left rail the page belongs to.
+    /// The page before this one. The first has none.
     #[must_use]
-    pub const fn chapter(self) -> Chapter {
-        match self {
-            Page::Welcome | Page::Goal => Chapter::Start,
-            Page::Storage => Chapter::Storage,
-            Page::WebAddress => Chapter::Address,
-            Page::Server | Page::Key | Page::Fingerprint | Page::HostCheck => Chapter::Server,
-            Page::Install => Chapter::SetUp,
-            Page::DnsLines | Page::Waiting => Chapter::Connect,
-            Page::FirstAddress | Page::Done => Chapter::FirstMail,
-        }
+    pub fn before(self) -> Option<Page> {
+        self.index().checked_sub(1).and_then(|at| Page::ALL.get(at)).copied()
     }
-
-    /// The pages that ask one quick question (never stored as a score).
-    #[must_use]
-    pub const fn has_quick_check(self) -> bool {
-        matches!(self, Page::Storage | Page::WebAddress | Page::Key)
-    }
-}
-
-/// The chapters of the left rail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Chapter {
-    Start,
-    Storage,
-    Address,
-    Server,
-    SetUp,
-    Connect,
-    FirstMail,
-}
-
-impl Chapter {
-    /// Every chapter, in order.
-    pub const ALL: [Chapter; 7] =
-        [Chapter::Start, Chapter::Storage, Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail];
-}
-
-/// What the first setup is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Goal {
-    /// Mail on the company's own address.
-    Mail,
-    /// Look at what the workspace has, nothing new.
-    Look,
 }
 
 /// The answer to the storage question. Both fields may stay empty; there is no size and no medium.
@@ -618,116 +562,77 @@ pub struct StorageAnswer {
     pub drive: String,
 }
 
-/// The most characters kept of one typed line.
-const TYPED_MAX: usize = 253;
+/// How far the setup of the mail is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stage {
+    #[default]
+    NotBegun,
+    /// This page is open, or it is the one to go on with.
+    At(Page),
+    Finished,
+}
 
-/// What was typed about the server of the setup before it is in the list, and the key that was made or pasted for it. No secret: the key is
-/// named, and it stays where it is.
+/// The setup of the mail of a domain, with every answer: closing the app loses none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypedServer {
-    pub name: String,
-    pub host: String,
-    pub port: String,
-    pub user: String,
-    pub key: Option<KeyRef>,
-}
-
-impl TypedServer {
-    /// The lines as they stand in the fields, each one cut at 253 characters.
-    #[must_use]
-    pub fn of(name: &str, host: &str, port: &str, user: &str, key: Option<KeyRef>) -> TypedServer {
-        let line = |text: &str| text.trim().chars().take(TYPED_MAX).collect::<String>();
-        TypedServer { name: line(name), host: line(host), port: line(port), user: line(user), key }
-    }
-
-    /// Whether there is an answer in it. The port and the user do not count: the page fills them in by itself.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.name.is_empty() && self.host.is_empty() && self.key.is_none()
-    }
-}
-
-/// How far the first setup got, with every answer, so a stop is not a loss.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Onboarding {
-    /// The page the user is on.
-    pub page: Page,
-    /// The furthest page reached (the rail lets the user go back to every page up to it).
-    pub furthest: Page,
-    pub goal: Option<Goal>,
+    pub stage: Stage,
     pub storage: StorageAnswer,
-    /// The web address typed on page 4.
+    /// The domain that the addresses are at.
     pub domain: String,
-    /// The server of pages 5 to 9.
+    /// The server that holds the mail.
     pub server: Option<Id>,
-    /// What was typed on pages 5 and 6 while there is no server yet.
-    #[serde(default, skip_serializing_if = "TypedServer::is_empty")]
-    pub typed: TypedServer,
-    /// The first address of page 12 (the part before the `@`).
+    /// The first address (the part before the `@`).
     pub first_address: String,
-    /// The user stopped for now.
-    pub stopped: bool,
-    pub finished: bool,
-}
-
-impl Default for Onboarding {
-    fn default() -> Onboarding {
-        Onboarding {
-            page: Page::Welcome,
-            furthest: Page::Welcome,
-            goal: None,
-            storage: StorageAnswer::default(),
-            domain: String::new(),
-            server: None,
-            typed: TypedServer::default(),
-            first_address: String::new(),
-            stopped: false,
-            finished: false,
-        }
-    }
 }
 
 impl Onboarding {
-    /// To the next page (the last page stays; it finishes the setup).
-    pub fn next(&mut self) {
-        if self.page == Page::Done {
-            self.finished = true;
-            return;
+    /// The page to go on with (`None`: it was not begun, or it is finished).
+    #[must_use]
+    pub const fn page(&self) -> Option<Page> {
+        match self.stage {
+            Stage::At(page) => Some(page),
+            Stage::NotBegun | Stage::Finished => None,
         }
-        self.page = Page::from_number(self.page.number() + 1);
-        self.furthest = self.furthest.max(self.page);
-        self.stopped = false;
+    }
+
+    /// Whether `page` is the open one.
+    #[must_use]
+    pub fn is_at(&self, page: Page) -> bool {
+        self.page() == Some(page)
+    }
+
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.stage == Stage::Finished
+    }
+
+    /// Begins at the first page. One that is under way stays where it is.
+    pub fn begin(&mut self) {
+        if self.page().is_none() {
+            self.restart();
+            self.stage = Stage::At(Page::Domain);
+        }
+    }
+
+    /// To the next page. The last page finishes it.
+    pub fn next(&mut self) {
+        self.stage = match self.stage {
+            Stage::At(page) => page.after().map_or(Stage::Finished, Stage::At),
+            stage @ (Stage::NotBegun | Stage::Finished) => stage,
+        };
     }
 
     /// Back one page (the first page stays).
     pub fn back(&mut self) {
-        self.page = Page::from_number(self.page.number().saturating_sub(1));
-        self.stopped = false;
-    }
-
-    /// To a page the user has already reached.
-    pub fn go_to(&mut self, page: Page) {
-        if page <= self.furthest {
-            self.page = page;
-            self.stopped = false;
+        if let Some(before) = self.page().and_then(Page::before) {
+            self.stage = Stage::At(before);
         }
     }
 
-    /// "Stop for now": every answer stays.
-    pub fn stop(&mut self) {
-        self.stopped = true;
-    }
-
-    /// The page "Welcome back" offers to continue at: set when the setup was begun and not
-    /// finished.
-    #[must_use]
-    pub fn resume_page(&self) -> Option<Page> {
-        (!self.finished && (self.page > Page::Welcome || self.furthest > Page::Welcome)).then_some(self.page)
-    }
-
-    /// "Start again": the answers go; servers and domains made so far stay.
+    /// The answers go. What was made with them stays: the domain, the server, and where the copy of the mail goes.
     pub fn restart(&mut self) {
-        *self = Onboarding::default();
+        let storage = std::mem::take(&mut self.storage);
+        *self = Onboarding { storage, ..Onboarding::default() };
     }
 }
 
@@ -1554,9 +1459,7 @@ pub fn sample() -> Workspace {
             }
         }
     }
-    workspace.onboarding.finished = true;
-    workspace.onboarding.page = Page::Done;
-    workspace.onboarding.furthest = Page::Done;
+    workspace.onboarding.stage = Stage::Finished;
     workspace.onboarding.domain = domain;
     workspace.onboarding.server = Some(server);
     workspace

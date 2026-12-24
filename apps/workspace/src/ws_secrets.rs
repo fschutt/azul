@@ -314,7 +314,7 @@ impl Ws {
 
 /// The tab asks for the first look when it is opened. A sample run never does it by itself.
 pub(crate) fn due(ws: &Ws, _now: u64) -> Option<SecretsAct> {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.flows.shown().is_some() {
         return None;
     }
     // The first look probes the keyring: it waits until the person asked for the stores.

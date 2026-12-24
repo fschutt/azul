@@ -104,7 +104,7 @@ pub(crate) enum Due {
 /// Whether nothing is open that a form would close, and somebody is there. A token that is typed at the records of a domain counts: it is shown
 /// once by its maker.
 fn nothing_is_open(ws: &Ws) -> bool {
-    !ws_actions::nobody_acts(ws) && !ws.onboarding_open && ws.sheet == Sheet::None && ws.proving.is_none() && ws.zone_ui.open.is_none()
+    !ws_actions::nobody_acts(ws) && ws.flows.shown().is_none() && ws.sheet == Sheet::None && ws.proving.is_none() && ws.zone_ui.open.is_none()
 }
 
 /// Whether the form for `folder`, which was looked at meanwhile, may open. The question for its page makes room for it; anything else that was

@@ -27,17 +27,17 @@ fn a_failed_save_stands_over_the_page_until_one_succeeds() {
     assert_eq!(shows(&m), (false, false));
 }
 
-/// A folder of AzDrive that came during the first setup was kept, and nothing said so.
+/// A folder of AzDrive that comes while a flow is shown is kept, and the page says so.
 #[test]
-fn a_folder_that_waits_for_the_end_of_the_first_setup_is_named_below_it() {
+fn a_folder_that_waits_for_the_end_of_a_flow_is_named_over_it() {
     let _words = crate::l10n::in_english();
     let (config, _) = AzlinConfig::parse("{}");
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
-    let shown = |m: &Manager| below_setup(&m.ws).iter().filter(|line| has_id(line, "workspace-waiting")).count();
-    m.ws.onboarding_open = true;
-    assert_eq!(shown(&m), 0);
+    let app = RefAny::new(0u8);
+    let shown = |m: &Manager| has_id(&body(m, &app, &m.ws.lines()), "workspace-waiting");
+    m.ws.workspace.onboarding.begin();
+    m.ws.flows.open(crate::ws_flow::Flow::Email);
+    assert!(!shown(&m));
     crate::ws_waiting::add(&mut m.ws, crate::wish::Wish::Deploy("/home/anna/Garden shop".to_string()));
-    assert_eq!(shown(&m), 1);
-    m.ws.onboarding_open = false;
-    assert_eq!(shown(&m), 0, "the page itself has the line then");
+    assert!(shown(&m));
 }

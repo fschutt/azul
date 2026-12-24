@@ -67,12 +67,8 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if !begun.is_empty() {
         children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }
-    let setup = ws.workspace.onboarding.resume_page();
-    if let Some(page) = setup {
-        children.push(cards("workspace-setup", vec![setup_card(app, page)]));
-    }
     children.extend(open);
-    let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || setup.is_none()).collect();
+    let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || !begun.contains(&Flow::Email)).collect();
     children.extend(offers(m, app, &left));
     children.extend(counts(ws, app, lines));
     children.extend(things(app, "workspace-things", lines));
@@ -85,7 +81,8 @@ fn plain_page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let shown = ws_plain::shown(ws, lines);
     let (alone, behind) = ws_plain::others(ws, lines, &shown);
     let mut children = Vec::new();
-    let begun = ws.flows.begun();
+    // the card of the mail goes on with its flow
+    let begun: Vec<Flow> = ws.flows.begun().into_iter().filter(|flow| *flow != Flow::Email).collect();
     if !begun.is_empty() {
         children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }
@@ -188,19 +185,6 @@ fn install_row(app: &RefAny, phone: bool) -> Dom {
     let words = t("azworkspace-install-start");
     let row = pieces::clickable(choice_box("install_desktop", &words), &words, app.clone(), on_install as azul::callbacks::CallbackType);
     pieces::column(offer_width(phone), vec![row.with_id("workspace-install-start")]).with_id("workspace-install-card")
-}
-
-/// The card that goes on with the setup of the email where it was left.
-fn setup_card(app: &RefAny, page: azworkspace_core::admin_model::Page) -> Dom {
-    let rows = vec![
-        pieces::block("font-weight: bold;", pieces::text(t("azworkspace-guide-email"))),
-        muted(&t_args("azworkspace-ob-back-lead", &[("page", Arg::from(page.number()))])),
-        controls(vec![
-            primary(app, "azworkspace-ob-continue", "workspace-ob-resume", Act::Resume),
-            button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::Ask(Box::new(Act::StartAgain))),
-        ]),
-    ];
-    pieces::column(CARD, rows).with_id("workspace-setup-card")
 }
 
 /// The button that starts the install of apps (the Overview's card, an empty Updates).

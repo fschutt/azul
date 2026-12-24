@@ -16,7 +16,7 @@ fn every_scene_of_the_list_can_be_shown_and_a_made_up_one_cannot() {
         assert_eq!(scene(&mut ws, name), Ok(()), "{name}");
     }
     assert!(scene(&mut window(), "no-such-scene").is_err());
-    assert!(scene(&mut window(), "onboarding-14").is_err());
+    assert!(scene(&mut window(), "email-no-such-page").is_err());
 }
 
 #[test]
@@ -40,17 +40,17 @@ fn the_five_cases_of_the_names_page_are_the_five_scenes() {
 }
 
 #[test]
-fn every_page_of_the_first_setup_has_its_scene() {
-    for (i, page) in Page::ALL.iter().enumerate() {
+fn every_page_of_the_email_has_its_scene_in_the_frame_of_the_flows() {
+    let pages = [("email-domain", Page::Domain), ("email-server", Page::Server), ("email-install", Page::Install), ("email-records", Page::Records), ("email-mailbox", Page::Mailbox), ("email-done", Page::Done)];
+    assert_eq!(pages.map(|(_, page)| page), Page::ALL);
+    for (name, page) in pages {
         let mut ws = window();
-        scene(&mut ws, &format!("onboarding-{}", i + 1)).expect("a scene");
-        assert!(ws.onboarding_open);
-        assert_eq!(ws.workspace.onboarding.page, *page);
+        scene(&mut ws, name).expect("a scene");
+        assert!(crate::ws_email::shows(&ws, page), "{name}");
     }
     let mut ws = window();
-    scene(&mut ws, "onboarding-welcome-back").expect("a scene");
-    assert!(ws.workspace.onboarding.stopped);
-    assert!(ws.workspace.onboarding.resume_page().is_some());
+    scene(&mut ws, "email-continue").expect("a scene");
+    assert_eq!((ws.flows.shown(), ws.flows.begun()), (None, vec![Flow::Email]));
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn the_overview_scene_has_things_to_look_at_and_the_empty_one_has_none() {
     assert!(crate::ws_lines::to_look_at(&ws.lines()) >= 3);
     scene(&mut ws, "empty").expect("a scene");
     assert_eq!(crate::ws_lines::to_look_at(&ws.lines()), 0);
-    assert!(!ws.onboarding_open);
+    assert!(ws.flows.begun().is_empty());
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn the_state_op_answers_json_with_the_keys_a_scenario_reads() {
     let state: serde_json::Value = serde_json::from_str(&state_json(&ws)).expect("the state is JSON");
     assert_eq!(state["section"], "servers");
     assert_eq!(state["sheet"], "host-key-changed");
-    assert_eq!(state["onboarding_open"], false);
+    assert_eq!(state["page"], "none");
     assert_eq!(state["phone"], false);
     assert!(state["domains"].is_array());
 }
@@ -110,7 +110,7 @@ fn the_certificate_scenes_show_the_button_then_the_wait_then_a_real_certificate(
 #[test]
 fn the_pages_of_the_first_address_and_of_the_end_show_the_address_and_how_to_sign_in() {
     let mut ws = window();
-    scene(&mut ws, "onboarding-13").expect("a scene");
+    scene(&mut ws, "email-done").expect("a scene");
     assert_eq!(ws.workspace.onboarding.first_address, "anna");
     assert!(ws.workspace.people.iter().any(|p| p.has_mailbox() && p.mail.as_ref().is_some_and(|mail| mail.local_part == "anna")));
 }
@@ -133,16 +133,6 @@ fn the_sync_scenes_show_the_four_states_of_the_copy() {
     assert!(ws.sync.settings.is_empty(), "the old mail is not decided yet");
     scene(&mut ws, "mail-sync").expect("a scene");
     assert_eq!(ws.sync.settings.len(), 1, "the old mail of the first mailbox was decided");
-}
-
-#[test]
-fn the_question_scenes_show_the_answer_that_was_pressed() {
-    for (name, page, answer) in [("onboarding-3-answered", Page::Storage, 0), ("onboarding-4-answered", Page::WebAddress, 0), ("onboarding-6-answered", Page::Key, 1)] {
-        let mut ws = window();
-        scene(&mut ws, name).expect("a scene");
-        assert_eq!(ws.workspace.onboarding.page, page, "{name}");
-        assert_eq!(ws.onboard.picked, Some(answer), "{name}");
-    }
 }
 
 #[test]
@@ -216,6 +206,6 @@ fn the_empty_people_scene_is_a_finished_workspace_with_nobody_in_it() {
     let mut ws = window();
     scene(&mut ws, "people-empty").expect("a scene");
     assert!(ws.workspace.people.is_empty());
-    assert!(!ws.onboarding_open);
+    assert!(ws.flows.begun().is_empty());
     assert_eq!(ws.view(), crate::ws_nav::View::People);
 }

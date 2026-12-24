@@ -312,88 +312,30 @@ fn a_person_is_added_with_an_address_and_a_mailbox_to_make() {
     assert!(ws.notice.is_some());
 }
 
-// ---- the first setup ----
+// ---- the setup of the email ----
 
 #[test]
-fn looking_around_needs_no_setup_so_the_app_opens() {
+fn the_page_of_the_domain_adds_it_and_looks_it_up_and_does_not_go_on_without_one() {
     let mut ws = window_on(Workspace::default());
-    assert!(!ws.onboarding_open);
-    reduce(&mut ws, Act::Resume);
-    assert!(ws.onboarding_open);
-    reduce(&mut ws, Act::Next);
-    assert_eq!(ws.workspace.onboarding.page, Page::Goal);
-    reduce(&mut ws, Act::Choose(Goal::Look));
-    let effects = reduce(&mut ws, Act::Next);
-    assert!(effects.contains(&Effect::Save));
-    assert!(ws.workspace.onboarding.finished);
-    assert!(!ws.onboarding_open);
-}
-
-#[test]
-fn stopping_keeps_every_answer_and_coming_back_continues_or_starts_again() {
-    let mut ws = window_on(Workspace::default());
-    reduce(&mut ws, Act::Resume);
-    assert!(ws.onboarding_open);
-    reduce(&mut ws, Act::Next);
-    reduce(&mut ws, Act::Choose(Goal::Mail));
-    reduce(&mut ws, Act::Next);
-    assert_eq!(ws.workspace.onboarding.page, Page::Storage);
-    let effects = reduce(&mut ws, Act::Stop);
-    assert!(effects.contains(&Effect::Save));
-    assert!(ws.workspace.onboarding.stopped);
-    assert!(!ws.onboarding_open, "stopping returns to the Overview");
-    assert_eq!(ws.section, Section::Overview);
-    reduce(&mut ws, Act::Resume);
-    assert!(!ws.workspace.onboarding.stopped);
-    assert!(ws.onboarding_open);
-    assert_eq!(ws.workspace.onboarding.page, Page::Storage);
-    assert_eq!(ws.workspace.onboarding.goal, Some(Goal::Mail));
-    reduce(&mut ws, Act::Stop);
-    assert!(!ws.onboarding_open);
-    reduce(&mut ws, Act::StartAgain);
-    assert!(ws.onboarding_open);
-    assert_eq!(ws.workspace.onboarding.page, Page::Welcome);
-    assert_eq!(ws.workspace.onboarding.goal, None);
-}
-
-#[test]
-fn the_web_address_page_adds_the_domain_and_looks_it_up_and_does_not_go_on_without_one() {
-    let mut ws = window_on(Workspace::default());
-    ws.workspace.onboarding.go_to(Page::Welcome);
-    ws.workspace.onboarding.page = Page::WebAddress;
-    ws.workspace.onboarding.furthest = Page::WebAddress;
+    ws.workspace.onboarding.begin();
     assert!(reduce(&mut ws, Act::Next).is_empty());
-    assert_eq!(ws.workspace.onboarding.page, Page::WebAddress);
+    assert!(ws.workspace.onboarding.is_at(Page::Domain));
     assert!(ws.notice.is_some());
     ws.drafts.domain = "Example.org".to_string();
     let effects = reduce(&mut ws, Act::Next);
     assert_eq!(jobs(&effects), vec!["discover"]);
     assert_eq!(ws.workspace.onboarding.domain, "example.org");
-    assert_eq!(ws.workspace.onboarding.page, Page::Server);
-}
-
-#[test]
-fn back_goes_to_the_page_before_and_the_rail_only_to_pages_that_were_reached() {
-    let mut ws = window_on(Workspace::default());
-    reduce(&mut ws, Act::Next);
-    reduce(&mut ws, Act::Choose(Goal::Mail));
-    reduce(&mut ws, Act::Next);
-    reduce(&mut ws, Act::Back);
-    assert_eq!(ws.workspace.onboarding.page, Page::Goal);
-    reduce(&mut ws, Act::GoTo(Page::Install));
-    assert_eq!(ws.workspace.onboarding.page, Page::Goal, "a page that was not reached stays shut");
-    reduce(&mut ws, Act::GoTo(Page::Storage));
-    assert_eq!(ws.workspace.onboarding.page, Page::Storage);
+    assert!(ws.workspace.onboarding.is_at(Page::Server));
 }
 
 #[test]
 fn the_quick_check_of_the_address_waits_for_an_address_and_then_asks() {
     let mut ws = window_on(Workspace::default());
     assert!(reduce(&mut ws, Act::QuickAddress).is_empty());
-    assert!(matches!(ws.onboard.quick, crate::ws_onboard::Quick::Problem(_)));
+    assert!(matches!(ws.onboard.quick, crate::ws_email::Quick::Problem(_)));
     ws.drafts.domain = "example.org".to_string();
     assert_eq!(jobs(&reduce(&mut ws, Act::QuickAddress)), vec!["identify"]);
-    assert_eq!(ws.onboard.quick, crate::ws_onboard::Quick::Running);
+    assert_eq!(ws.onboard.quick, crate::ws_email::Quick::Running);
 }
 
 // ---- the look that repeats itself ----
@@ -451,7 +393,7 @@ fn with_confirmed_server() -> Ws {
 fn set_it_up_now_needs_a_server_with_its_key_and_code_and_then_runs_one_job() {
     let mut ws = window_on(Workspace::default());
     assert!(reduce(&mut ws, Act::InstallNow).is_empty());
-    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ob-install-needs-server"));
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-email-install-needs-server"));
     let mut ws = with_confirmed_server();
     ws.workspace.onboarding.server = Some(ws.workspace.servers[0].id.clone());
     assert_eq!(jobs(&reduce(&mut ws, Act::InstallNow)), vec!["install"]);
@@ -521,17 +463,16 @@ fn work_through(ws: &mut Ws, effects: Vec<Effect>) -> Vec<&'static str> {
 fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_the_page_after_opens() {
     let mut ws = with_confirmed_server();
     ws.workspace.people.clear();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "Carla@example.org".to_string();
     let effects = reduce(&mut ws, Act::Next);
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
-    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress, "the page waits for the server");
+    assert!(ws.workspace.onboarding.is_at(Page::Mailbox), "the page waits for the server");
     work_through(&mut ws, effects);
     let carla = ws.workspace.person("carla@example.org").expect("the person was added");
     assert!(carla.has_mailbox());
     assert_eq!(carla.role, Role::Owner);
-    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert!(ws.workspace.onboarding.is_at(Page::Done));
     assert_eq!(ws.workspace.onboarding.first_address, "carla");
     match &ws.sheet {
         Sheet::Password { address, password, ended } => {
@@ -562,8 +503,7 @@ fn the_first_address_of_somebody_else_is_a_member_s() {
 #[test]
 fn the_first_address_of_a_workspace_that_has_an_owner_adds_a_member() {
     let mut ws = with_confirmed_server();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "carla".to_string();
     reduce(&mut ws, Act::Next);
     let carla = ws.workspace.person("carla@example.org").expect("the person was added");
@@ -573,8 +513,7 @@ fn the_first_address_of_a_workspace_that_has_an_owner_adds_a_member() {
 #[test]
 fn the_password_of_a_mailbox_is_in_no_saved_file_and_no_job_name() {
     let mut ws = with_confirmed_server();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "carla".to_string();
     let effects = reduce(&mut ws, Act::Next);
     for effect in &effects {
@@ -588,49 +527,45 @@ fn the_password_of_a_mailbox_is_in_no_saved_file_and_no_job_name() {
 #[test]
 fn a_mailbox_that_is_made_lets_the_user_go_on_without_asking_the_server_again() {
     let mut ws = with_confirmed_server();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "anna".to_string();
     let effects = reduce(&mut ws, Act::Next);
     assert!(jobs(&effects).is_empty());
-    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert!(ws.workspace.onboarding.is_at(Page::Done));
 }
 
 #[test]
 fn an_empty_first_address_asks_for_one_and_runs_nothing() {
     let mut ws = with_confirmed_server();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "  ".to_string();
     assert!(jobs(&reduce(&mut ws, Act::Next)).is_empty());
-    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ob-first-empty"));
-    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-email-address-empty"));
+    assert!(ws.workspace.onboarding.is_at(Page::Mailbox));
     assert_eq!(ws.running, 0);
 }
 
 #[test]
 fn without_a_server_that_is_ready_the_mailbox_waits_and_the_notice_says_why() {
     let mut ws = finished();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "carla".to_string();
     assert!(jobs(&reduce(&mut ws, Act::Next)).is_empty(), "the server has no key");
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-mailbox-needs-server"));
-    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
+    assert!(ws.workspace.onboarding.is_at(Page::Mailbox));
 }
 
 #[test]
 fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be_tried_again() {
     let mut ws = with_confirmed_server();
     ws.services.ssh = std::sync::Arc::new(crate::ws_fakes::UnreachableSsh);
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.workspace.onboarding.stage = azworkspace_core::admin_model::Stage::At(Page::Mailbox);
     ws.drafts.first_address = "carla".to_string();
     let effects = reduce(&mut ws, Act::Next);
     work_through(&mut ws, effects);
     let carla = ws.workspace.person("carla@example.org").and_then(|p| p.mail.as_ref()).expect("the person was added");
     assert!(matches!(carla.mailbox, Mailbox::Failed(_)));
-    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
+    assert!(ws.workspace.onboarding.is_at(Page::Mailbox));
     assert!(ws.notice.is_some());
     assert!(matches!(ws.sheet, Sheet::None), "no password was shown");
     // the server comes back: the same press makes it
@@ -638,7 +573,7 @@ fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be
     let effects = reduce(&mut ws, Act::Next);
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
     work_through(&mut ws, effects);
-    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert!(ws.workspace.onboarding.is_at(Page::Done));
 }
 
 #[test]
@@ -723,50 +658,6 @@ fn a_sheet_that_opens_says_only_what_belongs_to_it() {
     ws.drafts.server_port = "none".to_string();
     let _ = reduce_pressed(&mut ws, Act::ChangeServer);
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-ssh-port-invalid"), "a wrong port is said in the open sheet");
-}
-
-// ---- what was typed about the server of the setup ----
-
-#[test]
-fn the_typed_server_and_its_key_are_there_again_after_a_restart() {
-    let mut ws = window_on(Workspace::default());
-    reduce(&mut ws, Act::Resume);
-    ws.workspace.onboarding.page = Page::Key;
-    ws.workspace.onboarding.furthest = Page::Key;
-    ws.drafts.server_name = "Mail".to_string();
-    ws.drafts.server_host = " 203.0.113.20 ".to_string();
-    ws.drafts.server_user = "admin".to_string();
-    let key = azworkspace_core::ssh_keys::KeyRef { label: "mail".to_string(), path: String::new(), algorithm: "ssh-ed25519".to_string(), public_line: None, fingerprint: None, key_id: None, generated: true };
-    let next = ws_jobs::apply(&mut ws, ws_jobs::WsResult::KeyReady(Ok(key.clone())));
-    assert!(next.save, "the key is at the provider before the server is in the list");
-    assert!(ws.take_save().is_some());
-    // the app is closed here and opened again
-    let mut again = window_on(ws.workspace.clone());
-    assert!(again.drafts.server_host.is_empty() && again.pending_key.is_none());
-    reduce(&mut again, Act::Resume);
-    assert_eq!((again.drafts.server_name.as_str(), again.drafts.server_host.as_str(), again.drafts.server_user.as_str()), ("Mail", "203.0.113.20", "admin"));
-    assert_eq!(again.pending_key, Some(key));
-    // a save after a sign-out keeps it, "Start again" lets it go
-    again.lock();
-    again.saving = false;
-    assert!(again.take_save().is_some());
-    assert_eq!(again.workspace.onboarding.typed.host, "203.0.113.20");
-    reduce(&mut again, Act::StartAgain);
-    again.saving = false;
-    assert!(again.take_save().is_some());
-    assert!(again.workspace.onboarding.typed.is_empty() && again.pending_key.is_none());
-}
-
-/// The public half of the first key may be at the provider: nothing makes a second one behind the person's back.
-#[test]
-fn a_key_that_was_kept_is_taken_before_a_new_one_is_made() {
-    let mut ws = window_on(Workspace::default());
-    let kept = crate::ws_e2e::made_key();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.typed.key = Some(kept.clone());
-    let effects = reduce(&mut ws, Act::MakeKey);
-    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Job(_))), "no key is made");
-    assert_eq!(ws.pending_key, Some(kept));
 }
 
 #[test]

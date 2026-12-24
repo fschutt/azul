@@ -41,27 +41,28 @@ fn the_scenes_are_on_the_page_their_names_say() {
     let table = [
         ("names-move", "idle", "none"),
         ("names-move-waiting", "waiting", "none"),
-        ("sheet-move-intro", "intro", "move"),
-        ("sheet-move-failed", "intro", "move"),
-        ("sheet-move-review", "review", "move"),
-        ("sheet-move-paste", "review", "move"),
-        ("sheet-move-confirm-copy", "confirm-copy", "move"),
-        ("sheet-move-copied", "review", "move"),
-        ("sheet-move-dnssec", "review", "move"),
-        ("sheet-move-servers", "servers", "move"),
-        ("sheet-move-wait-old", "waiting", "move"),
-        ("sheet-move-wait-new", "waiting", "move"),
-        ("sheet-move-verify", "verify", "move"),
-        ("sheet-move-done", "done", "move"),
-        ("sheet-move-back-confirm", "confirm-back", "move"),
-        ("sheet-move-back-done", "back", "move"),
-        ("sheet-move-reopened", "waiting", "move"),
+        ("sheet-move-intro", "intro", "move-dns"),
+        ("sheet-move-failed", "intro", "move-dns"),
+        ("sheet-move-review", "review", "move-dns"),
+        ("sheet-move-paste", "review", "move-dns"),
+        ("sheet-move-confirm-copy", "confirm-copy", "move-dns"),
+        ("sheet-move-copied", "review", "move-dns"),
+        ("sheet-move-dnssec", "review", "move-dns"),
+        ("sheet-move-servers", "servers", "move-dns"),
+        ("sheet-move-wait-old", "waiting", "move-dns"),
+        ("sheet-move-wait-new", "waiting", "move-dns"),
+        ("sheet-move-verify", "verify", "move-dns"),
+        ("sheet-move-done", "done", "move-dns"),
+        ("sheet-move-back-confirm", "confirm-back", "move-dns"),
+        ("sheet-move-back-done", "back", "move-dns"),
+        ("sheet-move-reopened", "waiting", "move-dns"),
     ];
     assert_eq!(table.len(), SCENES.len(), "every scene is in the table");
-    for (name, phase, sheet) in table {
-        let (_, state) = shown_of(name);
+    for (name, phase, flow) in table {
+        let (ws, state) = shown_of(name);
         assert_eq!(state["move_phase"], phase, "{name}");
-        assert_eq!(state["sheet"], sheet, "{name}");
+        assert_eq!(ws.flows.shown().map_or("none", crate::ws_flow::Flow::name), flow, "{name}");
+        assert_eq!(state["sheet"], "none", "{name}: the flow stands in the content, not in a sheet");
     }
 }
 

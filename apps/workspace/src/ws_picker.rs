@@ -1,7 +1,6 @@
-//! Page 4 of the first setup: "Who looks after your domain?". The user types the domain and the
-//! app looks it up (the name servers say who keeps the DNS, the registry says who sold it), or
-//! picks the company from the list, or says that the DNS is their own, or that there is no domain
-//! yet. A name that is wanted is checked ("looks free" is no promise), the seller's page opens in
+//! The first page of the email: which domain. The user types it and the app looks it up (the name
+//! servers say who keeps the DNS, the registry says who sold it). Under "Advanced" the company is
+//! picked from the list, or the DNS is one's own. Or there is no domain yet. A name that is wanted is checked ("looks free" is no promise), the seller's page opens in
 //! the browser, and the app waits for the name to appear.
 //!
 //! The list, the matching of the name servers and the sentences are the core crate's (`presets`,
@@ -24,7 +23,7 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Ws},
     ws_actions::Act,
-    ws_look::{self, button, button_text, code, controls, dot, field, grey_dot, heading, muted, plain, pressable},
+    ws_look::{self, button, button_text, code, controls, dot, field, grey_dot, heading, muted, plain, pressable, Part},
     Manager,
 };
 
@@ -66,8 +65,8 @@ pub(crate) struct Wait {
     pub(crate) ask: Option<Box<DomainFacts>>,
 }
 
-/// What page 4 knows while the window runs. Nothing of it is saved: the domain typed is, with the
-/// first setup; the company chosen is kept with the domain when the page is left.
+/// What the page knows while the window runs. Nothing of it is saved: the domain is, with the answers of the flow; the company chosen is kept
+/// with the domain when the page is left.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Picker {
     pub(crate) mode: Mode,
@@ -167,33 +166,17 @@ impl Picker {
 /// The name to look at now, if the page is waiting for it and the time has come. A sample run
 /// never looks by itself: it has nothing to ask.
 pub(crate) fn wait_due(ws: &Ws, now: u64) -> Option<String> {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || !ws.onboarding_open {
+    if ws.services.sample_dns.is_some() || ws.running > 0 {
         return None;
     }
-    let setup = &ws.workspace.onboarding;
-    if setup.stopped || setup.page != Page::WebAddress || ws.onboard.picker.mode != Mode::Waiting {
+    if !crate::ws_email::shows(ws, Page::Domain) || ws.onboard.picker.mode != Mode::Waiting {
         return None;
     }
     let wait = ws.onboard.picker.wait.as_ref()?;
     (wait.ask.is_none() && now >= wait.next_look).then(|| wait.name.clone())
 }
 
-/// Why Next waits on this page, as a key (`None`: it does not).
-pub(crate) fn blocked(ws: &Ws) -> Option<&'static str> {
-    match ws.onboard.picker.mode {
-        Mode::List => None,
-        Mode::NoDomain => Some("azworkspace-pick-need-name"),
-        Mode::Waiting => Some("azworkspace-pick-need-wait"),
-    }
-}
-
-/// The words of the main button: "Continue with Cloudflare" when a company is chosen.
-pub(crate) fn next_label(ws: &Ws) -> Option<String> {
-    let preset = ws.onboard.picker.preset().filter(|_| ws.onboard.picker.mode == Mode::List)?;
-    Some(t_args("azworkspace-pick-continue-with", &[("host", Arg::from(preset.name))]))
-}
-
-/// What page 4 holds.
+/// What the page holds.
 pub(crate) fn content(m: &Manager, app: &RefAny) -> Vec<Dom> {
     match m.ws.onboard.picker.mode {
         Mode::List => list(m, app),
@@ -202,33 +185,32 @@ pub(crate) fn content(m: &Manager, app: &RefAny) -> Vec<Dom> {
     }
 }
 
-/// The list of companies, the field and the three plain lines.
+/// The field, what the look at it found, and the companies under "Advanced".
 fn list(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let ws = &m.ws;
     let picker = &ws.onboard.picker;
-    let mut out = vec![controls(vec![
-        field(app, Field::Domain, &ws.drafts.domain, "azworkspace-domain-field", "azworkspace-domain-placeholder", "workspace-ob-domain", "gap: 3px; flex-grow: 1; min-width: 220px;"),
-        button(app, "azworkspace-ob-quick-address", "workspace-ob-quick-button", Act::QuickAddress),
-    ])];
-    out.extend(crate::ws_onboard_ui::quick_line(m));
-    if let (Some(facts), Some(preset)) = (&picker.facts, picker.preset()) {
-        if matches!(facts.next(), Next::Provider(found) if found.id == preset.id) {
-            out.push(muted(&t_args("azworkspace-pick-picked", &[("host", Arg::from(preset.name))])));
-        }
-    }
-    let tiles: Vec<Dom> = presets::PRESETS.iter().map(|p| tile(app, p, picker.pick == Some(Pick::Provider(p.id)))).collect();
-    out.push(
-        Dom::create_div()
+    let mut out = vec![pieces::flex_row(
+        "gap: 8px; align-items: flex-end; flex-wrap: wrap;",
+        vec![
+            field(app, Field::Domain, &ws.drafts.domain, "azworkspace-domain-field", "azworkspace-domain-placeholder", "workspace-email-domain", "gap: 3px; flex: 1 1 220px; min-width: 0px;"),
+            button(app, "azworkspace-email-look-up", "workspace-email-look-up", Act::QuickAddress),
+        ],
+    )];
+    // what is wrong with it stands at the field
+    out.extend(crate::ws_group_sheets::said_words(ws.notice.as_ref()));
+    out.extend(crate::ws_email::quick_line(ws));
+    out.push(controls(vec![button(app, "azworkspace-choice-no-domain", "workspace-pick-no-domain", Act::NoDomain)]));
+    out.extend(ws_look::unfolds(ws, app, Part::Companies, "workspace-pick-advanced", || {
+        let tiles: Vec<Dom> = presets::PRESETS.iter().map(|p| tile(app, p, picker.pick == Some(Pick::Provider(p.id)))).collect();
+        let tiles = Dom::create_div()
             .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;")
             .with_children(DomVec::from_vec(tiles))
-            .with_id("workspace-pick-tiles"),
-    );
-    out.extend(what_next(app, picker));
-    out.push(controls(vec![
-        button(app, "azworkspace-choice-no-domain", "workspace-pick-no-domain", Act::NoDomain),
-        button(app, "azworkspace-choice-do-not-know", "workspace-pick-do-not-know", Act::QuickAddress),
-        button(app, "azworkspace-choice-manage-myself", "workspace-pick-manage-myself", Act::Pick(Pick::Advanced)),
-    ]));
+            .with_id("workspace-pick-tiles");
+        let mut rows = vec![heading(&t("azworkspace-email-company")), tiles];
+        rows.extend(what_next(app, picker));
+        rows.push(controls(vec![button(app, "azworkspace-choice-manage-myself", "workspace-pick-manage-myself", Act::Pick(Pick::Advanced))]));
+        rows
+    }));
     out
 }
 
@@ -313,7 +295,6 @@ fn no_domain(m: &Manager, app: &RefAny) -> Vec<Dom> {
         }
     }
     out.extend(crate::ws_buy_page::purchases(m, app));
-    out.push(controls(vec![button(app, "azworkspace-name-back", "workspace-name-back", Act::BackToList)]));
     out
 }
 
@@ -341,9 +322,7 @@ fn sellers(app: &RefAny, name: &str) -> Vec<Dom> {
 /// The waiting screen: the name, what the last look found, "Look now".
 fn waiting(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let picker = &m.ws.onboard.picker;
-    let Some(wait) = &picker.wait else {
-        return vec![controls(vec![button(app, "azworkspace-name-back", "workspace-name-back", Act::BackToList)])];
-    };
+    let Some(wait) = &picker.wait else { return Vec::new() };
     let mut out = vec![
         heading(&t_args("azworkspace-wait-title", &[("name", Arg::from(wait.name.as_str()))])),
     ];
@@ -356,10 +335,7 @@ fn waiting(m: &Manager, app: &RefAny) -> Vec<Dom> {
             button(app, "azworkspace-wait-no", "workspace-wait-no", Act::WaitNo),
         ]));
     } else {
-        out.push(controls(vec![
-            button(app, "azworkspace-wait-look", "workspace-wait-look", Act::WaitLook),
-            button(app, "azworkspace-name-back", "workspace-name-back", Act::BackToList),
-        ]));
+        out.push(controls(vec![button(app, "azworkspace-wait-look", "workspace-wait-look", Act::WaitLook)]));
     }
     out
 }

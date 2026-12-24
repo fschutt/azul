@@ -47,7 +47,7 @@ use crate::{
     ws::{DriftLook, MailTest, Releases, Services, Sheet, VersionsLook, Ws},
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
-    ws_onboard::Quick,
+    ws_email::{self, Quick},
     ws_sign_out,
 };
 
@@ -924,37 +924,15 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         }
         WsResult::KeyReady(result) => {
             match result {
-                Ok(key) if key.generated => {
-                    ws.key_work = crate::ws_servers::KeyWork::Idle;
-                    ws.workspace.ssh.note_made(&key, now());
-                    // whoever pasted a key of their own meanwhile keeps it, and the sheet they type in stays as it is
-                    if ws.pending_key.is_none() {
-                        ws.pending_key = Some(key);
-                    }
-                    // its public half may be at the provider before the server is in the list
-                    return Next::save();
-                }
                 Ok(key) => {
-                    // the pasted text is let go
-                    ws.drafts.key_text.clear();
-                    ws.key_more = crate::ws_servers::KeyMore::Shut;
                     // back to the page that asked
                     if ws.sheet == Sheet::Key {
                         ws.notice = None;
                         ws.sheet = Sheet::None;
                     }
-                    // outside the first setup it is for "Add server"
-                    if !ws.onboarding_open {
-                        ws.vm.pasted = Some(key);
-                        return Next::nothing();
-                    }
-                    ws.pending_key = Some(key);
-                    return Next::save();
+                    ws.vm.pasted = Some(key);
                 }
                 Err(words) => {
-                    // a pasted text is let go whatever came of it
-                    ws.drafts.key_text.clear();
-                    ws.key_work = crate::ws_servers::KeyWork::Idle;
                     ws.notice = Some(words);
                 }
             }
@@ -964,10 +942,6 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::HostPinned { server, fingerprint, result } => match result {
             Ok(()) => {
                 ws.sheet = Sheet::None;
-                // the first setup goes on to the look at the server
-                if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Fingerprint {
-                    ws.workspace.onboarding.next();
-                }
                 let mut next = Next::save();
                 if let Some(entry) = ws.workspace.server_mut(&server) {
                     entry.host_key = Some(fingerprint);
@@ -1064,8 +1038,9 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             if let Some(mail) = mail_at(ws, &local, &domain) {
                 mail.mailbox = made;
             }
-            if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
-                ws.workspace.onboarding.next();
+            let setup = &ws.workspace.onboarding;
+            if made_now && address == format!("{}@{}", setup.first_address, setup.domain) {
+                ws_email::passed(ws, Page::Mailbox);
             }
             next
         }
@@ -1237,8 +1212,8 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
                 let reports: Vec<(StepId, Result<CheckReport, Words>)> = resumed.drift.iter().map(|(step, report)| (*step, Ok(report.clone()))).collect();
                 install_looked(ws, server, Ok(reports), now());
             }
-            if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Install {
-                ws.workspace.onboarding.next();
+            if ws.workspace.onboarding.server.as_deref() == Some(server) {
+                ws_email::passed(ws, Page::Install);
             }
         }
         Err(words) => ws.notice = Some(words),

@@ -769,7 +769,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-name-back"
+        "selector": "#workspace-flow-back"
       },
       {
         "op": "assert_not_exists",
@@ -780,8 +780,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.onboarding_open",
-        "equals": true
+        "path": "result.flow",
+        "equals": "email"
       },
       {
         "op": "assert_response",

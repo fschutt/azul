@@ -411,7 +411,7 @@ pub(crate) fn step_of(ws: &Ws) -> u64 {
 /// Whether a look is due now: the window looks by itself, once a step, while it runs.
 pub(crate) fn due(ws: &Ws, now: Time) -> bool {
     let m = &ws.monitor;
-    if m.invented || m.busy || ws.onboarding_open || ws.services.sample_dns.is_some() {
+    if m.invented || m.busy || ws.services.sample_dns.is_some() {
         return false;
     }
     now.saturating_sub(m.engine.looked_at) >= step_of(ws)
@@ -597,7 +597,7 @@ pub(crate) fn post(info: &mut CallbackInfo, words: &Words) {
 /// how often, 0 for never.
 pub(crate) fn redraw_due(ws: &Ws, now: Time) -> bool {
     let seconds = u64::from(ws.workspace.monitor.settings.refresh_seconds);
-    seconds > 0 && matches!(ws.view(), View::Graphs | View::Alerts) && !ws.onboarding_open && now.saturating_sub(ws.monitor.redrawn) >= seconds
+    seconds > 0 && matches!(ws.view(), View::Graphs | View::Alerts) && ws.flows.shown().is_none() && now.saturating_sub(ws.monitor.redrawn) >= seconds
 }
 
 /// The timer of the window (every few seconds): a look when one is due. Says whether the page is to be

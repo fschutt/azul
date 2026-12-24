@@ -16,8 +16,8 @@ use crate::{
 
 fn window() -> Ws {
     let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = Page::WebAddress;
+    ws.workspace.onboarding.begin();
+    ws.flows.open(crate::ws_flow::Flow::Email);
     ws
 }
 
@@ -43,19 +43,16 @@ fn facts_of(domain: &str) -> Box<DomainFacts> {
 }
 
 #[test]
-fn a_look_chooses_the_company_the_name_servers_point_to_and_the_button_names_it() {
+fn a_look_chooses_the_company_the_name_servers_point_to_and_the_person_may_pick_another() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
     ws.drafts.domain = "example.org".to_string();
     press(&mut ws, Act::QuickAddress);
     assert_eq!(ws.onboard.picker.pick, Some(Pick::Provider("cloudflare")));
-    assert_eq!(next_label(&ws).as_deref(), Some("Continue with Cloudflare"));
-    // the user picks another company: the button names that one
     press(&mut ws, Act::Pick(Pick::Provider("porkbun")));
-    assert_eq!(next_label(&ws).as_deref(), Some("Continue with Porkbun"));
-    // "I manage my DNS myself": the button says only Continue
+    assert_eq!(ws.onboard.picker.preset().map(|preset| preset.name), Some("Porkbun"));
     press(&mut ws, Act::Pick(Pick::Advanced));
-    assert_eq!(next_label(&ws), None);
+    assert!(ws.onboard.picker.preset().is_none());
 }
 
 #[test]
@@ -75,7 +72,7 @@ fn the_company_chosen_is_kept_with_the_domain_when_the_provider_says_nothing_els
     press(&mut ws, Act::Next);
     let entry = ws.workspace.domain(CASE_UNKNOWN).expect("the domain was added");
     assert_eq!(entry.provider.as_deref(), Some("Porkbun"));
-    assert_eq!(ws.workspace.onboarding.page, Page::Server);
+    assert!(ws.workspace.onboarding.is_at(Page::Server));
 }
 
 #[test]
@@ -165,14 +162,18 @@ fn next_waits_while_a_name_is_checked_or_waited_for_and_says_why() {
     let mut ws = window();
     ws.drafts.domain = "example.org".to_string();
     press(&mut ws, Act::NoDomain);
-    assert_eq!(blocked(&ws), Some("azworkspace-pick-need-name"));
+    let _words = crate::l10n::in_english();
+    let waits = |ws: &Ws| match crate::ws_email::main(ws, Page::Domain) {
+        crate::ws_flow::Main::Held { why, .. } => Some(why),
+        crate::ws_flow::Main::Go { .. } => None,
+    };
+    assert_eq!(waits(&ws), Some(t("azworkspace-pick-need-name")));
     press(&mut ws, Act::Next);
-    assert_eq!(ws.workspace.onboarding.page, Page::WebAddress, "the page stays");
-    assert!(ws.notice.is_some());
+    assert!(ws.workspace.onboarding.is_at(Page::Domain), "the page stays");
     press(&mut ws, Act::Bought("my-mail.org".to_string()));
-    assert_eq!(blocked(&ws), Some("azworkspace-pick-need-wait"));
+    assert_eq!(waits(&ws), Some(t("azworkspace-pick-need-wait")));
     press(&mut ws, Act::BackToList);
-    assert_eq!(blocked(&ws), None);
+    assert_eq!(waits(&ws), None);
 }
 
 #[test]
@@ -200,8 +201,8 @@ fn the_look_of_the_waiting_screen_comes_by_itself_only_for_a_real_run_that_is_id
     ws.running = 1;
     assert_eq!(wait_due(&ws, due), None, "not while work runs");
     ws.running = 0;
-    ws.workspace.onboarding.stopped = true;
-    assert_eq!(wait_due(&ws, due), None, "not while the user stopped");
+    ws.flows.hide();
+    assert_eq!(wait_due(&ws, due), None, "not while another page is shown");
 }
 
 #[test]
@@ -244,30 +245,14 @@ fn the_page_has_a_tile_for_every_company_of_the_table_and_the_three_plain_lines(
 
 #[test]
 fn what_a_quick_check_said_stays_on_its_page() {
-    use crate::ws_onboard::Quick;
+    use crate::ws_email::Quick;
     let mut ws = window();
     ws.drafts.domain = "example.org".to_string();
     press(&mut ws, Act::QuickAddress);
     assert!(matches!(ws.onboard.quick, Quick::Good(_) | Quick::Problem(_)), "the look said something");
     press(&mut ws, Act::Next);
-    assert_eq!(ws.workspace.onboarding.page, Page::Server);
+    assert!(ws.workspace.onboarding.is_at(Page::Server));
     assert_eq!(ws.onboard.quick, Quick::Idle, "the next page starts without it");
-}
-
-#[test]
-fn an_answer_to_the_question_belongs_to_its_page_and_the_next_page_starts_without_it() {
-    let mut ws = window();
-    ws.workspace.onboarding.page = Page::Key;
-    press(&mut ws, Act::PickAnswer(1));
-    assert_eq!(ws.onboard.picked, Some(1), "the other answer is kept as it was pressed");
-    press(&mut ws, Act::PickAnswer(0));
-    assert_eq!(ws.onboard.picked, Some(0));
-    press(&mut ws, Act::PickAnswer(7));
-    assert_eq!(ws.onboard.picked, None, "there are two answers");
-    ws.workspace.onboarding.page = Page::Storage;
-    press(&mut ws, Act::PickAnswer(1));
-    press(&mut ws, Act::Next);
-    assert_eq!(ws.onboard.picked, None, "the next page starts without the answer");
 }
 
 #[test]
@@ -279,7 +264,7 @@ fn another_company_chosen_in_the_setup_leaves_nothing_of_the_first_on_the_card()
     press(&mut ws, Act::Next);
     ws.domain_view(CASE_UNKNOWN).cf = Cf::ReadyAt { company: ProviderId::Gandi };
     // back to the page of the address, the same domain at another company
-    ws.workspace.onboarding.page = Page::WebAddress;
+    press(&mut ws, Act::Back);
     press(&mut ws, Act::Pick(Pick::Provider("hetzner")));
     press(&mut ws, Act::Next);
     assert_eq!(ws.workspace.domain(CASE_UNKNOWN).and_then(|entry| entry.provider.as_deref()), Some("Hetzner"));

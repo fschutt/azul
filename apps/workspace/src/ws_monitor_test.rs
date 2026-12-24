@@ -116,8 +116,8 @@ fn a_look_is_due_when_a_step_has_passed_and_nothing_else_runs_or_asks() {
     ws.monitor.busy = true;
     assert!(!due(&ws, at + 10_000));
     ws.monitor.busy = false;
-    ws.onboarding_open = true;
-    assert!(!due(&ws, at + 10_000), "the first setup is on the screen");
+    ws.flows.open(crate::ws_flow::Flow::Email);
+    assert!(due(&ws, at + 10_000), "an alarm waits for no flow");
 }
 
 #[test]

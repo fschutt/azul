@@ -72,17 +72,9 @@ fn form(ws: &Ws) -> FormFactor {
 /// The window's DOM below the body element.
 pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let ws = &m.ws;
-    let content = if ws.onboarding_open {
-        clear_of_bars(crate::ws_onboard_ui::screen(m, app, info), info)
-    } else {
-        frame(m, app, info)
-    };
     let mut column = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
-        .with_child(content);
-    for line in below_setup(ws) {
-        column.add_child(line);
-    }
+        .with_child(frame(m, app, info));
     if !ws.phone {
         if let Some(modal) = ws_sheet::desktop(ws, app) {
             column.add_child(modal);
@@ -97,15 +89,6 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         column.add_child(commands);
     }
     held(m, app, column)
-}
-
-/// What stands below the first setup: work that could not be saved, and what another program sent, which opens after the setup.
-fn below_setup(ws: &Ws) -> Vec<Dom> {
-    if !ws.onboarding_open {
-        return vec![];
-    }
-    let waits = crate::ws_waiting::line(ws).map(|line| pieces::block("padding: 8px 16px; flex-shrink: 0;", line));
-    not_saved(ws, None).into_iter().chain(waits).collect()
 }
 
 /// The body of the window. On a desktop the question before it closes stands around it, also while the sign-in is shown: work that was

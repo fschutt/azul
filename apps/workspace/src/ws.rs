@@ -8,6 +8,7 @@
 //! never written to a file.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,7 +19,7 @@ use azul_storage::{
 };
 use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
 use azworkspace_core::{
-    admin_model::{self, TypedServer, Workspace},
+    admin_model::{self, Workspace},
     advanced::AdvancedView,
     dns::{DnsLookup, MicroDns},
     dns_records::Expected,
@@ -661,8 +662,6 @@ pub(crate) enum Sheet {
     Drive(crate::ws_drive::DriveSheet),
     /// The upgrade of the mail server: the look, the list, what changes, the steps, the end.
     Upgrade(crate::ws_upgrade_sheets::UpSheet),
-    /// The move of the DNS of a domain to Cloudflare: every page of it.
-    Move(crate::ws_move_dns_sheets::MoveSheet),
     /// The confirmation of a purchase ("Get a domain").
     Buy(crate::ws_buy::BuySheet),
     /// A form or a question of the stores of secrets (the Stores tab of the Runners section).
@@ -860,14 +859,10 @@ pub(crate) struct Ws {
     pub(crate) notice: Option<Words>,
     /// How many apps have an update waiting (the manager's table).
     pub(crate) updates_ready: usize,
-    /// The onboarding is on its pages (before the frame).
-    pub(crate) onboarding_open: bool,
     /// Whether that key is being made now.
     pub(crate) key_work: crate::ws_servers::KeyWork,
-    /// "Advanced" of that key.
-    pub(crate) key_more: crate::ws_servers::KeyMore,
-    /// The parts of the pages that are open ("Show details").
-    pub(crate) unfolded: std::collections::BTreeSet<crate::ws_look::Part>,
+    /// The parts of the pages that were opened ("Advanced").
+    pub(crate) unfolded: BTreeSet<crate::ws_look::Part>,
     /// Which areas the sidebar lists.
     pub(crate) listed: crate::ws_shown::Listed,
     /// What is ticked in the question of a new account, until "Next" is pressed.
@@ -876,7 +871,7 @@ pub(crate) struct Ws {
     pub(crate) flows: crate::ws_flow::Flows,
     /// The way to something that a half done thing needs.
     pub(crate) errand: Option<crate::ws_half::Errand>,
-    pub(crate) onboard: crate::ws_onboard::Transient,
+    pub(crate) onboard: crate::ws_email::Transient,
     /// What the people sections have open and what their forms hold.
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
     /// What the Runners section has open.
@@ -982,38 +977,14 @@ impl Ws {
             Sheet::Recovery => crate::ws_recovery::closed(self),
             Sheet::ForgetAccount => crate::ws_accounts::closed(self),
             Sheet::Team(_) => crate::ws_team::closed(self),
-            // the form of a new server does not start with what was typed for another one
-            Sheet::ChangeServer { .. } => {
+            // the form of a new server does not start with what was typed for another one, or at the last try
+            Sheet::AddServer | Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
                     draft.clear();
                 }
             }
             _ => {}
         }
-    }
-
-    /// What is typed about the server of the first setup goes into the workspace with every save: closing the app loses no answer, and no
-    /// second key is made for a server that has the first one already.
-    fn keep_typed_server(&mut self) {
-        let typed = TypedServer::of(&self.drafts.server_name, &self.drafts.server_host, &self.drafts.server_port, &self.drafts.server_user, self.pending_key.clone());
-        let setup = &mut self.workspace.onboarding;
-        if setup.resume_page().is_none() || setup.server.is_some() {
-            setup.typed = TypedServer::default();
-        } else if !typed.is_empty() {
-            // the fields are empty after a sign-out: then what was kept stays
-            setup.typed = typed;
-        }
-    }
-
-    /// Back in the first setup: the fields have what was typed before the app was closed or somebody signed out.
-    pub(crate) fn bring_typed_server(&mut self) {
-        let here = !self.drafts.server_name.is_empty() || !self.drafts.server_host.is_empty() || self.pending_key.is_some();
-        if here || self.workspace.onboarding.typed.is_empty() {
-            return;
-        }
-        let typed = self.workspace.onboarding.typed.clone();
-        (self.drafts.server_name, self.drafts.server_host, self.drafts.server_port, self.drafts.server_user) = (typed.name, typed.host, typed.port, typed.user);
-        self.pending_key = typed.key;
     }
 
     /// The save to start now: one at a time, always of the newest state. `None` while one runs (the next one starts with its
@@ -1029,7 +1000,6 @@ impl Ws {
         self.saving = true;
         self.save_again = false;
         crate::ws_half::settle(self);
-        self.keep_typed_server();
         let team = match (&self.team.file, self.team.on_disk) {
             (Some(file), _) => TeamSave::Write(Box::new(file.clone())),
             (None, OnDisk::GivenUp) => TeamSave::Forget,
@@ -1178,7 +1148,7 @@ impl Ws {
     }
 
     /// A window on `workspace`: always opens on the Overview inside the main frame; unfinished
-    /// onboarding is started or continued from the Overview's setup card rather than auto-launching.
+    /// setup of the email is begun or continued from the Overview, never by itself.
     ///
     /// It has no sign-in: the samples, the pictures and the tests. One without an administrator is one that was just made. A run for users is
     /// made by [`Ws::open`], which asks for the sign-in.
@@ -1196,13 +1166,11 @@ impl Ws {
             turn: 0,
             dir,
             waiting: Vec::new(),
-            onboarding_open: false,
             key_work: crate::ws_servers::KeyWork::default(),
-            key_more: crate::ws_servers::KeyMore::default(),
-            unfolded: std::collections::BTreeSet::new(),
+            unfolded: BTreeSet::new(),
             listed: crate::ws_shown::Listed::default(),
             wanting: Wants::default(),
-            flows: crate::ws_flow::Flows::default(),
+            flows: crate::ws_flow::Flows::of(&workspace),
             errand: None,
             workspace,
             limits,
@@ -1241,7 +1209,7 @@ impl Ws {
             holds: false,
             notice: None,
             updates_ready: 0,
-            onboard: crate::ws_onboard::Transient::default(),
+            onboard: crate::ws_email::Transient::default(),
             groups_ui: crate::ws_groups::GroupsUi::default(),
             runners_ui: crate::ws_runners::RunnersUi::default(),
             pages_ui: crate::ws_pages::PagesUi::default(),
@@ -1343,7 +1311,6 @@ impl Ws {
         self.newsite_ui.closed();
         // the token and the records of a domain are in memory only while its page is open
         self.zone_ui.forget();
-        self.onboarding_open = false;
         // a flow stays begun, and the Overview goes on with it
         self.flows.hide();
         // the next person is somebody else again until it is said
@@ -1367,7 +1334,7 @@ impl Ws {
     /// Whether the page that is open waits for the person to read the saved keys: its first look needs the
     /// keyring, and the gate is closed. The frame shows a line with the button then.
     pub(crate) fn waits_for_keys(&self) -> bool {
-        if self.services.keys_ready() || self.onboarding_open {
+        if self.services.keys_ready() {
             return false;
         }
         match (self.section, self.view()) {

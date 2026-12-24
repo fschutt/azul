@@ -1,6 +1,6 @@
 //! "Let Cloudflare look after the DNS" for a domain that is bought somewhere else (design 9.6): the
-//! card on the names page of the domain, and the sheet over it. This file is the state of the move
-//! and what its buttons do. The sheet is `ws_move_dns_sheets`. The steps themselves are
+//! card on the names page of the domain, and the flow it begins. This file is the state of the move
+//! and what its buttons do. The pages are in `ws_move_dns_ui`. The steps themselves are
 //! `azworkspace_core::move_dns`; the world they talk to is `ws_move_fakes`.
 //!
 //! **What the buttons never do.**
@@ -34,10 +34,10 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Services, Sheet, Ws},
+    ws::{Services, Ws},
     ws_actions::{work, Act, Effect},
+    ws_flow::Flow,
     ws_jobs::{Next, WsJob},
-    ws_move_dns_sheets::MoveSheet,
     ws_sign_out::Kind,
 };
 
@@ -47,7 +47,7 @@ pub(crate) const KEY_ENTRY: &str = "azworkspace.cloudflare.token";
 /// The longest a key may be: Cloudflare's are 40 characters.
 const KEY_MAX: usize = 256;
 
-/// The most rows of the table the sheet draws. The rest is counted, never silently dropped.
+/// The most rows of the table a page draws. The rest is counted, never silently dropped.
 pub(crate) const ROWS_SHOWN: usize = 40;
 
 /// The key being typed. It prints as `***`, never as its text.
@@ -76,7 +76,7 @@ fn secret_of(text: &str) -> Result<Secret, Words> {
     Ok(Secret::new(text))
 }
 
-/// The page of the sheet.
+/// The page of the flow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Phase {
     #[default]
@@ -258,10 +258,10 @@ impl MoveUi {
     }
 }
 
-/// The buttons of the card and the sheet.
+/// The buttons of the card and the flow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MoveAct {
-    /// The sheet opens for this domain; what was saved is read.
+    /// The flow opens for this domain; what was saved is read.
     Open(String),
     Close,
     /// The key is checked, the zone is made, the old lines are read.
@@ -557,11 +557,11 @@ fn job_of(ws: &Ws, build: impl FnOnce(Box<MoveSession>, Services, std::path::Pat
     Some(WsJob::Move(Box::new(build(Box::new(session), ws.services.clone(), ws.dir.clone()))))
 }
 
-/// The answers of the jobs, put into the state. What did not go well is told in the window when the sheet is closed.
+/// The answers of the jobs, put into the state. What did not go well is told in the window while another page is shown.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let before = ws.mover.problem.clone();
     let next = put_in(ws, answer);
-    let is_open = matches!(ws.sheet, crate::ws::Sheet::Move(_));
+    let is_open = ws.flows.shown() == Some(Flow::MoveDns);
     if let Some(why) = ws.mover.problem.clone().filter(|why| !is_open && before.as_ref() != Some(why)) {
         note_apart(ws, Err(why));
     }
@@ -751,7 +751,10 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
 pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
     match act {
         MoveAct::Open(domain) => open(ws, &domain, out),
-        MoveAct::Close => ws.sheet = Sheet::None,
+        MoveAct::Close => {
+            leave(ws);
+            ws.flows.end(Flow::MoveDns);
+        }
         MoveAct::Start => start(ws, None, out),
         MoveAct::Pick(index) => {
             if ws.mover.phase == Phase::Accounts {
@@ -827,11 +830,17 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
     }
 }
 
-/// The sheet opens for `domain` and what was saved is read.
+/// What was typed goes with the flow. Where the move stands is saved, and the domain says so.
+pub(crate) fn leave(ws: &mut Ws) {
+    ws.drafts.move_key = KeyDraft::default();
+    ws.drafts.move_file.clear();
+}
+
+/// The flow opens for `domain` and what was saved is read.
 fn open(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
     if ws.mover.domain == domain && ws.mover.phase != Phase::Idle {
         // this move is open already (or its work runs): its page is shown, nothing is read again
-        ws.sheet = Sheet::Move(MoveSheet::Run);
+        ws.flows.open(Flow::MoveDns);
         return;
     }
     if ws.workspace.domain(domain).is_none() {
@@ -840,7 +849,7 @@ fn open(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
     }
     let known = std::mem::take(&mut ws.mover.known);
     ws.mover = MoveUi { domain: domain.to_string(), phase: Phase::Opening, known, ..MoveUi::default() };
-    ws.sheet = Sheet::Move(MoveSheet::Run);
+    ws.flows.open(Flow::MoveDns);
     let job = WsJob::Move(Box::new(Job::Open { domain: domain.to_string(), dir: ws.dir.clone(), services: ws.services.clone() }));
     work(ws, "azworkspace-move-busy-open", job, out);
 }

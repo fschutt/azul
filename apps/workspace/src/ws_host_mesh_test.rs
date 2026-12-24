@@ -267,7 +267,7 @@ fn the_timer_looks_while_there_is_a_mesh_and_never_in_a_sample() {
     let mut ws = window();
     assert_eq!(due(&ws, 1_000), None, "a sample run never looks by itself");
     ws.services.sample_dns = None;
-    ws.onboarding_open = false;
+    ws.flows.hide();
     ws.mesh_ui.looked_at = 0;
     assert_eq!(due(&ws, 1_000), Some(MeshAct::Look));
     ws.mesh_ui.looked_at = 1_000 - LOOK_EVERY_SECS + 1;

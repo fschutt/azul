@@ -24,7 +24,7 @@ use azul_appkit::{
 use azworkspace_core::{checks::Level, words::Words};
 
 use crate::{
-    ws::Field,
+    ws::{Field, Ws},
     ws_actions::{self, Act, PathKind},
     ws_lines::{Kind, Line},
 };
@@ -343,6 +343,8 @@ pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
 pub(crate) enum Part {
     /// What stands behind the large cards of the Overview: the counts and the technical points.
     Overview,
+    /// The companies that keep the DNS of a domain.
+    Companies,
 }
 
 impl Part {
@@ -350,6 +352,7 @@ impl Part {
     const fn words(self) -> (&'static str, &'static str) {
         match self {
             Part::Overview => ("azworkspace-show-details", "azworkspace-hide-details"),
+            Part::Companies => ("azworkspace-advanced-open", "azworkspace-advanced-close"),
         }
     }
 }

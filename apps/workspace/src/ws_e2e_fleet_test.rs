@@ -121,46 +121,22 @@ fn a_question_that_was_left_comes_back_with_check_now() {
 }
 
 #[test]
-fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
-    let (_dir, mut ws) = empty();
-    press(&mut ws, Act::Resume);
-    let page = |ws: &Ws| ws.workspace.onboarding.page;
-    use azworkspace_core::admin_model::{Goal, Page};
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::Choose(Goal::Mail));
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::SkipStorage);
-    // the web address has scenes of its own; the person may come from the rail
-    ws.workspace.onboarding.page = Page::Server;
-    type_in(&mut ws, Field::ServerHost, "203.0.113.7");
-    press(&mut ws, Act::Next);
-    assert_eq!((page(&ws), ws.notice.is_none()), (Page::Key, true), "the port and the user of most servers need not be typed");
-    assert!(ws.pending_key.is_some() && ws.sheet == Sheet::None, "the key is made when the page opens, with no form over it");
-    press(&mut ws, Act::Next);
-    assert_eq!(page(&ws), Page::Fingerprint);
-    confirm(&mut ws);
-    assert_eq!(page(&ws), Page::HostCheck);
-}
-
-#[test]
-fn a_wrong_address_in_the_setup_is_corrected_with_back() {
-    let (_dir, mut ws) = empty();
+fn the_email_goes_from_the_domain_over_a_new_server_to_the_install() {
     use azworkspace_core::admin_model::Page;
-    press(&mut ws, Act::Resume);
-    ws.workspace.onboarding.page = Page::Server;
-    type_in(&mut ws, Field::ServerHost, "203.0.113.99");
+    let (_dir, mut ws) = empty();
+    press(&mut ws, Act::Start(crate::ws_guide::Step::Email));
+    type_in(&mut ws, Field::Domain, "example.org");
     press(&mut ws, Act::Next);
-    press(&mut ws, Act::Next);
-    let first = ws.workspace.onboarding.server.clone().unwrap();
-    press(&mut ws, Act::Back);
-    press(&mut ws, Act::Back);
+    assert!(crate::ws_email::shows(&ws, Page::Server));
+    press(&mut ws, Act::AddServerSheet);
+    assert!(ws.pending_key.is_some(), "the key is made when the form opens");
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
+    press(&mut ws, Act::SubmitServer);
+    assert!(ws.notice.is_none(), "the port and the user of most servers need not be typed: {:?}", ws.notice);
+    confirm(&mut ws);
+    assert!(crate::ws_email::shows(&ws, Page::Server), "the look at the server is on this page");
     press(&mut ws, Act::Next);
-    press(&mut ws, Act::Next);
-    let second = ws.workspace.onboarding.server.clone().unwrap();
-    assert_ne!(first, second);
-    assert_eq!(ws.workspace.servers.iter().map(|s| s.host.as_str()).collect::<Vec<_>>(), ["203.0.113.7"]);
-    assert!(ws.workspace.servers[0].key.is_some(), "the key that was made is kept");
+    assert!(crate::ws_email::shows(&ws, Page::Install));
 }
 
 #[test]
