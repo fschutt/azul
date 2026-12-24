@@ -34,12 +34,15 @@ pub(crate) enum View {
     Order,
     Domains,
     Names,
+    /// The page of the area Mail: how it stands, and what is left of its setup.
+    Mail,
     Mailboxes,
-    Setup,
     Health,
     Sync,
     Sending,
     Reputation,
+    /// The page of the area Updates.
+    Updates,
     Apps,
     Channel,
     /// The servers of every network with the versions they run: the last tab of the Updates section.
@@ -105,7 +108,7 @@ pub(crate) struct SectionDef {
 /// How many sections the sidebar has.
 pub(crate) const SECTION_COUNT: usize = 10;
 
-/// The sections, in the order of the sidebar.
+/// The sections, in the order of the sidebar: the order in which one sets things up. A domain comes first, then the mail, then the rest.
 pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
     SectionDef {
         section: Section::Overview,
@@ -115,39 +118,18 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Overview, View::Graphs, View::Alerts],
     },
     SectionDef {
-        section: Section::Servers,
-        name: "azworkspace-section-servers",
-        icon: "dns",
-        id: "workspace-nav-servers",
-        views: &[View::Servers, View::Versions, View::Keys, View::Activity, View::Order, View::Graphs],
-    },
-    SectionDef {
         section: Section::Domains,
         name: "azworkspace-section-domains",
         icon: "language",
         id: "workspace-nav-domains",
-        views: &[View::Domains, View::Names, View::Graphs],
+        views: &[View::Domains, View::Names],
     },
     SectionDef {
         section: Section::Mail,
         name: "azworkspace-section-mail",
         icon: "mail",
         id: "workspace-nav-mail",
-        views: &[View::Mailboxes, View::Setup, View::Health, View::Sync, View::Sending, View::Reputation, View::Graphs],
-    },
-    SectionDef {
-        section: Section::People,
-        name: "azworkspace-section-people",
-        icon: "group",
-        id: "workspace-nav-people",
-        views: &[View::People, View::Groups, View::Permissions],
-    },
-    SectionDef {
-        section: Section::Runners,
-        name: "azworkspace-section-runners",
-        icon: "memory",
-        id: "workspace-nav-runners",
-        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Stores, View::Times, View::CiJobs],
+        views: &[View::Mail, View::Mailboxes, View::Health, View::Sync, View::Sending, View::Reputation],
     },
     SectionDef {
         section: Section::Pages,
@@ -157,6 +139,13 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys],
     },
     SectionDef {
+        section: Section::People,
+        name: "azworkspace-section-people",
+        icon: "group",
+        id: "workspace-nav-people",
+        views: &[View::People, View::Groups, View::Permissions],
+    },
+    SectionDef {
         section: Section::Databases,
         name: "azworkspace-section-databases",
         icon: "storage",
@@ -164,11 +153,25 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Databases],
     },
     SectionDef {
+        section: Section::Servers,
+        name: "azworkspace-section-servers",
+        icon: "dns",
+        id: "workspace-nav-servers",
+        views: &[View::Servers, View::Versions, View::Keys, View::Activity, View::Order],
+    },
+    SectionDef {
+        section: Section::Runners,
+        name: "azworkspace-section-runners",
+        icon: "memory",
+        id: "workspace-nav-runners",
+        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Stores, View::Times, View::CiJobs],
+    },
+    SectionDef {
         section: Section::Updates,
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
         id: "workspace-nav-updates",
-        views: &[View::Fleet, View::Apps, View::Channel],
+        views: &[View::Updates, View::Apps, View::Channel, View::Fleet],
     },
     SectionDef {
         section: Section::Settings,
@@ -279,8 +282,8 @@ impl View {
             View::Activity => BUILDER,
             View::Domains => For::Everybody,
             View::Names => BUILDER,
+            View::Mail => For::Everybody,
             View::Mailboxes => For::Everybody,
-            View::Setup => BUILDER,
             View::Health => BUILDER,
             View::Sync => BUILDER,
             View::Sending => BUILDER,
@@ -307,6 +310,7 @@ impl View {
             View::SiteChanges => EXPERIENCED,
             View::SiteKeys => BUILDER,
             View::Databases => For::Everybody,
+            View::Updates => For::Everybody,
             View::Fleet => BUILDER,
             View::Apps => For::Everybody,
             View::Channel => EXPERIENCED,
@@ -329,8 +333,10 @@ impl View {
             View::Order => "azworkspace-vmp-tab",
             View::Domains => "azworkspace-view-domains",
             View::Names => "azworkspace-view-names",
+            // the page of an area has the name of the area: the row of the area stands for it
+            View::Mail => "azworkspace-section-mail",
+            View::Updates => "azworkspace-section-updates",
             View::Mailboxes => "azworkspace-view-mailboxes",
-            View::Setup => "azworkspace-view-setup",
             View::Health => "azworkspace-view-health",
             View::Sync => "azworkspace-view-sync",
             View::Sending => "azworkspace-view-sending",
@@ -384,7 +390,7 @@ pub(crate) fn level_glyph(level: Level) -> Option<(&'static str, &'static str)> 
 /// `say` the words of a key.
 ///
 /// A section's first view under the section's own name ("Servers" in Servers) has no row: the section's row stands for it.
-/// A first view of another name ("Mailboxes" in Mail) has one, so that every name a person looks for is in the list.
+/// A first view of another name ("Storage" in Settings) has one, so that every name a person looks for is in the list.
 pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> Vec<View>, say: impl Fn(&str) -> String) -> Vec<Page> {
     SECTIONS
         .iter()

@@ -40,9 +40,9 @@ fn sections(ws: &Ws) -> Vec<&'static str> {
 #[test]
 fn an_empty_workspace_lists_what_fits_the_person() {
     assert_eq!(sections(&new_one(Who::NotSaid)), ["overview", "updates", "settings"]);
-    assert_eq!(sections(&new_one(Who::Business)), ["overview", "domains", "mail", "people", "pages", "updates", "settings"]);
+    assert_eq!(sections(&new_one(Who::Business)), ["overview", "domains", "mail", "pages", "people", "updates", "settings"]);
     assert_eq!(sections(&new_one(Who::Team)), ["overview", "mail", "people", "updates", "settings"]);
-    assert_eq!(sections(&new_one(Who::Builder)), ["overview", "servers", "domains", "runners", "pages", "databases", "updates", "settings"]);
+    assert_eq!(sections(&new_one(Who::Builder)), ["overview", "domains", "pages", "databases", "servers", "runners", "updates", "settings"]);
     assert_eq!(sections(&new_one(Who::Experienced)).len(), SECTION_COUNT);
 }
 
@@ -120,7 +120,7 @@ fn show_all_lists_everything_until_it_is_pressed_again() {
 fn the_row_of_a_section_opens_the_first_view_that_is_listed() {
     let ws = new_one(Who::Business);
     let first = |section: Section| ws.views_of(section)[first_view(&ws, section)];
-    assert_eq!((first(Section::Settings), first(Section::Updates), first(Section::Mail)), (View::Services, View::Apps, View::Mailboxes));
+    assert_eq!((first(Section::Settings), first(Section::Updates), first(Section::Mail)), (View::Services, View::Updates, View::Mail));
     let ws = new_one(Who::Experienced);
     assert_eq!(first_view(&ws, Section::Settings), 0);
 }

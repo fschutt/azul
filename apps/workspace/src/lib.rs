@@ -39,6 +39,7 @@ mod wizard;
 mod ws;
 mod ws_actions;
 mod ws_alerts;
+mod ws_area;
 mod ws_backends;
 mod ws_certificate;
 mod ws_buy;

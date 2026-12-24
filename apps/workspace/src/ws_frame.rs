@@ -254,7 +254,7 @@ fn place(ws: &Ws) -> String {
             .as_deref()
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
-        (section, View::Mailboxes | View::Servers | View::Domains | View::Fleet | View::Storage) => t(section.def().name),
+        (section, View::Mail | View::Servers | View::Domains | View::Updates | View::Storage) => t(section.def().name),
         (_, view) => t(view.name()),
     }
 }
@@ -318,7 +318,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Servers | View::Keys | View::Activity => crate::ws_servers::page(m, app, lines),
         View::Versions => crate::ws_versions::page(m, app),
         View::Domains | View::Names => crate::ws_domains::page(m, app, lines),
-        View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),
+        View::Mail | View::Mailboxes | View::Health => crate::ws_mail::page(m, app, lines),
         View::Sync => crate::ws_sync::page(m, app),
         View::Sending => crate::ws_mail_sending::page(m, app),
         View::Order => crate::ws_vm_page::page(m, app),
@@ -334,6 +334,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Requests => crate::ws_host_requests::page(&m.ws, app),
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Fleet => crate::ws_host_fleet::page(m, app),
+        View::Updates => crate::ws_area::updates(m, app, lines),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),

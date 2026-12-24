@@ -30,18 +30,18 @@ pub(crate) enum Step {
     Database,
 }
 
-/// Every thing to do, in the order in which an experienced person is offered them.
-pub(crate) static STEPS: [Step; 9] = [Step::Website, Step::Email, Step::Files, Step::People, Step::Join, Step::Ci, Step::Server, Step::Domain, Step::Database];
+/// Every thing to do, in the order of the sidebar.
+pub(crate) static STEPS: [Step; 9] = [Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Join, Step::Database, Step::Server, Step::Ci];
 
 /// What `who` is offered, the most wanted first.
 pub(crate) const fn offered(who: Who) -> &'static [Step] {
     match who {
         // the question stands in the place of the offers
         Who::NotSaid => &[],
-        Who::Business => &[Step::Website, Step::Email, Step::People, Step::Files],
+        Who::Business => &[Step::Website, Step::Email, Step::Files, Step::People],
         Who::Team => &[Step::People, Step::Files, Step::Email, Step::Join],
-        Who::Builder => &[Step::Website, Step::Ci, Step::Database, Step::Server],
-        Who::Experienced => &[Step::Website, Step::Email, Step::Ci, Step::Files, Step::People, Step::Server, Step::Domain, Step::Database],
+        Who::Builder => &[Step::Website, Step::Database, Step::Server, Step::Ci],
+        Who::Experienced => &[Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Database, Step::Server, Step::Ci],
     }
 }
 
@@ -125,7 +125,7 @@ impl Step {
     pub(crate) const fn place(self) -> (Section, View) {
         match self {
             Step::Website => (Section::Pages, View::Pages),
-            Step::Email => (Section::Mail, View::Mailboxes),
+            Step::Email => (Section::Mail, View::Mail),
             Step::Files => (Section::People, View::Groups),
             Step::People | Step::Join => (Section::People, View::People),
             Step::Ci => (Section::Runners, View::CiJobs),

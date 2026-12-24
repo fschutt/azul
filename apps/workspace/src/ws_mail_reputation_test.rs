@@ -468,12 +468,12 @@ fn the_button_is_off_while_work_runs() {
 }
 
 #[test]
-fn the_tab_follows_sending_and_comes_before_the_graphs_and_a_sheet_is_not_involved() {
+fn the_tab_follows_sending_and_a_sheet_is_not_involved() {
     use crate::ws_nav::{Section, View};
     let views = Section::Mail.views();
     let at = |view: View| views.iter().position(|v| *v == view);
     assert_eq!(at(View::Reputation), at(View::Sending).map(|i| i + 1));
-    assert_eq!(views.last(), Some(&View::Graphs));
+    assert_eq!(views.last(), Some(&View::Reputation));
     let (ws, _) = window_at(IP_GOOD);
     assert!(matches!(ws.sheet, Sheet::None));
 }
