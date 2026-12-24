@@ -369,21 +369,82 @@ pub enum Mailbox {
     Failed(Words),
 }
 
+/// The domain of a mail address. An address can be written down before there is one ([`crate::half`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "Option<String>", into = "Option<String>")]
+pub enum MailDomain {
+    /// Nobody said which one: the only domain of the workspace is taken by itself, of several a person picks one.
+    NotChosen,
+    /// This one. It need not be in the list of the workspace: then the address waits for it.
+    Of(String),
+}
+
+impl MailDomain {
+    /// The name, once there is one.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            MailDomain::NotChosen => None,
+            MailDomain::Of(name) => Some(name),
+        }
+    }
+
+    /// What somebody typed as an address, taken apart: `anna` has no domain yet, `anna@example.org` names it.
+    #[must_use]
+    pub fn typed(text: &str) -> (&str, MailDomain) {
+        match text.trim().split_once('@') {
+            Some((local, domain)) => (local, MailDomain::from(domain)),
+            None => (text.trim(), MailDomain::NotChosen),
+        }
+    }
+}
+
+impl From<Option<String>> for MailDomain {
+    fn from(name: Option<String>) -> MailDomain {
+        name.map_or(MailDomain::NotChosen, |name| MailDomain::from(name.as_str()))
+    }
+}
+
+impl From<MailDomain> for Option<String> {
+    fn from(domain: MailDomain) -> Option<String> {
+        domain.name().map(str::to_string)
+    }
+}
+
+/// The text of a field: an empty one names none.
+impl From<&str> for MailDomain {
+    fn from(name: &str) -> MailDomain {
+        if name.trim().is_empty() { MailDomain::NotChosen } else { MailDomain::Of(name.trim().to_string()) }
+    }
+}
+
+impl From<&String> for MailDomain {
+    fn from(name: &String) -> MailDomain {
+        MailDomain::from(name.as_str())
+    }
+}
+
 /// The mail address a person has, and whether its mailbox is there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonMail {
     /// The part of the address before the `@`.
     pub local_part: String,
     /// The domain of the address.
-    pub domain: String,
+    pub domain: MailDomain,
     pub mailbox: Mailbox,
 }
 
 impl PersonMail {
-    /// `anna@example.org`.
+    /// `anna@example.org`. `None`: its domain is not chosen yet, and there is no address without one.
     #[must_use]
-    pub fn address(&self) -> String {
-        format!("{}@{}", self.local_part, self.domain)
+    pub fn address(&self) -> Option<String> {
+        self.domain.name().map(|domain| format!("{}@{domain}", self.local_part))
+    }
+
+    /// Whether the address is at the domain `name`.
+    #[must_use]
+    pub fn is_at(&self, name: &str) -> bool {
+        self.domain.name().is_some_and(|domain| domain.eq_ignore_ascii_case(name))
     }
 }
 
@@ -426,10 +487,10 @@ pub struct Person {
 }
 
 impl Person {
-    /// The mail address, for a person who has one.
+    /// The mail address, for a person who has a whole one.
     #[must_use]
     pub fn address(&self) -> Option<String> {
-        self.mail.as_ref().map(PersonMail::address)
+        self.mail.as_ref().and_then(PersonMail::address)
     }
 
     /// The person as this workspace and the systems outside name them.
@@ -897,13 +958,17 @@ impl Workspace {
         }
     }
 
-    /// Takes a server away. The domains that used it as their mail server lose it.
+    /// Takes a server away. The domains that used it as their mail server lose it, and the DNS records that named it; the mailboxes that were
+    /// made on it are to be made again where the mail goes next.
     pub fn remove_server(&mut self, id: &str) -> bool {
         let before = self.servers.len();
         self.servers.retain(|s| s.id != id);
-        for domain in &mut self.domains {
-            if domain.mail_server.as_deref() == Some(id) {
-                domain.mail_server = None;
+        for domain in self.domains.iter_mut().filter(|domain| domain.mail_server.as_deref() == Some(id)) {
+            (domain.mail_server, domain.checked_at) = (None, 0);
+            domain.dkim.clear();
+            domain.records.clear();
+            for mail in self.people.iter_mut().filter_map(|person| person.mail.as_mut()).filter(|mail| mail.is_at(&domain.name)) {
+                mail.mailbox = Mailbox::No;
             }
         }
         if self.onboarding.server.as_deref() == Some(id) {
@@ -934,17 +999,14 @@ impl Workspace {
         Ok(Added { id: name, notes: Vec::new() })
     }
 
-    /// Takes a domain out of the list. Nothing changes at its registrar and in its DNS.
+    /// Takes a domain out of the list. Nothing changes at its registrar and in its DNS. Whoever has an address there keeps it, and the address
+    /// waits for the domain ([`crate::half`]).
     ///
     /// # Errors
     ///
-    /// The domain is not there, or people have their address there (`azworkspace-model-domain-people`).
+    /// The domain is not there.
     pub fn remove_domain(&mut self, name: &str) -> Outcome<()> {
         let at = self.domains.iter().position(|d| d.name.eq_ignore_ascii_case(name)).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", name))?;
-        let people = self.people.iter().filter_map(|p| p.mail.as_ref()).filter(|mail| mail.domain.eq_ignore_ascii_case(name)).count();
-        if people > 0 {
-            return Err(Words::new("azworkspace-model-domain-people").arg("name", name).arg("count", people));
-        }
         self.domains.remove(at);
         if self.onboarding.domain.eq_ignore_ascii_case(name) {
             self.onboarding.domain.clear();
@@ -1026,7 +1088,7 @@ impl Workspace {
     /// # Errors
     ///
     /// As [`Workspace::add_person`] and [`Workspace::give_mail`]; nothing is added then.
-    pub fn add_person_with_mail(&mut self, name: &str, local_part: &str, domain: &str, role: Role, limits: &Limits) -> Outcome<Added> {
+    pub fn add_person_with_mail(&mut self, name: &str, local_part: &str, domain: impl Into<MailDomain>, role: Role, limits: &Limits) -> Outcome<Added> {
         let mail = self.free_mail(None, local_part, domain, limits)?;
         let name = if name.trim().is_empty() { mail.local_part.as_str() } else { name };
         let added = self.add_person(name, role, limits)?;
@@ -1036,14 +1098,15 @@ impl Workspace {
         Ok(added)
     }
 
-    /// Gives a person a mail address, or another one as long as no mailbox was made for the first. The mailbox is still to be made.
+    /// Gives a person a mail address, or another one as long as no mailbox was made for the first. The mailbox is still to be made. The domain
+    /// may be missing, or not be in the list yet: the address waits for it ([`crate::half`]).
     ///
     /// # Errors
     ///
-    /// The part before the `@` is empty, too long or has characters an address does not, the domain is not one of the workspace's, the address
+    /// The part before the `@` is empty, too long or has characters an address does not, the domain is no name of a domain, the address
     /// is taken (`azworkspace-model-person-exists`) or not free yet ([`Workspace::address_held`]), the person has a mailbox
     /// (`azworkspace-model-has-mailbox`), or there is no such person.
-    pub fn give_mail(&mut self, person: &str, local_part: &str, domain: &str, limits: &Limits) -> Outcome<()> {
+    pub fn give_mail(&mut self, person: &str, local_part: &str, domain: impl Into<MailDomain>, limits: &Limits) -> Outcome<()> {
         let at = self.at(person)?;
         if self.people[at].has_mailbox() {
             return Err(Words::new("azworkspace-model-has-mailbox").arg("name", &self.people[at].name));
@@ -1054,17 +1117,24 @@ impl Workspace {
     }
 
     /// The address `local_part@domain` for the person at `whose`, when nobody else has it.
-    fn free_mail(&self, whose: Option<usize>, local_part: &str, domain: &str, limits: &Limits) -> Outcome<PersonMail> {
+    pub(crate) fn free_mail(&self, whose: Option<usize>, local_part: &str, domain: impl Into<MailDomain>, limits: &Limits) -> Outcome<PersonMail> {
         let local = local_part.trim().to_ascii_lowercase();
         if !is_local_part(&local, limits) {
             return Err(Words::new("azworkspace-model-local-part").arg("max", limits.local_part_chars));
         }
-        let domain = normalize_name(domain, limits)?;
-        if self.domain(&domain).is_none() {
-            return Err(Words::new("azworkspace-model-unknown").arg("what", &domain));
-        }
+        let domain = match domain.into() {
+            MailDomain::NotChosen => MailDomain::NotChosen,
+            MailDomain::Of(name) => {
+                let name = normalize_name(&name, limits)?;
+                if !name.contains('.') {
+                    return Err(Words::new("azworkspace-dc-no-zone").arg("name", &name));
+                }
+                MailDomain::Of(name)
+            }
+        };
         let mail = PersonMail { local_part: local, domain, mailbox: Mailbox::No };
-        let address = mail.address();
+        // two people who wait for a domain with the same first part have no address in common yet
+        let Some(address) = mail.address() else { return Ok(mail) };
         if self.people.iter().enumerate().any(|(at, person)| Some(at) != whose && person.who().is(&address)) {
             return Err(Words::new("azworkspace-model-person-exists").arg("address", address));
         }

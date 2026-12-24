@@ -169,15 +169,15 @@ fn a_person_gets_an_address_a_role_and_no_mailbox_yet() {
 }
 
 #[test]
-fn an_address_with_a_bad_local_part_a_foreign_domain_or_a_repeat_is_refused() {
+fn an_address_with_a_bad_local_part_a_bad_domain_or_a_repeat_is_refused() {
     let mut workspace = workspace_with_domain();
     let limits = Limits::default();
     for bad in ["", "a b", "a@b", ".a", "a.", "a..b", "ä", &"x".repeat(65)] {
         let error = workspace.add_person_with_mail("P", bad, "example.org", Role::Member, &limits).unwrap_err();
         assert_eq!(error.key, "azworkspace-model-local-part", "{bad:?}");
     }
-    let error = workspace.add_person_with_mail("P", "pat", "other.org", Role::Member, &limits).unwrap_err();
-    assert_eq!((error.key.as_str(), error.get("what")), ("azworkspace-model-unknown", Some("other.org")));
+    let error = workspace.add_person_with_mail("P", "pat", "not a domain", Role::Member, &limits).unwrap_err();
+    assert_eq!(error.key, "azworkspace-dns-name-invalid");
     workspace.add_person_with_mail("P", "pat", "example.org", Role::Member, &limits).unwrap();
     let repeat = workspace.add_person_with_mail("Q", "PAT", "example.org", Role::Member, &limits).unwrap_err();
     assert_eq!(repeat.key, "azworkspace-model-person-exists");
@@ -193,7 +193,8 @@ fn a_person_needs_no_domain_and_gets_an_address_later() {
     let ada = workspace.add_person("Ada", Role::Member, &limits).unwrap().id;
     let other = workspace.add_person("Ada", Role::Guest, &limits).unwrap().id;
     assert!(ada != other && !ada.contains('@') && workspace.person(&ada).unwrap().mail.is_none());
-    assert_eq!(workspace.give_mail(&ada, "ada", "example.org", &limits).unwrap_err().key, "azworkspace-model-unknown", "there is no domain yet");
+    workspace.give_mail(&ada, "ada", "", &limits).unwrap();
+    assert_eq!((workspace.person(&ada).unwrap().address(), workspace.person(&ada).unwrap().mail.is_some()), (None, true), "there is no domain yet");
     workspace.add_domain("example.org", &limits).unwrap();
     workspace.give_mail(&ada, "adda", "example.org", &limits).unwrap();
     workspace.give_mail(&ada, "ada", "example.org", &limits).unwrap();
@@ -201,7 +202,8 @@ fn a_person_needs_no_domain_and_gets_an_address_later() {
     workspace.people[0].mail.as_mut().unwrap().mailbox = Mailbox::Yes;
     assert_eq!(workspace.give_mail(&ada, "ada2", "example.org", &limits).unwrap_err().key, "azworkspace-model-has-mailbox");
     assert!(workspace.person(&ada).unwrap().is("Ada@Example.org") && !workspace.person(&other).unwrap().is(""));
-    assert_eq!(workspace.remove_domain("example.org").unwrap_err().key, "azworkspace-model-domain-people");
+    workspace.remove_domain("example.org").unwrap();
+    assert_eq!(workspace.person(&ada).unwrap().address().as_deref(), Some("ada@example.org"), "the address stays and waits for its domain");
 }
 
 /// A file of before the ids names people by the address: nobody falls out of a group by it.
