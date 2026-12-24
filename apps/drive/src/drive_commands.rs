@@ -7,8 +7,6 @@ use azul_appkit::commands::{self, CommandHost, Commands, Opened, Place};
 
 use crate::{
     actions::{self, Action},
-    add_flow::{self, AddEvent},
-    ui_add_drive::everywhere,
     ui_bridge::{self, BridgeAct},
     with_state, DriveState,
 };
@@ -23,8 +21,6 @@ use crate::{
 pub(crate) enum Act {
     /// What the ribbon and the menus do too.
     Window(Action),
-    /// A step of "Add drive".
-    Add(AddEvent),
     /// The bridge to other programs.
     Bridge(BridgeAct),
     /// A page with a recovery code: printed, or kept as a file.
@@ -53,7 +49,6 @@ impl CommandHost for DriveState {
     fn run(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> Update {
         match act {
             Act::Window(action) => with_state(app, info, |info, app, s| actions::run_action(info, app, s, action)),
-            Act::Add(event) => everywhere(with_state(app, info, |info, app, s| add_flow::event(info, app, s, event))),
             Act::Bridge(act) => with_state(app, info, |info, app, s| ui_bridge::chosen(info, app, s, act)),
             #[cfg(feature = "encryption")]
             Act::Paper(which, way) => recovery::hand_out(app, info, which, way),
@@ -86,6 +81,6 @@ pub(crate) fn with_sheet(panel: Dom, s: &DriveState, app: &RefAny) -> Dom {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "encryption"))]
 #[path = "drive_commands_test.rs"]
 mod drive_commands_test;

@@ -363,7 +363,7 @@ pub const UNLOCK_VIEW: AzString = AzString::from_const_str("__azdrive_unlock_vie
 pub const KEYS_GONE_VIEW: AzString = AzString::from_const_str("__azdrive_keys_gone_view");
 
 /// Cash by post: Add drive's "Pick up a paid drive with a claim code" (the first page's
-/// button, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
+/// tile, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
 /// buttons.
 pub const ADD_CHOICE_CLAIM: AzString = AzString::from_const_str("__azdrive_add_choice_claim");
 pub const ADD_CHOICE_OPERATORS: AzString = AzString::from_const_str("__azdrive_add_choice_operators");

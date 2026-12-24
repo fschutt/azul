@@ -1826,6 +1826,7 @@ azdrive-add-buy-detail = Azlin cloud storage from 100 GB - the first month is fr
 azdrive-add-connect-title = Connect data source
 azdrive-add-connect-detail = S3, WebDAV, FTP, Google Drive, Dropbox, GitHub, databases …
 azdrive-add-claim-button = Enter code
+azdrive-add-claim-detail = From another computer, or for a drive paid in cash
 azdrive-add-connection-info = Passwords, tokens and keys stay in the keychain of this computer.
 azdrive-add-country-info = The country decides about currency, price, taxes and payment methods. AzDrive saves it on this computer only.
 azdrive-add-every-file-info = Files are compressed and encrypted on this computer before they are uploaded. Only the compressed size counts: photos (JPEG) take about a fifth less, documents a fifth to two fifths less.

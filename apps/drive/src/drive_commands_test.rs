@@ -8,17 +8,7 @@ fn main_of(list: &Commands<Act>) -> &str {
     list.main_command().map_or("", |command| command.id.as_str())
 }
 
-/// The two rare ways to a drive are both there; Buy and Connect are the tiles above them.
-#[test]
-fn add_drive_has_its_rare_ways_behind_the_dots() {
-    let _words = crate::l10n::in_english();
-    let list = crate::ui_add_drive::other_ways();
-    assert_eq!(ids(&list), ["__azdrive_add_choice_claim", "__azdrive_add_choice_operators"]);
-    assert!(list.buttons().is_empty(), "nothing beside the dots");
-}
-
 /// A page with a code is kept in three ways, and the page of a contact's share has ids of its own.
-#[cfg(feature = "encryption")]
 #[test]
 fn a_recovery_page_is_kept_in_three_ways() {
     let _words = crate::l10n::in_english();
@@ -31,7 +21,6 @@ fn a_recovery_page_is_kept_in_three_ways() {
 }
 
 /// A contact makes a key, takes the share for it, then helps: the button follows, and all three stay.
-#[cfg(feature = "encryption")]
 #[test]
 fn a_contacts_button_is_the_next_door() {
     use crate::recovery_health::HeldShare;
