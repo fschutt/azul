@@ -443,14 +443,14 @@ PHP of the browser (libs/php-client/runtime/patches/0001-browser.patch). Ours.
  
  	PHP_STREAM_FROM_ZVAL(stream, res);
  
-@@ -1869,6 +1873,7 @@
- 			Z_PARAM_STRING(enclosure_str, enclosure_str_len)
- 			Z_PARAM_STRING(escape_str, escape_str_len)
- 		ZEND_PARSE_PARAMETERS_END();
-+	ZEND_LONG_FIT_SIZE(len);
+@@ -1910,6 +1914,7 @@
+ 			zend_argument_value_error(2, "must be between 0 and " ZEND_LONG_FMT, (ZEND_LONG_MAX - 1));
+ 			RETURN_THROWS();
+ 		}
++		ZEND_LONG_FIT_SIZE(len);
  
- 		if (delimiter_str != NULL) {
- 			/* Make sure that there is at least one character in string */
+ 		PHP_STREAM_FROM_ZVAL(stream, fd);
+ 	}
 --- a/ext/mbstring/mbstring.c
 +++ b/ext/mbstring/mbstring.c
 @@ -1638,6 +1638,7 @@
@@ -493,15 +493,15 @@ PHP of the browser (libs/php-client/runtime/patches/0001-browser.patch). Ours.
  
  	const mbfl_encoding *enc = php_mb_get_encoding(from_encoding, 4);
  	if (!enc) {
-@@ -2346,6 +2351,8 @@
- 		Z_PARAM_LONG_OR_NULL(len, len_is_null)
- 		Z_PARAM_STR_OR_NULL(encoding)
- 	ZEND_PARSE_PARAMETERS_END();
+@@ -2356,6 +2361,8 @@
+ 		zend_argument_value_error(3, "must be between " ZEND_LONG_FMT " and " ZEND_LONG_FMT, (ZEND_LONG_MIN + 1), ZEND_LONG_MAX);
+ 		RETURN_THROWS();
+ 	}
 +	ZEND_LONG_FIT_SIZE(from);
 +	ZEND_LONG_FIT_SIZE(len);
  
- 	if (from == ZEND_LONG_MIN) {
- 		zend_argument_value_error(2, "must be between " ZEND_LONG_FMT " and " ZEND_LONG_FMT, (ZEND_LONG_MIN + 1), ZEND_LONG_MAX);
+ 	const mbfl_encoding *enc = php_mb_get_encoding(encoding, 4);
+ 	if (!enc) {
 @@ -2409,6 +2416,8 @@
  		Z_PARAM_LONG_OR_NULL(len, len_is_null)
  		Z_PARAM_STR_OR_NULL(encoding)

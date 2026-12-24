@@ -2189,7 +2189,7 @@
         },
         {
           "file": "libs/azci-tools/php/patches/0002-long64.patch",
-          "sha384": "6a8bac9bd476465f183c4de6d3d9181758a3da2d01e7855119bd3213cc2c55751ad363f645a17e03e1057af27bab36b2",
+          "sha384": "77651d29b251ce6eaf6da50bc16db3ca078da1461cd4139130727cc2c24cb5304c0cd8067e7467cdab89e4c0d561e4fd",
           "upstream": null,
           "why": "An offset or a length over 4 GiB was cut to its lower half: str_repeat, substr and others worked with a wrong small number. It is refused now."
         },
@@ -2213,9 +2213,21 @@
         },
         {
           "file": "libs/azci-tools/php/patches/0006-stack-limit.patch",
-          "sha384": "b2e87ab591652d4f386bab9a1b1cdb971c84c53d36886f72cdb47cb811c3cb62c9d9a9eaa666d02c880ba40b23922160",
+          "sha384": "e82636d509cab8dbd59e67268c45160d61630056fa5f344ae002e80aa37ebf29eb0354b844daec12b08e7569e50cf93b",
           "upstream": null,
-          "why": "PHP's own check of the stack was off, so a deep recursion ended the process. It is an error of the script now, as on Linux."
+          "why": "PHP's own check of the stack was off, so a deep recursion ended the process. It is an error of the script now, as on Linux, also for a message to a SOAP server that is nested too deep."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0007-hard-limit.patch",
+          "sha384": "0382d0d2657f50d026e0c60ae4aefec7bd3016d89feaefc4a70adba9a95873bf134079eae000a025e6ded0160f8504a4",
+          "upstream": null,
+          "why": "PHP 8.3.38 ends its process when a script asks for more than twice its memory_limit, which is the site here. The request gets an error instead, and the site goes on."
+        },
+        {
+          "file": "libs/azci-tools/php/sodium/argon2-simd.patch",
+          "sha384": "bafa939d35b60f8f63cc20d09d6ee29b156265c5576b45d8e9ba807a946a27b75ee216b2b664aaef99502a50447c2b48",
+          "upstream": null,
+          "why": "libsodium 1.0.22 with the SIMD of WebAssembly made wrong Argon2 hashes: passwords stored by another PHP were refused."
         },
         {
           "file": "libs/azci-tools/php/magick/limits.patch",

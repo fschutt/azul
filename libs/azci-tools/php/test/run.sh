@@ -29,7 +29,7 @@ export WASMER_DIR=$J/wasmer WASMER_CACHE_DIR=${WASMER_CACHE_DIR:-$J/cache}; O=$J
 php() { "$E" run --cranelift --net "${V[@]}" "$W" --entrypoint php -- "$@"; }
 exec_php() { exec "$E" run --cranelift --net "${V[@]}" "$W" --entrypoint php -- "$@"; }   # in the background: the engine itself is the process that is ended
 V=(--volume "$H:/test" --volume "$K:/keys" --env "TLS_GOOD=$T" --env "TLS_BAD=$T" --env "PLAIN=$(cat "$J/plain.port")")
-{ php -d memory_limit=512M /test/live.php 2>&1 || echo "live.php ended with $?"; php /test/fibers.php 2>&1 || echo "fibers.php ended with $?"; php /test/limits.php 2>&1 || echo "limits.php ended with $?"; php /test/pic.php 2>&1 || echo "pic.php ended with $?"; } | grep -v '^peak of memory' > "$O"
+{ php -d memory_limit=512M /test/live.php 2>&1 || echo "live.php ended with $?"; php /test/fibers.php 2>&1 || echo "fibers.php ended with $?"; php /test/limits.php 2>&1 || echo "limits.php ended with $?"; php /test/pic.php 2>&1 || echo "pic.php ended with $?"; php -d memory_limit=512M /test/leftover.php 2>&1 || echo "leftover.php ended with $?"; } | grep -v '^peak of memory' > "$O"
 cp "$H/live-up.php" "$J/app/index.php"; cp "$H/fibers-page.php" "$J/app/fibers.php"; cp "$H/big.php" "$H/limits.php" "$J/app/"; mkdir "$J/pictures"
 V=(--volume "$H:/test" --volume "$J/pictures:/pictures"); php -d memory_limit=512M /test/big.php /pictures 2>&1 | grep -v '^made$' >> "$O"; V=(--volume "$J/app:/app" --volume "$J/pictures:/pictures")
 exec_php -d upload_max_filesize=300M -d post_max_size=310M -d opcache.enable_cli=1 -d session.save_path=/tmp -S "127.0.0.1:$PORT" -t /app > "$J/php.log" 2>&1 & P+=($!)

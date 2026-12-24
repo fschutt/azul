@@ -1,0 +1,14 @@
+libsodium 1.0.22 with the SIMD of WebAssembly: the multiplication in Argon2 took the parts 0 and 1 of its numbers in place of 0 and 2, so every
+Argon2 hash was a wrong one. A password that another PHP had stored was refused, and what this one stored no other program could check. Ours.
+--- a/src/libsodium/crypto_pwhash/argon2/blamka-round-wasm32.h
++++ b/src/libsodium/crypto_pwhash/argon2/blamka-round-wasm32.h
+@@ -7,7 +7,8 @@
+ static inline v128_t
+ fBlaMka_wasm(v128_t x, v128_t y)
+ {
+-    const v128_t z = wasm_u64x2_extmul_low_u32x4(x, y);
++    /* the lower half of each of the two numbers: 0 and 2, not 0 and 1 */
++    const v128_t z = wasm_u64x2_extmul_low_u32x4(wasm_i32x4_shuffle(x, x, 0, 2, 0, 2), wasm_i32x4_shuffle(y, y, 0, 2, 0, 2));
+     return wasm_i64x2_add(wasm_i64x2_add(x, y), wasm_i64x2_add(z, z));
+ }
+ 

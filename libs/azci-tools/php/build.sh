@@ -10,7 +10,7 @@ export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1797465600   # the day of PHP 8.3.38
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); [ "${1:-}" != ingest ] || export WORK=$PWD/work JOBS=${AZCI_JOBS:-4} COMPOSER=$PWD/composer.phar; : "${WORK:?set WORK to a folder of its own}"
 HOME_OF_FILES=$PWD; mkdir -p "$WORK"/{dl,src,obj,lib/lib,lib/include,bin,log,out}; WORK=$(cd "$WORK" && pwd); L=$WORK/lib; S=$WORK/src; J=${JOBS:-4}
 # A folder belongs to one recipe: what stands there is not patched or built again, so with another recipe a patch or a flag would be missing without a word. OTHER_RECIPE=yes for a trial
-RECIPE=$(cat "$HERE/build.sh" "$HERE/sources.tsv" "$HERE"/patches/*.patch "$HERE"/magick/* | sha256sum | cut -c1-64)
+RECIPE=$(cat "$HERE/build.sh" "$HERE/sources.tsv" "$HERE"/patches/*.patch "$HERE"/magick/* "$HERE"/sodium/*.patch | sha256sum | cut -c1-64)
 if [ -f "$WORK/.recipe" ]; then OLD=$(cat "$WORK/.recipe"); elif [ -n "$(ls -A "$WORK/obj" "$WORK/src" | grep -v :)" ]; then OLD=unknown; else OLD=$RECIPE; echo "$RECIPE" > "$WORK/.recipe"; fi
 [ "$OLD" = "$RECIPE" ] || [ "${OTHER_RECIPE:-no}" = yes ] || { echo "WORK=$WORK was begun with another recipe ($OLD): take an empty folder" >&2; exit 5; }
 # One way of exceptions for everything: objects of two kinds do not fit into one program
@@ -81,7 +81,10 @@ jpeg() { cmk jpeg "$(src libjpeg-turbo)" -DENABLE_SHARED=OFF -DENABLE_STATIC=ON 
 webp() { folder webp; conf webp "$(src libwebp)/configure" "${HOST[@]}" --enable-libwebpmux --enable-libwebpdemux --disable-gl --disable-sdl --disable-png --disable-jpeg --disable-tiff --disable-gif --disable-wic --disable-threading --disable-sse2 --disable-sse4.1 CFLAGS="$F -DWEBP_MAX_ALLOCABLE_MEMORY=134217728"; run webp-make make -j"$J"; run webp-install make install; }
 freetype() { folder freetype; conf freetype "$(src freetype)/configure" "${HOST[@]}" --with-zlib=yes --with-png=yes --with-bzip2=no --with-brotli=no --with-harfbuzz=no CFLAGS="$F" ZLIB_CFLAGS="-I$L/include" ZLIB_LIBS="-L$L/lib -lz" LIBPNG_CFLAGS="-I$L/include" LIBPNG_LIBS="-L$L/lib -lpng16 -lz" CC_BUILD=cc; run freetype-make make -j"$J"; run freetype-install make install; }
 zip() { cmk zip "$(src libzip)" -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF -DENABLE_GNUTLS=OFF -DENABLE_COMMONCRYPTO=OFF -DENABLE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$L" -DOPENSSL_INCLUDE_DIR="$L/include" -DOPENSSL_CRYPTO_LIBRARY="$L/lib/libcrypto.a" -DOPENSSL_SSL_LIBRARY="$L/lib/libssl.a" -DZLIB_INCLUDE_DIR="$L/include" -DZLIB_LIBRARY="$L/lib/libz.a" -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF; }
-sodium() { folder sodium; conf sodium "$(src libsodium)/configure" "${HOST[@]}" --disable-asm --disable-ssp --disable-pie CFLAGS="$F"; run sodium-make make -j"$J"; run sodium-install make install; }
+sodium() {
+  local D; D=$(src libsodium); [ -f "$D/.argon2" ] || { patch -d "$D" -p1 --no-backup-if-mismatch -s < "$HERE/sodium/argon2-simd.patch"; : > "$D/.argon2"; }
+  folder sodium; conf sodium "$(src libsodium)/configure" "${HOST[@]}" --disable-asm --disable-ssp --disable-pie CFLAGS="$F"; run sodium-make make -j"$J"; run sodium-install make install
+}
 magick() {
   # Only the formats of magick/coders-list.h are linked, and the limits of magick/policy.xml stand in the program: no missing file opens them again
   local M; M=$(src ImageMagick); cp "$HERE/magick/coders-list.h" "$M/coders/coders-list.h"; python3 -I "$HERE/magick/policy.py" "$HERE/magick/policy.xml" "$M/MagickCore/policy-private.h"
