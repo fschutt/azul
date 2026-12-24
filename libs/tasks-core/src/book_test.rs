@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::{
     exchange::{exchange, Ended, Exchanged},
-    fakes_test::{fine, locked, Bucket, Disk, Files, Link, Roll},
+    fakes_test::{fine, locked, Bucket, Disk, Link, Roll},
     task::Priority,
 };
 
@@ -197,7 +197,7 @@ fn a_full_disk_loses_nothing() {
     assert!(matches!(made, Made::Task { number: Given::NotSaved(ShelfTrouble::Full), .. }), "{made:?}");
     assert_eq!(book.save(&anna.disk), Err(ShelfTrouble::Full));
     assert!(!book.is_saved());
-    *locked(&anna.disk.0) = Files { is_full: false, ..locked(&anna.disk.0).clone() };
+    locked(&anna.disk.0).is_full = false;
     assert_eq!(book.save(&anna.disk), Ok(()));
     assert_eq!(opened(&anna.disk, "anna").tasks().count(), 1);
 }

@@ -13,7 +13,7 @@ use crate::{
     ids::{Address, Dice, Key, Uid},
     project::{Column, ProjectFacts, Stage},
     rank::{self, Place},
-    task::{Born, Facts, Fate, TieKind},
+    task::{Born, Facts, Fate, Hold, TieKind},
 };
 
 /// A task.
@@ -147,6 +147,17 @@ impl Sight {
     #[must_use]
     pub fn parts(&self, uid: Uid) -> Vec<&Row> {
         self.parts.get(&uid).into_iter().flatten().filter_map(|uid| self.row(*uid)).collect()
+    }
+
+    /// Whether a task waits: somebody said so, or a task that it waits for is not done.
+    #[must_use]
+    pub fn is_waiting(&self, row: &Row) -> bool {
+        let is_open = |uid: Uid| self.row(uid).is_some_and(|row| row.facts.fate == Fate::Here && row.stage != Stage::Done);
+        let is_told = match row.facts.hold {
+            Hold::Blocked => true,
+            Hold::Free => false,
+        };
+        is_told || row.facts.ties.keys().any(|(kind, to)| *kind == TieKind::BlockedBy && is_open(*to))
     }
 
     /// Whether `uid` may become a part of `parent`: not of itself, and not of one of its own parts, at any depth.
