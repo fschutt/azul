@@ -25,11 +25,12 @@ use crate::{
     check, ci_files,
     ci_run::{self, Fate},
     dircache::Listing,
-    door_guest,
+    disk_guard, door_guest,
     door_reach::Reach,
     export::Unknown,
     job::Store,
     job_run::{self, Act, Planned},
+    mesh,
     replicate::Setup,
     terminal::plain,
     verdict::{self, JobVerdict, Lane},
@@ -715,25 +716,28 @@ fn shown(cause: &Cause) -> Cause {
     }
 }
 
-/// The azci that is installed on this computer.
+/// The azci that starts the runs of this window: the one of its own package, or the one that is installed on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Program {
     At(PathBuf),
     NotInstalled,
 }
 
-/// Looks for azci where its install script puts it, then on the `PATH`.
+/// Looks for azci beside this program (its package brings the azci of its own version), then where the install script puts it, then on the
+/// `PATH`.
 #[must_use]
 pub fn program() -> Program {
-    program_in(&|name| std::env::var_os(name))
+    let own = std::env::current_exe().and_then(fs::canonicalize).ok();
+    program_in(own.as_deref().and_then(Path::parent), &|name| std::env::var_os(name))
 }
 
-fn program_in(variable: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Program {
+fn program_in(package: Option<&Path>, variable: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Program {
     let name = format!("azci{}", std::env::consts::EXE_SUFFIX);
     let below = |base: &str, folder: &str| variable(base).map(|base| PathBuf::from(base).join(folder));
     let installed = if cfg!(windows) { below("LOCALAPPDATA", "Programs/azlin") } else { below("HOME", ".local/bin") };
     let path = variable("PATH").unwrap_or_default();
-    let mut places = variable("AZLIN_INSTALL_DIR").map(PathBuf::from).into_iter().chain(installed).chain(std::env::split_paths(&path));
+    let installed = variable("AZLIN_INSTALL_DIR").map(PathBuf::from).into_iter().chain(installed);
+    let mut places = package.map(Path::to_path_buf).into_iter().chain(installed).chain(std::env::split_paths(&path));
     // a place that is not named in full is another one in every folder
     places.find_map(|folder| Some(folder.join(&name)).filter(|file| folder.is_absolute() && is_program(file))).map_or(Program::NotInstalled, Program::At)
 }
@@ -767,7 +771,13 @@ pub fn start(path: &Path) -> Started {
     let Some(file) = path.strip_prefix(&root).ok().and_then(Path::to_str) else { return Started::NoRepository };
     // `azci run` takes a name that begins with a dash for an option
     let file = &if file.starts_with('-') { format!("./{file}") } else { file.to_string() };
-    let begun = Store::default_root().and_then(Store::open_at).and_then(|store| ci_run::start_file(&exe, &store, &root, file));
+    let begun = Store::default_root().and_then(Store::open_at).and_then(|store| {
+        // without another machine nobody else takes the jobs: a disk that is too full is said now, and not after the wait of the run
+        if mesh::verbs::member_names().is_empty() {
+            disk_guard::admit(&store)?;
+        }
+        ci_run::start_file(&exe, &store, &root, file)
+    });
     begun.map_or_else(|why| Started::Not(short(&why)), Started::Runs)
 }
 

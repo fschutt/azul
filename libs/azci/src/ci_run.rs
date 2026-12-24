@@ -766,7 +766,10 @@ pub fn drive_patient(
                     tries[at].closed_since = None;
                     continue;
                 }
-                let since = *tries[at].closed_since.get_or_insert_with(Instant::now);
+                let since = *tries[at].closed_since.get_or_insert_with(|| {
+                    eprintln!("AzCI: {}", plain(&format!("{} waits for a machine, at most {}: {}", entries[at].id, clock(patience.as_secs()), shut.join("; "))));
+                    Instant::now()
+                });
                 if since.elapsed() < patience {
                     closed = true;
                     continue;

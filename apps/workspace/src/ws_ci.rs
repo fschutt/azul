@@ -2,8 +2,8 @@
 //! that is open with where each of them runs. What the window holds of them, and what its buttons do.
 //!
 //! The files are read and the jobs are judged by the library of azci in this process ([`azci::workflows_view`]), as `azci run` reads and `azci check`
-//! judges them. Both may wait, so a worker does both, and nothing of a workflow is started by a look. "Run" starts the azci that is installed on this
-//! computer, and the run is shown on the Runs tab. The list of what was opened last is a small file beside the workspace.
+//! judges them. Both may wait, so a worker does both, and nothing of a workflow is started by a look. "Run" starts the azci that comes with this
+//! program (without one: the azci that is installed on this computer), and the run is shown on the Runs tab. The list of what was opened last is a small file beside the workspace.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
