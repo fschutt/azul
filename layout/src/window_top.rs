@@ -16,7 +16,7 @@ use azul_core::{
     events::{EventFilter, HoverEventFilter},
     geom::{LogicalPosition, LogicalSize},
     hit_test::FullHitTest,
-    styled_dom::StyledDom,
+    styled_dom::{NodeHierarchyItemId, StyledDom},
     window::{WindowDecorations, WindowFlags, WindowFrame, WindowType},
 };
 use azul_css::props::style::transform::StyleAppRegion;
@@ -315,6 +315,20 @@ pub(crate) fn holds_selectable_text(lw: &LayoutWindow, node: DomNodeId) -> bool 
             .is_some_and(|styled| is_text_selectable(node.styled, node.id, &styled.styled_node_state))
 }
 
+/// The boxes that are higher inside than outside and show their content at the point of `hit`.
+fn scrolled_at(hit: &FullHitTest) -> impl Iterator<Item = Covered> + '_ {
+    hit.hovered_nodes.iter().flat_map(|(dom, hit)| {
+        let dom = *dom;
+        hit.scroll_hit_test_nodes
+            .iter()
+            .filter(|(_, item)| item.scroll_node.child_rect.size.height > item.scroll_node.parent_rect.size.height + 1.0)
+            .map(move |(id, _)| Covered {
+                node: DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(*id)) },
+                what: CoveredPart::Scrolled,
+            })
+    })
+}
+
 /// The way from `from` to `to` in pieces of [`STEP`]; the last one is what is left.
 fn steps(from: f32, to: f32) -> impl Iterator<Item = (f32, f32)> {
     let start = move |piece: u16| f32::from(piece).mul_add(STEP, from);
@@ -350,6 +364,8 @@ pub enum CoveredPart {
     Control,
     /// Letters.
     Letters,
+    /// A box whose content passes there while one scrolls it.
+    Scrolled,
 }
 
 /// The top of a window, asked point by point.
@@ -403,9 +419,11 @@ impl LayoutWindow {
         for (from, to) in buttons {
             for (upper, lower) in steps(0.0, height) {
                 let at = LogicalPosition::new((from + to) / 2.0, (upper + lower) / 2.0);
-                match self.covered_at(&self.boxes_under(&boxes, at)) {
-                    Some(found) if !covered.contains(&found) => covered.push(found),
-                    Some(_) | None => {}
+                let hit = self.boxes_under(&boxes, at);
+                for found in self.covered_at(&hit).into_iter().chain(scrolled_at(&hit)) {
+                    if !covered.contains(&found) {
+                        covered.push(found);
+                    }
                 }
             }
         }

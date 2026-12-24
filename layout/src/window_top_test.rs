@@ -210,3 +210,19 @@ fn a_double_click_does_what_the_system_says() {
     assert_eq!(minimize.frame_after(&window(WindowFrame::Normal, true)), Some(WindowFrame::Minimized));
     assert_eq!(TitlebarDoubleClick::Nothing.frame_after(&window(WindowFrame::Normal, true)), None);
 }
+
+/// A page that scrolls from the upper edge of the window on passes below the round buttons, one that begins under the strip does not.
+#[test]
+fn a_page_that_scrolls_past_the_buttons_of_the_window_is_found() {
+    let covered = |above: &str, inside: &str| {
+        let list = a_box("height: 300px; overflow-y: auto;").with_child(a_box(&format!("{inside} flex-shrink: 0;")));
+        let (lw, window) = page(vec![a_box(&format!("{above} flex-shrink: 0;")), list]);
+        match lw.window_top(&window) {
+            WindowTop::Strip { covered, .. } => covered.into_iter().map(|found| found.what).collect::<Vec<_>>(),
+            WindowTop::NoStrip => panic!("the window has a strip"),
+        }
+    };
+    assert_eq!(covered("height: 0px;", "height: 900px;"), [CoveredPart::Scrolled]);
+    assert_eq!(covered("height: 0px;", "height: 200px;"), []);
+    assert_eq!(covered("height: 40px;", "height: 900px;"), []);
+}

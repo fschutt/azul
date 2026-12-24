@@ -44,7 +44,12 @@ pub(crate) fn screen(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     if !ws.phone {
         row.push(rail(m, app, info));
     }
-    row.push(body);
+    // the page scrolls under the top of the window, not behind its buttons
+    let top = if ws.phone { 12.0 } else { azul_appkit::ui::title_insets(info).height };
+    row.push(pieces::column(
+        &format!("flex-grow: 1; min-width: 0px; min-height: 0px; padding-top: {top}px; box-sizing: border-box;"),
+        vec![body],
+    ));
     let mut root = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; background: system:window-background; color: system:text;")
         .with_child(pieces::flex_row("align-items: stretch; flex-grow: 1; min-height: 0px;", row));
@@ -103,7 +108,7 @@ fn welcome_back(m: &Manager, app: &RefAny) -> Dom {
 
 /// The column every page stands in.
 fn column(children: Vec<Dom>) -> Dom {
-    let page = pieces::column("padding: 28px 32px; gap: 14px; box-sizing: border-box; width: 100%; max-width: 760px; min-width: 0px; flex-shrink: 0;", children);
+    let page = pieces::column("padding: 16px 32px 28px 32px; gap: 14px; box-sizing: border-box; width: 100%; max-width: 760px; min-width: 0px; flex-shrink: 0;", children);
     pieces::column("flex-grow: 1; min-width: 0px; min-height: 0px; overflow-y: auto;", vec![page])
 }
 
