@@ -1,6 +1,6 @@
 use super::*;
 
-const URL: &str = "https://s3.eu-central-1.example.com/weber-files/AzWorkspace/people/h/00112233445566778899aabbccddeeff.box?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAEXAMPLEEXAMPLE00%2F20261224%2Feu-central-1%2Fs3%2Faws4_request&X-Amz-Date=20261224T010203Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const URL: &str = "https://s3.eu-central-1.example.com/weber-files/AzWorkspace/people/h/00112233445566778899aabbccddeeff.box?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261224%2Feu-central-1%2Fs3%2Faws4_request&X-Amz-Date=20261224T010203Z&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn invitation(meeting: Meeting) -> Invitation {
     let mut key = Zeroizing::new([0u8; KEY_BYTES]);
