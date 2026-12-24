@@ -86,9 +86,21 @@ fn unlisted(ws: &Ws) -> Option<String> {
     ws.workspace.maker.as_deref().map(|account| ws.workspace.known_as(account))
 }
 
-/// Whether the one who acts is that account.
+/// Whether the one who acts is that account: the key of this sign-in, not a name in a file. Never in a shared workspace, where the signed list says who
+/// somebody is.
 pub(crate) fn is_unlisted(ws: &Ws) -> bool {
-    unlisted(ws).is_some_and(|id| id == ws.actor())
+    ws.team.file.is_none() && unlisted(ws).is_some_and(|id| id == ws.actor())
+}
+
+/// Whether the one who acts may say "This is me" of this entry, and own the workspace as this person: only the account that made the workspace, and only
+/// of an entry that nobody has. The press asks for the key of the account when this sign-in has not proven it ([`crate::ws_rights::asks_key`]).
+pub(crate) fn may_be_me(ws: &Ws, person: &Person) -> bool {
+    is_unlisted(ws) && person.account.is_none() && person.member.is_none()
+}
+
+/// Whether this entry has the account that is signed in.
+fn is_mine(ws: &Ws, person: &Person) -> bool {
+    ws.has_sign_in() && person.account.as_deref().is_some_and(|account| ws.login.signed_in_id() == Some(account))
 }
 
 /// Whom the new address of the form is for: what was picked, else `unless`.
@@ -136,19 +148,20 @@ fn unlisted_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     card("workspace-person-detail", rows)
 }
 
-/// "This is me" and "This is not me": who sits here is the entry, or is not. A shared workspace has it in its signed list.
-fn me_or_not(ws: &Ws, app: &RefAny, person: &Person) -> Option<Dom> {
-    if ws.team.file.is_some() {
-        return None;
-    }
-    let button = |label: &str, id: &str, what: PeopleAct| Some(controls(vec![ws_look::button(app, label, id, Act::Ask(Box::new(act(what))))]));
-    let is_mine = ws.has_sign_in() && person.role == Role::Owner && person.account.as_deref().is_some_and(|account| ws.login.signed_in_id() == Some(account));
-    if is_mine {
-        button("azworkspace-people-not-me", "workspace-person-not-me", PeopleAct::NotMe)
-    } else if is_unlisted(ws) && person.account.is_none() {
-        button("azworkspace-people-is-me", "workspace-person-is-me", PeopleAct::IsMe(person.address()))
+/// "This is me" and "This is not me": who sits here is the entry, or is not. An entry that is theirs says so. A shared workspace has it in its signed
+/// list, and no button changes it.
+fn me_or_not(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
+    let button = |label: &str, id: &str, what: PeopleAct| controls(vec![ws_look::button(app, label, id, Act::Ask(Box::new(act(what))))]);
+    if is_mine(ws, person) {
+        let mut rows = vec![muted(&t("azworkspace-people-you")).with_id("workspace-person-you")];
+        if ws.team.file.is_none() && person.role == Role::Owner {
+            rows.push(button("azworkspace-people-not-me", "workspace-person-not-me", PeopleAct::NotMe));
+        }
+        rows
+    } else if may_be_me(ws, person) {
+        vec![button("azworkspace-people-is-me", "workspace-person-is-me", PeopleAct::IsMe(person.address()))]
     } else {
-        None
+        Vec::new()
     }
 }
 
