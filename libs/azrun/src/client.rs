@@ -2,7 +2,7 @@
 //! tests use it for the requests of visitors, and the proxy calls the runner with it.
 
 use std::{
-    io::{BufReader, Read, Write},
+    io::{BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::Path,
     time::Duration,
@@ -80,9 +80,19 @@ pub fn call_on(mut stream: UnixStream, socket: &Path, method: &str, target: &str
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body)).map_err(|error| format!("{}: {error}", socket.display()))?;
+    let written = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
     let mut reader = BufReader::new(stream);
-    let answer = http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("the answer of azrun cannot be read: {error:?}"))?;
+    let answer = match written {
+        Ok(()) => http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("the answer of azrun cannot be read: {error:?}"))?,
+        // A runner that refuses (too many connections, a body that is too large) may answer and close before the request is written: its answer is there then.
+        Err(error) => {
+            let lost = || format!("{}: {error}", socket.display());
+            if !matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) {
+                return Err(lost());
+            }
+            http::read_answer(&mut reader, 64 * 1024).map_err(|_no_answer| lost())?
+        }
+    };
     let mut bytes = Vec::new();
     if method != "HEAD" {
         let read = match http::framing(&answer.headers) {

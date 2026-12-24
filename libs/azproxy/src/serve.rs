@@ -345,8 +345,7 @@ pub fn load_current_with_pool(store: &Store, limits: &Limits, host: &str, pinned
     }
 }
 
-/// Makes the folders, moves the files of the first version into the folder of their site, loads the live versions and
-/// the certificates of the sites there are, and starts listening.
+/// Makes the folders, loads the live versions and the certificates of the sites there are, and starts listening.
 ///
 /// # Errors
 ///
