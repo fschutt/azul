@@ -450,20 +450,20 @@ fn binding_check_statements_and_audit_flow_through_fake_backend() {
 }
 
 #[test]
-fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
+fn the_password_in_an_address_goes_to_the_hidden_field_and_is_never_saved() {
     let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
     reduce(&mut m.ws, DatabasesAct::Sheet(DatabaseSheet::Add), &mut out);
     type_in(&mut m.ws, "Blog", "mysql://blog:hunter2@db.example.net/blog");
+    assert_eq!(m.ws.draft(&Field::Databases(DatabaseField::Address)), "mysql://blog@db.example.net/blog");
+    assert_eq!(m.ws.draft(&Field::Databases(DatabaseField::SecretValue)), "hunter2");
     reduce(&mut m.ws, DatabasesAct::Enter, &mut out);
-    assert!(matches!(m.ws.sheet, Sheet::Databases(DatabaseSheet::Add)), "the form stays open");
-    assert!(m.ws.workspace.databases.list.is_empty());
-    assert!(!out.iter().any(|effect| matches!(effect, Effect::Save)));
-    let (_title, dom) = sheet(&m.ws, &app(), &DatabaseSheet::Add);
-    assert_ids(&dom, &["workspace-sheet-notice"], &[]);
-    assert_eq!(m.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-databases-address-secret"));
+    assert_eq!(m.ws.workspace.databases.list.iter().map(|db| db.name.as_str()).collect::<Vec<_>>(), ["Blog"]);
+    let json = serde_json::to_string(&m.ws.workspace).unwrap();
+    assert!(json.contains("mysql://blog@db.example.net/blog") && !json.contains("hunter2"), "{json}");
+    assert!(m.ws.draft(&Field::Databases(DatabaseField::SecretValue)).is_empty(), "no password outlives the form");
 }
 
 #[test]
