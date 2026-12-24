@@ -48,6 +48,10 @@ pub fn memory_lines(percent: u64, total_mib: Option<u64>) -> String {
     format!("MemoryHigh={}%\nMemoryMax={percent}%", percent * 9 / 10)
 }
 
+/// The lines of a unit that say when a service that crashed is started again: after a second, and later each time up to ten seconds (a
+/// systemd before 254 leaves the last two lines out and starts it after a second each time).
+pub const RESTART_LINES: &str = "RestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=10\n";
+
 /// `WatchdogSec` of the units. The question is asked six times in it, so one slow answer ends nothing.
 pub const WATCHDOG_SECONDS: u64 = 90;
 /// The files that the unit lets the runner open, and each process that it starts (`LimitNOFILE`). A system gives 1024 when nobody says more, and that
@@ -152,6 +156,8 @@ pub fn unit_text(names: &Names, binary: &str, engine: &str, percent: u64, total_
         "[Unit]
 Description=azrun: starts the apps of the sites that azproxy serves, under Wasmer{which}
 After=network.target
+# However often it ends, it is started again: every app of every site waits for it.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -195,14 +201,14 @@ TasksMax=4096
 KillMode=control-group
 TimeoutStopSec=30
 Restart=on-failure
-RestartSec=2
-# azrun says that it answers; one that hangs is started again.
+{restart}# azrun says that it answers; one that hangs is started again.
 WatchdogSec={watchdog}
 NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target
 ",
+        restart = RESTART_LINES,
         watchdog = WATCHDOG_SECONDS,
         each = FILES_OF_A_CONNECTION,
         open_files = UNIT_OPEN_FILES,

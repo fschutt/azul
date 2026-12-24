@@ -31,6 +31,23 @@ use crate::{
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
 const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files"];
 
+/// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
+/// crash; in that process this returns the exit code when the runner has ended for good. In the runner itself, and in the host of the
+/// sandboxes, a panic ends the program, but for the work of one visitor or one site, which has a wall of its own
+/// (`azlin_contain::on_this_thread`).
+#[must_use]
+pub fn first(args: &[String]) -> Option<i32> {
+    match args.first().map(String::as_str) {
+        Some("serve") => match azlin_service_parent::begin("azrun", &[]) {
+            azlin_service_parent::Part::Over(code) => return Some(code),
+            azlin_service_parent::Part::Service => crate::fault::others_end("azrun"),
+        },
+        Some(crate::functions::host::HOST_COMMAND_WORD) => crate::fault::others_end("azrun"),
+        _ => {}
+    }
+    None
+}
+
 /// Flags and switches of one command, parsed.
 struct Flags {
     values: Vec<(String, String)>,

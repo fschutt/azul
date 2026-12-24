@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+use azlin_contain::Wall;
+
 use crate::ports::{Lease, PortPool};
 
 /// The most connections of one app through one door at once.
@@ -89,7 +91,7 @@ fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool) {
         let _ = app.set_nodelay(true);
         let _ = thread::Builder::new().name("azrun-db".to_string()).spawn(move || {
             let _open = open;
-            pass(&app, &relay);
+            crate::fault::hold("azrun", &Wall::new(), "one connection to a database", || pass(&app, &relay));
         });
     }
 }
@@ -98,7 +100,7 @@ fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool) {
 fn pass(app: &TcpStream, relay: &UnixStream) {
     thread::scope(|scope| {
         let _ = thread::Builder::new().spawn_scoped(scope, || {
-            copy(app, relay);
+            crate::fault::hold("azrun", &Wall::new(), "one way of a connection to a database", || copy(app, relay));
             // The app is gone: the relay sees the end, and its last words are not waited for.
             let _ = relay.shutdown(Shutdown::Both);
         });

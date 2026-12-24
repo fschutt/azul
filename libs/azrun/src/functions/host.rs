@@ -318,7 +318,7 @@ impl Start for Sandboxes {
         let owned = Owned { id: id.clone(), host: Arc::clone(&host), process: Arc::clone(&process), over: false };
         let [io, err, control] = collect(&arrivals, &process)?;
         let (logs, secrets) = (Arc::clone(logs), set.secret_values());
-        thread::Builder::new().name("azrun-sandbox-err".to_string()).spawn(move || pump(err, &logs, &secrets)).map_err(|error| format!("cannot start a thread: {error}"))?;
+        thread::Builder::new().name("azrun-sandbox-err".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the log of one sandbox", || pump(err, &logs, &secrets))).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(Box::new(Sandbox { owned, io, control, settled_kib: 0 }))
     }
 }

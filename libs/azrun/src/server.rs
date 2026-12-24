@@ -27,6 +27,8 @@ use std::{
     time::Duration,
 };
 
+use azlin_contain::Wall;
+
 use crate::{
     api,
     forward,
@@ -128,7 +130,7 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
         let connection_runner = Arc::clone(runner);
         let calls = Arc::clone(&calls);
         let started = thread::Builder::new().name("azrun-connection".to_string()).spawn(move || {
-            connection(&connection_runner, stream, full, counted, &calls);
+            crate::fault::hold("azrun", &Wall::new(), "one connection", || connection(&connection_runner, stream, full, counted, &calls));
         });
         if started.is_err() {
             // The closure (and with it the count and the stream) is dropped by the failed spawn.

@@ -45,7 +45,7 @@ use wasmer_wasix::{
     PluggableRuntime,
 };
 
-use super::{readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
+use super::{kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
 use crate::{
     child,
     sys::split::{self, Side},
@@ -246,18 +246,16 @@ fn load(args: &Args) -> Result<Option<Loaded>, String> {
     drop(reader);
     let command = package.get_command(&args.program).ok_or_else(|| format!("{} has no program {}", args.package.display(), args.program))?;
     let hash = *command.hash();
-    let file = args.cache.join(format!("{hash}-{}.bin", engine.deterministic_id()));
-    if !file.is_file() {
+    let kept = Kept::new(&args.cache, &format!("{hash}-{}", engine.deterministic_id()));
+    if !kept.is_there()? {
         let module = Module::new(&engine, command.atom_ref().as_ref()).map_err(|error| format!("{} cannot be compiled: {error}", args.program))?;
-        let part = args.cache.join(format!("{hash}.{}.part", std::process::id()));
-        module.serialize_to_file(&part).map_err(|error| format!("{}: {error}", part.display()))?;
-        fs::rename(&part, &file).map_err(|error| format!("{}: {error}", file.display()))?;
+        kept.write(|part| module.serialize_to_file(part).map_err(|error| format!("{}: {error}", part.display())))?;
         return Ok(None);
     }
     // SAFETY: the file was written by this program, into a folder that only its user can write (the cache of the engine has the same trust),
     // and it took its name when it was whole.
     #[allow(unsafe_code)]
-    let module = unsafe { Module::deserialize_from_file_unchecked(&engine, &file) }.map_err(|error| format!("{}: {error}", file.display()))?;
+    let module = kept.read(|file| unsafe { Module::deserialize_from_file_unchecked(&engine, file) }.map_err(|error| error.to_string()))?;
     Ok(Some(Loaded { engine, module, package, hash }))
 }
 

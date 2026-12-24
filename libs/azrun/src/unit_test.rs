@@ -40,6 +40,9 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "Delegate=memory pids",
         "DelegateSubgroup=runner",
         "Restart=on-failure",
+        "RestartSec=1",
+        "RestartMaxDelaySec=10",
+        "StartLimitIntervalSec=0",
         "WatchdogSec=90",
         "NotifyAccess=main",
     ] {

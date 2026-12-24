@@ -21,11 +21,15 @@ serde_json = { version = "1", optional = true }
 libc = { version = "0.2", optional = true }
 # How much of the disk is free (statvfs), and connections from a port that is chosen, without unsafe code. The same version as libs/azproxy.
 rustix = { version = "1", default-features = false, features = ["std", "fs", "net"], optional = true }
+# The process above `azrun serve`, which starts it again after a crash, and the names of the signals.
+azlin-service-parent = { path = "../service-parent", optional = true }
+# A panic in the work for one visitor or one site is an error of that work and not the end of the runner.
+azlin-contain = { path = "../contain", optional = true }
 
 [features]
 default = ["runner"]
 # The runner itself, for a server (Unix only). Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
-runner = ["dep:libc", "dep:rustix", "dep:serde_json"]
+runner = ["dep:libc", "dep:rustix", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain"]
 # The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
 real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.
