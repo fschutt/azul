@@ -209,6 +209,22 @@ impl IOSWindow {
         crate::desktop::lifecycle::in_front(self, in_front)
     }
 
+    /// A window of the app chose the mode, the language or the size of the text for all of them (`adopt_app_mode_in_other_windows`): the
+    /// others take it for their next frame. While a window below has its turn (`pump_suspended_views`), the one on screen stands in its
+    /// place among them, and takes it too.
+    pub(super) fn adopt_app_mode_in_views(&mut self) {
+        let mut any = false;
+        for i in 0..self.views_below.len() {
+            core::mem::swap(&mut self.common, &mut self.views_below[i]);
+            any |= self.adopt_app_mode_deferred();
+            core::mem::swap(&mut self.common, &mut self.views_below[i]);
+        }
+        if any {
+            self.needs_rerender = true;
+            self.request_redraw();
+        }
+    }
+
     /// The timers and the threads of the windows under the one on screen go on (a mail check is
     /// not paused because a message is being written); nothing is drawn for them.
     pub(super) fn pump_suspended_views(&mut self) {

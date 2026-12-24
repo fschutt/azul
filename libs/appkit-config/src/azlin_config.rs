@@ -87,7 +87,7 @@ use azul_storage::{
 };
 use serde_json::{Map, Value};
 
-use crate::args::{Choice, LanguagePref, ModePref, TextSize, Theme};
+use crate::args::{Choice, ChoiceOf, LanguagePref, LookChange, ModePref, TextSize, Theme};
 
 // Where the file is, and its `trust` section: a crate of its own, which the programs with a TLS client and without the
 // app kit read too.
@@ -396,31 +396,57 @@ impl AzlinConfig {
         }
     }
 
-    /// The config at `path` with `choices` written into it, the later one over an earlier one of its kind, every other key kept:
-    /// what an app does when a person chose something on the page General ([`AzlinConfig::edit`]).
+    /// The config at `path` with `changes` written into it, the later one over an earlier one of its kind, every other key kept:
+    /// what an app does when a person chose something on the page General, or took it back ([`AzlinConfig::edit`]).
     ///
     /// # Errors
     ///
     /// As [`AzlinConfig::edit`].
-    pub fn choose(path: &Path, choices: &[Choice]) -> std::io::Result<AzlinConfig> {
+    pub fn choose<C: Copy + Into<LookChange>>(path: &Path, changes: &[C]) -> std::io::Result<AzlinConfig> {
         AzlinConfig::edit(path, |config| {
-            for choice in choices {
-                match *choice {
-                    Choice::Theme(theme) => config.theme = Some(theme),
-                    Choice::Mode(mode) => config.mode = Some(mode),
-                    Choice::Language(language) => config.language = Some(language),
-                    Choice::TextSize(size) => config.text_size = Some(size),
+            for change in changes {
+                let change: LookChange = (*change).into();
+                match change {
+                    LookChange::Chosen(Choice::Theme(theme)) => config.theme = Some(theme),
+                    LookChange::Chosen(Choice::Mode(mode)) => config.mode = Some(mode),
+                    LookChange::Chosen(Choice::Language(language)) => config.language = Some(language),
+                    LookChange::Chosen(Choice::TextSize(size)) => config.text_size = Some(size),
+                    LookChange::Open(of) => config.take_out(of),
                 }
             }
         })
     }
+
+    /// The key of `of` goes out of the file, also when it holds a value that this program does not know.
+    fn take_out(&mut self, of: ChoiceOf) {
+        let key = match of {
+            ChoiceOf::Theme => {
+                self.theme = None;
+                THEME_KEY
+            }
+            ChoiceOf::Mode => {
+                self.mode = None;
+                MODE_KEY
+            }
+            ChoiceOf::Language => {
+                self.language = None;
+                LANGUAGE_KEY
+            }
+            ChoiceOf::TextSize => {
+                self.text_size = None;
+                TEXT_SIZE_KEY
+            }
+        };
+        self.rest.remove(key);
+    }
 }
 
-/// The value of `key`, taken out of `rest`: one of the names that `parse` knows. Another value is no opinion and is said.
+/// The value of `key`, taken out of `rest`: one of the names that `parse` knows. Another value is no opinion and is said, and it stays
+/// in `rest`: a newer app or a person wrote it, and only a choice of this key writes over it.
 fn named<T>(rest: &mut Map<String, Value>, key: &str, what: &str, parse: impl Fn(&str) -> Option<T>, problems: &mut Vec<String>) -> Option<T> {
-    match rest.remove(key)? {
+    let known = match rest.get(key)? {
         Value::String(name) => {
-            let known = parse(&name);
+            let known = parse(name);
             if known.is_none() {
                 problems.push(format!("unknown {what} {name:?}"));
             }
@@ -430,7 +456,11 @@ fn named<T>(rest: &mut Map<String, Value>, key: &str, what: &str, parse: impl Fn
             problems.push(format!("{key} is not a name: {other}"));
             None
         }
+    };
+    if known.is_some() {
+        rest.remove(key);
     }
+    known
 }
 
 // ---------------------------------------------------------------------------
@@ -1581,6 +1611,39 @@ mod tests {
         assert_eq!((c.language, c.text_size), (Some(LanguagePref::German), Some(TextSize::Larger)));
         assert_eq!((c.theme, c.mode), (Some(Theme::FloraRed), Some(ModePref::Dark)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_value_that_this_program_does_not_know_stays_until_a_person_chooses_another() {
+        let dir = azul_storage::testing::TempDir::new("azlin-config-unknown");
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"language": "fr", "textSize": 130}"#).unwrap();
+        let (c, problem) = AzlinConfig::load(&path);
+        assert_eq!((c.language, c.text_size), (None, None));
+        assert!(problem.unwrap().contains("fr"));
+        AzlinConfig::choose(&path, &[Choice::Mode(ModePref::Dark)]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"fr\"") && text.contains("130") && text.contains("dark"), "{text}");
+        AzlinConfig::choose(&path, &[Choice::Language(LanguagePref::German)]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("fr") && text.contains("130"), "{text}");
+        assert_eq!(AzlinConfig::load(&path).0.language, Some(LanguagePref::German));
+    }
+
+    #[test]
+    fn a_choice_that_is_taken_back_leaves_no_key() {
+        let dir = azul_storage::testing::TempDir::new("azlin-config-open");
+        let path = dir.path().join("config.json");
+        AzlinConfig::choose(&path, &[Choice::Theme(Theme::Flat), Choice::Mode(ModePref::Light), Choice::TextSize(TextSize::Large)]).unwrap();
+        AzlinConfig::choose(&path, &[LookChange::Open(ChoiceOf::Mode), LookChange::Chosen(Choice::TextSize(TextSize::System))]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(MODE_KEY), "{text}");
+        let (c, _) = AzlinConfig::load(&path);
+        assert_eq!((c.theme, c.mode, c.text_size), (Some(Theme::Flat), None, Some(TextSize::System)));
+        for of in ChoiceOf::ALL {
+            AzlinConfig::choose(&path, &[LookChange::Open(of)]).unwrap();
+        }
+        assert_eq!(AzlinConfig::load(&path).0, AzlinConfig::default());
     }
 
     fn no_env(_: &str) -> Option<String> {

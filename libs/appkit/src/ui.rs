@@ -62,17 +62,17 @@ use azul_storage::LocalDrive;
 use crate::{
     about::{about_rows_with_fonts, look_changed_by, AboutInfo},
     at_login::{self, AtLogin, Starts, Wanted},
-    args::{AppArgs, AppSpec, Choice, LanguagePref, ModePref, TextSize, Theme},
+    args::{AppArgs, AppSpec, Choice, LanguagePref, LookChange, ModePref, TextSize, Theme},
     azlin_config::{self, AzlinConfig, ConfigState},
     data::{self, app_key},
     files::{run_jobs, FileJob, FileOutcome},
     l10n::{self, label, phrase_dom, t_args, t_label, text_dom, Phrase, Text},
     look::{self, CategoryItem},
     migrate,
-    options::{categories, category_id, category_index, notice_after_save, Category, Snapshot},
+    options::{categories, category_id, category_index, notice_after_save, Category, Notices, Snapshot},
     qr::QrCode,
     settings::{AppSettings, Outbox, SETTINGS_FILE},
-    shared_look::{self, mode_option, Look, SharedLook},
+    shared_look::{self, mode_option, Look, SharedLook, Tries},
     shortcuts::{display_keys_with, groups, spoken_keys_with, Shortcut, KIT_SHORTCUTS},
     window_place::{self, Seen, WindowPlace},
 };
@@ -103,14 +103,18 @@ pub struct Kit {
     pub category: usize,
     /// The app's own settings categories (first on the page).
     pub app_categories: Vec<String>,
-    /// The last problem saving or reading the settings (empty = none).
-    pub notice: Text,
+    /// The problems of saving or reading the settings.
+    pub(crate) notices: Notices,
     /// Cmd (macOS) or Ctrl.
     pub mac: bool,
     /// The About box (azul's standard `AboutDialog`) is open.
     pub about_open: bool,
     /// The settings as the page found them when it opened: what Cancel puts back.
-    snapshot: Option<Snapshot>,
+    pub(crate) snapshot: Option<Snapshot>,
+    /// What was chosen of the look since then: what Cancel takes back in the shared config.
+    pub(crate) tries: Option<Tries>,
+    /// The mode the app shows while nobody has chosen one ([`mode_until_chosen`]).
+    pub(crate) mode_by_itself: ModePref,
     /// While the page shows: how the app re-reads its own copies of its values after Cancel
     /// ([`settings_page_with_reload`]); dropped when the page closes.
     reload: Option<Reload>,
@@ -337,7 +341,7 @@ pub fn create_kit_in(
     }
     let drive = LocalDrive::new(&data_root);
     let key = app_key(about.app_folder, SETTINGS_FILE);
-    let mut notice = Text::default();
+    let mut notices = Notices::default();
     let settings = match run_jobs(&drive, vec![FileJob::Get { key: key.clone() }]).pop() {
         Some(FileOutcome::Got {
             result: Ok(Some(bytes)),
@@ -345,7 +349,7 @@ pub fn create_kit_in(
         }) => {
             let (settings, problem) = AppSettings::parse(&String::from_utf8_lossy(&bytes));
             if let Some(problem) = problem {
-                notice = Phrase::new("kit-settings-read-partly")
+                notices.settings = Phrase::new("kit-settings-read-partly")
                     .arg("problem", problem.as_str())
                     .into();
                 eprintln!("[{}] {key}: {problem}", spec.binary);
@@ -353,7 +357,7 @@ pub fn create_kit_in(
             settings
         }
         Some(FileOutcome::Got { result: Err(e), .. }) => {
-            notice = Phrase::new("kit-settings-unreadable")
+            notices.settings = Phrase::new("kit-settings-unreadable")
                 .arg("detail", e.to_string())
                 .into();
             AppSettings::default()
@@ -378,7 +382,7 @@ pub fn create_kit_in(
         // A file that is no config says so on the settings page: its trust policy is unknown, so
         // every connection is refused until it is fixed (AZ-CN1).
         if let ConfigState::Broken { why } = &state {
-            notice = Phrase::new("kit-config-broken")
+            notices.shared = Phrase::new("kit-config-broken")
                 .arg("problem", why.as_str())
                 .into();
         }
@@ -408,10 +412,12 @@ pub fn create_kit_in(
         settings_window: None,
         category: 0,
         app_categories: app_categories.iter().map(|c| (*c).to_string()).collect(),
-        notice,
+        notices,
         mac: cfg!(target_os = "macos"),
         about_open: false,
         snapshot: None,
+        tries: None,
+        mode_by_itself: ModePref::System,
         reload: None,
         keys_routed: false,
         kept_on_cancel: Vec::new(),
@@ -461,7 +467,8 @@ pub fn mode_until_chosen(kit_ref: &RefAny, mode: ModePref) {
     let Some(mut k) = kit.downcast_mut::<Kit>() else {
         return;
     };
-    let chosen_for_all = k.shared.as_ref().is_some_and(|shared| shared.at_start().mode.is_some());
+    k.mode_by_itself = mode;
+    let chosen_for_all = k.shared.as_ref().is_some_and(|shared| shared.said().mode.is_some());
     if k.args.mode.is_none() && !chosen_for_all && !names_a_mode(&data::local_path(&k.data_root, &k.settings_key())) {
         k.settings.mode = mode;
     }
@@ -919,9 +926,9 @@ impl FileWork {
             FileWork::Settings { key, outbox, chosen } => {
                 let chosen = chosen.map(|shared| shared.write());
                 let mut outcomes = outbox.send(|bytes| run_jobs(drive, vec![FileJob::Put { key, bytes }])).unwrap_or_default();
-                // The shared config did not take the choice (it is no config any more, a full disk): the settings page says it.
-                if let Some(Err(e)) = chosen {
-                    outcomes.push(FileOutcome::Put { key: azlin_config::CONFIG_FILE.to_string(), result: Err(e.to_string()) });
+                // Whether the shared config took the choice (it may be no config any more, the disk may be full): the settings page says it.
+                if let Some(result) = chosen {
+                    outcomes.push(FileOutcome::Put { key: azlin_config::CONFIG_FILE.to_string(), result: result.map_err(|e| e.to_string()) });
                 }
                 outcomes
             }
@@ -1039,15 +1046,12 @@ pub fn save_settings(kit_ref: &RefAny, info: &mut CallbackInfo) {
     save_with(kit_ref, info, &[]);
 }
 
-/// [`save_settings`], and `choices` into the shared config.
-pub(crate) fn save_with(kit_ref: &RefAny, info: &mut CallbackInfo, choices: &[Choice]) {
+/// [`save_settings`], and `changes` of the look into the shared config, with the ones that it could not take before.
+pub(crate) fn save_with(kit_ref: &RefAny, info: &mut CallbackInfo, changes: &[LookChange]) {
     let mut kit = kit_ref.clone();
     let Some((root, work)) = kit.downcast_ref::<Kit>().map(|k| {
         k.outbox.put(k.settings.to_json().into_bytes());
-        let chosen = k.shared.clone().filter(|_| !choices.is_empty());
-        if let Some(shared) = &chosen {
-            shared.ask(choices);
-        }
+        let chosen = k.shared.clone().filter(|shared| shared.ask(changes));
         (k.data_root.clone(), FileWork::Settings { key: k.settings_key(), outbox: k.outbox.clone(), chosen })
     }) else {
         return;
@@ -1066,16 +1070,19 @@ extern "C" fn on_settings_saved(mut kit: RefAny, mut msg: RefAny, _info: Callbac
     if reply.outcomes.is_empty() {
         return Update::DoNothing;
     }
-    let error = reply.outcomes.iter().find_map(FileOutcome::error);
-    match &error {
-        Some(e) => println!("{}_SETTINGS_ERROR {e}", k.spec.binary.to_uppercase()),
-        None => println!(
-            "{}_SETTINGS_SAVED {}",
-            k.spec.binary.to_uppercase(),
-            k.settings_key()
-        ),
+    let mut said = false;
+    for outcome in &reply.outcomes {
+        let error = outcome.error();
+        let of_shared = matches!(outcome, FileOutcome::Put { key, .. } if key.as_str() == azlin_config::CONFIG_FILE);
+        match &error {
+            Some(e) => println!("{}_SETTINGS_ERROR {e}", k.spec.binary.to_uppercase()),
+            None if of_shared => {}
+            None => println!("{}_SETTINGS_SAVED {}", k.spec.binary.to_uppercase(), k.settings_key()),
+        }
+        let line = if of_shared { &mut k.notices.shared } else { &mut k.notices.settings };
+        said |= notice_after_save(line, error.as_deref());
     }
-    if notice_after_save(&mut k.notice, error.as_deref()) {
+    if said {
         Update::RefreshDom
     } else {
         Update::DoNothing
@@ -1108,6 +1115,7 @@ pub fn open_settings(kit_ref: &RefAny, category: Option<&str>) {
         if !k.settings_open || k.snapshot.is_none() {
             let snapshot = Snapshot::take(&k.settings, &k.args);
             k.snapshot = Some(snapshot);
+            k.tries = Some(Tries::new(k.shared.as_ref().map(|shared| shared.will_say()).unwrap_or_default()));
             k.at_login_found = k.at_login.as_ref().map(|at_login| at_login.now);
         }
         k.settings_open = true;
@@ -1204,18 +1212,19 @@ pub fn close_settings(kit_ref: &RefAny) {
     if let Some(mut k) = kit.downcast_mut::<Kit>() {
         k.settings_open = false;
         k.snapshot = None;
+        k.tries = None;
         k.reload = None;
     };
 }
 
 /// The page's Cancel (and Escape): puts back the settings the page found when it opened - the
-/// look and the language shown again at once, `settings.json` and the shared config written
-/// again - and hides the page.
+/// look and the language shown again at once, `settings.json` written again, and what was chosen
+/// here since taken back in the shared config - and hides the page.
 /// The app's [`ReloadSettings`] (if it gave one) then re-reads its own copies of its values
 /// (on every Cancel). `Some` = the kit's settings changed back.
 pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppSettings> {
     let mut kit = kit_ref.clone();
-    let (restored, back, settings, reload, at_login_found) = {
+    let (restored, back, way_back, settings, reload, at_login_found) = {
         let mut guard = kit.downcast_mut::<Kit>()?;
         let k: &mut Kit = &mut guard;
         let open = k.settings_open;
@@ -1223,6 +1232,7 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
         k.about_open = false;
         let reload = k.reload.take();
         let snapshot = k.snapshot.take()?;
+        let way_back = k.tries.take().map(|tries| tries.way_back()).unwrap_or_default();
         if open {
             println!("{}_SETTINGS_CLOSED cancel", k.spec.binary.to_uppercase());
         }
@@ -1230,7 +1240,7 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
         let restored = snapshot.restore_keeping(&mut k.settings, &mut k.args, &k.kept_on_cancel);
         let mut back = k.settings.choices_since(&chosen);
         back.retain(|choice| shared_look::takes(k, *choice));
-        (restored, back, k.settings.clone(), reload, k.at_login_found.take())
+        (restored, back, way_back, k.settings.clone(), reload, k.at_login_found.take())
     };
     if let Some(found) = at_login_found {
         at_login::put_back(kit_ref, info, found);
@@ -1247,8 +1257,8 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
         }
         info.set_mode(mode_option(mode));
     }
-    if restored.save {
-        save_with(kit_ref, info, &back);
+    if restored.save || !way_back.is_empty() {
+        save_with(kit_ref, info, &way_back);
         crate::background::follow(kit_ref, info);
     }
     // Every Cancel: the app may keep values of its own beside the kit's settings.
@@ -1382,9 +1392,10 @@ fn general_sections(k: &Kit, kit_ref: &RefAny) -> Vec<Dom> {
     sections
 }
 
-/// The last problem of a save; nothing while there is none.
+/// The problems of the settings' files, a line each; nothing while there is none.
 fn notice_line(k: &Kit) -> Option<Dom> {
-    (!k.notice.is_empty()).then(|| Dom::create_div().with_id("appkit-settings-notice").with_child(text_dom(&k.notice)))
+    let lines: Vec<Dom> = k.notices.lines().map(text_dom).collect();
+    (!lines.is_empty()).then(|| column("gap: 4px;", lines).with_id("appkit-settings-notice"))
 }
 
 fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {

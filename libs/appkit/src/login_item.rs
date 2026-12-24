@@ -236,6 +236,7 @@ impl LoginItem {
     }
 
     /// Writes an item that is there anew when it names another program or other words: the app was moved or updated. Says whether it did.
+    /// One that the person switched off in the settings of the desktop stays as it is.
     ///
     /// # Errors
     ///
@@ -246,7 +247,7 @@ impl LoginItem {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
-        if !self.stays() || there == self.bytes(places.system) {
+        if !self.stays() || there == self.bytes(places.system) || is_switched_off(places.system, &there) {
             return Ok(false);
         }
         self.enable(places).map(|_path| true)
@@ -266,10 +267,26 @@ pub fn disable(places: &Places, names: &Names) -> std::io::Result<bool> {
     }
 }
 
-/// Whether the item called `names` is there.
+/// Whether an item that is there starts nothing: the settings of a Linux desktop keep the entry of a program that a person switched off
+/// and write into it that it is off.
+fn is_switched_off(system: System, item: &[u8]) -> bool {
+    match system {
+        System::Linux => String::from_utf8_lossy(item).lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
+            let is = |word: &str| value.trim().eq_ignore_ascii_case(word);
+            match key.trim() {
+                "Hidden" => is("true"),
+                "X-GNOME-Autostart-enabled" => is("false"),
+                _ => false,
+            }
+        }),
+        System::MacOs | System::Windows => false,
+    }
+}
+
+/// Whether the item called `names` is there and switched on.
 #[must_use]
 pub fn is_enabled(places: &Places, names: &Names) -> bool {
-    places.file(names).is_file()
+    std::fs::read(places.file(names)).is_ok_and(|item| !is_switched_off(places.system, &item))
 }
 
 /// The path of a program that is there at the next login: of an AppImage its own file (`app_image`, the variable `APPIMAGE`), not the

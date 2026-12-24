@@ -9520,7 +9520,7 @@ pub trait PlatformWindow {
 
     /// Adopts what the app chose while this window was open and inactive: its language, its
     /// accessibility settings, and its mode (snapshots baseline, writes mode, runs event
-    /// pass for `ThemeChanged`, and calls [`Self::adopt_system_style`]); returns whether anything changed.
+    /// pass for `ThemeChanged`, and calls [`Self::adopt_effective_style`]); returns whether anything changed.
     fn adopt_app_mode(&mut self) -> bool {
         let said = self.adopt_app_locale();
         let sized = self.adopt_app_accessibility();
@@ -9530,8 +9530,9 @@ pub trait PlatformWindow {
         self.snapshot_window_state_baseline("adopt_app_mode");
         self.get_common_mut().write_shown_mode(target);
         let _ = self.process_window_events(0);
+        // the style as it stands, with the app's override on it: `adopt_system_style` would keep that as the platform's own word
         let held = Arc::clone(&self.get_common_mut().system_style);
-        self.adopt_system_style(held);
+        self.adopt_effective_style(held);
         true
     }
 

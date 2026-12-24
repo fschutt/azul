@@ -2739,6 +2739,10 @@ impl IOSWindow {
 }
 
 impl PlatformWindow for IOSWindow {
+    fn adopt_app_mode_in_other_windows(&mut self) {
+        self.adopt_app_mode_in_views();
+    }
+
     /// Mobile windows are managed by the system shell and are never dragged
     /// by the application.
     fn handle_begin_interactive_move(&mut self) -> WindowMove {

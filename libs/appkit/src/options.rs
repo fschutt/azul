@@ -20,7 +20,7 @@
 //! settings the page found ([`Snapshot`]) and closes it.
 
 use crate::{
-    args::{AppArgs, ModePref, Theme},
+    args::{AppArgs, Choice, ModePref, Theme},
     phrase::{Phrase, Text},
     settings::AppSettings,
 };
@@ -128,6 +128,11 @@ impl Snapshot {
         }
     }
 
+    /// Another app chose this while the page was open: it stays when the page is cancelled.
+    pub fn take_over(&mut self, choice: Choice) {
+        self.settings.choose(choice);
+    }
+
     /// Puts the settings and the switches back as they were.
     #[must_use]
     pub fn restore(self, settings: &mut AppSettings, args: &mut AppArgs) -> Restored {
@@ -162,6 +167,24 @@ impl Snapshot {
             save,
             look: (again != shown).then_some(again),
         }
+    }
+}
+
+/// The problems that the settings page tells, one line for each file: only what mends one of them takes its line away.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notices {
+    /// The app's own settings file.
+    pub settings: Text,
+    /// The config that all Azlin apps share.
+    pub shared: Text,
+    /// The item that starts the app at login.
+    pub at_login: Text,
+}
+
+impl Notices {
+    /// The lines to show.
+    pub fn lines(&self) -> impl Iterator<Item = &Text> {
+        [&self.settings, &self.shared, &self.at_login].into_iter().filter(|line| !line.is_empty())
     }
 }
 

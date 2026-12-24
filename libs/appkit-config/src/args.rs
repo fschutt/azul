@@ -371,6 +371,55 @@ pub enum Choice {
     TextSize(TextSize),
 }
 
+/// What a [`Choice`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceOf {
+    Theme,
+    Mode,
+    Language,
+    TextSize,
+}
+
+impl ChoiceOf {
+    pub const ALL: [ChoiceOf; 4] = [ChoiceOf::Theme, ChoiceOf::Mode, ChoiceOf::Language, ChoiceOf::TextSize];
+}
+
+impl Choice {
+    #[must_use]
+    pub const fn of(self) -> ChoiceOf {
+        match self {
+            Choice::Theme(_) => ChoiceOf::Theme,
+            Choice::Mode(_) => ChoiceOf::Mode,
+            Choice::Language(_) => ChoiceOf::Language,
+            Choice::TextSize(_) => ChoiceOf::TextSize,
+        }
+    }
+}
+
+/// One change of the look that all Azlin apps share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookChange {
+    Chosen(Choice),
+    /// Nobody has chosen it, or the only choice was taken back: each app shows what it shows by itself.
+    Open(ChoiceOf),
+}
+
+impl LookChange {
+    #[must_use]
+    pub const fn of(self) -> ChoiceOf {
+        match self {
+            LookChange::Chosen(choice) => choice.of(),
+            LookChange::Open(of) => of,
+        }
+    }
+}
+
+impl From<Choice> for LookChange {
+    fn from(choice: Choice) -> LookChange {
+        LookChange::Chosen(choice)
+    }
+}
+
 /// What an app tells the parser about itself.
 #[derive(Clone, Copy, Debug)]
 pub struct AppSpec {

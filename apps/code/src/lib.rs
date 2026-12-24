@@ -123,7 +123,7 @@ use azul::{
 };
 use azul_appkit::{
     about::AboutInfo,
-    args::{AppArgs, AppSpec, ModePref},
+    args::{AppSpec, ModePref},
     shortcuts::Shortcut,
     ui as kit,
 };

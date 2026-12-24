@@ -33,10 +33,8 @@ mod l10n_tests;
 
 use azul::{
     app::{GlobalHotkey, HotkeyModifiers},
-    css::DarkLightMode,
     dom::VirtualKeyCode,
     file::FilePath,
-    option::OptionDarkLightMode,
     prelude::*,
     shells::{
         ShellSetting, ShellSettingChoice, ShellSettingNumber, ShellSettingShortcut,
@@ -355,6 +353,10 @@ fn finish_page() -> WizardFinishPage {
     ]))
 }
 
+/// The ids of the two settings of the look, which hold for every Azlin app (the kit keeps them).
+const THEME_SETTING: &str = "appearance.theme";
+const MODE_SETTING: &str = "appearance.mode";
+
 /// The key a setting's applied value is kept under in settings.json.
 fn setting_key(id: &str) -> String {
     format!("setting.{id}")
@@ -419,8 +421,8 @@ fn with_remembered(
     for setting in &mut settings {
         let id = setting.id.as_str().to_string();
         let value = match id.as_str() {
-            "appearance.theme" => restored(&setting.value, if theme.is_flora() { "1" } else { "0" }),
-            "appearance.mode" => restored(
+            THEME_SETTING => restored(&setting.value, if theme.is_flora() { "1" } else { "0" }),
+            MODE_SETTING => restored(
                 &setting.value,
                 match mode {
                     ModePref::Light => "0",
@@ -440,11 +442,8 @@ fn with_remembered(
     settings
 }
 
-/// Keeps the values in effect in settings.json (on a Thread):
-/// the appearance as the kit's theme and mode (the next start opens in
-/// them), every other setting under `setting.<id>`.
+/// Keeps the values in effect in settings.json (on a Thread), each under `setting.<id>`. The theme and the mode are the kit's.
 fn remember(st: &Setup, info: &mut CallbackInfo) {
-    let (mut chosen_theme, mut chosen_mode) = (None, None);
     {
         let mut kit_ref = st.kit.clone();
         let Some(mut k) = kit_ref.downcast_mut::<kit::Kit>() else {
@@ -452,39 +451,40 @@ fn remember(st: &Setup, info: &mut CallbackInfo) {
         };
         for setting in st.settings.settings.as_ref() {
             let id = setting.id.as_str();
-            match id {
-                "appearance.theme" => {
-                    // Flora keeps the stone the user chose (a spin, `flora:green`).
-                    let theme = match (setting.applied.as_index(), k.settings.theme) {
-                        (1, current) if current.is_flora() => current,
-                        (1, _) => Theme::Flora,
-                        _ => Theme::Flat,
-                    };
-                    chosen_theme = (theme != k.settings.theme).then_some(theme);
-                }
-                "appearance.mode" => {
-                    let mode = match setting.applied.as_index() {
-                        0 => ModePref::Light,
-                        1 => ModePref::Dark,
-                        _ => ModePref::System,
-                    };
-                    chosen_mode = (mode != k.settings.mode).then_some(mode);
-                }
-                _ => {
-                    if let Some(text) = stored(&setting.applied) {
-                        k.settings.set(&setting_key(id), &text);
-                    }
-                }
+            // the look goes the kit's way when it is chosen (`on_settings`)
+            if id == THEME_SETTING || id == MODE_SETTING {
+                continue;
+            }
+            if let Some(text) = stored(&setting.applied) {
+                k.settings.set(&setting_key(id), &text);
             }
         }
     }
     kit::save_settings(&st.kit, info);
-    if let Some(theme) = chosen_theme {
-        kit::choose_theme(&st.kit, info, theme);
-    }
-    if let Some(mode) = chosen_mode {
-        kit::choose_mode(&st.kit, info, mode);
-    }
+}
+
+/// The place of the theme and of the mode in effect among their choices.
+fn look_in_effect(settings: &ShellSettingsDialog) -> (Option<usize>, Option<usize>) {
+    let place = |id: &str| settings.value_of(s(id)).into_option().map(|value| value.as_index());
+    (place(THEME_SETTING), place(MODE_SETTING))
+}
+
+/// The theme and the mode that came into effect since they were `before`: what the person chose, for every Azlin app. What stands in the
+/// dialog without having been touched is no choice: another app may have chosen something else since.
+fn chosen_look(before: (Option<usize>, Option<usize>), settings: &ShellSettingsDialog, now: Theme) -> (Option<Theme>, Option<ModePref>) {
+    let (theme, mode) = look_in_effect(settings);
+    let theme = theme.filter(|_| theme != before.0).map(|place| match place {
+        // Flora keeps the stone the user chose (a spin, `flora:green`).
+        1 if now.is_flora() => now,
+        1 => Theme::Flora,
+        _ => Theme::Flat,
+    });
+    let mode = mode.filter(|_| mode != before.1).map(|place| match place {
+        0 => ModePref::Light,
+        1 => ModePref::Dark,
+        _ => ModePref::System,
+    });
+    (theme, mode)
 }
 
 /// The settings window's table: every kind of setting.
@@ -585,7 +585,7 @@ fn settings_dialog(theme: Theme, mode: ModePref, saved: &AppSettings) -> ShellSe
             shortcut(true, false, VirtualKeyCode::P),
         ),
         ShellSetting::create(
-            s("appearance.theme"),
+            s(THEME_SETTING),
             s("azsetup-set-theme"),
             2,
             s("azsetup-group-theme"),
@@ -599,7 +599,7 @@ fn settings_dialog(theme: Theme, mode: ModePref, saved: &AppSettings) -> ShellSe
             0,
         ))),
         ShellSetting::create(
-            s("appearance.mode"),
+            s(MODE_SETTING),
             s("azsetup-set-mode"),
             2,
             s("azsetup-group-theme"),
@@ -1085,6 +1085,7 @@ extern "C" fn on_settings(
         return Update::DoNothing;
     };
     let kind = event.kind;
+    let before = look_in_effect(&st.settings);
     st.settings.apply_event(event);
     let label = match kind {
         ShellSettingsEventKind::Changed => "changed",
@@ -1098,47 +1099,20 @@ extern "C" fn on_settings(
         ShellSettingsEventKind::StopRecording => "stop-recording",
     };
     println!("AZSETUP_SETTINGS {label}");
-    // The theme and the mode in effect.
-    let theme = st
-        .settings
-        .value_of(s("appearance.theme"))
-        .into_option()
-        .map(|v| v.as_index());
-    let mode = st
-        .settings
-        .value_of(s("appearance.mode"))
-        .into_option()
-        .map(|v| v.as_index());
-    if matches!(
-        kind,
-        ShellSettingsEventKind::Apply
-            | ShellSettingsEventKind::Ok
-            | ShellSettingsEventKind::Changed
-    ) {
-        if let Some(t) = theme {
-            // Flora in the stone the user chose (a spin, `flora:green`).
-            let current = {
-                let mut kit_ref = st.kit.clone();
-                kit_ref
-                    .downcast_ref::<kit::Kit>()
-                    .map_or(Theme::Flat, |k| k.settings.theme)
-            };
-            let name = match (t, current.is_flora()) {
-                (1, true) => current.name(),
-                (1, false) => "flora",
-                _ => "flat",
-            };
-            info.set_theme(s(name));
-        }
-        match mode {
-            Some(0) => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light)),
-            Some(1) => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark)),
-            _ => info.set_mode(OptionDarkLightMode::None),
-        }
+    let now = {
+        let mut kit_ref = st.kit.clone();
+        kit_ref.downcast_ref::<kit::Kit>().map_or(Theme::Flora, |k| k.settings.theme)
+    };
+    let (theme, mode) = chosen_look(before, &st.settings, now);
+    if let Some(theme) = theme {
+        kit::choose_theme(&st.kit, &mut info, theme);
+    }
+    if let Some(mode) = mode {
+        kit::choose_mode(&st.kit, &mut info, mode);
     }
     let instant = matches!(st.settings.apply_mode, ShellSettingsApplyMode::Instant);
     if matches!(kind, ShellSettingsEventKind::Apply | ShellSettingsEventKind::Ok)
-        || (instant && matches!(kind, ShellSettingsEventKind::Changed))
+        || (instant && matches!(kind, ShellSettingsEventKind::Changed | ShellSettingsEventKind::RestoreDefaults))
     {
         remember(&st, &mut info);
     }
@@ -1276,6 +1250,30 @@ pub fn start() {
 #[cfg(test)]
 mod remembered_settings_tests {
     use super::*;
+
+    /// The dialog holds the look that AzSetup started with. What a person did not touch there is no choice.
+    #[test]
+    fn apply_chooses_only_what_was_changed_in_the_dialog() {
+        let mut dialog = settings_dialog(Theme::Flora, ModePref::Light, &AppSettings::default());
+        let put = |dialog: &mut ShellSettingsDialog, id: &str, place: usize| {
+            let mut settings = dialog.settings.as_ref().to_vec();
+            for setting in settings.iter_mut().filter(|setting| setting.id.as_str() == id) {
+                setting.applied = restored(&setting.applied, &place.to_string()).expect("a place among the choices");
+            }
+            dialog.settings = ShellSettingVec::from_vec(settings);
+        };
+        let before = look_in_effect(&dialog);
+        assert_eq!(before, (Some(1), Some(0)));
+        assert_eq!(chosen_look(before, &dialog, Theme::Flat), (None, None), "the design was changed in another app, and nothing here");
+        put(&mut dialog, MODE_SETTING, 1);
+        assert_eq!(chosen_look(before, &dialog, Theme::Flat), (None, Some(ModePref::Dark)));
+        let before = look_in_effect(&dialog);
+        put(&mut dialog, THEME_SETTING, 0);
+        assert_eq!(chosen_look(before, &dialog, Theme::FloraGreen), (Some(Theme::Flat), None));
+        let before = look_in_effect(&dialog);
+        put(&mut dialog, THEME_SETTING, 1);
+        assert_eq!(chosen_look(before, &dialog, Theme::Flat), (Some(Theme::Flora), None));
+    }
 
     #[test]
     fn every_kind_of_setting_but_a_shortcut_survives_the_trip_through_settings_json() {
