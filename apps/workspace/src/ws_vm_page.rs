@@ -37,7 +37,7 @@ use crate::{
     ws_flow::{self, Flow, FlowPage, Main, Press},
     ws_groups_ui::{advanced_toggle, icon_in, tag, GREEN, YELLOW},
     ws_look::{button, button_text, card, code, controls, field, heading, heading_help, line_row, muted, plain, pressable, say},
-    ws_vm_picker::{added, key_of, AsksRole, loses, may_go_back, page_language, server_of, KeyState, More, Place, Step, VmAct, VmField},
+    ws_vm_picker::{added, key_of, AsksRole, loses, may_go_back, page_language, server_of, sort_of, KeyState, More, Place, Step, VmAct, VmField},
     ws_vm_sheets::light_glyph,
     Manager,
 };
@@ -125,9 +125,9 @@ fn read_on() -> String {
 fn vendors(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let roles = [Role::Mail, Role::Pages, Role::Runner];
     let role_lines: Vec<(String, VmAct)> = roles.iter().map(|role| (t(role.key()), VmAct::Role(*role))).collect();
-    let sort_lines: Vec<(String, VmAct)> = SORTS.iter().map(|sort: &Sort| (t(sort.key()), VmAct::SortBy(*sort))).collect();
+    let sort_lines: Vec<(String, VmAct)> = SORTS.iter().map(|sort: &Sort| (t(sort.key(ws.vm.role)), VmAct::SortBy(*sort))).collect();
     let role = roles.iter().position(|role| *role == ws.vm.role).unwrap_or(0);
-    let sort = SORTS.iter().position(|sort| *sort == ws.vm.sort).unwrap_or(0);
+    let sort = SORTS.iter().position(|sort| *sort == sort_of(ws)).unwrap_or(0);
     let own = pieces::flex_row(
         "gap: 10px; align-items: center; min-width: 0px;",
         vec![
@@ -146,22 +146,32 @@ fn vendors(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         pieces::flex_row("gap: 12px; flex-wrap: wrap; min-width: 0px;", choices),
         plain(&t("azworkspace-vendor-you-pay")).with_id("workspace-vendor-you-pay"),
     ];
-    rows.extend(list::lines(ws.vm.role, ws.vm.sort, &|id| crate::ws_vm_measured::probe_of(ws, id)).iter().map(|line| vendor_card(app, line)));
+    rows.extend(list::lines(ws.vm.role, sort_of(ws), &|id| crate::ws_vm_measured::probe_of(ws, id)).iter().map(|line| vendor_card(app, line)));
     rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())).with_id("workspace-vendor-read-on"));
     rows
 }
 
 /// One light of a vendor: its shape and its word, and the (?) that says what it rests on.
 fn light_cell(app: &RefAny, line: &Line, direction: Direction) -> Dom {
+    let name = format!("{}: {}", t(direction.key()), t(line.lights.view(direction).light.key()));
+    light_line(app, line, direction, pieces::block("font-size: 13px; min-width: 0px;", pieces::text(name)))
+}
+
+/// When a server there sends mail: in the letters of the name of the vendor, because a person has to know it before the order.
+fn mail_line(app: &RefAny, line: &Line) -> Dom {
+    let says = pieces::block("font-weight: bold; font-size: 14px; min-width: 0px;", pieces::text(t(line.mail_out().key())));
+    light_line(app, line, Direction::Outbound, says).with_id(format!("workspace-vendor-mail-{}", line.vendor.id).as_str())
+}
+
+fn light_line(app: &RefAny, line: &Line, direction: Direction, says: Dom) -> Dom {
     let view = line.lights.view(direction);
-    let name = format!("{}: {}", t(direction.key()), t(view.light.key()));
     let id = line.vendor.id;
     let way = match direction {
         Direction::Inbound => "in",
         Direction::Outbound => "out",
     };
     let help = pressable(app, icon_in("help_outline", "system:accent"), &t("azworkspace-vmp-light-help"), act(VmAct::Light { entry: id, direction })).with_id(format!("workspace-vendor-help-{id}-{way}").as_str());
-    pieces::flex_row("gap: 6px; align-items: center; min-width: 0px;", vec![light_glyph(view.light), pieces::block("font-size: 13px; min-width: 0px;", pieces::text(name)), help])
+    pieces::flex_row("gap: 6px; align-items: center; min-width: 0px;", vec![light_glyph(view.light), says, help])
 }
 
 /// What the price holds: the tax, and how long a person is bound.
@@ -211,12 +221,17 @@ fn vendor_card(app: &RefAny, line: &Line) -> Dom {
             muted(&terms(&vendor.plan)),
         ],
     );
-    let lights = pieces::flex_row("gap: 18px; flex-wrap: wrap; min-width: 0px;", vec![light_cell(app, line, Direction::Inbound), light_cell(app, line, Direction::Outbound)]);
+    // for a mail server the outbound light is the sentence below the name
+    let (mail, cells) = match line.lights.role {
+        Role::Mail => (Some(mail_line(app, line)), vec![light_cell(app, line, Direction::Inbound)]),
+        Role::Pages | Role::Runner => (None, vec![light_cell(app, line, Direction::Inbound), light_cell(app, line, Direction::Outbound)]),
+    };
+    let lights = pieces::flex_row("gap: 18px; flex-wrap: wrap; min-width: 0px;", cells);
     let facts = pieces::column("gap: 4px; flex-grow: 1; min-width: 0px;", vec![plain(&size_of(&vendor.plan)), places(vendor), lights]);
-    card(
-        &format!("workspace-vendor-{}", vendor.id),
-        vec![head, pieces::flex_row("gap: 12px; align-items: flex-end; flex-wrap: wrap; min-width: 0px;", vec![facts, open_button(app, vendor)])],
-    )
+    let mut rows = vec![head];
+    rows.extend(mail);
+    rows.push(pieces::flex_row("gap: 12px; align-items: flex-end; flex-wrap: wrap; min-width: 0px;", vec![facts, open_button(app, vendor)]));
+    card(&format!("workspace-vendor-{}", vendor.id), rows)
 }
 
 // ---- 2: at the vendor ----
@@ -252,10 +267,13 @@ fn public_key(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
 
 fn at_vendor(ws: &Ws, app: &RefAny, vendor: &'static Vendor) -> Vec<Dom> {
     let steps = steps_of(vendor).iter().map(|step| plain(step)).collect();
-    let mut rows = vec![
-        controls(vec![open_button(app, vendor)]),
-        pieces::column("gap: 8px; min-width: 0px;", steps).with_id("workspace-vendor-steps"),
-    ];
+    let line = Line::of(vendor, ws.vm.role, &crate::ws_vm_measured::probe_of(ws, vendor.id));
+    let mut rows: Vec<Dom> = match ws.vm.role {
+        Role::Mail => line.iter().map(|line| mail_line(app, line)).collect(),
+        Role::Pages | Role::Runner => Vec::new(),
+    };
+    rows.push(controls(vec![open_button(app, vendor)]));
+    rows.push(pieces::column("gap: 8px; min-width: 0px;", steps).with_id("workspace-vendor-steps"));
     rows.extend(public_key(ws, app, Place::At(vendor)));
     rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())));
     rows

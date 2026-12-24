@@ -58,14 +58,32 @@ fn every_vendor_has_a_price_two_lights_and_one_button_and_the_sort_order_is_on_t
 fn the_list_stands_in_the_order_the_person_chose() {
     let _words = crate::l10n::in_english();
     let mut m = manager("sort", Role::Mail);
-    let ids = |m: &Manager| list::lines(m.ws.vm.role, m.ws.vm.sort, &|id| crate::ws_vm_measured::probe_of(&m.ws, id)).iter().map(|line| line.vendor.id).collect::<Vec<_>>();
+    let ids = |m: &Manager| list::lines(m.ws.vm.role, sort_of(&m.ws), &|id| crate::ws_vm_measured::probe_of(&m.ws, id)).iter().map(|line| line.vendor.id).collect::<Vec<_>>();
+    let by_mail = ids(&m);
+    assert_eq!(sort_of(&m.ws), Sort::Network, "for a mail server, who lets mail out first stands at the top");
+    push(&mut m.ws, act(VmAct::SortBy(Sort::Price)));
     let by_price = ids(&m);
+    assert_ne!(by_mail, by_price);
     push(&mut m.ws, act(VmAct::SortBy(Sort::Name)));
     let by_name = ids(&m);
     assert_ne!(by_price, by_name);
     let mut sorted = by_name.clone();
     sorted.sort_by_key(|id| azworkspace_core::vm::vendors::vendor(id).map(|vendor| vendor.name.to_lowercase()));
     assert_eq!(by_name, sorted);
+}
+
+#[test]
+fn a_list_for_a_mail_server_says_at_the_name_when_the_vendor_lets_mail_out() {
+    let _words = crate::l10n::in_english();
+    for role in [Role::Mail, Role::Pages, Role::Runner] {
+        let mut m = manager("mail-out", role);
+        let dom = drawn(&m);
+        for vendor in &VENDORS {
+            assert_eq!(has_id(&dom, &format!("workspace-vendor-mail-{}", vendor.id)), role == Role::Mail, "{role:?}: {}", vendor.id);
+        }
+        push(&mut m.ws, act(VmAct::Open("hetzner")));
+        assert_eq!(has_id(&drawn(&m), "workspace-vendor-mail-hetzner"), role == Role::Mail, "{role:?}: again on the page where the person goes to the vendor");
+    }
 }
 
 #[test]

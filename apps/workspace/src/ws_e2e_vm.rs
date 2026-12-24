@@ -101,7 +101,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
         "order_step": step_name(vm),
         "order_place": place_name(vm),
         "order_role": role_name(vm.role),
-        "order_sort": sort_name(vm.sort),
+        "order_sort": sort_name(crate::ws_vm_picker::sort_of(ws)),
         "order_key": key_name(&vm.key),
         "order_added": vm.added.is_some(),
         "order_made": vm.made.len(),

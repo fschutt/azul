@@ -150,11 +150,11 @@
       {
         "op": "assert_response",
         "path": "result.order_sort",
-        "equals": "price"
+        "equals": "network"
       },
       {
         "op": "print",
-        "text": "SHOT Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page"
+        "text": "SHOT Add server: an existing server at the top, then the providers, who lets mail out first at the top, each with its price, size, countries, two lights and a button that opens its page"
       },
       {
         "op": "take_screenshot"

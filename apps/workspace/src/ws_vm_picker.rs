@@ -234,7 +234,8 @@ pub(crate) struct VmUi {
     pub(crate) asks_role: AsksRole,
     pub(crate) opened_from: OpenedFrom,
     pub(crate) step: Step,
-    pub(crate) sort: Sort,
+    /// The order of the list, when the person chose one ([`sort_of`]).
+    pub(crate) sort: Option<Sort>,
     pub(crate) key: KeyState,
     /// The key of the person's own that was pasted for a server of the person's own.
     pub(crate) pasted: Option<KeyRef>,
@@ -251,6 +252,11 @@ pub(crate) struct VmUi {
     pub(crate) by_hand: Option<u64>,
     /// The servers and the key were read since somebody signed in.
     pub(crate) loaded: bool,
+}
+
+/// The order of the list: the one the person chose, else the usual one for what the server is for.
+pub(crate) fn sort_of(ws: &Ws) -> Sort {
+    ws.vm.sort.unwrap_or_else(|| Sort::usual(ws.vm.role))
 }
 
 /// What the state op calls a sheet.
@@ -402,7 +408,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
         }
         VmAct::Start => open(ws, None, out),
         VmAct::Role(role) => ws.vm.role = role,
-        VmAct::SortBy(sort) => ws.vm.sort = sort,
+        VmAct::SortBy(sort) => ws.vm.sort = Some(sort),
         VmAct::Open(id) => {
             let Some(vendor) = vendors::vendor(id) else { return };
             if go_to(ws, Place::At(vendor), out) {

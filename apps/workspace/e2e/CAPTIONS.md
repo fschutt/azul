@@ -812,7 +812,7 @@ The rest of the move of the DNS on a desktop window (1280 x 800, flora): the two
 
 Add server on a desktop window (1280 x 800, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.
 
-1. Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page
+1. Add server: an existing server at the top, then the providers, who lets mail out first at the top, each with its price, size, countries, two lights and a button that opens its page
 2. The same list for a web server: the lights look at the web ports
 3. What to do on the page of Hetzner, in four steps, and the public key with its copy button
 4. The steps at netcup, which sends the address and a password by e-mail
@@ -896,7 +896,7 @@ The rest of the move of the DNS on the phone's layout (Pixel 8, 412 x 915, flora
 
 Add server on the phone's layout (Pixel 8, 412 x 915, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.
 
-1. Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page
+1. Add server: an existing server at the top, then the providers, who lets mail out first at the top, each with its price, size, countries, two lights and a button that opens its page
 2. The same list for a web server: the lights look at the web ports
 3. What to do on the page of Hetzner, in four steps, and the public key with its copy button
 4. The steps at netcup, which sends the address and a password by e-mail
