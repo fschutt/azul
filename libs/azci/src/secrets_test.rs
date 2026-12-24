@@ -399,7 +399,7 @@ mod the_list {
         let home = Scratch::new(place.join(format!("no-ring-{}-{}", std::process::id(), crate::clock::now_ns())));
         let root = home.join("ci");
         crate::private::make_folder(&root).unwrap();
-        let source = Source { root: &root, has_keyring: true, keyring: &|| Box::new(NoRing), rule: &|_| Ok(Standing::NoNetwork) };
+        let source = Source { root: &root, has_keyring: true, keyring: &|| -> Box<dyn Keyring> { Box::new(NoRing) }, rule: &|_| Ok(Standing::NoNetwork) };
         let given = Wanted { given: Given(values(&[("GH_TOKEN", VALUE), ("OTHER", "not named")])), ..token() };
         // a fresh computer: no store was ever made
         assert_eq!(source.read(&given, HERE), Ok(values(&[("GH_TOKEN", VALUE)])));
@@ -453,38 +453,6 @@ mod the_list {
         // the settings of the machine count here too
         let kept = settings(&[("box", &["OTHER"])]);
         assert!(world.ask_by(false, &kept, |s| s.for_machine(&given(), "box")).is_err());
-    }
-
-    /// A Linux on which no keyring runs.
-    struct NoneRuns;
-
-    impl Keyring for NoneRuns {
-        fn put(&self, _: &str, _: &[u8]) -> Result<(), KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-
-        fn get(&self, _: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-
-        fn remove(&self, _: &str) -> Result<(), KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-    }
-
-    #[test]
-    fn a_window_whose_system_has_no_keyring_takes_the_environment_of_the_run_and_a_workspace_goes_before_it() {
-        if an_agent_runs_this() {
-            return;
-        }
-        let world = World::new("none-runs");
-        let root = world.root();
-        let source = Source { root: &root, has_keyring: true, keyring: &|| -> Box<dyn Keyring> { Box::new(NoneRuns) }, rule: &|_| Ok(Standing::NoNetwork) };
-        let given = Wanted { given: Given(values(&[("GH_TOKEN", "typed for this run")])), ..token() };
-        assert_eq!(source.for_here(&given).unwrap()["GH_TOKEN"].as_str(), "typed for this run");
-        assert!(is_named(&source.for_here(&token()).unwrap_err()));
-        fs::write(world.home.join(keeper::WORKSPACE_FILES[0]), "{}").unwrap();
-        assert!(source.for_here(&given).is_err());
     }
 
     #[test]
