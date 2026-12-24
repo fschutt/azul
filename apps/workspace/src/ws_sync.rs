@@ -215,12 +215,13 @@ pub(crate) fn addresses(ws: &Ws) -> Vec<String> {
     ws.workspace
         .people
         .iter()
-        .filter(|p| match p.mailbox {
+        .filter_map(|p| Some((&p.mail.as_ref()?.mailbox, p.address()?)))
+        .filter(|(mailbox, address)| match mailbox {
             Mailbox::Yes => true,
             Mailbox::No => false,
-            Mailbox::Failed(_) => there(&p.address()),
+            Mailbox::Failed(_) => there(address),
         })
-        .map(|p| p.address())
+        .map(|(_, address)| address)
         .collect()
 }
 

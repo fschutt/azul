@@ -95,9 +95,9 @@ fn give_key(ws: &mut Ws, id: &str) {
     press(ws, act(DriveAct::GiveKey));
 }
 
-/// The address of the person with this local part.
-fn address(ws: &Ws, local: &str) -> Option<String> {
-    ws.workspace.people.iter().find(|p| p.local_part == local).map(azworkspace_core::admin_model::Person::address)
+/// The person with this part before the `@`.
+fn person<'a>(ws: &'a Ws, local: &str) -> Option<&'a azworkspace_core::admin_model::Person> {
+    ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local))
 }
 
 /// Puts the window into the scene `name`.
@@ -146,7 +146,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             // a member of the workspace: every button is there and dim, and one line says why
             start(ws, false);
             fill(ws);
-            ws.groups_ui.actor = address(ws, "ben");
+            ws.groups_ui.actor = person(ws, "ben").map(|p| p.id.clone());
         }
         "sheet-drive" => {
             start(ws, false);
@@ -173,13 +173,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-drive-bring-back" => {
             set_up(ws);
             give_key(ws, "AZKSAMPLE7Q4M");
-            let anna = address(ws, "anna").unwrap_or_default();
+            let anna = person(ws, "anna").and_then(azworkspace_core::admin_model::Person::address).unwrap_or_default();
             press(ws, act(DriveAct::AskBack(anna)));
         }
         "drive-back" => {
             set_up(ws);
             give_key(ws, "AZKSAMPLE7Q4M");
-            let anna = address(ws, "anna").unwrap_or_default();
+            let anna = person(ws, "anna").and_then(azworkspace_core::admin_model::Person::address).unwrap_or_default();
             press(ws, act(DriveAct::AskBack(anna)));
             press(ws, act(DriveAct::BringBack));
         }

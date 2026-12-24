@@ -60,7 +60,7 @@ impl Window {
     }
 
     fn who(&self, local: &str) -> String {
-        self.ws.workspace.people.iter().find(|p| p.local_part == local).map(admin_model::Person::address).expect("a person")
+        self.ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local)).map(|p| p.id.clone()).expect("a person")
     }
 
     /// Presses a button and does what the workers would, as the window does it: one write at a time.
@@ -227,14 +227,15 @@ fn a_mailbox_that_is_still_open_is_not_handed_over() {
     w.ws.workspace.servers[0].roles.push(admin_model::ServerRole::Mail);
     let (ben, anna) = (w.who("ben"), w.who("anna"));
     for person in &mut w.ws.workspace.people {
-        person.mailbox = Mailbox::Yes;
+        person.mail.as_mut().expect("mail").mailbox = Mailbox::Yes;
     }
-    w.world.door(&Place::Mail { server: "srv-x".into() }, Ref::new(RefKind::Mailbox, ben.as_str(), ""), Some(&ben), "ben password");
+    let mailbox = w.ws.workspace.person(&ben).and_then(admin_model::Person::address).expect("an address");
+    w.world.door(&Place::Mail { server: "srv-x".into() }, Ref::new(RefKind::Mailbox, mailbox.as_str(), ""), Some(&mailbox), "ben password");
     w.world.switch(&Place::Mail { server: "srv-x".into() }, false);
     w.press(Act::Access(AccessAct::Successor(anna)));
-    w.press(Act::Access(AccessAct::Remove(ben.clone())));
+    w.press(Act::Access(AccessAct::Remove(ben)));
     let mut out = Vec::new();
-    reduce(&mut w.ws, AccessAct::NewPassword(ben), &mut out);
+    reduce(&mut w.ws, AccessAct::NewPassword(mailbox), &mut out);
     assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-mailbox-open"));
     assert!(out.is_empty() && !w.ws.password_runs, "no new password is made: with one, Anna would read the mailbox");
 }

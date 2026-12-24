@@ -414,7 +414,7 @@ fn a_mailbox_without_a_rule_gets_one_after_the_next_look() {
 fn a_failed_change_or_a_cut_status_takes_no_mailbox_out_of_the_rules() {
     let mut ws = window();
     press(&mut ws, SyncAct::Look);
-    ws.workspace.people.iter_mut().find(|p| p.address() == ANNA).expect("anna").mailbox = Mailbox::Failed(Words::new("azworkspace-ssh-unreachable"));
+    ws.workspace.people.iter_mut().find(|p| p.is(ANNA)).and_then(|p| p.mail.as_mut()).expect("anna").mailbox = Mailbox::Failed(Words::new("azworkspace-ssh-unreachable"));
     assert_eq!(rules_of(&ws, &[]).mailboxes.iter().map(|r| r.address.as_str()).collect::<Vec<_>>(), vec![ANNA, BEN]);
     let id = ws.workspace.servers[0].id.clone();
     ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1, expires: None });

@@ -290,10 +290,9 @@ fn end_row(ws: &Ws, app: &RefAny, group: &Group) -> Option<Dom> {
 fn member_row(ws: &Ws, app: &RefAny, group: &Group, member: &azworkspace_core::groups::MemberView, index: usize, allowed: &[GroupAction]) -> Dom {
     let id = group.id.as_str();
     let direct = member.via.is_none();
-    let mut lines = vec![
-        pieces::block("font-weight: bold; font-size: 14px;", pieces::text(person_name(ws, &member.person))),
-        pieces::selectable(pieces::address(member.person.as_str())),
-    ];
+    let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(person_name(ws, &member.person)))];
+    let address = ws.workspace.person(&member.person).and_then(azworkspace_core::admin_model::Person::address);
+    lines.extend(address.map(|address| pieces::selectable(pieces::address(address))));
     if let Some(via) = member.via.as_deref().and_then(|v| ws.workspace.groups.get(v)) {
         lines.push(muted(&t_args("azworkspace-groups-via", &[("group", Arg::from(group_name(via)))])));
     } else if !member.added_by.is_empty() {

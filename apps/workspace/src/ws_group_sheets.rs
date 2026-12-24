@@ -56,7 +56,7 @@ pub(crate) fn name(sheet: &GroupSheet) -> &'static str {
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
         GroupSheet::Detail { group } => ("azworkspace-groups-sheet-group", detail(ws, app, group)),
-        GroupSheet::Person { address } => ("azworkspace-groups-sheet-person", person(ws, app, address)),
+        GroupSheet::Person { person } => ("azworkspace-groups-sheet-person", one_person(ws, app, person)),
         GroupSheet::Add { group } => ("azworkspace-groups-sheet-add", add(ws, app, group)),
         GroupSheet::New { parent, rename } => (
             if rename.is_some() { "azworkspace-groups-sheet-rename" } else { "azworkspace-groups-sheet-new" },
@@ -64,13 +64,13 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
         ),
         GroupSheet::Move { group } => ("azworkspace-groups-sheet-move", move_to(ws, app, group)),
         GroupSheet::Rules { group, edit } => ("azworkspace-groups-sheet-rules", rules(ws, app, group, *edit)),
-        GroupSheet::Offboard { address } => ("azworkspace-groups-sheet-offboard", crate::ws_access_ui::offboard(ws, app, address)),
+        GroupSheet::Offboard { person } => ("azworkspace-groups-sheet-offboard", crate::ws_access_ui::offboard(ws, app, person)),
         GroupSheet::Delete { group } => ("azworkspace-groups-sheet-delete", delete(ws, app, group)),
         GroupSheet::Import => ("azworkspace-groups-sheet-import", import(ws, app)),
         GroupSheet::Access { job } => ("azworkspace-access-sheet", crate::ws_access_ui::job(ws, app, job)),
         GroupSheet::Change => ("azworkspace-access-sheet-change", crate::ws_access_ui::change(ws, app)),
         GroupSheet::Owner { place, item } => ("azworkspace-access-sheet-owner", crate::ws_access_ui::owner(ws, app, place, item)),
-        GroupSheet::Lost { address, device } => ("azworkspace-access-sheet-lost", crate::ws_access_ui::lost(ws, app, address, device)),
+        GroupSheet::Lost { person, device } => ("azworkspace-access-sheet-lost", crate::ws_access_ui::lost(ws, app, person, device)),
         GroupSheet::Places { group } => ("azworkspace-access-sheet-places", crate::ws_access_ui::places_of_group(ws, app, group)),
         GroupSheet::Log => ("azworkspace-access-sheet-log", crate::ws_access_ui::log(ws, app)),
     };
@@ -112,18 +112,18 @@ fn detail(ws: &Ws, app: &RefAny, group: &str) -> Vec<Dom> {
     rows
 }
 
-fn person(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
+fn one_person(ws: &Ws, app: &RefAny, person: &str) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said(ws).into_iter().collect();
-    rows.push(crate::ws_people::person_card(ws, app, address));
+    rows.push(crate::ws_people::person_card(ws, app, person));
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     rows
 }
 
 // ---- put a person into a group ----
 
-/// Whether a person matches what was typed.
-fn matches(ws: &Ws, address: &str, query: &str) -> bool {
-    query.is_empty() || address.to_lowercase().contains(query) || person_name(ws, address).to_lowercase().contains(query)
+/// Whether a person matches what was typed, by the name or the mail address.
+pub(crate) fn matches(person: &azworkspace_core::admin_model::Person, query: &str) -> bool {
+    query.is_empty() || person.name.to_lowercase().contains(query) || person.address().is_some_and(|address| address.to_lowercase().contains(query))
 }
 
 fn add(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
@@ -135,27 +135,25 @@ fn add(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
     let mut rows = vec![heading(&t_args("azworkspace-groups-add-title", &[("group", Arg::from(group_name(group)))]))];
     rows.extend(said(ws));
     rows.push(field(app, Field::GroupQuery, &ws.drafts.group_query, "azworkspace-groups-add-search", "azworkspace-groups-add-search-placeholder", "workspace-group-query", "gap: 3px;"));
-    let found: Vec<&azworkspace_core::admin_model::Person> = ws.workspace.people.iter().filter(|p| matches(ws, &p.address(), &query)).collect();
+    let found: Vec<&azworkspace_core::admin_model::Person> = ws.workspace.people.iter().filter(|p| matches(p, &query)).collect();
     let mut list = Vec::new();
     for (i, person) in found.iter().take(SHOWN).enumerate() {
-        let address = person.address();
         let direct: Vec<String> =
-            ws.workspace.groups_of(&address, azworkspace_core::groups::Closure::Direct, today).iter().filter_map(|g| ws.workspace.groups.get(&g.group)).map(group_name).collect();
+            ws.workspace.groups_of(&person.id, azworkspace_core::groups::Closure::Direct, today).iter().filter_map(|g| ws.workspace.groups.get(&g.group)).map(group_name).collect();
         let is_guest_out = person.role == Role::Guest && group.kind != GroupKind::Project;
         let (note, pickable) = if is_guest_out {
             (t("azworkspace-groups-guest-only-projects"), false)
-        } else if ws.workspace.groups.membership(group_id, &address).is_some() {
+        } else if ws.workspace.groups.membership(group_id, &person.id).is_some() {
             (t("azworkspace-groups-add-already"), true)
         } else if direct.is_empty() {
             (String::new(), true)
         } else {
             (t_args("azworkspace-groups-add-in", &[("groups", Arg::from(direct.join(", ")))]), true)
         };
-        let picked = ws.groups_ui.pick.as_deref() == Some(address.as_str());
-        let lines = vec![
-            pieces::block("font-weight: bold; font-size: 14px;", pieces::text(person_name(ws, &address))),
-            pieces::address(address.as_str()),
-        ];
+        let picked = ws.groups_ui.pick.as_deref() == Some(person.id.as_str());
+        let name = person_name(ws, &person.id);
+        let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(name.as_str()))];
+        lines.extend(person.address().map(pieces::address));
         let tint = if picked { PICKED } else { "" };
         let fade = if pickable { "" } else { "opacity: 0.55;" };
         let inside = pieces::flex_row(
@@ -163,7 +161,7 @@ fn add(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
             vec![pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", lines), muted(&note)],
         );
         let id = format!("workspace-group-pick-{i}");
-        list.push(if pickable { pressable(app, inside, &person_name(ws, &address), act(PeopleAct::PickPerson(address))).with_id(id.as_str()) } else { inside.with_id(id.as_str()) });
+        list.push(if pickable { pressable(app, inside, &name, act(PeopleAct::PickPerson(person.id.clone()))).with_id(id.as_str()) } else { inside.with_id(id.as_str()) });
     }
     if found.is_empty() {
         list.push(muted(&t("azworkspace-groups-add-none")));

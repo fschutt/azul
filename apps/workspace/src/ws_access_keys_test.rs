@@ -1,5 +1,6 @@
 use azworkspace_core::{
     access::model::Place,
+    admin_model::Who,
     secret_stores::StoreError,
     secret_stores_fake::FakeStores,
 };
@@ -18,8 +19,8 @@ fn world() -> (KeyWorld, Arc<FakeStores>, Take) {
     site.deploy_key_rotate("main", HOST, &first, "ac-ben").unwrap();
     let key = site.deploy_keys("main", HOST).unwrap().keys[0].clone();
     let at = StoredKey { key: key.id.clone(), store: "local".to_string(), secret: "AZPAGES_KEY".to_string(), repository: "azlin/site".to_string(), was: String::new() };
-    let accounts = [("ac-ben".to_string(), "ben@example.org".to_string())].into();
-    let take = Take { place: Place::DeployKeys { host: HOST.to_string(), network: "main".to_string() }, person: "ben@example.org".to_string(), items: vec![Ref::new(RefKind::DeployKey, key.id, "")], whole: true };
+    let accounts = [("ac-ben".to_string(), "person-2".to_string())].into();
+    let take = Take { place: Place::DeployKeys { host: HOST.to_string(), network: "main".to_string() }, person: Who { id: "person-2".to_string(), address: None }, items: vec![Ref::new(RefKind::DeployKey, key.id, "")], whole: true };
     (KeyWorld { site, stores: stores.clone(), accounts, stored: vec![at], needed: Vec::new(), by: "ac-anna".to_string() }, stores, take)
 }
 
@@ -32,7 +33,7 @@ fn the_look_names_who_made_a_key_and_leaves_ended_ones_out() {
     let _words = crate::l10n::in_english();
     let (world, _, _) = world();
     let seen = look(&world, HOST, "main", NOW).unwrap();
-    assert_eq!(seen.entries.iter().map(|e| e.person.as_deref()).collect::<Vec<_>>(), [Some("ben@example.org"), None], "the third has ended");
+    assert_eq!(seen.entries.iter().map(|e| e.person.as_deref()).collect::<Vec<_>>(), [Some("person-2"), None], "the third has ended");
     assert!(seen.entries[0].item.label.starts_with("GitHub previews, last used "), "{}", seen.entries[0].item.label);
 }
 
@@ -100,6 +101,6 @@ fn a_place_that_answers_after_the_person_left_still_knows_what_they_made() {
     let (mut world, _, _) = world();
     world.accounts = BTreeMap::new();
     assert!(look(&world, HOST, "main", NOW).unwrap().entries.iter().all(|entry| entry.person.is_none()));
-    world.accounts = [("ac-ben".to_string(), "ben@example.org".to_string())].into();
-    assert!(look(&world, HOST, "main", NOW).unwrap().entries.iter().any(|entry| entry.person.as_deref() == Some("ben@example.org")));
+    world.accounts = [("ac-ben".to_string(), "person-2".to_string())].into();
+    assert!(look(&world, HOST, "main", NOW).unwrap().entries.iter().any(|entry| entry.person.as_deref() == Some("person-2")));
 }

@@ -152,7 +152,7 @@ fn a_person_who_may_not_set_up_the_copy_sees_one_line_that_says_why() {
     let mut ws = window();
     save(&mut ws);
     assert!(!has_id(&card_of(&ws, &app()), "workspace-drive-not-allowed"), "an owner is not told");
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "ben").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
     assert!(!ws.may_change_drive());
     let dom = card_of(&ws, &app());
     for id in ["workspace-drive-run", "workspace-drive-change", "workspace-drive-remove", "workspace-drive-not-allowed"] {

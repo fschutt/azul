@@ -1218,7 +1218,7 @@ impl Workspace {
     /// # Errors
     ///
     /// As [`Workspace::add_person_with_mail`]; `azworkspace-own-taken` when the account has an entry already.
-    pub fn add_maker_with_mail(&mut self, name: &str, local_part: &str, domain: &str, limits: &Limits) -> Outcome<Added> {
+    pub fn add_maker_with_mail(&mut self, name: &str, local_part: &str, domain: impl Into<MailDomain>, limits: &Limits) -> Outcome<Added> {
         if self.maker.is_none() {
             return Err(Words::new("azworkspace-own-taken"));
         }
