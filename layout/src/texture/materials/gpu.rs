@@ -1010,7 +1010,8 @@ impl KeptTextures {
         match drawn {
             Ok(()) => Ok(picture),
             Err(fault) => {
-                let _ = picture.take_down(gl);
+                // A picture that failed is thrown away with its texture.
+                drop(picture.take_down(gl));
                 Err(fault)
             }
         }

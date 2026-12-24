@@ -14938,6 +14938,7 @@ impl LayoutWindow {
             })
         });
         if still_drawn {
+            // drop: `still_drawn` asked for the list and the item just before
             let _ = self.patch_display_list(slot.dom, |list| {
                 list.patch_background_image(slot.node, &replaced, &frame)
             });
