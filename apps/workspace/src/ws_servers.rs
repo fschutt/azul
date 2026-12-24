@@ -280,7 +280,6 @@ fn activity(ws: &Ws) -> Dom {
 /// The title and the content of the sheet of a server, if the open sheet is one.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
-        Sheet::AddServer => Some(("azworkspace-server-add-title", add_form(ws, app))),
         Sheet::ChangeServer { .. } => Some(("azworkspace-server-change-title", change_form(ws, app))),
         Sheet::Key => Some(("azworkspace-key-title", key_form(ws, app))),
         Sheet::HostKey { host, key, changed, .. } => Some(("azworkspace-hostkey-title", host_key(app, host, &key.fingerprint, *changed))),
@@ -324,25 +323,6 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
     }
 }
 
-/// The id of a role in the id of its button.
-fn role_slug(role: ServerRole) -> &'static str {
-    match role {
-        ServerRole::Mail => "mail",
-        ServerRole::Pages => "pages",
-        ServerRole::Runner => "runner",
-    }
-}
-
-/// What the server of the form is for: one choice of three, with a line that says what it is.
-fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
-    let chosen = ws.drafts.server_role.unwrap_or(ServerRole::Mail);
-    let chips: Vec<Dom> = [ServerRole::Mail, ServerRole::Pages, ServerRole::Runner]
-        .into_iter()
-        .map(|role| crate::ws_groups_ui::chip(app, &t(role_words(role)), &format!("workspace-server-role-{}", role_slug(role)), Act::PickServerRole(role), role == chosen))
-        .collect();
-    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(chips)])
-}
-
 /// The form of a server that is in the list.
 fn change_form(ws: &Ws, app: &RefAny) -> Dom {
     let mut children: Vec<Dom> = said(ws).into_iter().collect();
@@ -361,23 +341,6 @@ fn address_fields(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]),
     ]
-}
-
-/// The form of a new server: what it is for, a name, the address, the user, and the key.
-fn add_form(ws: &Ws, app: &RefAny) -> Dom {
-    let key_part = key_part(ws, app);
-    let connect = if ws.pending_key.is_some() {
-        primary(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer)
-    } else {
-        idle_button(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer, "azworkspace-server-needs-key")
-    };
-    let mut children: Vec<Dom> = said(ws).into_iter().collect();
-    children.push(role_choice(ws, app));
-    children.extend(crate::ws_mesh_ui::find_part(&ws.mesh_ui, ws.running, app));
-    children.extend(address_fields(ws, app));
-    children.push(key_part);
-    children.push(controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet), connect]));
-    pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
 }
 
 /// The paste sheet: the user's own private key.

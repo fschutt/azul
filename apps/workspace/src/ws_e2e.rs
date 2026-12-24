@@ -1587,7 +1587,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
-    let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
+    let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, crate::ws_vm_picker::has_key(ws))).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));
     state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);

@@ -117,6 +117,7 @@ impl Ws {
             Field::Zone(field) => self.zone_ui.set(*field, text),
             Field::CfToken(owner) => crate::ws_cloudflare::type_key(self, owner, text),
             Field::Requests(field) => self.requests_ui.drafts.set(*field, text),
+            Field::Vm(field) => self.vm.typed.set(*field, text),
             other => self.drafts.set(other, text),
         }
     }
@@ -139,6 +140,7 @@ impl Ws {
             Field::PageConnect(field) => self.connect_ui.drafts.get(*field),
             Field::Zone(field) => self.zone_ui.text(*field),
             Field::Requests(field) => self.requests_ui.drafts.get(*field),
+            Field::Vm(field) => self.vm.typed.get(*field),
             other => self.drafts.get(other),
         }
     }

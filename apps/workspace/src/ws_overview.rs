@@ -50,7 +50,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     } else {
         t_args("azworkspace-overview-look", &[("count", Arg::from(count))])
     };
-    let left = ws_guide::left(&Has::of(&ws.workspace, ws.pending_key.is_some()));
+    let left = ws_guide::left(&Has::of(&ws.workspace, crate::ws_vm_picker::has_key(ws)));
     let check = if ws.running > 0 {
         idle_button(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow, "azworkspace-busy")
     } else if left.is_empty() {

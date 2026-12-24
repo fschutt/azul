@@ -30,21 +30,33 @@ use serde::{Deserialize, Serialize};
 use crate::{ws_keystore::KeyringKeys, ws_vm_fakes::VmServices};
 
 /// The file, in the folder of the workspace, that holds the key made for the next server: its label, its name in the key store and its
-/// public half. No private key is in it, and none is in any other file: the private half is in the key store only. With the id of the
-/// vendor in it the flow goes on after a restart.
+/// public half. No private key is in it, and none is in any other file: the private half is in the key store only. The flow goes on
+/// after a restart with what the note says about the place ([`MadeAt`]).
 pub(crate) const PENDING_FILE: &str = "vm-pending-key.json";
 
 /// The label of the key: the comment at the end of the line a person pastes at the vendor.
 const KEY_LABEL: &str = "azlin-server";
 
-/// The key made for the next server, what the server is for, and where the person makes it.
+/// Where the server is that the key waits for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MadeAt {
+    /// The person makes it at this vendor (its id in the table).
+    Vendor(String),
+    /// The person has it already.
+    Own,
+    /// The flow was left: the key waits for the next one.
+    #[default]
+    Nowhere,
+}
+
+/// The key made for the next server, what the server is for, and where it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub(crate) key: KeyRef,
     pub(crate) role: ServerRole,
-    /// The vendor whose page was opened (its id in the table). `None`: the flow was left, and the key waits for the next one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) vendor: Option<String>,
+    #[serde(default)]
+    pub(crate) at: MadeAt,
 }
 
 /// What a job takes from the window: the outside world and the folders, copied.
@@ -65,8 +77,10 @@ pub(crate) struct Env {
 pub(crate) enum Job {
     /// Reads the servers an earlier version ordered and the key that waits, and takes the tokens away that nothing needs.
     Look { env: Env },
-    /// The key of the next server, at this vendor: the one that waits, or a new one.
-    Key { env: Env, role: ServerRole, vendor: &'static str },
+    /// The key of the next server, which is at this place: the one that waits, or a new one.
+    Key { env: Env, role: ServerRole, at: MadeAt },
+    /// A server was taken out of the list again: its key waits, as before.
+    KeepKey { dir: PathBuf, pending: Pending },
     /// The flow was left: the key waits, and nothing goes on after a restart.
     Leave { dir: PathBuf },
     /// Deletes the server of order `seq` at its provider, as the sheet showed it.
@@ -89,11 +103,13 @@ pub(crate) enum Sweep {
 /// The answer of a job.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
-    Looked { file: Result<VmJournalFile, Words>, pending: Option<Pending>, sweep: Sweep },
+    Looked { file: Result<VmJournalFile, Words>, pending: Result<Option<Pending>, Words>, sweep: Sweep },
     Key(Result<Pending, Words>),
     Ended { seq: u64, deletion: Deletion, file: Result<VmJournalFile, Words>, sweep: Sweep },
     /// The note about the key was changed or taken away.
     Noted,
+    /// The note could not be written: the flow does not go on after a restart.
+    NotNoted(Words),
 }
 
 /// The list of the servers as saved now.
@@ -119,10 +135,14 @@ pub(crate) fn read_pending(dir: &Path) -> Option<Pending> {
 }
 
 /// The key that waits, when its private half is still in the key store.
-fn kept_pending(dir: &Path, keys: &dyn KeyStore) -> Option<Pending> {
-    let pending = read_pending(dir)?;
-    let name = pending.key.store_name()?;
-    keys.get(&name).ok().flatten().map(|_| pending)
+///
+/// # Errors
+///
+/// The key store cannot be read. The key may be at a vendor already, so this is not "there is none".
+fn kept_pending(dir: &Path, keys: &dyn KeyStore) -> Outcome<Option<Pending>> {
+    let Some(pending) = read_pending(dir) else { return Ok(None) };
+    let Some(name) = pending.key.store_name() else { return Ok(None) };
+    Ok(keys.get(&name)?.map(|_| pending))
 }
 
 fn write_pending(dir: &Path, pending: &Pending) -> Outcome<()> {
@@ -132,14 +152,14 @@ fn write_pending(dir: &Path, pending: &Pending) -> Outcome<()> {
 }
 
 /// The key of the next server: the one that waits when its private half is still in the key store, else a new one, made in the key
-/// store and in no file. What it is for and where the server is made are written down again.
-fn make_key(env: &Env, role: ServerRole, vendor: &str) -> Outcome<Pending> {
+/// store and in no file. What it is for and where the server is are written down again.
+fn make_key(env: &Env, role: ServerRole, at: MadeAt) -> Outcome<Pending> {
     let keys = KeyringKeys::new(env.keyring.clone());
-    let key = match kept_pending(&env.dir, &keys) {
+    let key = match kept_pending(&env.dir, &keys)? {
         Some(pending) => pending.key,
         None => ssh_keys::generate_in_store(&keys, KEY_LABEL)?,
     };
-    let pending = Pending { key, role, vendor: Some(vendor.to_string()) };
+    let pending = Pending { key, role, at };
     write_pending(&env.dir, &pending)?;
     Ok(pending)
 }
@@ -171,14 +191,15 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let file = read_file(&env);
             Answer::Looked { file, sweep: sweep_tokens(&env), pending: kept_pending(&env.dir, &KeyringKeys::new(env.keyring.clone())) }
         }
-        Job::Key { env, role, vendor } => Answer::Key(make_key(&env, role, vendor)),
-        Job::Leave { dir } => {
-            if let Some(pending) = read_pending(&dir) {
-                // drop: a note that keeps the vendor offers "Continue" once more, and nothing else
-                let _ = write_pending(&dir, &Pending { vendor: None, ..pending });
-            }
-            Answer::Noted
-        }
+        Job::Key { env, role, at } => Answer::Key(make_key(&env, role, at)),
+        Job::KeepKey { dir, pending } => match write_pending(&dir, &pending) {
+            Ok(()) => Answer::Noted,
+            Err(words) => Answer::NotNoted(words),
+        },
+        Job::Leave { dir } => match read_pending(&dir).map(|pending| write_pending(&dir, &Pending { at: MadeAt::Nowhere, ..pending })) {
+            Some(Err(words)) => Answer::NotNoted(words),
+            Some(Ok(())) | None => Answer::Noted,
+        },
         Job::End { env, seq, shown } => {
             let deletion = end(&env, seq, &shown, limits);
             Answer::Ended { seq, deletion, file: read_file(&env), sweep: sweep_tokens(&env) }
@@ -191,11 +212,12 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             };
             Answer::Ended { seq, deletion, file: read_file(&env), sweep: sweep_tokens(&env) }
         }
-        Job::ForgetKey { dir } => {
-            // the file holds a name and a public half only; a file that is not there is fine
-            let _gone = std::fs::remove_file(dir.join(PENDING_FILE));
-            Answer::Noted
-        }
+        Job::ForgetKey { dir } => match std::fs::remove_file(dir.join(PENDING_FILE)) {
+            Ok(()) => Answer::Noted,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Answer::Noted,
+            // the next server would get the key of this one
+            Err(_) => Answer::NotNoted(Words::new("azworkspace-ssh-key-write-failed").arg("folder", dir.display())),
+        },
     }
 }
 

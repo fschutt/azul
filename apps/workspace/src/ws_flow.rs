@@ -50,6 +50,8 @@ use crate::{
 pub(crate) enum Flow {
     /// The install of the Azlin apps on this computer.
     Apps,
+    /// A server of one's own: where from, its key, its address, its code.
+    Server,
 }
 
 impl Flow {
@@ -57,6 +59,7 @@ impl Flow {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Flow::Apps => "apps",
+            Flow::Server => "server",
         }
     }
 
@@ -64,6 +67,7 @@ impl Flow {
     pub(crate) const fn title(self) -> &'static str {
         match self {
             Flow::Apps => "azworkspace-install-title",
+            Flow::Server => "azworkspace-vmp-tab",
         }
     }
 }
@@ -140,6 +144,13 @@ impl Flows {
         self.shown = Some(flow);
     }
 
+    /// A flow that was open when the program ended is begun again and not shown: the Overview goes on with it.
+    pub(crate) fn begin(&mut self, flow: Flow) {
+        if !self.is_begun(flow) {
+            self.begun.push(Begun { flow, asked_by: None });
+        }
+    }
+
     /// Another page is shown. The flow stays begun.
     pub(crate) fn hide(&mut self) {
         self.shown = None;
@@ -173,6 +184,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
                 ws.flows.open(flow);
             }
         }
+        FlowAct::Discard(Flow::Server) => crate::ws_vm_picker::left(ws, out),
         FlowAct::Discard(flow) => ws.flows.end(flow),
     }
     out.push(Effect::Say(format!("AZWORKSPACE_FLOW {}", ws.flows.shown().map_or("none", Flow::name))));
@@ -188,6 +200,7 @@ pub(crate) fn cancel(flow: Flow, loses: bool) -> Press {
 pub(crate) fn page_of(m: &Manager, app: &RefAny, flow: Flow) -> FlowPage {
     match flow {
         Flow::Apps => wizard::flow_page(m, app),
+        Flow::Server => crate::ws_vm_page::flow_page(m, app),
     }
 }
 

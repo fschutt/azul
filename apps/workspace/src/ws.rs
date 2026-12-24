@@ -241,7 +241,7 @@ impl Services {
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
         let keyring: Arc<dyn KeyringStore> = Arc::new(ws_fakes::SampleKeyring::default());
         Services {
-            ssh: Arc::new(ws_fakes::SampleSsh::with_world(world.clone())),
+            ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
             http: Arc::new(ws_fakes::SampleHttp::with_worlds(world.clone(), buy_world.clone())),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
@@ -341,10 +341,8 @@ pub(crate) enum Field {
     Pages(crate::ws_pages::PageField),
     /// A text of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailField),
-    /// The token of a hosting company, typed or pasted on "Get a server". In memory only.
-    VmToken,
-    /// The address of a server pasted back from the order page of BuyVM.
-    VmAddress,
+    /// A text of "Get server".
+    Vm(crate::ws_vm_picker::VmField),
     /// The name of the server that is to be ended, typed again.
     VmEndName,
     /// A text of the form of the copy to the drive.
@@ -414,17 +412,11 @@ pub(crate) struct Drafts {
     pub(crate) group_name: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
     pub(crate) mail: crate::ws_mail_work::MailDrafts,
-    /// The token of a hosting company: in memory only, never in `workspace.json`, a log or a command line.
-    pub(crate) vm_token: String,
-    /// The address pasted back from the order page of BuyVM.
-    pub(crate) vm_address: String,
     pub(crate) vm_end_name: String,
     /// The key of the Cloudflare account for the move of a domain's DNS: in memory only, and it prints as `***`.
     pub(crate) move_key: crate::ws_move_dns::KeyDraft,
     /// The zone file pasted for the move of a domain's DNS.
     pub(crate) move_file: String,
-    /// What the server of the form is for (`None`: the mail server, as the first setup has it).
-    pub(crate) server_role: Option<admin_model::ServerRole>,
     /// The texts of the form of the copy to the drive (the key is the public half).
     pub(crate) drive: crate::ws_drive::DriveDrafts,
     /// The texts typed in "Get a domain" (the key prints as `***`).
@@ -459,8 +451,6 @@ impl Drafts {
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
             Field::Mail(field) => self.mail.get(*field),
-            Field::VmToken => &self.vm_token,
-            Field::VmAddress => &self.vm_address,
             Field::VmEndName => &self.vm_end_name,
             Field::Drive(field) => self.drive.get(*field),
             Field::MoveKey => &self.move_key.0,
@@ -513,8 +503,6 @@ impl Drafts {
                 self.mail.set(*field, text);
                 return;
             }
-            Field::VmToken => &mut self.vm_token,
-            Field::VmAddress => &mut self.vm_address,
             Field::VmEndName => &mut self.vm_end_name,
             Field::Drive(field) => {
                 self.drive.set(*field, text);
@@ -628,8 +616,6 @@ impl DomainView {
 pub(crate) enum Sheet {
     #[default]
     None,
-    /// Add a server by key.
-    AddServer,
     /// The name and the address of a server that is in the list.
     ChangeServer { id: String },
     /// The key of the server shown for the user to confirm (`changed`: another than before).
@@ -975,7 +961,6 @@ impl Ws {
             }
             _ => {}
         }
-        self.drafts.server_role = None;
     }
 
     /// What is typed about the server of the first setup goes into the workspace with every save: closing the app loses no answer, and no
@@ -1033,12 +1018,10 @@ impl Ws {
         true
     }
 
-    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. An order of a server is in the
-    /// journal, and the look at it begins anew with the next sign-in. One that is being sent right now goes on being sent: `sending`
-    /// ends with its answer, or a second order could follow.
+    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. The servers of an earlier version
+    /// are read anew with the next sign-in.
     pub(crate) fn let_go(&mut self) {
         self.fleet_ui.no_more();
-        self.vm.following = None;
         self.vm.loaded = false;
         self.buy.loaded = false;
     }
@@ -1067,7 +1050,6 @@ impl Ws {
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
         self.site_ui.out.forget();
-        self.vm.session = None;
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::signed_out(self);
@@ -1329,7 +1311,7 @@ impl Ws {
             return false;
         }
         match (self.section, self.view()) {
-            (Section::Runners, View::Stores) | (Section::Servers, View::Order) => true,
+            (Section::Runners, View::Stores) => true,
             (Section::Domains, _) => crate::ws_buy::offer_visible(self),
             (Section::Servers, View::Versions) | (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
             _ => false,
