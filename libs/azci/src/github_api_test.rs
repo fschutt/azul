@@ -3,7 +3,7 @@
 use std::fs;
 
 use super::*;
-use crate::{door_http::{Head, Length}, end::{judge, Basis, Final}, job::Code, scratch::Scratch};
+use crate::{door_http::{Head, Length}, end::Final, job::Code, scratch::Scratch};
 
 pub struct Bed {
     pub root: Scratch,
@@ -124,11 +124,7 @@ impl Bed {
         fs::write(art.join("out.txt"), format!("made by {branch}")).unwrap();
         fs::create_dir_all(dir.join("logs")).unwrap();
         fs::write(dir.join("logs/build.log"), "the log\n").unwrap();
-        let verdict = judge(end.parts("build", &[]));
-        let mut job = json!({"id": "build", "seconds": 3, "node": "here"});
-        end.put_into(&mut job, &[]);
-        Basis::default().put_into(&mut job);
-        fs::write(dir.join("run.json"), json!({"v": 2, "event": "ci:push", "state": verdict.word(), "exit": verdict.exit_code(), "left_out": [], "missing": [], "seconds": 4, "jobs": [job]}).to_string()).unwrap();
+        fs::write(dir.join("run.json"), crate::end::tests::summary("ci.yml", &[("build", end, Vec::new())]).to_string()).unwrap();
         code
     }
 }
