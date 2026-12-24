@@ -93,6 +93,12 @@ pub const SIDE_STEP_CLASS: &str = "__azul-native-wizard-layout-side-step";
 pub const REASON_CLASS: &str = "__azul-native-wizard-layout-reason";
 /// The class of a button's box in the button row.
 const BUTTON_BOX_CLASS: &str = "__azul-native-wizard-layout-button";
+/// Cancel's box.
+pub const CANCEL_CLASS: &str = "__azul-native-wizard-layout-cancel";
+/// Back's box.
+pub const BACK_CLASS: &str = "__azul-native-wizard-layout-back";
+/// The main button's box: Next, on the last step Finish.
+pub const MAIN_CLASS: &str = "__azul-native-wizard-layout-main";
 
 /// Why Next (or Finish) is held when the app gave no reason.
 const NEXT_HELD_REASON: &str = "Complete this page to continue.";
@@ -815,7 +821,7 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
             ButtonType::Default,
             Some(on_cancel),
             AzString::from_const_str(""),
-        ));
+        ).with_class(AzString::from_const_str(CANCEL_CLASS)));
     }
     if next_held && !blocked_reason.as_str().is_empty() {
         // The reason takes the spacer's place, beside the held button.
@@ -831,16 +837,19 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
         );
     }
     let back: ButtonOnClickCallbackType = on_back;
-    buttons.push(button(
-        back_label,
-        ButtonType::Default,
-        (current_step > 0 && can_go_back).then_some(back),
-        AzString::from_const_str(if current_step == 0 {
-            FIRST_STEP_REASON
-        } else {
-            BACK_HELD_REASON
-        }),
-    ));
+    // Without a label there is no Back, as there is no Cancel: a step that nobody goes back from.
+    if !back_label.as_str().is_empty() {
+        buttons.push(button(
+            back_label,
+            ButtonType::Default,
+            (current_step > 0 && can_go_back).then_some(back),
+            AzString::from_const_str(if current_step == 0 {
+                FIRST_STEP_REASON
+            } else {
+                BACK_HELD_REASON
+            }),
+        ).with_class(AzString::from_const_str(BACK_CLASS)));
+    }
     let finish: ButtonOnClickCallbackType = on_finish;
     let next: ButtonOnClickCallbackType = on_next;
     let (forward_label, forward) = if last {
@@ -859,7 +868,7 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
         ButtonType::Primary,
         (!next_held).then_some(forward),
         next_reason,
-    ));
+    ).with_class(AzString::from_const_str(MAIN_CLASS)));
     let buttons = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(BUTTONS_CLASS))
         .with_css_props(part(WIZARD_LAYOUT_BAND_BASE, &look.buttons))
@@ -1372,6 +1381,20 @@ mod wizard_layout_tests {
         );
         let _ = rv::fire(&styled, id(back), EventFilter::Hover(HoverEventFilter::Click));
         assert!(log.lock().expect("log").is_empty(), "and does not go back");
+    }
+
+    #[test]
+    fn every_button_has_its_class_and_none_is_there_without_a_label() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let shown = |wizard: WizardLayout| {
+            let dom = wizard.with_theme(UiTheme::Flat).dom();
+            [CANCEL_CLASS, BACK_CLASS, MAIN_CLASS].map(|class| theme_checks::find_all(&dom, class).len())
+        };
+        assert_eq!(shown(wizard(&log, 1)), [1, 1, 1]);
+        let mut closed = wizard(&log, 1);
+        closed.back_label = AzString::from("");
+        closed.cancel_label = AzString::from("");
+        assert_eq!(shown(closed), [0, 0, 1]);
     }
 
     #[test]
