@@ -25,7 +25,10 @@ use azul::{
     widgets::{RichTextDoc, RichTextEditor, RichTextEditorState, RichTextSpan},
 };
 
-use azul_appkit::{flow, spelling};
+use azul_appkit::{
+    flow, spelling,
+    typeface::{bullet_of, with_bold_words, TextFace},
+};
 
 use crate::{ids, model::Note, AppState};
 
@@ -55,17 +58,18 @@ fn with_images(mut editor: RichTextEditor, s: &AppState, note: &Note, doc: &Rich
 #[must_use]
 pub fn editor_dom(s: &AppState, app: &RefAny, note: &Note, flora: bool) -> Dom {
     let is_view_only = s.shared.built(&note.id);
+    let face = TextFace::of_theme(flora);
     let editor = RichTextEditor::create(s.editor.clone())
         .with_id(ids::NOTE_BODY)
         .with_read_only(is_view_only)
         .with_accessibility_name(azul_appkit::l10n::label("aznotes-note-text"))
         .with_font_size(s.settings.text_size.px_for(flora))
+        .with_bullet(bullet_of(face))
         .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
         .with_on_link(app.clone(), on_editor_link as RichTextEditorOnLinkCallbackType);
     // Each block takes its direction from its first strong letter (the editor's own
     // `unicode-bidi: plaintext`): an Arabic paragraph stands at the right edge.
-    with_images(editor, s, note, &note.doc)
-        .content_dom()
+    with_bold_words(with_images(editor, s, note, &note.doc).content_dom(), face)
         // a right click (the menu key and the accessibility action come the same way) and a finger that stays
         .with_callback(EventFilter::Hover(HoverEventFilter::RightMouseDown), app.clone(), on_word_menu)
         .with_callback(EventFilter::Hover(HoverEventFilter::LongPress), app.clone(), on_word_menu)
@@ -125,16 +129,16 @@ fn title_stands_over(doc: &RichTextDoc, title: &str) -> bool {
 /// when the text does not begin with it.
 #[must_use]
 pub fn print_dom(s: &AppState, note: &Note, doc: &RichTextDoc, title: &str, font_px: f32, flora: bool) -> Dom {
+    let family = crate::look::paper_font(flora);
     let mut view = state_for(doc);
     view.host_id = ids::NOTE_PRINT;
     let editor = RichTextEditor::create(view)
         .with_read_only(true)
         .with_accessibility_name(title)
-        .with_font_size(font_px);
-    let mut page = Dom::create_div().with_css(format!(
-        "display: block; font-size: {font_px}px; font-family: {};",
-        crate::look::paper_font(flora)
-    ));
+        .with_font_size(font_px)
+        .with_bullet(bullet_of(TextFace::Family(family)));
+    let mut page =
+        Dom::create_div().with_css(format!("display: block; font-size: {font_px}px; font-family: {family};"));
     if title_stands_over(doc, title) {
         page.add_child(
             Dom::create_h1_with_text(title)

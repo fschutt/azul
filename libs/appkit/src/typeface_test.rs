@@ -27,3 +27,23 @@ fn using_calmet_registers_both_faces_and_sets_the_theme_font() {
     use_calmet(&mut config);
     assert_eq!(config.theme_font.as_str(), STACK);
 }
+
+#[test]
+fn a_bullet_goes_with_the_font_of_the_text() {
+    assert_eq!(bullet_of(TextFace::Flora), RichBullet::Petals);
+    assert_eq!(bullet_of(TextFace::Family(STACK)), RichBullet::Petals);
+    assert_eq!(bullet_of(TextFace::Family("'calmet ui', serif")), RichBullet::Petals);
+    assert_eq!(bullet_of(TextFace::Flat), RichBullet::Disc);
+    assert_eq!(bullet_of(TextFace::Family("Helvetica Neue, Arial, sans-serif")), RichBullet::Disc);
+    assert_eq!(bullet_of(TextFace::Family("EB Garamond, \"Calmet UI\"")), RichBullet::Disc, "the first font counts");
+    assert_eq!(bullet_of(TextFace::Family("")), RichBullet::Disc);
+}
+
+#[test]
+fn the_bold_words_have_garamonds_bold_in_calmet_text_only() {
+    let sheets = |face| with_bold_words(Dom::create_div(), face).css.as_slice().len();
+    assert_eq!(sheets(TextFace::Flora), 1);
+    assert_eq!(sheets(TextFace::Flat), 0);
+    assert_eq!(sheets(TextFace::Family("sans-serif")), 0);
+    assert!(!BOLD_WORDS_SHEET.contains(FAMILY), "Calmet UI has no bold: {BOLD_WORDS_SHEET}");
+}

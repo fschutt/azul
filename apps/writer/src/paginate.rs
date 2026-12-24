@@ -23,6 +23,8 @@ use azul::{
     widgets::{RichPageStart, RichTextDoc, RichTextEditor, RichTextEditorState},
 };
 
+use azul_appkit::typeface::{bullet_of, with_bold_words, TextFace};
+
 use crate::{app::View, AppState};
 
 /// An A4 sheet at 96 dpi, in logical pixels.
@@ -47,6 +49,8 @@ pub fn content_size() -> (f32, f32) {
 /// characters Calmet UI lacks. Named, so the paginator on its thread (no
 /// theme there) measures the face the sheet shows and the PDF embeds.
 pub const PAPER_TEXT_CSS: &str = azul_appkit::typeface::DOCUMENT_TEXT_CSS;
+/// The font of [`PAPER_TEXT_CSS`], for the rules of the kit that go with it: the bullets and the bold words.
+pub const PAPER_FACE: TextFace<'static> = TextFace::Family(azul_appkit::typeface::STACK);
 
 /// Where a page starts: the block, and the byte of the block's text the page
 /// begins at (0: the page begins with the whole block).
@@ -179,14 +183,11 @@ pub fn measure_dom(doc: &RichTextDoc) -> Dom {
         .with_read_only(true)
         .with_font_size(FONT_PX)
         .with_body_points(crate::ribbon::DEFAULT_FONT_SIZE)
-        .with_paragraph_spacing(SPACING_PX);
+        .with_paragraph_spacing(SPACING_PX)
+        .with_bullet(bullet_of(PAPER_FACE));
     let pages = editor.page_doms(vec![0u32], 0, 1);
-    pages
-        .as_slice()
-        .first()
-        .cloned()
-        .unwrap_or_else(Dom::create_div)
-        .with_css(PAPER_TEXT_CSS)
+    let page = pages.as_slice().first().cloned().unwrap_or_else(Dom::create_div).with_css(PAPER_TEXT_CSS);
+    with_bold_words(page, PAPER_FACE)
 }
 
 /// Lays `doc` out on A4 text areas and returns where each page starts.

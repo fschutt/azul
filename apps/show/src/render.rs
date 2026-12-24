@@ -31,6 +31,8 @@ use azul::{
     xml::Xml,
 };
 
+use azul_appkit::typeface::{bullet_of, TextFace};
+
 use crate::{
     model::{
         morph_pairs, AnimationClass, AnimationEffect, Background, ChartKind, Color, Deck, Element,
@@ -183,6 +185,15 @@ fn box_css(f: &Frame, scale: f32, shift: (f32, f32), extra_transform: &str) -> S
     css
 }
 
+/// The font list of a text body for its role: its own, else the one of the deck's theme.
+fn font_of<'a>(deck: &'a Deck, body: &'a TextBody, role: Option<PlaceholderRole>) -> &'a str {
+    body.font.as_deref().unwrap_or(if role.is_some_and(PlaceholderRole::is_heading) {
+        &deck.theme.fonts.heading
+    } else {
+        &deck.theme.fonts.body
+    })
+}
+
 /// The ink, font and size of a text body for its role.
 fn text_css(deck: &Deck, body: &TextBody, role: Option<PlaceholderRole>, scale: f32) -> String {
     let heading = role.is_some_and(PlaceholderRole::is_heading);
@@ -190,13 +201,6 @@ fn text_css(deck: &Deck, body: &TextBody, role: Option<PlaceholderRole>, scale: 
         deck.theme.colors.title
     } else {
         deck.theme.colors.text
-    });
-    let font = body.font.clone().unwrap_or_else(|| {
-        if heading {
-            deck.theme.fonts.heading.clone()
-        } else {
-            deck.theme.fonts.body.clone()
-        }
     });
     let weight = if matches!(role, Some(PlaceholderRole::Heading | PlaceholderRole::Heading2)) {
         " font-weight: bold;"
@@ -206,7 +210,7 @@ fn text_css(deck: &Deck, body: &TextBody, role: Option<PlaceholderRole>, scale: 
     format!(
         "font-size: {:.2}px; font-family: {}; color: {}; line-height: 1.15;{weight}",
         (body.size * scale).max(1.0),
-        css_font_family(&font),
+        css_font_family(font_of(deck, body, role)),
         css_color(color),
     )
 }
@@ -247,7 +251,8 @@ fn text_block(deck: &Deck, element: &Element, body: &TextBody, opts: &RenderOpti
             .with_on_change(app.clone(), crate::views::on_text_change as RichTextEditorOnChangeCallbackType),
         _ => text::editor(&shown, text::view_state(&shown, element.id), scale, false),
     };
-    holder.with_child(text::content(editor))
+    let face = TextFace::Family(font_of(deck, body, element.placeholder));
+    holder.with_child(text::content(editor.with_bullet(bullet_of(face))))
 }
 
 /// The outline of a shape CSS cannot draw, as points inside a `w` x `h` px

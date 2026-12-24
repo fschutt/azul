@@ -21,7 +21,10 @@ use azul::{
         RichTextEditor, RichTextEditorState, StatusBarSegment,
     },
 };
-use azul_appkit::flow::{self, FlowOptions, FlowPaper};
+use azul_appkit::{
+    flow::{self, FlowOptions, FlowPaper},
+    typeface::{bullet_of, with_bold_words},
+};
 
 use crate::{
     app::{command, AppState, Command, View},
@@ -165,6 +168,7 @@ fn editor_at(app: &RefAny, st: &AppState, doc: &crate::model::DocumentModel, sca
         // The body is 11 pt (FONT_PX at 100 %): a run's own size in points scales with it.
         .with_body_points(crate::ribbon::DEFAULT_FONT_SIZE)
         .with_paragraph_spacing(px(paginate::SPACING_PX))
+        .with_bullet(bullet_of(paginate::PAPER_FACE))
         // the first page of a file that is still opening cannot be typed into (`crate::opening`)
         // nor a document whose host lets this person read it only
         .with_read_only(doc.is_read_only() || is_view_only)
@@ -227,7 +231,12 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         let starts = doc.pages.starts_for(doc.doc().block_count());
         let count = starts.len();
         let last_block = doc.doc().block_count().saturating_sub(1);
-        let pages = editor.page_doms_at(paginate::Pages::page_starts(&starts), 0, count).as_slice().to_vec();
+        let pages: Vec<Dom> = editor
+            .page_doms_at(paginate::Pages::page_starts(&starts), 0, count)
+            .as_slice()
+            .iter()
+            .map(|page| with_bold_words(page.clone(), paginate::PAPER_FACE))
+            .collect();
         let o = FlowOptions {
             dom_id: ids::CANVAS.as_str().to_string(),
             paper_class: ids::SHEET.as_str().to_string(),
@@ -254,7 +263,9 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         return flow::canvas_pages_clickable(pages, &o, &data_of, on_page_tap);
     }
     let pages = editor_at(app, st, doc, zoom, false).page_doms(vec![0u32], 0, 1);
-    let page = pages.as_slice().first().cloned().map_or_else(Dom::create_div, |page| crate::spelling::with_menu(page, app));
+    let page = pages.as_slice().first().cloned().map_or_else(Dom::create_div, |page| {
+        crate::spelling::with_menu(with_bold_words(page, paginate::PAPER_FACE), app)
+    });
     let o = FlowOptions {
         dom_id: ids::CANVAS.as_str().to_string(),
         paper_class: ids::SHEET.as_str().to_string(),
