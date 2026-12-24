@@ -34,7 +34,7 @@ fn alone(name: &str) -> (Scratch, Store, Home) {
 fn a_machine_alone_keeps_what_it_signed_and_nothing_else() {
     let (_folder, store, home) = alone("alone");
     assert_eq!(find_in(&home, SITE), Ok(None));
-    let (wide, narrow) = (approval(SITE, "*.example"), approval(SITE, "a.example"));
+    let (wide, narrow) = (approval(SITE, "*.wide.example"), approval(SITE, "a.wide.example"));
     assert_eq!(keep(&store, &home, SITE, None, Some(&wide)), Ok(Kept::Here));
     assert_eq!((find_in(&home, SITE), find_in(&home, "github.com/acme/other")), (Ok(Some(wide.clone())), Ok(None)));
     let older = fs::read(home.approvals_file()).unwrap();

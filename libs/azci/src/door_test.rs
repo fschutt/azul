@@ -224,7 +224,9 @@ fn a_native_job_reaches_the_hosts_that_are_open_and_no_other() {
         }
         // these are looked up, and nobody has such a name
         let is_open = json.contains("allow");
-        assert!(["open.example:443", "a.wide.example:443"].iter().all(|target| bed.greet(&pass.word, target).1 == if is_open { 502 } else { 403 }));
+        for target in ["open.example:443", "a.wide.example:443"] {
+            assert_eq!(bed.greet(&pass.word, target).1, if is_open { 502 } else { 403 }, "{target} with {json}");
+        }
         let said = bed.door.end(&pass);
         assert!(said.refused.iter().any(|line| line.starts_with("closed.example: it is not open for this job")), "{:?}", said.refused);
     }
