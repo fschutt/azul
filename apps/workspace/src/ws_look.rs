@@ -7,8 +7,8 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, TextAreaOnTextInputCallbackType, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
-        TextInputOnVirtualKeyDownCallbackType,
+        ButtonOnClickCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType, TextInputOnFocusLostCallbackType,
+        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
     dom::{ClipboardContent, VirtualKeyCode},
     option::OptionString,
@@ -398,6 +398,11 @@ extern "C" fn on_area_input(mut data: RefAny, _info: CallbackInfo, state: TextAr
     OnTextInputReturn { update, valid: TextInputValid::Yes }
 }
 
+/// What stands in the box when it is left: a text that came in whole (pasted, dropped) counts like a typed one.
+extern "C" fn on_area_blur(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> Update {
+    keep(&mut data, state.get_text().as_str())
+}
+
 /// A labelled box for a text of many lines (a pasted key) that keeps what is typed in the drafts.
 #[must_use]
 pub(crate) fn area(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str) -> Dom {
@@ -406,7 +411,8 @@ pub(crate) fn area(app: &RefAny, which: Field, value: &str, label: &str, placeho
         .with_text(s(value))
         .with_placeholder(s(&t(placeholder)))
         .with_accessibility_name(s(&t(label)))
-        .with_on_text_input(target, on_area_input as TextAreaOnTextInputCallbackType)
+        .with_on_text_input(target.clone(), on_area_input as TextAreaOnTextInputCallbackType)
+        .with_on_focus_lost(target, on_area_blur as TextAreaOnFocusLostCallbackType)
         .dom()
         .with_id(s(id))
         .with_css("height: 140px; font-family: monospace; font-size: 12px;");

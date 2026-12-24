@@ -115,6 +115,49 @@
         "op": "take_screenshot"
       },
       {
+        "op": "click",
+        "selector": "#workspace-key-text"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "A pasted text counts like a typed one: the button takes it"
+      },
+      {
+        "op": "paste",
+        "text": "no key at all"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 180
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-key-use"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Not a valid private key."
+      },
+      {
         "op": "azworkspace_scene",
         "name": "sheet-host-key"
       },
