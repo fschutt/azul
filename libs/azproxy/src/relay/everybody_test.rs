@@ -518,8 +518,9 @@ fn without_the_database_a_page_gets_what_is_kept_and_an_error_for_the_rest() {
     assert_eq!(code(&app.query("SELECT * FROM wp_users", 1)), (0xFF, 1105));
     assert_eq!(bed.answers.missed(), 2);
     assert_eq!(bed.asked(), Vec::<String>::new());
-    bed.answers.set_down(false);
+    // It has the other contents before it is back, for from then on the background asks it too.
     bed.says(OPTIONS, "Restored");
+    bed.answers.set_down(false);
     assert!(String::from_utf8_lossy(&bed.page(EVERYBODY)[3].concat()).contains("Restored"), "nobody knows what happened to it meanwhile");
 }
 
