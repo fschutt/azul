@@ -442,7 +442,7 @@ pub(crate) fn rebind_endpoint(s: &mut MeetState, relay: Relay) {
     }
 }
 
-/// A service that answers makes the line "No meetings service is set" out of date: it goes. Another notice stays.
+/// A service that answers makes the line "No meeting server is set" out of date: it goes. Another notice stays.
 pub(crate) fn forget_no_server_notice(notice: &mut Text) {
     if *notice == no_server_notice() {
         *notice = Text::default();

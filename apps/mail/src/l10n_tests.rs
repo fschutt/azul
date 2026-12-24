@@ -76,7 +76,7 @@ fn the_refusals_of_azmail_are_said_in_the_windows_language() {
     let canceled = crate::imap_actions::guarded_action(|| -> Result<u64, SyncError> { panic!("a bug in a test") }).unwrap_err();
     assert_eq!(
         crate::sync_error_text(&canceled),
-        "AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status."
+        "The command stopped unexpectedly. Press Send/Receive to see what the server has now."
     );
     let _language = set_locale("de-DE");
     assert_eq!(

@@ -2,7 +2,7 @@
 
 ## AzWriter
 
-azwriter-about-summary = Dokument-Editor mit fließendem Text wie in Markdown und optionaler A4-Seitenansicht: Überschriften, Listen, Tabellen, Seitenumbrüche, Word-Import und PDF-Export. Dokumente werden lokal als Markdown-Dateien gespeichert.
+azwriter-about-summary = Textdokumente mit Überschriften, Listen, Tabellen und Seitenumbrüchen, als Fließtext oder als A4-Seiten. Import aus Word, Export als PDF, Word und Markdown. Dokumente werden als Markdown-Dateien auf diesem Gerät gespeichert.
 azwriter-shortcut-document = Dokument
 azwriter-group-window = Fenster
 azwriter-new-document = Neues Dokument
@@ -41,7 +41,7 @@ azwriter-info-counts = { $words } Wörter, { $pages ->
 azwriter-delete = Löschen
 azwriter-delete-question = „{ $title }“ löschen?
 azwriter-delete-forever = Das Dokument lässt sich nicht wiederherstellen.
-azwriter-no-documents = Es gibt noch keine Dokumente.
+azwriter-no-documents = Noch keine Dokumente
 azwriter-doc-words = { $words } Wörter
 azwriter-format-pdf = PDF
 azwriter-format-word = Word
@@ -102,7 +102,7 @@ azwriter-import-gone = { $name } gibt es nicht mehr.
 azwriter-import-unread = { $name } konnte nicht gelesen werden: { $why }
 azwriter-imported = { $name } importiert
 azwriter-importing = { $name } wird importiert...
-azwriter-not-importable = { $name } ist keine Datei, die importiert werden kann.
+azwriter-not-importable = { $name } lässt sich nicht importieren. Möglich sind Markdown-, Word- und OpenDocument-Dateien.
 azwriter-import-dialog = Dokument importieren
 azwriter-read-only-opening = Schreibgeschützt, bis die ganze Datei geöffnet ist.
 azwriter-job-word-placing = Text wird eingesetzt
@@ -129,9 +129,9 @@ azwriter-search-name = Im Dokument suchen
 azwriter-word-kept = Hier nicht angezeigt, in der Word-Datei aber weiterhin enthalten: { $list }.
 azwriter-doc-changed-elsewhere = „{ $title }“ wurde auf einem anderen Gerät geändert. Ihre Fassung ist jetzt ein eigenes Dokument.
 azwriter-doc-follows = „{ $title }“ wurde auf einem anderen Gerät geändert. Mit „Rückgängig“ erhalten Sie den Text von vorher zurück.
-azwriter-word-rewritten = Die Änderungen konnten nicht in der Word-Datei selbst vorgenommen werden: Der Text wurde neu geschrieben und kann anders aussehen.
+azwriter-word-rewritten = Die Word-Datei wurde neu geschrieben. Das Layout kann anders aussehen.
 azwriter-word-missing = Die Word-Datei zu diesem Dokument ist nicht auf diesem Gerät: Exportiert wurde nur, was hier angezeigt wird.
-azwriter-word-not-kept = Die Word-Datei konnte nicht beim Dokument aufbewahrt werden: { $why }
+azwriter-word-not-kept = Die Word-Datei konnte nicht zum Dokument gespeichert werden: { $why }
 azwriter-typography = Typografie
 azwriter-typography-more = Mehr
 azwriter-line-spacing = Zeilenabstand

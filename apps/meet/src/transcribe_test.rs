@@ -251,14 +251,14 @@ fn a_device_without_a_recognizer_for_a_call_s_sound_says_so_and_the_call_goes_on
 fn the_banner_says_what_is_on_and_whose_voices_in_the_words_of_the_language() {
     let _words = crate::l10n::in_english();
     assert_eq!(banner(&[], false), "");
-    assert_eq!(banner(&[], true), "This device is transcribing the call. Nobody has allowed their voice yet.");
+    assert_eq!(banner(&[], true), "This device is transcribing the call. Nobody has allowed it for their voice yet.");
     let names = vec!["you".to_string(), "Ana".to_string()];
     assert_eq!(banner(&names, false), "Transcription allowed: you and Ana.");
     assert_eq!(banner(&names, true), "This device is transcribing the call. Being transcribed: you and Ana.");
     let _language = azul_appkit::l10n::set_locale("de-DE");
     let names = vec!["du".to_string(), "Ana".to_string()];
     assert_eq!(banner(&names, false), "Mitschrift erlaubt: du und Ana.");
-    assert_eq!(banner(&[], true), "Dieses Gerät schreibt das Gespräch mit. Noch hat niemand die eigene Stimme erlaubt.");
+    assert_eq!(banner(&[], true), "Dieses Gerät schreibt das Gespräch mit. Noch niemand hat das für die eigene Stimme erlaubt.");
     let _language = azul_appkit::l10n::set_locale("en-US");
 }
 

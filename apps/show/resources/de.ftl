@@ -47,8 +47,8 @@ azshow-monitor = Bildschirm { $n }
 azshow-monitor-primary = { $monitor } (Hauptbildschirm)
 azshow-pdf-empty = Das PDF konnte nicht erstellt werden.
 azshow-exporting = { $name } wird exportiert...
-azshow-picture-needs-slides = Zum Exportieren der Folie als Bild die Ansicht „Folien“ öffnen
-azshow-picture-failed = Das Folienbild ist fehlgeschlagen: { $why }
+azshow-picture-needs-slides = Zum Exportieren einer Folie als Bild die Ansicht „Folien“ öffnen.
+azshow-picture-failed = Die Folie konnte nicht als Bild exportiert werden: { $why }
 azshow-pictures = Bilder
 azshow-new-presentation-made = Neue Präsentation
 azshow-sample-opened = Beispielpräsentation geöffnet
@@ -232,7 +232,7 @@ azshow-reset = Zurücksetzen
 azshow-section = Abschnitt
 azshow-select-all = Alles markieren
 azshow-send-back = In den Hintergrund
-azshow-send-backward = Ebene nach hinten
+azshow-send-backward = Eine Ebene nach hinten
 azshow-set-up = Einrichten
 azshow-shape-styles = Formenarten
 azshow-shorter = Kürzer
@@ -274,7 +274,7 @@ azshow-slides-loading = { $count ->
     [one] { $count } weitere Folie wird geladen...
    *[other] { $count } weitere Folien werden geladen...
  }
-azshow-read-only-opening = Schreibgeschützt, bis die ganze Datei geöffnet ist.
+azshow-read-only-opening = Schreibgeschützt, bis die Datei vollständig geladen ist.
 azshow-location-presentations = Präsentationen
 azshow-sheet-show = Anzeigen
 azshow-sheet-collab-on = Zusammenarbeit einschalten
@@ -304,9 +304,9 @@ azshow-shortcut-notes = Notizenbereich ein- oder ausblenden
 
 ## Grenzen und Dateien
 
-azshow-notes-too-long = Die Notizen einer Folie umfassen höchstens { $count } Zeichen.
+azshow-notes-too-long = Die Notizen einer Folie dürfen höchstens { $count } Zeichen haben.
 azshow-title-cut = Der Titel wurde auf { $count } Zeichen gekürzt.
-azshow-title-blank = Ein Titel darf nicht leer sein: Die Präsentation behält ihren Titel.
+azshow-title-blank = Der Titel darf nicht leer sein.
 azshow-too-many-slides = Eine Präsentation kann höchstens { $count } Folien enthalten.
 azshow-open-file = Eine Datei öffnen...
 azshow-importing = { $name } wird geöffnet...
@@ -316,14 +316,14 @@ azshow-imported-missing = { $count ->
    *[other] { $name } geöffnet: { $count } Bilder fehlen in der Datei und werden als Platzhalter gezeigt.
  }
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
-azshow-slides-cut = Diese Präsentation überschreitet das Folienlimit: Die ersten { $max } Folien wurden geöffnet, { $count } übersprungen.
+azshow-slides-cut = Eine Präsentation kann höchstens { $max } Folien haben. { $count } wurden weggelassen.
 azshow-show-files = AzShow-, PowerPoint-, OpenDocument- und Markdown-Präsentationen
 azshow-where = Folie { $n } von { $count }
 azshow-search-name = In den Folien suchen
 azshow-deck-title = Präsentationstitel
-azshow-pptx-rewritten = Beim Speichern wird die PowerPoint-Datei aus dem aktuellen Foliensatz neu erstellt. Nicht unterstützte Elemente (Folienmaster, Animationen, Diagramme) fehlen darin.
+azshow-pptx-rewritten = Beim Speichern entsteht eine neue PowerPoint-Datei. Folienmaster, Animationen und Diagramme fehlen darin.
 azshow-section-name = Abschnittsname
-azshow-section-blank = Ein Abschnittsname darf nicht leer sein: der Abschnitt behält seinen Namen.
+azshow-section-blank = Der Abschnittsname darf nicht leer sein.
 
 ## Die Fließtextansicht
 
@@ -341,14 +341,14 @@ azshow-object = Objekt
 azshow-object-kind = Art
 azshow-object-show = Auf Folie zeigen
 azshow-slides-only = In der Ansicht „Folien“ verfügbar.
-azshow-text-too-long = Ein Text einer Folie hat höchstens { $count } Zeichen.
+azshow-text-too-long = Ein Text auf einer Folie darf höchstens { $count } Zeichen haben.
 
 ## Markdown und Vorlagen
 
 azshow-markdown-overrides = { $count ->
-    [one] Größe, Farbe oder Schrift von { $count } Text bleiben nur in der Präsentation.
-   *[other] Größen, Farben oder Schriften von { $count } Texten bleiben nur in der Präsentation.
- }
+    [one] Größe, Farbe oder Schrift von { $count } Text werden in Markdown nicht gespeichert.
+   *[other] Größen, Farben oder Schriften von { $count } Texten werden in Markdown nicht gespeichert.
+}
 azshow-markdown-pictures = { $count ->
     [one] { $count } Bild fehlt.
    *[other] { $count } Bilder fehlen.

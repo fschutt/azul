@@ -643,7 +643,7 @@ pub(crate) enum Action {
     Forward,
     /// An Outbox mail again, to the recipients that did not get it.
     SendAgain,
-    /// "Not a Fraud": for the sender of the open mail (`ui_fraud.rs`).
+    /// "Not Fraud": for the sender of the open mail (`ui_fraud.rs`).
     FraudHonest,
     /// "Bank Account Is Correct": the new bank account of the open mail's sender.
     FraudAccountRight,

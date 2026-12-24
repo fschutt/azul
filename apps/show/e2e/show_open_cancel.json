@@ -83,7 +83,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "Read only until the whole file is open."
+        "contains": "Read only until the file is fully loaded."
       },
       {
         "op": "assert_response",

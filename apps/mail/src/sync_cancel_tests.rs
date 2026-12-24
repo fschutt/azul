@@ -75,7 +75,7 @@ fn the_sync_line_says_the_passwords_are_not_fetched_until_the_keychain_was_asked
     assert!(!keys_hint_due(&running(3), true, true), "a run that goes on says its step");
     assert_eq!(
         azul_appkit::l10n::t("azmail-status-keys-waiting"),
-        "Passwords not fetched yet. Press Send / Receive."
+        "Not connected. Press Send / Receive."
     );
 }
 

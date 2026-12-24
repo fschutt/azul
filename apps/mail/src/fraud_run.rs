@@ -59,7 +59,7 @@ const NEW_FOR: i64 = 14 * 24 * 60 * 60;
 /// What the person said.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answers {
-    /// "Not a Fraud": senders, lower case.
+    /// "Not Fraud": senders, lower case.
     pub honest: BTreeSet<String>,
     /// "Bank Account Is Correct": mails by their own bytes ([`identity`]).
     pub right: BTreeSet<String>,

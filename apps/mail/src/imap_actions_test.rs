@@ -693,7 +693,7 @@ fn a_panic_in_a_command_is_a_plain_answer() {
     assert_eq!(guarded(|| Err(String::from("no"))), Err(String::from("no")));
     let stopped = guarded(|| -> Result<u64, String> { panic!("a bug in a test") });
     let why = stopped.unwrap_err();
-    assert!(why.contains("canceled this command unexpectedly"), "{why}");
+    assert!(why.contains("The command stopped unexpectedly"), "{why}");
     assert!(!why.contains("a bug in a test"), "the detail goes to the log, not to the window");
     // The window's command answers with a message of the resources, which the window says in its language.
     let canceled = guarded_action(|| -> Result<u64, SyncError> { panic!("a bug in a test") });

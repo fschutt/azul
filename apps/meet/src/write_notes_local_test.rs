@@ -106,7 +106,7 @@ fn the_room_says_that_the_model_of_this_computer_did_not_write_and_why() {
     let _words = crate::l10n::in_english();
     let said = crate::data_tree::say("azmeet-notes-local-problem", &[("why", crate::Arg::from("out of memory"))]);
     let text = crate::t_text(&said);
-    assert!(text.contains("did not write the notes") && text.contains("key sentences") && text.contains("out of memory"), "{text}");
+    assert!(text.contains("the model on this computer failed") && text.contains("the most important sentences") && text.contains("out of memory"), "{text}");
 }
 
 /// A small meeting: a release, a budget, a date.

@@ -34,11 +34,11 @@ aznotes-words = { $count ->
    *[other] { $count } words
  }
 aznotes-checked = { $done } of { $total } done
-aznotes-notebook-dot = a folder name cannot start with a dot
-aznotes-notebook-backslash = a folder name cannot hold a backslash or a control character
+aznotes-notebook-dot = a notebook name cannot start with a dot
+aznotes-notebook-backslash = a notebook name cannot contain \ or a control character
 aznotes-notebook-assets = "assets" is the name of a page's image folder
-aznotes-notebook-no-name = the folder needs a name
-aznotes-notebook-too-long = a folder name can have at most 80 characters
+aznotes-notebook-no-name = the notebook needs a name
+aznotes-notebook-too-long = a notebook name can have at most 80 characters
 aznotes-notebook-too-deep = notebooks can be nested at most 8 levels deep
 aznotes-text-small = Small
 aznotes-text-medium = Medium
@@ -73,11 +73,11 @@ aznotes-export-markdown = Export as Markdown
 aznotes-export-text = Export as plain text
 aznotes-move-to-trash = Move to Trash
 aznotes-create = Create
-aznotes-link-no-selection = The address goes in as its own link.
+aznotes-link-no-selection = Without selected text, the address itself becomes the link.
 aznotes-link-selection = The selected text links to this address.
 aznotes-open = Open
 aznotes-remove-link = Remove link
-aznotes-delete-forever-what = "{ $title }" is deleted for good: its file, its images and its versions.
+aznotes-delete-forever-what = "{ $title }" is deleted with its images and versions. This cannot be undone.
 aznotes-delete-forever-ask = Delete forever?
 aznotes-palette-shortcuts = Keyboard shortcuts
 aznotes-text-size = Text size
@@ -184,7 +184,7 @@ aznotes-notebook-trashed = { $count ->
     [one] One page moved to the Trash.
    *[other] { $count } pages moved to the Trash.
  }
-aznotes-notebook-removed = The notebook is removed.
+aznotes-notebook-removed = Notebook removed
 aznotes-move-failed = The notebook could not be moved: { $why }
 aznotes-cmd-open = Open page
 aznotes-cmd-show = Show section

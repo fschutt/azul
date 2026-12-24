@@ -24,7 +24,7 @@ fn the_answer_of_an_import_read_is_a_document_or_a_sentence() {
     assert_eq!(crate::model::title_of(&doc), "A Real Heading");
     assert_eq!(
         imported("gone.md", Ok(None)).err().as_deref(),
-        Some("gone.md is gone.")
+        Some("gone.md no longer exists.")
     );
     assert_eq!(
         imported("locked.md", Err("permission denied".to_string())).err().as_deref(),

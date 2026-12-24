@@ -25,9 +25,9 @@ fn a_forged_sheet_size_and_a_workbook_that_asks_too_much_work_are_said_in_words_
     let _language = crate::l10n::set_locale("en-US");
     assert_eq!(
         refusal(&size),
-        "This legacy workbook claims its sheet has 4294967295 rows and 65535 columns, which exceeds the limit (22020096 cells). The file appears damaged and was not opened."
+        "This old workbook states a sheet of 4294967295 rows and 65535 columns, more than the 22020096 cells this app opens. The file seems damaged and was not opened."
     );
-    assert_eq!(refusal(&work), "Calculating this workbook would take too long: its formulas read about 7581 million cells, above the 4000 million limit.");
+    assert_eq!(refusal(&work), "Calculating this workbook would take too long: its formulas read about 7581 million cells. The limit is 4000 million.");
     let _language = crate::l10n::set_locale("de-DE");
     let (size_de, work_de) = (refusal(&size), refusal(&work));
     let _language = crate::l10n::set_locale("en-US");

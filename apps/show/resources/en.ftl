@@ -21,7 +21,7 @@ azshow-shortcuts-slides = Slides
 azshow-shortcuts-edit = Edit
 azshow-shortcuts-text = Text
 azshow-shortcuts-canvas = Canvas
-azshow-shortcuts-show = Show
+azshow-shortcuts-show = Slide show
 azshow-shortcut-save = Save presentation
 azshow-shortcut-new = New presentation
 azshow-shortcut-open = Open presentation
@@ -47,8 +47,8 @@ azshow-monitor = Monitor { $n }
 azshow-monitor-primary = { $monitor } (primary)
 azshow-pdf-empty = The PDF could not be created.
 azshow-exporting = Exporting { $name }...
-azshow-picture-needs-slides = Open the Slides view to export the slide as a picture
-azshow-picture-failed = The slide picture failed: { $why }
+azshow-picture-needs-slides = Open the Slides view to export a slide as a picture.
+azshow-picture-failed = Could not export the slide as a picture: { $why }
 azshow-pictures = Pictures
 azshow-new-presentation-made = New presentation
 azshow-sample-opened = Opened the sample presentation
@@ -237,7 +237,7 @@ azshow-set-up = Set Up
 azshow-shape-styles = Shape Styles
 azshow-shorter = Shorter
 azshow-show = Show
-azshow-soft-ground = Soft Ground
+azshow-soft-ground = Soft Background
 azshow-start-slide-show = Start Slide Show
 azshow-tab-design = DESIGN
 azshow-tab-file = FILE
@@ -247,7 +247,7 @@ azshow-tab-insert = INSERT
 azshow-table = Table
 azshow-tables = Tables
 azshow-text-box = Text Box
-azshow-theme-ground = Theme Ground
+azshow-theme-ground = Theme Background
 azshow-themes = Themes
 azshow-timing = Timing
 azshow-transition-slide = Transition to This Slide
@@ -274,7 +274,7 @@ azshow-slides-loading = { $count ->
     [one] Loading { $count } more slide...
    *[other] Loading { $count } more slides...
  }
-azshow-read-only-opening = Read only until the whole file is open.
+azshow-read-only-opening = Read only until the file is fully loaded.
 azshow-location-presentations = Presentations
 azshow-sheet-show = Show
 azshow-sheet-collab-on = Switch collaboration on
@@ -304,9 +304,9 @@ azshow-shortcut-notes = Show or hide notes pane
 
 ## Limits and files
 
-azshow-notes-too-long = The notes of a slide hold at most { $count } characters.
+azshow-notes-too-long = The notes of a slide can have at most { $count } characters.
 azshow-title-cut = The title was cut to { $count } characters.
-azshow-title-blank = A title cannot be empty: the presentation keeps its title.
+azshow-title-blank = The title cannot be empty.
 azshow-too-many-slides = A presentation can contain at most { $count } slides.
 azshow-open-file = Open file...
 azshow-importing = Opening { $name }...
@@ -316,14 +316,14 @@ azshow-imported-missing = { $count ->
    *[other] Opened { $name }: { $count } pictures are missing from the file and show as placeholders.
  }
 azshow-import-failed = Could not open the file: { $why }
-azshow-slides-cut = This presentation exceeds the slide limit: opened the first { $max } slides and skipped { $count }.
+azshow-slides-cut = A presentation can have at most { $max } slides. { $count } were left out.
 azshow-show-files = AzShow, PowerPoint, OpenDocument and Markdown presentations
 azshow-where = Slide { $n } of { $count }
 azshow-search-name = Search slides
 azshow-deck-title = Presentation title
-azshow-pptx-rewritten = Saving writes a new PowerPoint file from the current deck. Unsupported elements (masters, animations, charts) are omitted.
+azshow-pptx-rewritten = Saving creates a new PowerPoint file. Masters, animations and charts are left out.
 azshow-section-name = Section name
-azshow-section-blank = A section name cannot be empty: the section keeps its name.
+azshow-section-blank = The section name cannot be empty.
 
 ## The flow view
 
@@ -341,14 +341,14 @@ azshow-object = Object
 azshow-object-kind = Kind
 azshow-object-show = Show on Slide
 azshow-slides-only = Available in the Slides view.
-azshow-text-too-long = A text of a slide holds at most { $count } characters.
+azshow-text-too-long = A text on a slide can have at most { $count } characters.
 
 ## Markdown and templates
 
 azshow-markdown-overrides = { $count ->
-    [one] The size, color or font of { $count } text stays in the presentation only.
-   *[other] The sizes, colors or fonts of { $count } texts stay in the presentation only.
- }
+    [one] Markdown does not keep the size, color or font of { $count } text.
+   *[other] Markdown does not keep the sizes, colors or fonts of { $count } texts.
+}
 azshow-markdown-pictures = { $count ->
     [one] { $count } picture is missing.
    *[other] { $count } pictures are missing.

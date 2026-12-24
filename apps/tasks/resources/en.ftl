@@ -87,8 +87,8 @@ aztasks-settings-default-list = Default list
 aztasks-settings-week-starts = Week starts on
 aztasks-settings-completed = Completed tasks in lists
 aztasks-settings-completed-name = Show completed tasks in lists
-aztasks-settings-os-shows = This system shows them ({ $why }).
-aztasks-settings-os-none = Not on this system: { $why }. Reminders show in the window only.
+aztasks-settings-os-shows = Notifications come through { $why }.
+aztasks-settings-os-none = This system shows no notifications: { $why }. Reminders appear in the window only.
 aztasks-settings-reminder-time = Reminder time
 aztasks-settings-sounds = Sounds
 aztasks-settings-sounds-name = Play sound with reminders
@@ -128,7 +128,7 @@ aztasks-keys-lists = Cmd+7 .. Cmd+9
 aztasks-keys-lists-what = Your first three lists
 aztasks-keys-note = Cmd is the Command key on macOS and Ctrl elsewhere. Single keys work while no text field has the focus.
 aztasks-about-version = Version { $version }
-aztasks-about-summary = To-dos and reminders: smart lists, lists in groups, tags, quick add in plain words (English and German), repeating tasks, reminders, steps, notes and files.
+aztasks-about-summary = Tasks and reminders. Quick add understands dates, tags and priorities in English and German.
 aztasks-about-data = Data folder: { $folder }
 aztasks-about-notifications = Notifications: { $why }
 aztasks-about-no-notifications = Notifications: not on this system ({ $why })
@@ -137,26 +137,26 @@ aztasks-import-dialog = Import tasks from iCalendar file
 aztasks-import-give-file = Choose the iCalendar file to import.
 aztasks-import-reading = Reading { $path }...
 aztasks-exported = { $count ->
-    [one] Exported 1 to-do to { $path }.
-   *[other] Exported { $count } to-dos to { $path }.
- }
+    [one] Exported 1 task to { $path }.
+   *[other] Exported { $count } tasks to { $path }.
+}
 aztasks-load-failed = The tasks could not be read: { $why }
 aztasks-folder-away = The tasks folder is missing: { $why }
 aztasks-open-failed = The file cannot be opened: { $why }
 aztasks-attach-failed = "{ $name }" could not be attached: { $why }
-aztasks-files-failed = Moving or deleting attachments failed: { $why }
+aztasks-files-failed = The attachments could not be moved or deleted: { $why }
 aztasks-changes-not-written = { $count ->
     [one] 1 change could not be written. Close the window again to quit without it.
    *[other] { $count } changes could not be written. Close the window again to quit without them.
  }
 aztasks-imported = { $count ->
-    [one] Imported 1 to-do from { $file }.
-   *[other] Imported { $count } to-dos from { $file }.
- }
+    [one] Imported 1 task from { $file }.
+   *[other] Imported { $count } tasks from { $file }.
+}
 aztasks-imported-some = { $count ->
-    [one] Imported 1 to-do
-   *[other] Imported { $count } to-dos
- } from { $file }; { $missed } not read: { $first }
+    [one] Imported 1 task
+   *[other] Imported { $count } tasks
+} from { $file }; { $missed } not read: { $first }
 aztasks-search = Search tasks
 aztasks-my-lists = My Lists
 aztasks-tags = Tags
@@ -190,12 +190,12 @@ aztasks-month-day-list = Tasks of the day
 aztasks-cmd-start = Start
 aztasks-back-to-todo = Back to To do
 aztasks-completed-on = Completed { $day }
-aztasks-import-no-list = No list available for import; create a task list first.
+aztasks-import-no-list = Create a list first. The imported tasks need one.
 aztasks-deleted-one = Deleted "{ $title }"
 aztasks-deleted-many = Deleted { $count } tasks
 aztasks-deleted-list = Deleted the list "{ $name }".
 aztasks-both-kept = "{ $title }" was changed on another device too. Both versions are kept.
-aztasks-both-in-one = "{ $title }" was changed on two devices. Something removed may be back.
+aztasks-both-in-one = "{ $title }" was changed on two devices. Text or steps you removed may be back.
 aztasks-settings-both-in-one = The settings were changed on two devices. Check them.
 aztasks-deleted-is-back = Changed on another device, so it is not deleted
 aztasks-kept-title = Changed on two devices
@@ -234,7 +234,7 @@ aztasks-no-tasks-yet = No tasks yet
 aztasks-type-one-above-like = Type a task above, such as "Pay rent tomorrow 9am #home !high", or add the sample lists.
 aztasks-delete-list = Delete list...
 aztasks-list-name = List name
-aztasks-no-group-type-one = No group (or enter a new one: "Azlin launch")
+aztasks-no-group-type-one = No group (or enter a new name)
 aztasks-group = Group
 aztasks-new-tasks-outside-list = Default list for new tasks
 aztasks-move = Move to
@@ -264,7 +264,7 @@ aztasks-empty-today = No tasks due today
 aztasks-empty-upcoming = No tasks due in the next 7 days
 aztasks-empty-scheduled = No scheduled tasks
 aztasks-empty-flagged = No flagged tasks
-aztasks-empty-all = All done
+aztasks-empty-all = No open tasks
 aztasks-empty-completed = No completed tasks yet
 aztasks-empty-list = No tasks in { $list }
 aztasks-empty-tag = No open tasks tagged #{ $tag }
@@ -305,7 +305,7 @@ aztasks-remove-file = Remove { $name }
 aztasks-created-on = Created { $when }
 aztasks-attach-bad-name = "{ $name }" is not a valid filename.
 aztasks-attach-dialog = Attach file
-aztasks-attach-select-first = Select a task to attach the dropped files to.
+aztasks-attach-select-first = Select the task that gets the files first.
 
 ## The window on the widget family: the frame, the Preview's details, the sheets and the ribbon
 
@@ -327,7 +327,7 @@ aztasks-detail-files = Files
 aztasks-group-due = Due
 aztasks-group-repeat = Repeat
 aztasks-group-layout = Layout
-aztasks-select-first = Select task first
+aztasks-select-first = Select a task first
 aztasks-layout-board-needs-list = The board shows one list: choose a list first
 aztasks-layout-month-needs-scheduled = The month shows the scheduled tasks: choose Scheduled first
 aztasks-import-tasks = Import from iCalendar...
@@ -341,11 +341,11 @@ aztasks-share-failed = Sharing failed: { $why }
 aztasks-bar-repeat = Repeat
 aztasks-bar-show = Show list
 aztasks-bar-layout = Layout
-aztasks-bar-sort = Sort the tasks
+aztasks-bar-sort = Sort tasks
 aztasks-bar-theme = Theme
 aztasks-bar-mode = Mode
-aztasks-bar-repeat-word = Say never, daily, weekdays, weekly, monthly or yearly.
-aztasks-bar-show-word = Say today, upcoming, scheduled, flagged, all or completed.
+aztasks-bar-repeat-word = Possible: never, daily, weekdays, weekly, monthly, yearly.
+aztasks-bar-show-word = Possible: today, upcoming, scheduled, flagged, all, completed.
 aztasks-bar-layout-word = The layout is list, board or month.
 aztasks-bar-sort-word = Sort by manual, due, priority, title or created.
 aztasks-bar-theme-word = The theme is flat or flora.

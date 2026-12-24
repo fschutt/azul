@@ -74,7 +74,7 @@ fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
     let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, sent: None, empty: true }), true);
     assert_eq!(done.file, None);
     assert!(done.excerpt.is_empty());
-    assert_eq!(t_text(&done.status), "No speech was captured in this meeting to summarize.");
+    assert_eq!(t_text(&done.status), "Nobody was transcribed in this meeting, so there are no notes.");
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn a_failed_job_says_why_and_writes_nothing() {
     let _words = crate::l10n::in_english();
     let done = finished("room-1", Err(Failure::Failed("the transcript is too long".to_string())), true);
     assert_eq!(done.file, None);
-    assert_eq!(t_text(&done.status), "Failed to write notes: the transcript is too long");
+    assert_eq!(t_text(&done.status), "The notes could not be written: the transcript is too long");
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn a_run_that_keeps_no_files_shows_the_notes_and_says_they_are_not_kept() {
     let _words = crate::l10n::in_english();
     let done = finished("room-1", Ok(output("# Title\n")), false);
     assert_eq!(done.file, None);
-    assert_eq!(t_text(&done.status), "Notes were generated, but file saving is disabled for this session.");
+    assert_eq!(t_text(&done.status), "The notes are written, but this session does not save files.");
     assert_eq!(done.excerpt, vec!["# Title".to_string()]);
 }
 
@@ -202,7 +202,7 @@ fn the_thread_leaves_the_work_when_the_flag_is_set_and_a_stopped_run_writes_noth
     let done = finished("room-1", Err(Failure::Stopped), true);
     assert_eq!(done.file, None, "the notes an earlier run wrote stay as they are");
     assert!(done.excerpt.is_empty());
-    assert_eq!(t_text(&done.status), "Note generation stopped because a call started. Generate notes after the call ends.");
+    assert_eq!(t_text(&done.status), "A call started, so the notes were not finished. Write them again after the call.");
 }
 
 /// A generator that always fails, to see that the notes still come out.
@@ -348,7 +348,7 @@ fn notes_are_saved_when_their_file_is_on_the_disk() {
     s.files.put(vec![(key, bytes).into()]);
     let batch = s.files.take().expect("a batch");
     assert!(data_tree::batch_landed(&mut s, store::write(&full, batch)));
-    assert!(view(&s, "room-1").status.starts_with("Failed to write notes: "), "{}", view(&s, "room-1").status);
+    assert!(view(&s, "room-1").status.starts_with("The notes could not be written: "), "{}", view(&s, "room-1").status);
     assert!(data_tree::notice_shown(&s).starts_with("1 file could not be saved: "));
     // the next file takes it along
     s.files.put(Vec::new());
