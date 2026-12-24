@@ -2,7 +2,7 @@
 //! there, a server that does not answer (a closed port on this computer) is a machine that missed the call, and what azproxy
 //! printed is read back as the reports, the deliveries and the link of a preview.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azlin_sdt::framework::Framework;
 use azproxy::{
@@ -24,20 +24,45 @@ use azworkspace_core::{
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, OutputFolder, PageTrouble, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
+    ssh::{pin, HostKey, Output, SshTransport, Target},
     stalwart_plan::Secret,
-    words::Words,
+    words::{Outcome, Words},
 };
 
 use azproxy::firstrun::Do;
 use azworkspace_core::new_site::{AppKind, DomainLook, MakePlan, MakeSecrets, OrderEnd, OrderWait, SiteFiles};
 
-use super::{approve_with, delivery_of, domain_look, link_of, order_end, place_of, same_parts, sites_of_listing, smaller_of, took_it, with_certificate, AzproxyPages, Place, ServerAt};
-use crate::ws_connect_real::{notes_of, AzproxyConnect, Ran, LATER};
+use super::{approve_with, delivery_of, domain_look, link_of, order_end, place_of, same_parts, sites_of_listing, smaller_of, took_it, websites_of, with_certificate, AzproxyPages, Place, ServerAt, Websites};
+use crate::{
+    ws_connect_real::{notes_of, AzproxyConnect, Ran, LATER},
+    ws_fakes::UnreachableSsh,
+};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
 const CLOSED_PORT: u16 = 9;
 
+/// Servers that name their sites and do nothing else.
+struct Lists(Vec<SiteInfo>);
+
+impl SshTransport for Lists {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        Ok(HostKey { line: format!("[127.0.0.1]:{CLOSED_PORT} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKRXV5SCpECPszp/IH5lbzyilMVsbssgYt9YU48KgmmD"), algorithm: "ssh-ed25519".to_string(), fingerprint: "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU".to_string() })
+    }
+
+    fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
+        if !script.contains("AZ-JSON=") {
+            return UnreachableSsh.run(target, script, timeout);
+        }
+        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(self.0.clone()), memory: None, peers: None, disk: None }] };
+        Ok(Output { code: 0, stdout: format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), stderr: String::new(), truncated: false, kex: None })
+    }
+}
+
 fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring>, AzproxyPages) {
+    bench_with(name, proxies, None)
+}
+
+fn bench_with(name: &str, proxies: &[&str], servers: Option<Lists>) -> (TempDir, PathBuf, Arc<CountingKeyring>, AzproxyPages) {
     let dir = TempDir::new(name);
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -68,6 +93,13 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
     // the first install made it: it signs the list of a network
     Home::new(home.clone()).with_keychain(azproxy::keychain::Keychain::in_keyring(store.clone())).control_keys(true).expect("a control key");
     let azproxy = AzproxyConnect::at(home.clone(), dir.path().join("ssh"), Some(store));
+    let azproxy = match servers {
+        Some(servers) => {
+            pin(&Home::new(home.clone()).known_hosts(), &servers.scan_host_key("127.0.0.1", CLOSED_PORT).expect("a key")).expect("pinned");
+            azproxy.with_ssh(Arc::new(servers))
+        }
+        None => azproxy,
+    };
     (dir, home, keyring, AzproxyPages::new(azproxy))
 }
 
@@ -121,10 +153,27 @@ fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
     assert_eq!(keyring.counts().1, before, "nothing was written to the keyring");
 }
 
+/// A new customer never typed a command, so no key was there: "New website" ended with "No owner key on this computer."
+#[test]
+fn the_first_website_of_a_network_makes_the_owner_key() {
+    let (dir, _home, _keyring, pages) = bench_with("pages-real-first", &["web1"], Some(Lists(Vec::new())));
+    // the servers answer and take nothing, so what comes after the package fails
+    drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
+    let folder = dir.path().join("site");
+    std::fs::create_dir_all(folder.join("public")).unwrap();
+    std::fs::write(folder.join("azproxy.json"), r#"{"format": 3, "site": {"name": "Kestrel", "hosts": ["www.example.org"], "kind": "static"}, "package": {"root": "public"}}"#).unwrap();
+    std::fs::write(folder.join("public/index.html"), "<h1>Kestrel</h1>").unwrap();
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
+    let said = pages.deploy(&plan, &DeploySource::Folder(folder.display().to_string()));
+    assert!(!matches!(&said, Err(PagesError::Refused(words)) if words.key == NO_OWNER_KEY), "{said:?}");
+    let failed = |why: String| Words::new("failed").arg("why", why);
+    assert!(pages.azproxy.keychain_with_key(&failed).is_ok(), "the key is there: {said:?}");
+}
+
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
-    let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let (dir, _home, keyring, pages) = bench_with("pages-real-no-key", &["web1"], Some(Lists(vec![site("blog.example.org", 1, &[])])));
+    drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
     let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
@@ -300,6 +349,17 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
 }
 
 /// The app does not answer on one server, its backup failed there, and a file is damaged: each is one trouble of that server alone.
+#[test]
+fn a_network_has_no_website_yet_when_every_server_says_so() {
+    let server = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let of = |proxies: Vec<ProxySites>| websites_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap());
+    let silent = || server("web2", Err("connection refused".to_string()));
+    assert_eq!(of(vec![server("web1", Ok(Vec::new())), server("web2", Ok(Vec::new()))]), Ok(Websites::NoneYet));
+    assert_eq!(of(vec![server("web1", Ok(vec![site("blog.example.org", 1, &[])])), silent()]), Ok(Websites::There));
+    assert_eq!(of(vec![server("web1", Ok(Vec::new())), silent()]), Err(PagesError::Unreachable), "the other one may have some");
+    assert_eq!((of(vec![silent()]), of(Vec::new())), (Err(PagesError::Unreachable), Err(PagesError::Unreachable)));
+}
+
 #[test]
 fn what_a_server_says_does_not_work_reaches_the_report_of_the_page() {
     let mut shop = site("shop.example.org", 3, &[]);
@@ -564,7 +624,8 @@ fn a_new_website_that_is_not_built_says_the_commands_before_a_key_is_asked_for()
     std::fs::write(shop.join("package-lock.json"), "{}").unwrap();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "shop.example.org".to_string() }, version: 1, staged: false, smaller: None };
     let before = keyring.counts();
-    let said = || match pages.deploy(&plan, &DeploySource::Folder(shop.display().to_string())) {
+    let deploy = || pages.deploy(&plan, &DeploySource::Folder(shop.display().to_string()));
+    let said = || match deploy() {
         Err(PagesError::Refused(words)) => words,
         other => panic!("{other:?}"),
     };
@@ -576,5 +637,5 @@ fn a_new_website_that_is_not_built_says_the_commands_before_a_key_is_asked_for()
     assert_eq!(keyring.counts(), before);
     std::fs::create_dir(shop.join("dist")).unwrap();
     std::fs::write(shop.join("dist/index.html"), "<h1>Shop</h1>").unwrap();
-    assert_eq!(said().key, NO_OWNER_KEY, "it is built: the next thing is the key");
+    assert_eq!(deploy().unwrap_err(), PagesError::Unreachable, "it is built: next are the servers, which say whether a key is made");
 }
