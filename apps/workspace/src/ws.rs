@@ -954,12 +954,15 @@ pub(crate) struct Ws {
     pub(crate) login_art: Option<azul::image::ImageRef>,
     /// The picture was decoded once (or could not be): it is not tried again.
     pub(crate) login_art_tried: bool,
+    /// The commands a phone's sheet shows ([`crate::ws_commands`]).
+    pub(crate) opened: Option<azul_appkit::commands::Opened<crate::ws_actions::Act>>,
 }
 
 impl Ws {
     /// Closes the open sheet. A sheet that holds typed keys forgets them.
     pub(crate) fn close_sheet(&mut self) {
         self.readable = Field::None;
+        self.opened = None;
         match std::mem::take(&mut self.sheet) {
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
@@ -1267,6 +1270,7 @@ impl Ws {
             login: crate::ws_login::LoginUi::default(),
             login_art: None,
             login_art_tried: false,
+            opened: None,
             proving: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),
             accounts_ui: crate::ws_accounts::AccountsUi::default(),

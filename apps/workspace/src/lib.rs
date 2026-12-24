@@ -51,6 +51,7 @@ mod ws_cloudflare;
 mod ws_connect;
 mod ws_claims;
 mod ws_close;
+mod ws_commands;
 mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_mac_test.rs"]
@@ -534,9 +535,10 @@ impl Manager {
     }
 }
 
-/// Whether `dom` or a box inside it has the id `id`.
+/// Whether `dom` or a box inside it has the id `id`, or a list of commands in it has the command `id` (a button that is in a menu now).
 pub(crate) fn has_id(dom: &Dom, id: &str) -> bool {
-    dom.root.has_id(AzString::from(id)) || dom.children.as_slice().iter().any(|c| has_id(c, id))
+    let offer = format!("{}{id}", azul_appkit::commands::OFFERS);
+    dom.root.has_id(AzString::from(id)) || dom.root.has_class(offer.as_str()) || dom.children.as_slice().iter().any(|c| has_id(c, id))
 }
 
 /// The places of the config `config`: its folder is the Azlin folder; the shortcuts' folders

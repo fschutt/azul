@@ -40,6 +40,8 @@ pub const SCENE: &str = "azworkspace_scene";
 pub const FOUND: &str = "azworkspace_found";
 /// The op that reports the window's state.
 pub const STATE: &str = "azworkspace_state";
+/// The name of the op that runs a command of a menu.
+pub const COMMAND: &str = "azworkspace_command";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
 pub(crate) static SCENES: &[&str] = &[
@@ -1534,7 +1536,7 @@ struct Op {
     args: &'static str,
 }
 
-static OPS: [Op; 3] = [
+static OPS: [Op; 4] = [
     Op {
         name: SCENE,
         summary: "put the window into a named scene with invented data",
@@ -1552,6 +1554,12 @@ static OPS: [Op; 3] = [
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
         description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, history, silences, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
+    },
+    Op {
+        name: COMMAND,
+        summary: "run a command from the menu of a row, a card or a page",
+        description: "place: the id of the box that has the commands (ID-commands), or of a choice; command: its name. Runs what the entry of the menu runs, also when the menu is the system's own. Fails when the window has no such place or command now, or when the command is held (with its reason).",
+        args: r#"[{"name":"place","type":"string"},{"name":"command","type":"string"}]"#,
     },
 ];
 
@@ -1590,6 +1598,11 @@ fn failure(why: &str) -> String {
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     let reply = |json: &str| CustomE2eOpResult { handled: true, json: AzString::from(json) };
     let app = data.clone();
+    if name.as_str() == COMMAND {
+        let json = command_answer(&mut info, &text_of(args.as_str(), "place"), &text_of(args.as_str(), "command"));
+        rebuild_soon(app, &mut info);
+        return reply(&json);
+    }
     let answer = {
         let Some(mut guard) = data.downcast_mut::<Manager>() else {
             return reply(&failure("no app state"));
@@ -1626,10 +1639,26 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             _ => return CustomE2eOpResult { handled: false, json: AzString::from("") },
         }
     };
+    rebuild_soon(app, &mut info);
+    reply(&answer)
+}
+
+/// Runs a command of the window as its menu does, and says what became of it.
+fn command_answer(info: &mut CallbackInfo, place: &str, command: &str) -> String {
+    use azul_appkit::commands::Chosen;
+    match azul_appkit::commands::choose::<Manager>(info, place, command) {
+        Chosen::Ran => "{\"success\":true}".to_string(),
+        Chosen::Held(why) => failure(&format!("{command} is held: {}", azul_appkit::l10n::t_label(&why))),
+        Chosen::NoSuchCommand => failure(&format!("{place} has no {command}")),
+        Chosen::NoSuchList => failure(&format!("no commands are at {place}")),
+    }
+}
+
+/// The window is built again when the op is over.
+fn rebuild_soon(app: RefAny, info: &mut CallbackInfo) {
     let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
         .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
     info.add_timer(TimerId::unique(), timer);
-    reply(&answer)
 }
 
 extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {

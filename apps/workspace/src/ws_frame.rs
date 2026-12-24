@@ -80,7 +80,7 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         frame(m, app, info)
     };
     let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(content);
     for line in below_setup(ws) {
         column.add_child(line);
@@ -93,6 +93,10 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     // the About box (F1) is the window's, as it is on the other screens
     for modal in crate::modals(m, app) {
         column.add_child(modal);
+    }
+    // the commands of the thing whose "..." was pressed on a phone
+    if let Some(commands) = azul_appkit::commands::sheet::<Manager>(m, app) {
+        column.add_child(commands);
     }
     held(m, app, column)
 }
