@@ -49,7 +49,7 @@ fn store_row(ws: &Ws, app: &RefAny, store: &StoreEntry, index: usize, may: bool)
     }
     let lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(store.name.as_str())),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(store.address.as_str())),
+        pieces::selectable(pieces::address(store.address.as_str())),
     ];
     let mut cells = vec![icon_in("key", "#8a8a8a"), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), pieces::flex_row("gap: 6px; flex-wrap: wrap;", tags)];
     if may {

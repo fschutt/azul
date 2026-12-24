@@ -230,7 +230,7 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
     let mut head = Dom::create_div()
         .with_css(
             "display: flex; flex-direction: row; align-items: baseline; gap: 10px; padding: 8px 14px 4px 14px; \
-             font-size: 0.75rem; color: system:secondary-text;",
+             font-size: 0.75rem; color: system:secondary-text; user-select: text;",
         )
         .with_child(
             Dom::create_span_with_text(ui_main::display_name(&sender))
@@ -251,7 +251,7 @@ fn fact(name: AzString, value: &str) -> Dom {
             Dom::create_span_with_text(name.as_str())
                 .with_css("flex-shrink: 0; width: 44px; color: system:secondary-text;"),
         )
-        .with_child(Dom::create_span_with_text(value).with_css("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;"))
+        .with_child(Dom::create_span_with_text(value).with_css("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; user-select: text;"))
 }
 
 /// Behind the first (?): Sent, To, Cc.

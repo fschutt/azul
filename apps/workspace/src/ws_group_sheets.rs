@@ -154,7 +154,7 @@ fn add(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
         let picked = ws.groups_ui.pick.as_deref() == Some(address.as_str());
         let lines = vec![
             pieces::block("font-weight: bold; font-size: 14px;", pieces::text(person_name(ws, &address))),
-            pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(address.as_str())),
+            pieces::address(address.as_str()),
         ];
         let tint = if picked { PICKED } else { "" };
         let fade = if pickable { "" } else { "opacity: 0.55;" };

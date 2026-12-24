@@ -104,7 +104,7 @@ fn problem_line(s: &Erp, id: AzString) -> Option<Dom> {
     s.access
         .problem
         .as_ref()
-        .map(|problem| text(&problem_text(problem)).with_id(id).with_css(format!("font-size: 0.8125rem; {PROBLEM_INK}")))
+        .map(|problem| text(&problem_text(problem)).with_id(id).with_css(format!("font-size: 0.8125rem; user-select: text; {PROBLEM_INK}")))
 }
 
 /// A labelled field of the drafts.

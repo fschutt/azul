@@ -164,7 +164,7 @@ fn line(text: &str) -> Dom {
 fn error_line(text: &str) -> Dom {
     line(text)
         .with_id(ids::ADD_ERROR)
-        .with_css("color: system:danger;")
+        .with_css("color: system:danger; user-select: text;")
 }
 
 fn heading(text: &str) -> Dom {

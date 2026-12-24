@@ -29,6 +29,13 @@ pub fn selectable(dom: Dom) -> Dom {
     dom.with_css("user-select: text;")
 }
 
+/// An address, an id or a host under a name: small, fixed-width and grey, broken where it has to be. [`selectable`] lets it be copied;
+/// in a row that opens something it stays part of the row.
+#[must_use]
+pub fn address<S: Into<AzString>>(value: S) -> Dom {
+    block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all; min-width: 0px;", text(value))
+}
+
 /// `dom` as a control the keyboard reaches too: a tab stop called `name` (words as they are,
 /// or a key of the resources) that runs `callback` on a click - a press and release on it, or
 /// Enter / Space while it has the focus. A row with a bare MouseUp callback answers the mouse

@@ -340,7 +340,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                         )
                         .with_child(
                             Dom::create_span_with_text(AzString::from(drive_id.as_str()))
-                                .with_css("font-family: monospace; flex-grow: 1;"),
+                                .with_css("font-family: monospace; flex-grow: 1; user-select: text;"),
                         )
                         .with_child(
                             Button::with_type(
