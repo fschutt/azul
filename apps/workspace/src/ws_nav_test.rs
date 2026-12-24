@@ -161,3 +161,44 @@ fn the_row_of_every_page_is_found_by_its_id() {
         }
     }
 }
+
+/// The table: which section is for whom. The experienced see all of them, and before the question is answered nothing but what is for all.
+#[test]
+fn every_section_is_for_somebody_and_every_answer_has_its_list() {
+    let list = |who: Who| Section::all().filter(|section| section.is_for().fits(who)).map(Section::name).collect::<Vec<_>>();
+    assert_eq!(list(Who::NotSaid), ["overview", "updates", "settings"]);
+    assert_eq!(list(Who::Business), ["overview", "domains", "mail", "people", "pages", "updates", "settings"]);
+    assert_eq!(list(Who::Team), ["overview", "mail", "people", "updates", "settings"]);
+    assert_eq!(list(Who::Builder), ["overview", "servers", "domains", "runners", "pages", "databases", "updates", "settings"]);
+    assert_eq!(list(Who::Experienced).len(), SECTION_COUNT);
+    for section in Section::all() {
+        assert!([Who::Business, Who::Team, Who::Builder].iter().any(|who| section.is_for().fits(*who)), "{}", section.name());
+    }
+}
+
+/// A section that is listed has a view to open, whoever looks at it.
+#[test]
+fn every_section_has_a_view_for_everybody() {
+    for section in Section::all() {
+        for who in Who::ANSWERS {
+            assert!(section.views().iter().any(|view| view.is_for().fits(who)), "{} for {}", section.name(), who.name());
+        }
+        assert!(section.views().iter().all(|view| view.is_for().fits(Who::Experienced)));
+    }
+}
+
+/// What a shop has in its sidebar, view by view.
+#[test]
+fn a_shop_and_a_team_see_no_view_of_an_administrator() {
+    let views = |who: Who| {
+        let of = |section: Section| section.views().iter().filter(|view| view.is_for().fits(who)).copied().collect::<Vec<_>>();
+        Section::all().filter(|section| section.is_for().fits(who)).flat_map(of).collect::<Vec<View>>()
+    };
+    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mailboxes, View::People, View::Pages, View::SiteVisitors, View::Apps, View::Services, View::Language]);
+    assert_eq!(views(Who::Team), [View::Overview, View::Mailboxes, View::People, View::Groups, View::Apps, View::Services, View::Language]);
+}
+
+#[test]
+fn the_row_that_lists_everything_is_no_page() {
+    assert_eq!(of_tag(ALL_TAG), None);
+}

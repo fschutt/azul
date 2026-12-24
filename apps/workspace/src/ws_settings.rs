@@ -1,5 +1,4 @@
-//! Settings: the storage question (where the storage is, two optional fields), the services the
-//! workspace talks to, and the language. The storage fields are the ones of the first install
+//! Settings: the storage question (where the storage is, two optional fields), the account, and the language. The storage fields are the ones of the first install
 //! page (`storage`): one answer, kept in the shared config.
 
 use azul::prelude::*;
@@ -10,7 +9,7 @@ use azul_appkit::{
 
 use crate::{
     storage,
-    ws_look::{card, frame_page, heading, plain},
+    ws_look::{card, frame_page, heading},
     ws_nav::View,
     Manager,
 };
@@ -28,31 +27,22 @@ fn page_of(id: &str, children: Vec<Dom>) -> Dom {
     frame_page(id, children)
 }
 
-/// What the workspace talks to: this computer, the servers of the company, the provider's page,
-/// public DNS. Nothing else, and nothing is sent anywhere without a button. The account and Sign out
-/// are in the sidebar's user area, on every page.
+/// The account: who uses it, the recovery code, what it says to the person, and the accounts of this computer.
+/// Sign out is in the sidebar's user area, on every page.
 fn services(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
-    let servers = ws.workspace.servers.len();
-    let domains = ws.workspace.domains.len();
-    let mut rows = vec![
-        card(
-            "workspace-services-list",
-            vec![
-                crate::ws_updates::setting(&t("azworkspace-services-servers"), plain(&servers.to_string())),
-                crate::ws_updates::setting(&t("azworkspace-services-domains"), plain(&domains.to_string())),
-            ],
-        ),
-        heading(&t("azworkspace-recovery-title")),
-        card("workspace-services-recovery", crate::ws_recovery::setting(ws, app)),
-        heading(&t("azworkspace-notify-title")),
-        card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app)]),
-    ];
+    let mut rows = vec![heading(&t("azworkspace-who-title")), card("workspace-services-who", vec![crate::ws_who::setting(ws, app)])];
     let account = crate::ws_accounts::setting(ws, app);
     if !account.is_empty() {
         rows.push(heading(&t("azworkspace-account-title")));
         rows.push(card("workspace-services-account", account));
     }
+    rows.extend([
+        heading(&t("azworkspace-recovery-title")),
+        card("workspace-services-recovery", crate::ws_recovery::setting(ws, app)),
+        heading(&t("azworkspace-notify-title")),
+        card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app)]),
+    ]);
     frame_page("workspace-page-services", rows)
 }
 

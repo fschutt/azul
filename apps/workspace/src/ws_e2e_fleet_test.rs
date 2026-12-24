@@ -59,12 +59,8 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
 #[test]
 fn a_new_owner_adds_a_server_from_the_guide_with_nothing_filled_in() {
     let (_dir, mut ws) = empty();
-    press(&mut ws, Act::Start(Guide::Runner));
-    assert_eq!(ws.sheet, Sheet::AddServer);
-    press(&mut ws, Act::SubmitServer);
-    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-server-needs-key"));
-    press(&mut ws, Act::MakeKey);
-    assert!(ws.pending_key.is_some() && ws.sheet == Sheet::AddServer && ws.notice.is_none());
+    press(&mut ws, Act::Start(Guide::Server));
+    assert!(ws.pending_key.is_some() && ws.sheet == Sheet::AddServer && ws.notice.is_none(), "nobody was asked for a key");
     type_in(&mut ws, Field::ServerName, "vps1");
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
     press(&mut ws, Act::SubmitServer);
@@ -105,8 +101,7 @@ fn from_an_empty_window_over_the_update_to_a_connected_page() {
 #[test]
 fn a_question_that_was_left_comes_back_with_check_now() {
     let (_dir, mut ws) = empty();
-    press(&mut ws, Act::Start(Guide::Runner));
-    press(&mut ws, Act::MakeKey);
+    press(&mut ws, Act::Start(Guide::Server));
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
     press(&mut ws, Act::SubmitServer);
     press(&mut ws, Act::CloseSheet);
@@ -132,8 +127,7 @@ fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
     press(&mut ws, Act::Next);
     assert_eq!((page(&ws), ws.notice.is_none()), (Page::Key, true), "the port and the user of most servers need not be typed");
-    press(&mut ws, Act::MakeKey);
-    assert_eq!(ws.sheet, Sheet::None, "no second form over the page");
+    assert!(ws.pending_key.is_some() && ws.sheet == Sheet::None, "the key is made when the page opens, with no form over it");
     press(&mut ws, Act::Next);
     assert_eq!(page(&ws), Page::Fingerprint);
     confirm(&mut ws);
@@ -148,7 +142,6 @@ fn a_wrong_address_in_the_setup_is_corrected_with_back() {
     ws.workspace.onboarding.page = Page::Server;
     type_in(&mut ws, Field::ServerHost, "203.0.113.99");
     press(&mut ws, Act::Next);
-    press(&mut ws, Act::MakeKey);
     press(&mut ws, Act::Next);
     let first = ws.workspace.onboarding.server.clone().unwrap();
     press(&mut ws, Act::Back);

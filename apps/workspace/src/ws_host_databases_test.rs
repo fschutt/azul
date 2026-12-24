@@ -94,7 +94,7 @@ fn the_page_without_a_database_is_the_guides_row() {
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-page-databases", "workspace-databases-empty", "workspace-databases-start"], &["workspace-databases", "workspace-database-add"]);
     let said = said_on(&dom);
-    assert!(said.contains("Set up your first database"), "{said}");
+    assert!(said.contains("Add database"), "{said}");
 }
 
 #[test]
@@ -467,13 +467,15 @@ fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
 }
 
 #[test]
-fn the_guides_runner_step_opens_the_runners_and_the_form_of_a_server_that_is_a_runner() {
+fn the_server_of_the_guide_has_its_key_made_without_a_question() {
     let _words = crate::l10n::in_english();
     let mut m = manager(sample());
-    let _effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Runner));
-    assert_eq!(m.ws.section, Section::Runners);
-    assert!(matches!(m.ws.sheet, Sheet::AddServer));
-    assert_eq!(m.ws.drafts.server_role, Some(ServerRole::Runner));
+    let effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Server));
+    assert_eq!((m.ws.section, &m.ws.sheet), (Section::Servers, &Sheet::AddServer));
+    let keys = |effects: &[ws_actions::Effect]| effects.iter().filter(|effect| matches!(effect, ws_actions::Effect::Job(job) if matches!(**job, crate::ws_jobs::WsJob::MakeKey { .. }))).count();
+    assert_eq!((keys(&effects), m.ws.key_work), (1, crate::ws_servers::KeyWork::Making));
+    // the form is opened again while the key is made: one is enough
+    assert_eq!(keys(&ws_actions::reduce(&mut m.ws, Act::AddServerSheet)), 0);
 }
 
 /// An approval reads the list again. That second job was counted twice, and the window never believed that it was over.

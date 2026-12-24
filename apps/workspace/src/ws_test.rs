@@ -44,18 +44,18 @@ fn opening_a_section_goes_to_its_first_tab_and_lets_go_of_the_sheet_and_the_setu
 }
 
 #[test]
-fn overview_shows_setup_card_until_onboarding_finishes() {
+fn the_overview_goes_on_with_the_setup_of_the_email_until_it_is_finished() {
     let _english = crate::l10n::in_english();
     let dir = PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json");
     let updates = azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates;
 
-    // Fresh workspace: card offers to start onboarding.
+    // Fresh workspace: the email is one of the things to do, and there is nothing to go on with.
     let mut m = crate::Manager::for_test(dir.clone(), updates.clone());
     m.ws = window_on(Workspace::default());
     let app = azul::prelude::RefAny::new(0u8);
     let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
-    assert!(crate::has_id(&dom, "workspace-setup-card"));
-    assert!(crate::has_id(&dom, "workspace-ob-start"));
+    assert!(!crate::has_id(&dom, "workspace-setup-card"));
+    assert!(crate::has_id(&dom, "workspace-guide-email"));
 
     // Mid-way workspace: card offers Continue and Start again.
     let mut mid = Workspace::default();
@@ -67,6 +67,7 @@ fn overview_shows_setup_card_until_onboarding_finishes() {
     assert!(crate::has_id(&dom, "workspace-setup-card"));
     assert!(crate::has_id(&dom, "workspace-ob-resume"));
     assert!(crate::has_id(&dom, "workspace-ob-restart"));
+    assert!(!crate::has_id(&dom, "workspace-guide-email"), "it is offered once");
 
     // Finished workspace: setup card is gone.
     m.ws = window_on(sample());

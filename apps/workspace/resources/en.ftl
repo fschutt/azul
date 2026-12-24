@@ -116,7 +116,6 @@ azworkspace-app-azerp = Assets and records of a business
 
 ## The installed apps
 azworkspace-install-title = Install apps
-azworkspace-install-none = No apps installed yet
 azworkspace-install-start = Install apps
 azworkspace-app-checking = { $installed }, checking
 azworkspace-app-working = { $installed }, working
@@ -528,7 +527,7 @@ azworkspace-view-health = Health
 azworkspace-view-apps = Apps
 azworkspace-view-channel = Channel
 azworkspace-view-storage = Storage
-azworkspace-view-services = Services
+azworkspace-view-services = Account
 azworkspace-view-language = Language
 azworkspace-sheet = Sheet
 azworkspace-sheet-grip = Drag to resize
@@ -730,10 +729,7 @@ azworkspace-server-look = { $count ->
 azworkspace-server-trouble = Action required
 azworkspace-server-not-looked = Not checked yet
 azworkspace-server-needs-key = Create or paste a key first.
-azworkspace-server-key-title = SSH key
-azworkspace-server-key-ready = Key ready
-azworkspace-server-key-share = Public key
-azworkspace-server-key-put = Paste it where your hosting provider asks for an SSH key.
+azworkspace-server-key-share = Key for your hosting provider
 azworkspace-server-key-kept = Key saved (fingerprint: { $fingerprint }).
 azworkspace-server-key-empty = Paste the key first.
 azworkspace-key-make = Create key
@@ -832,8 +828,6 @@ azworkspace-setup-certificate = Get certificate
 azworkspace-setup-address = Create first mailbox
 
 ## Settings
-azworkspace-services-servers = Servers
-azworkspace-services-domains = Domains
 
 ## Graphs and alerts (the metrics of the administration core)
 azworkspace-part-servers = Servers
@@ -4273,14 +4267,24 @@ azworkspace-busy-pageconnect-find = Finding provider
 azworkspace-busy-pageconnect-step = Connecting
 ## The Overview's guide and its cards
 
-azworkspace-guide-title = Set up
-azworkspace-guide-key = Set up your first key
-azworkspace-guide-server = Set up your first server
-azworkspace-guide-domain = Set up your first domain
-azworkspace-guide-mailbox = Set up your first mailbox
-azworkspace-guide-team = Set up your first team
-azworkspace-guide-page = Set up your first website
-azworkspace-guide-start = Start
+azworkspace-who-title = What describes you best?
+azworkspace-who-business = I have a shop or a business
+azworkspace-who-team = I work with a team
+azworkspace-who-builder = I build websites and software
+azworkspace-who-experienced = I'm an experienced user
+azworkspace-nav-all = Show all
+azworkspace-nav-fewer = Show less
+azworkspace-guide-website = Publish website
+azworkspace-guide-email = Email at your own domain
+azworkspace-guide-files = Share files with your team
+azworkspace-guide-people = Add people
+azworkspace-guide-join = Join team
+azworkspace-guide-ci = Run CI jobs
+azworkspace-server-key-info = With this key the server lets this app in. Your hosting provider calls it SSH key.
+
+azworkspace-guide-title = What do you want to do?
+azworkspace-guide-server = Add server
+azworkspace-guide-domain = Add domain
 azworkspace-tile-open = Open
 azworkspace-tile-people = { $count ->
     [0] No team yet
@@ -4295,8 +4299,7 @@ azworkspace-tile-pages = { $count ->
 
 ## The nouns of hosting: runners, pages, databases
 
-azworkspace-guide-runner = Set up your first runner
-azworkspace-guide-database = Set up your first database
+azworkspace-guide-database = Add database
 azworkspace-section-databases = Databases
 azworkspace-view-databases = Databases
 azworkspace-databases-add = Add database

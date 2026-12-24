@@ -1,11 +1,11 @@
 //! The sections of the window, the views of each (its sub pages), and what the sidebar shows for them.
 //! Plain data: no widgets, nothing to open a window for.
 //!
-//! The sidebar is the navigation: it lists every section with its views under it, all of them shown and none folded
-//! (`azul_appkit::sidebar`). The window has no tabs.
+//! The sidebar is the navigation: it lists the sections with their views under them, none folded (`azul_appkit::sidebar`). The window has
+//! no tabs. Which of them are for whom says one table ([`Section::is_for`], [`View::is_for`]); what is listed now says `ws_shown`.
 
 use azul_appkit::sidebar_rules::{self, Glyph, Page, Row, Sub};
-use azworkspace_core::checks::Level;
+use azworkspace_core::{checks::Level, who::Who};
 
 /// A section of the window: one row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -179,7 +179,48 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
     },
 ];
 
+/// Whom an area is for. It is about what the sidebar lists from the start: nobody is kept out of anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum For {
+    /// Everybody, also whoever has not said yet who they are.
+    Everybody,
+    /// These, and the experienced ones, who see everything.
+    These(&'static [Who]),
+}
+
+impl For {
+    /// Whether `who` finds it in the sidebar from the start.
+    pub(crate) fn fits(self, who: Who) -> bool {
+        match self {
+            For::Everybody => true,
+            For::These(these) => who == Who::Experienced || these.contains(&who),
+        }
+    }
+}
+
+const EXPERIENCED: For = For::These(&[]);
+const BUILDER: For = For::These(&[Who::Builder]);
+const TEAM: For = For::These(&[Who::Team]);
+const BUSINESS_OR_TEAM: For = For::These(&[Who::Business, Who::Team]);
+const BUSINESS_OR_BUILDER: For = For::These(&[Who::Business, Who::Builder]);
+
 impl Section {
+    /// Whom the section is for: the table, one line for each.
+    pub(crate) const fn is_for(self) -> For {
+        match self {
+            Section::Overview => For::Everybody,
+            Section::Servers => BUILDER,
+            Section::Domains => BUSINESS_OR_BUILDER,
+            Section::Mail => BUSINESS_OR_TEAM,
+            Section::People => BUSINESS_OR_TEAM,
+            Section::Runners => BUILDER,
+            Section::Pages => BUSINESS_OR_BUILDER,
+            Section::Databases => BUILDER,
+            Section::Updates => For::Everybody,
+            Section::Settings => For::Everybody,
+        }
+    }
+
     /// Every section, in the order of the sidebar.
     pub(crate) fn all() -> impl Iterator<Item = Section> {
         SECTIONS.iter().map(|d| d.section)
@@ -225,6 +266,58 @@ impl Section {
 }
 
 impl View {
+    /// Whom the view is for, in a section that is listed: the table, one line for each.
+    pub(crate) const fn is_for(self) -> For {
+        match self {
+            View::Overview => For::Everybody,
+            View::Graphs => BUILDER,
+            View::Alerts => BUILDER,
+            View::Servers => For::Everybody,
+            View::Order => For::Everybody,
+            View::Versions => BUILDER,
+            View::Keys => BUILDER,
+            View::Activity => BUILDER,
+            View::Domains => For::Everybody,
+            View::Names => BUILDER,
+            View::Mailboxes => For::Everybody,
+            View::Setup => BUILDER,
+            View::Health => BUILDER,
+            View::Sync => BUILDER,
+            View::Sending => BUILDER,
+            View::Reputation => BUILDER,
+            View::People => For::Everybody,
+            View::Groups => TEAM,
+            View::Permissions => EXPERIENCED,
+            View::Runners => For::Everybody,
+            View::Runs => BUILDER,
+            View::CiJobs => BUILDER,
+            View::Secrets => BUILDER,
+            View::Stores => EXPERIENCED,
+            View::Agents => EXPERIENCED,
+            View::Times => EXPERIENCED,
+            View::Pages => For::Everybody,
+            View::PagesVms => BUILDER,
+            View::Links => BUILDER,
+            View::Requests => EXPERIENCED,
+            View::SiteVisitors => BUSINESS_OR_BUILDER,
+            View::SiteLoad => BUILDER,
+            View::SiteMonitor => BUILDER,
+            View::SiteVersions => BUILDER,
+            View::SiteHealth => BUILDER,
+            View::SiteChanges => EXPERIENCED,
+            View::SiteKeys => BUILDER,
+            View::Databases => For::Everybody,
+            View::Fleet => BUILDER,
+            View::Apps => For::Everybody,
+            View::Channel => EXPERIENCED,
+            View::Storage => EXPERIENCED,
+            View::Services => For::Everybody,
+            View::Language => For::Everybody,
+            // it is there from the second network of a kind on, and only then
+            View::Networks => For::Everybody,
+        }
+    }
+
     /// The key of its name.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -318,6 +411,9 @@ pub(crate) fn row_ids(section: Section, tab: usize, say: impl Fn(&str) -> String
     ids.push(def.id.to_string());
     ids
 }
+
+/// The tag of the row at the foot of the sidebar that lists every area: it is no page.
+pub(crate) const ALL_TAG: usize = sidebar_rules::page_tag(SECTION_COUNT, None);
 
 /// The section a row's tag stands for, and the number of the view when the row is a sub page's.
 pub(crate) fn of_tag(tag: usize) -> Option<(Section, Option<usize>)> {

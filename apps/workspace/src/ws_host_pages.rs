@@ -35,6 +35,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::AddServer(role) => {
             ws.drafts.server_role = Some(role);
             crate::ws_actions::open_server_form(ws);
+            crate::ws_actions::make_key(ws, out);
         }
         Out::OpenServer(id) => {
             ws.open_section(Section::Servers);
