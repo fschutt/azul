@@ -8,9 +8,10 @@
 //!
 //! A DESKTOP has a left [`crate::widgets::sidebar::Sidebar`] (full height, an icon rail when it is
 //! collapsed, a wide column when it is expanded) and a Preview docked at the RIGHT below the
-//! tab ribbon. A PHONE has the same left sidebar (the rail is 18 px wide, as on a desktop;
-//! expanded it is a drawer that PUSHES the whole main view to the side, tab pills included, and
-//! never lies over it) and the Preview docked at the BOTTOM as a pane whose height is dragged.
+//! tab ribbon. A PHONE has the same sidebar in two shapes and no strip of icons at its side:
+//! closed it is a BAR at the foot of the window (icons over words, [`ClosedSidebar`]), expanded it
+//! is a drawer that PUSHES the whole main view to the side, tab pills included, and never lies
+//! over it. The Preview is docked at the BOTTOM there, as a pane whose height is dragged.
 //! Nothing has a bottom pane on a desktop and nothing has a right sidebar on a phone: two side
 //! bars on a narrow screen only confuse. The Preview is the app's choice: an app that adds none
 //! has no dock, no grip and no bottom pane.
@@ -18,23 +19,29 @@
 //! # The rail
 //!
 //! Collapsed, the sidebar is a strip [`RAIL_WIDTH`] (18 px) wide on a desktop - "a compromise,
-//! neither too big nor too hard to hit" - with icons of [`RAIL_ICON_PX`] (13 px). On a phone
-//! it keeps the wireframe's proportion, a little enlarged, instead of its pixels: [`RAIL_WIDTH_PHONE`] (48 pt) wide
-//! with icons of [`RAIL_ICON_PX_PHONE`] (22 pt) in slots 48 pt tall, see [`PHONE_SCALE`]. What a finger or a pointer
+//! neither too big nor too hard to hit" - with icons of [`RAIL_ICON_PX`] (13 px). A tablet has the
+//! desktop's layout under a finger: its strip is [`RAIL_WIDTH_TOUCH`] (48 pt) wide. What a finger or a pointer
 //! may hit is wider than what is drawn: every button of the rail reaches [`RAIL_SLOP`] (18 px)
-//! inward over the main view, invisibly, and a swipe inward from the rail opens the drawer
+//! inward over the main view, invisibly, and a swipe inward from the rail expands the sidebar
 //! ([`EDGE_SWIPE_PX`]). The rail holds two groups: NAVIGATION icons at the top and the app's
-//! QUICK ACCESS buttons at the bottom, above the status slot and the toggle, where the thumb of a
-//! right-handed user holding the phone upright reaches.
+//! QUICK ACCESS buttons at the bottom, above the status slot and the toggle.
+//!
+//! # The bar of a phone
+//!
+//! A phone never shows the strip. Its closed sidebar is a bar at the foot of the window, where both thumbs
+//! reach: the button that opens the drawer, then [`BAR_SLOTS`] slots for the first pages and the last tools
+//! ([`bar_split`]), each an icon over a word and at least [`BAR_SLOT_MIN`] wide. What the bar has no slot for
+//! stands in the drawer. A phone held sideways has little height: its bar is lower, with the word beside the
+//! icon ([`ClosedSidebar::LowBar`]). A swipe inward from the window's edge opens the drawer
+//! ([`EDGE_PRESS_PX`]).
 //!
 //! # The phone's proportions
 //!
 //! The wireframe draws a phone 252 px wide, a Pixel 8 is 412 pt wide: every size of the drawing
 //! is [`PHONE_SCALE`] times smaller than the phone it stands for. A phone's chrome takes the
-//! drawing's RELATIVE sizes (the rail is 7 percent of the width, not 4 percent), so a pixel
-//! number of the drawing is multiplied by [`PHONE_SCALE`]. The touch floor does not move: a row,
-//! a slot of the rail and a button stay 48 pt tall, the height the drawing's rows already come
-//! to when they are scaled.
+//! drawing's RELATIVE sizes, so a pixel number of the drawing is multiplied by [`PHONE_SCALE`].
+//! The touch floor does not move: a slot of the bar and a button stay 48 pt tall, the height the
+//! drawing's rows already come to when they are scaled.
 //!
 //! # The OS's window controls
 //!
@@ -48,7 +55,7 @@ use azul_css::system::Handedness;
 
 use crate::widgets::{
     detents::{Heights, SheetDetent},
-    tabs::phone_build,
+    tabs::{compact_height_build, phone_build},
 };
 
 /// Which form factor a widget of the sidebar family is built for.
@@ -96,11 +103,12 @@ pub enum SidebarState {
     /// Full sidebar showing section titles, row labels and counts, and status rows (rendered as
     /// a drawer on phone form factors).
     Expanded,
-    /// Default collapsed icon rail (18 px on a desktop, 36 pt on a phone) showing top navigation
-    /// icons, bottom quick-access buttons with tooltips, the status slot, and the toggle.
+    /// The closed sidebar, the default: on a desktop an icon rail 18 px wide with the navigation icons at the
+    /// top, the quick-access buttons at the bottom, the status slot and the toggle; on a phone the bar at the
+    /// foot of the window.
     #[default]
     Rail,
-    /// A strip of 16 px at the window's edge with a grab handle in it. Supported by the code and
+    /// A strip of 16 px at the window's edge with a grab handle in it (a phone shows its bar instead). Supported by the code and
     /// never part of the toggle's round unless the sidebar asks for it
     /// (`with_handle_in_cycle`).
     Handle,
@@ -231,49 +239,161 @@ pub const fn preview_edge(hand: Handedness) -> Edge {
 /// How many times a phone is larger than the wireframe's drawing of it: the drawing is 252 px
 /// wide, a Pixel 8 412 pt (the one preset of the pictures, host, devices and site: 412 x 915).
 pub const PHONE_SCALE: f32 = 412.0 / 252.0;
-/// The icon rail's width on a desktop, in logical px: "a compromise, neither too big nor too
-/// hard to hit" (the user: the hit slop and the edge swipe make up for it).
+/// The icon rail's width on a desktop, in logical px, the smallest width a strip of icons has: "a compromise,
+/// neither too big nor too hard to hit" (the user: the hit slop and the edge swipe make up for it).
 pub const RAIL_WIDTH: f32 = 18.0;
 /// The size of the icons in the rail on a desktop, px (12 to 14 in the wireframe).
 pub const RAIL_ICON_PX: f32 = 13.0;
-/// The icon rail's width on a phone, pt: as wide as the tab row is tall (48 dp), a finger's slot, so that
-/// the icons have room around them.
-pub const RAIL_WIDTH_PHONE: f32 = 48.0;
-/// The size of the icons in the rail on a phone, pt: a little larger than [`RAIL_ICON_PX`] at [`PHONE_SCALE`] (21).
-pub const RAIL_ICON_PX_PHONE: f32 = 22.0;
+/// The icon rail's width on a tablet, pt: a finger's slot (48 dp), so that the icons have room around them.
+pub const RAIL_WIDTH_TOUCH: f32 = 48.0;
+/// The size of the icons in the rail on a tablet, pt.
+pub const RAIL_ICON_PX_TOUCH: f32 = 22.0;
 
-/// The rail's width: [`RAIL_WIDTH_PHONE`] on a phone, [`RAIL_WIDTH`] elsewhere.
+/// The rail's width: [`RAIL_WIDTH_TOUCH`] under a finger, [`RAIL_WIDTH`] elsewhere.
 #[must_use]
-pub const fn rail_width(phone: bool) -> f32 {
-    if phone {
-        RAIL_WIDTH_PHONE
+pub const fn rail_width(touch: bool) -> f32 {
+    if touch {
+        RAIL_WIDTH_TOUCH
     } else {
         RAIL_WIDTH
     }
 }
 
-/// The size of the rail's icons: [`RAIL_ICON_PX_PHONE`] on a phone, [`RAIL_ICON_PX`] elsewhere.
+/// The size of the rail's icons: [`RAIL_ICON_PX_TOUCH`] under a finger, [`RAIL_ICON_PX`] elsewhere.
 #[must_use]
-pub const fn rail_icon_px(phone: bool) -> f32 {
-    if phone {
-        RAIL_ICON_PX_PHONE
+pub const fn rail_icon_px(touch: bool) -> f32 {
+    if touch {
+        RAIL_ICON_PX_TOUCH
     } else {
         RAIL_ICON_PX
     }
 }
 
-/// The size of a status indicator in the rail: [`RAIL_STATUS_PX_PHONE`] on a phone,
+/// The size of a status indicator in the rail: [`RAIL_STATUS_PX_TOUCH`] under a finger,
 /// [`RAIL_STATUS_PX`] elsewhere.
 #[must_use]
-pub const fn rail_status_px(phone: bool) -> f32 {
-    if phone {
-        RAIL_STATUS_PX_PHONE
+pub const fn rail_status_px(touch: bool) -> f32 {
+    if touch {
+        RAIL_STATUS_PX_TOUCH
     } else {
         RAIL_STATUS_PX
     }
 }
+
+// ---- the bar of a phone ----
+
+/// Where a closed sidebar stands, and in which shape.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ClosedSidebar {
+    /// A strip of icons (or the grab handle) at the window's edge, beside the main view: a desktop and a tablet.
+    Strip,
+    /// A bar at the foot of the window, each icon over its word: a phone.
+    Bar,
+    /// The same bar, lower, each word beside its icon: a phone held sideways, which is wide and has little height.
+    LowBar,
+}
+
+impl ClosedSidebar {
+    /// The shape of the closed sidebar in the window being built, for the form factor the app named. A phone held
+    /// sideways is wider than a phone's layout and gets the desktop's forms, but not the desktop's strip of icons.
+    #[must_use]
+    pub fn of(form: FormFactor) -> Self {
+        // both are asked every time, so that a resize across either builds the window again
+        Self::for_window(form.is_phone(), compact_height_build())
+    }
+
+    /// The shape in a window with the phone's layout (`phone`), or in a touch window of compact height (`short`).
+    #[must_use]
+    pub const fn for_window(phone: bool, short: bool) -> Self {
+        match (phone, short) {
+            (true, _) => Self::Bar,
+            (false, true) => Self::LowBar,
+            (false, false) => Self::Strip,
+        }
+    }
+
+    /// Whether the closed sidebar is a bar at the foot of the window: it takes nothing of the main view's width.
+    #[must_use]
+    pub const fn is_bar(self) -> bool {
+        match self {
+            Self::Strip => false,
+            Self::Bar | Self::LowBar => true,
+        }
+    }
+
+    /// The least height of the bar, pt; 0 for the strip.
+    #[must_use]
+    pub const fn bar_height(self) -> f32 {
+        match self {
+            Self::Strip => 0.0,
+            Self::Bar => BAR_HEIGHT,
+            Self::LowBar => BAR_HEIGHT_LOW,
+        }
+    }
+}
+
+/// The least height of a phone's bar, pt: an icon over a word. It grows with the text up to [`CHROME_TEXT_SCALE_MAX`].
+pub const BAR_HEIGHT: f32 = 56.0;
+/// The least height of the bar of a phone held sideways, pt: a finger's slot.
+pub const BAR_HEIGHT_LOW: f32 = 48.0;
+/// How many slots the bar has beside the button that opens the drawer.
+pub const BAR_SLOTS: usize = 4;
+/// The narrowest and the widest a slot of the bar is, pt: five of the narrowest fit a phone 320 wide.
+pub const BAR_SLOT_MIN: f32 = 48.0;
+pub const BAR_SLOT_MAX: f32 = 168.0;
+/// The size of an icon of the bar, pt.
+pub const BAR_ICON_PX: f32 = 22.0;
+/// The size of a word of the bar, pt.
+pub const BAR_WORD_PX: f32 = 12.0;
+/// How near to the window's edge a press must be for a swipe inward to open the drawer, pt.
+pub const EDGE_PRESS_PX: f32 = 20.0;
+
+/// How the slots of the bar are shared.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct BarSplit {
+    /// How many of the app's pages (the rail's buttons) the bar shows.
+    pub pages: usize,
+    /// How many of the app's tools it shows.
+    pub tools: usize,
+}
+
+/// How the [`BAR_SLOTS`] slots are shared between `pages` pages and `tools` tools: half for each kind when there are enough of both, and
+/// what one kind leaves free is the other's.
+#[must_use]
+pub const fn bar_split(pages: usize, tools: usize) -> BarSplit {
+    let half = BAR_SLOTS / 2;
+    let left_by_pages = BAR_SLOTS - if pages < half { pages } else { half };
+    let tools = if tools < left_by_pages { tools } else { left_by_pages };
+    let left_by_tools = BAR_SLOTS - tools;
+    BarSplit {
+        pages: if pages < left_by_tools { pages } else { left_by_tools },
+        tools,
+    }
+}
+
+/// Which of the app's pages stand in the `room` slots of the bar, by their place in the list: the first ones, and the open page (`open`)
+/// in the last slot when it is none of them, so that the bar always says where one is.
+#[must_use]
+pub fn bar_pages(count: usize, open: Option<usize>, room: usize) -> Vec<usize> {
+    let mut shown: Vec<usize> = (0..count.min(room)).collect();
+    if let (Some(open), Some(last)) = (open.filter(|at| *at < count && *at >= room), shown.last_mut()) {
+        *last = open;
+    }
+    shown
+}
+
+/// Whether a press at `x` in a window `width` wide is near enough to `edge` to begin the swipe that opens the drawer.
+#[must_use]
+pub fn press_at_edge(edge: Edge, x: f32, width: f32) -> bool {
+    let from_edge = match edge {
+        Edge::Left => x,
+        Edge::Right => width - x,
+    };
+    from_edge.is_finite() && (0.0..=EDGE_PRESS_PX).contains(&from_edge)
+}
+
 /// The most the user's text size (the system's accessibility setting) may grow the TEXT of the family's chrome:
-/// the glyphs and digits of the collapsed rail (an 18 px column of 16 px faces), the bottom pane's bar (a 48 px
+/// the glyphs and digits of the collapsed rail (an 18 px column of 16 px faces), the icons and words of a phone's bar, the bottom pane's bar (a 48 px
 /// detent) and the location block of the tab band (106 px). Their boxes are fixed px, a glyph at three times its
 /// size would break them. Everything else of the family (the rows, the headers, the right dock, the sheet) grows
 /// with the text without a cap. A cap below 1.0 reads as 1.0 (it limits growth only).
@@ -363,7 +483,7 @@ pub const ROW_HEIGHT_PHONE: f32 = 44.0;
 /// The height of a button's slot in the rail: 30 px with a pointer, 48 pt under a finger (the slot is
 /// the rail's width + [`RAIL_SLOP`] wide, the drawn button the rail's width less 2).
 pub const RAIL_BUTTON_DESKTOP: f32 = 30.0;
-pub const RAIL_BUTTON_PHONE: f32 = 48.0;
+pub const RAIL_BUTTON_TOUCH: f32 = 48.0;
 /// How far a nested row steps in, per level, in px.
 pub const INDENT_PER_DEPTH: f32 = 16.0;
 /// The deepest nesting the sidebar draws: a tree deeper than this is drawn at this depth (and a
@@ -378,8 +498,8 @@ pub const MAX_STATUSES: usize = 6;
 pub const STATUS_PIE_PX: f32 = 18.0;
 /// The status indicator's size in the rail on a desktop, px: the icons' size.
 pub const RAIL_STATUS_PX: f32 = 13.0;
-/// The status indicator's size in the rail on a phone, pt: the wireframe's 11 px pie at [`PHONE_SCALE`].
-pub const RAIL_STATUS_PX_PHONE: f32 = 18.0;
+/// The status indicator's size in the rail on a tablet, pt: the wireframe's 11 px pie at [`PHONE_SCALE`].
+pub const RAIL_STATUS_PX_TOUCH: f32 = 18.0;
 
 /// A wanted expanded width held to its limits; no number is the default.
 #[must_use]
@@ -429,7 +549,7 @@ impl SidebarColumnWidth {
 
 /// The width of the left sidebar's column: the rail's ([`rail_width`]: narrower than the OS's
 /// window controls on a desktop, they overhang it), the handle's or the expanded one's (a phone's
-/// drawer is a share of the frame).
+/// drawer is a share of the frame). A phone's closed sidebar is a bar at the foot: no column at all.
 #[must_use]
 pub fn column_width(
     state: SidebarState,
@@ -438,8 +558,9 @@ pub fn column_width(
     controls_left: f32,
 ) -> SidebarColumnWidth {
     match state {
+        SidebarState::Handle | SidebarState::Rail if ClosedSidebar::of(form).is_bar() => SidebarColumnWidth::px(0.0),
         SidebarState::Handle => SidebarColumnWidth::px(HANDLE_WIDTH),
-        SidebarState::Rail => SidebarColumnWidth::px(rail_width(form.is_phone())),
+        SidebarState::Rail => SidebarColumnWidth::px(rail_width(TOUCH_PLATFORM)),
         SidebarState::Expanded if form.is_phone() => SidebarColumnWidth {
             px: 0.0,
             percent: DRAWER_PERCENT,

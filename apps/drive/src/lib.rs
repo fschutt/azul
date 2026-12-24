@@ -2004,6 +2004,10 @@ impl DriveState {
         if self.phone && self.preview_shown() {
             height -= self.preview_px();
         }
+        // a phone's closed sidebar is a bar at the foot of the window, upright and sideways
+        if self.phone || ui_frame::touch_platform() {
+            height -= azul_appkit::phone::FOOT_BAR_PX;
+        }
         width -= LEAF_FRAME_X;
         if self.message.is_some() {
             height -= 52.0;

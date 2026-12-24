@@ -251,16 +251,15 @@ fn the_tool_runs_the_command_of_the_ribbon() {
 }
 
 #[test]
-fn a_short_phone_keeps_every_tool_and_the_rest_of_the_sidebar_is_as_it_was() {
+fn a_phone_has_every_tool_and_undo_as_the_last() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     st.phone = true;
-    let note = azul_appkit::rail_budget_rules::RailNote::default();
-    let sidebar = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, 0, "AzShow", &note);
+    let sidebar = build(&st, &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), SHOW_QUICK.len() + 1);
-    assert_eq!(quick.last().map(|q| q.tag), Some(TextTool::Undo.tag()), "a phone takes a slip back with Undo on the rail");
+    assert_eq!(quick.len(), SHOW_QUICK.len() + 2);
+    assert_eq!(quick.last().map(|q| q.tag), Some(TextTool::Undo.tag()), "a phone takes a slip back with Undo in its bar");
     assert_eq!(titles(&sidebar), vec!["Open documents", "Slides"]);
 }
 

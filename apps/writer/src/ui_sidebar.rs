@@ -4,8 +4,8 @@
 //! The styles are the Home tab's gallery and are not offered twice. Collapsed it is the 18 px rail:
 //! the open documents' icons at the top, the quick access (the view switch, the size, the marker, the
 //! ink: what the Home band's quadrant has not) at the bottom, then the status slot (the shown
-//! document's save, the page count) and the toggle. A phone's rail holds as many quick buttons as
-//! its window's height leaves room for (`azul_appkit::rail_budget`).
+//! document's save, the page count) and the toggle. A phone has the bar at the foot of the window instead, with the
+//! open documents and the last tools; the tools it has no slot for stand in the drawer (azul's `Sidebar` does both).
 //!
 //! What the rows are and how their tags are told apart is `nav.rs` and azlin-appkit's `docs`; this
 //! file turns it into widgets and runs what the sidebar reports. UI only for the sync and the
@@ -27,10 +27,6 @@ use crate::{
     app::{AppState, BackstagePage, Command, View},
     commands, ids, model, nav,
 };
-
-/// How many buttons of the sidebar stay at any height: the app's own seven, Undo and Redo. The rail shows five of them at the most (the view
-/// switch, the outline, the settings, Undo, and Redo while there is a step to do again), so a short phone has no tool to leave out.
-const OWN_QUICK: usize = 9;
 
 /// The tags of the app's own tools, above the kit's formatting tags.
 pub(crate) const VIEW_TAG: usize = flow::TAG_LIMIT;
@@ -113,7 +109,7 @@ fn tools(st: &AppState) -> Vec<Tool> {
 /// The sidebar of the window now, with the window's width and the room of its controls.
 #[must_use]
 pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) -> Sidebar {
-    let sidebar = azul_appkit::rail_budget::fit(build(st, app), OWN_QUICK, st.phone, "AzWriter", &st.rail_note, info);
+    let sidebar = build(st, app);
     azul_appkit::frame::sidebar_in_window(sidebar, info)
 }
 

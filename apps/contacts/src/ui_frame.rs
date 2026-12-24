@@ -65,7 +65,7 @@ pub(crate) fn window(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -
 fn frame(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let facts = Facts::of(s);
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
-    let sidebar = azul_appkit::rail_budget::fit_last(ui_sidebar::sidebar(s, app, &facts), s.phone, info);
+    let sidebar = ui_sidebar::sidebar(s, app, &facts);
     let sidebar = azul_appkit::frame::sidebar_in_window(sidebar, info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip, &facts);

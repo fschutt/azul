@@ -57,7 +57,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-sidebar-quick"
+        "selector": ".__azul-native-sidebar-bar-word"
       },
       {
         "op": "assert_exists",

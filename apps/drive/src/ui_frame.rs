@@ -55,15 +55,11 @@ pub(crate) const fn touch_platform() -> bool {
 pub(crate) fn frame(s: &DriveState, app: &RefAny, look: &Look) -> Dom {
     // The sidebar first: the ribbon starts where it leaves off, and clears what it leaves of the
     // window's controls.
-    let mut sidebar = ui_sidebar::sidebar(s, app, look.window.0);
-    if is_phone(s.form, look.window.0, touch_platform()) {
-        sidebar = azul_appkit::rail_budget::kept(sidebar, 0, azul_appkit::rail_budget_rules::quick_budget(look.window.1)).0;
-    }
+    let sidebar = ui_sidebar::sidebar(s, app, look.window.0);
     let strip = Strip {
         left: sidebar.header_left_pad(),
         right: look.insets.right,
-        width: (look.window.0 - s.sidebar_px() + sidebar.phone_content_inset()).max(1.0),
-        // A phone's rail stands under the whole ribbon: the ribbon spans the window.
+        width: (look.window.0 - s.sidebar_px()).max(1.0),
         inset: 0.0,
     };
     let header = ui_ribbon::ribbon(s, app, &strip);

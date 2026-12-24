@@ -547,7 +547,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:first-child"
+        "selector": ".__azul-native-sidebar-quick-button:nth-child(3)"
       },
       {
         "op": "wait_frame"
@@ -582,7 +582,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:first-child"
+        "selector": ".__azul-native-sidebar-quick-button:nth-child(3)"
       },
       {
         "op": "wait_frame"

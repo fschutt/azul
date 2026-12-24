@@ -174,11 +174,11 @@ fn the_sheet_is_the_last_child_of_the_frame() {
         .dom();
     let last = dom.children.as_ref().last().expect("children");
     assert!(has_id(last, "sheet"));
-    // the phone's rail stands in the main column, under the header: the frame is the main column and the sheet
+    // the phone's bar stands in the main column: the frame is the main column and the sheet
     assert_eq!(dom.children.as_ref().len(), 2);
 }
 
-// ---- a phone's rail: under the header, beside the body and the footer ----
+// ---- a phone's closed sidebar: the bar at the foot ----
 
 use azul_css::props::property::CssProperty;
 
@@ -193,74 +193,35 @@ fn margin_left(dom: &Dom) -> Option<f32> {
         .last()
 }
 
-fn top_of(dom: &Dom) -> Option<f32> {
-    dom.root
-        .style
-        .iter_inline_properties()
-        .filter_map(|(p, _)| match p {
-            CssProperty::Top(v) => v.get_property().map(|t| t.inner.number.get()),
-            _ => None,
-        })
-        .last()
-}
-
 fn phone() -> AppFrame {
     frame().with_form(FormFactor::Phone).with_footer(id_div("footer"))
 }
 
 #[test]
-fn a_phones_rail_stands_under_the_header_out_of_the_flow() {
-    let dom = phone().with_sidebar(sidebar(SidebarState::Rail)).dom();
-    let slot = first(&dom, FRAME_RAIL_CLASS).expect("the rail's slot");
-    assert!(first(slot, crate::widgets::sidebar::SIDEBAR_CLASS).is_some());
-    // the rail is a column of what stands under the header: its top is that area's top
-    assert_eq!(top_of(slot), Some(0.0), "the top of the area under the header");
-    let main = first(&dom, FRAME_MAIN_CLASS).expect("the main column");
-    let kids = main.children.as_ref();
-    assert!(has_class(&kids[0], FRAME_HEADER_CLASS), "the header is the first child of the main column");
-    assert_eq!(margin_left(&kids[0]), None, "the header is not inset: it spans the window");
-    let lower = &kids[1];
-    assert!(
-        first(lower, FRAME_RAIL_CLASS).is_some() && first(lower, FRAME_BODY_CLASS).is_some(),
-        "the rail and the body stand in the area under the header"
-    );
-    assert!(first(&kids[0], FRAME_RAIL_CLASS).is_none(), "the rail is not in the header");
-    let handle = phone().with_sidebar(sidebar(SidebarState::Handle)).dom();
-    assert!(first(&handle, FRAME_RAIL_CLASS).is_some());
-}
-
-#[test]
-fn the_rail_starts_under_the_header_whatever_an_app_says_of_the_rails_top() {
-    for top in [72.0, f32::NAN, -5.0, f32::INFINITY, 0.0] {
-        let dom = phone().with_rail_top(top).with_sidebar(sidebar(SidebarState::Rail)).dom();
-        assert_eq!(top_of(first(&dom, FRAME_RAIL_CLASS).expect("the slot")), Some(0.0), "{top}");
+fn a_phones_closed_sidebar_is_the_last_line_of_the_frame_below_the_footer() {
+    for state in [SidebarState::Rail, SidebarState::Handle] {
+        let dom = phone().with_sidebar(sidebar(state)).dom();
+        let main = first(&dom, FRAME_MAIN_CLASS).expect("the main column");
+        let kids = main.children.as_ref();
+        assert!(has_class(&kids[0], FRAME_HEADER_CLASS) && has_class(&kids[1], FRAME_BODY_CLASS), "{state:?}");
+        assert!(has_class(&kids[2], FRAME_FOOTER_CLASS), "{state:?}");
+        assert!(has_class(&kids[3], FRAME_BAR_CLASS), "{state:?}: the bar is below everything");
+        assert_eq!(kids.len(), 4);
+        assert!(first(&kids[3], crate::widgets::sidebar::SIDEBAR_BAR_CLASS).is_some());
+        assert_eq!(all(&dom, crate::widgets::sidebar::SIDEBAR_CLASS).len(), 1, "one sidebar");
+        for kid in kids {
+            assert_eq!(margin_left(kid), None, "{state:?}: everything is as wide as the window");
+        }
     }
 }
 
 #[test]
-fn the_body_and_the_footer_keep_the_rails_room_and_the_tab_content_is_told_the_same_inset() {
-    let rail = phone().with_sidebar(sidebar(SidebarState::Rail));
-    assert!((rail.rail_inset() - 48.0).abs() < 0.001);
-    let dom = rail.dom();
-    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), Some(48.0));
-    assert_eq!(margin_left(first(&dom, FRAME_FOOTER_CLASS).expect("the footer slot")), Some(48.0));
-    let handle = phone().with_sidebar(sidebar(SidebarState::Handle));
-    assert!((handle.rail_inset() - 16.0).abs() < 0.001);
-}
-
-#[test]
-fn nothing_is_inset_with_the_drawer_open_on_a_desktop_or_without_a_sidebar() {
-    let open = phone().with_sidebar(sidebar(SidebarState::Expanded));
-    assert!(open.rail_inset().abs() < 0.001);
-    let dom = open.dom();
-    assert!(first(&dom, FRAME_RAIL_CLASS).is_none(), "the drawer is a column of the frame, full height");
-    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), None);
-    let desktop = frame().with_sidebar(sidebar(SidebarState::Rail));
-    assert!(desktop.rail_inset().abs() < 0.001);
-    let dom = desktop.dom();
-    assert!(first(&dom, FRAME_RAIL_CLASS).is_none());
-    assert_eq!(margin_left(first(&dom, FRAME_BODY_CLASS).expect("the body slot")), None);
-    assert!(phone().rail_inset().abs() < 0.001, "no sidebar: no inset");
+fn an_open_drawer_and_a_desktop_have_no_bar() {
+    let open = phone().with_sidebar(sidebar(SidebarState::Expanded)).dom();
+    assert!(first(&open, FRAME_BAR_CLASS).is_none(), "the drawer is a column of the frame, full height");
+    let desktop = frame().with_sidebar(sidebar(SidebarState::Rail)).dom();
+    assert!(first(&desktop, FRAME_BAR_CLASS).is_none());
+    assert!(first(&phone().dom(), FRAME_BAR_CLASS).is_none(), "no sidebar: no bar");
 }
 
 #[test]

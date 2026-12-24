@@ -168,7 +168,6 @@ pub mod oauth_clients;
 pub mod one_program;
 pub mod options;
 pub mod qr;
-pub mod rail_budget_rules;
 pub mod sample;
 pub mod settings;
 pub mod shared_endpoint;
@@ -261,8 +260,6 @@ pub mod office_password_ui;
 pub mod picture;
 #[cfg(feature = "look")]
 pub mod pieces;
-#[cfg(feature = "azul")]
-pub mod rail_budget;
 #[cfg(feature = "azul")]
 pub mod ribbon;
 #[cfg(feature = "azul")]

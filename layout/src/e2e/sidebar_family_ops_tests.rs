@@ -237,7 +237,8 @@ fn near(a: f32, b: f32) -> bool {
 const DESKTOP: (FormFactor, SidebarState) = (FormFactor::Desktop, SidebarState::Rail);
 const DESKTOP_WINDOW: (u16, u16) = (1000, 600);
 const PHONE: (FormFactor, SidebarState) = (FormFactor::Phone, SidebarState::Rail);
-const PHONE_WINDOW: (u16, u16) = (400, 800);
+/// 800 px over the bar at the foot, which is 56 px high.
+const PHONE_WINDOW: (u16, u16) = (400, 856);
 
 // ---- the rail: the hit slop and the swipe ----
 
@@ -263,23 +264,60 @@ fn a_click_in_the_slop_beside_the_rail_is_the_buttons_and_one_past_it_is_not() {
 }
 
 #[test]
-fn a_phones_rail_is_48_wide_and_its_slop_reaches_66_so_a_finger_hits_the_button() {
-    // The phone's rail is as wide as the tab row is tall, 48 dp (R-025); the slop reaches 18 dp past it.
-    let (result, told) = run(
-        "phone_slop_click",
-        PHONE,
-        PHONE_WINDOW,
-        &[
-            frame(),
-            layout_is(".__azul-native-sidebar-rail", "width", 48.0),
-            layout_is(".__azul-native-sidebar-slop", "width", 66.0),
-            serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-slop" }),
-            frame(),
-        ],
-    );
-    assert_passes(&result, &told);
-    let first = told.sidebar.first().copied().expect("the click in the slop reported a row");
-    assert_eq!((first.kind, first.index, first.tag), (SidebarEventKind::RowClicked, 0, 1), "{}", told_text(&told));
+fn a_phones_bar_stands_at_the_foot_of_the_window_and_a_finger_hits_its_slots() {
+    for width in [360_u16, 390, 412] {
+        let (result, told) = run(
+            "phone_bar",
+            PHONE,
+            (width, 800),
+            &[
+                frame(),
+                layout_is(".__azul-native-sidebar-bar", "width", f64::from(width)),
+                layout_is(".__azul-native-app-frame-body", "width", f64::from(width)),
+                serde_json::json!({ "op": "assert_exists", "selector": ".__azul-native-sidebar-bar-word" }),
+                serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-button" }),
+                frame(),
+                serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-toggle" }),
+                frame(),
+            ],
+        );
+        assert_passes(&result, &told);
+        let kinds: Vec<_> = told.sidebar.iter().map(|e| (e.kind, e.state, e.tag)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (SidebarEventKind::RowClicked, SidebarState::Rail, 1),
+                (SidebarEventKind::StateChanged, SidebarState::Expanded, 0)
+            ],
+            "{width}: {}",
+            told_text(&told)
+        );
+    }
+}
+
+#[test]
+fn a_finger_swiping_inward_from_a_phones_edge_asks_for_the_drawer_and_one_in_the_middle_does_not() {
+    for (from, asked) in [(8.0_f32, 1), (200.0, 0)] {
+        let (result, told) = run(
+            "phone_edge_swipe",
+            PHONE,
+            PHONE_WINDOW,
+            &[
+                frame(),
+                touch("touch_start", from, 300.0),
+                frame(),
+                touch("touch_move", from + 20.0, 300.0),
+                frame(),
+                touch("touch_move", from + 45.0, 300.0),
+                frame(),
+                touch_end(),
+                frame(),
+            ],
+        );
+        assert_passes(&result, &told);
+        let opened = told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::StateChanged).count();
+        assert_eq!(opened, asked, "from {from}: {}", told_text(&told));
+    }
 }
 
 #[test]
@@ -462,7 +500,7 @@ fn a_press_on_the_right_docks_body_is_not_the_borders() {
 
 #[test]
 fn the_bottom_panes_grip_pulled_up_by_a_finger_settles_where_it_was_left() {
-    // 400 x 800 window, header 40 px: the Preview fills the rest (760 px); the pane is 212 px at its peek, its top edge at y 800 - 212 =
+    // 400 x 800 above the bar, header 40 px: the Preview fills the rest (760 px); the pane is 212 px at its peek, its top edge at y 800 - 212 =
     // 588, the grip's row the first 48 px: a finger down at y 602 and 100 px up, lifted after a rest: 312 px (between the peek and the
     // half detent, it stays where it was left).
     let (result, told) = run(
@@ -835,7 +873,7 @@ fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_
 
 #[test]
 fn a_rail_with_more_tools_than_the_window_holds_keeps_its_foot_in_view() {
-    // twelve tools of 40 pt in a phone turned on its side (411 pt of height): the strip takes what the foot leaves and scrolls
+    // twelve tools of 30 px in a low window (411 px of height): the strip takes what the foot leaves and scrolls
     // inside itself, so the toggle at the foot stays in the window and the strip ends where the foot begins
     let steps = [
         frame(),
@@ -843,7 +881,7 @@ fn a_rail_with_more_tools_than_the_window_holds_keeps_its_foot_in_view() {
         serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
     ];
     let (result, told) = run_page("crowded_tools", (915, 411), &steps, |t| {
-        page_full(t, FormFactor::Phone, SidebarState::Rail, (915.0, 411.0), (0, 12), None)
+        page_full(t, FormFactor::Desktop, SidebarState::Rail, (915.0, 411.0), (0, 12), None)
     });
     assert_passes(&result, &told);
     let (_, quick_y, _, quick_h) = laid_out_rect(&result, 1);
@@ -856,19 +894,19 @@ fn a_rail_with_more_tools_than_the_window_holds_keeps_its_foot_in_view() {
 
 #[test]
 fn a_rail_with_many_tools_keeps_room_for_two_navigation_buttons() {
-    // the same crowded phone, with navigation buttons too: the tools shrink first, the navigation keeps two slots of 40 pt
+    // the same low window, with navigation buttons too: the tools shrink first, the navigation keeps two slots of 30 px
     let steps = [
         frame(),
         serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-list" }),
         serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }),
     ];
     let (result, told) = run_page("crowded_tools_and_rows", (915, 411), &steps, |t| {
-        page_full(t, FormFactor::Phone, SidebarState::Rail, (915.0, 411.0), (4, 12), None)
+        page_full(t, FormFactor::Desktop, SidebarState::Rail, (915.0, 411.0), (4, 12), None)
     });
     assert_passes(&result, &told);
     let (_, _, _, list_h) = laid_out_rect(&result, 1);
     let (_, toggle_y, _, toggle_h) = laid_out_rect(&result, 2);
-    assert!(list_h >= 79.5, "the navigation keeps two slots: {list_h}");
+    assert!(list_h >= 59.5, "the navigation keeps two slots: {list_h}");
     assert!(toggle_y + toggle_h <= 411.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
 }
 

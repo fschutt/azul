@@ -34,6 +34,10 @@ pub fn phone_window(info: &LayoutCallbackInfo) -> bool {
     narrow || short
 }
 
+/// The least height of the bar at the foot of a phone, px: its closed sidebar (`BAR_HEIGHT` of azul's `sidebar_layout`; a phone held sideways
+/// has a lower one). An app that counts the height of its page takes it off.
+pub const FOOT_BAR_PX: f32 = 56.0;
+
 /// How many times a phone is larger than the wireframe's drawing of it (252 px wide; a Pixel 8 is 412 pt): the factor the widgets of the
 /// sidebar family multiply the drawing's sizes by on a phone (`PHONE_SCALE` of azul's `sidebar_layout`). An app that sizes text or glyphs of
 /// its own in the wireframe's proportion asks [`phone_px`].

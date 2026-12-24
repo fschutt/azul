@@ -36,7 +36,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-app-frame-rail"
+        "selector": ".__azul-native-app-frame-bar"
       },
       {
         "op": "assert_exists",
@@ -44,10 +44,10 @@
       },
       {
         "op": "assert_layout",
-        "selector": ".__azul-native-sidebar-rail",
-        "property": "width",
-        "expected": 48,
-        "tolerance": 0.6
+        "selector": ".__azul-native-sidebar-bar",
+        "property": "height",
+        "expected": 56,
+        "tolerance": 4
       },
       {
         "op": "assert_exists",
@@ -257,10 +257,10 @@
       },
       {
         "op": "assert_layout",
-        "selector": ".__azul-native-sidebar-rail",
-        "property": "width",
-        "expected": 48,
-        "tolerance": 0.6
+        "selector": ".__azul-native-sidebar-bar",
+        "property": "height",
+        "expected": 56,
+        "tolerance": 4
       },
       {
         "op": "assert_layout",
