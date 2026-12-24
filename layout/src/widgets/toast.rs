@@ -1102,7 +1102,7 @@ impl Toast {
         // reconciler paired cards by their place in the stack, so a new toast
         // that took an old one's place never mounted and never left.
         let identity = (TOAST_CARD_KEY, self.message.clone(), self.kind as u8, self.auto_dismiss_ms);
-        let message = crate::widgets::widget_p_with_text(self.message)
+        let message = crate::widgets::widget_p_content_with_text(self.message)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TOAST_MESSAGE_CLASS))
             .with_css_props(skin.message);
 

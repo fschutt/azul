@@ -22,6 +22,13 @@ pub fn strs(items: &[&str]) -> StringVec {
     crate::l10n::labels(items)
 }
 
+/// `dom` with words that can be selected: what a person wrote or received, and what one wants to copy (an address, a key, a
+/// path, what went wrong). Everything else in a window is its frame (`azlin_app_identity::with_a_frame`).
+#[must_use]
+pub fn selectable(dom: Dom) -> Dom {
+    dom.with_css("user-select: text;")
+}
+
 /// `dom` as a control the keyboard reaches too: a tab stop called `name` (words as they are,
 /// or a key of the resources) that runs `callback` on a click - a press and release on it, or
 /// Enter / Space while it has the focus. A row with a bare MouseUp callback answers the mouse

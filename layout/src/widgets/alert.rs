@@ -686,7 +686,7 @@ pub(crate) fn build(alert: Alert, look: &AlertLook) -> Dom {
             ))
         };
 
-        let message = crate::widgets::widget_p_with_text(alert.message)
+        let message = crate::widgets::widget_p_content_with_text(alert.message)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ALERT_MESSAGE_CLASS))
             .with_css_props(part(ALERT_MESSAGE_BASE, look.message.as_slice()));
 
