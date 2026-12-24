@@ -504,6 +504,8 @@ kit-bar-announce-results = { $count ->
    *[other] { $count } Ergebnisse
  }
 kit-help = Hilfe
+kit-commands-more = Mehr
+kit-commands-more-of = Mehr: { $name }
 kit-this-mac = Dieser Mac
 kit-this-pc = Dieser PC
 kit-this-device = Dieses Gerät
