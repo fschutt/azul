@@ -115,8 +115,22 @@ fn a_page_that_says_a_hash_apart_from_its_tag_keeps_the_files_it_names() {
 #[test]
 fn a_hash_counts_for_the_page_unless_it_stands_in_the_tag_of_its_file() {
     let tag = "<link href=https://cdn.test/grid.min.css integrity='sha384-x'>";
-    assert!(!says_hash_apart(tag.as_bytes()));
-    for apart in ["<script type=importmap>{'integrity':{'/a.js':'sha384-x'}}</script>", "<script integrity='sha384-x' src=/run></script>", "<script>s.integrity = 'sha384-x'</script>"] {
+    for own in ["", "<SCRIPT defer integrity=\"sha384-x sha384-y\" src = '/js/a@v1.min.js?v=2#x'></script>", "<link rel=modulepreload crossorigin href=\"b.mjs\" integrity=sha384-x>"] {
+        assert!(!says_hash_apart(format!("{tag}{own}").as_bytes()), "{own}");
+    }
+    for apart in [
+        "<script type=importmap>{'integrity':{'/a.js':'sha384-x'}}</script>",
+        "<script integrity='sha384-x' src=/run></script>",
+        "<script>s.integrity = 'sha384-x'</script>",
+        // A "less than", and the tag ends at the end of the script.
+        "<script>for(var i=1;i<3;i++){s.src='/js/'+i+'.js';s.integrity=['','sha384-x','sha384-y'][i];add(s)}</script>",
+        "<script>add('<script src=\"/js/'+v+'.js\" integrity=\"'+(v=='a'?'sha384-x':'sha384-y')+'\">')</script>",
+        // The `>` of the function ends what is looked at.
+        "<script integrity='sha384-x' onerror=\"load('/b.js').then(()=>1)\" src='/a.js'></script>",
+        "<script src='/app%40v1.js' integrity='sha384-x'></script>",
+        "<script src='{{asset}}.js' integrity='sha384-x'></script>",
+        "<img src='/a.js' integrity='sha384-x'>",
+    ] {
         assert!(says_hash_apart(format!("{tag}{apart}").as_bytes()), "{apart}");
     }
 }

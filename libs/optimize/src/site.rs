@@ -149,11 +149,14 @@ fn hashes_in(text: &[u8]) -> impl Iterator<Item = usize> + '_ {
 /// The shortest hash has so many signs before its `=`.
 const HASH_SIGNS: usize = 43;
 
-/// Each tag of a page, with its place, up to its `>`.
+/// What may be a tag of a page, with its place: from each `<` to the next `>`, empty when that is far away.
 fn tags(text: &[u8]) -> impl Iterator<Item = (usize, &[u8])> + '_ {
-    text.iter().enumerate().filter(|(_, &byte)| byte == b'<').map(|(at, _)| {
-        let rest = &text[at..];
-        (at, &rest[..rest.iter().take(4096).position(|&byte| byte == b'>').unwrap_or(0)])
+    let mut end = 0;
+    text.iter().enumerate().filter(|(_, &byte)| byte == b'<').map(move |(at, _)| {
+        if end <= at {
+            end = text[at..].iter().position(|&byte| byte == b'>').map_or(text.len(), |more| at + more);
+        }
+        (at, if end < text.len() && end - at < 4096 { &text[at..end] } else { &[] })
     })
 }
 
@@ -162,18 +165,55 @@ fn has_integrity(tag: &[u8]) -> bool {
     tag.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity"))
 }
 
+/// Whether this is a `<script>` or a `<link>` whose address ends in a whole and plain file name. A script of the page may put a tag together
+/// (`'<script src="/js/' + id + '.js"'`), and what follows a "less than" is no tag.
+fn names_its_file(tag: &[u8]) -> bool {
+    let (kind, mut rest) = tag.split_at(tag.iter().position(u8::is_ascii_whitespace).unwrap_or(tag.len()));
+    let wanted = if kind.eq_ignore_ascii_case(b"<script") {
+        "src"
+    } else if kind.eq_ignore_ascii_case(b"<link") {
+        "href"
+    } else {
+        return false;
+    };
+    let mut address = None;
+    while !rest.trim_ascii_start().is_empty() {
+        rest = rest.trim_ascii_start();
+        let (name, after) = rest.split_at(rest.iter().position(|&byte| byte == b'=' || byte.is_ascii_whitespace()).unwrap_or(rest.len()));
+        let after = after.trim_ascii_start();
+        let Some(value) = after.strip_prefix(b"=") else {
+            rest = after;
+            continue;
+        };
+        let value = value.trim_ascii_start();
+        let quote = value.first().copied().filter(|byte| matches!(byte, b'"' | b'\''));
+        let (value, after) = match quote {
+            // A quote that does not end: the `>` stands in the value.
+            Some(quote) => match value[1..].iter().position(|&byte| byte == quote) {
+                Some(end) => (&value[1..=end], &value[end + 2..]),
+                None => return false,
+            },
+            None => value.split_at(value.iter().position(u8::is_ascii_whitespace).unwrap_or(value.len())),
+        };
+        if address.is_none() && name.eq_ignore_ascii_case(wanted.as_bytes()) {
+            address = Some(value);
+        }
+        rest = after;
+    }
+    let Some(address) = address.and_then(|address| std::str::from_utf8(address).ok()) else { return false };
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !name.starts_with('.') && ends(name, &[".css", ".js", ".mjs"]) && name.bytes().all(|sign| sign.is_ascii_alphanumeric() || matches!(sign, b'.' | b'-' | b'_' | b'@'))
+}
+
 /// Whether a page writes a hash anywhere but in a tag that names its file. The tag of a style from another host is no reason to keep the own ones.
 fn says_hash_apart(text: &[u8]) -> bool {
     if !says_hash(text) {
         return false;
     }
     let mut rest = text.to_vec();
-    for (at, tag) in tags(text).filter(|(_, tag)| has_integrity(tag)) {
-        let mut names = HashSet::new();
-        names_in(tag, &mut names);
-        if !names.is_empty() {
-            rest[at..at + tag.len()].fill(b' ');
-        }
+    for (at, tag) in tags(text).filter(|(_, tag)| has_integrity(tag) && names_its_file(tag)) {
+        rest[at..at + tag.len()].fill(b' ');
     }
     let left = hashes_in(&rest).next().is_some();
     left
