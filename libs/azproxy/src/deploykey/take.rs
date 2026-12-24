@@ -49,7 +49,7 @@ use super::{
     ticket::{self, Do, Signed},
 };
 use crate::{
-    adopt::{lock_adoption, Adopter, Already},
+    adopt::{lock_adoption, Adopter, Already, Outcome},
     app_database::Holds,
     catchup::{live_of, SIGNED_FILE},
     limits::Limits,
@@ -57,7 +57,6 @@ use crate::{
     site::Live,
     status::Seen,
     store::Store,
-    sync::Outcome,
     visitor::access,
 };
 

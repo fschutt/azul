@@ -15,7 +15,7 @@ publish = false
 # The reader of sdt.toml (the tables [run], [health] and the rest), and the random source behind the request ids.
 azlin-sdt = { path = "../sdt" }
 # The state of the runner and its answers are JSON, as they are in azproxy (same version, same features).
-serde_json = "1"
+serde_json = { version = "1", optional = true }
 # kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and
 # version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
 libc = { version = "0.2", optional = true }
@@ -25,7 +25,7 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"], op
 [features]
 default = ["runner"]
 # The runner itself, for a server (Unix only). Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
-runner = ["dep:libc", "dep:rustix"]
+runner = ["dep:libc", "dep:rustix", "dep:serde_json"]
 # The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
 real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.

@@ -45,8 +45,11 @@ use crate::{
         Answers,
     },
     door,
-    kept::marks::{self, Before},
-    sqlgate::{allowlist::Kind, tokens::Token},
+    sqlgate::{
+        allowlist::Kind,
+        effect::{self, Before},
+        tokens::Token,
+    },
 };
 
 /// The name with which the app signs in.
@@ -1213,8 +1216,8 @@ impl Unseen {
             // It names only its number: it may be the write.
             (COM_STMT_EXECUTE, _) if has_prepared => (text, more),
             (COM_RESET_CONNECTION, _) => (text, Unseen::Nothing),
-            (COM_QUERY, Some(said)) => match (marks::before(said), self) {
-                (Before::Ends, Unseen::Since(first)) => (Some(marks::end_of(first.elapsed()).to_string()), Unseen::Nothing),
+            (COM_QUERY, Some(said)) => match (effect::before(said), self) {
+                (Before::Ends, Unseen::Since(first)) => (Some(effect::end_of(first.elapsed()).to_string()), Unseen::Nothing),
                 (Before::Grows, _) => (text, more),
                 (Before::Ends, Unseen::Nothing) | (Before::Stays, _) => (text, self),
             },

@@ -3,7 +3,7 @@
 # used, the second is an instance (`install --instance two`). Three sites, each on both proxies: two follow a public link
 # (through the simulator), one is deployed by `azproxy deploy`. It edits ~/.ssh, adds two users and two services, and opens four ports.
 # Runners only. It leaves the old smoke (smoke.sh) alone: run it on its own runner, not after it.
-#   bash libs/azproxy/smoke-network.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
+#   bash libs/azproxy/smoke-network.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features --features server)> <link_sim example>
 set -euo pipefail
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
 azproxy="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"

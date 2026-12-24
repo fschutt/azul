@@ -1017,7 +1017,7 @@ impl Work {
         let (site, id) = (Arc::clone(&socket.is.site.name), azlin_sdt::text::hex(&id));
         Ok(move || {
             for to in &letter.to {
-                let text = mail::write(&letter, to, &mailer.from, &site, &id, crate::clock::now());
+                let text = crate::visitor::letter::write(&letter, to, &mailer.from, &site, &id, crate::clock::now());
                 (mailer.send)(to, &text).map_err(|_| Refusal::after("AZ_AWAY", "the mail server did not take the mail", 60))?;
             }
             Ok(())

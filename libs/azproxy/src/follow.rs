@@ -10,7 +10,7 @@ use azdrive_cli::tools::exit::Failure;
 use azul_storage::Transport;
 
 use crate::{
-    adopt::{Adopter, Already},
+    adopt::{Adopter, Already, Outcome},
     fetch::{Fetched, LinkFetch},
     limits::Limits,
     place::{Place, Source},
@@ -18,7 +18,7 @@ use crate::{
     site::{Live, Site},
     status::{Seen, State, Status},
     store::Store,
-    sync::{pass_of, Outcome, Pass},
+    sync::{pass_of, Pass},
 };
 
 /// Everything a look at a link needs.

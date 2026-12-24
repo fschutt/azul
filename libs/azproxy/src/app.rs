@@ -581,7 +581,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         let elsewhere = name.is_some() && name != host_of(site);
         shared.set_app_name(name);
         let no_runner = fs::metadata(socket_for(store.proxy_root())).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-        if elsewhere || (no_runner && crate::peers::hub::has_others(store)) {
+        if elsewhere || (no_runner && crate::peers::roster::has_others(store)) {
             // It is that app, or another server, that is asked for the pages of this site, whatever version it has.
             for (site, _) in &list {
                 shared.kept.app_is(&site.root, true);
