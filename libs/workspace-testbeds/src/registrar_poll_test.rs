@@ -7,7 +7,7 @@ use azworkspace_core::{
     cloudflare::{Cloudflare, Endpoints},
     limits::Limits,
     providers::{ProviderId, SavedKey},
-    registrar::{accounts, Buy, BuySettings, Confirmed, Followed, IntentState, Journal, MemoryJournal, Order, RegState, Registrar},
+    registrar::{accounts, Buy, Confirmed, Followed, IntentState, Journal, MemoryJournal, Order, Premium, RegState, Registrar},
     registrar_epik::registrar as epik_registrar,
     stalwart_plan::Secret,
     timing::CountingPace,
@@ -41,7 +41,7 @@ fn waiting_plan(polls: u32, terminal: Terminal) -> Plan {
 
 fn bought_and_waiting(registrar: &Registrar<'_>, journal: &Journal<'_>) {
     let quote = registrar.check(&[NAME.to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
+    let order = Order::from_quote(&quote, registrar.premium()).unwrap();
     let confirmed = Confirmed::press(&order, &order.shown()).unwrap();
     assert_eq!(registrar.buy(&confirmed, journal, NOW), Buy::Waiting(RegState::InProgress));
 }
@@ -51,7 +51,7 @@ fn cloudflare_poll_once_says_nothing_while_it_works_and_the_receipt_when_it_is_d
     let (net, account) = cloudflare_world(waiting_plan(2, Terminal::Succeeded));
     let cf = Cloudflare::new(&net, Secret::new(TOKEN), Endpoints::production(), Limits::default());
     let id = accounts(&cf).unwrap().remove(0).id;
-    let registrar = Registrar::new(&cf, &id, BuySettings::default()).unwrap();
+    let registrar = Registrar::new(&cf, &id, Premium::Refused).unwrap();
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     bought_and_waiting(&registrar, &journal);
@@ -77,7 +77,7 @@ fn cloudflare_poll_once_stops_at_a_failure_and_at_a_state_that_needs_the_user() 
         let (net, account) = cloudflare_world(waiting_plan(1, terminal));
         let cf = Cloudflare::new(&net, Secret::new(TOKEN), Endpoints::production(), Limits::default());
         let id = accounts(&cf).unwrap().remove(0).id;
-        let registrar = Registrar::new(&cf, &id, BuySettings::default()).unwrap();
+        let registrar = Registrar::new(&cf, &id, Premium::Refused).unwrap();
         let store = MemoryJournal::new();
         let journal = Journal::new(&store);
         bought_and_waiting(&registrar, &journal);
@@ -103,7 +103,7 @@ fn cloudflare_poll_once_that_cannot_ask_is_an_error_and_leaves_the_journal_as_it
     let (net, _account) = cloudflare_world(waiting_plan(2, Terminal::Succeeded));
     let cf = Cloudflare::new(&net, Secret::new(TOKEN), Endpoints::production(), Limits::default());
     let id = accounts(&cf).unwrap().remove(0).id;
-    let registrar = Registrar::new(&cf, &id, BuySettings::default()).unwrap();
+    let registrar = Registrar::new(&cf, &id, Premium::Refused).unwrap();
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     bought_and_waiting(&registrar, &journal);
@@ -124,11 +124,11 @@ fn epik_poll_once_follows_the_queue_to_the_receipt_and_never_buys_again() {
     sim.epik_queue_polls(2);
     let saved = SavedKey::new(ProviderId::Epik, &[("api_key", KEY)]).unwrap();
     let pace = CountingPace::at(NOW);
-    let registrar = epik_registrar(&saved, &sim.site(), &net, &pace, Limits::default(), BuySettings::default()).unwrap();
+    let registrar = epik_registrar(&saved, &sim.site(), &net, &pace, Limits::default(), Premium::Refused).unwrap();
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let quote = registrar.check(&[NAME.to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
+    let order = Order::from_quote(&quote, registrar.premium()).unwrap();
     let confirmed = Confirmed::press(&order, &order.shown()).unwrap();
     assert_eq!(registrar.buy(&confirmed, &journal, NOW), Buy::Waiting(RegState::InProgress));
     let mut rounds = 0;

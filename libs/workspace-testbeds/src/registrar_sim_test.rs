@@ -8,7 +8,7 @@ use azworkspace_core::{
     cloudflare::{Cloudflare, Endpoints},
     limits::Limits,
     registrar::{
-        accounts, Buy, BuySettings, Capability, Confirmed, FileJournal, Followed, IntentState, Journal, Looked, MemoryJournal, Money, Order, RegState, Registrar, Verdict,
+        accounts, Buy, Capability, Confirmed, FileJournal, Followed, IntentState, Journal, Looked, MemoryJournal, Money, Order, Premium, RegState, Registrar, Verdict,
     },
     stalwart_plan::Secret,
     timing::CountingPace,
@@ -38,14 +38,14 @@ fn client(net: &dyn azul_storage::transport::Transport) -> Cloudflare<'_> {
     Cloudflare::new(net, Secret::new(TOKEN), Endpoints::production(), Limits::default())
 }
 
-fn registrar_for<'a>(cf: &'a Cloudflare<'a>, settings: BuySettings) -> Registrar<'a> {
+fn registrar_for<'a>(cf: &'a Cloudflare<'a>, premium: Premium) -> Registrar<'a> {
     let account = accounts(cf).unwrap();
-    Registrar::new(cf, &account[0].id, settings).unwrap()
+    Registrar::new(cf, &account[0].id, premium).unwrap()
 }
 
 fn confirm(registrar: &Registrar<'_>, name: &str) -> Confirmed {
     let quote = registrar.check(&[name.to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
+    let order = Order::from_quote(&quote, registrar.premium()).unwrap();
     Confirmed::press(&order, &order.shown()).unwrap()
 }
 
@@ -58,7 +58,7 @@ fn the_service_may_answer_201_with_the_result_and_the_name_is_charged_once() {
     let (net, account) = world();
     account.registrar.plan(Plan { polls_until_done: 0, ignore_prefer: true, ..Plan::default() });
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -75,7 +75,7 @@ fn a_202_is_followed_to_the_end_and_charged_when_it_succeeds() {
     let (net, account) = world();
     account.registrar.plan(plan(2, Terminal::Succeeded));
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -95,7 +95,7 @@ fn a_failed_registration_charges_nothing() {
     let (net, account) = world();
     account.registrar.plan(plan(1, Terminal::Failed { code: "registry_refused".to_string(), message: "The registry said no".to_string() }));
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -112,7 +112,7 @@ fn action_required_and_blocked_stop_the_polling() {
         let (net, account) = world();
         account.registrar.plan(plan(1, terminal.clone()));
         let cf = client(&net);
-        let registrar = registrar_for(&cf, BuySettings::default());
+        let registrar = registrar_for(&cf, Premium::Refused);
         let store = MemoryJournal::new();
         let journal = Journal::new(&store);
         let confirmed = confirm(&registrar, NAME);
@@ -142,7 +142,7 @@ fn an_account_that_cannot_buy_is_told_what_to_mend_and_is_charged_nothing() {
         let (net, account) = world();
         setup(&account);
         let cf = client(&net);
-        let registrar = registrar_for(&cf, BuySettings::default());
+        let registrar = registrar_for(&cf, Premium::Refused);
         let store = MemoryJournal::new();
         let journal = Journal::new(&store);
         let confirmed = confirm(&registrar, NAME);
@@ -159,7 +159,7 @@ fn a_domain_limit_and_a_rate_limit_are_refusals_that_are_not_repeated() {
     let (net, account) = world();
     account.registrar.limit_domains(0);
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let Buy::Failed(words) = registrar.buy(&confirm(&registrar, NAME), &journal, NOW) else { panic!("expected a failure") };
@@ -169,7 +169,7 @@ fn a_domain_limit_and_a_rate_limit_are_refusals_that_are_not_repeated() {
     account.registrar.reject_next(429, 971, "Too many requests.");
     account.registrar.plan(plan(0, Terminal::Succeeded));
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -185,7 +185,7 @@ fn a_domain_limit_and_a_rate_limit_are_refusals_that_are_not_repeated() {
 fn a_price_that_moved_since_the_order_buys_nothing_at_all() {
     let (net, account) = world();
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -201,7 +201,7 @@ fn a_price_that_moved_since_the_order_buys_nothing_at_all() {
 fn a_name_taken_meanwhile_buys_nothing() {
     let (net, account) = world();
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let confirmed = confirm(&registrar, NAME);
     account.registrar.offer(NAME, Offer::Taken);
@@ -216,7 +216,7 @@ fn an_answer_lost_after_the_service_handled_the_call_is_never_sent_again() {
     let flaky = FlakyNet::new(&net);
     flaky.lose(Method::Post, "/registrations", Lose::After, 1);
     let cf = client(&flaky);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -242,7 +242,7 @@ fn a_server_error_after_the_registration_was_made_is_not_retried_and_a_look_find
     let (net, account) = world();
     account.registrar.plan(Plan { polls_until_done: 0, server_error_after_processing: true, ..Plan::default() });
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -262,7 +262,7 @@ fn a_call_that_never_arrived_is_unknown_too_and_only_the_user_can_try_again() {
     let flaky = FlakyNet::new(&net);
     flaky.lose(Method::Post, "/registrations", Lose::Before, 1);
     let cf = client(&flaky);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, NAME);
@@ -288,14 +288,14 @@ fn a_restart_reads_the_journal_from_the_file_and_finishes_the_purchase() {
         let flaky = FlakyNet::new(&net);
         flaky.lose(Method::Post, "/registrations", Lose::After, 1);
         let cf = client(&flaky);
-        let registrar = registrar_for(&cf, BuySettings::default());
+        let registrar = registrar_for(&cf, Premium::Refused);
         let store = FileJournal::new(&path);
         let confirmed = confirm(&registrar, NAME);
         assert!(matches!(registrar.buy(&confirmed, &Journal::new(&store), NOW), Buy::Unknown(_)));
     }
     // the app is gone; a new one starts, with the same file
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = FileJournal::new(&path);
     let journal = Journal::new(&store);
     assert_eq!(journal.read().unwrap().intents[0].state, IntentState::Unknown);
@@ -310,18 +310,16 @@ fn a_restart_reads_the_journal_from_the_file_and_finishes_the_purchase() {
 }
 
 #[test]
-fn a_premium_name_is_not_sold_until_the_switch_is_on_and_then_only_with_the_acknowledgement() {
+fn a_premium_name_is_sold_only_when_they_are_allowed_and_then_only_with_the_acknowledgement() {
     let (net, account) = world();
     account.registrar.sell_premium("rare-test.invalid", "2500.00");
     account.registrar.plan(plan(0, Terminal::Succeeded));
     let cf = client(&net);
-    let off = registrar_for(&cf, BuySettings::default());
+    let off = registrar_for(&cf, Premium::Refused);
     let quote = off.check(&["rare-test.invalid".to_string()]).unwrap().remove(0);
     assert_eq!(quote.verdict, Verdict::Premium);
-    assert_eq!(Order::from_quote(&quote, off.settings()).unwrap_err().key, "azworkspace-reg-premium-off");
-    // the switch on, and a cap that allows it
-    let on = BuySettings { premium: true, per_purchase: Money::from_units(3000), per_day: Money::from_units(3000), ..BuySettings::default() };
-    let registrar = registrar_for(&cf, on);
+    assert_eq!(Order::from_quote(&quote, off.premium()).unwrap_err().key, "azworkspace-reg-premium-off");
+    let registrar = registrar_for(&cf, Premium::Allowed);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let confirmed = confirm(&registrar, "rare-test.invalid");
@@ -343,24 +341,9 @@ fn a_key_that_may_change_dns_only_has_no_buy_button_and_cannot_buy() {
     account.add_token("dns-only-token-not-real-0123456789", Rights::DNS_ONLY);
     let cf = Cloudflare::new(&net, Secret::new("dns-only-token-not-real-0123456789"), Endpoints::production(), Limits::default());
     let found = accounts(&cf).unwrap();
-    let registrar = Registrar::new(&cf, &found[0].id, BuySettings::default()).unwrap();
+    let registrar = Registrar::new(&cf, &found[0].id, Premium::Refused).unwrap();
     assert_eq!(registrar.capability().unwrap(), Capability::DnsOnly);
     assert_eq!(registrar.check(&[NAME.to_string()]).unwrap_err().key, "azworkspace-reg-token-denied");
-    assert!(account.registrar.register_calls().is_empty());
-}
-
-#[test]
-fn a_cap_stops_the_purchase_and_nothing_reaches_the_service() {
-    let (net, account) = world();
-    account.registrar.sell("big-test.invalid", "60.00");
-    let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
-    let store = MemoryJournal::new();
-    let confirmed = confirm(&registrar, "big-test.invalid");
-    let checks_before = account.registrar.check_calls().len();
-    let Buy::Refused(words) = registrar.buy(&confirmed, &Journal::new(&store), NOW) else { panic!("expected a refusal") };
-    assert_eq!(words.key, "azworkspace-reg-over-cap");
-    assert_eq!(account.registrar.check_calls().len(), checks_before);
     assert!(account.registrar.register_calls().is_empty());
 }
 
@@ -372,7 +355,7 @@ fn twenty_names_are_one_call_and_every_state_comes_back() {
     account.registrar.offer("no-test.invalid", Offer::NotAllowed);
     account.registrar.sell_premium("rare-test.invalid", "999.00");
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let mut names: Vec<String> = vec![NAME.into(), "taken-test.invalid".into(), "uk-test.invalid".into(), "no-test.invalid".into(), "rare-test.invalid".into()];
     for n in 0..15 {
         names.push(format!("filler{n}-test.invalid"));
@@ -392,7 +375,7 @@ fn the_token_is_in_no_address_and_in_no_words_of_a_failed_purchase() {
     let (net, account) = world();
     account.registrar.no_payment_method();
     let cf = client(&net);
-    let registrar = registrar_for(&cf, BuySettings::default());
+    let registrar = registrar_for(&cf, Premium::Refused);
     let store = MemoryJournal::new();
     let journal = Journal::new(&store);
     let Buy::Failed(words) = registrar.buy(&confirm(&registrar, NAME), &journal, NOW) else { panic!("expected a failure") };

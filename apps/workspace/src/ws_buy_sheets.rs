@@ -58,15 +58,6 @@ fn confirm(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if order.is_premium() {
         rows.push(plain(&t("azworkspace-buy-premium-line")).with_id("workspace-confirm-premium"));
     }
-    let settings = &ws.buy.settings;
-    rows.push(muted(&t_args(
-        "azworkspace-buy-caps",
-        &[
-            ("one", Arg::from(settings.per_purchase.to_string())),
-            ("day", Arg::from(settings.per_day.to_string())),
-            ("currency", Arg::from(settings.currency.as_str())),
-        ],
-    )));
     let go = primary_text(app, &say(&order.button_words()), "workspace-buy-confirm", Act::Buy(BuyAct::Buy(shown)));
     rows.push(controls(vec![cancel, go]));
     rows
