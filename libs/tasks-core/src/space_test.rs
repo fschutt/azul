@@ -51,6 +51,8 @@ fn the_numbers_of_a_folder_that_came_back_are_noticed() {
     assert_eq!(device(), first);
     let path = dir.path().join(format!("{}/numbers.json", ProjectId(1)));
     let (bytes, times) = (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+    // Longer than the grain of the clock that the file system takes its times from.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     std::fs::write(&path, bytes).unwrap();
     std::fs::File::options().write(true).open(&path).unwrap().set_modified(times).unwrap();
     assert_ne!(device(), first);

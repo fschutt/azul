@@ -231,6 +231,7 @@ impl Book {
                 let uid = task.uid;
                 let is_double = book.homes.contains_key(&uid);
                 book.homes.entry(uid).or_default().insert(number);
+                // drop: whether it was new does not matter here, a double is sent again in any case
                 let _: Merged = book.join(task);
                 if is_double {
                     book.ahead(uid);
@@ -393,6 +394,7 @@ impl Book {
             None => self.draw(shelf, dice),
         };
         if let Given::Number(number) = given {
+            // drop: `settle_at` marks the task as changed whatever the merge found
             let _: Merged = self.join(task);
             self.settle_at(uid, number);
         }
@@ -620,7 +622,7 @@ impl Book {
 
     /// The drive has a file that this program cannot read.
     pub(crate) fn leave_alone(&mut self, number: u64, etag: Etag, left: Left) {
-        self.numbers.entry(number).or_default().copy.left = Some((etag, left));
+        self.numbers.entry(number).or_default().known.left = Some((etag, left));
     }
 
     /// Takes in the project's own file.
@@ -661,7 +663,10 @@ impl Book {
 
     /// The drive has no file under a number that this device has seen there: it is put back.
     pub(crate) fn gone(&mut self, number: u64) {
-        if let Some(here) = self.numbers.get_mut(&number) {
+        if self.numbers.get(&number).is_some_and(|here| here.holder.is_none() && here.also.is_empty()) {
+            // Nobody here ever read it, so there is nothing to put back.
+            self.numbers.remove(&number);
+        } else if let Some(here) = self.numbers.get_mut(&number) {
             here.known.etag = None;
             here.known.left = None;
             here.known.ahead();
@@ -820,6 +825,7 @@ impl Book {
         let name = self.loose_file(loose.task.uid);
         shelf.change(&name, &mut |old| {
             if let Some(old) = parse::<Loose>(&name, old) {
+                // drop: the file is written whole in any case
                 let _: Merged = loose.task.sheet.merge(&old.task.sheet);
             }
             Ok((file::write(&name, &loose), Care::OnlyCopy))
@@ -862,6 +868,7 @@ impl Book {
             Ok((file::write(&name, &kept), care(kept.is_ahead)))
         })?;
         if let Some(task) = kept.is.task.filter(|_| got) {
+            // drop: only what the file had more is joined, and that is known already
             let _: Merged = self.join(task);
             if let Some(here) = self.numbers.get_mut(&number) {
                 here.known.ahead();
