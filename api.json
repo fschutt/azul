@@ -80152,6 +80152,13 @@
                                         "item) colour."
                                     ]
                                 },
+                                "text_selection_background_inactive": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "Background of selected text while the window does not have the keyboard",
+                                        "(`NSColor.unemphasizedSelectedTextBackgroundColor`)."
+                                    ]
+                                },
                                 "icon": {
                                     "type": "OptionColorU",
                                     "doc": [
@@ -263055,6 +263062,15 @@
                                         "- Default: React-style matching by node type and sibling position or explicit key, regardless of classes or CSS id; copied to each window on creation."
                                     ]
                                 },
+                                "user_select": {
+                                    "type": "StyleUserSelect",
+                                    "doc": [
+                                        "CSS `user-select` that the document of every window inherits (default: `Auto`, text is selectable as in a browser).",
+                                        "",
+                                        "- `None`: the text of the interface cannot be selected, not by a drag, a double click or Ctrl+A; content says `user-select: text`, and editable text stays selectable.",
+                                        "- Views, menus and popup windows inherit it too; a declaration in the document beats it. Copied to each window on creation."
+                                    ]
+                                },
                                 "log_level": {
                                     "type": "AppLogLevel",
                                     "doc": [
@@ -263592,6 +263608,50 @@
                                     ]
                                 },
                                 "fn_body": "object.set_theme_font(families)"
+                            },
+                            "with_user_select": {
+                                "doc": [
+                                    "Set the CSS `user-select` that the document of every window inherits (see `user_select`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "user_select": "StyleUserSelect"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "user_select": [
+                                        "`StyleUserSelect::None` for a program whose interface text cannot be selected."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "AppConfig",
+                                    "doc": [
+                                        "Updated `AppConfig` with `user_select` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_user_select(user_select)"
+                            },
+                            "set_user_select": {
+                                "doc": [
+                                    "In-place version of `with_user_select`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "user_select": "StyleUserSelect"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "user_select": [
+                                        "The CSS `user-select` that the document of every window inherits."
+                                    ]
+                                },
+                                "fn_body": "object.set_user_select(user_select)"
                             },
                             "with_theme_font": {
                                 "doc": [

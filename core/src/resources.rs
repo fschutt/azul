@@ -20,7 +20,7 @@ use azul_css::{
             pixel::DEFAULT_FONT_SIZE, ColorU, FloatValue, FontRef, LayoutRect, LayoutSize,
             StyleFontFamily, StyleFontFamilyVec, StyleFontSize,
         },
-        style::scrollbar::OptionScrollPhysics,
+        style::{scrollbar::OptionScrollPhysics, text::StyleUserSelect},
     },
     system::SystemStyle,
     AzString, F32Vec, LayoutDebugMessage, OptionI32, StringVec, U16Vec, U32Vec, U8Vec,
@@ -992,6 +992,11 @@ pub struct AppConfig {
     ///
     /// - Default: React-style matching by node type and sibling position or explicit key, regardless of classes or CSS id; copied to each window on creation.
     pub node_identity: crate::diff::NodeIdentityConfig,
+    /// CSS `user-select` that the document of every window inherits (default: `Auto`, text is selectable as in a browser).
+    ///
+    /// - `None`: the text of the interface cannot be selected, not by a drag, a double click or Ctrl+A; content says `user-select: text`, and editable text stays selectable.
+    /// - Views, menus and popup windows inherit it too; a declaration in the document beats it. Copied to each window on creation.
+    pub user_select: StyleUserSelect,
     /// If enabled, logs error and info messages.
     ///
     /// Default is `LevelFilter::Error` to log all errors by default
@@ -1200,6 +1205,30 @@ impl AppConfig {
         self
     }
 
+    /// Set the CSS `user-select` that the document of every window inherits (see `user_select`).
+    ///
+    /// # Arguments
+    ///
+    /// * `user_select` - `StyleUserSelect::None` for a program whose interface text cannot be selected.
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `user_select` configured, allowing chained builder calls.
+    #[must_use]
+    pub const fn with_user_select(mut self, user_select: StyleUserSelect) -> Self {
+        self.set_user_select(user_select);
+        self
+    }
+
+    /// In-place version of `with_user_select`.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_select` - The CSS `user-select` that the document of every window inherits.
+    pub const fn set_user_select(&mut self, user_select: StyleUserSelect) {
+        self.user_select = user_select;
+    }
+
     /// In-place version of `with_theme_font`.
     ///
     /// # Arguments
@@ -1370,6 +1399,7 @@ impl AppConfig {
             light: crate::light::Light::DEFAULT,
             // React's rules.
             node_identity: crate::diff::NodeIdentityConfig::default(),
+            user_select: StyleUserSelect::Auto,
         };
         // Register the 52 built-in HTML elements via `add_component_library` (coerces the fn item
         // to the `Into<RegisterComponentLibraryFn>` fn-pointer type without an `as` cast;
