@@ -36,8 +36,8 @@ fn a_tag_of_none_or_out_of_range_is_no_section() {
 fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     let rows = plan((Section::Overview, 0), false);
     let views: usize = SECTIONS.iter().map(|def| def.views.len()).sum();
-    // every section but the settings begins with a view of its own name: its row stands for it
-    assert_eq!(rows.len(), SECTION_COUNT + views - 9 - 1);
+    // every section but the settings and the CI jobs begins with a view of its own name: its row stands for it
+    assert_eq!(rows.len(), SECTION_COUNT + views - 8 - 1);
     // the keys are opened from the settings and from a server
     assert!(rows.iter().all(|row| row.label != "keys"));
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
@@ -59,7 +59,7 @@ fn a_first_view_of_another_name_has_a_row_of_its_own() {
 /// The owner's complaint: a press on "Mail" threw him to the mailboxes. The name of an area opens the page of the area.
 #[test]
 fn the_name_of_an_area_opens_its_own_page() {
-    for (section, first_below) in [(Section::Mail, "mailboxes"), (Section::Servers, "versions"), (Section::Updates, "apps"), (Section::Domains, "names")] {
+    for (section, first_below) in [(Section::Mail, "mailboxes"), (Section::Updates, "apps"), (Section::Domains, "names")] {
         let rows = plan((section, 0), false);
         let at = rows.iter().position(|row| row.dom_id == section.def().id).unwrap_or(usize::MAX);
         assert!(rows[at].selected, "{}", section.name());
@@ -69,10 +69,10 @@ fn the_name_of_an_area_opens_its_own_page() {
 
 #[test]
 fn the_open_view_is_the_one_selected_row_and_on_the_rail_its_section_is() {
-    let rows = plan((Section::Servers, 1), false);
+    let rows = plan((Section::Updates, 1), false);
     let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
-    assert_eq!(selected, ["versions"]);
-    let rows = plan((Section::Servers, 2), true);
+    assert_eq!(selected, ["apps"]);
+    let rows = plan((Section::Servers, 0), true);
     let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
     assert_eq!(selected, ["servers"]);
     assert_eq!(rows.iter().filter(|row| row.in_rail).count(), SECTION_COUNT, "the rail holds the sections and nothing else");

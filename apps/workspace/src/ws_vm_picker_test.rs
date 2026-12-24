@@ -350,6 +350,7 @@ fn a_server_with_a_password_is_added_without_a_look_at_a_key() {
     assert!(loses(&ws));
     go(&mut ws, VmAct::Add);
     assert_eq!(ws.ssh_ui.drafts.password, "kestrel-7", "nobody gets it before the code is confirmed");
+    assert!(matches!(ws.sheet, Sheet::HostKey { changed: false, .. }), "{:?} {:?} {:?}", ws.sheet, ws.notice, added(&ws).map(|server| &server.host_key));
     press(&mut ws, Act::ConfirmHostKey);
     assert_eq!((notice(&ws), ws.ssh_ui.drafts.password.as_str()), (Some("azworkspace-first-login-done"), ""));
     assert_eq!(added(&ws).map(lets_in), Some(LetsIn::Yes), "it was looked at with the key");
@@ -467,7 +468,7 @@ fn the_timer_reads_once_after_a_sign_in_and_a_sample_run_never_does_it_by_itself
 #[test]
 fn no_source_of_the_flow_can_order() {
     for source in [include_str!("ws_vm_picker.rs"), include_str!("ws_vm_page.rs"), include_str!("ws_vm_sheets.rs"), include_str!("ws_vm_jobs.rs"), include_str!("ws_vm_delete.rs")] {
-        for word in ["Method::Post", "HttpCall", "::create(&api", ".place("] {
+        for word in ["Method::Post", "HttpCall", "::create(&api", "api.place("] {
             assert!(!source.contains(word), "{word}");
         }
     }

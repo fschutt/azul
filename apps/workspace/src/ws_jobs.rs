@@ -1287,7 +1287,8 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
             if let Some(entry) = ws.workspace.server_mut(server) {
                 entry.host_key = Some(fingerprint);
             }
-            next.jobs.extend(host_check_job(ws, server));
+            // its code was confirmed on this computer before: a password that was typed for it signs in now
+            next.jobs.extend(crate::ws_vm_picker::first_job(ws, server));
             next
         }
         Err(words) => {

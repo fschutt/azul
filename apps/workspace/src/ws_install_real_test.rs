@@ -16,7 +16,7 @@ use azworkspace_core::{
     words::{Outcome, Words},
 };
 
-use super::{azci_install_args, error_of, install_args, AzproxyInstall};
+use super::{account_script, azci_install_args, error_of, install_args, AzproxyInstall, TEST_KEY};
 use crate::ws_fakes::UnreachableSsh;
 
 const SEEN: &str = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";

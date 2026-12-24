@@ -292,6 +292,8 @@ fn open_server(ws: &mut Ws, server: String, out: &mut Vec<Effect>) {
     ws.open_section(Section::Servers);
     if ws.workspace.server(&server).is_some() {
         out.extend(crate::ws_actions::reduce(ws, Act::OpenServer(server)));
+    } else {
+        ws.server_open = None;
     }
 }
 
