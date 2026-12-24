@@ -35,7 +35,7 @@ use crate::{
     ws_drive::{act, close_sheet, refused, DriveAct, Job},
     ws_group_sheets::said,
     ws_jobs::{Next, WsJob},
-    ws_look::{self, button, controls, plain, primary},
+    ws_look::{button, controls, plain, primary},
     ws_team_mail::TellJob,
 };
 
