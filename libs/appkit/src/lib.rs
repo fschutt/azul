@@ -161,6 +161,7 @@ pub mod job;
 pub mod insets;
 #[cfg(feature = "app")]
 pub mod l10n_check;
+pub mod login_item;
 pub mod migrate;
 pub mod notice_rules;
 pub mod oauth_clients;
@@ -194,6 +195,8 @@ mod title_insets_tests;
 #[cfg(all(test, feature = "azul"))]
 mod clickable_tests;
 
+#[cfg(feature = "azul")]
+pub mod at_login;
 #[cfg(feature = "azul")]
 pub mod background;
 #[cfg(feature = "azul")]

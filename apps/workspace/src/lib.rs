@@ -258,8 +258,10 @@ use azul::{
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
+    at_login,
     azlin_config::{self, AzlinConfig, UpdatesSection},
     l10n::{t, t_args, Arg},
+    login_item::Names,
     one_program,
     shortcuts::Shortcut,
     ui as kit,
@@ -273,7 +275,7 @@ use crate::{
 };
 
 /// The names `--screen` takes. Every start opens the frame of the workspace; the names of the old screens open
-/// the section that took their place (`apps` and `settings`: Updates; `wizard`: the Overview, whose card starts the
+/// the section that took their place (`apps` and `channel`: Updates; `wizard`: the Overview, whose card starts the
 /// install).
 pub const SCREENS: [&str; 7] = ["auto", "workspace", "wizard", "apps", "channel", "settings", "updates"];
 
@@ -303,6 +305,9 @@ pub const SHORTCUTS: [Shortcut; 3] = [
     Shortcut::new("azworkspace-shortcuts", "F5", "azworkspace-shortcut-check"),
     Shortcut::new("azworkspace-shortcuts", "Escape", "azworkspace-shortcut-escape"),
 ];
+
+/// What the item is called that starts AzWorkspace at login.
+const LOGIN_ITEM: Names = Names { label: "io.azlin.workspace", entry: "io.azlin.workspace", script: "AzWorkspace" };
 
 /// How often the apps' "Update now" requests are looked for.
 const POLL_MS: u64 = 3_000;
@@ -942,6 +947,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let holder = m.holder.take();
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
+    at_login::offer(&kit_ref, &mut info, LOGIN_ITEM);
     if let Some(holder) = holder {
         one_program::watch_wishes(holder, &mut info, app.clone(), on_wish);
     }
