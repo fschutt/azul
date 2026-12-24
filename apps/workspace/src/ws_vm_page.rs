@@ -93,16 +93,16 @@ pub(crate) fn flow_page(m: &Manager, app: &RefAny) -> FlowPage {
 struct ChoiceRef {
     app: RefAny,
     /// What each line does.
-    acts: Vec<VmAct>,
+    acts: Vec<Act>,
 }
 
 extern "C" fn on_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     let found = data.downcast_ref::<ChoiceRef>().and_then(|list| list.acts.get(index).map(|act| (list.app.clone(), act.clone())));
     let Some((mut app, act)) = found else { return Update::DoNothing };
-    crate::ws_actions::run(&mut app, &mut info, Act::Vm(act))
+    crate::ws_actions::run(&mut app, &mut info, act)
 }
 
-fn choice(app: &RefAny, label: &str, id: &str, lines: &[(String, VmAct)], selected: usize) -> Dom {
+pub(crate) fn choice(app: &RefAny, label: &str, id: &str, lines: &[(String, Act)], selected: usize) -> Dom {
     let names: Vec<AzString> = lines.iter().map(|(name, _)| AzString::from(name.as_str())).collect();
     let acts = lines.iter().map(|(_, act)| act.clone()).collect();
     let menu = DropDown::create(StringVec::from(names))
@@ -116,16 +116,16 @@ fn choice(app: &RefAny, label: &str, id: &str, lines: &[(String, VmAct)], select
 
 // ---- 1: the vendors ----
 
-/// The day the prices and the steps were read, as the language writes a day.
-fn read_on() -> String {
-    let at = unix_from_iso(&format!("{READ_ON}T12:00:00Z")).and_then(|at| u64::try_from(at).ok());
-    at.map_or_else(|| READ_ON.to_string(), |at| crate::ws_groups::date_year_words(azworkspace_core::groups::day_of(at)))
+/// The day the prices and the steps were read (`2026-12-24`), as the language writes a day.
+pub(crate) fn read_on(day: &str) -> String {
+    let at = unix_from_iso(&format!("{day}T12:00:00Z")).and_then(|at| u64::try_from(at).ok());
+    at.map_or_else(|| day.to_string(), |at| crate::ws_groups::date_year_words(azworkspace_core::groups::day_of(at)))
 }
 
 fn vendors(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let roles = [Role::Mail, Role::Pages, Role::Runner];
-    let role_lines: Vec<(String, VmAct)> = roles.iter().map(|role| (t(role.key()), VmAct::Role(*role))).collect();
-    let sort_lines: Vec<(String, VmAct)> = SORTS.iter().map(|sort: &Sort| (t(sort.key(ws.vm.role)), VmAct::SortBy(*sort))).collect();
+    let role_lines: Vec<(String, Act)> = roles.iter().map(|role| (t(role.key()), act(VmAct::Role(*role)))).collect();
+    let sort_lines: Vec<(String, Act)> = SORTS.iter().map(|sort: &Sort| (t(sort.key(ws.vm.role)), act(VmAct::SortBy(*sort)))).collect();
     let role = roles.iter().position(|role| *role == ws.vm.role).unwrap_or(0);
     let sort = SORTS.iter().position(|sort| *sort == sort_of(ws)).unwrap_or(0);
     let own = pieces::flex_row(
@@ -147,7 +147,7 @@ fn vendors(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         plain(&t("azworkspace-vendor-you-pay")).with_id("workspace-vendor-you-pay"),
     ];
     rows.extend(list::lines(ws.vm.role, sort_of(ws), &|id| crate::ws_vm_measured::probe_of(ws, id)).iter().map(|line| vendor_card(app, line)));
-    rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())).with_id("workspace-vendor-read-on"));
+    rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on(READ_ON))).with_id("workspace-vendor-read-on"));
     rows
 }
 
@@ -174,26 +174,32 @@ fn light_line(app: &RefAny, line: &Line, direction: Direction, says: Dom) -> Dom
     pieces::flex_row("gap: 6px; align-items: center; min-width: 0px;", vec![light_glyph(view.light), says, help])
 }
 
-/// What the price holds: the tax, and how long a person is bound.
-fn terms(plan: &Plan) -> String {
-    let tax = match plan.tax {
+/// What the page of a vendor says about the tax.
+pub(crate) fn tax_words(tax: Tax) -> String {
+    match tax {
         Tax::Added => t("azworkspace-vendor-tax-added"),
         Tax::Included { percent } => t_args("azworkspace-vendor-tax-included", &[("percent", Arg::from(percent))]),
         Tax::NotSaid => t("azworkspace-vendor-tax-not-said"),
-    };
+    }
+}
+
+/// What the price holds: the tax, and how long a person is bound.
+fn terms(plan: &Plan) -> String {
+    let tax = tax_words(plan.tax);
     match plan.term {
         Term::Month => tax,
         Term::Months(months) => format!("{tax}, {}", t_args("azworkspace-vendor-term", &[("months", Arg::from(months))])),
     }
 }
 
-/// The names of the countries, in the language of the window.
-fn country_names(vendor: &Vendor) -> Vec<String> {
-    vendor.countries.iter().map(|code| t(&format!("azworkspace-country-{}", code.to_ascii_lowercase()))).collect()
+/// The names of the countries (two capital letters each), in the language of the window.
+fn country_names(codes: &[&str]) -> Vec<String> {
+    codes.iter().map(|code| t(&format!("azworkspace-country-{}", code.to_ascii_lowercase()))).collect()
 }
 
-fn places(vendor: &Vendor) -> Dom {
-    let names = country_names(vendor);
+/// The countries in one line; the (?) names them when they are many.
+pub(crate) fn places(codes: &[&str]) -> Dom {
+    let names = country_names(codes);
     if names.len() <= NAMED_COUNTRIES {
         return plain(&and_list(names));
     }
@@ -227,7 +233,7 @@ fn vendor_card(app: &RefAny, line: &Line) -> Dom {
         Role::Pages | Role::Runner => (None, vec![light_cell(app, line, Direction::Inbound), light_cell(app, line, Direction::Outbound)]),
     };
     let lights = pieces::flex_row("gap: 18px; flex-wrap: wrap; min-width: 0px;", cells);
-    let facts = pieces::column("gap: 4px; flex-grow: 1; min-width: 0px;", vec![plain(&size_of(&vendor.plan)), places(vendor), lights]);
+    let facts = pieces::column("gap: 4px; flex-grow: 1; min-width: 0px;", vec![plain(&size_of(&vendor.plan)), places(vendor.countries), lights]);
     let mut rows = vec![head];
     rows.extend(mail);
     rows.push(pieces::flex_row("gap: 12px; align-items: flex-end; flex-wrap: wrap; min-width: 0px;", vec![facts, open_button(app, vendor)]));
@@ -275,7 +281,7 @@ fn at_vendor(ws: &Ws, app: &RefAny, vendor: &'static Vendor) -> Vec<Dom> {
     rows.push(controls(vec![open_button(app, vendor)]));
     rows.push(pieces::column("gap: 8px; min-width: 0px;", steps).with_id("workspace-vendor-steps"));
     rows.extend(public_key(ws, app, Place::At(vendor)));
-    rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())));
+    rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on(READ_ON))));
     rows
 }
 

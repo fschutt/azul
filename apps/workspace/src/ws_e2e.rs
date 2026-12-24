@@ -518,6 +518,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.runners_ui = crate::ws_runners::RunnersUi::default();
     ws.pages_ui = crate::ws_pages::PagesUi::default();
     ws.vm = crate::ws_vm_picker::VmUi::default();
+    ws.db_vendors = crate::ws_db_vendors::DbVendorsUi::default();
     ws.drive_ui = crate::ws_drive::DriveUi::default();
     ws.upgrade = crate::ws_upgrade::UpUi::default();
     ws.mover = crate::ws_move_dns::MoveUi::default();

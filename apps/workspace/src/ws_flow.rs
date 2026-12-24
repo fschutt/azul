@@ -60,6 +60,7 @@ impl Flow {
         match self {
             Flow::Apps => "apps",
             Flow::Server => "server",
+            Flow::Database => "database",
         }
     }
 
@@ -68,6 +69,7 @@ impl Flow {
         match self {
             Flow::Apps => "azworkspace-install-title",
             Flow::Server => "azworkspace-server-add",
+            Flow::Database => "azworkspace-databases-add",
         }
     }
 }
@@ -188,7 +190,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             }
         }
         FlowAct::Discard(Flow::Server) => crate::ws_vm_picker::left(ws, out),
-        FlowAct::Discard(flow) => ws.flows.end(flow),
+        FlowAct::Discard(Flow::Database) => crate::ws_db_vendors::ended(ws),
+        FlowAct::Discard(Flow::Apps) => ws.flows.end(Flow::Apps),
     }
     out.push(Effect::Say(format!("AZWORKSPACE_FLOW {}", ws.flows.shown().map_or("none", Flow::name))));
 }
@@ -204,6 +207,7 @@ pub(crate) fn page_of(m: &Manager, app: &RefAny, flow: Flow) -> FlowPage {
     match flow {
         Flow::Apps => wizard::flow_page(m, app),
         Flow::Server => crate::ws_vm_page::flow_page(m, app),
+        Flow::Database => crate::ws_db_vendors::flow_page(&m.ws, app),
     }
 }
 

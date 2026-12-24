@@ -159,6 +159,7 @@ mod ws_move_dns_sheets;
 mod ws_move_fakes;
 mod ws_nav;
 mod ws_databases;
+mod ws_db_vendors;
 mod ws_advdb;
 mod ws_answer;
 mod ws_advdb_ui;

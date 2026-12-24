@@ -883,6 +883,7 @@ pub(crate) struct Ws {
     pub(crate) pages_ui: crate::ws_pages::PagesUi,
     /// What "Add server" holds: the step, the key made for the server, the servers that an earlier version ordered.
     pub(crate) vm: crate::ws_vm_picker::VmUi,
+    pub(crate) db_vendors: crate::ws_db_vendors::DbVendorsUi,
     /// What the copy to the drive knows beyond the workspace file.
     pub(crate) drive_ui: crate::ws_drive::DriveUi,
     /// What the upgrade of the mail server holds: the look, the steps, the way it ended.
@@ -1243,6 +1244,7 @@ impl Ws {
             runners_ui: crate::ws_runners::RunnersUi::default(),
             pages_ui: crate::ws_pages::PagesUi::default(),
             vm: crate::ws_vm_picker::VmUi::default(),
+            db_vendors: crate::ws_db_vendors::DbVendorsUi::default(),
             drive_ui: crate::ws_drive::DriveUi::default(),
             upgrade: crate::ws_upgrade::UpUi::default(),
             mover: crate::ws_move_dns::MoveUi::default(),

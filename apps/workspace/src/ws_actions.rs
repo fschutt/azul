@@ -160,6 +160,8 @@ pub(crate) enum Act {
     GroupsFile(crate::ws_groups_file::FileAct),
     /// A button of "Add server".
     Vm(crate::ws_vm_picker::VmAct),
+    /// "Add database": the vendors, up to the form with the address.
+    DbVendor(crate::ws_db_vendors::DbVendorAct),
     /// A button of the upgrade of the mail server.
     Upgrade(crate::ws_upgrade::UpAct),
     /// A button of the move of a domain's DNS to Cloudflare.
@@ -897,8 +899,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     crate::ws_vm_picker::open(ws, None, &mut out);
                 }
                 crate::ws_guide::Step::Database => {
-                    let form = crate::ws_databases::DatabasesAct::Sheet(crate::ws_databases::DatabaseSheet::Add);
-                    crate::ws_host_databases::reduce(ws, form, &mut out);
+                    crate::ws_db_vendors::reduce(ws, crate::ws_db_vendors::DbVendorAct::Start, &mut out);
                 }
             }
             out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
@@ -969,6 +970,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Runners(act) => crate::ws_host_runners::reduce(ws, act, &mut out),
         Act::Pages(act) => crate::ws_host_pages::reduce(ws, act, &mut out),
         Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
+        Act::DbVendor(act) => crate::ws_db_vendors::reduce(ws, act, &mut out),
         Act::Upgrade(act) => crate::ws_upgrade::reduce(ws, act, &mut out),
         Act::Move(act) => crate::ws_move_dns::reduce(ws, act, &mut out),
         Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),

@@ -134,6 +134,7 @@ pub mod groups_settings;
 pub mod half;
 pub mod key_store;
 pub mod databases;
+pub mod database_vendors;
 pub mod databases_backend;
 pub mod databases_backend_fake;
 pub mod limits;

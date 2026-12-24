@@ -156,7 +156,7 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
 /// The Databases page: the list, or the button that adds the first one.
 pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, advanced: Option<Dom>) -> Dom {
     let may = f.may_manage_servers(model);
-    let add = act(DatabasesAct::Sheet(DatabaseSheet::Add));
+    let add = Act::DbVendor(crate::ws_db_vendors::DbVendorAct::Start);
     let list = &model.databases.list;
     if list.is_empty() {
         let add = if may { primary(app, "azworkspace-databases-add", "workspace-databases-start", add) } else { idle_button(app, "azworkspace-databases-add", "workspace-databases-start", add, NOT_ALLOWED) };

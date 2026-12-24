@@ -35,6 +35,7 @@ pub(crate) fn asks_the_page(ws: &Ws) -> bool {
 pub(crate) fn reduce(ws: &mut Ws, act: DatabasesAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Databases;
+    let before = ws.workspace.databases.list.len();
     let cmds = {
         let f = facts!(ws, pre, shown);
         let sheet = match &ws.sheet {
@@ -44,6 +45,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: DatabasesAct, out: &mut Vec<Effect>) {
         ws_databases::update(&mut ws.databases_ui, &mut ws.workspace, &f, sheet, act)
     };
     carry(ws, cmds, Sheet::Databases, carry_out, out);
+    if ws.workspace.databases.list.len() > before {
+        crate::ws_db_vendors::arrived(ws);
+    }
 }
 
 /// Applies the answer of a relay backend job into the window state.
