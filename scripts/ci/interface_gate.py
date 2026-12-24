@@ -8,6 +8,7 @@ and .../phone start every program of the list, press Ctrl+A and draw the mouse o
   selected   a word of the frame that got selected all the same
   caption    a caption that can be selected: of a button, a tab, an entry of a menu. It stands inside of something that says `user-select: text`
   pointer    something that does something when it is pressed, and the pointer over it is the arrow
+  off        something that is switched off, and the pointer over it is the hand
 
 What is right as it is stands in scripts/ci/interface_right.txt, with the reason. A line there that fits nothing is red too, when all scenes ran.
 OUT/interface/PROGRAM.txt lists all that was seen: what stands under `frame` there and is content wants a `user-select: text` in the app.
@@ -26,6 +27,7 @@ FAULTS = {
     "selected": "is selected and belongs to the frame",
     "caption": "can be selected and is the caption of something one presses",
     "pointer": "can be pressed and the pointer over it is the arrow",
+    "off": "is switched off and the pointer over it is the hand",
 }
 SHOWN = 25
 
@@ -86,6 +88,8 @@ def right(text):
 def fault_of(line):
     if line["is"] == "pressable":
         return "pointer" if line["pointer"] == "default" else None
+    if line["is"] == "switched_off":
+        return "off" if line["pointer"] == "hand" else None
     if line["is"] == "text":
         return "caption" if line["can_be_selected"] == "on_a_control" else None
     return "selected" if line["can_be_selected"] == "no" else None

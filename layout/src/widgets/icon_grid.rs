@@ -1695,6 +1695,8 @@ fn item_base(x: f32, y: f32, w: f32, h: f32) -> Vec<CssPropertyWithConditions> {
         decl::flex_direction(LayoutFlexDirection::Column),
         decl::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
         decl::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
+        // The grid hears the click, so the item says itself that it is pressed.
+        decl::simple(CssProperty::const_cursor(StyleCursor::Pointer)),
         decl::overflow_x_hidden(),
         decl::overflow_y_hidden(),
     ]);

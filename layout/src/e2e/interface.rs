@@ -7,6 +7,7 @@
 //! ```json
 //! {"test":"mail","is":"text","can_be_selected":"no","words":"Inbox","at":"p.row > div.sidebar"}
 //! {"test":"mail","is":"pressable","pointer":"default","words":"Reply","at":"div.az-button > div.bar"}
+//! {"test":"mail","is":"switched_off","pointer":"default","words":"Send","at":"div.az-button > div.bar"}
 //! {"test":"mail","is":"selection","can_be_selected":"no","words":"Inbox","at":"p.row > div.sidebar"}
 //! ```
 //!
@@ -20,7 +21,7 @@ use std::{
 
 use azul_core::{
     a11y::AccessibilityRole,
-    dom::{DomId, DomNodeId, NodeData, NodeType},
+    dom::{DomId, DomNodeId, EventFilter, HoverEventFilter, NodeData, NodeType},
     geom::{LogicalRect, LogicalSize},
     id::NodeId,
     selection::Selection,
@@ -71,6 +72,8 @@ pub(super) enum Seen {
     Text { can_be_selected: Selectable, words: String, at: String },
     /// A node that does something when it is pressed.
     Pressable { pointer: Pointer, words: String, at: String },
+    /// A node that is pressed at other times and is switched off now.
+    SwitchedOff { pointer: Pointer, words: String, at: String },
     /// A block that is selected now.
     Selection { can_be_selected: Selectable, words: String, at: String },
 }
@@ -231,16 +234,7 @@ impl Page<'_> {
 
     /// A node that hears a click, and what the pointer says over it.
     fn pressable(&self, node: NodeId) -> Option<Seen> {
-        let data = self.node(node);
-        if !data.has_activation_behavior() {
-            return None;
-        }
-        // Something that is switched off keeps the arrow, and so does all that lies in it.
-        let off = |at: NodeId| {
-            let data = self.node(at);
-            data.has_activation_behavior() && !data.is_activatable()
-        };
-        if self.around(node).any(off) {
+        if !is_pressed(self.node(node)) {
             return None;
         }
         let rect = self.visible(node)?;
@@ -248,7 +242,17 @@ impl Page<'_> {
         if rect.size.width * rect.size.height >= SURFACE_SHARE * window.width * window.height {
             return None;
         }
-        Some(Seen::Pressable { pointer: self.pointer(node), words: self.words(node), at: self.place(node) })
+        let (pointer, words, at) = (self.pointer(node), self.words(node), self.place(node));
+        // Something that is switched off keeps the arrow, and so does all that lies in it.
+        let off = |at: NodeId| {
+            let data = self.node(at);
+            data.has_activation_behavior() && !data.is_activatable()
+        };
+        Some(if self.around(node).any(off) {
+            Seen::SwitchedOff { pointer, words, at }
+        } else {
+            Seen::Pressable { pointer, words, at }
+        })
     }
 
     /// The cursor the node shows: its own, or that of the nearest box around it that says one (`hit_test`).
@@ -258,9 +262,9 @@ impl Page<'_> {
         let said = self.around(node).find_map(|at| {
             let data = self.node(at);
             let cursor = cache.get_cursor(data, &at, &states[at].styled_node_state);
-            cursor.map(|cursor| cursor.get_property().copied().unwrap_or_default()).or_else(|| {
-                (data.is_contenteditable() || matches!(data.node_type, NodeType::TextArea)).then_some(StyleCursor::Text)
-            })
+            cursor
+                .map(|cursor| cursor.get_property().copied().unwrap_or_default())
+                .or_else(|| crate::hit_test::cursor_of_itself(data))
         });
         match said {
             Some(StyleCursor::Pointer) => Pointer::Hand,
@@ -332,6 +336,20 @@ fn name_of(node: &NodeData) -> String {
         }
     }
     name
+}
+
+/// Whether the node does something when it is pressed: at the click, or at the press itself where the keyboard stops too (a
+/// row that is dragged as well). A drawing that hears the press and is no stop of the keyboard is a surface.
+fn is_pressed(node: &NodeData) -> bool {
+    let hears_the_press = || {
+        node.get_callbacks().iter().any(|callback| {
+            matches!(
+                callback.event,
+                EventFilter::Hover(HoverEventFilter::MouseDown | HoverEventFilter::LeftMouseDown)
+            )
+        })
+    };
+    node.has_activation_behavior() || (node.is_focusable() && hears_the_press())
 }
 
 /// Whether the node is something one presses by what it says it is. A row of a table or a link in a letter hears a click

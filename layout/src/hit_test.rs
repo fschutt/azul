@@ -25,11 +25,15 @@
 //!
 //! 3. **Explicit cursor wins**: If a container has an explicit cursor property (like
 //!    `cursor:pointer` on a button), it overrides any text-child cursor.
+//!
+//! 4. **What is pressed shows the hand**: a node that names no cursor and says it is a button, a link, a tab, a switch or an
+//!    entry that hears a click has the hand, and the arrow while it is switched off (`cursor_of_itself`).
 
 // Re-export FullHitTest for use by other layout modules
 pub use azul_core::hit_test::FullHitTest;
 use azul_core::{
-    dom::{DomId, DomNodeId, NodeId},
+    a11y::AccessibilityRole,
+    dom::{DomId, DomNodeId, NodeData, NodeId, NodeType},
     hit_test::{HitTest, HitTestItem},
     window::MouseCursorType,
 };
@@ -142,22 +146,10 @@ impl CursorTypeHitTest {
                     cursor_node = Some((*dom_id, *node_id));
                     cursor_icon = translate_cursor(css_cursor);
                     best_depth = node_depth;
-                } else {
-                    // No explicit `cursor`: editable text (contenteditable / a
-                    // <textarea>) defaults to the I-beam, like browsers — so a
-                    // multi-line textarea shows the text cursor on hover even
-                    // without `cursor: text` in CSS. (A single-line input already
-                    // gets the I-beam from its text-run cursor tag / explicit CSS;
-                    // this makes them consistent. Does NOT affect the text_input
-                    // widget, which sets cursor:text explicitly and so takes the
-                    // branch above.)
-                    if node_data.is_contenteditable()
-                        || matches!(node_data.node_type, azul_core::dom::NodeType::TextArea)
-                    {
-                        cursor_node = Some((*dom_id, *node_id));
-                        cursor_icon = MouseCursorType::Text;
-                        best_depth = node_depth;
-                    }
+                } else if let Some(cursor) = cursor_of_itself(node_data) {
+                    cursor_node = Some((*dom_id, *node_id));
+                    cursor_icon = translate_cursor(cursor);
+                    best_depth = node_depth;
                 }
             }
         }
@@ -167,6 +159,45 @@ impl CursorTypeHitTest {
             cursor_icon,
         }
     }
+}
+
+/// What the pointer shows over a node whose style names no `cursor` (CSS `auto`): the I-beam where one types, the hand on what
+/// says that it is pressed (a button, a link, a tab, a switch, an entry of a menu or of a list that hears a click), and the
+/// arrow there while it is switched off, whatever lies behind it. `None`: the node says nothing, what lies behind it counts.
+///
+/// A click handler alone gives no hand: the scrim of a dialog and a drawing hear clicks too. Whoever makes a pressable box says
+/// what it is (its [`AccessibilityRole`]), for the pointer as for a screen reader.
+#[must_use]
+pub(crate) fn cursor_of_itself(node: &NodeData) -> Option<StyleCursor> {
+    if node.is_contenteditable() || matches!(node.node_type, NodeType::TextArea) {
+        return Some(StyleCursor::Text);
+    }
+    let is_pressed = match node.get_accessibility_info() {
+        Some(info) => {
+            matches!(
+                info.role,
+                AccessibilityRole::PushButton
+                    | AccessibilityRole::Link
+                    | AccessibilityRole::CheckButton
+                    | AccessibilityRole::Switch
+                    | AccessibilityRole::RadioButton
+                    | AccessibilityRole::MenuItem
+                    | AccessibilityRole::PageTab
+                    | AccessibilityRole::ListItem
+                    | AccessibilityRole::OutlineItem
+                    | AccessibilityRole::ColumnHeader
+                    | AccessibilityRole::ComboBox
+                    | AccessibilityRole::DropList
+                    | AccessibilityRole::HotkeyField
+                    | AccessibilityRole::SplitButton
+                    | AccessibilityRole::ButtonMenu
+                    | AccessibilityRole::ButtonDropdown
+                    | AccessibilityRole::ButtonDropdownGrid
+            ) && node.has_activation_behavior()
+        }
+        None => false,
+    };
+    is_pressed.then(|| if node.is_activatable() { StyleCursor::Pointer } else { StyleCursor::Default })
 }
 
 /// Translate `CursorType` (from hit-test tag) to `MouseCursorType`
@@ -237,6 +268,10 @@ const fn translate_cursor(cursor: StyleCursor) -> MouseCursorType {
         StyleCursor::Unset => MouseCursorType::Default,
     }
 }
+
+#[cfg(test)]
+#[path = "hit_test_pointer_test.rs"]
+mod hit_test_pointer_test;
 
 #[cfg(test)]
 mod tests {
