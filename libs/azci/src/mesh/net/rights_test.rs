@@ -135,7 +135,7 @@ fn an_unknown_key_or_a_wrong_form_is_refused() {
     let list = net.network.now().unwrap();
     let good = Runner { id: net.box_id.clone(), rule: no_tests() }.json();
     let try_one = |change: &dyn Fn(&mut Value)| {
-        let mut body = json!({"v": 1, "network": list.id(), "epoch": 1, "issued": 1, "runners": [good.clone()]});
+        let mut body = json!({"v": 1, "network": list.id(), "epoch": 1, "issued": 1, "runners": [good.clone()], "repositories": []});
         change(&mut body);
         let bytes = body.to_string().into_bytes();
         let envelope = json!({"v": 1, "body": hex(&bytes), "sig": hex(&net.owner.sign(DOMAIN_RIGHTS, &bytes).unwrap())});
