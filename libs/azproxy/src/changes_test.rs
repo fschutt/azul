@@ -29,7 +29,7 @@ fn bench() -> Bench {
 impl Bench {
     fn go(&self, stdin: &'static str, line: &str) -> (i32, String, String) {
         let vars = Vars::new(vec![("USER".to_string(), "root".to_string()), ("SUDO_USER".to_string(), "ada".to_string())]);
-        let env = Env { home: Some(self.dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, #[cfg(feature = "install")] ssh: None, ssh_dir: None, host_name: None, vars, resolve: None, now: NOW, stdin: Some(Input::new(move |cap| Ok(stdin.as_bytes()[..stdin.len().min(cap)].to_vec()))), allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
+        let env = Env { home: Some(self.dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, #[cfg(feature = "install")] ssh: None, ssh_dir: None, host_name: None, vars, resolve: None, now: NOW, stdin: Some(Input::new(move |cap| Ok(stdin.as_bytes()[..stdin.len().min(cap)].to_vec()))), allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, colour: false };
         let words: Vec<String> = line.split_whitespace().map(|word| word.replace("ROOT", &self.store.root().display().to_string())).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = cli(&words, &env, &mut out, &mut err);

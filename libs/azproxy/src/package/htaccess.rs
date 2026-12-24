@@ -578,7 +578,11 @@ impl Rules {
                             let people = std::iter::once((*who).to_string()).chain(args.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
                             self.password(&place, first, scope.files.clone(), Says::May(people), &mut asked);
                         }
-                        _ => self.sign_in(&place, format!("{first} is not translated: the proxy has no such check")),
+                        _ => {
+                            self.sign_in(&place, format!("{first} is not translated: the proxy has no such check"));
+                            // Without its words: an expression may hold a secret.
+                            asked.push(Line { place: place.clone(), files: scope.files.clone(), says: Says::May("a check of the old server".to_string()) });
+                        }
                     }
                 }
                 // Drupal writes a handler that does not exist into its upload folder, so that no script there is run.

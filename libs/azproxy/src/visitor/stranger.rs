@@ -44,6 +44,8 @@ pub enum Gets {
     Closed,
     /// What the site answers there, with this status: nothing held the visitor up.
     Site(u16),
+    /// The answer comes before the question who he is, with this status: the site is paused, or it was asked too often.
+    Unsaid(u16),
 }
 
 impl Gets {
@@ -53,6 +55,8 @@ impl Gets {
         match status {
             401 if text.contains("{\"error\":\"sign-in\"}") => Gets::SignIn,
             503 if text.contains(CLOSED) => Gets::Closed,
+            429 => Gets::Unsaid(status),
+            503 if text.split("\r\n\r\n").next().is_some_and(|head| head.contains(crate::pause::PAUSED_HEADER)) => Gets::Unsaid(status),
             _ => Gets::Site(status),
         }
     }
@@ -72,7 +76,7 @@ impl Asked {
     pub fn is_open(&self) -> bool {
         match (self.wants, self.gets) {
             (Wants::SignIn, Gets::Site(_)) => true,
-            (Wants::SignIn, Gets::SignIn | Gets::Closed) | (Wants::Nothing, Gets::SignIn | Gets::Closed | Gets::Site(_)) => false,
+            (Wants::SignIn, Gets::SignIn | Gets::Closed | Gets::Unsaid(_)) | (Wants::Nothing, Gets::SignIn | Gets::Closed | Gets::Site(_) | Gets::Unsaid(_)) => false,
         }
     }
 
@@ -87,6 +91,7 @@ impl Asked {
             Gets::SignIn => format!("{wants} sign-in 401 {}", self.path),
             Gets::Closed => format!("{wants} closed 503 {}", self.path),
             Gets::Site(status) => format!("{wants} site {status} {}", self.path),
+            Gets::Unsaid(status) => format!("{wants} unsaid {status} {}", self.path),
         }
     }
 
@@ -103,6 +108,7 @@ impl Asked {
             ("sign-in", _) => Gets::SignIn,
             ("closed", _) => Gets::Closed,
             ("site", status) => Gets::Site(status),
+            ("unsaid", status) => Gets::Unsaid(status),
             (_, _) => return None,
         };
         words.next().filter(|path| path.starts_with('/')).map(|path| Asked { path: path.to_string(), wants, gets })
@@ -115,6 +121,8 @@ impl Asked {
             Gets::SignIn => "the sign-in".to_string(),
             Gets::Closed => "nothing, and nobody can sign in (503)".to_string(),
             Gets::Site(status) => format!("what the site answers ({status})"),
+            Gets::Unsaid(429) => "not known, the site was asked too often just now (429)".to_string(),
+            Gets::Unsaid(status) => format!("not known while the site is paused ({status})"),
         };
         let but = if self.is_open() { ", although it asks for a sign-in" } else { "" };
         format!("a visitor who has not signed in gets at {}: {gets}{but}", self.path)

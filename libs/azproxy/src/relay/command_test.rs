@@ -11,7 +11,7 @@ use crate::{
 const SITE: &str = "wp.example.org";
 
 fn env(dir: &TempDir, stdin: Option<&'static str>) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |cap| Ok(text.as_bytes()[..text.len().min(cap)].to_vec()))), allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |cap| Ok(text.as_bytes()[..text.len().min(cap)].to_vec()))), allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, colour: false }
 }
 
 fn go(dir: &TempDir, stdin: Option<&'static str>, line: &str) -> (i32, String, String) {

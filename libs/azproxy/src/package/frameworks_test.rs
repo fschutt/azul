@@ -234,6 +234,21 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
     assert!(built(&outcome, "azrun-start.php").contains("['disable_dotenv' => true]"));
 }
 
+/// The server had the rewrite to it in its own settings: the closed script answers every address all the same.
+#[test]
+fn a_password_on_the_front_controller_closes_every_address_that_it_answers() {
+    let files = [
+        ("bin/console", "#!/usr/bin/env php"),
+        ("composer.json", r#"{"require": {"symfony/framework-bundle": "3.4.*"}}"#),
+        ("vendor/autoload.php", "<?php\n"),
+        ("web/app.php", "<?php\n"),
+        ("web/.htaccess", "<Files app.php>\nAuthType Basic\nAuthUserFile /home/anna/.htpasswd\nRequire valid-user\n</Files>\n"),
+    ];
+    let (outcome, meta, _repo) = package("pkg-symfony3-password", &files);
+    assert_eq!(outcome.rules.fronts[0].script, "/app.php");
+    assert_eq!(meta.access.unwrap().require, ["/*"]);
+}
+
 /// What only WordPress needs is a file and two settings of its template, and a repository of a WordPress gets the same, also one below another site.
 #[test]
 fn a_repository_of_wordpress_gets_what_its_template_has() {

@@ -166,6 +166,7 @@ impl AzproxyConnect {
             cloudflare_api: None,
             allow_classical_kex: false,
             ssh: self.ssh.clone().map(OwnSsh),
+            colour: false,
         };
         let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
         let mut err: Vec<u8> = Vec::new();

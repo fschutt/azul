@@ -237,7 +237,7 @@ fn relay(ssh: &LocalServer, dir: &TempDir, line: &str) -> (Result<i32, Failure>,
 fn relay_heard(ssh: &LocalServer, dir: &TempDir, line: &str) -> (Result<i32, Failure>, String, Vec<(String, Answer<()>)>) {
     let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
     let parsed = crate::args::parse(crate::help::find("relay").unwrap(), &words).unwrap();
-    let env = Env { home: Some(dir.path().join("owner")), keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
+    let env = Env { home: Some(dir.path().join("owner")), keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, colour: false };
     let home = Home::new(dir.path().join("owner"));
     let mut out = Vec::new();
     let code = command_over(&parsed, &env, (ssh, &home, &Servers::Network("main".to_string())), &words[0], SITE, &mut out);

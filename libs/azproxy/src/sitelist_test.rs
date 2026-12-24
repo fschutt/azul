@@ -528,7 +528,7 @@ mod remote {
         std::fs::create_dir_all(bench.store.traffic_file().parent().unwrap()).unwrap();
         std::fs::write(bench.store.traffic_file(), Report { checked: NOW, versions: Vec::new(), steps }.to_text()).unwrap();
         let ask = |site: Option<&str>| {
-            let env = crate::cli::Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
+            let env = crate::cli::Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, colour: false };
             let line = words_of(&list_script(&Instance::default(), site), &bench.proxy.root().display().to_string());
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = crate::cli::run(&line, &env, &mut out, &mut err);

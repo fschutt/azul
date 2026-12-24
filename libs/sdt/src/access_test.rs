@@ -29,6 +29,9 @@ fn a_mode_without_a_path_is_for_the_whole_site() {
     assert_eq!(some.min_azproxy.as_deref(), Some("0.3.2"), "an older proxy would not close them");
     assert_eq!(site("").unwrap().access, None);
     assert!(site(", \"access\": { \"mode\": \"team\", \"require\": [\"kasse\"] }").is_err());
+    for (pattern, closes) in [("/_azl/sql", true), ("/_azl/*", true), ("/*", true), ("/_azl/fn/*", false), ("/_AZL/azl.js", false)] {
+        assert_eq!(site(&format!(", \"access\": {{ \"mode\": \"team\", \"require\": [\"{pattern}\"] }}")).is_ok(), closes, "{pattern}");
+    }
 }
 
 #[test]

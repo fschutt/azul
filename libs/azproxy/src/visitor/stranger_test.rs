@@ -38,11 +38,16 @@ fn only_the_sign_in_and_the_closed_site_hold_a_visitor_up() {
         assert!(one.is_open() && one.words().ends_with("although it asks for a sign-in"), "{one:?}");
         assert!(!asked("/", Wants::Nothing, Gets::of(status, text)).is_open());
     }
+    for (status, text) in [(429, ""), (503, "HTTP/1.1 503 x\r\nAzl-Paused: 1\r\n\r\nBack soon")] {
+        let one = asked("/kasse/", Wants::SignIn, Gets::of(status, text));
+        assert!(one.gets == Gets::Unsaid(status) && !one.is_open() && one.words().contains("not known"), "{one:?}");
+    }
+    assert_eq!(Gets::of(503, "HTTP/1.1 503 x\r\n\r\nAzl-Paused: 1"), Gets::Site(503), "a page may write what it likes");
 }
 
 #[test]
 fn the_line_of_a_server_is_read_again() {
-    for one in [asked("/", Wants::Nothing, Gets::Site(200)), asked("/a b/", Wants::SignIn, Gets::SignIn), asked("/x", Wants::SignIn, Gets::Closed), asked("/x", Wants::SignIn, Gets::Site(404))] {
+    for one in [asked("/", Wants::Nothing, Gets::Site(200)), asked("/a b/", Wants::SignIn, Gets::SignIn), asked("/x", Wants::SignIn, Gets::Closed), asked("/x", Wants::SignIn, Gets::Site(404)), asked("/x", Wants::SignIn, Gets::Unsaid(429))] {
         assert_eq!(Asked::read(&one.line()), Some(one));
     }
     for bad in ["", "sign-in", "sign-in site x /", "maybe site 200 /", "sign-in gone 200 /", "sign-in site 200 x"] {

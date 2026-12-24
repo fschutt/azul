@@ -157,7 +157,8 @@ pub fn files_of(site: &Site, loads: &BTreeSet<String>, pins: &Pins) -> Files {
     let (mut bytes, mut loaded) = (0usize, 0usize);
     let mut add = |file: &SiteFile, from_disk: bool, shared: bool| -> usize {
         let mut size = 0;
-        for address in addresses(site, file) {
+        // What the version closes is never in memory: its files stay for a while when another version is live, and that one may close other paths.
+        for address in addresses(site, file).into_iter().filter(|address| !crate::visitor::front::closed_in(site, address)) {
             let Some(copy) = copy_of(site, file, &address, from_disk, shared.then_some(pins)) else { continue };
             size = copy.bytes();
             found.insert(Arc::from(address), Arc::new(copy));

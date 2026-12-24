@@ -25,7 +25,7 @@ static BLOG: &str = "blog.test";
 
 fn go(line: &str) -> (Result<i32, i32>, String) {
     let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
-    let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, #[cfg(feature = "install")] ssh: None };
+    let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, #[cfg(feature = "install")] ssh: None, colour: false };
     let mut out = Vec::new();
     let done = crate::args::parse(crate::help::find("http2").unwrap(), &words).and_then(|parsed| run(&parsed, &env, &mut out));
     (done.map_err(|failure| failure.exit), String::from_utf8(out).unwrap())

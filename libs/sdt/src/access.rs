@@ -59,6 +59,27 @@ pub struct Access {
     pub require: Vec<String>,
 }
 
+/// The addresses of the statements, which ask for a sign-in as the pages do. Everything else below [`OF_THE_PROXY`] answers for itself.
+static STATEMENTS: [&str; 2] = ["/_azl/sql", "/_azl/line"];
+const OF_THE_PROXY: &str = "/_azl/";
+
+/// Whether `pattern` can ask for a sign-in.
+///
+/// # Errors
+///
+/// A sentence for a pattern that cannot be read, and for one that would close nothing: `/_azl/fn/*` stands for server functions, and each of them says
+/// itself who may call it.
+pub fn check(pattern: &str) -> std::result::Result<(), String> {
+    Pattern::parse(pattern).map(|_| ())?;
+    let small = pattern.to_lowercase();
+    let read = Pattern::parse(&small)?;
+    if !small.starts_with(OF_THE_PROXY) || STATEMENTS.iter().any(|address| read.matches(address).is_some()) {
+        Ok(())
+    } else {
+        Err(format!("{pattern:?} would close nothing: below {OF_THE_PROXY} only {} ask for a sign-in, and a server function says itself who may call it", STATEMENTS.join(" and ")))
+    }
+}
+
 /// Reads `[access]`.
 ///
 /// # Errors
@@ -73,7 +94,7 @@ pub(crate) fn parse(rd: &Rd<'_>) -> Result<Access> {
     };
     let mut require = rd.strs_opt("require", MAX_REQUIRE, MAX_PATTERN)?.unwrap_or_default();
     for pattern in &require {
-        Pattern::parse(pattern).map_err(|why| rd.fail("sdt-toml-value", "require", why))?;
+        check(pattern).map_err(|why| rd.fail("sdt-toml-value", "require", why))?;
     }
     if require.is_empty() {
         require.push(WHOLE_SITE.to_string());

@@ -185,7 +185,7 @@ fn an_unknown_tool_and_a_line_that_is_too_long_are_errors_and_the_next_message_i
 
 /// A proxy of this computer in `lib` that takes the records of the control key of the home beside it, and the folder of a site.
 fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
-    let env = Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
+    let env = Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, colour: false };
     let root = dir.path().join("lib");
     let run = |line: &[&str]| {
         let (mut out, mut err) = (Vec::new(), Vec::new());

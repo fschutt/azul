@@ -214,7 +214,7 @@ mod remote {
     use crate::{
         home::{split_login, Home},
         machines::networks_of,
-        outcome::{self, Answer, Answers, Cause, Reason},
+        outcome::{self, Answer, Answers, Cause, End, Reason},
         records::fingerprint,
         remote::{script_failure, trust_host, Remote, SCRIPT_SECONDS},
         visitor::{
@@ -759,7 +759,11 @@ mod remote {
                 let report = change(ssh, home, &servers, site, &Change::Settings(settings), Trust::Own, now, rng, err)?;
                 outcome::say_troubles(&report.answers, err);
                 // drop: a reader that went away ends no command that is under way
-                let _ = writeln!(err, "{site} has a sign-in with passkeys now, as this version asks for at {paths}. Nobody has an account yet: azproxy access invite --site {site} {place}");
+                let _ = if report.answers.end() == End::Done {
+                    writeln!(err, "{site} has a sign-in with passkeys now, as this version asks for at {paths}. Nobody has an account yet: azproxy access invite --site {site} {place}")
+                } else {
+                    writeln!(err, "{site} has no sign-in on the servers above, and nobody gets {paths} there: {make}")
+                };
                 Ok(())
             }
             (None, Mode::Idp | Mode::Team | Mode::Keys | Mode::Users | Mode::Anonymous) => {

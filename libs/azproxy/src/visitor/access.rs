@@ -34,7 +34,6 @@ use azdrive_cli::tools::{
 };
 use azlin_sdt::{
     access::{MAX_PATTERN, MAX_REQUIRE, WHOLE_SITE},
-    pattern::Pattern,
     text::{hex, unhex, unhex_vec},
 };
 use azul_crypto::{
@@ -188,7 +187,7 @@ impl Require {
         }
         let paths = all.texts("require", MAX_REQUIRE, MAX_PATTERN)?;
         for pattern in &paths {
-            Pattern::parse(pattern).map_err(malformed)?;
+            azlin_sdt::access::check(pattern).map_err(malformed)?;
         }
         Ok(if paths.is_empty() || paths == [WHOLE_SITE] { Require::Site } else { Require::Paths(paths) })
     }

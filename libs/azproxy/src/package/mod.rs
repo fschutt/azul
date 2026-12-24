@@ -517,10 +517,6 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 before.extend(passwords_in(&tree, &file.path, &dir));
             }
         }
-        match passwords::settle(&rules.passwords, &rules.pages, &rules.fronts) {
-            Ok(require) => rules.require = require,
-            Err(refusal) => refusals.push(refusal),
-        }
         // Many frameworks close their top folder and open the served one again. Where nobody opens it, the whole site was closed.
         if let Some(path) = shut.filter(|_| !rules.access.iter().any(|row| row.dir == "/" && row.files.is_none() && row.effect == Effect::Allow)) {
             refusals.push(Refusal {
@@ -552,6 +548,11 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             if !rules.fronts.iter().any(|front| front.dir == dir) {
                 rules.fronts.push(Front { dir, script, param: None });
             }
+        }
+        // With the front controllers that no .htaccess names: they lead to a closed script as well.
+        match passwords::settle(&rules.passwords, &rules.pages, &rules.fronts) {
+            Ok(require) => rules.require = require,
+            Err(refusal) => refusals.push(refusal),
         }
         for note in &rules.refused {
             refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text.replace("sdt.toml", "azproxy.json")), fix: "package with --overlay DIR, a folder beside the repository with a copy of that .htaccess without this line, and write what it did into .azproxy/azproxy.json; the old server must not get the copy".to_string() });

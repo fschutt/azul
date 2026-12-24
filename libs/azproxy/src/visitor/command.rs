@@ -255,6 +255,9 @@ fn strangers(home: &Home, env: &Env, names: &[String], site: &str, out: &mut dyn
         match answer {
             Answer::Done(asked) | Answer::Partly { did: asked, .. } => {
                 for one in asked {
+                    if matches!(one.gets, super::stranger::Gets::Unsaid(_)) {
+                        end = end.and(End::NotKnown);
+                    }
                     if one.is_open() {
                         end = end.and(End::NotDone);
                         // drop: a reader that went away ends no command that is under way, and the status says it too
