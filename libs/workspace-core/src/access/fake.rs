@@ -143,7 +143,7 @@ impl AccessSystems for FakeSystems {
         let mut all = self.all();
         let system = all.get_mut(&take.place).filter(|s| !s.off).ok_or_else(off)?;
         let theirs = |door: &Door| {
-            take.items.iter().any(|i| i.same(&door.entry.item)) || (take.whole && door.entry.person.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&take.person)))
+            take.items.iter().any(|i| i.same(&door.entry.item)) || (take.whole && door.entry.person.as_deref().is_some_and(|p| take.person.is(p)))
         };
         let gone: BTreeSet<Ref> = system.doors.iter().filter(|d| theirs(d)).map(|d| d.entry.item.clone()).chain(take.items.iter().cloned()).collect();
         let mailbox = gone.iter().any(|i| i.kind == RefKind::Mailbox);

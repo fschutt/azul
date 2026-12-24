@@ -27,10 +27,10 @@ impl Workspace {
                     Role::Owner => DirRole::Owner,
                     Role::Admin => DirRole::Admin,
                     Role::Guest => DirRole::Guest,
-                    Role::Member if !self.administers(&p.address(), today).is_empty() => DirRole::GroupAdmin,
+                    Role::Member if !self.administers(&p.id, today).is_empty() => DirRole::GroupAdmin,
                     Role::Member => DirRole::Member,
                 };
-                Member { id: p.address(), display_name: p.name.clone(), role, kind: MemberKind::Person, managed: None, active: true, devices: Vec::new() }
+                Member { id: p.id.clone(), display_name: p.name.clone(), role, kind: MemberKind::Person, managed: None, active: true, devices: Vec::new() }
             })
             .collect();
         let groups: Vec<Group> = self
@@ -55,7 +55,7 @@ impl Workspace {
             .memberships
             .iter()
             .filter(|m| m.counts_on(today))
-            .filter_map(|m| self.person(&m.person).map(|p| (m.group.clone(), p.address())))
+            .filter_map(|m| self.person(&m.person).map(|p| (m.group.clone(), p.id.clone())))
             .collect();
         (members, groups, pairs)
     }

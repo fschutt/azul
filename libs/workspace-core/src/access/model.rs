@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{admin_model::Id, words::Words};
+use crate::{
+    admin_model::{Id, Who},
+    words::Words,
+};
 
 /// The most finished jobs that are kept. The log has all of them.
 pub const MAX_FINISHED: usize = 300;
@@ -178,6 +181,7 @@ pub struct Seen {
 /// Something a person holds, when the place itself does not say whose it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holding {
+    /// The id of the person.
     pub person: String,
     pub place: Place,
     pub item: Ref,
@@ -380,8 +384,11 @@ impl Step {
 pub struct Job {
     pub id: Id,
     pub cause: Cause,
-    /// The address. The person may be out of the lists already.
+    /// The id. The person may be out of the lists already.
     pub person: String,
+    /// The mail address they had: a mail server and a site name them by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// The name, kept for the screen.
     pub name: String,
     /// Who gets what the person owned.
@@ -398,6 +405,12 @@ pub struct Job {
 }
 
 impl Job {
+    /// The person it is about, as the systems name them.
+    #[must_use]
+    pub fn who(&self) -> Who {
+        Who { id: self.person.clone(), address: self.address.clone() }
+    }
+
     #[must_use]
     pub fn is_done(&self) -> bool {
         self.steps.iter().all(Step::is_done)
@@ -433,11 +446,23 @@ pub struct Kept {
 pub struct Gone {
     pub place: Place,
     pub item: Ref,
+    /// The id of the person.
     pub person: String,
+    /// Their mail address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     pub name: String,
     /// It was on a lost device: it goes again, also when the person should have access here.
     #[serde(default)]
     pub lost: bool,
+}
+
+impl Gone {
+    /// The person who had it, as the systems name them.
+    #[must_use]
+    pub fn who(&self) -> Who {
+        Who { id: self.person.clone(), address: self.address.clone() }
+    }
 }
 
 /// Everything the workspace keeps about access.
@@ -492,7 +517,8 @@ pub struct StoredKey {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftAccount {
     pub account: String,
-    pub address: String,
+    /// The id of the person.
+    pub person: Id,
     pub name: String,
 }
 
@@ -548,6 +574,13 @@ impl Book {
         self.left_accounts.iter().find(|one| one.account == account).map(|one| one.name.as_str())
     }
 
+    /// The name of the person with this id, who left.
+    #[must_use]
+    pub fn left_person(&self, person: &str) -> Option<&str> {
+        let by_account = self.left_accounts.iter().find(|one| one.person == person).map(|one| one.name.as_str());
+        by_account.or_else(|| self.jobs.iter().rev().find(|job| job.person == person && !job.name.is_empty()).map(|job| job.name.as_str()))
+    }
+
     pub(crate) fn leave_account(&mut self, new: LeftAccount) {
         self.left_accounts.retain(|one| one.account != new.account);
         note(&mut self.left_accounts, new);
@@ -574,7 +607,7 @@ impl Book {
         self.jobs.iter().filter(|j| !j.is_done()).collect()
     }
 
-    /// Whose a thing at a place is: the address the place names, else what an admin assigned.
+    /// Whose a thing at a place is: the person whom an admin named, else the address that the place names ([`Who::is`] knows both).
     #[must_use]
     pub fn owner_of(&self, place: &Place, entry: &Entry) -> Option<String> {
         self.holdings.iter().find(|h| h.place == *place && h.item.same(&entry.item)).map(|h| h.person.clone()).or_else(|| entry.person.clone())
@@ -582,7 +615,7 @@ impl Book {
 
     /// What a person holds, by the admins' own notes.
     pub fn held_by<'a>(&'a self, person: &'a str) -> impl Iterator<Item = &'a Holding> + 'a {
-        self.holdings.iter().filter(move |h| h.person.eq_ignore_ascii_case(person))
+        self.holdings.iter().filter(move |h| h.person == person)
     }
 
     /// The devices a person's things are on, each once, in the order they were noted.

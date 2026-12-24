@@ -31,7 +31,7 @@ use azul_crypto::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin_model::Workspace,
+    admin_model::{Id, Person, Workspace},
     groups::{GroupAction, GroupCtx, Groups},
     key_store::KeyStore,
     limits::cap_text,
@@ -60,6 +60,25 @@ pub struct GroupsDoc {
     pub fmt_ver: u8,
     /// The groups, the memberships, the counter, the revision and the rules, as the workspace saves them.
     pub groups: Groups,
+    /// Whom the memberships name.
+    pub people: Vec<GroupsPerson>,
+}
+
+/// A person as the document says who it is. Another workspace gives the same id to somebody else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupsPerson {
+    pub id: Id,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+impl GroupsPerson {
+    /// Who this is in `workspace`: whoever has the mail address, else whoever has both the id and the name.
+    fn is_in<'a>(&self, workspace: &'a Workspace) -> Option<&'a Person> {
+        let by_address = self.address.as_deref().and_then(|address| workspace.person(address));
+        by_address.or_else(|| workspace.people.iter().find(|person| person.id == self.id && person.name == self.name))
+    }
 }
 
 /// The document of the workspace as it stands.
@@ -68,6 +87,12 @@ pub fn groups_doc(ws: &Workspace) -> GroupsDoc {
     GroupsDoc {
         fmt_ver: GROUPS_FMT,
         groups: ws.groups.clone(),
+        people: ws
+            .people
+            .iter()
+            .filter(|person| ws.groups.memberships.iter().any(|one| one.person == person.id || one.added_by == person.id))
+            .map(|person| GroupsPerson { id: person.id.clone(), name: person.name.clone(), address: person.address() })
+            .collect(),
     }
 }
 
@@ -311,6 +336,12 @@ impl Workspace {
                 group.name = name;
                 cut_names += 1;
             }
+        }
+        let here = |named: &str| file.doc.people.iter().find(|one| one.id == named).and_then(|one| one.is_in(self)).map(|person| person.id.clone());
+        for one in &mut incoming.memberships {
+            // nobody is called so: the repair below drops the membership, and says it
+            one.person = here(&one.person).unwrap_or_default();
+            one.added_by = here(&one.added_by).unwrap_or_default();
         }
         if cut_names > 0 {
             notes.push(Words::new("azworkspace-limit-name").arg("max", c.limits.name_chars));

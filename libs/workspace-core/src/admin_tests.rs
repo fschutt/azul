@@ -100,8 +100,8 @@ fn there_is_a_cap_on_servers_domains_and_people_and_it_is_said() {
     assert_eq!((error.key.as_str(), error.get("max")), ("azworkspace-limit-servers", Some("1")));
     workspace.add_domain("example.org", &limits).unwrap();
     assert_eq!(workspace.add_domain("example.com", &limits).unwrap_err().key, "azworkspace-limit-domains");
-    workspace.add_person("Anna", "anna", "example.org", Role::Owner, &limits).unwrap();
-    assert_eq!(workspace.add_person("Ben", "ben", "example.org", Role::Member, &limits).unwrap_err().key, "azworkspace-limit-people");
+    workspace.add_person_with_mail("Anna", "anna", "example.org", Role::Owner, &limits).unwrap();
+    assert_eq!(workspace.add_person_with_mail("Ben", "ben", "example.org", Role::Member, &limits).unwrap_err().key, "azworkspace-limit-people");
 }
 
 #[test]
@@ -161,35 +161,82 @@ fn the_records_of_an_unknown_domain_or_server_say_what_is_unknown() {
 #[test]
 fn a_person_gets_an_address_a_role_and_no_mailbox_yet() {
     let mut workspace = workspace_with_domain();
-    let added = workspace.add_person("Anna Example", " Anna.Example ", "example.org", Role::Owner, &Limits::default()).unwrap();
-    assert_eq!(added.id, "anna.example@example.org");
+    let added = workspace.add_person_with_mail("Anna Example", " Anna.Example ", "example.org", Role::Owner, &Limits::default()).unwrap();
     let person = &workspace.people[0];
-    assert_eq!(person.address(), "anna.example@example.org");
-    assert_eq!((person.role, &person.mailbox), (Role::Owner, &Mailbox::No));
+    assert_eq!((person.id.as_str(), person.address().as_deref()), (added.id.as_str(), Some("anna.example@example.org")));
+    assert!(person.role == Role::Owner && !person.has_mailbox() && !person.may_have_mailbox());
+    assert_eq!(workspace.person("Anna.Example@example.org").map(|found| &found.id), Some(&added.id), "the address names the same person");
 }
 
 #[test]
-fn an_address_with_a_bad_local_part_a_foreign_domain_or_a_repeat_is_refused() {
+fn an_address_with_a_bad_local_part_a_bad_domain_or_a_repeat_is_refused() {
     let mut workspace = workspace_with_domain();
     let limits = Limits::default();
     for bad in ["", "a b", "a@b", ".a", "a.", "a..b", "ä", &"x".repeat(65)] {
-        let error = workspace.add_person("P", bad, "example.org", Role::Member, &limits).unwrap_err();
+        let error = workspace.add_person_with_mail("P", bad, "example.org", Role::Member, &limits).unwrap_err();
         assert_eq!(error.key, "azworkspace-model-local-part", "{bad:?}");
     }
-    let error = workspace.add_person("P", "pat", "other.org", Role::Member, &limits).unwrap_err();
-    assert_eq!((error.key.as_str(), error.get("what")), ("azworkspace-model-unknown", Some("other.org")));
-    workspace.add_person("P", "pat", "example.org", Role::Member, &limits).unwrap();
-    let repeat = workspace.add_person("Q", "PAT", "example.org", Role::Member, &limits).unwrap_err();
+    let error = workspace.add_person_with_mail("P", "pat", "not a domain", Role::Member, &limits).unwrap_err();
+    assert_eq!(error.key, "azworkspace-dns-name-invalid");
+    workspace.add_person_with_mail("P", "pat", "example.org", Role::Member, &limits).unwrap();
+    let repeat = workspace.add_person_with_mail("Q", "PAT", "example.org", Role::Member, &limits).unwrap_err();
     assert_eq!(repeat.key, "azworkspace-model-person-exists");
     assert_eq!(workspace.people.len(), 1);
+}
+
+/// A person is a name and a role. The mail comes later, and only once.
+#[test]
+fn a_person_needs_no_domain_and_gets_an_address_later() {
+    let limits = Limits::default();
+    let mut workspace = Workspace::default();
+    assert_eq!(workspace.add_person("  ", Role::Member, &limits).unwrap_err().key, "azworkspace-model-person-name");
+    let ada = workspace.add_person("Ada", Role::Member, &limits).unwrap().id;
+    let other = workspace.add_person("Ada", Role::Guest, &limits).unwrap().id;
+    assert!(ada != other && !ada.contains('@') && workspace.person(&ada).unwrap().mail.is_none());
+    workspace.give_mail(&ada, "ada", "", &limits).unwrap();
+    assert_eq!((workspace.person(&ada).unwrap().address(), workspace.person(&ada).unwrap().mail.is_some()), (None, true), "there is no domain yet");
+    workspace.add_domain("example.org", &limits).unwrap();
+    workspace.give_mail(&ada, "adda", "example.org", &limits).unwrap();
+    workspace.give_mail(&ada, "ada", "example.org", &limits).unwrap();
+    assert_eq!(workspace.give_mail(&other, "ADA", "example.org", &limits).unwrap_err().key, "azworkspace-model-person-exists");
+    workspace.people[0].mail.as_mut().unwrap().mailbox = Mailbox::Yes;
+    assert_eq!(workspace.give_mail(&ada, "ada2", "example.org", &limits).unwrap_err().key, "azworkspace-model-has-mailbox");
+    assert!(workspace.person(&ada).unwrap().is("Ada@Example.org") && !workspace.person(&other).unwrap().is(""));
+    workspace.remove_domain("example.org").unwrap();
+    assert_eq!(workspace.person(&ada).unwrap().address().as_deref(), Some("ada@example.org"), "the address stays and waits for its domain");
+}
+
+/// A file of before the ids names people by the address: nobody falls out of a group by it.
+#[test]
+fn people_without_an_id_get_one_when_the_file_is_read() {
+    let (dir, limits) = (azul_storage::testing::TempDir::new("people-ids"), Limits::default());
+    let saved = crate::groups_ops::sample_with_groups();
+    let mut old = saved.clone();
+    let named: Vec<(String, String)> = old.people.iter().map(|person| (person.id.clone(), person.address().unwrap())).collect();
+    for person in &mut old.people {
+        person.id.clear();
+    }
+    for one in &mut old.groups.memberships {
+        for name in [&mut one.person, &mut one.added_by] {
+            *name = named.iter().find(|(id, _)| id == name).map(|(_, address)| address.clone()).unwrap();
+        }
+    }
+    save(dir.path(), &old, &limits).unwrap();
+    let back = load(dir.path(), &limits).unwrap();
+    assert!(back.notice.is_none() && back.workspace.people.iter().all(|person| person.id.starts_with("person-")));
+    assert_eq!(back.workspace.groups.memberships.len(), saved.groups.memberships.len());
+    for (_, address) in named {
+        let groups = |workspace: &Workspace| workspace.groups_of(&address, crate::groups::Closure::Direct, 20_834);
+        assert_eq!(groups(&back.workspace), groups(&saved), "{address}");
+    }
 }
 
 #[test]
 fn a_workspace_always_keeps_one_owner() {
     let mut workspace = workspace_with_domain();
     let limits = Limits::default();
-    workspace.add_person("A", "anna", "example.org", Role::Owner, &limits).unwrap();
-    workspace.add_person("B", "ben", "example.org", Role::Member, &limits).unwrap();
+    workspace.add_person_with_mail("A", "anna", "example.org", Role::Owner, &limits).unwrap();
+    workspace.add_person_with_mail("B", "ben", "example.org", Role::Member, &limits).unwrap();
     assert_eq!(workspace.set_role("anna@example.org", Role::Admin).unwrap_err().key, "azworkspace-model-last-owner");
     assert_eq!(workspace.remove_person("anna@example.org").unwrap_err().key, "azworkspace-model-last-owner");
     workspace.set_role("ben@example.org", Role::Owner).unwrap();
@@ -203,9 +250,10 @@ fn a_workspace_always_keeps_one_owner() {
 fn the_last_owner_who_can_open_the_workspace_keeps_the_role() {
     let mut workspace = workspace_with_domain();
     let limits = Limits::default();
-    workspace.add_person("A", "anna", "example.org", Role::Owner, &limits).unwrap();
-    workspace.own("anna-key", Some("anna@example.org")).unwrap();
-    workspace.add_person("B", "ben", "example.org", Role::Owner, &limits).unwrap();
+    workspace.add_person_with_mail("A", "anna", "example.org", Role::Owner, &limits).unwrap();
+    let anna = workspace.people[0].id.clone();
+    workspace.own("anna-key", Some(&anna)).unwrap();
+    workspace.add_person_with_mail("B", "ben", "example.org", Role::Owner, &limits).unwrap();
     // Ben is an owner without an account: nobody could act after Anna
     assert_eq!(workspace.set_role("anna@example.org", Role::Member).unwrap_err().key, "azworkspace-model-last-owner-account");
     assert_eq!(workspace.remove_person("anna@example.org").unwrap_err().key, "azworkspace-model-last-owner-account");
@@ -232,7 +280,7 @@ fn whoever_is_added_first_does_not_get_the_workspace() {
     let limits = Limits::default();
     let mut workspace = workspace_with_domain();
     workspace.maker = Some("maria-key".to_string());
-    workspace.add_person("Lena", "lena", "example.org", Role::Member, &limits).unwrap();
+    workspace.add_person_with_mail("Lena", "lena", "example.org", Role::Member, &limits).unwrap();
     assert_eq!((workspace.maker.as_deref(), workspace.people[0].account.as_deref()), (Some("maria-key"), None));
     assert_eq!((workspace.acting_role("account:maria-key"), workspace.acting_role("lena@example.org")), (Some(Role::Owner), Some(Role::Member)));
     // a person who has the role goes back: the one who made the workspace is still there
@@ -242,11 +290,11 @@ fn whoever_is_added_first_does_not_get_the_workspace() {
     let c = crate::groups::GroupCtx { actor: "account:maria-key", today: 20_000, limits: &limits };
     assert!(workspace.check_removal(&c, "lena@example.org").is_ok());
     // her own entry
-    assert_eq!(workspace.add_maker("Lena", "lena", "example.org", &limits).unwrap_err().key, "azworkspace-model-person-exists");
+    assert_eq!(workspace.add_maker_with_mail("Lena", "lena", "example.org", &limits).unwrap_err().key, "azworkspace-model-person-exists");
     assert_eq!(workspace.maker.as_deref(), Some("maria-key"), "a refusal leaves the owner as she is");
-    let maria = workspace.add_maker("Maria", "maria", "example.org", &limits).unwrap().id;
+    let maria = workspace.add_maker_with_mail("Maria", "maria", "example.org", &limits).unwrap().id;
     assert_eq!((workspace.maker.as_deref(), workspace.known_as("maria-key"), workspace.acting_role(&maria)), (None, maria.clone(), Some(Role::Owner)));
-    assert_eq!(workspace.add_maker("Eve", "eve", "example.org", &limits).unwrap_err().key, "azworkspace-own-taken");
+    assert_eq!(workspace.add_maker_with_mail("Eve", "eve", "example.org", &limits).unwrap_err().key, "azworkspace-own-taken");
     assert_eq!(workspace.maker_is("lena@example.org").unwrap_err().key, "azworkspace-own-taken");
     assert_eq!(workspace.people.len(), 2);
 }
@@ -256,8 +304,8 @@ fn whoever_is_added_first_does_not_get_the_workspace() {
 fn the_account_of_the_owner_comes_back_from_the_wrong_entry() {
     let limits = Limits::default();
     let mut workspace = workspace_with_domain();
-    workspace.add_person("Lena", "lena", "example.org", Role::Owner, &limits).unwrap();
-    workspace.add_person("Ben", "ben", "example.org", Role::Admin, &limits).unwrap();
+    workspace.add_person_with_mail("Lena", "lena", "example.org", Role::Owner, &limits).unwrap();
+    workspace.add_person_with_mail("Ben", "ben", "example.org", Role::Admin, &limits).unwrap();
     workspace.people[0].account = Some("maria-key".to_string());
     workspace.people[1].account = Some("ben-key".to_string());
     for account in ["ben-key", "nobody-key"] {
@@ -266,14 +314,14 @@ fn the_account_of_the_owner_comes_back_from_the_wrong_entry() {
     workspace.people[0].member = Some("m1".to_string());
     assert_eq!(workspace.not_me("maria-key").unwrap_err().key, "azworkspace-people-not-me-shared");
     workspace.people[0].member = None;
-    assert_eq!(workspace.not_me("maria-key").unwrap(), "lena@example.org");
+    assert_eq!(workspace.not_me("maria-key").unwrap(), workspace.people[0].id);
     assert_eq!((workspace.maker.as_deref(), workspace.people[0].role, workspace.people[0].account.as_deref()), (Some("maria-key"), Role::Member, None));
     assert_eq!((workspace.acting_role("account:maria-key"), workspace.names_an_account()), (Some(Role::Owner), true));
     // and the other way round, for the entry that is hers; never the one of somebody with an account
     assert_eq!(workspace.maker_is("ben@example.org").unwrap_err().key, "azworkspace-own-taken");
     assert_eq!(workspace.maker.as_deref(), Some("maria-key"));
     workspace.maker_is("lena@example.org").unwrap();
-    assert_eq!((workspace.known_as("maria-key").as_str(), workspace.people[0].role), ("lena@example.org", Role::Owner));
+    assert_eq!((workspace.known_as("maria-key"), workspace.people[0].role), (workspace.people[0].id.clone(), Role::Owner));
 }
 
 /// A file of an earlier version names no account: it is asked about, and it goes to nobody by itself.
@@ -286,15 +334,16 @@ fn a_workspace_of_an_earlier_version_goes_to_an_owner_who_says_so_once() {
     without.own("anna-key", None).unwrap();
     assert_eq!(without.acting_role("account:anna-key"), Some(Role::Owner));
     for (name, role) in [("anna", Role::Owner), ("ben", Role::Owner), ("carla", Role::Admin)] {
-        workspace.add_person(name, name, "example.org", role, &limits).unwrap();
+        workspace.add_person_with_mail(name, name, "example.org", role, &limits).unwrap();
     }
-    assert_eq!(workspace.owners(), ["anna@example.org", "ben@example.org"]);
-    for address in [None, Some("carla@example.org"), Some("nobody@example.org")] {
-        assert!(workspace.own("ben-key", address).is_err(), "{address:?}");
+    let [anna, ben, carla] = ["anna", "ben", "carla"].map(|local| workspace.key_of(&format!("{local}@example.org")));
+    assert_eq!(workspace.owners(), [anna.as_str(), ben.as_str()]);
+    for person in [None, Some(carla.as_str()), Some("person-99")] {
+        assert!(workspace.own("ben-key", person).is_err(), "{person:?}");
     }
-    workspace.own("ben-key", Some("ben@example.org")).unwrap();
-    assert_eq!((workspace.known_as("ben-key"), workspace.people[0].account.clone()), ("ben@example.org".to_string(), None));
-    assert_eq!(workspace.own("other-key", Some("anna@example.org")).unwrap_err().key, "azworkspace-own-taken");
+    workspace.own("ben-key", Some(&ben)).unwrap();
+    assert_eq!((workspace.known_as("ben-key"), workspace.people[0].account.clone()), (ben, None));
+    assert_eq!(workspace.own("other-key", Some(&anna)).unwrap_err().key, "azworkspace-own-taken");
 }
 
 #[test]
@@ -550,7 +599,7 @@ fn the_sample_is_a_finished_company_on_documentation_addresses() {
     assert!(!domain.records.is_empty());
     assert!(domain.records.iter().all(|r| r.state == State::Found));
     assert!(workspace.people.iter().any(|p| p.role == Role::Owner));
-    assert!(workspace.people.iter().all(|p| p.mailbox == Mailbox::Yes && p.domain == "example.org"));
+    assert!(workspace.people.iter().all(|p| p.has_mailbox() && p.address().is_some_and(|address| address.ends_with("@example.org"))));
 }
 
 #[test]

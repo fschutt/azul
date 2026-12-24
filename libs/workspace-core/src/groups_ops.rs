@@ -40,7 +40,7 @@ pub const CROSS_DEPARTMENT_ADD: CrossDepartmentAdd = CrossDepartmentAdd::OnlyFor
 /// [`crate::access`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OffboardPlan {
-    /// The person's address.
+    /// The person's id.
     pub person: String,
     /// The groups they were put into.
     pub left: Vec<Id>,
@@ -327,9 +327,9 @@ impl Workspace {
         }
         let kind = found.kind;
         let who = self.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
-        let address = who.address();
+        let id = who.id.clone();
         let guest = who.role == Role::Guest;
-        let existing = self.groups.membership(group, &address).cloned();
+        let existing = self.groups.membership(group, &id).cloned();
         let touches_power = role >= GroupRole::Admin || existing.as_ref().is_some_and(|m| m.role >= GroupRole::Admin);
         self.can(c, if touches_power { GroupAction::SetMemberRole } else { GroupAction::AddMember }, Some(group))?;
         if guest && kind != GroupKind::Project {
@@ -341,7 +341,7 @@ impl Workspace {
             CrossDepartmentAdd::OnlyForDepartments => kind == GroupKind::Department,
             CrossDepartmentAdd::Free => false,
         };
-        if existing.is_none() && rule_applies && !acting_for_whole_workspace && !self.within_scope_of(c.actor, &address, c.today) {
+        if existing.is_none() && rule_applies && !acting_for_whole_workspace && !self.within_scope_of(c.actor, &id, c.today) {
             return Err(Words::new("azworkspace-groups-other-part"));
         }
         if let Some(day) = expires_on {
@@ -351,25 +351,25 @@ impl Workspace {
             if self.groups.direct_members(group, c.today).len() >= c.limits.users {
                 return Err(limit("azworkspace-groups-limit-members", c.limits.users));
             }
-            if self.groups.direct_groups(&address, c.today).len() >= c.limits.groups_per_person {
+            if self.groups.direct_groups(&id, c.today).len() >= c.limits.groups_per_person {
                 return Err(limit("azworkspace-groups-limit-person", c.limits.groups_per_person));
             }
             if self.groups.memberships.len() >= c.limits.memberships {
                 return Err(limit("azworkspace-groups-limit-total", c.limits.memberships));
             }
         }
-        if role >= GroupRole::Admin && self.count_admins(group, Some(&address)) >= c.limits.group_admins {
+        if role >= GroupRole::Admin && self.count_admins(group, Some(&id)) >= c.limits.group_admins {
             return Err(limit("azworkspace-groups-limit-admins", c.limits.group_admins));
         }
-        let actor = self.person(c.actor).map(|p| p.address()).unwrap_or_default();
+        let actor = self.person(c.actor).map(|p| p.id.clone()).unwrap_or_default();
         match existing {
             Some(_) => {
-                if let Some(m) = self.groups.memberships.iter_mut().find(|m| m.group == group && m.person.eq_ignore_ascii_case(&address)) {
+                if let Some(m) = self.groups.memberships.iter_mut().find(|m| m.group == group && m.person == id) {
                     m.role = role;
                     m.expires_on = expires_on;
                 }
             }
-            None => self.groups.memberships.push(Membership { group: group.to_string(), person: address, role, added_by: actor, added_on: c.today, expires_on }),
+            None => self.groups.memberships.push(Membership { group: group.to_string(), person: id, role, added_by: actor, added_on: c.today, expires_on }),
         }
         self.groups.rev += 1;
         Ok(())
@@ -381,9 +381,9 @@ impl Workspace {
     ///
     /// The person is not in the group (`azworkspace-groups-not-member`); as [`Workspace::add_member`].
     pub fn set_member_role(&mut self, c: &GroupCtx<'_>, group: &str, person: &str, role: GroupRole) -> Outcome<()> {
-        let address = self.person(person).map(crate::admin_model::Person::address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
-        let existing = self.groups.membership(group, &address).cloned().ok_or_else(|| Words::new("azworkspace-groups-not-member"))?;
-        self.add_member(c, group, &address, role, existing.expires_on)
+        let id = self.person(person).map(|found| found.id.clone()).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
+        let existing = self.groups.membership(group, &id).cloned().ok_or_else(|| Words::new("azworkspace-groups-not-member"))?;
+        self.add_member(c, group, &id, role, existing.expires_on)
     }
 
     /// Sets the end day of a person's membership, or takes it away (`None`).
@@ -392,9 +392,9 @@ impl Workspace {
     ///
     /// The person is not in the group; the day is not in the future or too far; the actor may not.
     pub fn set_member_expiry(&mut self, c: &GroupCtx<'_>, group: &str, person: &str, expires_on: Option<u32>) -> Outcome<()> {
-        let address = self.person(person).map(crate::admin_model::Person::address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
-        let existing = self.groups.membership(group, &address).cloned().ok_or_else(|| Words::new("azworkspace-groups-not-member"))?;
-        self.add_member(c, group, &address, existing.role, expires_on)
+        let id = self.person(person).map(|found| found.id.clone()).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
+        let existing = self.groups.membership(group, &id).cloned().ok_or_else(|| Words::new("azworkspace-groups-not-member"))?;
+        self.add_member(c, group, &id, existing.role, expires_on)
     }
 
     /// Turns on or off that a guest counts for the groups above the ones it was put into. A
@@ -422,9 +422,10 @@ impl Workspace {
     /// The person is not in the group (`azworkspace-groups-not-member`); the actor may not.
     pub fn remove_member(&mut self, c: &GroupCtx<'_>, group: &str, person: &str) -> Outcome<()> {
         self.group_or_unknown(group)?;
+        let person = &self.key_of(person);
         let existing = self.groups.membership(group, person).cloned().ok_or_else(|| Words::new("azworkspace-groups-not-member"))?;
         self.can(c, if existing.role >= GroupRole::Admin { GroupAction::SetMemberRole } else { GroupAction::RemoveMember }, Some(group))?;
-        self.groups.memberships.retain(|m| !(m.group == group && m.person.eq_ignore_ascii_case(person)));
+        self.groups.memberships.retain(|m| !(m.group == group && m.person == *person));
         self.groups.rev += 1;
         Ok(())
     }
@@ -484,9 +485,9 @@ impl Workspace {
     /// # Errors
     ///
     /// The person is unknown.
-    pub fn offboard_plan(&self, address: &str, today: u32) -> Outcome<OffboardPlan> {
-        let person = self.person(address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
-        let me = person.address();
+    pub fn offboard_plan(&self, person: &str, today: u32) -> Outcome<OffboardPlan> {
+        let person = self.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
+        let me = person.id.clone();
         let guest = person.role == Role::Guest;
         let direct = self.groups.direct_groups(&me, today);
         let left: Vec<Id> = direct.iter().map(|m| m.group.clone()).collect();
@@ -506,13 +507,13 @@ impl Workspace {
         }
         let mut handed_over: Vec<(Id, Option<String>)> = Vec::new();
         for m in direct.iter().filter(|m| m.role == GroupRole::Owner) {
-            let others = self.groups.direct_members(&m.group, today).iter().any(|o| o.role == GroupRole::Owner && !o.person.eq_ignore_ascii_case(&me));
+            let others = self.groups.direct_members(&m.group, today).iter().any(|o| o.role == GroupRole::Owner && o.person != me);
             if others {
                 continue;
             }
             let mut path = self.groups.path_from_top(&m.group);
             path.reverse();
-            let next = path.iter().skip(1).find_map(|above| self.groups.direct_members(&above.id, today).into_iter().find(|o| o.role == GroupRole::Owner && !o.person.eq_ignore_ascii_case(&me)).map(|o| o.person.clone()));
+            let next = path.iter().skip(1).find_map(|above| self.groups.direct_members(&above.id, today).into_iter().find(|o| o.role == GroupRole::Owner && o.person != me).map(|o| o.person.clone()));
             handed_over.push((m.group.clone(), next));
         }
         Ok(OffboardPlan { person: me, left, handed_over, rekey })
@@ -526,18 +527,18 @@ impl Workspace {
     ///
     /// The actor is not an admin or owner of the workspace; the person is unknown; the person is
     /// the last owner (`azworkspace-model-last-owner`).
-    pub fn offboard_person(&mut self, c: &GroupCtx<'_>, address: &str) -> Outcome<OffboardPlan> {
+    pub fn offboard_person(&mut self, c: &GroupCtx<'_>, person: &str) -> Outcome<OffboardPlan> {
         self.can(c, GroupAction::SetMemberRole, None)?;
-        let plan = self.offboard_plan(address, c.today)?;
+        let plan = self.offboard_plan(person, c.today)?;
         let saved = self.groups.clone();
         for (group, to) in &plan.handed_over {
             if let Some(to) = to {
-                self.groups.memberships.retain(|m| !(m.group == *group && m.person.eq_ignore_ascii_case(to)));
-                let actor = self.person(c.actor).map(crate::admin_model::Person::address).unwrap_or_default();
+                self.groups.memberships.retain(|m| !(m.group == *group && m.person == *to));
+                let actor = self.person(c.actor).map(|found| found.id.clone()).unwrap_or_default();
                 self.groups.memberships.push(Membership { group: group.clone(), person: to.clone(), role: GroupRole::Owner, added_by: actor, added_on: c.today, expires_on: None });
             }
         }
-        self.groups.memberships.retain(|m| !m.person.eq_ignore_ascii_case(&plan.person));
+        self.groups.memberships.retain(|m| m.person != plan.person);
         self.groups.rev += 1;
         if let Err(words) = self.remove_person(&plan.person) {
             self.groups = saved;
@@ -557,11 +558,13 @@ pub fn sample_with_groups() -> Workspace {
     let mut ws = crate::admin_model::sample();
     let limits = crate::limits::Limits::default();
     let today = crate::groups::day_of(1_800_000_000);
-    let domain = ws.people.first().map(|p| p.domain.clone()).unwrap_or_default();
+    let domain = ws.domains.first().map(|d| d.name.clone()).unwrap_or_default();
     for (name, local, role) in [("Clara Example", "clara", Role::Member), ("Dora Example", "dora", Role::Member), ("Emil Partner", "emil", Role::Guest)] {
-        let _ = ws.add_person(name, local, &domain, role, &limits);
+        // drop: the sample is fixed, and the tests of the groups see who is missing
+        let _ = ws.add_person_with_mail(name, local, &domain, role, &limits);
     }
-    let anna = format!("anna@{domain}");
+    let named = |ws: &Workspace, local: &str| ws.key_of(&format!("{local}@{domain}"));
+    let [anna, ben, clara, dora, emil] = ["anna", "ben", "clara", "dora", "emil"].map(|local| named(&ws, local));
     let c = GroupCtx { actor: &anna, today, limits: &limits };
     let id = |added: Outcome<Added>| added.map(|a| a.id).unwrap_or_default();
     let eng = id(ws.create_group(&c, "Engineering", GroupKind::Department, None));
@@ -571,14 +574,20 @@ pub fn sample_with_groups() -> Workspace {
     let emea = id(ws.create_group(&c, "EMEA", GroupKind::Team, Some(&sales)));
     let pilot = id(ws.create_group(&c, "Old pilot", GroupKind::Project, None));
     let _ = ws.set_project_end(&c, &rel, Some(today + 80));
-    let _ = ws.add_member(&c, &eng, &anna, GroupRole::Owner, None);
-    let _ = ws.add_member(&c, &eng, &format!("ben@{domain}"), GroupRole::Admin, None);
-    let _ = ws.add_member(&c, &docs, &format!("clara@{domain}"), GroupRole::Member, None);
-    let _ = ws.add_member(&c, &docs, &format!("ben@{domain}"), GroupRole::Member, None);
-    let _ = ws.add_member(&c, &rel, &format!("clara@{domain}"), GroupRole::Admin, None);
-    let _ = ws.add_member(&c, &rel, &format!("emil@{domain}"), GroupRole::Member, Some(today + 54));
-    let _ = ws.add_member(&c, &sales, &format!("dora@{domain}"), GroupRole::Owner, None);
-    let _ = ws.add_member(&c, &emea, &format!("dora@{domain}"), GroupRole::Member, None);
+    let members = [
+        (&eng, &anna, GroupRole::Owner, None),
+        (&eng, &ben, GroupRole::Admin, None),
+        (&docs, &clara, GroupRole::Member, None),
+        (&docs, &ben, GroupRole::Member, None),
+        (&rel, &clara, GroupRole::Admin, None),
+        (&rel, &emil, GroupRole::Member, Some(today + 54)),
+        (&sales, &dora, GroupRole::Owner, None),
+        (&emea, &dora, GroupRole::Member, None),
+    ];
+    for (group, person, role, until) in members {
+        // drop: the sample is fixed, and the tests of the groups see who is missing
+        let _ = ws.add_member(&c, group, person, role, until);
+    }
     let _ = ws.set_group_policy(&c, &docs, PolicyPatch { max_devices: Some(8), ..PolicyPatch::default() });
     let _ = ws.set_group_policy(&c, &eng, PolicyPatch { max_devices: Some(5), sso_required: Some(true), ..PolicyPatch::default() });
     let _ = ws.set_group_state(&c, &pilot, GroupState::Archived);

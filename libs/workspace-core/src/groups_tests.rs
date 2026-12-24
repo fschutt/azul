@@ -17,8 +17,10 @@ use crate::{
 const TODAY: u32 = 20_000;
 const DOMAIN: &str = "example.org";
 
+/// The id of a person of [`people`] and of the sample.
 fn addr(local: &str) -> String {
-    format!("{local}@{DOMAIN}")
+    let at = ["anna", "ben", "clara", "dora", "emil"].iter().position(|one| *one == local);
+    format!("person-{}", at.unwrap() + 2)
 }
 
 fn ctx<'a>(actor: &'a str, limits: &'a Limits) -> GroupCtx<'a> {
@@ -28,10 +30,11 @@ fn ctx<'a>(actor: &'a str, limits: &'a Limits) -> GroupCtx<'a> {
 /// anna (owner), ben, clara, dora (members), emil (guest).
 fn people() -> Workspace {
     let limits = Limits::default();
-    let mut ws = Workspace::default();
+    let mut ws = Workspace { counter: 2, ..Workspace::default() };
     ws.add_domain(DOMAIN, &limits).unwrap();
     for (name, local, role) in [("Anna", "anna", Role::Owner), ("Ben", "ben", Role::Member), ("Clara", "clara", Role::Member), ("Dora", "dora", Role::Member), ("Emil", "emil", Role::Guest)] {
-        ws.add_person(name, local, DOMAIN, role, &limits).unwrap();
+        ws.add_person_with_mail(name, local, DOMAIN, role, &limits).unwrap();
+        assert_eq!(ws.people.last().unwrap().id, addr(local));
     }
     ws
 }

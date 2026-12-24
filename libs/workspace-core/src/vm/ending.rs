@@ -81,7 +81,7 @@ impl Workspace {
     pub fn on_server(&self, id: &str) -> OnServer {
         let Some(server) = self.server(id) else { return OnServer::default() };
         let mail: Vec<String> = self.domains.iter().filter(|d| d.mail_server.as_deref() == Some(id)).map(|d| d.name.clone()).collect();
-        let mailboxes = self.people.iter().filter(|p| p.mailbox == Mailbox::Yes && mail.contains(&p.domain)).count();
+        let mailboxes = self.people.iter().filter_map(|p| p.mail.as_ref()).filter(|own| own.mailbox == Mailbox::Yes && mail.iter().any(|domain| own.is_at(domain))).count();
         let mine = self.pages.list.iter().filter(|p| p.mode == PageMode::Proxy && p.vms.iter().any(|vm| vm == id));
         let (alone, shared): (Vec<_>, Vec<_>) = mine.partition(|p| p.vms.iter().all(|vm| vm == id));
         let address = |p: &&crate::pages::Page| if p.address.is_empty() { p.name.clone() } else { p.address.clone() };

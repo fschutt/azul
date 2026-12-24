@@ -4,7 +4,7 @@
 //! lags behind and does not agree. Documentation addresses only; the fingerprints are made up and say so.
 
 use crate::{
-    admin_model::{Person, Role, Workspace},
+    admin_model::{Role, Workspace},
     groups::day_of,
     installs::{Installed, Program},
     limits::Limits,
@@ -35,7 +35,7 @@ pub fn sample_world() -> (Workspace, FakePages) {
     let mut ws = sample_with_pages();
     let limits = Limits::default();
     let today = day_of(SAMPLE_SECONDS);
-    let actor = ws.people.iter().find(|p| p.role == Role::Owner).map(Person::address).unwrap_or_default();
+    let actor = ws.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).unwrap_or_default();
     let c = PagesCtx { actor: &actor, today, limits: &limits };
     put_programs(&mut ws, &c);
     let pages_net = ws.ensure_main_network(&c, NetworkKind::Pages);

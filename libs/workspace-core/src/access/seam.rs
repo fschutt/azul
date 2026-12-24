@@ -5,6 +5,7 @@
 
 use crate::{
     access::model::{Place, Ref, Seen},
+    admin_model::Who,
     words::Words,
 };
 
@@ -35,8 +36,8 @@ impl Off {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Take {
     pub place: Place,
-    /// The address of the person.
-    pub person: String,
+    /// The person: a system finds what is theirs by the mail address, when they have one.
+    pub person: Who,
     /// The things that are known to be theirs.
     pub items: Vec<Ref>,
     /// Also everything the place itself says is theirs when the work runs.

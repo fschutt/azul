@@ -33,9 +33,9 @@ fn what_an_admin_assigned_wins_over_what_the_place_says() {
     let entry = Entry { item: item.clone(), person: Some("ben@example.org".into()), made_at: None };
     let mut book = Book::default();
     assert_eq!(book.owner_of(&place, &entry).as_deref(), Some("ben@example.org"));
-    book.assign(&place, item, "anna@example.org", "Laptop", "ben@example.org", 1).unwrap();
-    assert_eq!(book.owner_of(&place, &entry).as_deref(), Some("anna@example.org"));
-    assert_eq!(book.devices_of("ANNA@example.org"), ["Laptop"]);
+    book.assign(&place, item, "person-2", "Laptop", "person-3", 1).unwrap();
+    assert_eq!(book.owner_of(&place, &entry).as_deref(), Some("person-2"));
+    assert_eq!(book.devices_of("person-2"), ["Laptop"]);
     let other = Place::Shell { server: "srv-2".into() };
     assert_eq!(book.owner_of(&other, &entry).as_deref(), Some("ben@example.org"), "a key is assigned per server");
 }

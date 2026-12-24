@@ -159,11 +159,11 @@ pub struct Group {
 pub struct Membership {
     /// The group.
     pub group: Id,
-    /// The person's address.
+    /// The person's id.
     pub person: String,
     /// The role in this group.
     pub role: GroupRole,
-    /// The address of the person who added them.
+    /// The id of the person who added them.
     pub added_by: String,
     /// The day it was added.
     pub added_on: u32,
@@ -236,13 +236,13 @@ pub enum Closure {
 /// One person in a group, for a list on a screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberView {
-    /// The person's address.
+    /// The person's id.
     pub person: String,
     /// The role in the group. A person that is in only through a subgroup is a member.
     pub role: GroupRole,
     /// The day the membership ends.
     pub expires_on: Option<u32>,
-    /// The address of the person who added them. Empty for a person who is in through a subgroup.
+    /// The id of the person who added them. Empty for a person who is in through a subgroup.
     pub added_by: String,
     /// The day it was added.
     pub added_on: u32,
@@ -353,7 +353,7 @@ impl Groups {
     /// The direct membership of `person` in `group`, whatever its end day.
     #[must_use]
     pub fn membership(&self, group: &str, person: &str) -> Option<&Membership> {
-        self.memberships.iter().find(|m| m.group == group && m.person.eq_ignore_ascii_case(person))
+        self.memberships.iter().find(|m| m.group == group && m.person == person)
     }
 
     /// The direct memberships of a group that count on `today`.
@@ -365,7 +365,7 @@ impl Groups {
     /// The direct memberships of a person that count on `today`.
     #[must_use]
     pub fn direct_groups(&self, person: &str, today: u32) -> Vec<&Membership> {
-        self.memberships.iter().filter(|m| m.person.eq_ignore_ascii_case(person) && m.counts_on(today)).collect()
+        self.memberships.iter().filter(|m| m.person == person && m.counts_on(today)).collect()
     }
 
     /// The role `person` has in `group` or in a group above it: the highest. `None`: no role there.
@@ -399,7 +399,7 @@ impl Groups {
 /// Who acts, when, and under which caps. Passed to every command.
 #[derive(Clone, Copy, Debug)]
 pub struct GroupCtx<'a> {
-    /// The address of the person who acts.
+    /// The id of the person who acts, or `account:ID`.
     pub actor: &'a str,
     /// Today, as a day number ([`day_of`]).
     pub today: u32,
@@ -495,7 +495,7 @@ fn allowed(least_group: GroupRole, least_workspace: Role, role: Role, role_over_
 }
 
 impl Workspace {
-    /// The role `actor` acts with: the one of the person with this address, or owner for the account that made the workspace and is none of
+    /// The role `actor` acts with: the one of the person with this id, or owner for the account that made the workspace and is none of
     /// the people (`account:ID`, [`Workspace::known_as`]). Nobody else has a role.
     #[must_use]
     pub fn acting_role(&self, actor: &str) -> Option<Role> {
@@ -505,10 +505,22 @@ impl Workspace {
         self.person(actor).map(|person| person.role)
     }
 
-    /// The person with this address.
+    /// The person with this id, or with this mail address: no id looks like an address.
     #[must_use]
-    pub fn person(&self, address: &str) -> Option<&Person> {
-        self.people.iter().find(|p| p.address().eq_ignore_ascii_case(address.trim()))
+    pub fn person(&self, named: &str) -> Option<&Person> {
+        self.people.iter().find(|p| p.is(named))
+    }
+
+    /// The person a job or an invitation is about, when they are in the list: by the id, else whoever has the mail address now.
+    #[must_use]
+    pub fn person_who(&self, who: &crate::admin_model::Who) -> Option<&Person> {
+        self.person(&who.id).or_else(|| self.person(who.address.as_deref()?))
+    }
+
+    /// The id of the person `named` by an id or a mail address; a name that is nobody's stays as it is, in lower case.
+    #[must_use]
+    pub fn key_of(&self, named: &str) -> String {
+        self.person(named).map_or_else(|| named.to_ascii_lowercase(), |person| person.id.clone())
     }
 
     /// Whether `c.actor` may do `action` on `target` (the group acted on, or the group a new group
@@ -521,7 +533,7 @@ impl Workspace {
     pub fn can(&self, c: &GroupCtx<'_>, action: GroupAction, target: Option<&str>) -> Outcome<()> {
         let role = self.acting_role(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
         let (least_group, least_workspace) = action.least();
-        let over = target.and_then(|t| self.groups.role_over(t, c.actor.trim(), c.today));
+        let over = target.and_then(|t| self.groups.role_over(t, &self.key_of(c.actor), c.today));
         if allowed(least_group, least_workspace, role, over) {
             Ok(())
         } else {
@@ -545,7 +557,7 @@ impl Workspace {
                 .people
                 .iter()
                 .filter(|p| p.role != Role::Guest)
-                .map(|p| MemberView { person: p.address(), role: GroupRole::Member, expires_on: None, added_by: String::new(), added_on: 0, via: None })
+                .map(|p| MemberView { person: p.id.clone(), role: GroupRole::Member, expires_on: None, added_by: String::new(), added_on: 0, via: None })
                 .collect();
         }
         let mut out: Vec<MemberView> = self
@@ -560,7 +572,7 @@ impl Workspace {
                 for m in self.groups.direct_members(&below.id, today) {
                     // a member of a group below counts here only when its membership goes up
                     let climbs = self.person(&m.person).is_some_and(|p| self.membership_climbs(p));
-                    if climbs && !out.iter().any(|v| v.person.eq_ignore_ascii_case(&m.person)) {
+                    if climbs && !out.iter().any(|v| v.person == m.person) {
                         out.push(MemberView { person: m.person.clone(), role: GroupRole::Member, expires_on: m.expires_on, added_by: String::new(), added_on: 0, via: Some(below.id.clone()) });
                     }
                 }
@@ -581,9 +593,8 @@ impl Workspace {
     #[must_use]
     pub fn groups_of(&self, person: &str, closure: Closure, today: u32) -> Vec<GroupOfPerson> {
         let Some(found) = self.person(person) else { return Vec::new() };
-        let address = found.address();
         let mut out: Vec<GroupOfPerson> =
-            self.groups.direct_groups(&address, today).into_iter().filter(|m| self.groups.get(&m.group).is_some()).map(|m| GroupOfPerson { group: m.group.clone(), role: m.role, via: None }).collect();
+            self.groups.direct_groups(&found.id, today).into_iter().filter(|m| self.groups.get(&m.group).is_some()).map(|m| GroupOfPerson { group: m.group.clone(), role: m.role, via: None }).collect();
         if closure == Closure::Effective {
             let direct: Vec<Id> = if self.membership_climbs(found) { out.iter().map(|g| g.group.clone()).collect() } else { Vec::new() };
             for start in direct {
@@ -626,7 +637,7 @@ impl Workspace {
     /// workspace and admin of a group is a "group admin" in the directory.
     #[must_use]
     pub fn administers(&self, person: &str, today: u32) -> Vec<Id> {
-        self.groups.direct_groups(person, today).into_iter().filter(|m| m.role >= GroupRole::Admin).map(|m| m.group.clone()).collect()
+        self.groups.direct_groups(&self.key_of(person), today).into_iter().filter(|m| m.role >= GroupRole::Admin).map(|m| m.group.clone()).collect()
     }
 
     /// Repairs the groups after a load, and says what was repaired. It makes sure "everyone" is
@@ -706,14 +717,14 @@ impl Workspace {
             notes.push(Words::new("azworkspace-groups-heal-parent").arg("count", moved));
         }
         // memberships of groups or people that are gone, of "everyone", and repeats
-        let people: Vec<String> = self.people.iter().map(|p| p.address().to_ascii_lowercase()).collect();
+        let people: Vec<String> = self.people.iter().map(|p| p.id.clone()).collect();
         let g = &mut self.groups;
         let before = g.memberships.len();
         let mut kept: Vec<Membership> = Vec::new();
         for m in std::mem::take(&mut g.memberships) {
             let group_ok = g.groups.iter().any(|x| x.id == m.group && x.kind != GroupKind::Everyone);
-            let person_ok = people.contains(&m.person.to_ascii_lowercase());
-            let repeat = kept.iter().any(|k| k.group == m.group && k.person.eq_ignore_ascii_case(&m.person));
+            let person_ok = people.contains(&m.person);
+            let repeat = kept.iter().any(|k| k.group == m.group && k.person == m.person);
             if group_ok && person_ok && !repeat {
                 kept.push(m);
             }

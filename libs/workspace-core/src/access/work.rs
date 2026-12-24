@@ -11,7 +11,7 @@ use crate::{
         plan::{self, Choice, Looks},
         seam::{Off, Take, Taken},
     },
-    admin_model::{Id, Mailbox, Role, Workspace},
+    admin_model::{Id, Mailbox, PersonMail, Role, Who, Workspace},
     groups::{GroupCtx, Membership},
     words::{Outcome, Words},
 };
@@ -100,7 +100,7 @@ impl Book {
 
     /// Adds a job. With nothing to do there is none. Finished jobs make room, open ones never do.
     #[allow(clippy::too_many_arguments)]
-    fn add_job(&mut self, cause: Cause, person: &str, name: &str, admin: bool, successor: Option<String>, by: &str, works: Vec<Work>, now: u64) -> Outcome<Option<Id>> {
+    fn add_job(&mut self, cause: Cause, who: &Who, name: &str, admin: bool, successor: Option<String>, by: &str, works: Vec<Work>, now: u64) -> Outcome<Option<Id>> {
         if works.is_empty() {
             return Ok(None);
         }
@@ -116,8 +116,8 @@ impl Book {
         });
         let id = self.next_job_id();
         let steps = works.into_iter().take(MAX_STEPS).zip(1u32..).map(|(work, id)| Step { id, work, state: StepState::Waiting, tries: 0, more: false }).collect();
-        self.note(now, by, person, Act::Started, None, Vec::new(), Some(plan::cause_words(&cause)));
-        self.jobs.push(Job { id: id.clone(), cause, person: person.to_string(), name: name.to_string(), successor, admin, by: by.to_string(), made_at: now, steps });
+        self.note(now, by, &who.id, Act::Started, None, Vec::new(), Some(plan::cause_words(&cause)));
+        self.jobs.push(Job { id: id.clone(), cause, person: who.id.clone(), address: who.address.clone(), name: name.to_string(), successor, admin, by: by.to_string(), made_at: now, steps });
         Ok(Some(id))
     }
 
@@ -161,7 +161,7 @@ impl Book {
                 }
                 let what = match &step.work {
                     Work::Hand(_) => continue,
-                    Work::Take { place, items, whole } => StartWhat::Take(Take { place: place.clone(), person: job.person.clone(), items: items.clone(), whole: *whole }),
+                    Work::Take { place, items, whole } => StartWhat::Take(Take { place: place.clone(), person: job.who(), items: items.clone(), whole: *whole }),
                     Work::Look { place, .. } => StartWhat::Look { place: place.clone() },
                     Work::Hours { place, hours } => StartWhat::Hours { place: place.clone(), hours: *hours },
                 };
@@ -222,7 +222,7 @@ impl Book {
         }
     }
 
-    fn remember_gone(&mut self, place: &Place, items: Vec<Ref>, person: &str, name: &str, lost: bool) {
+    fn remember_gone(&mut self, place: &Place, items: Vec<Ref>, who: &Who, name: &str, lost: bool) {
         for item in items {
             // a mailbox, the administration and the previews stay where they are, locked or new. The ids of a mail
             // server are used again for new things: only the mark of a kept mailbox tells an old copy.
@@ -235,7 +235,7 @@ impl Book {
             if self.gone.len() >= MAX_GONE {
                 self.gone.remove(0);
             }
-            self.gone.push(Gone { place: place.clone(), item, person: person.to_string(), name: name.to_string(), lost });
+            self.gone.push(Gone { place: place.clone(), item, person: who.id.clone(), address: who.address.clone(), name: name.to_string(), lost });
         }
     }
 
@@ -244,7 +244,7 @@ impl Book {
     /// missed it.
     pub fn finish(&mut self, job: &str, step: u32, came: Came, now: u64) {
         let Some(found) = self.jobs.iter().find(|j| j.id == job) else { return };
-        let (by, person, name, lost) = (found.by.clone(), found.person.clone(), found.name.clone(), matches!(found.cause, Cause::Device(_)));
+        let (by, person, name, lost) = (found.by.clone(), found.who(), found.name.clone(), matches!(found.cause, Cause::Device(_)));
         let Some(entry) = self.step_mut(job, step) else { return };
         if entry.state != StepState::Running {
             return;
@@ -282,14 +282,14 @@ impl Book {
             None if more => entry.state = StepState::Waiting,
             None => {
                 entry.state = StepState::Done { at: now, proven: true };
-                self.note(now, &by, &person, Act::TakenAway, place.clone(), gone.clone(), None);
+                self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), None);
             }
             Some((why, next_at, hand)) => {
                 let new = !matches!(&entry.state, StepState::Open { why: old, .. } if *old == why);
                 entry.state = StepState::Open { why: why.clone(), next_at, hand };
                 // a server that is off for a week is one entry, not two hundred
                 if first_time || (new && next_at == 0) || !gone.is_empty() {
-                    self.note(now, &by, &person, Act::StillOpen, place.clone(), gone.clone(), Some(why));
+                    self.note(now, &by, &person.id, Act::StillOpen, place.clone(), gone.clone(), Some(why));
                 }
             }
         }
@@ -297,7 +297,7 @@ impl Book {
             for (address, mark) in marks {
                 if let Some(kept) = self.kept.iter_mut().find(|k| same(&k.address, &address)) {
                     kept.mark = mark;
-                    if same(&address, &person) {
+                    if person.is(&address) {
                         kept.with = gone.iter().filter(|g| matches!(g.kind, RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp)).take(MAX_WITH).cloned().collect();
                     }
                 }
@@ -357,7 +357,7 @@ impl Book {
         let (device, _) = crate::limits::cap_text(device.trim(), 60, "azworkspace-limit-name");
         self.note(now, by, person, Act::Assigned, Some(place.clone()), vec![item.clone()], None);
         self.holdings.push(Holding { person: person.to_string(), place: place.clone(), item: item.clone(), device });
-        if let Some(job) = self.jobs.iter_mut().rev().find(|j| j.cause == Cause::Removed && same(&j.person, person)) {
+        if let Some(job) = self.jobs.iter_mut().rev().find(|j| j.cause == Cause::Removed && j.person == person) {
             // a mailbox is locked and not deleted: the successor gets it
             if let (RefKind::Mailbox, Place::Mail { server }, Some(to)) = (item.kind, place, job.successor.clone()) {
                 if !self.kept.iter().any(|k| same(&k.address, &item.id)) {
@@ -374,20 +374,20 @@ impl Book {
     /// here (`known`), or when it is a machine: those are known by a name that another one may have now.
     /// Things of a person who should have access here again are left alone and forgotten. Returns
     /// whether something came back.
-    pub fn recheck(&mut self, ws_wants: &dyn Fn(&str, &Place) -> bool, known: &dyn Fn(&str) -> bool, place: &Place, seen: &Seen, now: u64) -> bool {
-        let mut back: Vec<(String, String, Vec<Ref>)> = Vec::new();
+    pub fn recheck(&mut self, ws_wants: &dyn Fn(&Who, &Place) -> bool, known: &dyn Fn(&Who) -> bool, place: &Place, seen: &Seen, now: u64) -> bool {
+        let mut back: Vec<(Who, String, Vec<Ref>)> = Vec::new();
         let mut forget: Vec<Ref> = Vec::new();
         for gone in self.gone.iter().filter(|g| g.place == *place) {
             let Some(entry) = seen.entries.iter().find(|e| e.item.same(&gone.item)) else { continue };
             // assigned to somebody else since, or the person may be here again
             let owner = self.owner_of(place, entry).unwrap_or_else(|| gone.person.clone());
-            if !same(&owner, &gone.person) || (!gone.lost && ws_wants(&gone.person, place)) {
+            if !gone.who().is(&owner) || (!gone.lost && ws_wants(&gone.who(), place)) {
                 forget.push(gone.item.clone());
                 continue;
             }
-            match back.iter_mut().find(|(p, _, _)| same(p, &gone.person)) {
+            match back.iter_mut().find(|(p, _, _)| p.id == gone.person) {
                 Some((_, _, items)) => items.push(gone.item.clone()),
-                None => back.push((gone.person.clone(), gone.name.clone(), vec![gone.item.clone()])),
+                None => back.push((gone.who(), gone.name.clone(), vec![gone.item.clone()])),
             }
         }
         for kept in &self.kept {
@@ -396,18 +396,18 @@ impl Book {
             // not locked yet: the step of the lock says so itself
             if !kept.mark.is_empty() && entry.item.label != kept.mark {
                 // the whole server is the old copy: what went with the mailbox is back too, under its old ids
-                back.push((kept.address.clone(), kept.name.clone(), std::iter::once(entry.item.clone()).chain(kept.with.iter().cloned()).collect()));
+                back.push((Who { id: kept.address.clone(), address: Some(kept.address.clone()) }, kept.name.clone(), std::iter::once(entry.item.clone()).chain(kept.with.iter().cloned()).collect()));
             }
         }
         self.gone.retain(|g| !(g.place == *place && forget.iter().any(|f| f.same(&g.item))));
         let mut opened = false;
         for (person, name, items) in back {
             // a job that works on it now is enough
-            let busy = self.jobs.iter().filter(|j| same(&j.person, &person)).flat_map(|j| &j.steps).any(|s| !s.is_done() && matches!(&s.work, Work::Take { place: p, .. } | Work::Hand(Hand::Back { place: p, .. }) if p == place));
+            let busy = self.jobs.iter().filter(|j| j.person == person.id).flat_map(|j| &j.steps).any(|s| !s.is_done() && matches!(&s.work, Work::Take { place: p, .. } | Work::Hand(Hand::Back { place: p, .. }) if p == place));
             if busy {
                 continue;
             }
-            self.note(now, "", &person, Act::CameBack, Some(place.clone()), items.clone(), None);
+            self.note(now, "", &person.id, Act::CameBack, Some(place.clone()), items.clone(), None);
             let ask = known(&person) || *place == Place::Mesh;
             let works = vec![if ask { Work::Hand(Hand::Back { place: place.clone(), items }) } else { Work::Take { place: place.clone(), items, whole: true } }];
             opened |= matches!(self.add_job(Cause::CameBack, &person, &name, false, None, "", works, now), Ok(Some(_)));
@@ -432,7 +432,7 @@ impl Book {
     pub fn is_locking(&self, address: &str) -> bool {
         self.jobs.iter().any(|j| {
             j.steps.iter().filter(|s| !s.is_done()).any(|s| match &s.work {
-                Work::Take { place: Place::Mail { .. }, items, .. } | Work::Look { place: Place::Mail { .. }, items } => same(&j.person, address) || items.iter().any(|i| i.kind == RefKind::Mailbox && same(&i.id, address)),
+                Work::Take { place: Place::Mail { .. }, items, .. } | Work::Look { place: Place::Mail { .. }, items } => j.who().is(address) || items.iter().any(|i| i.kind == RefKind::Mailbox && same(&i.id, address)),
                 _ => false,
             })
         })
@@ -476,7 +476,8 @@ fn add_items(job: &mut Job, place: &Place, new: Vec<Ref>) {
 /// What the sheet of a removal says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Removal {
-    pub address: String,
+    /// The id of the person.
+    pub person: String,
     /// Who gets the mailbox and the groups.
     pub successor: Option<String>,
     pub choice: Choice,
@@ -488,13 +489,13 @@ impl Workspace {
     /// # Errors
     ///
     /// The person is unknown, the last owner or admin, or the actor.
-    pub fn check_removal(&self, c: &GroupCtx<'_>, address: &str) -> Outcome<()> {
-        let person = self.person(address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+    pub fn check_removal(&self, c: &GroupCtx<'_>, person: &str) -> Outcome<()> {
+        let person = self.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
         // the account that made the workspace and has no entry among the people is an owner
-        if self.maker.is_none() && !self.people.iter().any(|p| p.role >= Role::Admin && !same(&p.address(), &person.address())) {
+        if self.maker.is_none() && !self.people.iter().any(|p| p.role >= Role::Admin && p.id != person.id) {
             return Err(Words::new("azworkspace-access-last-admin"));
         }
-        if same(&person.address(), c.actor) {
+        if person.is(c.actor) {
             return Err(Words::new("azworkspace-access-not-yourself"));
         }
         if person.role == Role::Owner && self.acting_role(c.actor) != Some(Role::Owner) {
@@ -523,9 +524,10 @@ impl Workspace {
     #[must_use]
     pub fn address_held(&self, address: &str) -> Option<Words> {
         if let Some(kept) = self.access.kept(address) {
-            return Some(Words::new("azworkspace-access-address-kept").arg("address", &kept.address).arg("name", &kept.successor));
+            let name = self.person(&kept.successor).map_or(kept.successor.as_str(), |person| person.name.as_str());
+            return Some(Words::new("azworkspace-access-address-kept").arg("address", &kept.address).arg("name", name));
         }
-        let leaving = self.access.jobs.iter().any(|j| j.cause != Cause::Changed && same(&j.person, address) && j.steps.iter().any(|s| !s.is_done() && matches!(s.work, Work::Take { .. } | Work::Look { .. })));
+        let leaving = self.access.jobs.iter().any(|j| j.cause != Cause::Changed && j.who().is(address) && j.steps.iter().any(|s| !s.is_done() && matches!(s.work, Work::Take { .. } | Work::Look { .. })));
         ((leaving || self.access.is_locking(address)) && self.person(address).is_none()).then(|| Words::new("azworkspace-access-address-leaving").arg("address", address))
     }
 
@@ -538,34 +540,35 @@ impl Workspace {
     /// none is named (`azworkspace-access-successor-needed`), or the one named cannot be
     /// (`azworkspace-access-successor-wrong`).
     pub fn remove_with_access(&mut self, c: &GroupCtx<'_>, removal: &Removal, looks: &Looks, places: &[Place], now: u64) -> Outcome<Option<Id>> {
-        self.check_removal(c, &removal.address)?;
-        let person = self.person(&removal.address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", &removal.address))?.clone();
-        let address = person.address();
+        self.check_removal(c, &removal.person)?;
+        let person = self.person(&removal.person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", &removal.person))?.clone();
+        let who = person.who();
         let successor = match &removal.successor {
             Some(named) => {
-                let fine = plan::successors(self, &address).into_iter().find(|p| same(&p.address(), named)).map(crate::admin_model::Person::address);
+                let fine = plan::successors(self, &person.id).into_iter().find(|p| p.is(named)).map(|p| p.id.clone());
                 Some(fine.ok_or_else(|| Words::new("azworkspace-access-successor-wrong"))?)
             }
-            None if plan::needs_successor(self, &address, c.today) => return Err(Words::new("azworkspace-access-successor-needed")),
+            None if plan::needs_successor(self, &person.id, c.today) => return Err(Words::new("azworkspace-access-successor-needed")),
             None => None,
         };
-        let made = plan::plan_removal(self, &self.access, looks, places, &address, &removal.choice, now)?;
+        let made = plan::plan_removal(self, &self.access, looks, places, &person.id, &removal.choice, now)?;
         let admin = person.role.allows(crate::admin_model::Action::ManageServers);
         let mut next = self.clone();
-        let handed = next.offboard_person(c, &address)?;
+        let handed = next.offboard_person(c, &person.id)?;
         if let Some(to) = &successor {
             for (group, _) in handed.handed_over.iter().filter(|(_, to)| to.is_none()) {
-                next.groups.memberships.retain(|m| !(m.group == *group && same(&m.person, to)));
-                next.groups.memberships.push(Membership { group: group.clone(), person: to.clone(), role: plan::SUCCESSOR_ROLE, added_by: c.actor.to_string(), added_on: c.today, expires_on: None });
+                next.groups.memberships.retain(|m| !(m.group == *group && m.person == *to));
+                next.groups.memberships.push(Membership { group: group.clone(), person: to.clone(), role: plan::SUCCESSOR_ROLE, added_by: self.person(c.actor).map(|actor| actor.id.clone()).unwrap_or_default(), added_on: c.today, expires_on: None });
             }
         }
-        if let (Some(to), true, Some(server)) = (&successor, person.mailbox != Mailbox::No, plan::mail_server(self, &person.domain)) {
+        let mailbox = person.mail.as_ref().filter(|mail| mail.mailbox != Mailbox::No);
+        if let (Some(to), Some(address), Some(server)) = (&successor, mailbox.and_then(PersonMail::address), mailbox.and_then(|mail| plan::mail_server(self, mail.domain.name()?))) {
             next.access.kept.retain(|k| !same(&k.address, &address));
-            next.access.kept.push(Kept { address: address.clone(), name: person.name.clone(), server, successor: to.clone(), since: now, mark: String::new(), with: Vec::new() });
+            next.access.kept.push(Kept { address, name: person.name.clone(), server, successor: to.clone(), since: now, mark: String::new(), with: Vec::new() });
         }
         // the mailboxes they took care of go on to the successor, with a new lock
         for server in self.servers.iter().map(|s| s.id.clone()) {
-            for shared in plan::cared_for(&self.access, &address, &server) {
+            for shared in plan::cared_for(&self.access, &who, &server) {
                 let Some(to) = &successor else { continue };
                 let before = next.access.kept.iter().position(|k| same(&k.address, &shared.id)).map(|at| next.access.kept.remove(at));
                 let name = before.map_or_else(|| shared.id.clone(), |k| k.name);
@@ -573,12 +576,12 @@ impl Workspace {
             }
         }
         for (place, entry) in made.foreign.iter().filter(|(_, e)| removal.choice.spare.iter().any(|s| s.same(&e.item))) {
-            next.access.note(now, c.actor, &address, Act::Spared, Some(place.clone()), vec![entry.item.clone()], None);
+            next.access.note(now, c.actor, &who.id, Act::Spared, Some(place.clone()), vec![entry.item.clone()], None);
         }
         if let Some(account) = &person.account {
-            next.access.leave_account(LeftAccount { account: account.clone(), address: address.clone(), name: person.name.clone() });
+            next.access.leave_account(LeftAccount { account: account.clone(), person: person.id.clone(), name: person.name.clone() });
         }
-        let id = next.access.add_job(Cause::Removed, &address, &person.name, admin, successor, c.actor, made.steps, now)?;
+        let id = next.access.add_job(Cause::Removed, &who, &person.name, admin, successor, c.actor, made.steps, now)?;
         *self = next;
         Ok(id)
     }
@@ -588,8 +591,8 @@ impl Workspace {
     /// # Errors
     ///
     /// Nothing is known to be on the device (`azworkspace-access-device-empty`).
-    pub fn lose_device(&mut self, c: &GroupCtx<'_>, address: &str, device: &str, now: u64) -> Outcome<Option<Id>> {
-        self.lose_device_at(c, address, device, plan::Sites { looks: &Looks::default(), places: &[], choice: &plan::Choice::default() }, now)
+    pub fn lose_device(&mut self, c: &GroupCtx<'_>, person: &str, device: &str, now: u64) -> Outcome<Option<Id>> {
+        self.lose_device_at(c, person, device, plan::Sites { looks: &Looks::default(), places: &[], choice: &plan::Choice::default() }, now)
     }
 
     /// [`Workspace::lose_device`] with the deploy keys that the person made: the ones that were not spared get a new key in their place.
@@ -597,17 +600,17 @@ impl Workspace {
     /// # Errors
     ///
     /// As [`Workspace::lose_device`].
-    pub fn lose_device_at(&mut self, c: &GroupCtx<'_>, address: &str, device: &str, sites: plan::Sites<'_>, now: u64) -> Outcome<Option<Id>> {
+    pub fn lose_device_at(&mut self, c: &GroupCtx<'_>, person: &str, device: &str, sites: plan::Sites<'_>, now: u64) -> Outcome<Option<Id>> {
         self.can(c, crate::groups::GroupAction::SetMemberRole, None)?;
-        let person = self.person(address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?.clone();
-        let made = plan::plan_lost(self, &person.address(), device, sites);
+        let person = self.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?.clone();
+        let made = plan::plan_lost(self, &person.id, device, sites);
         if made.steps.is_empty() && made.foreign.is_empty() {
             return Err(Words::new("azworkspace-access-device-empty").arg("device", device));
         }
         for (place, entry) in made.foreign.iter().filter(|(_, e)| sites.choice.spare.iter().any(|s| s.same(&e.item))) {
-            self.access.note(now, c.actor, &person.address(), Act::Spared, Some(place.clone()), vec![entry.item.clone()], None);
+            self.access.note(now, c.actor, &person.id, Act::Spared, Some(place.clone()), vec![entry.item.clone()], None);
         }
-        self.access.add_job(Cause::Device(device.to_string()), &person.address(), &person.name, false, None, c.actor, made.steps, now)
+        self.access.add_job(Cause::Device(device.to_string()), &person.who(), &person.name, false, None, c.actor, made.steps, now)
     }
 
     /// The jobs of a change of a group, a role or a rule: called with the workspace as it was
@@ -622,15 +625,15 @@ impl Workspace {
         let mut hours: Vec<Work> = plan::plan_hours(self, &self.access, looks, today).into_iter().map(|(place, hours)| Work::Hours { place, hours }).collect();
         // one that is on its way already is not started twice
         hours.retain(|w| !self.access.jobs.iter().flat_map(|j| &j.steps).any(|s| !s.is_done() && s.work == *w));
-        made += usize::from(self.access.add_job(Cause::Changed, "", "", false, None, by, hours, now)?.is_some());
+        made += usize::from(self.access.add_job(Cause::Changed, &Who::default(), "", false, None, by, hours, now)?.is_some());
         Ok(made)
     }
 
     fn add_plans(&mut self, before: &Workspace, plans: Vec<(String, plan::Plan)>, by: &str, now: u64) -> Outcome<usize> {
         let mut made = 0;
-        for (address, plan) in plans {
-            let name = before.person(&address).map(|p| p.name.clone()).unwrap_or_default();
-            made += usize::from(self.access.add_job(Cause::Changed, &address, &name, false, None, by, plan.steps, now)?.is_some());
+        for (person, plan) in plans {
+            let (who, name) = before.person(&person).map_or_else(|| (Who { id: person.clone(), address: None }, String::new()), |p| (p.who(), p.name.clone()));
+            made += usize::from(self.access.add_job(Cause::Changed, &who, &name, false, None, by, plan.steps, now)?.is_some());
         }
         Ok(made)
     }
@@ -682,8 +685,8 @@ impl Workspace {
         let Some(found) = self.access.job(job) else { return };
         let Some(entry) = found.steps.iter().find(|s| s.id == step && s.state == StepState::Running) else { return };
         let Work::Look { place, items } = entry.work.clone() else { return };
-        let (by, person, removed) = (found.by.clone(), found.person.clone(), found.cause == Cause::Removed);
-        let leaver = plan::Leaver { address: &person, admin: removed && found.admin };
+        let (by, person, removed) = (found.by.clone(), found.who(), found.cause == Cause::Removed);
+        let leaver = plan::Leaver { who: &person, admin: removed && found.admin };
         let (mut works, foreign) = plan::at_place(self, &self.access, &place, &seen, leaver, &items);
         if !removed {
             // only what is theirs: the rest of the place is not about this change
@@ -713,7 +716,7 @@ impl Workspace {
             }
         }
         if nothing {
-            self.access.note(now, &by, &person, Act::TakenAway, Some(place), Vec::new(), None);
+            self.access.note(now, &by, &person.id, Act::TakenAway, Some(place), Vec::new(), None);
         }
     }
 
@@ -729,7 +732,7 @@ impl Workspace {
             .map(|(place, hours)| Work::Hours { place, hours })
             .filter(|w| !self.access.jobs.iter().flat_map(|j| &j.steps).any(|s| !s.is_done() && s.work == *w))
             .collect();
-        Ok(self.access.add_job(Cause::Changed, "", "", false, None, "", hours, now)?.is_some())
+        Ok(self.access.add_job(Cause::Changed, &Who::default(), "", false, None, "", hours, now)?.is_some())
     }
 
     /// Takes a person away from a place of a group they are not in, after the question.
@@ -738,9 +741,9 @@ impl Workspace {
     ///
     /// There are too many open steps.
     pub fn take_stranger(&mut self, person: &str, place: &Place, looks: &Looks, by: &str, today: u32, now: u64) -> Outcome<Option<Id>> {
-        let works = plan::strangers(self, &self.access, looks, today).into_iter().find(|(p, works)| same(p, person) && works.first().and_then(Work::place) == Some(place)).map(|(_, w)| w).unwrap_or_default();
-        let name = self.person(person).map(|p| p.name.clone()).unwrap_or_default();
-        self.access.add_job(Cause::Changed, person, &name, false, None, by, works, now)
+        let works = plan::strangers(self, &self.access, looks, today).into_iter().find(|(p, works)| p == person && works.first().and_then(Work::place) == Some(place)).map(|(_, w)| w).unwrap_or_default();
+        let (who, name) = self.person(person).map(|p| (p.who(), p.name.clone())).unwrap_or_default();
+        self.access.add_job(Cause::Changed, &who, &name, false, None, by, works, now)
     }
 
     /// The steps to start now ([`Book::next`]). A step of a change whose person may be there again by now (they

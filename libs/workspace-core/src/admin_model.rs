@@ -292,6 +292,19 @@ pub struct Domain {
 /// What stands before the id of an account that is none of the people.
 pub static ACCOUNT: &str = "account:";
 
+/// What the id of a person starts with.
+static PERSON: &str = "person";
+
+/// Whether `text` can stand before the `@` of an address.
+fn is_local_part(text: &str, limits: &Limits) -> bool {
+    !text.is_empty()
+        && text.chars().count() <= limits.local_part_chars
+        && !text.starts_with('.')
+        && !text.ends_with('.')
+        && !text.contains("..")
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+}
+
 impl Domain {
     /// A domain of which nothing is decided yet.
     pub(crate) fn named(name: &str) -> Domain {
@@ -351,16 +364,115 @@ pub enum Mailbox {
     Failed(Words),
 }
 
-/// A person of the company.
+/// The domain of a mail address. An address can be written down before there is one ([`crate::half`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "Option<String>", into = "Option<String>")]
+pub enum MailDomain {
+    /// Nobody said which one: the only domain of the workspace is taken by itself, of several a person picks one.
+    NotChosen,
+    /// This one. It need not be in the list of the workspace: then the address waits for it.
+    Of(String),
+}
+
+impl MailDomain {
+    /// The name, once there is one.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            MailDomain::NotChosen => None,
+            MailDomain::Of(name) => Some(name),
+        }
+    }
+
+    /// What somebody typed as an address, taken apart: `anna` has no domain yet, `anna@example.org` names it.
+    #[must_use]
+    pub fn typed(text: &str) -> (&str, MailDomain) {
+        match text.trim().split_once('@') {
+            Some((local, domain)) => (local, MailDomain::from(domain)),
+            None => (text.trim(), MailDomain::NotChosen),
+        }
+    }
+}
+
+impl From<Option<String>> for MailDomain {
+    fn from(name: Option<String>) -> MailDomain {
+        name.map_or(MailDomain::NotChosen, |name| MailDomain::from(name.as_str()))
+    }
+}
+
+impl From<MailDomain> for Option<String> {
+    fn from(domain: MailDomain) -> Option<String> {
+        domain.name().map(str::to_string)
+    }
+}
+
+/// The text of a field: an empty one names none.
+impl From<&str> for MailDomain {
+    fn from(name: &str) -> MailDomain {
+        if name.trim().is_empty() { MailDomain::NotChosen } else { MailDomain::Of(name.trim().to_string()) }
+    }
+}
+
+impl From<&String> for MailDomain {
+    fn from(name: &String) -> MailDomain {
+        MailDomain::from(name.as_str())
+    }
+}
+
+/// The mail address a person has, and whether its mailbox is there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Person {
-    pub name: String,
+pub struct PersonMail {
     /// The part of the address before the `@`.
     pub local_part: String,
     /// The domain of the address.
-    pub domain: String,
-    pub role: Role,
+    pub domain: MailDomain,
     pub mailbox: Mailbox,
+}
+
+impl PersonMail {
+    /// `anna@example.org`. `None`: its domain is not chosen yet, and there is no address without one.
+    #[must_use]
+    pub fn address(&self) -> Option<String> {
+        self.domain.name().map(|domain| format!("{}@{domain}", self.local_part))
+    }
+
+    /// Whether the address is at the domain `name`.
+    #[must_use]
+    pub fn is_at(&self, name: &str) -> bool {
+        self.domain.name().is_some_and(|domain| domain.eq_ignore_ascii_case(name))
+    }
+}
+
+/// A person as others name one: this workspace by the id, a mail server or a site by the mail address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    /// [`Person::id`].
+    pub id: Id,
+    /// The mail address, for a person who has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+impl Who {
+    /// Whether `named`, an id or a mail address, is this person.
+    #[must_use]
+    pub fn is(&self, named: &str) -> bool {
+        !named.is_empty() && (self.id == named || self.address.as_deref().is_some_and(|address| address.eq_ignore_ascii_case(named)))
+    }
+}
+
+/// A person of the company: a name, a role, and an account once they have joined. A mail address is a thing they can have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    /// `person-7`: what groups, signed lines, the access book and invitations call this person. It is never given to anybody else, and there is no
+    /// `@` in it: no id is a mail address.
+    #[serde(default)]
+    pub id: Id,
+    pub name: String,
+    pub role: Role,
+    /// `None`: no mail in this workspace.
+    #[serde(flatten)]
+    pub mail: Option<PersonMail>,
     /// The id of the key of this person's account (`crate::account`). `None`: this person has not opened the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -370,10 +482,34 @@ pub struct Person {
 }
 
 impl Person {
-    /// `anna@example.org`.
+    /// The mail address, for a person who has a whole one.
     #[must_use]
-    pub fn address(&self) -> String {
-        format!("{}@{}", self.local_part, self.domain)
+    pub fn address(&self) -> Option<String> {
+        self.mail.as_ref().and_then(PersonMail::address)
+    }
+
+    /// The person as this workspace and the systems outside name them.
+    #[must_use]
+    pub fn who(&self) -> Who {
+        Who { id: self.id.clone(), address: self.address() }
+    }
+
+    /// Whether the mailbox was made.
+    #[must_use]
+    pub fn has_mailbox(&self) -> bool {
+        self.mail.as_ref().is_some_and(|mail| mail.mailbox == Mailbox::Yes)
+    }
+
+    /// Whether there may be a mailbox: it was made, or making it did not end well.
+    #[must_use]
+    pub fn may_have_mailbox(&self) -> bool {
+        self.mail.as_ref().is_some_and(|mail| mail.mailbox != Mailbox::No)
+    }
+
+    /// Whether `named`, an id or a mail address, is this person.
+    #[must_use]
+    pub fn is(&self, named: &str) -> bool {
+        self.who().is(named.trim())
     }
 }
 
@@ -816,13 +952,17 @@ impl Workspace {
         }
     }
 
-    /// Takes a server away. The domains that used it as their mail server lose it.
+    /// Takes a server away. The domains that used it as their mail server lose it, and the DNS records that named it; the mailboxes that were
+    /// made on it are to be made again where the mail goes next.
     pub fn remove_server(&mut self, id: &str) -> bool {
         let before = self.servers.len();
         self.servers.retain(|s| s.id != id);
-        for domain in &mut self.domains {
-            if domain.mail_server.as_deref() == Some(id) {
-                domain.mail_server = None;
+        for domain in self.domains.iter_mut().filter(|domain| domain.mail_server.as_deref() == Some(id)) {
+            (domain.mail_server, domain.checked_at) = (None, 0);
+            domain.dkim.clear();
+            domain.records.clear();
+            for mail in self.people.iter_mut().filter_map(|person| person.mail.as_mut()).filter(|mail| mail.is_at(&domain.name)) {
+                mail.mailbox = Mailbox::No;
             }
         }
         if self.onboarding.server.as_deref() == Some(id) {
@@ -853,17 +993,14 @@ impl Workspace {
         Ok(Added { id: name, notes: Vec::new() })
     }
 
-    /// Takes a domain out of the list. Nothing changes at its registrar and in its DNS.
+    /// Takes a domain out of the list. Nothing changes at its registrar and in its DNS. Whoever has an address there keeps it, and the address
+    /// waits for the domain ([`crate::half`]).
     ///
     /// # Errors
     ///
-    /// The domain is not there, or people have their address there (`azworkspace-model-domain-people`).
+    /// The domain is not there.
     pub fn remove_domain(&mut self, name: &str) -> Outcome<()> {
         let at = self.domains.iter().position(|d| d.name.eq_ignore_ascii_case(name)).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", name))?;
-        let people = self.people.iter().filter(|p| p.domain.eq_ignore_ascii_case(name)).count();
-        if people > 0 {
-            return Err(Words::new("azworkspace-model-domain-people").arg("name", name).arg("count", people));
-        }
         self.domains.remove(at);
         if self.onboarding.domain.eq_ignore_ascii_case(name) {
             self.onboarding.domain.clear();
@@ -922,46 +1059,86 @@ impl Workspace {
         true
     }
 
-    /// Adds a person (and so a mailbox to be made).
+    /// Adds a person: a name and a role. Two people may have the same name.
     ///
     /// # Errors
     ///
-    /// The part before the `@` is empty, too long or has characters an address does not,
-    /// the domain is not one of the workspace's, the address is taken
-    /// (`azworkspace-model-person-exists`), or there are too many (`azworkspace-limit-people`).
-    pub fn add_person(&mut self, name: &str, local_part: &str, domain: &str, role: Role, limits: &Limits) -> Outcome<Added> {
+    /// There is no name (`azworkspace-model-person-name`), or there are too many people (`azworkspace-limit-people`).
+    pub fn add_person(&mut self, name: &str, role: Role, limits: &Limits) -> Outcome<Added> {
         if self.people.len() >= limits.users {
             return Err(Words::new(key_for_limit("people")).arg("max", limits.users));
         }
+        let (name, cut) = cap_text(name.trim(), limits.name_chars, "azworkspace-limit-name");
+        if name.is_empty() {
+            return Err(Words::new("azworkspace-model-person-name"));
+        }
+        let id = self.next_id(PERSON);
+        self.people.push(Person { id: id.clone(), name, role, mail: None, account: None, member: None });
+        Ok(Added { id, notes: cut.into_iter().collect() })
+    }
+
+    /// Adds a person who has a mail address from the start (and so a mailbox to be made). Without a name the address says one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Workspace::add_person`] and [`Workspace::give_mail`]; nothing is added then.
+    pub fn add_person_with_mail(&mut self, name: &str, local_part: &str, domain: impl Into<MailDomain>, role: Role, limits: &Limits) -> Outcome<Added> {
+        let mail = self.free_mail(None, local_part, domain, limits)?;
+        let name = if name.trim().is_empty() { mail.local_part.as_str() } else { name };
+        let added = self.add_person(name, role, limits)?;
+        if let Some(person) = self.people.last_mut() {
+            person.mail = Some(mail);
+        }
+        Ok(added)
+    }
+
+    /// Gives a person a mail address, or another one as long as no mailbox was made for the first. The mailbox is still to be made. The domain
+    /// may be missing, or not be in the list yet: the address waits for it ([`crate::half`]).
+    ///
+    /// # Errors
+    ///
+    /// The part before the `@` is empty, too long or has characters an address does not, the domain is no name of a domain, the address
+    /// is taken (`azworkspace-model-person-exists`) or not free yet ([`Workspace::address_held`]), the person has a mailbox
+    /// (`azworkspace-model-has-mailbox`), or there is no such person.
+    pub fn give_mail(&mut self, person: &str, local_part: &str, domain: impl Into<MailDomain>, limits: &Limits) -> Outcome<()> {
+        let at = self.at(person)?;
+        if self.people[at].has_mailbox() {
+            return Err(Words::new("azworkspace-model-has-mailbox").arg("name", &self.people[at].name));
+        }
+        let mail = self.free_mail(Some(at), local_part, domain, limits)?;
+        self.people[at].mail = Some(mail);
+        Ok(())
+    }
+
+    /// The address `local_part@domain` for the person at `whose`, when nobody else has it.
+    pub(crate) fn free_mail(&self, whose: Option<usize>, local_part: &str, domain: impl Into<MailDomain>, limits: &Limits) -> Outcome<PersonMail> {
         let local = local_part.trim().to_ascii_lowercase();
-        let fine = !local.is_empty()
-            && local.chars().count() <= limits.local_part_chars
-            && !local.starts_with('.')
-            && !local.ends_with('.')
-            && !local.contains("..")
-            && local.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
-        if !fine {
+        if !is_local_part(&local, limits) {
             return Err(Words::new("azworkspace-model-local-part").arg("max", limits.local_part_chars));
         }
-        let domain = normalize_name(domain, limits)?;
-        if self.domain(&domain).is_none() {
-            return Err(Words::new("azworkspace-model-unknown").arg("what", &domain));
-        }
-        if self.people.iter().any(|p| p.local_part == local && p.domain == domain) {
-            return Err(Words::new("azworkspace-model-person-exists").arg("address", format!("{local}@{domain}")));
+        let domain = match domain.into() {
+            MailDomain::NotChosen => MailDomain::NotChosen,
+            MailDomain::Of(name) => {
+                let name = normalize_name(&name, limits)?;
+                if !name.contains('.') {
+                    return Err(Words::new("azworkspace-dc-no-zone").arg("name", &name));
+                }
+                MailDomain::Of(name)
+            }
+        };
+        let mail = PersonMail { local_part: local, domain, mailbox: Mailbox::No };
+        // two people who wait for a domain with the same first part have no address in common yet
+        let Some(address) = mail.address() else { return Ok(mail) };
+        if self.people.iter().enumerate().any(|(at, person)| Some(at) != whose && person.who().is(&address)) {
+            return Err(Words::new("azworkspace-model-person-exists").arg("address", address));
         }
         // the mail of the person who had the address must not go to another one
-        if let Some(words) = self.address_held(&format!("{local}@{domain}")) {
-            return Err(words);
-        }
-        let mut notes = Vec::new();
-        let (name, cut) = cap_text(name.trim(), limits.name_chars, "azworkspace-limit-name");
-        notes.extend(cut);
-        let name = if name.is_empty() { local.clone() } else { name };
-        let person = Person { name, local_part: local, domain, role, mailbox: Mailbox::No, account: None, member: None };
-        let id = person.address();
-        self.people.push(person);
-        Ok(Added { id, notes })
+        self.address_held(&address).map_or(Ok(mail), Err)
+    }
+
+    /// Where the person `named` (by the id or by the mail address) is in the list.
+    fn at(&self, named: &str) -> Outcome<usize> {
+        self.people.iter().position(|person| person.is(named)).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", named))
     }
 
     /// Changes a person's role.
@@ -970,8 +1147,8 @@ impl Workspace {
     ///
     /// No such person, or the change would leave no owner (`azworkspace-model-last-owner`), or none who can open the workspace
     /// (`azworkspace-model-last-owner-account`).
-    pub fn set_role(&mut self, address: &str, role: Role) -> Outcome<()> {
-        let at = self.may_have_role(address, role)?;
+    pub fn set_role(&mut self, person: &str, role: Role) -> Outcome<()> {
+        let at = self.may_have_role(person, role)?;
         self.people[at].role = role;
         Ok(())
     }
@@ -981,12 +1158,12 @@ impl Workspace {
     /// # Errors
     ///
     /// As [`Workspace::set_role`].
-    pub fn check_role(&self, address: &str, role: Role) -> Outcome<()> {
-        self.may_have_role(address, role).map(|_at| ())
+    pub fn check_role(&self, person: &str, role: Role) -> Outcome<()> {
+        self.may_have_role(person, role).map(|_at| ())
     }
 
-    fn may_have_role(&self, address: &str, role: Role) -> Outcome<usize> {
-        let at = self.people.iter().position(|p| p.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+    fn may_have_role(&self, person: &str, role: Role) -> Outcome<usize> {
+        let at = self.at(person)?;
         if role != Role::Owner {
             self.keeps_an_owner_without(at)?;
         }
@@ -1015,8 +1192,8 @@ impl Workspace {
     /// # Errors
     ///
     /// No such person, or it is the last owner, or the last one who can open the workspace.
-    pub fn remove_person(&mut self, address: &str) -> Outcome<()> {
-        let at = self.people.iter().position(|p| p.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+    pub fn remove_person(&mut self, person: &str) -> Outcome<()> {
+        let at = self.at(person)?;
         self.keeps_an_owner_without(at)?;
         self.people.remove(at);
         Ok(())
@@ -1028,10 +1205,10 @@ impl Workspace {
         Workspace { maker: Some(account.to_string()), ..Workspace::default() }
     }
 
-    /// What the actions and the log call the person with the account `account`: the address, or `account:ID` for one that no person has.
+    /// What the actions and the log call the person with the account `account`: the id, or `account:ID` for one that no person has.
     #[must_use]
     pub fn known_as(&self, account: &str) -> String {
-        self.people.iter().find(|person| person.account.as_deref() == Some(account)).map_or_else(|| format!("{ACCOUNT}{account}"), Person::address)
+        self.people.iter().find(|person| person.account.as_deref() == Some(account)).map_or_else(|| format!("{ACCOUNT}{account}"), |person| person.id.clone())
     }
 
     /// Whether the workspace names an account: the one that made it, or the one of a person. A file of an earlier version names none.
@@ -1055,47 +1232,61 @@ impl Workspace {
         true
     }
 
-    /// The people of whom the one at this computer can be one, when the workspace names no account yet: its owners. Without any owner nobody is
+    /// The people (by id) of whom the one at this computer can be one, when the workspace names no account yet: its owners. Without any owner nobody is
     /// named, and the account is the one that made the workspace.
     #[must_use]
     pub fn owners(&self) -> Vec<String> {
-        self.people.iter().filter(|person| person.role == Role::Owner).map(Person::address).collect()
+        self.people.iter().filter(|person| person.role == Role::Owner).map(|person| person.id.clone()).collect()
     }
 
-    /// The person at this computer said that the workspace of an earlier version is his: `account` is the one of the owner `address`, or, where there
+    /// The person at this computer said that the workspace of an earlier version is his: `account` is the one of the owner `person`, or, where there
     /// is no owner, the one that made the workspace. Once: a workspace that names an account goes to no other one.
     ///
     /// # Errors
     ///
-    /// `azworkspace-own-taken` for a workspace that names an account, `azworkspace-model-unknown` for an address that is no owner's.
-    pub fn own(&mut self, account: &str, address: Option<&str>) -> Outcome<()> {
+    /// `azworkspace-own-taken` for a workspace that names an account, `azworkspace-model-unknown` for somebody who is no owner.
+    pub fn own(&mut self, account: &str, person: Option<&str>) -> Outcome<()> {
         if self.names_an_account() {
             return Err(Words::new("azworkspace-own-taken"));
         }
         let owners = self.owners();
-        match address {
-            Some(address) if owners.iter().any(|owner| owner == address) => {
-                for person in self.people.iter_mut().filter(|person| person.address() == address) {
+        match person {
+            Some(id) if owners.iter().any(|owner| owner == id) => {
+                for person in self.people.iter_mut().filter(|person| person.id == id) {
                     person.account = Some(account.to_string());
                 }
             }
             None if owners.is_empty() => self.maker = Some(account.to_string()),
-            _ => return Err(Words::new("azworkspace-model-unknown").arg("what", address.unwrap_or_default())),
+            _ => return Err(Words::new("azworkspace-model-unknown").arg("what", person.unwrap_or_default())),
         }
         Ok(())
     }
 
-    /// The account that made the workspace gets its own entry among the people: an owner, with this address. Whoever else is added is somebody else and
+    /// The account that made the workspace gets its own entry among the people: an owner with this name. Whoever else is added is somebody else and
     /// gets neither the role nor the account.
     ///
     /// # Errors
     ///
     /// As [`Workspace::add_person`]; `azworkspace-own-taken` when the account has an entry already.
-    pub fn add_maker(&mut self, name: &str, local_part: &str, domain: &str, limits: &Limits) -> Outcome<Added> {
+    pub fn add_maker(&mut self, name: &str, limits: &Limits) -> Outcome<Added> {
         if self.maker.is_none() {
             return Err(Words::new("azworkspace-own-taken"));
         }
-        let added = self.add_person(name, local_part, domain, Role::Member, limits)?;
+        let added = self.add_person(name, Role::Member, limits)?;
+        self.maker_is(&added.id)?;
+        Ok(added)
+    }
+
+    /// [`Workspace::add_maker`] with a mail address from the start.
+    ///
+    /// # Errors
+    ///
+    /// As [`Workspace::add_person_with_mail`]; `azworkspace-own-taken` when the account has an entry already.
+    pub fn add_maker_with_mail(&mut self, name: &str, local_part: &str, domain: impl Into<MailDomain>, limits: &Limits) -> Outcome<Added> {
+        if self.maker.is_none() {
+            return Err(Words::new("azworkspace-own-taken"));
+        }
+        let added = self.add_person_with_mail(name, local_part, domain, Role::Member, limits)?;
         self.maker_is(&added.id)?;
         Ok(added)
     }
@@ -1104,10 +1295,11 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// `azworkspace-model-unknown` for an address that nobody has, `azworkspace-own-taken` when the account has an entry already or the person has an
+    /// `azworkspace-model-unknown` for a person who is not there, `azworkspace-own-taken` when the account has an entry already or the person has an
     /// account of their own.
-    pub fn maker_is(&mut self, address: &str) -> Outcome<()> {
-        let person = self.people.iter_mut().find(|person| person.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+    pub fn maker_is(&mut self, person: &str) -> Outcome<()> {
+        let at = self.at(person)?;
+        let person = &mut self.people[at];
         if person.account.is_some() || person.member.is_some() {
             return Err(Words::new("azworkspace-own-taken"));
         }
@@ -1118,13 +1310,13 @@ impl Workspace {
     }
 
     /// The owner with the account `account` says that this entry is somebody else: the account made the workspace and is its owner without an entry
-    /// again, and the person stays as a member who has no account. The address of the person.
+    /// again, and the person stays as a member who has no account. The id of the person.
     ///
     /// # Errors
     ///
     /// `azworkspace-groups-not-allowed` for an account that is no owner's: it would become one. `azworkspace-people-not-me-shared` in a workspace that
     /// several people have, where the signed list says who somebody is.
-    pub fn not_me(&mut self, account: &str) -> Outcome<String> {
+    pub fn not_me(&mut self, account: &str) -> Outcome<Id> {
         let not_allowed = || Words::new("azworkspace-groups-not-allowed");
         let person = self.people.iter_mut().find(|person| person.account.as_deref() == Some(account)).ok_or_else(not_allowed)?;
         if person.role != Role::Owner || self.maker.is_some() {
@@ -1135,7 +1327,25 @@ impl Workspace {
         }
         person.role = Role::Member;
         self.maker = person.account.take();
-        Ok(person.address())
+        Ok(person.id.clone())
+    }
+
+    /// Gives every person who has none an id, and lets what names them by the mail address name the id. A file of before the ids has such people.
+    fn heal_people(&mut self) {
+        for at in 0..self.people.len() {
+            if !self.people[at].id.is_empty() {
+                continue;
+            }
+            let id = self.next_id(PERSON);
+            self.people[at].id = id;
+            let who = self.people[at].who();
+            let named = self.groups.memberships.iter_mut().flat_map(|one| [&mut one.person, &mut one.added_by]);
+            let held = self.access.holdings.iter_mut().map(|one| &mut one.person);
+            let kept = self.access.kept.iter_mut().map(|one| &mut one.successor);
+            for name in named.chain(held).chain(kept).filter(|name| who.is(name)) {
+                name.clone_from(&who.id);
+            }
+        }
     }
 
     /// Whether the workspace has nothing in it (a first start).
@@ -1248,6 +1458,7 @@ fn read_bytes(bytes: &[u8], path: &Path, limits: &Limits) -> Result<Loaded, Unre
         header.accepted(Kind::File, u8::try_from(FORMAT).unwrap_or(u8::MAX), &[SUITE_PLAIN]).map_err(Unread::Refused)?;
     }
     let mut workspace = serde_json::from_value::<Workspace>(value).map_err(|_| UNREADABLE)?;
+    workspace.heal_people();
     // What was repaired in the groups is said, the first thing only: one notice per load.
     let notice = workspace.heal_groups(limits).into_iter().next();
     // A database a hand-edited file holds twice, with a password or over the cap is dropped.
@@ -1334,9 +1545,9 @@ pub fn sample() -> Workspace {
         }
     }
     for (name, local, role) in [("Anna Example", "anna", Role::Owner), ("Ben Example", "ben", Role::Member)] {
-        if workspace.add_person(name, local, &domain, role, &limits).is_ok() {
-            if let Some(p) = workspace.people.last_mut() {
-                p.mailbox = Mailbox::Yes;
+        if workspace.add_person_with_mail(name, local, &domain, role, &limits).is_ok() {
+            if let Some(mail) = workspace.people.last_mut().and_then(|person| person.mail.as_mut()) {
+                mail.mailbox = Mailbox::Yes;
             }
         }
     }

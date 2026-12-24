@@ -68,7 +68,7 @@ fn the_document_is_the_saved_groups_and_holds_no_secret() {
     assert_eq!(doc.groups, ws.groups);
     assert!(doc.groups.groups.len() > 3 && !doc.groups.memberships.is_empty());
     let text = String::from_utf8(groups_bytes(&doc).expect("bytes")).expect("text");
-    assert!(text.contains("Engineering") && text.contains("clara@example.org"));
+    assert!(text.contains("Engineering") && text.contains("clara@example.org") && doc.people.iter().any(|one| one.name == "Clara Example"));
     assert!(!text.to_ascii_lowercase().contains("secret") && !text.contains("password"));
 }
 
@@ -494,7 +494,7 @@ fn only_an_admin_or_an_owner_of_the_workspace_imports() {
     member
         .people
         .iter_mut()
-        .find(|p| p.address() == BEN)
+        .find(|p| p.is(BEN))
         .expect("Ben")
         .role = Role::Admin;
     member
@@ -516,7 +516,7 @@ fn people_who_are_not_in_this_workspace_are_dropped_from_the_memberships_and_it_
         .groups
         .memberships
         .iter()
-        .all(|m| !m.person.eq_ignore_ascii_case("emil@example.org")));
+        .all(|m| b.person(&m.person).is_some_and(|p| !p.is("emil@example.org"))));
     assert!(
         done.notes
             .iter()
@@ -684,4 +684,23 @@ fn the_groups_are_the_same_in_every_view_after_the_import() {
             "{person}"
         );
     }
+}
+
+/// Another workspace has other people under the same ids.
+#[test]
+fn a_file_of_another_workspace_puts_nobody_into_a_group_who_only_has_the_same_id() {
+    let a = sample_with_groups();
+    let file = file_of(&a, "other-ids");
+    let limits = Limits::default();
+    let mut b = without_groups();
+    let clara = b.key_of("clara@example.org");
+    let dora = b.key_of("dora@example.org");
+    // Clara is somebody else here: no address, another name, the id of before
+    let person = b.people.iter_mut().find(|p| p.id == clara).expect("Clara");
+    (person.mail, person.name) = (None, "Somebody Else".to_string());
+    // Dora has another id here and is known by the address
+    b.people.iter_mut().find(|p| p.id == dora).expect("Dora").id = "person-70".to_string();
+    b.import_groups(&ctx(ANNA, &limits), &file).expect("imported");
+    assert!(b.groups.memberships.iter().all(|m| m.person != clara));
+    assert!(b.groups.memberships.iter().any(|m| m.person == "person-70"));
 }

@@ -3,7 +3,7 @@
 //! key is a run of the same digit, and a day that is fixed, so the pictures do not move.
 
 use crate::{
-    admin_model::{NewServer, Person, Role, ServerRole, Workspace},
+    admin_model::{NewServer, Role, ServerRole, Workspace},
     checks::{Check, Level},
     groups::day_of,
     limits::Limits,
@@ -22,7 +22,7 @@ pub fn sample_with_pages() -> Workspace {
     let limits = Limits::default();
     let seconds = 1_800_000_000;
     let today = day_of(seconds);
-    let actor = ws.people.iter().find(|p| p.role == Role::Owner).map(Person::address).unwrap_or_default();
+    let actor = ws.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).unwrap_or_default();
     let c = PagesCtx { actor: &actor, today, limits: &limits };
     let mut vms = Vec::new();
     for (name, host) in [("Pages VM 1", "198.51.100.31"), ("Pages VM 2", "198.51.100.32"), ("Pages VM 3", "198.51.100.33")] {

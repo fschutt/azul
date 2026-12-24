@@ -19,7 +19,7 @@ fn ctx<'a>(actor: &'a str, limits: &'a Limits) -> crate::groups::GroupCtx<'a> {
 }
 
 fn address(ws: &crate::admin_model::Workspace, local: &str) -> String {
-    ws.people.iter().find(|p| p.local_part == local).map(crate::admin_model::Person::address).expect("a person")
+    ws.person(&format!("{local}@example.org")).map(|p| p.id.clone()).expect("a person")
 }
 
 fn group(ws: &crate::admin_model::Workspace, name: &str) -> String {
@@ -151,7 +151,7 @@ fn only_an_owner_turns_the_switch_and_nothing_changes_when_it_is_refused() {
     assert_eq!(ws.groups.rev, rev);
     // an admin of the workspace is not an owner
     let ben = address(&ws, "ben");
-    if let Some(person) = ws.people.iter_mut().find(|p| p.local_part == "ben") {
+    if let Some(person) = ws.people.iter_mut().find(|p| p.id == ben) {
         person.role = Role::Admin;
     }
     assert_eq!(error(ws.set_guest_membership_goes_up(&ctx(&ben, &limits), false)).key, "azworkspace-groups-not-allowed");

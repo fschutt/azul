@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 fn event(seq: u64) -> Event {
-    Event { seq, at: 100 + seq, by: "anna@example.org".into(), person: "ben@example.org".into(), act: Act::TakenAway, place: Some(Place::Mesh), items: vec![], why: None }
+    Event { seq, at: 100 + seq, by: "person-2".into(), person: "person-3".into(), act: Act::TakenAway, place: Some(Place::Mesh), items: vec![], why: None }
 }
 
 #[test]
@@ -23,7 +23,7 @@ fn a_changed_line_and_a_line_taken_out_show() {
     append(dir.path(), &[event(1), event(2), event(3)]).unwrap();
     let path = dir.path().join(FILE);
     let whole = fs::read_to_string(&path).unwrap();
-    fs::write(&path, whole.replacen("ben@", "dora@", 1)).unwrap();
+    fs::write(&path, whole.replacen("person-3", "person-5", 1)).unwrap();
     assert_eq!(check(dir.path()).unwrap().broken_at, Some(1));
     let without: String = whole.lines().enumerate().filter(|(i, _)| *i != 1).map(|(_, l)| format!("{l}\n")).collect();
     fs::write(&path, &without).unwrap();

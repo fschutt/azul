@@ -41,7 +41,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    admin_model::{ConnectPath, Domain, Id, Mailbox, Person, Role, Server, ServerRole, Workspace},
+    admin_model::{ConnectPath, Domain, Id, MailDomain, Mailbox, Person, PersonMail, Role, Server, ServerRole, Workspace},
     dns_records::{DkimKey, DmarcPolicy},
     group_policy::Policy,
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, Groups, Membership, EVERYONE_ID},
@@ -72,12 +72,12 @@ const MOST_REFUSED: usize = 100;
 pub enum Kind {
     /// The name of the workspace. One, with an empty id.
     About,
-    /// By address.
+    /// By the id of the person.
     Person,
     /// The rules for all groups. One, with an empty id.
     GroupRules,
     Group,
-    /// `GROUP|ADDRESS`.
+    /// `GROUP|PERSON`.
     Membership,
     Server,
     /// By name.
@@ -177,13 +177,32 @@ mod held_entries {
 
 // ---- the form of what is shared: what only one computer knows is not in it ----
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct SharedMail {
+    local_part: String,
+    /// `null` while the address waits for a domain.
+    domain: MailDomain,
+    /// The mailbox was made.
+    is_made: bool,
+}
+
+impl SharedMail {
+    fn of(mail: &PersonMail) -> SharedMail {
+        SharedMail { local_part: mail.local_part.clone(), domain: mail.domain.clone(), is_made: mail.mailbox == Mailbox::Yes }
+    }
+
+    /// The whole address, once it has a domain. Two people who wait for one with the same first part have no address in common.
+    fn address(&self) -> Option<String> {
+        self.domain.name().map(|domain| format!("{}@{domain}", self.local_part).to_ascii_lowercase())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct SharedPerson {
     name: String,
-    local_part: String,
-    domain: String,
     role: Role,
-    mailbox: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail: Option<SharedMail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,15 +275,13 @@ pub fn shared(workspace: &Workspace) -> BTreeMap<Key, Value> {
     for person in &workspace.people {
         let shared = SharedPerson {
             name: person.name.clone(),
-            local_part: person.local_part.clone(),
-            domain: person.domain.clone(),
             role: person.role,
-            mailbox: person.mailbox == Mailbox::Yes,
+            mail: person.mail.as_ref().map(SharedMail::of),
             // it is his to say, and only a member says something
             account: person.member.as_ref().and(person.account.clone()),
             member: person.member.clone(),
         };
-        put(Kind::Person, person.address(), value_of(&shared));
+        put(Kind::Person, person.id.clone(), value_of(&shared));
     }
     let groups = &workspace.groups;
     put(Kind::GroupRules, String::new(), value_of(&SharedRules { policy: groups.account_policy.clone(), guest_membership_goes_up: groups.guest_membership_goes_up }));
@@ -501,19 +518,19 @@ impl Team {
     }
 
     fn people(&self) -> impl Iterator<Item = (&str, SharedPerson)> {
-        self.entries.range((Kind::Person, String::new())..(Kind::GroupRules, String::new())).filter_map(|((_, address), held)| Some((address.as_str(), read(&held.value)?)))
+        self.entries.range((Kind::Person, String::new())..(Kind::GroupRules, String::new())).filter_map(|((_, id), held)| Some((id.as_str(), read(&held.value)?)))
     }
 
-    /// The people who came in: the address, the role and the member id of each.
+    /// The people who came in: the id, the role and the member id of each.
     #[must_use]
     pub fn members(&self) -> Vec<(String, Role, String)> {
-        self.people().filter_map(|(address, person)| Some((address.to_string(), person.role, person.member?))).collect()
+        self.people().filter_map(|(id, person)| Some((id.to_string(), person.role, person.member?))).collect()
     }
 
     /// Whether the list has this person, and nobody came in as this one yet.
     #[must_use]
-    pub fn expects(&self, address: &str) -> bool {
-        self.people().any(|(one, person)| one == address && person.member.is_none())
+    pub fn expects(&self, person: &str) -> bool {
+        self.people().any(|(id, one)| id == person && one.member.is_none())
     }
 
     /// Whether the list had this member and took him out. Whom it never had it may only not have yet: a computer that is new can be shown a list without
@@ -523,10 +540,10 @@ impl Team {
         self.gone.contains(member)
     }
 
-    /// The person who is the member `member`: the address and the role. The founder is the owner as long as no person is that member.
+    /// The person who is the member `member`: the id and the role. The founder is the owner as long as no person is that member.
     #[must_use]
     pub fn person_of(&self, member: &str) -> Option<(String, Role)> {
-        let found = self.people().find(|(_, person)| person.member.as_deref() == Some(member)).map(|(address, person)| (address.to_string(), person.role));
+        let found = self.people().find(|(_, person)| person.member.as_deref() == Some(member)).map(|(id, person)| (id.to_string(), person.role));
         found.or_else(|| (!member.is_empty() && self.founder == member && !self.people().any(|(_, person)| person.role == Role::Owner)).then(|| (String::new(), Role::Owner)))
     }
 
@@ -544,7 +561,7 @@ impl Team {
     pub fn name_of(&self, (kind, id): &Key) -> String {
         match kind {
             Kind::About | Kind::GroupRules => String::new(),
-            Kind::Membership => id.split_once('|').map_or(id.as_str(), |(_, person)| person).to_string(),
+            Kind::Membership => id.split_once('|').map_or_else(|| id.clone(), |(_, person)| self.name_of(&(Kind::Person, person.to_string()))),
             _ => self.entry(*kind, id).and_then(|held| held.value.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(id).to_string(),
         }
     }
@@ -642,11 +659,11 @@ impl Team {
     /// Whether the member who signed the line may make this change now.
     fn judge(&self, said: &Said<'_>, change: &Change) -> Result<(), Words> {
         let no = || Words::new("azworkspace-not-allowed");
-        let (address, role) = self.person_of(said.member).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
+        let (person, role) = self.person_of(said.member).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
         let before = self.entry(change.kind, &change.id).map(|held| &held.value);
         match change.kind {
-            Kind::Person => self.judge_person(said.member, &address, role, change, before),
-            Kind::Group | Kind::Membership => self.judge_group(said, &address, role, change, before),
+            Kind::Person => self.judge_person(said.member, &person, role, change, before),
+            Kind::Group | Kind::Membership => self.judge_group(said, &person, role, change, before),
             kind => {
                 let is_one = match (kind, &change.value) {
                     (_, None) => !matches!(kind, Kind::About | Kind::GroupRules),
@@ -671,13 +688,20 @@ impl Team {
         }
     }
 
-    fn judge_person(&self, writer: &str, address: &str, role: Role, change: &Change, before: Option<&Value>) -> Result<(), Words> {
+    fn judge_person(&self, writer: &str, own: &str, role: Role, change: &Change, before: Option<&Value>) -> Result<(), Words> {
         let no = || Words::new("azworkspace-not-allowed");
         let unreadable = || Words::new("azworkspace-team-line-unreadable");
         let before: Option<SharedPerson> = before.and_then(read);
         let after: Option<SharedPerson> = change.value.as_ref().map(|value| exact(value).ok_or_else(unreadable)).transpose()?;
-        if after.as_ref().is_some_and(|person| format!("{}@{}", person.local_part, person.domain) != change.id) {
+        // What a computer that adds a person may call him: nobody is taken for a mail address or for a membership.
+        if before.is_none() && after.is_some() && !is_person_id(&change.id) {
             return Err(unreadable());
+        }
+        // An address is the one of one person: a mail server and a site know people by it.
+        if let Some(address) = after.as_ref().and_then(|person| person.mail.as_ref()).and_then(SharedMail::address) {
+            if self.people().any(|(other, person)| other != change.id && person.mail.as_ref().and_then(SharedMail::address).as_ref() == Some(&address)) {
+                return Err(Words::new("azworkspace-model-person-exists").arg("address", address));
+            }
         }
         // An account is the one of one person.
         let said_account = after.as_ref().filter(|person| person.member.as_deref() == Some(writer)).and_then(|person| person.account.clone());
@@ -691,8 +715,8 @@ impl Team {
         }
         // Somebody who joined says which account is the own one, and nothing else.
         if let (Some(before), Some(after)) = (&before, &after) {
-            if change.id == address && before.member.as_deref() == Some(writer) {
-                let same = SharedPerson { account: before.account.clone(), ..copy(after) };
+            if change.id == own && before.member.as_deref() == Some(writer) {
+                let same = SharedPerson { account: before.account.clone(), ..after.clone() };
                 if value_of(&same) == value_of(before) {
                     return Ok(());
                 }
@@ -724,13 +748,13 @@ impl Team {
             return Err(Words::new("azworkspace-team-member-twice"));
         }
         // The first owner in the list is the founder: before that nobody else has the right to write it.
-        if self.founder == writer && address.is_empty() && gets == Some(Role::Owner) && member.as_deref() != Some(writer) {
+        if self.founder == writer && own.is_empty() && gets == Some(Role::Owner) && member.as_deref() != Some(writer) {
             return Err(no());
         }
         Ok(())
     }
 
-    fn judge_group(&self, said: &Said<'_>, address: &str, role: Role, change: &Change, before: Option<&Value>) -> Result<(), Words> {
+    fn judge_group(&self, said: &Said<'_>, own: &str, role: Role, change: &Change, before: Option<&Value>) -> Result<(), Words> {
         let unreadable = || Words::new("azworkspace-team-line-unreadable");
         let no = || Words::new("azworkspace-groups-not-allowed");
         let mut asked: Vec<(GroupAction, Option<String>)> = Vec::new();
@@ -789,9 +813,9 @@ impl Team {
             return Err(no());
         }
         // The groups as the lines before this one gave them.
-        let workspace = Workspace { people: self.people().filter_map(|(address, _)| self.person(address)).collect(), groups: self.groups(), ..Workspace::default() };
+        let workspace = Workspace { people: self.people().filter_map(|(id, _)| self.person(id)).collect(), groups: self.groups(), ..Workspace::default() };
         let limits = Limits::default();
-        let c = GroupCtx { actor: address, today: self.day_for(said), limits: &limits };
+        let c = GroupCtx { actor: own, today: self.day_for(said), limits: &limits };
         asked.into_iter().try_for_each(|(action, target)| workspace.can(&c, action, target.as_deref()))
     }
 
@@ -870,9 +894,10 @@ impl Team {
         Ok(())
     }
 
-    fn person(&self, address: &str) -> Option<Person> {
-        let shared: SharedPerson = read(&self.entry(Kind::Person, address)?.value)?;
-        Some(Person { name: shared.name, local_part: shared.local_part, domain: shared.domain, role: shared.role, mailbox: if shared.mailbox { Mailbox::Yes } else { Mailbox::No }, account: shared.account, member: shared.member })
+    fn person(&self, id: &str) -> Option<Person> {
+        let shared: SharedPerson = read(&self.entry(Kind::Person, id)?.value)?;
+        let mail = shared.mail.map(|mail| PersonMail { local_part: mail.local_part, domain: mail.domain, mailbox: if mail.is_made { Mailbox::Yes } else { Mailbox::No } });
+        Some(Person { id: id.to_string(), name: shared.name, role: shared.role, mail, account: shared.account, member: shared.member })
     }
 
     fn of_kind<T: DeserializeOwned>(&self, kind: Kind) -> Vec<(String, T)> {
@@ -1004,8 +1029,9 @@ pub fn own_numbers(workspace: &mut Workspace, random: u32) {
     }
 }
 
-fn copy(person: &SharedPerson) -> SharedPerson {
-    SharedPerson { name: person.name.clone(), local_part: person.local_part.clone(), domain: person.domain.clone(), role: person.role, mailbox: person.mailbox, account: person.account.clone(), member: person.member.clone() }
+/// Whether `id` is one that [`Workspace::add_person`] gives.
+fn is_person_id(id: &str) -> bool {
+    id.strip_prefix("person-").is_some_and(|number| (1..=20).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Makes `workspace` have exactly the shared entries `wanted`. What only this computer knows of a server, a domain or a page stays with it.
@@ -1018,13 +1044,17 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
     let whole = Team { entries: wanted.iter().map(|(key, value)| (key.clone(), Held { value: value.clone(), by: String::new(), line: 0, added_by: String::new(), added_at: 0 })).collect(), ..Team::default() };
     // The order of the lists is the one of this computer; what is new comes at the end.
     let mut people: Vec<Person> = workspace.people.iter().filter_map(|person| {
-        let said = whole.person(&person.address())?;
+        let mut said = whole.person(&person.id)?;
         // Why a mailbox could not be made only this computer knows.
-        let is_known = said.mailbox == Mailbox::No && person.mailbox != Mailbox::Yes;
-        Some(Person { mailbox: if is_known { person.mailbox.clone() } else { said.mailbox.clone() }, ..said })
+        if let (Some(mail), Some(own)) = (&mut said.mail, &person.mail) {
+            if mail.mailbox == Mailbox::No && own.mailbox != Mailbox::Yes && own.address() == mail.address() {
+                mail.mailbox = own.mailbox.clone();
+            }
+        }
+        Some(said)
     }).collect();
-    let known: Vec<String> = people.iter().map(Person::address).collect();
-    people.extend(of(Kind::Person).filter(|(address, _)| !known.contains(address)).filter_map(|(address, _)| whole.person(&address)));
+    let known: Vec<String> = people.iter().map(|person| person.id.clone()).collect();
+    people.extend(of(Kind::Person).filter(|(id, _)| !known.contains(id)).filter_map(|(id, _)| whole.person(&id)));
     workspace.people = people;
     let (counter, rev) = (workspace.groups.counter, workspace.groups.rev);
     let mut groups = whole.groups();

@@ -19,7 +19,7 @@ fn make(dir: &Path, host: &str, port: u16, user: &str, proxy: &str, network: &st
     let mut ws = Workspace { name: "Test".to_string(), ..Workspace::default() };
     ws.onboarding.finished = true;
     ws.add_domain("example.org", &limits)?;
-    ws.add_person("Ada Admin", "ada", "example.org", Role::Owner, &limits)?;
+    ws.add_person_with_mail("Ada Admin", "ada", "example.org", Role::Owner, &limits)?;
     let server = ws.add_server(NewServer { name: proxy.to_string(), host: host.to_string(), port, user: user.to_string(), roles: vec![ServerRole::Pages] }, &limits)?.id;
     if let Some(entry) = ws.server_mut(&server) {
         entry.programs.push(ProgramRecord { program: Program::Azproxy, name: proxy.to_string(), version: "azproxy".to_string(), at: 0 });

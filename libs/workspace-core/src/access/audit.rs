@@ -64,9 +64,9 @@ pub struct Event {
     /// Goes up by one.
     pub seq: u64,
     pub at: u64,
-    /// The address of the person who acted, or whose job it is.
+    /// The id of the person who acted, or whose job it is.
     pub by: String,
-    /// The address of the person it is about.
+    /// The id of the person it is about.
     pub person: String,
     pub act: Act,
     #[serde(default, skip_serializing_if = "Option::is_none")]

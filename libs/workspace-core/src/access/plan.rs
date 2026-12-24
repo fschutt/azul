@@ -7,7 +7,7 @@ use crate::{
         model::{Book, Cause, Entry, Hand, Place, Ref, RefKind, Seen, Work, MAX_STEPS},
         seam::Off,
     },
-    admin_model::{Action, Mailbox, Person, Role, ServerRole, Workspace},
+    admin_model::{Action, Mailbox, Person, Role, ServerRole, Who, Workspace},
     group_policy::PolicyField,
     groups::{Closure, GroupRole},
     networks::NetworkKind,
@@ -121,7 +121,7 @@ fn is_foreign(entry: &Entry) -> bool {
 /// already, when a place answers later.
 #[derive(Clone, Copy)]
 pub struct Leaver<'a> {
-    pub address: &'a str,
+    pub who: &'a Who,
     /// They ran the servers.
     pub admin: bool,
 }
@@ -129,28 +129,28 @@ pub struct Leaver<'a> {
 /// The mailboxes a person takes care of besides their own: shared ones that were assigned to them, and those
 /// kept for them from somebody who left before.
 #[must_use]
-pub fn cared_for(book: &Book, address: &str, server: &str) -> Vec<Ref> {
+pub fn cared_for(book: &Book, who: &Who, server: &str) -> Vec<Ref> {
     let place = Place::Mail { server: server.to_string() };
-    let shared = book.held_by(address).filter(|h| h.place == place && h.item.kind == RefKind::Mailbox).map(|h| h.item.id.clone());
-    let kept = book.kept.iter().filter(|k| k.server == server && k.successor.eq_ignore_ascii_case(address)).map(|k| k.address.clone());
+    let shared = book.held_by(&who.id).filter(|h| h.place == place && h.item.kind == RefKind::Mailbox).map(|h| h.item.id.clone());
+    let kept = book.kept.iter().filter(|k| k.server == server && k.successor == who.id).map(|k| k.address.clone());
     let all: BTreeSet<String> = shared.chain(kept).collect();
-    all.into_iter().filter(|a| !a.eq_ignore_ascii_case(address)).map(|a| Ref::new(RefKind::Mailbox, a, "")).collect()
+    all.into_iter().filter(|a| !who.is(a)).map(|a| Ref::new(RefKind::Mailbox, a, "")).collect()
 }
 
 /// What is to be done at one place that said what is there. `known` is known to be theirs already. The second
 /// list is what a leaving admin may have made for others there.
 #[must_use]
 pub fn at_place(ws: &Workspace, book: &Book, place: &Place, seen: &Seen, leaver: Leaver<'_>, known: &[Ref]) -> (Vec<Work>, Vec<Entry>) {
-    let Leaver { address, admin } = leaver;
+    let Leaver { who, admin } = leaver;
     if let Place::DeployKeys { .. } = place {
         // a CI job goes on with it: whether a new key takes its place is decided by a person, never by this list
-        let theirs = |e: &&Entry| book.owner_of(place, e).is_some_and(|o| o.eq_ignore_ascii_case(address));
+        let theirs = |e: &&Entry| book.owner_of(place, e).is_some_and(|o| who.is(&o));
         return (Vec::new(), seen.entries.iter().filter(theirs).cloned().collect());
     }
     let mut out = Vec::new();
     let mut items: Vec<Ref> = known.to_vec();
-    let owned = seen.entries.iter().filter(|e| book.owner_of(place, e).is_some_and(|o| o.eq_ignore_ascii_case(address))).map(|e| e.item.clone());
-    let cared = if let Place::Mail { server } = place { cared_for(book, address, server) } else { Vec::new() };
+    let owned = seen.entries.iter().filter(|e| book.owner_of(place, e).is_some_and(|o| who.is(&o))).map(|e| e.item.clone());
+    let cared = if let Place::Mail { server } = place { cared_for(book, who, server) } else { Vec::new() };
     for item in owned.chain(cared) {
         if !items.iter().any(|i| i.same(&item)) {
             items.push(item);
@@ -195,16 +195,16 @@ struct Builder<'a> {
     book: &'a Book,
     looks: &'a Looks,
     person: &'a Person,
-    address: String,
+    who: Who,
     plan: Plan,
 }
 
 impl Builder<'_> {
     /// What is known to be theirs at a place that did not answer.
     fn known_at(&self, place: &Place) -> Vec<Ref> {
-        let mut items: Vec<Ref> = self.book.held_by(&self.address).filter(|h| h.place == *place).map(|h| h.item.clone()).collect();
+        let mut items: Vec<Ref> = self.book.held_by(&self.who.id).filter(|h| h.place == *place).map(|h| h.item.clone()).collect();
         if let Place::Mail { server } = place {
-            items.extend(cared_for(self.book, &self.address, server).into_iter().filter(|c| !items.iter().any(|i| i.same(c))).collect::<Vec<_>>());
+            items.extend(cared_for(self.book, &self.who, server).into_iter().filter(|c| !items.iter().any(|i| i.same(c))).collect::<Vec<_>>());
         }
         items
     }
@@ -213,7 +213,7 @@ impl Builder<'_> {
     fn may_be_at(&self, place: &Place) -> bool {
         match place {
             // whoever ran the server may have left something at any mailbox of it
-            Place::Mail { server } => self.person.role.allows(Action::ManageServers) || (self.person.mailbox != Mailbox::No && mail_server(self.ws, &self.person.domain).as_deref() == Some(server)),
+            Place::Mail { server } => self.person.role.allows(Action::ManageServers) || self.person.mail.as_ref().is_some_and(|mail| mail.mailbox != Mailbox::No && mail.domain.name().and_then(|domain| mail_server(self.ws, domain)).as_deref() == Some(server)),
             // the list of the keys names accounts: whoever never opened the workspace made none
             Place::DeployKeys { .. } => self.person.account.is_some(),
             _ => true,
@@ -247,8 +247,7 @@ impl Builder<'_> {
                 return;
             }
         };
-        let address = self.address.clone();
-        let (mut works, foreign) = at_place(self.ws, self.book, place, seen, Leaver { address: &address, admin }, &[]);
+        let (mut works, foreign) = at_place(self.ws, self.book, place, seen, Leaver { who: &self.who, admin }, &[]);
         let goes: Vec<Ref> = foreign.iter().filter(|e| !choice.spare.iter().any(|s| s.same(&e.item))).map(|e| e.item.clone()).collect();
         if !goes.is_empty() {
             match works.first_mut() {
@@ -304,9 +303,9 @@ fn in_order(mut plan: Plan) -> Plan {
 /// # Errors
 ///
 /// The person is unknown.
-pub fn plan_removal(ws: &Workspace, book: &Book, looks: &Looks, places: &[Place], address: &str, choice: &Choice, now: u64) -> Outcome<Plan> {
-    let person = ws.person(address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
-    let mut builder = Builder { ws, book, looks, person, address: person.address(), plan: Plan::default() };
+pub fn plan_removal(ws: &Workspace, book: &Book, looks: &Looks, places: &[Place], person: &str, choice: &Choice, now: u64) -> Outcome<Plan> {
+    let person = ws.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
+    let mut builder = Builder { ws, book, looks, person, who: person.who(), plan: Plan::default() };
     for place in places {
         builder.place(place, choice);
     }
@@ -319,10 +318,10 @@ pub fn plan_removal(ws: &Workspace, book: &Book, looks: &Looks, places: &[Place]
 ///
 /// A mail server does not say on which device a sign-in is: with a mailbox there is one step for a person.
 #[must_use]
-pub fn plan_device(ws: &Workspace, address: &str, device: &str) -> Plan {
+pub fn plan_device(ws: &Workspace, person: &str, device: &str) -> Plan {
     let book = &ws.access;
     let mut by_place: BTreeMap<Place, Vec<Ref>> = BTreeMap::new();
-    for held in book.held_by(address).filter(|h| !device.is_empty() && h.device.eq_ignore_ascii_case(device)) {
+    for held in book.held_by(&ws.key_of(person)).filter(|h| !device.is_empty() && h.device.eq_ignore_ascii_case(device)) {
         by_place.entry(held.place.clone()).or_default().push(held.item.clone());
     }
     let mut plan = Plan::default();
@@ -332,8 +331,8 @@ pub fn plan_device(ws: &Workspace, address: &str, device: &str) -> Plan {
         }
         plan.steps.push(Work::Take { place, items, whole: false });
     }
-    if ws.person(address).is_some_and(|p| p.mailbox != Mailbox::No) {
-        plan.steps.push(Work::Hand(Hand::DeviceMail { address: address.to_string() }));
+    if let Some(address) = ws.person(person).filter(|p| p.may_have_mailbox()).and_then(Person::address) {
+        plan.steps.push(Work::Hand(Hand::DeviceMail { address }));
     }
     in_order(plan)
 }
@@ -348,17 +347,17 @@ pub struct Sites<'a> {
 
 /// [`plan_device`], and the deploy keys that the person made: they are decided on, as when the person leaves.
 #[must_use]
-pub fn plan_lost(ws: &Workspace, address: &str, device: &str, sites: Sites<'_>) -> Plan {
-    let mut plan = plan_device(ws, address, device);
-    if ws.person(address).is_none_or(|person| person.account.is_none()) {
+pub fn plan_lost(ws: &Workspace, person: &str, device: &str, sites: Sites<'_>) -> Plan {
+    let mut plan = plan_device(ws, person, device);
+    let Some(who) = ws.person(person).filter(|person| person.account.is_some()).map(Person::who) else {
         return plan;
-    }
+    };
     for place in sites.places.iter().filter(|place| matches!(place, Place::DeployKeys { .. })) {
         let Some(Ok(seen)) = sites.looks.get(place) else {
             plan.steps.push(Work::Look { place: place.clone(), items: Vec::new() });
             continue;
         };
-        let (_, theirs) = at_place(ws, &ws.access, place, seen, Leaver { address, admin: false }, &[]);
+        let (_, theirs) = at_place(ws, &ws.access, place, seen, Leaver { who: &who, admin: false }, &[]);
         let goes: Vec<Ref> = theirs.iter().filter(|e| !sites.choice.spare.iter().any(|s| s.same(&e.item))).map(|e| e.item.clone()).collect();
         if !goes.is_empty() {
             plan.steps.push(Work::Take { place: place.clone(), items: goes, whole: false });
@@ -382,18 +381,18 @@ pub fn plan_change(before: (&Workspace, u32), after: (&Workspace, u32), looks: &
         if let Some(Ok(seen)) = looks.get(place) {
             for entry in &seen.entries {
                 if let Some(owner) = book.owner_of(place, entry) {
-                    items.entry(owner.to_ascii_lowercase()).or_default().push(entry.item.clone());
+                    items.entry(before.key_of(&owner)).or_default().push(entry.item.clone());
                 }
             }
         } else {
             for held in book.holdings.iter().filter(|h| h.place == *place) {
-                items.entry(held.person.to_ascii_lowercase()).or_default().push(held.item.clone());
+                items.entry(held.person.clone()).or_default().push(held.item.clone());
             }
         }
         // the look may be from before they came in: everybody who leaves the group of a place is tried there
         if let Some(group) = book.group_of(place).or_else(|| after.access.group_of(place)) {
             for member in before.members_of(group, Closure::Effective, day) {
-                items.entry(member.person.to_ascii_lowercase()).or_default();
+                items.entry(member.person).or_default();
             }
         }
         for (person, refs) in items {
@@ -413,18 +412,18 @@ pub fn plan_change(before: (&Workspace, u32), after: (&Workspace, u32), looks: &
         // a person who may not run servers any more knows what an admin knows
         if matches!(place, Place::MailAdmin { .. } | Place::Previews { .. }) {
             let kind = if matches!(place, Place::MailAdmin { .. }) { RefKind::AdminPassword } else { RefKind::PreviewLinks };
-            for person in before.people.iter().filter(|p| p.role.allows(Action::ManageServers)).map(Person::address) {
+            for person in before.people.iter().filter(|p| p.role.allows(Action::ManageServers)).map(|p| p.id.clone()) {
                 if lost(&person, place) {
-                    found.entry(person.to_ascii_lowercase()).or_default().steps.push(Work::Take { place: place.clone(), items: vec![Ref::new(kind, "", "")], whole: false });
+                    found.entry(person).or_default().steps.push(Work::Take { place: place.clone(), items: vec![Ref::new(kind, "", "")], whole: false });
                 }
             }
         }
     }
-    let runs = |ws: &Workspace, address: &str| ws.person(address).is_some_and(|p| p.role.allows(Action::ManageServers));
-    for person in before.people.iter().map(Person::address).filter(|p| runs(before, p) && !runs(after, p)) {
+    let runs = |ws: &Workspace, person: &str| ws.person(person).is_some_and(|p| p.role.allows(Action::ManageServers));
+    for person in before.people.iter().map(|p| p.id.clone()).filter(|p| runs(before, p) && !runs(after, p)) {
         let knows = admin_knows(before);
         if !knows.is_empty() {
-            found.entry(person.to_ascii_lowercase()).or_default().steps.extend(knows);
+            found.entry(person).or_default().steps.extend(knows);
         }
     }
     for (person, work) in stricter_rules((before, day), (after, today), looks) {
@@ -449,7 +448,7 @@ fn stricter_rules((before, day): (&Workspace, u32), (after, today): (&Workspace,
         return out;
     }
     // only the people who have something are asked about, not everybody of a big company
-    let holders: BTreeSet<String> = book.holdings.iter().map(|h| h.person.to_ascii_lowercase()).collect();
+    let holders: BTreeSet<String> = book.holdings.iter().map(|h| h.person.clone()).collect();
     for person in holders.into_iter().filter(|p| here(p)) {
         let ((was, is), count) = (rules(&person), book.devices_of(&person).len());
         if is.max_devices < was.max_devices && count > usize::from(is.max_devices) {
@@ -458,7 +457,7 @@ fn stricter_rules((before, day): (&Workspace, u32), (after, today): (&Workspace,
     }
     for (place, look) in looks {
         let (Place::Site { host, .. }, Ok(seen)) = (place, look) else { continue };
-        let members: BTreeSet<String> = seen.entries.iter().filter_map(|e| book.owner_of(place, e)).map(|p| p.to_ascii_lowercase()).collect();
+        let members: BTreeSet<String> = seen.entries.iter().filter_map(|e| book.owner_of(place, e)).map(|p| before.key_of(&p)).collect();
         for person in members.into_iter().filter(|p| here(p)) {
             let (was, is) = rules(&person);
             if is.sso_required && !was.sso_required {
@@ -501,7 +500,7 @@ pub fn strangers(ws: &Workspace, book: &Book, looks: &Looks, today: u32) -> Vec<
         let mut theirs: BTreeMap<String, Vec<Ref>> = BTreeMap::new();
         for entry in &seen.entries {
             if let Some(owner) = book.owner_of(place, entry).filter(|o| ws.person(o).is_some() && !wanted(ws, book, o, place, today)) {
-                theirs.entry(owner.to_ascii_lowercase()).or_default().push(entry.item.clone());
+                theirs.entry(ws.key_of(&owner)).or_default().push(entry.item.clone());
             }
         }
         out.extend(theirs.into_iter().map(|(person, items)| {
@@ -515,16 +514,16 @@ pub fn strangers(ws: &Workspace, book: &Book, looks: &Looks, today: u32) -> Vec<
 /// Whether a successor has to be named: there is a mailbox (their own, a shared one, one kept for them), or a
 /// group that has nobody to take over.
 #[must_use]
-pub fn needs_successor(ws: &Workspace, address: &str, today: u32) -> bool {
-    let mailbox = ws.person(address).is_some_and(|p| p.mailbox != Mailbox::No) || ws.servers.iter().any(|s| !cared_for(&ws.access, address, &s.id).is_empty());
-    let groups = ws.offboard_plan(address, today).is_ok_and(|p| p.handed_over.iter().any(|(_, to)| to.is_none()));
+pub fn needs_successor(ws: &Workspace, person: &str, today: u32) -> bool {
+    let mailbox = ws.person(person).is_some_and(|p| p.may_have_mailbox() || ws.servers.iter().any(|s| !cared_for(&ws.access, &p.who(), &s.id).is_empty()));
+    let groups = ws.offboard_plan(person, today).is_ok_and(|p| p.handed_over.iter().any(|(_, to)| to.is_none()));
     mailbox || groups
 }
 
-/// The people who may take over from `address`.
+/// The people who may take over from `person`.
 #[must_use]
-pub fn successors<'a>(ws: &'a Workspace, address: &str) -> Vec<&'a Person> {
-    ws.people.iter().filter(|p| p.role != Role::Guest && !p.address().eq_ignore_ascii_case(address)).collect()
+pub fn successors<'a>(ws: &'a Workspace, person: &str) -> Vec<&'a Person> {
+    ws.people.iter().filter(|p| p.role != Role::Guest && !p.is(person)).collect()
 }
 
 /// The role a successor gets in a group that has no owner left.
