@@ -767,6 +767,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
+        crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
     }
 }
 

@@ -54,6 +54,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: NewAct, out: &mut Vec<Effect>) {
 
 /// Puts an answer into the window.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    ws.look_keys();
     let pre = Pre::of(ws);
     let cmds = {
         let f = facts!(ws, pre, ws.view() == View::Pages);

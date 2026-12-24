@@ -118,14 +118,22 @@ impl AzproxyPages {
         self.azproxy.keychain().map_err(PagesError::Refused)
     }
 
-    /// The keychain of a call that packs a folder for `network`: it signs with the owner key. With the first website of a network azproxy
-    /// makes the key on this computer. Where websites are, their key is on another computer, and a second one would not open them.
+    /// The keychain with an owner key that is made now, in the keyring and never in a file.
+    fn with_new_key(&self) -> Result<azproxy::keychain::Keychain, PagesError> {
+        let keychain = self.keychain()?;
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        keychain.make_owner_key(&home).map_err(|failure| PagesError::Refused(Words::new("azworkspace-pages-backend-key-failed").arg("why", failure.message)))?;
+        Ok(keychain)
+    }
+
+    /// The keychain of a call that packs a folder for `network`: it signs with the owner key. With the first website of a network the
+    /// key is made. Where websites are, their key is on another computer, and a second one would not change them.
     fn keychain_to_pack(&self, network: &str) -> Result<azproxy::keychain::Keychain, PagesError> {
         let failed = |why: String| Words::new("azworkspace-pages-backend-key-failed").arg("why", why);
         match self.azproxy.keychain_with_key(&failed) {
             Ok(keychain) => Ok(keychain),
             Err(words) if words.key == NO_OWNER_KEY => match self.of_the_list(network, websites_of)? {
-                Websites::NoneYet => self.keychain(),
+                Websites::NoneYet => self.with_new_key(),
                 Websites::There => Err(PagesError::Refused(words)),
             },
             Err(words) => Err(PagesError::Refused(words)),

@@ -40,6 +40,7 @@ impl Computer {
                 ci_keyring: Some(ci.clone()),
                 gate: gate.clone(),
                 proven: proven.clone(),
+                proxy_home: Some(dir.join("proxy")),
                 ..Services::sample()
             }
         });
@@ -225,6 +226,46 @@ fn a_code_that_was_not_typed_again_is_none() {
     drop(ws);
     let ws = mac.start(&dir);
     assert!(matches!(ws.login.step, Step::Remembered) && ws.recovery_line().is_none());
+}
+
+/// The key that signs the websites was made with the first one. It is an open point until a backup has it.
+#[test]
+fn the_keys_of_the_servers_are_an_open_point_until_they_are_in_a_backup() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-keys-backup"));
+    let mut ws = anna(&mac, &dir);
+    let open = |ws: &mut Ws| {
+        ws.look_keys();
+        ws.lines().iter().any(|line| line.id == "keys:backup")
+    };
+    assert!(!open(&mut ws), "this computer has none yet");
+    let proxy = azproxy::home::Home::new(ws.services.proxy_home.clone().unwrap());
+    ws.services.owner_keyring.set(azproxy::keychain::OWNER_ITEM, "owner").unwrap();
+    std::fs::create_dir_all(proxy.dir()).unwrap();
+    std::fs::write(proxy.dir().join("owner.key.ref"), "azlin-key-ref 1\n").unwrap();
+    assert!(open(&mut ws));
+    // its button shows a new code, and the sheet goes on to the backup
+    press(&mut ws, Act::Fix("keys:backup".to_string()));
+    assert!(ws.sheet == Sheet::Recovery && ws.recovery.code.is_some());
+    write_down(&mut ws);
+    assert!(open(&mut ws), "the code alone saves nothing outside of this computer");
+    press(&mut ws, Act::CloseSheet);
+    press(&mut ws, Act::Fix("keys:backup".to_string()));
+    assert!(ws.sheet == Sheet::Recovery && ws.recovery.page == Page::Copy);
+    let stick = TempDir::new("recovery-keys-stick");
+    let save = |ws: &mut Ws| {
+        ws.drafts.recovery_path = stick.path().display().to_string();
+        press(ws, Act::Recovery(RecoveryAct::SaveCopy));
+    };
+    save(&mut ws);
+    assert!(!ws.lines().iter().any(|line| line.id == "keys:backup") && !open(&mut ws));
+    // another key, or another code: the backup of before does not help
+    ws.services.owner_keyring.set(azproxy::keychain::OWNER_ITEM, "another owner").unwrap();
+    assert!(open(&mut ws));
+    press(&mut ws, Act::Recovery(RecoveryAct::OpenCopy));
+    save(&mut ws);
+    assert!(!open(&mut ws));
+    write_down(&mut ws);
+    assert!(open(&mut ws));
 }
 
 /// The sign-in is remembered from the start before: the key is asked for, and what was typed is still there.

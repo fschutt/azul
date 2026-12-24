@@ -539,7 +539,7 @@ fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limi
         Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
         // the authority writes to this address about the certificate; postmaster is the one every domain has
         Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
-        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain => Err(Words::new("azworkspace-fix-not-here")),
+        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain | Fix::SaveBackup => Err(Words::new("azworkspace-fix-not-here")),
     }
 }
 

@@ -37,6 +37,8 @@ pub enum Fix {
     AddKey,
     /// The last change of a network is sent to its servers again.
     SendAgain,
+    /// The keys of this computer go into a backup.
+    SaveBackup,
 }
 
 /// One row of the list.

@@ -620,6 +620,7 @@ azworkspace-line-dns-advised = { $count ->
    *[other] { $count } more DNS records are recommended.
 }
 azworkspace-line-mailbox-open = The mailbox { $address } does not exist yet.
+azworkspace-line-keys-backup = The keys of your servers and websites are only on this computer.
 azworkspace-line-updates = { $count ->
     [one] One app has an update.
    *[other] { $count } apps have an update.

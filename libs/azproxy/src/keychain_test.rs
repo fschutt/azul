@@ -674,3 +674,24 @@ fn a_key_file_with_other_line_ends_holds_the_same_key() {
     keychain.owner_keys(&home, false).unwrap();
     assert!(!home.owner_key_file().exists());
 }
+
+/// AzWorkspace makes the key with the first website: in the keyring or not at all.
+#[test]
+fn the_owner_key_of_a_window_is_made_in_the_keyring_and_never_in_a_file() {
+    let dir = TempDir::new("azproxy-keychain-window");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    assert!(Keychain::noted(&home).is_empty());
+    keychain.make_owner_key(&home).unwrap();
+    let text = memory.get(OWNER_ITEM).unwrap().unwrap();
+    keychain.make_owner_key(&home).unwrap();
+    assert_eq!((memory.get(OWNER_ITEM).unwrap(), home.owner_key_file().exists()), (Some(text.clone()), false), "it stays, and there is no file");
+    assert_eq!((Keychain::noted(&home), &*keychain.owner_keys(&home, false).unwrap().keys.to_text()), (vec![OWNER_ITEM], &text));
+    // the entry is gone: a second key would shut the owner out of his own websites
+    memory.delete(OWNER_ITEM).unwrap();
+    assert!(keychain.make_owner_key(&home).is_err() && memory.get(OWNER_ITEM).unwrap().is_none());
+    let other = Home::new(dir.path().join("other"));
+    for none in [Keychain::files(), Keychain::in_keyring(Arc::new(Refusing(KeyringError::Unavailable)))] {
+        assert!(none.make_owner_key(&other).is_err() && !other.owner_key_file().exists());
+    }
+}

@@ -33,6 +33,8 @@ pub(crate) enum Place {
     People,
     /// A network of the pages whose servers do not know its last change.
     Network(String),
+    /// The backup of the workspace and its keys: the sheet of the recovery code.
+    Backup,
 }
 
 impl Place {
@@ -44,7 +46,7 @@ impl Place {
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
             Place::Page(_) | Place::Network(_) => Section::Pages,
-            Place::Alerts => Section::Overview,
+            Place::Alerts | Place::Backup => Section::Overview,
             Place::People => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
@@ -55,7 +57,7 @@ impl Place {
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
             Place::Server(_) | Place::Versions | Place::Domain(_) | Place::Mail => true,
-            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People => false,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup => false,
         }
     }
 }
@@ -83,6 +85,7 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
         Fix::InstallAgain => Some("azworkspace-fix-install-again"),
         Fix::AddKey => Some("azworkspace-first-login-button"),
         Fix::SendAgain => Some("azworkspace-try-again"),
+        Fix::SaveBackup => Some("azworkspace-copy-save"),
         Fix::AtTheHost => None,
     }
 }

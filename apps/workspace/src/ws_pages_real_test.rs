@@ -622,6 +622,8 @@ fn a_new_website_that_is_not_built_says_the_commands_before_a_key_is_asked_for()
     std::fs::write(shop.join("azproxy.json"), r#"{"format": 3, "site": {"name": "Shop", "hosts": ["shop.example.org"], "kind": "static"}, "package": {"root": "dist"}}"#).unwrap();
     std::fs::write(shop.join("package.json"), r#"{"scripts": {"build": "astro build"}, "dependencies": {"astro": "5.1.0"}}"#).unwrap();
     std::fs::write(shop.join("package-lock.json"), "{}").unwrap();
+    std::fs::create_dir_all(shop.join("src/pages")).unwrap();
+    std::fs::write(shop.join("src/pages/index.astro"), "<h1>Shop</h1>").unwrap();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "shop.example.org".to_string() }, version: 1, staged: false, smaller: None };
     let before = keyring.counts();
     let deploy = || pages.deploy(&plan, &DeploySource::Folder(shop.display().to_string()));

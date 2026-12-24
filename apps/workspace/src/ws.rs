@@ -94,6 +94,8 @@ pub(crate) struct Services {
     pub(crate) ci_keyring: Option<Arc<dyn KeyringStore>>,
     /// Which account proved its key in this run: its keys are copied for the recovery code.
     pub(crate) proven: crate::ws_recovery::Proven,
+    /// The home of azproxy, which notes the keys of the servers and websites that this computer has. None in a sample run.
+    pub(crate) proxy_home: Option<PathBuf>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -160,6 +162,7 @@ impl Services {
         Services {
             ci_keyring: None,
             proven,
+            proxy_home: crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()),
             ssh,
             copies,
             reach: Arc::new(TcpReach::default()),
@@ -265,6 +268,7 @@ impl Services {
             copies: Arc::new(crate::ws_mail_back::SampleCopies),
             ci_keyring: None,
             proven: crate::ws_recovery::Proven::default(),
+            proxy_home: None,
         }
     }
 
@@ -1364,6 +1368,7 @@ impl Ws {
         lines.extend(crate::ws_host_mesh::lines(self));
         lines.extend(crate::ws_host_fleet::lines(self));
         lines.extend(crate::ws_access::lines(self));
+        lines.extend(crate::ws_recovery::lines(self));
         lines
     }
 
