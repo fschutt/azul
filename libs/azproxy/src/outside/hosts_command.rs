@@ -19,6 +19,51 @@ use crate::{
     store::Store,
 };
 
+/// Why an app did not get to a host, for the file of the proxy and for another program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    NotUnderstood,
+    NotConnect,
+    SignIn,
+    Port,
+    NotListed,
+    OldVersion,
+    NoAddress,
+    NotPublic,
+    Here,
+    Silent,
+    NotTls,
+    OtherName,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 12] = [Kind::NotUnderstood, Kind::NotConnect, Kind::SignIn, Kind::Port, Kind::NotListed, Kind::OldVersion, Kind::NoAddress, Kind::NotPublic, Kind::Here, Kind::Silent, Kind::NotTls, Kind::OtherName];
+
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Kind::NotUnderstood => "not-understood",
+            Kind::NotConnect => "not-connect",
+            Kind::SignIn => "sign-in",
+            Kind::Port => "port",
+            Kind::NotListed => "not-listed",
+            Kind::OldVersion => "old-version",
+            Kind::NoAddress => "no-address",
+            Kind::NotPublic => "not-public",
+            Kind::Here => "here",
+            Kind::Silent => "silent",
+            Kind::NotTls => "not-tls",
+            Kind::OtherName => "other-name",
+        }
+    }
+
+    /// The one with this word; `None` is a word that this version does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|kind| kind.word() == word)
+    }
+}
+
 /// The refused hosts that are shown.
 const LAST: usize = 20;
 /// The bytes of the list: 32 names of a version, and as many versions as a site shows at once.

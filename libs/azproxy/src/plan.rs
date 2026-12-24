@@ -114,6 +114,13 @@ fn damaged(why: impl Into<String>) -> Failure {
     Failure::config("plan-file", why)
 }
 
+/// How many of the grants of `plan` that are on at `now` the running proxy has loaded ([`crate::rollout::note_loaded`]).
+#[must_use]
+pub fn loaded_previews(store: &Store, plan: &Plan, now: u64) -> usize {
+    let text = std::fs::read_to_string(store.loaded_previews_file()).unwrap_or_default();
+    plan.grants.iter().filter(|grant| grant.until > now && text.lines().any(|line| line == hex(&grant.token))).count()
+}
+
 impl Plan {
     /// Whether this plan names the version with this root (a rollout, or a grant).
     #[must_use]

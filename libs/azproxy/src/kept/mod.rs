@@ -719,7 +719,7 @@ impl Kept {
     /// Lets the files of the version before go, but for the ones that the browser needs to run it: the memory is wanted elsewhere.
     pub fn drop_older(&self) {
         let mut inner = self.lock();
-        let stays = |address: &str| fixed::is_runtime(address.trim_start_matches('/'));
+        let stays = |address: &str| crate::webclient::is_runtime(address.trim_start_matches('/'));
         if inner.older.keys().any(|address| !stays(address)) {
             inner.older = Arc::new(inner.older.iter().filter(|(address, _)| stays(address)).map(|(address, file)| (Arc::clone(address), Arc::clone(file))).collect());
             self.publish(&inner);
@@ -896,7 +896,7 @@ impl Kept {
 
     /// The app ran this statement while it answered nobody.
     pub fn ran_by_itself(&self, sql: &str) {
-        if marks::shows(sql) {
+        if crate::sqlgate::effect::shows(sql) {
             self.by_itself.store(true, Ordering::SeqCst);
         }
     }

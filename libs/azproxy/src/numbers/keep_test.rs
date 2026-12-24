@@ -15,7 +15,7 @@ use crate::{
     config::Config,
     fixtures::{container, keyset, small_site, SITE},
     limits::Limits,
-    numbers::command,
+    numbers_command,
 };
 
 /// 2026-12-22 13:05 UTC
@@ -87,7 +87,7 @@ fn what_visitors_do_is_in_the_numbers_and_who_they_are_is_in_no_file() {
     assert!(ask(started.addr, "/nope/geheim42", "").starts_with("HTTP/1.1 404 "));
     keeper.fold(NOW + 1, 1, true);
     keeper.save(NOW + 1, true).unwrap();
-    let view = command::view(bed.proxy.root(), "pages.test", 1, NOW).unwrap();
+    let view = numbers_command::view(bed.proxy.root(), "pages.test", 1, NOW).unwrap();
     let total = &view.all.total;
     assert_eq!((total.get(count::REQUESTS), total.get(count::PAGES), total.get(count::ANSWERED), total.get(count::REFUSED)), (6, 4, 5, 1));
     assert_eq!(total.get(count::BYTES), 0, "the size of one small page would name it: whole MiB only");
@@ -135,10 +135,10 @@ fn serve_writes_the_last_minute_when_it_ends_and_the_next_start_goes_on() {
     run(5);
     run(7);
     let requests = |view: &View| view.all.total.get(count::REQUESTS);
-    assert_eq!(requests(&command::view(bed.proxy.root(), "pages.test", 1, NOW).unwrap()), 12);
+    assert_eq!(requests(&numbers_command::view(bed.proxy.root(), "pages.test", 1, NOW).unwrap()), 12);
     bed.time.fetch_add(86_400, Ordering::SeqCst);
     run(1);
-    assert_eq!(requests(&command::view(bed.proxy.root(), "pages.test", 7, NOW + 86_400).unwrap()), 13);
+    assert_eq!(requests(&numbers_command::view(bed.proxy.root(), "pages.test", 7, NOW + 86_400).unwrap()), 13);
 }
 
 fn run_quiet(proxy: &Store, sites: &Sites, clock: &Clock, stop: &AtomicBool) -> Vec<String> {

@@ -45,7 +45,10 @@ fi
 cd "$root"
 # azul linked statically needs its generated code.
 cargo run --locked --release -p azul-doc -- codegen all
-RUSTFLAGS="$flags" cargo build --locked --release -p azlin-azproxy --features desktop
+# A Windows computer serves no site itself: the program there is without the feature `server`.
+features=(--features desktop)
+[ -z "$exe" ] || features=(--no-default-features --features desktop)
+RUSTFLAGS="$flags" cargo build --locked --release -p azlin-azproxy "${features[@]}"
 cp "target/release/azproxy$exe" "$out/$name$exe"
 
 sha() {

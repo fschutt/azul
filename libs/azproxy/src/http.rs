@@ -232,6 +232,12 @@ pub const MAX_COOKIE_CHARS: usize = 4096;
 /// The most characters of a `User-Agent` that are kept.
 pub const MAX_USER_AGENT_CHARS: usize = 512;
 
+/// The value of the cookie `name` in the text of a `Cookie` header.
+#[must_use]
+pub fn cookie_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    header.split(';').filter_map(|pair| pair.trim().split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| value.trim())
+}
+
 /// The headers that a rollout ([`crate::rollout`]), the sign-in ([`crate::visitor`]) and a tab of a kept site ([`crate::webclient`]) look at. They
 /// are read from the head of the request a second time, so [`Request`] stays what the rest of the program knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -281,10 +287,10 @@ pub fn extras(head: &[u8]) -> Extras {
             extras.azl_version = crate::webclient::version_of(value);
         }
     }
-    extras.session = cookies.as_deref().and_then(|cookies| crate::rollout::cookie_value(cookies, crate::visitor::SESSION_COOKIE)).map(str::to_string);
+    extras.session = cookies.as_deref().and_then(|cookies| cookie_value(cookies, crate::visitor::SESSION_COOKIE)).map(str::to_string);
     // The one of a preview comes first, or the cut would take it from a browser with many cookies, and he would be on the live site.
-    let preview = cookies.as_deref().filter(|cookies| cookies.len() > MAX_COOKIE_CHARS).and_then(|cookies| crate::rollout::cookie_value(cookies, crate::rollout::PREVIEW_COOKIE));
-    let first = preview.map_or_else(String::new, |token| format!("{}={token}; ", crate::rollout::PREVIEW_COOKIE));
+    let preview = cookies.as_deref().filter(|cookies| cookies.len() > MAX_COOKIE_CHARS).and_then(|cookies| cookie_value(cookies, PREVIEW_COOKIE));
+    let first = preview.map_or_else(String::new, |token| format!("{PREVIEW_COOKIE}={token}; "));
     extras.cookie = cookies.map(|cookies| first.chars().chain(cookies.chars()).take(MAX_COOKIE_CHARS).collect());
     extras
 }
@@ -589,6 +595,8 @@ pub fn preview_redirect(request: &Request, token: &str, until: u64, secure: bool
 
 /// The seconds that the cookie of a preview lives longer than its grant: a browser without it would be on the live site at the next click.
 pub const PREVIEW_COOKIE_EXTRA: u64 = 86_400;
+/// The cookie, and the parameter of a link, that hold the token of a preview.
+pub const PREVIEW_COOKIE: &str = "azp-preview";
 
 /// The answer for a preview link, or its cookie, that no open grant has: it is not loaded yet, or it is over, taken back or replaced. It is said
 /// in place of the site, so nobody takes the live site for the preview: 404 for a page, and 409 for a request that `writes`, which nobody gets.

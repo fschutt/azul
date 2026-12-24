@@ -1,7 +1,8 @@
+use azrun::bridge::Link;
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
-use super::*;
+use super::{carry::note, *};
 use crate::records::{self, Body, Record};
 
 const HOST: &str = "shop.example.org";

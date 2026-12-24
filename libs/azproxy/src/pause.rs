@@ -272,6 +272,7 @@ pub fn holds(root: &Path, host: &str, site: Option<&crate::site::Site>) -> bool 
 }
 
 /// What a visitor of a paused site gets.
+#[cfg(feature = "server")]
 pub struct TurnedAway {
     pub page: crate::http::Response,
     /// The request is for the door of the deploy keys: that one may take it, and nothing behind it.
@@ -281,6 +282,7 @@ pub struct TurnedAway {
 /// The answer for a visitor of a paused site, before anything else looks at the request: the sockets, the memory, the sign-in, the database,
 /// the functions and the app come after it. `None` for a site that is shown, for whoever holds an open preview link of the owner
 /// ([`crate::rollout::turned_away`] was asked before), and for an upload with a deploy key.
+#[cfg(feature = "server")]
 #[must_use]
 pub fn turned_away(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites::Sites, server_name: Option<&str>, now: u64) -> Option<TurnedAway> {
     // Nearly every request ends here.

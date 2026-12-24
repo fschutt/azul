@@ -2,11 +2,12 @@ use std::{sync::Arc, time::Duration};
 
 use azul_storage::testing::TempDir;
 
-use super::*;
+use super::{look::Seen, *};
 use crate::{
     cli::Vars,
     kept::bed,
     keychain::Keychain,
+    server::Shared,
 };
 
 fn go(line: &str) -> Result<String, String> {
