@@ -419,7 +419,11 @@ impl Network {
         if self.now()?.settings >= settings {
             return Ok(());
         }
-        let view = self.change(owner, |_| Ok::<_, String>(())).map_err(s)?;
+        let numbered = self.change(owner, |list| {
+            number_settings(list, settings);
+            Ok::<_, String>(())
+        });
+        let view = numbered.map_err(s)?;
         match (view.settings >= settings, view.in_file) {
             (false, _) => Err(format!("the list of the members names version {} of the settings, not {settings}", view.settings)),
             (true, InFile::No(why)) => Err(why),

@@ -25,14 +25,14 @@ fn a_link_in_the_work_folder_is_named_in_the_log_and_its_target_stays_out_of_the
 }
 
 #[test]
-fn a_file_that_is_gone_from_the_work_folder_is_named_in_the_log() {
+fn a_file_that_is_gone_from_the_work_folder_is_named() {
     let keep2 = scratch("remote-gone-store");
     let store = Store::open_at(keep2.join("store")).unwrap();
     let job = store.create(&Spec::default()).unwrap();
     let out = scratch("remote-gone-out");
-    copy_out(&job, &out, &["missing.txt".to_string()]);
-    let log = fs::read_to_string(job.log_path()).unwrap();
-    assert!(log.contains("missing.txt:"), "{log}");
+    // the caller writes the lines into the log, with the files that did not come
+    let missing = copy_out(&job, &out, &["missing.txt".to_string()]);
+    assert!(matches!(missing.as_slice(), [line] if line.starts_with("missing.txt:")), "{missing:?}");
     assert!(!out.join("missing.txt").exists());
 }
 
@@ -46,10 +46,18 @@ fn a_follower_that_cannot_start_says_it_in_the_job() {
         remote::write(&job, &Record { node: "box".to_string(), job: code.map(str::to_string), ..Record::default() }).unwrap();
         job
     };
+    // a workflow job: only such a one is given to another machine
     let never_left = job(None);
+    fs::write(never_left.dir.join("parts"), "").unwrap();
     cannot_follow(&never_left, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
     assert_eq!(never_left.state().status, Status::Failed);
     assert!(matches!(fault_of(&never_left), Some(Fault::TurnedAway(why)) if why.contains("the key cannot be read")));
+
+    // any other job says it in its log
+    let plain = job(None);
+    cannot_follow(&plain, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
+    assert_eq!((plain.state().status, plain.state().exit), (Status::Failed, Some(127)));
+    assert!(fs::read_to_string(plain.log_path()).unwrap().contains("the key cannot be read"));
 
     let there = job(Some("b0x"));
     cannot_follow(&there, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
