@@ -58,6 +58,9 @@ fn a_server_that_does_not_run_gives_nobody_anything() {
     let (answers, _) = after(&["a"], &want, |_, _| Ok(vec![row(None, 5, &[])]));
     assert_eq!(answers.end(), End::NotDone, "the file is there, and no program");
     assert!(words_of(HOST, &answers).contains("azproxy does not run there"));
+    // one that starts again is asked again
+    let (answers, asked) = after(&["a"], &want, |round, _| Ok(vec![row((round > 1).then(|| live(5)), 5, &[])]));
+    assert!(answers.all_done().is_some() && asked.len() > 1, "{answers:?}");
 }
 
 /// The same server, whose app says this of the version.

@@ -371,6 +371,46 @@ fn serve_runs_until_stopped_and_stops_the_listener() {
 }
 
 #[test]
+fn a_site_that_comes_while_the_server_runs_answers_before_its_deploy_is_over() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let limits = Limits::default();
+    let stop = AtomicBool::new(false);
+    let lines = Mutex::new(Vec::<String>::new());
+    let (config, sim) = (local(0), LinkSim::new());
+    thread::scope(|scope| {
+        let running = scope.spawn(|| serve(&proxy, &config, &limits, &NoOpener, &*sim, &clock, &stop, &mut |line| lines.lock().unwrap().push(line.to_string())));
+        let mut addr = None;
+        for _ in 0..200 {
+            addr = lines.lock().unwrap().iter().find_map(|line| line.strip_prefix("listening on http://")?.split('/').next()?.parse::<SocketAddr>().ok());
+            if addr.is_some() && crate::serving::runs(&proxy) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let addr = addr.expect("the proxy said where it listens");
+        // Several, at different times of the second in which the folders are looked at.
+        let mut seen = Vec::new();
+        for number in 1..=6 {
+            let host = format!("n{number}.test");
+            let store = proxy.ensure_site(&host).unwrap();
+            let bytes = container(&keys, SITE, 1, &small_site()).0;
+            let file = dir.path().join(format!("{host}.sdt"));
+            std::fs::write(&file, bytes).unwrap();
+            let mut out = Vec::new();
+            crate::push::accept_report(&store, &limits, 1_800_000_000, &file, crate::push::Put::AsSet, &mut out).unwrap();
+            seen.push((String::from_utf8(out).unwrap(), get_host(addr, &host, "/").starts_with("HTTP/1.1 200 ")));
+            thread::sleep(Duration::from_millis(130));
+        }
+        stop.store(true, Ordering::SeqCst);
+        running.join().unwrap().unwrap();
+        assert!(seen.iter().all(|(said, answers)| said == "accepted: version 1 is live (4 files)\n" && *answers), "{seen:?}");
+    });
+}
+
+#[test]
 fn a_live_version_that_cannot_be_loaded_is_left_out_with_a_line_in_the_log() {
     let dir = TempDir::new("azproxy-serve");
     let proxy = Store::new(dir.path().join("state"));
@@ -399,7 +439,10 @@ fn the_folders_of_the_sites_are_looked_at_again_and_a_site_that_comes_or_goes_is
     assert_eq!(fleet.sites.hosts(), ["a.test"]);
     let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!((added.len(), gone.len()), (0, 0), "a look at the same folders starts nothing");
+    assert!(!fleet.has_news());
+    thread::sleep(Duration::from_millis(20)); // the date of a folder is that of a tick of the system
     proxy.ensure_site("b.test").unwrap();
+    assert!(fleet.has_news());
     let (added, _) = fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!(added.iter().map(|run| run.host.as_str()).collect::<Vec<_>>(), ["b.test"]);
     std::fs::remove_dir_all(proxy.sites_dir().join("a.test")).unwrap();

@@ -166,7 +166,10 @@ pub fn describe_taken(accepted: &Accepted, taken: crate::serving::Taken) -> Stri
         (Accepted::Live { version, files }, crate::serving::Taken::NotYet) => {
             format!("accepted: version {version} is in place ({files} files); the running server did not answer with it within {} seconds, and takes it at its next look", crate::serving::WAIT_SECONDS)
         }
-        _ => describe(accepted),
+        (Accepted::Live { version, files }, crate::serving::Taken::NoServer) => {
+            format!("accepted: version {version} is in place ({files} files); azproxy does not run for it here, and gives it to visitors when it starts")
+        }
+        (Accepted::Live { .. }, crate::serving::Taken::Answers) | (Accepted::Staged { .. } | Accepted::Same { .. }, _) => describe(accepted),
     }
 }
 

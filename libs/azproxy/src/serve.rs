@@ -109,6 +109,13 @@ pub struct Fleet {
     pinned: PinnedList,
     /// The last observed mtime of `control/pinned.txt`.
     pinned_mtime: Option<std::time::SystemTime>,
+    /// When a folder came to the folder of the sites or went from it, as the last [`Fleet::scan`] found it.
+    folders: Option<std::time::SystemTime>,
+}
+
+/// When a folder last came to the folder of the sites or went from it.
+fn folders_changed(proxy: &Store) -> Option<std::time::SystemTime> {
+    std::fs::metadata(proxy.sites_dir()).and_then(|meta| meta.modified()).ok()
 }
 
 impl Fleet {
@@ -136,7 +143,15 @@ impl Fleet {
             lazy,
             pinned,
             pinned_mtime,
+            folders: None,
         }
+    }
+
+    /// Whether a site came or went since the last [`Fleet::scan`]: one look at one date, so it is asked every tenth of a second and a new site
+    /// answers at once.
+    #[must_use]
+    pub fn has_news(&self) -> bool {
+        folders_changed(&self.proxy) != self.folders
     }
 
     fn open(&self, host: &str, log: &mut dyn FnMut(&str)) -> Option<Arc<SiteRun>> {
@@ -208,6 +223,8 @@ impl Fleet {
                 log(&format!("{}: {line}", run.host));
             }
         }
+        // The date first: a folder that comes while they are read is news for the next look.
+        self.folders = folders_changed(&self.proxy);
         let names = self.proxy.site_names();
         let mut gone = Vec::new();
         for host in self.runs.keys().filter(|host| !names.contains(host)).cloned().collect::<Vec<_>>() {
@@ -431,7 +448,7 @@ fn open_ports(ready: Ready, store: &Store, config: &Config, limits: &Limits, clo
 }
 
 /// Serves until `stop` is set: the listeners in threads, one thread for each site that follows its place, and this
-/// one, which looks at the folders of the sites once a second and says what the sites say.
+/// one, which looks at the folders of the sites when one comes or goes, and once a second, and says what the sites say.
 ///
 /// # Errors
 ///
@@ -444,6 +461,8 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             watched.say();
         }
     })?;
+    // For as long as this server runs: a site whose folder it has not seen yet is not one without a server.
+    let _running = crate::serving::Running::take(store);
     let memory_pool = Arc::clone(started.fleet.sites.memory());
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
@@ -585,7 +604,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                     log(&line);
                 }
             }
-            if ticks.is_multiple_of(10) {
+            if ticks.is_multiple_of(10) || started.fleet.has_news() {
                 for line in started.fleet.sites.uploads().take_notes() {
                     log(&line);
                 }

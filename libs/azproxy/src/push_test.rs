@@ -224,7 +224,8 @@ fn the_report_is_one_line() {
     let setup = setup();
     let mut out = Vec::new();
     accept_report(&setup.store, &setup.limits, 1, &setup.file("one.sdt", 3, &small_site()), crate::push::Put::AsSet, &mut out).unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), "accepted: version 3 is live (4 files)\n");
+    assert_eq!(String::from_utf8(out).unwrap(), "accepted: version 3 is in place (4 files); azproxy does not run for it here, and gives it to visitors when it starts\n");
+    assert_eq!(describe_taken(&Accepted::Live { version: 3, files: 4 }, crate::serving::Taken::Answers), "accepted: version 3 is live (4 files)");
 }
 
 mod race {

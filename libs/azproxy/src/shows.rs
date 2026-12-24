@@ -119,7 +119,8 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
     }
     let gives = match &row.monitor.gives {
         Runs::Gives(gives) => gives,
-        Runs::NoServer => return Look::Never(Reason::new(Cause::NoServer, "azproxy does not run there, so nobody gets anything from this server until it is started")),
+        // One that starts again (new settings, an update) is back within seconds.
+        Runs::NoServer => return Look::Fails(Reason::new(Cause::NoServer, "azproxy does not run there, so nobody gets anything from this server until it is started")),
         Runs::NotSaid if missing.is_empty() => return Look::Unsaid(Reason::new(Cause::NotSeen, "it took the order, and its azproxy is too old to say what visitors get (azproxy update)")),
         Runs::NotSaid => return Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server", missing.join(", ")))),
     };

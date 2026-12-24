@@ -601,7 +601,7 @@ fn accept_puts_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2() {
     let file = dir.path().join("site.sdt");
     zip_file(&env, &site, &file, 7);
     let (code, out, err) = go(&env, &format!("accept {} --root {} --site pages.test", file.display(), root.display()));
-    assert_eq!((code, out.as_str()), (0, "accepted: version 7 is live (4 files)\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "accepted: version 7 is in place (4 files); azproxy does not run for it here, and gives it to visitors when it starts\n"), "{err}");
     let (code, out, _) = go(&env, &format!("accept {} --root {}", file.display(), root.display()));
     assert_eq!((code, out.as_str()), (0, "accepted: version 7 is the live version already\n"));
     let (_, status, _) = go(&env, &format!("status --root {}", root.display()));
@@ -611,7 +611,7 @@ fn accept_puts_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2() {
     assert_eq!(code, 2, "{out}");
     assert!(out.is_empty() && err.contains("older") && err.contains("refuse-older"), "{err}");
     let (code, out, _) = go(&env, &format!("accept {} --root {} --limit refuse-older=0", older.display(), root.display()));
-    assert_eq!((code, out.as_str()), (0, "accepted: version 3 is live (4 files)\n"));
+    assert_eq!((code, out.as_str()), (0, "accepted: version 3 is in place (4 files); azproxy does not run for it here, and gives it to visitors when it starts\n"));
 
     // a file of the first form is refused with the command that makes the zip form of it
     let plain = dir.path().join("plain");

@@ -157,7 +157,9 @@ pub fn visited(root: &Path) -> Visited {
     let proxy = crate::store::Store::new(root);
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = stop.clone();
+    let running = crate::serving::Running::take(&proxy);
     let turns = std::thread::spawn(move || {
+        let _running = running;
         let mut holders: Vec<(String, Option<crate::serving::Holder>)> = Vec::new();
         while !ended.load(std::sync::atomic::Ordering::SeqCst) {
             for host in proxy.site_names() {
