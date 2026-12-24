@@ -101,7 +101,7 @@
       {
         "op": "assert_response",
         "path": "result.guide",
-        "equals": "website ci database"
+        "equals": "website database ci"
       },
       {
         "op": "azworkspace_state"

@@ -147,8 +147,8 @@ def open_install(app):
 def open_updates(app):
     """A start with apps installed opens the frame: the installed apps are the Updates section."""
     app.until("the frame", lambda: app.last("AZWORKSPACE_SCREEN") is not None)
-    app.click(selector="#workspace-nav-updates")
-    app.until("the apps", lambda: app.last("AZWORKSPACE_SECTION") == "updates")
+    app.click(selector="#workspace-nav-updates-1")
+    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
 
 
 def checked(app, before):
@@ -382,13 +382,13 @@ def table(app, box, rel, writer_bytes, out):
 
     # AzTasks to beta: the beta's 0.3.0 at once, whatever the rollout.
     rel.publish("aztasks", "beta", "0.3.0", b"tasks 0.3.0", slow={"50": now + DAY, "100": now + 3 * DAY})
-    app.click(selector="#workspace-nav-updates-1")
-    app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
+    app.click(selector="#workspace-nav-updates-2")
+    app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 2")
     app.click_within("#workspace-channel-aztasks", "Beta")
     app.until("the channel", lambda: app.last("AZWORKSPACE_SETTING") == "channel aztasks beta")
     app.screenshot(os.path.join(out, "11-settings.png"))
-    app.click(selector="#workspace-nav-updates-0")
-    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 0")
+    app.click(selector="#workspace-nav-updates-1")
+    app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
     check(app)
     wait_row(app, "aztasks", "0.1.0 0.3.0 staged")
 

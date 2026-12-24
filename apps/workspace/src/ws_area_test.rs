@@ -1,0 +1,67 @@
+use std::path::PathBuf;
+
+use azul_appkit::azlin_config::AzlinConfig;
+use azworkspace_core::{
+    admin_model::{sample, Install, Workspace},
+    limits::Limits,
+    who::Who,
+};
+
+use super::*;
+use crate::{has_id, ws::Services, ws_lines::MailState};
+
+fn manager(workspace: Workspace, who: Who) -> Manager {
+    let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), AzlinConfig::parse("{}").0.updates);
+    m.ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), workspace, Limits::default(), Services::sample(), None);
+    m.ws.workspace.who = who;
+    m
+}
+
+fn mail_page(m: &mut Manager) -> Dom {
+    m.ws.open_section(Section::Mail);
+    crate::ws_mail::page(m, &RefAny::new(0u8), &m.ws.lines())
+}
+
+#[test]
+fn mail_that_nobody_set_up_is_one_sentence_and_one_button() {
+    let _words = crate::l10n::in_english();
+    let dom = mail_page(&mut manager(Workspace::default(), Who::Business));
+    assert!(has_id(&dom, "workspace-page-mail") && has_id(&dom, "workspace-mail-start"));
+    assert!(!has_id(&dom, "workspace-area-mail") && !has_id(&dom, "workspace-mail-steps") && !has_id(&dom, "workspace-mail-reason"));
+}
+
+#[test]
+fn mail_that_is_half_set_up_shows_the_steps_and_the_button_of_the_next_one() {
+    let _words = crate::l10n::in_english();
+    let mut workspace = sample();
+    workspace.servers[0].install = Install::default();
+    let mut m = manager(workspace, Who::Business);
+    assert_eq!(crate::ws_lines::mail_state(&m.ws.workspace), MailState::SettingUp);
+    let dom = mail_page(&mut m);
+    assert!(has_id(&dom, "workspace-mail-steps") && has_id(&dom, "workspace-setup-go-0"));
+    assert!(!has_id(&dom, "workspace-mail-start") && !has_id(&dom, "workspace-mail-add"), "one main button");
+}
+
+#[test]
+fn mail_that_works_shows_the_pages_below_that_fit_the_person() {
+    let _words = crate::l10n::in_english();
+    let ids = |who: Who| {
+        let dom = mail_page(&mut manager(sample(), who));
+        assert!(has_id(&dom, "workspace-mail-add"));
+        (1..Section::Mail.views().len()).filter(|n| has_id(&dom, &format!("workspace-area-mail-{n}"))).map(|n| Section::Mail.views()[n]).collect::<Vec<View>>()
+    };
+    assert_eq!(ids(Who::Business), [View::Mailboxes, View::Sync]);
+    assert_eq!(ids(Who::Experienced), Section::Mail.views()[1..]);
+}
+
+#[test]
+fn the_page_of_the_updates_leads_to_the_apps_and_the_servers() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(sample(), Who::Experienced);
+    m.ws.open_section(Section::Updates);
+    let dom = updates(&m, &RefAny::new(0u8), &m.ws.lines());
+    for n in 1..Section::Updates.views().len() {
+        assert!(has_id(&dom, &format!("workspace-area-updates-{n}")), "{n}");
+    }
+    assert!(!has_id(&dom, "workspace-area-go"), "nothing is to be updated");
+}

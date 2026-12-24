@@ -143,7 +143,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing"
+        "text": "SHOT Graphs: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing"
       },
       {
         "op": "take_screenshot"
@@ -251,7 +251,7 @@
       {
         "op": "assert_response",
         "path": "result.section",
-        "equals": "servers"
+        "equals": "overview"
       },
       {
         "op": "azworkspace_state"
@@ -263,7 +263,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Graphs under Servers: the server without a history timer says so and offers to install it"
+        "text": "SHOT The graphs of the servers: the server without a history timer says so and offers to install it"
       },
       {
         "op": "take_screenshot"
@@ -299,11 +299,11 @@
       {
         "op": "assert_response",
         "path": "result.section",
-        "equals": "mail"
+        "equals": "overview"
       },
       {
         "op": "print",
-        "text": "SHOT Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read"
+        "text": "SHOT The graphs of the mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read"
       },
       {
         "op": "take_screenshot"
