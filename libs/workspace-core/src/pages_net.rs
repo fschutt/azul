@@ -283,6 +283,12 @@ impl SitePlan {
     pub fn list_json_args(network: &str) -> Vec<String> {
         Line::new("azproxy").word("site").word("list").flag("--network", network).word("--json").args()
     }
+
+    /// The same for every server that this computer has a login for, of whatever network.
+    #[must_use]
+    pub fn list_all_json_args() -> Vec<String> {
+        Line::new("azproxy").word("site").word("list").word("--json").args()
+    }
 }
 
 /// Where the files of a new version come from.

@@ -692,6 +692,7 @@ fn the_arguments_of_a_call_are_the_words_of_the_line_unquoted() {
     assert_eq!(site.remove_args(), words(site.remove_command()));
     assert_eq!(site.revoke_args(), words(site.revoke_command()));
     assert_eq!(SitePlan::list_json_args("main"), ["site", "list", "--network", "main", "--json"]);
+    assert_eq!(SitePlan::list_all_json_args(), ["site", "list", "--json"]);
     let mode = ModePlan { site: site.clone(), staged: true };
     assert_eq!(mode.args(), words(mode.command()));
     let rollout = RolloutPlan { site: site.clone(), label: "v3".to_string(), new: 3, old: Some(2), percent: 25 };

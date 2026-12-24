@@ -206,6 +206,23 @@ fn without_login(home: &Home, network: &Network) -> Result<Vec<String>, Failure>
     Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
 }
 
+/// The servers of all networks here that this computer cannot ask what they hold: another computer of the owner put them in.
+///
+/// # Errors
+///
+/// The failure of a network or of a list that cannot be read, (78) for a damaged one: it may have named somebody.
+#[cfg(feature = "install")]
+pub fn cannot_be_asked(home: &Home) -> Result<Vec<String>, Failure> {
+    let mut servers = Vec::new();
+    for name in home.network_names() {
+        if let crate::proxylist::Kept::Damaged(why) = crate::proxylist::saved(home, &name)? {
+            return Err(Failure::config("list-damaged", why));
+        }
+        servers.extend(without_login(home, &home.network(&name)?)?);
+    }
+    Ok(servers)
+}
+
 /// A program without `install` signs no list.
 #[cfg(not(feature = "install"))]
 fn without_login(_home: &Home, _network: &Network) -> Result<Vec<String>, Failure> {

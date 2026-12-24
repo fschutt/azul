@@ -126,15 +126,15 @@ impl AzproxyPages {
         Ok(keychain)
     }
 
-    /// The keychain of a call that packs a folder for `network`: it signs with the owner key. With the first website of a network the
-    /// key is made. Where websites are, their key is on another computer, and a second one would not change them.
-    fn keychain_to_pack(&self, network: &str) -> Result<azproxy::keychain::Keychain, PagesError> {
+    /// The keychain of a call that packs a folder: it signs with the owner key. With the first website the key is made. Where websites
+    /// are, or may be, their key is on another computer: a second one would not change them, and it would stand in the way of the right one.
+    fn keychain_to_pack(&self) -> Result<azproxy::keychain::Keychain, PagesError> {
         let failed = |why: String| Words::new("azworkspace-pages-backend-key-failed").arg("why", why);
         match self.azproxy.keychain_with_key(&failed) {
             Ok(keychain) => Ok(keychain),
-            Err(words) if words.key == NO_OWNER_KEY => match self.of_the_list(network, websites_of)? {
+            Err(words) if words.key == NO_OWNER_KEY => match self.websites()? {
                 Websites::NoneYet => self.with_new_key(),
-                Websites::There => Err(PagesError::Refused(words)),
+                Websites::There | Websites::NotSaid => Err(PagesError::Refused(words)),
             },
             Err(words) => Err(PagesError::Refused(words)),
         }
@@ -185,9 +185,22 @@ impl AzproxyPages {
         Ok(Secret::new(&text))
     }
 
+    /// Whether a server of any network has a website: the owner key is one for all of them.
+    fn websites(&self) -> Result<Websites, PagesError> {
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        if !azproxy::networks::cannot_be_asked(&home).map_err(|failure| PagesError::Failed(failure.message))?.is_empty() {
+            return Ok(Websites::NotSaid);
+        }
+        self.of_a_list(&SitePlan::list_all_json_args(), websites_of)
+    }
+
     /// What `read` finds in the list of the sites of `network`.
     fn of_the_list<T>(&self, network: &str, read: impl Fn(&[u8]) -> Result<T, PagesError>) -> Result<T, PagesError> {
-        let ran = self.azproxy.run(self.keychain()?, &SitePlan::list_json_args(network), None);
+        self.of_a_list(&SitePlan::list_json_args(network), read)
+    }
+
+    fn of_a_list<T>(&self, args: &[String], read: impl Fn(&[u8]) -> Result<T, PagesError>) -> Result<T, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, args, None);
         match read(&ran.out) {
             Ok(found) => Ok(found),
             Err(_) if ran.status == TRY_LATER => Err(PagesError::Unreachable),
@@ -405,15 +418,17 @@ pub(crate) fn place_of(json: &[u8], host: &str) -> Result<Place, PagesError> {
     Ok(place)
 }
 
-/// Whether a network serves websites already.
+/// Whether the servers serve websites already.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Websites {
     NoneYet,
     There,
+    /// This computer has no login for one of the servers.
+    NotSaid,
 }
 
-/// Whether a server names a website in `azproxy site list --network NAME --json`. There is none yet only when every server says so.
+/// Whether a server names a website in `azproxy site list --json`. There is none yet only when every server says so.
 pub(crate) fn websites_of(json: &[u8]) -> Result<Websites, PagesError> {
     if !sites_of_listing(json)?.is_empty() {
         return Ok(Websites::There);
@@ -669,7 +684,7 @@ impl PagesBackend for AzproxyPages {
                 }
                 SiteFiles::Folder(_) => self.take_folder(&dir, &plan.host, &folder)?,
             }
-            must(self.azproxy.run(self.keychain_to_pack(&plan.network)?, &plan.package_args(&dir_text, &file_text), None))?;
+            must(self.azproxy.run(self.keychain_to_pack()?, &plan.package_args(&dir_text, &file_text), None))?;
         }
         std::fs::write(&values, setup).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
         on(MakeStep::Servers);
@@ -843,9 +858,9 @@ impl PagesBackend for AzproxyPages {
                 if let Some(not) = not {
                     return Err(PagesError::Refused(not_built_words(&not)));
                 }
-                self.keychain_to_pack(&plan.site.network)?
+                self.keychain_to_pack()?
             }
-            DeploySource::Project { .. } => self.keychain_to_pack(&plan.site.network)?,
+            DeploySource::Project { .. } => self.keychain_to_pack()?,
             DeploySource::Sdt(_) => self.keychain()?,
         };
         let members = self.members(&plan.site.network)?;

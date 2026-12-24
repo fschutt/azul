@@ -228,10 +228,12 @@ fn names(workspace: &Workspace) -> Vec<(String, String)> {
 
 /// Puts a copy of each key that is in the keyrings and not whole in `file` into it. Answers how many, and how many have none still.
 /// `by_itself`: nobody asked for it, and one that the keyring does not give without a question is counted and left.
-fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings, copies: &CopyKey, by_itself: bool) -> Result<(usize, usize), Words> {
+/// `anew`: the keys of the servers and websites are copied again, for a backup with the ones that are in the keyring now.
+fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings, copies: &CopyKey, by_itself: bool, anew: bool) -> Result<(usize, usize), Words> {
     let (mut count, mut left) = (0, 0);
     for (service, name) in names {
-        let Some(keyring) = keyrings.of(service).filter(|_| !file.holds(service, name, copies)) else { continue };
+        let is_missing = |file: &RecoveryFile| !file.holds(service, name, copies) || (anew && service == OWNER);
+        let Some(keyring) = keyrings.of(service).filter(|_| is_missing(file)) else { continue };
         let found = match keyring.get(name) {
             Err(_) if by_itself => {
                 left += 1;
@@ -339,7 +341,7 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
                 Task::Fill | Task::Rest | Task::Code(_) => Ok(None),
             };
         };
-        let (count, left) = fill(&mut file, &names, &job.keyrings, &proof.copies, matches!(job.task, Task::Fill))?;
+        let (count, left) = fill(&mut file, &names, &job.keyrings, &proof.copies, matches!(job.task, Task::Fill), matches!(job.task, Task::Copy(_)))?;
         if count > 0 {
             recovery::save(&job.dir, &file)?;
         }
@@ -375,7 +377,7 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     let before: Vec<(String, String)> = older.iter().flat_map(|file| &file.kept).map(|kept| (kept.service.clone(), kept.name.clone())).collect();
     names.extend(before.iter().cloned());
     let mut file = RecoveryFile::new(code, &id, &keys, &mut OsRng, job.now)?;
-    fill(&mut file, &names, &job.keyrings, &copies, false)?;
+    fill(&mut file, &names, &job.keyrings, &copies, false, false)?;
     let left: Vec<&str> = before.iter().filter(|(service, name)| !file.has(service, name)).map(|(_, name)| name.as_str()).collect();
     // The older code opens the older file. It stays only when something is in it that nothing else has: somebody may have seen that code.
     let is_needed = !left.is_empty() || older.as_ref().is_none_or(|older| older.account != id);

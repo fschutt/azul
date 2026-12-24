@@ -205,7 +205,7 @@ impl Keychain {
                 let keys = OwnerKeys::from_text(&text).map_err(|error| failure(Custody::Damaged(error)))?;
                 if file.is_file() {
                     settle_old_file(&file, &text, store.protection(), &mut notes)?;
-                } else {
+                } else if store.protection() != Protection::Memory {
                     // the key is had: a folder that takes no note (read-only, full) is no reason to stop
                     let _ = note_in_keyring(&file, OWNER_ITEM);
                 }
