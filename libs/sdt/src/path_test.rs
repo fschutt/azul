@@ -82,10 +82,12 @@ fn the_names_of_secrets_are_found_in_any_segment() {
     assert_eq!(secret_name("/.env"), Some(".env"));
     assert_eq!(secret_name("/app/.env"), Some(".env"));
     assert_eq!(secret_name("/keys/server.pem"), Some("*.pem"));
-    assert_eq!(secret_name("/ssh/id_ed25519"), Some("id_*"));
+    for key in ["/ssh/id_ed25519", "/id_rsa", "/id_rsa.pub", "/id_rsa_old.txt", "/id_ecdsa_sk", "/id_work", "/id_work.pub", "/id_work.bak", "/id_ed25519/a"] {
+        assert_eq!(secret_name(key), Some("id_*"), "{key}");
+    }
     assert_eq!(secret_name("/.git/config"), Some(".git/"));
     assert_eq!(secret_name("/sub/.git/HEAD"), Some(".git/"));
-    for fine in ["/index.html", "/identity.html", "/env.js", "/.gitignore", "/pem.txt", "/.environment"] {
+    for fine in ["/index.html", "/identity.html", "/env.js", "/.gitignore", "/pem.txt", "/.environment", "/vendor/nesbot/carbon/src/Carbon/Lang/id_ID.php", "/languages/id_ID/messages.mo", "/id_ID.mo", "/lib/id_map.php"] {
         assert_eq!(secret_name(fine), None, "{fine}");
     }
 }
