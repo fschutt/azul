@@ -6,7 +6,7 @@
     "runtime": {
       "tool": "php",
       "version": "8.3.38",
-      "sha256": "sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e"
+      "sha256": "sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c"
     },
     "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"],
     "port": "auto",

@@ -18,7 +18,7 @@ use super::{
 };
 
 /// The PHP of the tools store, as the template `php` pins it (one place for the pin).
-const FALLBACK_RUNTIME: &str = "runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e\" }";
+const FALLBACK_RUNTIME: &str = "runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c\" }";
 
 /// The `runtime = ...` line of the template `php`.
 #[must_use]

@@ -349,7 +349,7 @@
             "sha256": {
               "description": "sha256- and 64 hexadecimal digits.",
               "type": "string",
-              "examples": ["sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e"]
+              "examples": ["sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c"]
             }
           },
           "required": ["tool", "version", "sha256"],

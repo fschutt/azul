@@ -6,8 +6,8 @@ The manifest of azproxy can list two files that AzWorkspace puts on a server wit
 | --- | --- | --- |
 | Program | Wasmer | PHP, as a package for Wasmer |
 | Version | 7.6.0 with 101 of our patches | 8.3.38 |
-| SHA-256 | `1ff174d20d427316118076b788ebaf3f0a910029a0d4781161fe31f06ade9777` | `86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e` |
-| Size | 135,439,016 bytes | 72,506,437 bytes |
+| SHA-256 | `1ff174d20d427316118076b788ebaf3f0a910029a0d4781161fe31f06ade9777` | `c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c` |
+| Size | 135,439,016 bytes | 72,511,766 bytes |
 | Made from | <https://github.com/wasmerio/wasmer>, tag v7.6.0, commit `5684dea91d0d2d70d13ba667b77dcb2ff5ea123c` | the releases of PHP and of its libraries, with address and SHA-256 in `../php/sources.tsv` |
 | Made by | `../ingest.sh wasmer`, SHA-384 `511456a926d2ff2df8c1d9eb7c0459e8496336c6771b8cdda031f9042c32f0b3cfedf5c0fe9f3b05983163b936877e50`. The source with the patches is commit `9d531bd7d54f88517454069e5815b1ea6a72d3a6` of <https://github.com/fschutt/wasmer>; three patches (napi-thread-env-ids, napi-busy-thread, napi-globals-at-exit) go into its submodule `lib/napi` | the row `php` of `../tools.json`: `../php/build.sh ingest`, the same bytes on every computer |
 | What is changed | the patches that the row `wasmer` of `../tools.json` names, in `../wasmer-bugs/`, each with its reason, without `fork-where-asked`, `killed-child-with-threads` and `end-leaves-started-programs` | `../php/patches`: PHP for WASIX (from <https://github.com/wasix-org/php>, commit `f6ba99e6907d28158ac8f1681e2b81ceb24efc1f`), whole numbers of 64 bits, fibers, `chmod` with an empty name, offsets above 2 GiB, and the check of the stack that PHP has; `../php/magick`: the picture formats and limits of ImageMagick |

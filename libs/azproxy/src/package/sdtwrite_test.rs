@@ -47,7 +47,7 @@ fn a_raw_php_site_with_translated_rules_is_a_valid_sdt_toml() {
     assert!(text.contains("\"/vendor/*\""));
     assert!(text.contains("ttl = \"365d\""));
     assert!(text.contains("prefix = \"/css/\""));
-    assert_eq!(runtime_line(), "runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e\" }", "the pin of the template php");
+    assert_eq!(runtime_line(), "runtime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c\" }", "the pin of the template php");
 }
 
 #[test]

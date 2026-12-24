@@ -158,7 +158,7 @@ static LINE: [Key; 3] = [
 static RUNTIME: [Key; 3] = [
     key("tool", "The name of the tool.", Shape::Text("php")).needed(),
     key("version", "The version of the tool.", Shape::Text("8.3.38")).needed(),
-    key("sha256", "sha256- and 64 hexadecimal digits.", Shape::Text("sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e")).needed(),
+    key("sha256", "sha256- and 64 hexadecimal digits.", Shape::Text("sha256-c34e6e4a190fed982fdc202b6e7324b657e12f6a05414e01abb5f4d3cf3b878c")).needed(),
 ];
 
 static RUN_LIMITS: [Key; 9] = [
