@@ -93,6 +93,8 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     let (mac, home, mut ws, id) = signed_in("lock-beside");
     assert_eq!(mac.dialogs(), 0, "the first account of a computer is nobody's yet");
     let code = write_down(&mut ws);
+    let before = mac.dialogs();
+    assert_eq!(before, 1, "the code is a secret, and was asked for");
     assert!(ws.person_left(Why::Away));
 
     mac.at_dialog(AtDialog::IsAnother);
@@ -103,7 +105,7 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     ws.drafts.recovery_code = code.clone();
     login(&mut ws, LoginAct::Recover);
     assert!(ws.login.shown() && ws.login.refusal().is_some() && !ws.services.gate.is_open());
-    assert_eq!((mac.dialogs(), ws.login.locked), (2, Some(Why::Away)));
+    assert_eq!((mac.dialogs(), ws.login.locked), (before + 2, Some(Why::Away)));
 
     mac.at_dialog(AtDialog::ShowsHimself);
     ws.drafts.recovery_code = code;

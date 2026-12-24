@@ -63,6 +63,8 @@ fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_dele
     let keyring = AppKeyrings::opened_in(KEYRING_SERVICE, "a test").user();
     let mut ws = Ws::with(home.join("workspace"), sample_with_runners(), Limits::default(), Services::sample(), None);
     ws.services.secrets = SecretServices::real_in(root.clone(), keyring);
+    // nobody sits at the window of this test
+    ws.proof.given();
     press(&mut ws, Act::Secrets(SecretsAct::Reload));
     assert_eq!(ws.secrets_ui.view.keyring, None, "the keyring of the test answers");
 

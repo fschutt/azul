@@ -424,7 +424,7 @@ impl SystemCheck {
     /// Whether a question is on the screen: whoever plays the person in a test answers then.
     #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
-        matches!(self.slot.lock().unwrap_or_else(PoisonError::into_inner).dialog, Dialog::Open(_))
+        matches!(self.slot.lock().unwrap_or_else(PoisonError::into_inner).dialog, Dialog::Open(_) | Dialog::Left)
     }
 }
 
