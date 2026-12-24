@@ -18,9 +18,6 @@
 //!   incoming/                       the file being downloaded
 //!   versions/<n>-<root>/            a decoded version: site.idx and f/<number> for every file
 //! ```
-//!
-//! A proxy of the first version had one site and kept these files in the folder itself, without `sites/<host>/`.
-//! [`crate::migrate`] moves them into the folder of the host of the certificate.
 
 use std::{
     fs,
@@ -356,15 +353,13 @@ impl Store {
     }
 
     /// The connections that are open, as the listeners last counted them: `connections.txt` in the folder of the proxy, for the store of
-    /// a site too. Not in `state/`: a `state/` in the folder of the proxy is a file of the first version, and [`crate::migrate`] would move
-    /// it into a site at every start.
+    /// a site too.
     #[must_use]
     pub fn connections_file(&self) -> PathBuf {
         self.keys.join(CONNECTIONS_FILE)
     }
 
-    /// Live memory pool status written beside `connections.txt` in the folder of the proxy (never under `state/`, because
-    /// [`crate::migrate`] treats `state/` there as a single-site v1 layout).
+    /// Live memory pool status written beside `connections.txt` in the folder of the proxy.
     #[must_use]
     pub fn memory_file(&self) -> PathBuf {
         self.keys.join(MEMORY_FILE)

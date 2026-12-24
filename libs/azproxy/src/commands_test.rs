@@ -183,17 +183,6 @@ fn every_site_has_its_own_block_and_a_named_site_is_the_only_one_shown() {
     assert!(unknown.message.contains("no site c.test") && unknown.message.contains("a.test, b.test"), "{}", unknown.message);
 }
 
-#[test]
-fn a_folder_with_the_files_of_the_first_version_says_where_they_go() {
-    let dir = TempDir::new("azproxy-commands");
-    let proxy = Store::new(dir.path());
-    let config = Config { root: dir.path().to_path_buf(), ..Config::default() };
-    assert!(!show(&proxy, &config, 1, None).contains("old layout"));
-    std::fs::write(proxy.root().join("place.txt"), "x").unwrap();
-    let text = show(&proxy, &config, 1, None);
-    assert!(text.contains("old layout    ") && text.contains("sites/<host of the certificate>"), "{text}");
-}
-
 mod https {
     use super::*;
     use crate::{
