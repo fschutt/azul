@@ -472,6 +472,7 @@ fn assert_valid_shell(name: &str, script: &str) {
 }
 
 #[cfg(unix)]
+#[cfg(unix)]
 #[test]
 fn every_script_is_valid_shell() {
     for step in install_scripts(&spec(), "x86_64-unknown-linux-musl").unwrap() {
