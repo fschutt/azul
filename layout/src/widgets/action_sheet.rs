@@ -63,6 +63,8 @@ pub const SHEET_HEADER_CLASS: &str = "__azul-native-action-sheet-header";
 pub const SHEET_ITEM_CLASS: &str = "__azul-native-action-sheet-item";
 /// Added to a row that cannot be undone ("Move to trash").
 pub const SHEET_DANGER_CLASS: &str = "__azul-native-action-sheet-danger";
+/// The line below the label of a row that cannot be chosen: its reason.
+pub const SHEET_REASON_CLASS: &str = "__azul-native-action-sheet-reason";
 
 /// The most rows a sheet shows; the rest is dropped with a diagnostic (a sheet is quick actions).
 pub const MAX_ITEMS: usize = 24;
@@ -518,26 +520,44 @@ fn build(sheet: ActionSheet) -> Dom {
     }
     for (index, item) in items.iter().enumerate() {
         let disabled = !item.disabled_reason.as_str().is_empty();
+        // the icon and the label are dimmed, the reason is there to be read
+        let dim = if disabled { "opacity: 0.45;" } else { "" };
         let color = if item.danger { "color: system:danger;" } else { "" };
         let mut row_kids: Vec<Dom> = Vec::with_capacity(2);
         if !item.icon.as_str().is_empty() {
             row_kids.push(styled(
                 Dom::create_icon(item.icon.clone()),
-                "font-size: 28px; width: 30px; flex-shrink: 0; text-align: center;",
+                &format!("font-size: 28px; width: 30px; flex-shrink: 0; text-align: center; {dim}"),
             ));
         }
-        row_kids.push(styled(
-            widget_p_with_text(item.label.clone()),
-            "flex-grow: 1; min-width: 0px; margin: 0px; font-size: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
-        ));
+        let label = widget_p_with_text(item.label.clone());
+        row_kids.push(if disabled {
+            // a phone has no tooltip: the reason stands below the label, and may take a second line
+            styled(
+                Dom::create_div().with_children(DomVec::from_vec(alloc::vec![
+                    styled(
+                        label,
+                        &format!("margin: 0px; font-size: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; {dim}"),
+                    ),
+                    styled(widget_p_with_text(item.disabled_reason.clone()), "margin: 0px; font-size: 14px;")
+                        .with_ids_and_classes(classes(&[SHEET_REASON_CLASS])),
+                ])),
+                "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; padding: 6px 0px;",
+            )
+        } else {
+            styled(
+                label,
+                "flex-grow: 1; min-width: 0px; margin: 0px; font-size: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
+            )
+        });
         let mut row = styled(
             Dom::create_div().with_children(DomVec::from_vec(row_kids)),
             &format!(
                 "display: flex; flex-direction: row; align-items: center; gap: 24px; flex-shrink: 0; \
-                 box-sizing: border-box; min-height: {ITEM_HEIGHT}px; padding: 0px 24px; cursor: pointer; {color} {} \
-                 :active {{ background: rgba(127, 127, 127, 0.20); }} \
-                 :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
-                if disabled { "opacity: 0.45;" } else { "" }
+                 box-sizing: border-box; min-height: {ITEM_HEIGHT}px; padding: 0px 24px; cursor: {}; {color} \
+                 {} :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
+                if disabled { "default" } else { "pointer" },
+                if disabled { "" } else { ":active { background: rgba(127, 127, 127, 0.20); }" }
             ),
         )
         .with_ids_and_classes(IdOrClassVec::from_vec(if item.danger {

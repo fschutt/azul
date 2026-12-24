@@ -287,7 +287,7 @@ pub(crate) struct CalState {
     pub(crate) view: ViewKind,
     /// The day the view is around (`views::days_shown`).
     pub(crate) anchor: NaiveDate,
-    /// The day a week starts on, by the window's locale (`week::first_weekday`, read in `layout`).
+    /// The day a week starts on, by the window's locale (`azul_pim::dates::first_weekday`, read in `layout`).
     pub(crate) week_first: chrono::Weekday,
     /// The month the date navigator shows (its arrows turn it without moving the view).
     pub(crate) nav_month: (i32, u32),
@@ -795,7 +795,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The width the window is laid out in: what an event handler asks whether it is a phone's.
     if let Some(mut s) = data.downcast_mut::<CalState>() {
         s.window_width = info.get_window_width();
-        let week_first = week::first_weekday(&azul_appkit::l10n::locale());
+        let week_first = azul_pim::dates::first_weekday(&azul_appkit::l10n::locale());
         if s.week_first != week_first {
             s.week_first = week_first;
             s.print = print::Settings::for_view(s.view, s.anchor, week_first);
@@ -1776,7 +1776,7 @@ pub fn start() {
         .map(|bytes| reminders::Memory::read(&bytes))
         .unwrap_or_default();
     // The window's locale decides once it is laid out.
-    let week_first = week::first_weekday(language.tag());
+    let week_first = azul_pim::dates::first_weekday(language.tag());
     let mut backstage = None;
     let mut editor_at_start = false;
     match args.screen {

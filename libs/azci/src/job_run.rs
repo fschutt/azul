@@ -896,7 +896,8 @@ impl Exec for GuestExec<'_> {
         self.workspace.hosts = if closed { Vec::new() } else { grant.hosts };
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s);
         if let Some(keeper) = &self.keeper {
-            self.said = pass.as_ref().map(|pass| keeper.end(pass)).unwrap_or_default();
+            // the pass goes here, and with it the port of the door on the loopback
+            self.said = pass.take().map(|pass| keeper.end(&pass)).unwrap_or_default();
             self.said.notes.extend(keeper.told_of_the_loopback(&self.named));
         }
         let mut run = run?;

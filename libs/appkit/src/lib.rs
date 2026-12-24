@@ -90,6 +90,8 @@
 //!   ranking, Escape order, caps), plain data.
 //! - `command_bar` (feature `azul`): the bar itself, row 3 of every Home tab: the field, the popup of commands, the one shortcut
 //!   (Ctrl or Cmd and F) and `BarHost`, which an app implements for its state.
+//! - [`commands_rules`]: what can be done with one thing (a row, a card, a page) as one list, plain data; `commands` (feature `azul`)
+//!   makes of it the main button, the "..." menu, the context menu and a phone's sheet, and draws one out of a few and on or off
 //! - `command_line_rules`: what a search line's text asks for, a search or a `/command` the app registered
 //! - `edit_line` (feature `azul`): a line of text that reads like text and edits like a field: no box, a pencil beside it that takes the
 //!   keyboard, three sizes (the selection's address, a name, the thing a band is about)
@@ -139,6 +141,7 @@ pub mod arrive;
 pub mod client_health;
 pub mod command_bar_rules;
 pub mod command_line_rules;
+pub mod commands_rules;
 pub mod css;
 #[cfg(feature = "app")]
 pub mod csv;
@@ -197,6 +200,8 @@ pub mod background;
 pub mod backstage;
 #[cfg(feature = "azul")]
 pub mod command_bar;
+#[cfg(feature = "azul")]
+pub mod commands;
 #[cfg(feature = "azul")]
 pub mod docs_ui;
 #[cfg(feature = "azul")]

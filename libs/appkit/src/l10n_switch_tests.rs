@@ -6,7 +6,7 @@ use azul::fluent::FluentLocalizerHandle;
 
 use crate::l10n::{
     app_word, date_text, decimal, grouped, is_key, keep, money, named, named_key,
-    set_locale, sources, t, t_args, t_phrase, Arg, DateStyle, Phrase, Voice,
+    set_locale, sources, t, t_args, t_phrase, week_start, Arg, DateStyle, Phrase, Voice,
 };
 
 #[test]
@@ -501,4 +501,15 @@ fn voices_of_one_window_are_equal_and_a_voice_in_another_language_is_not() {
     .expect("the thread ends");
     assert_eq!(a, b);
     assert_ne!(a, other);
+}
+
+/// AzMail's calendar began its weeks on Sunday in German: the picker's own default. An app without a setting for it asks the language.
+#[test]
+fn a_day_picker_starts_its_weeks_on_the_day_of_the_language() {
+    use azul::widgets::DatePickerWeekStart;
+    let _words = keep(&sources(&[]));
+    let _language = set_locale("de-DE");
+    assert!(matches!(week_start(), DatePickerWeekStart::Monday));
+    let _language = set_locale("en-US");
+    assert!(matches!(week_start(), DatePickerWeekStart::Sunday));
 }

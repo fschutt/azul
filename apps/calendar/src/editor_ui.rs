@@ -362,7 +362,7 @@ fn date_picker(
     cb: DatePickerOnChangeCallbackType,
 ) -> Dom {
     DatePicker::create(date.year().max(1) as u32, date.month(), date.day())
-        .with_week_start(crate::week::picker_week_start(s.week_first))
+        .with_week_start(azul_appkit::l10n::picker_week_start(s.week_first))
         .with_accessibility_name(label(name))
         .with_on_change(app.clone(), cb)
         .dom()
@@ -443,7 +443,7 @@ fn repeat_rows(s: &CalState, form: &EditorForm, app: &RefAny) -> Vec<Dom> {
         .unwrap_or_default();
     match DateRepeatRule::from_rrule(text, picker_day(form.date)).into_option() {
         Some(rule) => vec![DateRepeatPicker::create(rule)
-            .with_week_start(crate::week::picker_week_start(s.week_first))
+            .with_week_start(azul_appkit::l10n::picker_week_start(s.week_first))
             .with_accessibility_name(label("azcalendar-editor-repeat"))
             .with_on_change(app.clone(), on_repeat_rule as DateRepeatPickerOnChangeCallbackType)
             .dom()
