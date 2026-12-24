@@ -47,6 +47,7 @@ const key = (path) => new URL(path, self.location.origin).href;
 const lists = new Map(); // VERSION -> list, checked
 const large = new Map(); // HASH -> Blob, checked
 const tabs = new Map(); //  client id -> VERSION
+const given = new Map(); // client id -> when it got its page
 let state; //               undefined: not read yet
 
 const isName = (version) => typeof version === "string" && /^[0-9a-f]{32}$/.test(version);
@@ -174,6 +175,7 @@ const takeBack = ({ unsure, before }) =>
 async function noteTab(client, version) {
   if (!client || !version || tabs.get(client) === version) return;
   tabs.set(client, version);
+  given.set(client, Date.now());
   await write(`/_azl/c/${client}`, version);
 }
 
@@ -421,15 +423,16 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && new URL(request.url).origin === self.location.origin && !new URL(request.url).pathname.startsWith("/_azl/")) {
-    return event.waitUntil(unsure().catch(() => {})); // the request itself goes to the server as it is
-  }
+  const url = new URL(request.url);
+  const own = url.pathname.startsWith("/_azl/");
+  const sent = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+  // The server's own sign-in; a token is asked for again and again and signs nobody in.
+  const auth = url.pathname.startsWith("/_azl/auth/") && url.pathname !== "/_azl/auth/token" && (sent || request.mode === "navigate");
+  if (url.origin === self.location.origin && (auth || (sent && !own))) return event.waitUntil(unsure().catch(() => {})); // the request itself goes to the server as it is
   // A request that names its version is start.js loading a new one: this worker has nothing to say about it.
   if (request.method !== "GET" || request.headers.has("range") || request.headers.has("azl-version")) return;
-  const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   const path = pathOf(url);
-  const own = url.pathname.startsWith("/_azl/");
   if (own && !/^\/_azl\/(rt|app)\//.test(url.pathname)) return;
   if (request.mode === "navigate" && /[?&]azp-(preview|exit)=/.test(url.search)) {
     [told, question] = [{ at: 0, number: ++questions, word: UNKNOWN }, null]; // the owner changes the version that this browser gets
@@ -456,12 +459,15 @@ self.addEventListener("message", (event) => {
   if (data?.azl === "tabs") {
     event.waitUntil(
       (async () => {
-        const open = new Set((await self.clients.matchAll({ type: "all", includeUncontrolled: true })).map((client) => client.id));
+        const all = await within(self.clients.matchAll({ type: "all", includeUncontrolled: true }), TAB_WAIT, null);
+        const open = new Set(all?.map((client) => client.id));
         const cache = await caches.open(STATE);
-        for (const request of await cache.keys()) {
+        for (const request of all ? await cache.keys() : []) {
           const [, client] = /\/_azl\/c\/(.+)$/.exec(request.url) || [];
-          if (client && !open.has(client)) {
+          // The browser does not name a tab whose page is still on its way.
+          if (client && !open.has(client) && !(Math.abs(Date.now() - given.get(client)) < EVERY)) {
             tabs.delete(client);
+            given.delete(client);
             await cache.delete(request);
           }
         }

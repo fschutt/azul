@@ -298,6 +298,7 @@ export class Server {
     this.broken = null; // (path) => true: the answer is cut
     this.refuses = null; // (path) => status, or "ends" for the connection: what the server does with the cookies that a script has set
     this.hangs = null; // (path) => true: no answer comes, until the browser gives up
+    this.given = 0; //    how often it did
     this.paused = false; // by its owner
     this.kept = []; //    what was asked for a version in a way that the browser's own cache may answer
     this.rendered = 0;
@@ -352,7 +353,7 @@ export class Server {
     if (request.headers.has("Azl-Version") && request.cache !== "no-cache") this.kept.push(pathname);
     if (this.hangs?.(pathname)) {
       await new Promise((done, fail) => {
-        const over = () => fail(new DOMException("given up", "AbortError"));
+        const over = () => ((this.given += 1), fail(new DOMException("given up", "AbortError")));
         if (request.signal.aborted) over();
         else request.signal.addEventListener("abort", over);
       });

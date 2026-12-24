@@ -727,7 +727,8 @@ test("an answer about the worker that comes late or never does not hold up a pag
   const took = performance.now() - began;
   assert.ok(took >= 390 && took < 1200, `one page has waited, the ones after it do not: ${took} ms`);
   assert.equal(times(), 1);
-  await new Promise((done) => setTimeout(done, 2200)); // the question has been given up
+  await new Promise((done) => setTimeout(done, 2200));
+  assert.ok(server.given >= 1, "the question is given up after a while, so that the browser can stop the worker");
   browser.later += 11000;
   server.hangs = null;
   server.off = true;
@@ -797,6 +798,47 @@ test("of two questions the later one counts, and an answer that comes late count
     await Promise.all([one, two, new Promise((done) => setTimeout(done, 700))]);
     assert.equal(await page(), "server /about", says);
     void tab;
+  }
+});
+
+test("a page that is on its way keeps its version while the notes of closed tabs are swept", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const tab = await browser.open("/a", { from: await browser.open("/") });
+  const next = await browser.open("/b", { scripts: false });
+  const old = await browser.open("/c", { scripts: false });
+  const notes = () => [...browser.store("azl-state").map.keys()].filter((url) => url.includes("/_azl/c/")).map((url) => url.split("/").pop());
+  const sweep = () => new Promise((done) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => (port1.close(), done());
+    void tab.toWorker.postMessage({ azl: "tabs" }, [port2]);
+  });
+  browser.tabs = browser.tabs.filter((other) => other !== next && other !== old); // the browser does not name them yet
+  browser.close(old);
+  await sweep();
+  assert.ok(notes().includes(next.client.id));
+  server.deploy({ ...SITE, "/css/a.css": "a two" });
+  server.asked();
+  assert.equal(await (await browser.request(next, "/css/a.css")).text(), "a one", "a file of the version that its page is of");
+  browser.stuck = true;
+  browser.faster = 100;
+  browser.later += MINUTE;
+  await sweep();
+  assert.ok(notes().includes(tab.client.id), "when the browser does not say which tabs there are, nothing is swept");
+  browser.stuck = false;
+  await sweep();
+  assert.deepEqual(notes(), [tab.client.id], "a minute later they are closed tabs");
+});
+
+test("the sign-in of the server itself signs the visitor in, and asking for a token does not", async () => {
+  for (const [path, how, by] of [["/_azl/auth/back?code=1", { mode: "navigate" }, "server"], ["/_azl/auth/passkey/finish", { method: "POST" }, "server"], ["/_azl/auth/token", { method: "POST" }, "browser"], ["/_azl/auth/x.js", {}, "browser"]]) {
+    const server = new Server();
+    server.deploy(SITE);
+    const browser = new Browser(server);
+    const tab = await browser.open("/a", { from: await browser.open("/") });
+    await browser.request(tab, path, how);
+    assert.equal((await browser.open("/b", { scripts: false })).text, `${by} /b`, `${path}: another window of the site is seen all the time`);
   }
 });
 
@@ -1046,11 +1088,13 @@ test("the owner has every browser start clean: nothing is left, and every open t
   assert.deepEqual([bad, past, blank].map(({ reloads, went }) => [reloads, went]), [[1, `${ORIGIN}/part`], [1, `${ORIGIN}/past/5?a=b`], [1, `${ORIGIN}/`]], "with a # the browser would only scroll; the event of the worker holds all of it");
   assert.deepEqual(others.map(({ went }) => went), ["/", "//evil.test/", "/", "/", "/", "/"].map((path) => ORIGIN + path), "no tab is sent to another site");
   [bad, past, blank, ...others].forEach((tab) => browser.close(tab));
+  browser.faster = 1;
   let tab = await browser.open("/");
   tab = await browser.open("/b", { from: tab });
   assert.equal(tab.text, "browser /b", "and then it goes on as after a first visit");
   server.deploy({ ...SITE, "/css/a.css": "a two" });
   const { message } = browser.worker.handlers;
+  browser.faster = 100;
   browser.worker.handlers.message = (event) => setTimeout(message, 30, event); // three seconds
   await browser.update();
   assert.equal(tab.reloads, 0, "a deploy after it is no clean start, also when the worker of before is slow");
