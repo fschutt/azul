@@ -95,10 +95,11 @@ pub struct Detection {
     pub missing_includes: Vec<(String, Vec<String>)>,
 }
 
-/// The extensions that the PHP of the app runner (php 8.3.2102 of the tools store) has besides the core ones, as it lists them.
-pub static RUNNER_EXTENSIONS: [&str; 24] = [
+/// The extensions that the PHP of the app runner (php 8.3.38 of the tools store) has besides the core ones, as it lists them.
+pub static RUNNER_EXTENSIONS: [&str; 25] = [
     "mysqli", "pdo", "pdo_mysql", "pdo_sqlite", "pdo_pgsql", "pgsql", "sqlite3", "gd", "imagick", "exif", "intl", "mbstring", "iconv", "zip", "zlib", "xml", "json", "ctype", "curl", "ftp", "openssl", "sodium", "bcmath",
     "fileinfo",
+    "soap",
 ];
 
 /// Whether a file is PHP by its name: `.php` and the endings that old sites and Drupal give to included code.

@@ -34,7 +34,7 @@ pub fn app_files(css: &str) -> Vec<(&'static str, Vec<u8>)> {
 /// A PHP site whose pages run in the browser.
 pub const PHP: &str = r#"{ "format": 3, "site": { "name": "P", "hosts": ["site.example.org"], "kind": "php", "php": { "runs": "browser" } },
   "pages": [{ "match": "/wp-admin/*", "runs": "server" }, { "match": "/blog/*", "render": "1h" }],
-  "run": { "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" }, "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"], "mounts": [{ "guest": "/app", "from": "tree" }] },
+  "run": { "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e" }, "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"], "mounts": [{ "guest": "/app", "from": "tree" }] },
   "routes": { "deny": ["/.git*", "/css/secret.css"], "preview_only": ["/install.php"], "static": ["/css/*"] },
   "app_cache": { "allow_cookies": ["_ga*"] },
   "redirects": [{ "from": "/old/:page", "to": "/new" }],

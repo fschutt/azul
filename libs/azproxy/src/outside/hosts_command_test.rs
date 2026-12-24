@@ -50,7 +50,7 @@ fn a_list_without_the_live_version_is_not_known() {
     let store = Store::new(&dir.path().join("proxy"));
     let site = store.ensure_site(HOST).unwrap();
     let text = format!(
-        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nreach = [\"https://api.example.org\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nreach = [\"https://api.example.org\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
         "f2".repeat(32)
     );
     let keys = keyset();

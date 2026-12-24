@@ -31,7 +31,7 @@ fn kit(dir: &Path) -> Kit {
 fn site_file(more: &str) -> String {
     format!(
         r#"{{ "format": 3, "site": {{ "name": "P", "hosts": ["p.test"], "kind": "php", "php": {{ "runs": "browser", "env": ["TZ", "KEY"] }} }}, "package": {{ "root": "app" }},
-  "run": {{ "runtime": {{ "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" }},
+  "run": {{ "runtime": {{ "tool": "php", "version": "8.3.38", "sha256": "sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e" }},
     "command": ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${{PORT}}", "-t", "/app", "/app/azrun-router.php"], "workdir": "/app", "secrets": ["KEY"],
     "env": {{ "TZ": "UTC", "KEY": "${{secret:KEY}}", "DB_USER": "root" }}, "mounts": [{{ "guest": "/app", "from": "tree" }}, {{ "guest": "/data/up", "persist": "up", "quota_mb": 8 }}] }}{more} }}"#
     )

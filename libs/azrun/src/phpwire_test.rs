@@ -30,7 +30,7 @@ pub(crate) fn plan_in(dir: &Path, processes: Processes, ini: &str) -> Plan {
     let mut plan = Plan::from_meta(&announce, &meta).unwrap();
     plan.run.processes = processes;
     plan.run.command = ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${PORT}", "/app/router.php"].map(str::to_string).to_vec();
-    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
+    plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     plan
 }
 

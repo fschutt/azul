@@ -16,7 +16,7 @@ fn text(functions: bool) -> String {
                 [[site.web.server_functions]]\nname = \"pay.begin\"\ncode = \"Shop\\\\Pay::begin\"\nreach = [\"https://api.pay.test\"]\n";
     format!(
         "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n[site.web.php]\nruns = \"browser\"\n{}\n\
-         [run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nsecrets = [\"PAY_SECRET\"]\n\n[run.env]\nPAY_SECRET = \"${{secret:PAY_SECRET}}\"\n\n[[run.mount]]\nguest = \"/srv/app\"\nfrom = \"tree\"\n",
+         [run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nsecrets = [\"PAY_SECRET\"]\n\n[run.env]\nPAY_SECRET = \"${{secret:PAY_SECRET}}\"\n\n[[run.mount]]\nguest = \"/srv/app\"\nfrom = \"tree\"\n",
         if functions { list } else { "" },
         "f2".repeat(32)
     )

@@ -83,7 +83,7 @@ fn rows(asks: Vec<(Ask, bool)>) -> Vec<Row> {
 fn first_shown() -> Shown {
     let asks = vec![
         ask(Group::Host, &["booking.example.org"], None),
-        ask(Group::App, &["program", "php", "8.3.2102", "sha256-1f"], None),
+        ask(Group::App, &["program", "php", "8.3.38", "sha256-1f"], None),
         ask(Group::App, &["memory-mb"], Some(512)),
         ask(Group::App, &["job", "reminders", "every 3600 s", "php /app/remind.php"], Some(300)),
         ask(Group::Secret, &["DB_URL"], None),

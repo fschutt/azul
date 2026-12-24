@@ -155,7 +155,7 @@ fn a_file_of_the_first_form_is_refused_with_the_command_that_converts_it() {
 fn a_file_of_the_kind_wasix_is_refused_with_the_reason() {
     let setup = setup();
     let keys = &setup.keys;
-    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
     let text = crate::fixtures::authored(run).replace("kind = \"static\"", "kind = \"wasix\"");
     let (bytes, _) = crate::fixtures::container_with(keys, &text, SITE, 1, &small_site());
     let path = setup.dir.path().join("app.sdt");
@@ -167,7 +167,7 @@ fn a_file_of_the_kind_wasix_is_refused_with_the_reason() {
 
 /// A file of the kind wasix for the site `HOST`, and the store of that site in the real layout (`state/sites/HOST`).
 fn wasix_in_a_site(setup: &Setup) -> (std::path::PathBuf, Store) {
-    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";
     let text = crate::fixtures::authored(run).replace("kind = \"static\"", "kind = \"wasix\"");
     let (bytes, _) = crate::fixtures::container_with(&setup.keys, &text, SITE, 1, &small_site());
     let path = setup.dir.path().join("app.sdt");

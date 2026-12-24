@@ -62,7 +62,7 @@ fn the_new_ones_are_what_the_approved_set_does_not_cover() {
 fn an_app_asks_for_its_program_its_secrets_its_storage_and_its_database() {
     let run = |memory: u64, quota: u64| {
         format!(
-            "\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\", \"-t\", \"/app\"]\nport = \"auto\"\nworkdir = \"/app\"\nnetwork = \"loopback\"\nsecrets = [\"WP_SECRET\"]\nlimits = {{ memory_mb = {memory} }}\nmount = [{{ guest = \"/app\", from = \"tree\" }}, {{ guest = \"/data/db\", persist = \"db\", quota_mb = {quota} }}]\n\n[run.env]\nWP_SECRET = \"${{secret:WP_SECRET}}\"\n\n[relay]\nalias = \"main\"\nmode = \"handles\"\n",
+            "\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\", \"-t\", \"/app\"]\nport = \"auto\"\nworkdir = \"/app\"\nnetwork = \"loopback\"\nsecrets = [\"WP_SECRET\"]\nlimits = {{ memory_mb = {memory} }}\nmount = [{{ guest = \"/app\", from = \"tree\" }}, {{ guest = \"/data/db\", persist = \"db\", quota_mb = {quota} }}]\n\n[run.env]\nWP_SECRET = \"${{secret:WP_SECRET}}\"\n\n[relay]\nalias = \"main\"\nmode = \"handles\"\n",
             "a".repeat(64)
         )
     };
@@ -72,7 +72,7 @@ fn an_app_asks_for_its_program_its_secrets_its_storage_and_its_database() {
     assert_eq!(small.of_group(Group::Secret).map(|ask| ask.word(0).to_string()).collect::<Vec<_>>(), ["DB_URL", "WP_SECRET"]);
     assert_eq!(small.of_group(Group::Database).filter(|ask| ask.amount.is_none()).map(|ask| ask.words.join(" ")).collect::<Vec<_>>(), ["main handles", "main write"]);
     assert_eq!(small.of_group(Group::Storage).map(ToString::to_string).collect::<Vec<_>>(), ["storage server db /data/db 100"]);
-    assert!(small.of_group(Group::App).any(|ask| ask.word(0) == "program" && ask.word(1) == "php" && ask.word(2) == "8.3.2102"));
+    assert!(small.of_group(Group::App).any(|ask| ask.word(0) == "program" && ask.word(1) == "php" && ask.word(2) == "8.3.38"));
     // the rules of the headers do not go with what the app answers, so they say nothing of where its pages reach
     assert_eq!(outgoing(&small), ["form *", "load *", "script *"]);
     let ruled = format!("{}{}", text(256, 100), policy("default-src 'self'; form-action 'self'"));
@@ -212,7 +212,7 @@ fn every_way_a_policy_lets_a_host_in_is_an_ask() {
 
 /// The asks of an `azproxy.json` with these keys more.
 fn asks_of_file(more: &str) -> Asks {
-    let run = format!(r#""run": {{ "runtime": {{ "tool": "php", "version": "8.3.2102", "sha256": "sha256-{}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}"], "workdir": "/app", "mounts": [{{ "guest": "/app", "from": "tree" }}] }}"#, "a".repeat(64));
+    let run = format!(r#""run": {{ "runtime": {{ "tool": "php", "version": "8.3.38", "sha256": "sha256-{}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}"], "workdir": "/app", "mounts": [{{ "guest": "/app", "from": "tree" }}] }}"#, "a".repeat(64));
     let text = format!(r#"{{ "format": 3, "min_azproxy": "0.3.0", "site": {{ "name": "Shop", "hosts": ["shop.example.org"], "kind": "php" }}, {run}{more} }}"#);
     Asks::from_list(of_meta(&crate::sitefile::parse(&text, "0.3.0").unwrap().meta)).unwrap()
 }
@@ -255,7 +255,7 @@ fn a_variable_of_the_program_that_goes_to_every_visitor_asks_again() {
     let site = |env: &str| {
         let text = format!(
             r#"{{ "format": 3, "min_azproxy": "0.3.0", "site": {{ "name": "Shop", "hosts": ["shop.example.org"], "kind": "php", "php": {{ "runs": "browser", "env": [{env}] }} }},
-              "run": {{ "runtime": {{ "tool": "php", "version": "8.3.2102", "sha256": "sha256-{}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}"], "env": {{ "TZ": "UTC", "SMTP_HOST": "mail.internal" }}, "mounts": [{{ "guest": "/app", "from": "tree" }}] }} }}"#,
+              "run": {{ "runtime": {{ "tool": "php", "version": "8.3.38", "sha256": "sha256-{}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}"], "env": {{ "TZ": "UTC", "SMTP_HOST": "mail.internal" }}, "mounts": [{{ "guest": "/app", "from": "tree" }}] }} }}"#,
             "a".repeat(64)
         );
         Asks::from_list(of_meta(&crate::sitefile::parse(&text, "0.3.0").unwrap().meta)).unwrap()

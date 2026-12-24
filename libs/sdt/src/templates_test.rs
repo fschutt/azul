@@ -140,10 +140,10 @@ fn the_laravel_template_sets_the_site_up_and_keeps_its_values_out_of_the_package
 
 #[test]
 fn the_runtime_that_three_templates_name_is_one_pinned_digest() {
-    let digest = "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0";
+    let digest = "sha256-86156b33c737bbda186aa4841f5b99953669155b4f23fa4139a9b7db5bce926e";
     for name in ["php", "wordpress", "laravel"] {
         let text = &find(name).unwrap().files[0].text;
-        assert!(text.contains(digest) && text.contains("\"version\": \"8.3.2102\""), "{name}");
+        assert!(text.contains(digest) && text.contains("\"version\": \"8.3.38\""), "{name}");
     }
 }
 

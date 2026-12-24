@@ -20,7 +20,7 @@ pub fn text(kind: &str, more: &str) -> String {
         "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"{kind}\"\n\n[routes]\n{}{more}",
         if kind == "wasix" {
             format!(
-                "deny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
+                "deny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
                 "f2".repeat(32)
             )
         } else {

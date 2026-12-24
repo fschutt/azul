@@ -397,7 +397,7 @@ fn the_rules_of_the_version_redirect_rewrite_and_leave_the_page_of_a_missing_pat
 #[test]
 fn a_denied_path_is_a_403_with_the_page_the_version_names_or_without_one() {
     let dir = TempDir::new("azproxy-http");
-    let app = |routes: &str| format!("format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\n{routes}\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n", "f2".repeat(32));
+    let app = |routes: &str| format!("format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\n{routes}\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n", "f2".repeat(32));
     let files: [(&str, &[u8]); 4] = [("index.html", b"<h1>front</h1>"), ("403.html", b"<h1>forbidden</h1>"), ("private/a.txt", b"secret"), ("404.html", b"<h1>not here</h1>")];
     for site in held_both_ways(&dir, &app("error_403 = \"/403.html\"\ndeny = [\"/private/*\", \"/.git*\"]\n"), &files) {
         let (denied, text) = answer(&site, &asked("/private/a.txt", &[]));

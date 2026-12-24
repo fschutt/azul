@@ -32,7 +32,7 @@ fn bench() -> Bench {
 
 impl Bench {
     fn put(&self, version: u64, more: &str, put: Put) -> Accepted {
-        let run = format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{more}", "f2".repeat(32));
+        let run = format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{more}", "f2".repeat(32));
         let text = crate::fixtures::authored(&run).replace("kind = \"static\"", "kind = \"wasix\"");
         let (bytes, _) = container_with(&self.keys, &text, SITE, version, &small_site());
         let file = self.dir.path().join(format!("{version}.sdt"));
