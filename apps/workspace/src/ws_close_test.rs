@@ -47,7 +47,7 @@ fn only_work_that_changes_something_holds_the_window() {
 #[test]
 fn the_list_names_words_that_exist() {
     let _words = crate::l10n::in_english();
-    for key in LOOKS {
+    for &key in LOOKS {
         assert_ne!(t(key), key, "{key}");
     }
 }
