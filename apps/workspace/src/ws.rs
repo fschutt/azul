@@ -960,6 +960,8 @@ pub(crate) struct Ws {
     pub(crate) login_art_tried: bool,
     /// The commands a phone's sheet shows ([`crate::ws_commands`]).
     pub(crate) opened: Option<azul_appkit::commands::Opened<crate::ws_actions::Act>>,
+    /// How the window goes from the sign-in page to the workspace and back.
+    pub(crate) door: crate::ws_door::DoorUi,
 }
 
 impl Ws {
@@ -1047,8 +1049,10 @@ impl Ws {
     }
 
     /// The person signed out, or his account goes: the keyring is closed for everything that still runs, and what was typed or shown is gone.
-    /// When the window locks by itself, more of it stays ([`crate::ws_lock`]).
+    /// When the window locks by itself, more of it stays ([`crate::ws_lock`]). The window is covered at once; a pressed "Sign out" lets the
+    /// halves of the door come in afterwards ([`crate::ws_door`]).
     pub(crate) fn lock(&mut self) {
+        let _built = self.door.cover(); // drop: whoever locks builds the page
         if self.connect_ui.is_going() {
             self.leave(crate::ws_sign_out::Left::Page);
         }
@@ -1106,6 +1110,7 @@ impl Ws {
         next.turn = self.turn.wrapping_add(1);
         (next.phone, next.seen_phone, next.width, next.form) = (self.phone, self.seen_phone, self.width, self.form);
         (next.login_art, next.login_art_tried) = (self.login_art.take(), self.login_art_tried);
+        next.door = std::mem::take(&mut self.door);
         (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
         // what still runs of the workspace before ends by itself; a window that closes now waits for it
         next.takes_over(self);
@@ -1270,6 +1275,7 @@ impl Ws {
             login_art: None,
             login_art_tried: false,
             opened: None,
+            door: crate::ws_door::DoorUi::default(),
             aside: None,
             at_work: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),

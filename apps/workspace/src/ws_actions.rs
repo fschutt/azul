@@ -1490,6 +1490,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     };
     let ws = &mut guard.ws;
     if locked_by_time(ws, info) {
+        crate::ws_door::begin(&mut ws.door, &handle, info);
         let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
         drop(guard);
         if let Some(job) = save {
@@ -1503,6 +1504,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     }
     let place = (guard.ws.section, guard.ws.tab);
     let effects = if by_timer { reduce_timed(&mut guard.ws, act) } else { reduce_pressed(&mut guard.ws, act) };
+    crate::ws_door::begin(&mut guard.ws.door, &handle, info);
     if place != (guard.ws.section, guard.ws.tab) {
         show_row(info, &guard.ws);
     }

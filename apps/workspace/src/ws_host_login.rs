@@ -205,7 +205,11 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { doing, file, is_sure } => start(ws, doing, file, is_sure, out),
         Out::SignOut => {
+            let now = Instant::now();
+            let leaving = ws.leaving(now);
             ws.lock();
+            // from here on nothing of the workspace is reachable: what moves is the page of the sign-in
+            ws.door.close(leaving, now);
             // whoever signs in next is asked anew
             ws.waiting.clear();
             if crate::ws_team::waits_untold(ws) {

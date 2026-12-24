@@ -12,6 +12,11 @@
 //!   ([`azul_storage::keyring::KeyringGate::leave`]), which never gives out the key of an account. What it needs of a secret it has with it;
 //!   the steps of "Connect" keep their token until they are done.
 //! - What the window had to say is kept for the person ([`Ws::aside`]): on the page that signs in stands nothing of the workspace.
+//!
+//! What is seen of it is [`crate::ws_door`]'s: the halves come in when another program is in front, and the window is covered at once when
+//! the screen is locked or the computer sleeps.
+
+use std::time::Instant;
 
 use azworkspace_core::{accounts_here::Told, secrets_flow, words::Words};
 
@@ -19,6 +24,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Effect,
     ws_buy::BuySheet,
+    ws_door::{Motion, Page},
     ws_login_log as log,
     ws_newsite::NewSheet,
     ws_secrets::SecretSheet,
@@ -141,11 +147,21 @@ impl crate::ws::Drafts {
 
 impl Ws {
     /// The person is not at the window any more, for more than five seconds. Answers whether the window has to be drawn anew: somebody was
-    /// signed in, or had shown on the page that signs in that an account to remove is his.
+    /// signed in, or had shown on the page that signs in that an account to remove is his, or the halves of the door were still on their way.
     pub(crate) fn person_left(&mut self, why: Why) -> bool {
         let who = self.login.signed_in_id().map(str::to_string);
+        let now = Instant::now();
+        let leaving = match why {
+            Why::Away => self.leaving(now),
+            // nobody sees it, and the first picture after it is the page that signs in
+            Why::Suspended => Motion::Jumps,
+        };
         if !self.login.lock(why) {
-            return crate::ws_accounts::slept(self);
+            let page = match why {
+                Why::Away => Page::Stays,
+                Why::Suspended => self.door.end_closing(),
+            };
+            return crate::ws_accounts::slept(self) || page == Page::IsOld;
         }
         log::note(&self.home, "locked", &who.unwrap_or_default(), why.code());
         match after_lock(&self.sheet) {
@@ -160,7 +176,19 @@ impl Ws {
         crate::ws_team::locked(self);
         self.put_aside();
         self.leave_at_work();
+        // from here on nothing of the workspace is reachable: what moves is the page that signs in
+        let _built = self.door.cover(); // drop: the answer is yes
+        self.door.close(leaving, now);
         true
+    }
+
+    /// How the workspace goes when it locks now: it is asked before the lock. Where a secret is on the screen no picture of it is kept, not
+    /// for a moment.
+    pub(crate) fn leaving(&self, now: Instant) -> Motion {
+        match after_lock(&self.sheet) {
+            AfterLock::Stays if self.readable == Field::None => self.door.leaving(now),
+            AfterLock::Stays | AfterLock::Closes => Motion::Jumps,
+        }
     }
 
     /// Every secret that the pages hold in the memory goes. What is no secret stays where it is.

@@ -37,7 +37,7 @@ use azul_appkit::{
     insets::Insets,
     l10n::{label, t, t_args, Arg},
     pieces,
-    shell::{clear_of_bars, window_draws_under_the_bars, Shell, Strip},
+    shell::{clear_of_bars, page_room, window_draws_under_the_bars, window_origin, Shell, Strip},
     sidebar::{self as kit_sidebar, Place},
     sidebar_rules::{self as plan, Plan, Status, Tone, User},
     ui::title_insets,
@@ -50,6 +50,7 @@ use crate::{
     ws_actions::{self, Act},
     ws_lines::{self, Line},
     ws_login::LoginAct,
+    ws_login_ui::Room,
     ws_nav,
     ws_nav::{Section, View},
     ws_sheet, Manager,
@@ -81,6 +82,7 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     };
     let mut column = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_key(crate::ws_door::STAGE)
         .with_child(content);
     for line in below_setup(ws) {
         column.add_child(line);
@@ -123,20 +125,15 @@ fn held(m: &Manager, app: &RefAny, column: Dom) -> Dom {
 /// The window while the login is shown: the login screen and the modals of the window (the About box), nothing of
 /// the workspace or of the other screens. The layout of the window picks this before any screen (`crate::shows`).
 pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
-    let mut column = Dom::create_div()
-        .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
-        .with_child(clear_of_bars(crate::ws_login_ui::screen(&m.ws, app), info));
-    if let Some(line) = not_saved(&m.ws, None) {
-        column.add_child(line);
-    }
-    // Where the buttons of the window are at the right (not on a Mac) they lie over the picture: they get the window's ground.
-    let insets = azul_appkit::ui::title_insets(info);
-    if !m.ws.phone && insets.right > insets.left {
-        let (width, height) = (insets.right, insets.height);
-        column.add_child(Dom::create_div().with_css(format!(
-            "position: absolute; top: 0px; right: 0px; width: {width}px; height: {height}px; background: system:window-background; border-bottom-left-radius: 6px;"
-        )));
-    }
+    let buttons = title_insets(info);
+    let room = Room {
+        insets: page_room(info),
+        origin: window_origin(info),
+        // where the buttons of the window are at the right (not on a Mac) they lie over the picture
+        corner: (!m.ws.phone && buttons.right > buttons.left).then_some((buttons.right, buttons.height)),
+        line: not_saved(&m.ws, None),
+    };
+    let mut column = crate::ws_login_ui::screen(&m.ws, app, room);
     // the question before an app is removed waits behind the page, like everything else that asks for a yes
     column.add_child(crate::about(m, app));
     held(m, app, column)

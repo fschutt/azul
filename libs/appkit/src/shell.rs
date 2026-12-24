@@ -223,7 +223,7 @@ fn padded(frame: Dom, pads: (f32, f32, f32)) -> Dom {
 /// at no inset as well, so that the content stays the same node, and its text keeps the keyboard, when the keyboard comes.
 #[must_use]
 pub fn clear_of_bars(content: Dom, info: &LayoutCallbackInfo) -> Dom {
-    let insets = page_insets(&Insets::of(info), window_draws_under_the_bars(info));
+    let insets = page_room(info);
     Dom::create_div()
         .with_css(format!(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; \
@@ -234,6 +234,26 @@ pub fn clear_of_bars(content: Dom, info: &LayoutCallbackInfo) -> Dom {
             insets.left
         ))
         .with_child(content)
+}
+
+/// The room of [`clear_of_bars`], for a page whose parts keep clear themselves: each has its ground up to the edge of the window.
+#[must_use]
+pub fn page_room(info: &LayoutCallbackInfo) -> Insets {
+    page_insets(&Insets::of(info), window_draws_under_the_bars(info))
+}
+
+/// Where the window begins, seen from the root of its page: left and above it in a window the engine insets itself.
+#[must_use]
+pub fn window_origin(info: &LayoutCallbackInfo) -> (f32, f32) {
+    origin(&Insets::of(info), window_draws_under_the_bars(info))
+}
+
+fn origin(insets: &Insets, draws_under_the_bars: bool) -> (f32, f32) {
+    if draws_under_the_bars {
+        (0.0, 0.0)
+    } else {
+        (-insets.left, -insets.top)
+    }
 }
 
 /// What a page that is no frame keeps clear of: the bars and the keyboard, or the keyboard alone in a window the engine insets itself.
