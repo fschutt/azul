@@ -278,15 +278,16 @@ fn what_it_holds(dom: &mut Dom) -> Holds {
 }
 
 /// The style of the box around the last row of buttons: it stays at the bottom edge of what
-/// scrolls. The paddings (taken back by the margins, so nothing moves) are the room for the
-/// buttons' focus ring and between the row and the text that goes by under it.
+/// scrolls. The paddings are the room for the buttons' focus ring and between the row and the text
+/// that goes by under it. The one above lies over the gap to the form (the margin takes it back).
+/// The one below counts: taken back, it stood out under the form, and a dialog that fits had scroll
+/// bars for it.
 ///
 /// No `flex-shrink: 0`: the box is never lower than its buttons without it, and of an item that has
 /// it taffy 0.10 takes a negative margin off its column once per pixel of the item's height, so the
 /// column of the form had no height left.
 const DIALOG_BUTTONS_CSS: &str = "position: sticky; bottom: 0px; display: flex; \
-     flex-direction: column; padding-top: 6px; margin-top: -6px; \
-     padding-bottom: 4px; margin-bottom: -4px;";
+     flex-direction: column; padding-top: 6px; margin-top: -6px; padding-bottom: 4px;";
 
 /// Keeps the last row of buttons of `content` in sight when the content is taller than the dialog:
 /// the row is put in a box that sticks to the bottom edge, painted in `background` (the panel's).

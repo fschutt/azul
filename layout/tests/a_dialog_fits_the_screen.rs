@@ -78,6 +78,21 @@ fn rect_of(lw: &LayoutWindow, name: &str) -> LogicalRect {
     find(lw, name).unwrap_or_else(|| panic!("{name} is laid out"))
 }
 
+/// The scroll bars of the dialog's content: down, across.
+fn bars(lw: &LayoutWindow) -> (bool, bool) {
+    let node = node_where(lw, |n| {
+        n.get_ids_and_classes()
+            .iter()
+            .any(|c| matches!(c.as_class(), Some(s) if s == CONTENT))
+    })
+    .expect("the content");
+    let tree = &lw.layout_results[&DomId::ROOT_ID].layout_tree;
+    let index = tree.dom_to_layout[&node][0];
+    tree.warm(index)
+        .and_then(|w| w.scrollbar_info.as_ref())
+        .map_or((false, false), |s| (s.needs_vertical, s.needs_horizontal))
+}
+
 fn bottom(rect: LogicalRect) -> f32 {
     rect.origin.y + rect.size.height
 }
@@ -272,6 +287,29 @@ fn a_form_whose_columns_may_shrink_opens_at_its_whole_height() {
             bottom(buttons) <= bottom(content) && bottom(content) < size.height,
             "{theme:?}: {buttons:?} in {content:?} in {size:?}"
         );
+    }
+}
+
+/// A dialog that fits has no scroll bars, whether its form ends in a padding or with the buttons.
+#[test]
+fn a_dialog_that_fits_has_no_scroll_bars() {
+    let bare = || {
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: column; min-width: 420px;")
+            .with_child(Dom::create_p_with_text("Address"))
+            .with_child(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: row;")
+                    .with_child(Button::create("Cancel".into()).dom()),
+            )
+    };
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        for (name, content) in [("columns", form_in_columns()), ("rows", form(3)), ("bare", bare())] {
+            let (dialog, size) = dialog_window_of(page_of(theme, content), LAPTOP);
+            assert_eq!(bars(&dialog), (false, false), "{theme:?}, {name}: {size:?}");
+        }
+        let (dialog, _) = dialog_window(theme, 30, LAPTOP);
+        assert!(bars(&dialog).0, "{theme:?}: premise: a form that is too tall scrolls down");
     }
 }
 
