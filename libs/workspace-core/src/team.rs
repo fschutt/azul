@@ -530,7 +530,13 @@ impl Team {
     /// Whether the list has this person, and nobody came in as this one yet.
     #[must_use]
     pub fn expects(&self, person: &str) -> bool {
-        self.people().any(|(id, one)| id == person && one.member.is_none())
+        self.expected_role(person).is_some()
+    }
+
+    /// The role of somebody whom the list has and who did not come in yet: what they get when they do.
+    #[must_use]
+    pub fn expected_role(&self, person: &str) -> Option<Role> {
+        self.people().find(|(id, one)| *id == person && one.member.is_none()).map(|(_, one)| one.role)
     }
 
     /// Whether the list had this member and took him out. Whom it never had it may only not have yet: a computer that is new can be shown a list without
