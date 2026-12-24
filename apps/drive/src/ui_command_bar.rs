@@ -816,13 +816,17 @@ fn line_row(s: &DriveState, app: &RefAny) -> Dom {
     row
 }
 
-/// The box around the TerminalView. It is positioned: the view is absolute and fills the nearest positioned box,
+/// The ground around the TerminalView, in the view's own colours: its text keeps off the edges.
+const OUTPUT_GROUND: &str = themed!(
+    "display: flex; flex-direction: column; box-sizing: border-box; min-height: 0px; padding: 6px 10px;",
+    "background: #FAFAFA;",
+    "background: #0C0C0C;",
+    "background: #211F1B;",
+    "background: #141414;",
+);
+/// The box of the TerminalView. It is positioned: the view is absolute and fills the nearest positioned box,
 /// which was the whole window when this box was not.
-fn output_body_css() -> String {
-    format!(
-        "position: relative; display: flex; flex-direction: column; height: {OUTPUT_PX}px; min-height: 0px;"
-    )
-}
+const OUTPUT_BODY: &str = "position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;";
 
 /// The output pane: what ran, where, how it went; the TerminalView of its output.
 fn output_pane(app: &RefAny, run: &Run, home: Option<&std::path::Path>) -> Dom {
@@ -864,8 +868,9 @@ fn output_pane(app: &RefAny, run: &Run, home: Option<&std::path::Path>) -> Dom {
         .with_child(head)
         .with_child(
             Dom::create_div()
-                .with_css(output_body_css())
-                .with_child(view),
+                .with_css(OUTPUT_GROUND)
+                .with_css(format!("height: {OUTPUT_PX}px;"))
+                .with_child(Dom::create_div().with_css(OUTPUT_BODY).with_child(view)),
         )
 }
 
