@@ -1,8 +1,8 @@
-//! The Overview: how the whole stands in one line, the guide ("Set up your first ..."), a card per section, and the
-//! list of things to look at with a button on every line. The lines are the same lines every section shows.
+//! The Overview: how the whole stands in one line, the things to do that fit the person (`ws_guide`), a card per section with something in
+//! it, and the list of things to look at with a button on every line. The lines are the same lines every section shows.
 //!
-//! A card is a title, one status or number and one action, and nothing else (`apps/workspace/DASHBOARD.md`). A
-//! computer with no Azlin app has one more card first: "No apps installed yet", whose button starts the install.
+//! A thing to do is one big row that starts it. A card is a title, one status or number and one action, and nothing else
+//! (`apps/workspace/DASHBOARD.md`). On a computer with no Azlin app the install of the apps is one of the things to do.
 
 use azul::{
     callbacks::ButtonOnClickCallbackType,
@@ -14,13 +14,14 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{admin_model::Onboarding, checks::Level};
+use azworkspace_core::checks::Level;
 
 use crate::{
+    ws::Ws,
     ws_actions::Act,
     ws_guide::{self, Has, Step},
     ws_lines::{self, fix_label, Line, Tile},
-    ws_look::{self, button, controls, dot, frame_page, grey_dot, heading, idle_button, line_row, muted, primary},
+    ws_look::{self, button, choice, choice_box, controls, dot, frame_page, heading, idle_button, line_row, muted, primary},
     Manager,
 };
 
@@ -36,58 +37,47 @@ pub(crate) fn cards(id: &str, children: Vec<Dom>) -> Dom {
         .with_id(id)
 }
 
-/// The Overview page.
+/// The Overview page. Until the person has said who they are, the one question of a new account stands in its place.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
+    if ws.workspace.who.is_open() {
+        return crate::ws_who::question(app);
+    }
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
     // without a server and a domain there is nothing to look at, and nothing is fine yet
     let empty = count == 0 && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
-    let headline = if empty {
-        t("azworkspace-overview-empty")
-    } else if count == 0 {
-        t("azworkspace-overview-fine")
-    } else {
-        t_args("azworkspace-overview-look", &[("count", Arg::from(count))])
-    };
-    let left = ws_guide::left(&Has::of(&ws.workspace, ws.pending_key.is_some()));
-    let check = if ws.running > 0 {
-        idle_button(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow, "azworkspace-busy")
-    } else if left.is_empty() {
-        primary(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow)
-    } else {
-        // the guide's next step is the one thing to do first
-        button(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow)
-    };
-    let mut status = vec![if empty { grey_dot() } else { dot(level) }, pieces::block("font-weight: bold; font-size: 17px; flex-grow: 1; min-width: 0px;", pieces::text(headline))];
+    // what this person may not do is not offered
+    let left: Vec<Step> = ws_guide::left(ws.workspace.who, &Has::of(ws)).into_iter().filter(|step| crate::ws_rights::refused(ws, &Act::Start(*step)).is_none()).collect();
+    let mut children = Vec::new();
     if !empty {
-        status.push(check);
-    }
-    let status = pieces::flex_row("gap: 10px;", status)
-    .with_id("workspace-overview-status");
-    let mut children = vec![status];
-    if let Some(at) = ws_lines::oldest_look(&ws.workspace) {
-        let ago = crate::ws_domains::ago(at);
-        children.push(muted(&t_args("azworkspace-versions-last-checked", &[("ago", Arg::from(ago.as_str()))])).with_id("workspace-overview-looked"));
+        children.extend(status(ws, app, level, count, left.is_empty()));
     }
     let begun = ws.flows.begun();
     if !begun.is_empty() {
         children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }
-    // a computer with no Azlin app: one card whose button starts the install (a phone installs none)
-    if crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !begun.contains(&crate::ws_flow::Flow::Apps) {
-        children.push(cards("workspace-install", vec![install_card(app)]));
+    let setup = ws.workspace.onboarding.resume_page();
+    if let Some(page) = setup {
+        children.push(cards("workspace-setup", vec![setup_card(app, page)]));
     }
-    if !ws.workspace.onboarding.finished {
-        children.push(cards("workspace-setup", vec![setup_card(app, &ws.workspace.onboarding)]));
-    }
-    if !left.is_empty() {
+    let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || setup.is_none()).collect();
+    // a computer with no Azlin app can have them installed (a phone installs none)
+    let installs = crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !begun.contains(&crate::ws_flow::Flow::Apps);
+    if !left.is_empty() || installs {
         children.push(heading(&t("azworkspace-guide-title")));
-        let steps: Vec<Dom> = left.iter().enumerate().map(|(place, step)| guide_card(app, *step, place == 0, ws.phone)).collect();
-        children.push(cards("workspace-guide", steps));
+        let mut rows: Vec<Dom> = left.iter().map(|step| offer(app, *step, ws.phone)).collect();
+        if installs {
+            rows.push(install_row(app, ws.phone));
+        }
+        children.push(cards("workspace-guide", rows));
     }
     let tiles = ws_lines::tiles(&ws.workspace, lines, ws.updates_ready, crate::ws_fleet::outdated_servers(&ws.fleet_ui, &ws.workspace));
-    children.push(cards("workspace-tiles", tiles.iter().map(|tile| tile_card(app, tile)).collect()));
+    // what is not there yet is offered above, and is no card with a nought
+    let tiles: Vec<Dom> = tiles.iter().filter(|tile| !empty && !tile.empty()).map(|tile| tile_card(app, tile)).collect();
+    if !tiles.is_empty() {
+        children.push(cards("workspace-tiles", tiles));
+    }
     if !lines.is_empty() {
         children.push(heading(&t("azworkspace-overview-things")));
         let rows: Vec<Dom> = lines.iter().map(|line| look_row(app, line)).collect();
@@ -96,29 +86,57 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     frame_page("workspace-page-overview", children)
 }
 
-/// The card of a computer with no Azlin app: what is missing and the button that installs apps.
-fn install_card(app: &RefAny) -> Dom {
-    pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t("azworkspace-install-none"))), install_button(app, "")])
-        .with_id("workspace-install-card")
+/// How the whole stands, in one line with Check now, and when it was looked at last.
+fn status(ws: &Ws, app: &RefAny, level: Level, count: usize, is_main: bool) -> Vec<Dom> {
+    let headline = if count == 0 { t("azworkspace-overview-fine") } else { t_args("azworkspace-overview-look", &[("count", Arg::from(count))]) };
+    let check = if ws.running > 0 {
+        idle_button(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow, "azworkspace-busy")
+    } else if is_main {
+        primary(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow)
+    } else {
+        // the things to do come first
+        button(app, "azworkspace-check-now", "workspace-check-now", Act::CheckNow)
+    };
+    let line = vec![dot(level), pieces::block("font-weight: bold; font-size: 17px; flex-grow: 1; min-width: 0px;", pieces::text(headline)), check];
+    let mut rows = vec![pieces::flex_row("gap: 10px;", line).with_id("workspace-overview-status")];
+    if let Some(at) = ws_lines::oldest_look(&ws.workspace) {
+        let ago = crate::ws_domains::ago(at);
+        rows.push(muted(&t_args("azworkspace-versions-last-checked", &[("ago", Arg::from(ago.as_str()))])).with_id("workspace-overview-looked"));
+    }
+    rows
 }
 
-/// The card that starts or continues the guided setup flow without hijacking login.
-fn setup_card(app: &RefAny, onboarding: &Onboarding) -> Dom {
-    let rows = if let Some(page) = onboarding.resume_page() {
-        vec![
-            pieces::block("font-weight: bold;", pieces::text(t("azworkspace-ob-back-title"))),
-            muted(&t_args("azworkspace-ob-back-lead", &[("page", Arg::from(page.number()))])),
-            controls(vec![
-                primary(app, "azworkspace-ob-continue", "workspace-ob-resume", Act::Resume),
-                button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::Ask(Box::new(Act::StartAgain))),
-            ]),
-        ]
-    } else {
-        vec![
-            azul_appkit::help::with_help(pieces::block("font-weight: bold;", pieces::text(t("azworkspace-ob-welcome-title"))), &t("azworkspace-ob-welcome-info")),
-            primary(app, "azworkspace-ob-begin", "workspace-ob-start", Act::Resume),
-        ]
+/// The width of a row of the offers: two beside each other on a desktop.
+const fn offer_width(phone: bool) -> &'static str {
+    if phone { "width: 100%; min-width: 0px;" } else { "flex: 0 1 360px; min-width: 260px;" }
+}
+
+/// One thing to do: a big row that starts it.
+fn offer(app: &RefAny, step: Step, phone: bool) -> Dom {
+    let id = match step {
+        Step::Join => "workspace-start-join".to_string(),
+        step => format!("workspace-guide-{}", step.name()),
     };
+    pieces::column(offer_width(phone), vec![choice(app, step.icon(), &t(step.title()), &id, Act::Start(step))])
+}
+
+/// The row that installs the apps on a computer that has none.
+fn install_row(app: &RefAny, phone: bool) -> Dom {
+    let words = t("azworkspace-install-start");
+    let row = pieces::clickable(choice_box("install_desktop", &words), &words, app.clone(), on_install as azul::callbacks::CallbackType);
+    pieces::column(offer_width(phone), vec![row.with_id("workspace-install-start")]).with_id("workspace-install-card")
+}
+
+/// The card that goes on with the setup of the email where it was left.
+fn setup_card(app: &RefAny, page: azworkspace_core::admin_model::Page) -> Dom {
+    let rows = vec![
+        pieces::block("font-weight: bold;", pieces::text(t("azworkspace-guide-email"))),
+        muted(&t_args("azworkspace-ob-back-lead", &[("page", Arg::from(page.number()))])),
+        controls(vec![
+            primary(app, "azworkspace-ob-continue", "workspace-ob-resume", Act::Resume),
+            button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::Ask(Box::new(Act::StartAgain))),
+        ]),
+    ];
     pieces::column(CARD, rows).with_id("workspace-setup-card")
 }
 
@@ -144,19 +162,6 @@ pub(crate) extern "C" fn on_install(mut data: RefAny, _info: CallbackInfo) -> Up
     Update::RefreshDom
 }
 
-/// One step of the guide: what to set up and the button that starts it. The next step's button is the page's main one.
-fn guide_card(app: &RefAny, step: Step, next: bool, phone: bool) -> Dom {
-    let id = format!("workspace-guide-{}", step.name());
-    let start = if next {
-        primary(app, "azworkspace-guide-start", &format!("{id}-start"), Act::Start(step))
-    } else {
-        button(app, "azworkspace-guide-start", &format!("{id}-start"), Act::Start(step))
-    };
-    // all of one size, so that the last one of an odd number is not a card over the whole width
-    let size = if phone { "" } else { " flex-grow: 0; flex-basis: 240px;" };
-    pieces::column(&format!("{CARD}{size}"), vec![pieces::block("font-weight: bold;", pieces::text(t(step.title()))), start]).with_id(id.as_str())
-}
-
 /// One card: a section, the one fact about it with its worst state, and the button that opens it.
 fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
     let name = t(tile.section.def().name);
@@ -166,7 +171,7 @@ fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
         CARD,
         vec![
             pieces::block("font-weight: bold;", pieces::text(name.as_str())),
-            pieces::flex_row("gap: 8px; min-width: 0px; align-self: stretch;", vec![if tile.empty() { grey_dot() } else { dot(tile.level) }, pieces::block("font-size: 17px; flex: 1 1 0px; min-width: 0px;", pieces::text(words))]),
+            pieces::flex_row("gap: 8px; min-width: 0px; align-self: stretch;", vec![dot(tile.level), pieces::block("font-size: 17px; flex: 1 1 0px; min-width: 0px;", pieces::text(words))]),
             button(app, "azworkspace-tile-open", &format!("{id}-open"), Act::Open(tile.section)),
         ],
     )

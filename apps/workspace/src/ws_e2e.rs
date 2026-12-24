@@ -479,6 +479,10 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
     ws.workspace = workspace;
     crate::ws::sample_maker(&mut ws.workspace);
+    crate::ws::sample_who(&mut ws.workspace);
+    ws.listed = crate::ws_shown::Listed::default();
+    ws.key_work = crate::ws_servers::KeyWork::default();
+    ws.key_more = crate::ws_servers::KeyMore::default();
     // the history is invented, per scene: nothing is looked at and nothing is kept
     ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
     // the sample was looked at a few minutes ago, not in the future of the run
@@ -1589,8 +1593,10 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
-    let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
+    let guide: Vec<&str> = crate::ws_guide::left(ws.workspace.who, &crate::ws_guide::Has::of(ws)).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));
+    state["who"] = serde_json::json!(ws.workspace.who.name());
+    state["sidebar"] = serde_json::json!(crate::ws_shown::names(ws).join(" "));
     state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
     crate::ws_e2e_move_dns::add_state(&mut state, ws);

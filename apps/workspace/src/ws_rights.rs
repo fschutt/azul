@@ -12,7 +12,7 @@
 use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words};
 
 use crate::{
-    ws::{Field, Ws}, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
+    ws::{Field, Ws}, ws_guide::Step, ws_login, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
@@ -54,7 +54,12 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) | Act::Browse(Field::RecoveryPath, _) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
-        Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
+        // the server, the email and the database begin with a form that only a person with the right can send
+        Act::Start(Step::Email | Step::Server) => servers(ANY),
+        Act::Start(Step::Database) => servers(DATABASES),
+        Act::Start(Step::Join) => team(&TeamAct::OpenJoin),
+        Act::Start(Step::Website | Step::Files | Step::People | Step::Ci | Step::Domain) => Need::Person,
+        Act::Open(_) | Act::OpenView(..) | Act::IAm(_) | Act::KeyMore | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
         Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
         Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) => Need::Person,
         // opens what a line is about; one that repairs a server needs more ([`need`])
@@ -281,7 +286,7 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
         Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
         act => !matches!(need(ws, act), Need::Right(..)),
     };
-    !looks && ws.has_sign_in() && ws.login.step == Step::Remembered
+    !looks && ws.has_sign_in() && ws.login.step == ws_login::Step::Remembered
 }
 
 /// Whether the timer may do `act` by itself now: the right is there, and no key has to be asked for first.

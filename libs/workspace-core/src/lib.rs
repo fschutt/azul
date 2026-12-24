@@ -231,6 +231,7 @@ pub mod test_mail;
 pub mod upgrade;
 pub mod upgrade_run;
 pub mod vm;
+pub mod who;
 pub mod words;
 pub mod zone_file;
 pub mod zone_net;

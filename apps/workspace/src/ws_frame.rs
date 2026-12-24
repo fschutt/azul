@@ -169,7 +169,7 @@ pub(crate) fn user(ws: &Ws) -> User {
     }
 }
 
-/// What the sidebar holds: every section with its views under it, a mark on a section when something in it needs a
+/// What the sidebar holds: the sections that are listed (`ws_shown`) with their views under them, a mark on a section when something in it needs a
 /// look, the count of what there is to look at in the status slot, and the account at the foot.
 pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     let levels = ws_lines::section_levels(lines);
@@ -189,7 +189,7 @@ pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     Plan {
         label: "azworkspace-sections".to_string(),
         dom_id: "workspace-sidebar".to_string(),
-        sections: vec![plan::Section::fixed(t("azworkspace-title"), plan::tree(&pages, open, rail))],
+        sections: vec![plan::Section::fixed(t("azworkspace-title"), crate::ws_shown::listed(ws, lines, plan::tree(&pages, open, rail)))],
         tools: Vec::new(),
         statuses,
         // the one line at the foot: it goes when a code was written down
@@ -207,6 +207,16 @@ fn sidebar(ws: &Ws, app: &RefAny, lines: &[Line]) -> Sidebar {
 /// What the sidebar reports: a section or a view chosen, the settings or Sign out of the user area, the sidebar
 /// folded or opened. A choice closes a phone's drawer.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
+    if event.kind == SidebarEventKind::RowClicked && event.tag == ws_nav::ALL_TAG {
+        // no page is chosen: a phone's drawer stays open
+        return match data.downcast_mut::<Manager>() {
+            Some(mut m) => {
+                m.ws.listed = m.ws.listed.other();
+                Update::RefreshDom
+            }
+            None => Update::DoNothing,
+        };
+    }
     let act = match event.kind {
         SidebarEventKind::RowClicked => match ws_nav::of_tag(event.tag) {
             Some((section, Some(view))) => Some(Act::OpenView(section, view)),

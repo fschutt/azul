@@ -81,7 +81,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Overview with no app installed: the card No apps installed yet and Install apps"
+        "text": "SHOT Overview with no app installed: Install apps is one of the things to do"
       },
       {
         "op": "take_screenshot"

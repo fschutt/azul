@@ -133,7 +133,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A workspace with nothing in it: nothing to look at, the guide lists every first step and the cards say what is not there yet"
+        "text": "SHOT A workspace with nothing in it: the things to do, and nothing else"
       },
       {
         "op": "take_screenshot"
