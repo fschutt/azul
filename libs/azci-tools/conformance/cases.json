@@ -7607,6 +7607,88 @@
    ]
   },
   {
+   "id": "node-sees-the-end-of-each-program",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node s.js",
+   "want": 0,
+   "stdout": "40 programs, each end was seen\n",
+   "files": {
+    "s.js": "const { spawn } = require('child_process');\nconst late = setTimeout(() => { console.log('nobody told node of an end'); process.exit(3); }, 25000);\n(async () => {\n  for (let i = 0; i < 40; i++) await new Promise((done, fail) => spawn('/bin/true', [], { stdio: 'ignore' }).once('error', fail).once('exit', done));\n  clearTimeout(late);\n  console.log('40 programs, each end was seen');\n})();\n"
+   },
+   "programs": [
+    "node"
+   ],
+   "timeout": 60,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-names-in-two-threads",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node n.js",
+   "want": 0,
+   "stdout": "files that are not there: 0\n",
+   "files": {
+    "n.js": "const fs = require('fs');\n(async () => {\n  let gone = 0;\n  for (let n = 0; n < 15; n++) {\n    fs.mkdirSync('d' + n);\n    await Promise.all([...Array(120).keys()].map((k) => new Promise((done, fail) => {\n      fs.existsSync('d' + n + '/f' + k);\n      fs.open('d' + n + '/f' + k, 'w', (error, handle) => (error ? fail(error) : fs.close(handle, done)));\n    })));\n    const there = new Set(fs.readdirSync('d' + n));\n    for (let k = 0; k < 120; k++) if (!there.has('f' + k)) gone++;\n  }\n  console.log('files that are not there: ' + gone);\n})();\n"
+   },
+   "programs": [
+    "node"
+   ],
+   "timeout": 90,
+   "flags": [
+    "--experimental-napi"
+   ]
+  },
+  {
+   "id": "node-quickjs-sees-the-end-of-each-program",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "script": "node s.js",
+   "want": 0,
+   "stdout": "40 programs, each end was seen\n",
+   "files": {
+    "s.js": "const { spawn } = require('child_process');\nconst late = setTimeout(() => { console.log('nobody told node of an end'); process.exit(3); }, 25000);\n(async () => {\n  for (let i = 0; i < 40; i++) await new Promise((done, fail) => spawn('/bin/true', [], { stdio: 'ignore' }).once('error', fail).once('exit', done));\n  clearTimeout(late);\n  console.log('40 programs, each end was seen');\n})();\n"
+   },
+   "programs": [
+    "node"
+   ],
+   "timeout": 60
+  },
+  {
+   "id": "node-quickjs-names-in-two-threads",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "script": "node n.js",
+   "want": 0,
+   "stdout": "files that are not there: 0\n",
+   "files": {
+    "n.js": "const fs = require('fs');\n(async () => {\n  let gone = 0;\n  for (let n = 0; n < 15; n++) {\n    fs.mkdirSync('d' + n);\n    await Promise.all([...Array(120).keys()].map((k) => new Promise((done, fail) => {\n      fs.existsSync('d' + n + '/f' + k);\n      fs.open('d' + n + '/f' + k, 'w', (error, handle) => (error ? fail(error) : fs.close(handle, done)));\n    })));\n    const there = new Set(fs.readdirSync('d' + n));\n    for (let k = 0; k < 120; k++) if (!there.has('f' + k)) gone++;\n  }\n  console.log('files that are not there: ' + gone);\n})();\n"
+   },
+   "programs": [
+    "node"
+   ],
+   "timeout": 90
+  },
+  {
    "id": "node-script-on-stdin",
    "judged": [
     "node"
