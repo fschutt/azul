@@ -29,6 +29,9 @@ struct Site {
     it: Option<Together>,
     node: [u8; 32],
     up: bool,
+    /// The program stands still, or ended without a word: its connections are there for the others.
+    asleep: bool,
+    is_offline: bool,
 }
 
 struct World {
@@ -42,6 +45,8 @@ struct World {
     /// One message in so many is lost.
     lost: u64,
     seed: u64,
+    /// The clock of the connections is so far ahead (ms).
+    ahead: u64,
 }
 
 fn body() -> Place2 {
@@ -60,6 +65,7 @@ impl World {
             on_way: VecDeque::new(),
             lost: 0,
             seed: 1,
+            ahead: 0,
         }
     }
 
@@ -72,15 +78,19 @@ impl World {
         let mut it = Together::open(setup, name, Box::new(files)).unwrap();
         let node = [self.sites.len() as u8 + 1; 32];
         it.ready(Place { node: hex(&node), relay: None });
-        self.sites.push(Site { it: Some(it), node, up: true });
+        self.sites.push(Site { it: Some(it), node, up: true, asleep: false, is_offline: false });
         self.sites.len() - 1
     }
 
     fn round(&mut self) {
-        let now = wall_ms();
+        let now = wall_ms() + self.ahead;
         for n in 0..self.sites.len() {
+            if self.sites[n].asleep {
+                continue;
+            }
             let Some(it) = &mut self.sites[n].it else { continue };
-            it.tick(now);
+            self.sites[n].is_offline = matches!(it.tick(now).standing, Standing::Offline(_));
+            let Some(it) = &mut self.sites[n].it else { continue };
             let (out, dials, hangups) = (it.take_out(), it.take_dials(), it.take_hangups());
             for send in out {
                 self.seed = self.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
@@ -107,7 +117,7 @@ impl World {
             }
         }
         while let Some((handle, to, bytes)) = self.on_way.pop_front() {
-            if let (true, Some(it)) = (self.wires.iter().any(|w| w.0 == handle), &mut self.sites[to].it) {
+            if let (true, Some(it)) = (self.wires.iter().any(|w| w.0 == handle) && !self.sites[to].asleep, &mut self.sites[to].it) {
                 it.message(handle, &bytes, now);
             }
         }
@@ -286,6 +296,51 @@ fn join_me_a_guest_writes_through_the_host_and_is_gone_when_the_link_is_stopped(
     w.type_in(a, 0, "now ").unwrap();
     w.all_have("now hers mine", &[a, r]);
     assert_eq!(w.text(g).as_deref(), Some("hers mine"));
+}
+
+#[test]
+fn a_guest_hears_soon_that_the_host_is_silent_and_at_once_who_is_back() {
+    let mut w = World::new();
+    let anna = Service::connect(host(w.root.path(), &w.own("a"), "Anna"), "Anna").unwrap();
+    anna.space("team", true).unwrap();
+    let a = w.add(on_drive(&anna), "Anna");
+    let (tell, links) = channel();
+    w.it(a).change_rights(move |doc| {
+        let _ = tell.send(doc.make_link(Right::Edit, 0)?);
+        Ok(())
+    });
+    w.until("anna is there", |w| w.it(a).document().is_some());
+    let places = vec![Place { node: hex(&w.sites[a].node), relay: None }];
+    let g = w.add(Setup::Invited { secret: links.recv().unwrap().secret.to_string(), places, guest: [1; 16] }, "Gast");
+    let sees = |w: &mut World, n: usize, name: &str| w.it(n).others().iter().any(|o| o.name == name);
+    w.until("both see each other", |w| sees(w, a, "Gast") && sees(w, g, "Anna"));
+    let for_secs = |w: &mut World, secs: u64| {
+        for _ in 0..secs {
+            w.ahead += 1_000;
+            w.round();
+        }
+    };
+    // Nobody types: each says now and then that it is there.
+    for_secs(&mut w, 60);
+    assert!(!w.sites[g].is_offline);
+    w.sites[a].asleep = true;
+    // (Its last word may be five seconds old.)
+    for_secs(&mut w, SILENT_MS / 1_000 - 6);
+    assert!(!w.sites[g].is_offline);
+    for_secs(&mut w, 8);
+    assert!(w.sites[g].is_offline && !w.wires.is_empty(), "the connection stays: a phone may only sleep");
+    w.sites[a].asleep = false;
+    for_secs(&mut w, 6);
+    assert!(!w.sites[g].is_offline);
+    // On a new connection the name comes soon, also from somebody who said it long ago.
+    w.it(a).names = 25;
+    for (wire, ..) in w.wires.clone() {
+        w.cut(wire);
+    }
+    assert!(!sees(&mut w, g, "Anna"));
+    w.until("the host is there again", |w| w.it(g).others().len() == 1);
+    for_secs(&mut w, 6);
+    assert!(sees(&mut w, g, "Anna"));
 }
 
 #[test]
