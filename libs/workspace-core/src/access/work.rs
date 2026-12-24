@@ -561,7 +561,7 @@ impl Workspace {
             }
         }
         let mailbox = person.mail.as_ref().filter(|mail| mail.mailbox != Mailbox::No);
-        if let (Some(to), Some(address), Some(server)) = (&successor, mailbox.map(PersonMail::address), mailbox.and_then(|mail| plan::mail_server(self, &mail.domain))) {
+        if let (Some(to), Some(address), Some(server)) = (&successor, mailbox.and_then(PersonMail::address), mailbox.and_then(|mail| plan::mail_server(self, mail.domain.name()?))) {
             next.access.kept.retain(|k| !same(&k.address, &address));
             next.access.kept.push(Kept { address, name: person.name.clone(), server, successor: to.clone(), since: now, mark: String::new(), with: Vec::new() });
         }

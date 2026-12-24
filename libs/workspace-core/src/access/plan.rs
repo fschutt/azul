@@ -213,7 +213,7 @@ impl Builder<'_> {
     fn may_be_at(&self, place: &Place) -> bool {
         match place {
             // whoever ran the server may have left something at any mailbox of it
-            Place::Mail { server } => self.person.role.allows(Action::ManageServers) || self.person.mail.as_ref().is_some_and(|mail| mail.mailbox != Mailbox::No && mail_server(self.ws, &mail.domain).as_deref() == Some(server)),
+            Place::Mail { server } => self.person.role.allows(Action::ManageServers) || self.person.mail.as_ref().is_some_and(|mail| mail.mailbox != Mailbox::No && mail.domain.name().and_then(|domain| mail_server(self.ws, domain)).as_deref() == Some(server)),
             // the list of the keys names accounts: whoever never opened the workspace made none
             Place::DeployKeys { .. } => self.person.account.is_some(),
             _ => true,

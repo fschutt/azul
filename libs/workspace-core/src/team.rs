@@ -41,7 +41,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    admin_model::{ConnectPath, Domain, Id, Mailbox, Person, PersonMail, Role, Server, ServerRole, Workspace},
+    admin_model::{ConnectPath, Domain, Id, MailDomain, Mailbox, Person, PersonMail, Role, Server, ServerRole, Workspace},
     dns_records::{DkimKey, DmarcPolicy},
     group_policy::Policy,
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, Groups, Membership, EVERYONE_ID},
@@ -180,7 +180,8 @@ mod held_entries {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct SharedMail {
     local_part: String,
-    domain: String,
+    /// `null` while the address waits for a domain.
+    domain: MailDomain,
     /// The mailbox was made.
     is_made: bool,
 }
@@ -190,8 +191,9 @@ impl SharedMail {
         SharedMail { local_part: mail.local_part.clone(), domain: mail.domain.clone(), is_made: mail.mailbox == Mailbox::Yes }
     }
 
-    fn is_same_address(&self, other: &SharedMail) -> bool {
-        self.local_part.eq_ignore_ascii_case(&other.local_part) && self.domain.eq_ignore_ascii_case(&other.domain)
+    /// The whole address, once it has a domain. Two people who wait for one with the same first part have no address in common.
+    fn address(&self) -> Option<String> {
+        self.domain.name().map(|domain| format!("{}@{domain}", self.local_part).to_ascii_lowercase())
     }
 }
 
@@ -696,9 +698,9 @@ impl Team {
             return Err(unreadable());
         }
         // An address is the one of one person: a mail server and a site know people by it.
-        if let Some(mail) = after.as_ref().and_then(|person| person.mail.as_ref()) {
-            if self.people().any(|(other, person)| other != change.id && person.mail.as_ref().is_some_and(|one| one.is_same_address(mail))) {
-                return Err(Words::new("azworkspace-model-person-exists").arg("address", format!("{}@{}", mail.local_part, mail.domain)));
+        if let Some(address) = after.as_ref().and_then(|person| person.mail.as_ref()).and_then(SharedMail::address) {
+            if self.people().any(|(other, person)| other != change.id && person.mail.as_ref().and_then(SharedMail::address).as_ref() == Some(&address)) {
+                return Err(Words::new("azworkspace-model-person-exists").arg("address", address));
             }
         }
         // An account is the one of one person.

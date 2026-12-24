@@ -613,3 +613,27 @@ fn two_people_have_the_same_name_and_never_the_same_address() {
         assert_eq!(counts(&newer, ANNA, &[Change { kind: Kind::Person, id: id.to_string(), value: newer.entry(Kind::Person, EMIL_ID).map(|held| held.value.clone()) }]).map(|_| ()), Err("azworkspace-team-line-unreadable".to_string()), "{id}");
     }
 }
+
+/// An address waits for its domain on every computer: the look of another administrator does not take it away, and two people who wait with the
+/// same first part are no clash until both have the same domain.
+#[test]
+fn an_address_without_a_domain_is_shared_as_it_is() {
+    let limits = Limits::default();
+    let (mut anna, mut log, team) = shared_by_anna();
+    for person in ["Flora One", "Flora Two"] {
+        anna.add_person_with_mail(person, "flora", "", Role::Member, &limits).unwrap();
+    }
+    log.write(ANNA, &team.changes(&anna));
+    let newer = log.read(team.clone());
+    assert!(newer.refused.is_empty(), "{:?}", newer.refused);
+    let mut ben = Workspace::default();
+    let _merged = Team::new(ANNA).merge(&newer, &[], &mut ben); // drop: what it put in is compared below
+    let waiting = |ws: &Workspace| ws.people.iter().filter(|person| person.address().is_none()).filter_map(|person| person.mail.as_ref()).map(|mail| mail.local_part.clone()).collect::<Vec<_>>();
+    assert_eq!((waiting(&ben), waiting(&anna)), (vec!["flora".to_string(); 2], vec!["flora".to_string(); 2]));
+    assert!(newer.changes(&ben).is_empty() && newer.changes(&anna).is_empty());
+    // both get the domain at once: the second one is refused
+    let ids: Vec<String> = anna.people.iter().filter(|person| person.address().is_none()).map(|person| person.id.clone()).collect();
+    let at = |id: &str| set(&newer, Kind::Person, id, |value| value["mail"]["domain"] = "example.org".into());
+    let first = counts(&newer, ANNA, &[at(&ids[0])]).unwrap();
+    assert_eq!(counts(&first, ANNA, &[at(&ids[1])]).map(|_| ()), Err("azworkspace-model-person-exists".to_string()));
+}
