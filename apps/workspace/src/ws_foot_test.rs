@@ -34,11 +34,17 @@ fn one_thing_is_said_by_itself_and_several_are_counted_at_the_bell() {
     let fine = line("a", Level::Ok, None);
     let warns = line("b", Level::Warn, None);
     let fails = line("c", Level::Fail, Some(Fix::RestartService));
-    assert_eq!(open_of(&[]), Open::Nothing);
-    assert_eq!(open_of(&[fine.clone()]), Open::Nothing);
-    assert_eq!(open_of(&[fine.clone(), warns.clone()]), Open::One(&warns));
+    let begun = line("d", Level::Warn, Some(Fix::InstallAgain));
+    let of = View::Domains;
+    assert_eq!(open_of(&[], of), Open::Nothing);
+    assert_eq!(open_of(&[fine.clone()], of), Open::Nothing);
+    assert_eq!(open_of(&[fine.clone(), warns.clone()], of), Open::One(&warns));
     // the worst one, wherever it stands
-    assert_eq!(open_of(&[fine, warns, fails.clone()]), Open::Several { worst: &fails, count: 2 });
+    assert_eq!(open_of(&[fine, warns.clone(), fails.clone()], of), Open::Several { worst: &fails, count: 2 });
+    // a step of the setup that is not finished is said when nothing is wrong, and never counted
+    assert_eq!(open_of(&[begun.clone()], of), Open::One(&begun));
+    assert_eq!(open_of(&[begun.clone(), warns.clone()], of), Open::One(&warns));
+    assert_eq!(open_of(&[begun], View::Overview), Open::Nothing);
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! The foot of the window: the one place that says what is open, and what runs.
 //!
 //! - Nothing is open and nothing runs: there is no foot.
-//! - One thing is open: the foot says that thing in its own words, with the button that settles it.
-//! - Several: the bell with their number, and the worst of them in the same way. The bell opens the list on the Overview.
-//! - On the Overview the list stands on the page, and a flow (`ws_flow`) has its own buttons at the bottom: there the foot says only
-//!   what runs.
+//! - One thing is wrong: the foot says that thing in its own words, with the button that settles it.
+//! - Several are wrong: the bell with their number, and the worst of them in the same way. The bell opens their list (`FAULTS`).
+//! - Nothing is wrong, but the setup is not finished: the foot says the next step with its button. The bell does not count it, the
+//!   list of what is not finished is the Overview.
+//! - What a page lists itself the foot does not say again there, and a flow (`ws_flow`) has its own buttons at the bottom: there it
+//!   says only what runs.
 //!
 //! There is no sentence that counts ("2 things need attention"): it would fit every program and says nothing of this one.
 
@@ -13,32 +15,36 @@ use azul_appkit::{
     l10n::{t_args, Arg},
     pieces,
 };
-use azworkspace_core::checks::Level;
 
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_lines::Line,
+    ws_lines::{Kind, Line},
     ws_look::{button, line_dot, pressable, say},
     ws_nav::{Section, View},
 };
+
+/// The page with the list of what is wrong.
+const FAULTS: (Section, View) = (Section::Overview, View::Overview);
 
 /// What the foot says of the things that are open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Open<'a> {
     Nothing,
+    /// The one fault, or the next step of the setup when nothing is wrong.
     One(&'a Line),
-    /// Several (`count`, the worst is one of them).
+    /// Several faults (`count`, the worst is one of them).
     Several { worst: &'a Line, count: usize },
 }
 
-/// What is open among `lines`.
-pub(crate) fn open_of(lines: &[Line]) -> Open<'_> {
-    let open: Vec<&Line> = lines.iter().filter(|line| line.level != Level::Ok).collect();
-    let worst = open.iter().map(|line| line.rank()).max().and_then(|rank| open.iter().copied().find(|line| line.rank() == rank));
-    match (worst, open.len()) {
-        (None, _) => Open::Nothing,
-        (Some(line), 1) => Open::One(line),
+/// What is open among `lines`, without what the page `view` lists itself.
+pub(crate) fn open_of(lines: &[Line], view: View) -> Open<'_> {
+    let faults: Vec<&Line> = lines.iter().filter(|line| line.kind() == Kind::Fault && view != FAULTS.1).collect();
+    let begun = lines.iter().find(|line| line.kind() == Kind::Begun && view != View::Overview);
+    // the first of the worst
+    match (faults.iter().rev().max_by_key(|line| line.level), faults.len()) {
+        (None, _) => begun.map_or(Open::Nothing, Open::One),
+        (Some(fault), 1) => Open::One(fault),
         (Some(worst), count) => Open::Several { worst, count },
     }
 }
@@ -49,7 +55,7 @@ pub(crate) fn sentence(line: &Line) -> String {
     if line.source.is_empty() { words } else { format!("{}: {words}", line.source) }
 }
 
-/// The bell with the number of open things.
+/// The bell with the number of faults.
 fn bell(app: &RefAny, count: usize) -> Dom {
     let name = t_args("azworkspace-foot-bell", &[("count", Arg::from(count))]);
     let face = pieces::flex_row(
@@ -59,12 +65,12 @@ fn bell(app: &RefAny, count: usize) -> Dom {
             pieces::block("font-weight: bold; font-size: 13px;", pieces::text(count.to_string())),
         ],
     );
-    pressable(app, face, &name, Act::OpenView(Section::Overview, View::Overview)).with_id("workspace-foot-bell")
+    pressable(app, face, &name, Act::OpenView(FAULTS.0, FAULTS.1)).with_id("workspace-foot-bell")
 }
 
 /// The foot of the window.
 pub(crate) fn foot(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
-    let open = if ws.view() == View::Overview || ws.flows.shown().is_some() { Open::Nothing } else { open_of(lines) };
+    let open = if ws.flows.shown().is_some() { Open::Nothing } else { open_of(lines, ws.view()) };
     let mut row = match open {
         Open::Nothing => vec![],
         Open::One(line) => vec![line_dot(line)],
