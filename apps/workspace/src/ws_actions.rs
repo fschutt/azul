@@ -648,13 +648,14 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
         Ok(added) => {
             let known_hosts = ws.known_hosts();
             let services = ws.services.clone();
-            let (host, port) = match ws.workspace.server_mut(&added.id) {
+            let (host, port, name) = match ws.workspace.server_mut(&added.id) {
                 Some(entry) => {
-                    entry.key = Some(key);
-                    (entry.host.clone(), entry.port)
+                    entry.key = Some(key.clone());
+                    (entry.host.clone(), entry.port, entry.name.clone())
                 }
                 None => return,
             };
+            crate::ws_sshkeys::server_has(ws, &key, &name);
             ws.pending_key = None;
             // what was typed stays: a wrong address is corrected on the page before
             ws.sheet = Sheet::None;
@@ -1069,14 +1070,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::AddServerSheet => crate::ws_vm_picker::open(ws, None, &mut out),
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
-            // the typed text moves into the job and is wiped when the job lets it go
-            let pasted = Secret::from_string(std::mem::take(&mut ws.drafts.key_text));
-            if pasted.expose().trim().is_empty() {
-                ws.notice = Some(Words::new("azworkspace-server-key-empty"));
-            } else {
-                let job = WsJob::ImportKey { label: key_label(ws), pasted, keyring: ws.services.keyring_for_jobs() };
-                work(ws, "azworkspace-busy-key", job, &mut out);
-            }
+            let label = key_label(ws);
+            crate::ws_key_work::use_own(ws, label, &mut out);
         }
         Act::MakeKey => start_key(ws, &mut out),
         Act::SubmitServer => submit_server(ws, &mut out),
@@ -1120,7 +1115,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.pending_key = None;
             ws.vm.pasted = None;
             ws.workspace.onboarding.typed.key = None;
-            make_key(ws, &mut out);
+            // "Add server" has the key of its flow
+            if ws.onboarding_open {
+                make_key(ws, &mut out);
+            }
         }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),

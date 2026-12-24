@@ -35,13 +35,41 @@ pub fn id_of(key: &KeyRef) -> String {
     key.fingerprint.clone().unwrap_or_else(|| if key.path.is_empty() { key.label.clone() } else { key.path.clone() })
 }
 
+/// What a key is called in the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Name {
+    /// The person typed it, or it is the name of his file or of his server.
+    Fixed(String),
+    /// Nobody named the key yet: the first [`Name::Fixed`] takes the place of this one.
+    ForNow(String),
+}
+
+impl Name {
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Name::Fixed(name) | Name::ForNow(name) => name,
+        }
+    }
+}
+
+/// What became of a key that was to go into the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listed {
+    New,
+    /// It was there before.
+    Known,
+    /// The list has [`MAX_KEPT`] keys.
+    NoRoom,
+}
+
 /// A key that the app put into the keyring.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptKey {
     pub key: KeyRef,
-    /// As the person typed it.
-    pub name: String,
-    /// When it was made here, in seconds since 1970. `None`: it was made somewhere else and pasted.
+    pub name: Name,
+    /// When it was made here, in seconds since 1970. `None`: it was made somewhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<u64>,
     pub standing: Standing,
@@ -93,22 +121,25 @@ impl SshVault {
         self.kept.len() < MAX_KEPT
     }
 
-    /// Adds a key of the keyring to the list. One that is there keeps its name and its day and is in use again.
-    /// Past [`MAX_KEPT`] it is refused (`false`).
+    /// Adds a key of the keyring to the list. One that is there keeps its day, and its name when that is a [`Name::Fixed`], and is in use
+    /// again.
     #[must_use]
-    pub fn keep(&mut self, key: &KeyRef, name: &str, made: Option<u64>) -> bool {
+    pub fn keep(&mut self, key: &KeyRef, name: Name, made: Option<u64>) -> Listed {
         let id = id_of(key);
+        let name = if name.text().trim().is_empty() { Name::ForNow(key.label.clone()) } else { name };
         if let Some(there) = self.kept.iter_mut().find(|kept| id_of(&kept.key) == id) {
             there.key.clone_from(key);
             there.standing = Standing::InUse;
-            return true;
+            if let (Name::ForNow(_), Name::Fixed(_)) = (&there.name, &name) {
+                there.name = name;
+            }
+            return Listed::Known;
         }
         if !self.has_room() {
-            return false;
+            return Listed::NoRoom;
         }
-        let name = if name.trim().is_empty() { key.label.clone() } else { name.trim().to_string() };
         self.kept.push(KeptKey { key: key.clone(), name, made, standing: Standing::InUse });
-        true
+        Listed::New
     }
 
     /// The key of the list with this id.

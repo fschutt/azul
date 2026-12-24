@@ -266,7 +266,7 @@ fn own_key(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = public_key(ws, app, Place::Own);
     rows.push(plain(&t("azworkspace-vmp-own-key-put")));
     let other = if ws.vm.pasted.is_some() { button(app, "azworkspace-key-make", "workspace-key-make", Act::DropKey) } else { button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet) };
-    rows.push(controls(vec![other]));
+    rows.push(controls(std::iter::once(other).chain(crate::ws_keys_ui::existing_keys(ws, app)).collect()));
     rows
 }
 

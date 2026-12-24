@@ -34,6 +34,7 @@ use azworkspace_core::{
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, KeyRef},
+    ssh_vault::Name,
     stalwart_approved::Approved,
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
@@ -86,10 +87,10 @@ pub(crate) enum WsJob {
     Look { domain: String, records: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
     /// Make the link that has the provider add the lines of `domain` (signed by the signing service).
     ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
-    /// Take the key the user pasted into the key store of the device. The text is in this job and
-    /// nowhere else; it is no file and never in the workspace file. `keyring`: the keyring of the
+    /// Take a key of the person's own, from its file or as a text, into the key store of the device. The text and the
+    /// password are in this job and nowhere else, never in a file of the app. `keyring`: the keyring of the
     /// services that made the job; `None` in a sample run, which keeps it in memory and touches no keyring.
-    ImportKey { label: String, pasted: Secret, keyring: Option<Arc<dyn KeyringStore>> },
+    ImportKey { label: String, own: ssh_keys::OwnKey, password: Secret, keyring: Option<Arc<dyn KeyringStore>> },
     /// Make a key the user puts on the server, and keep its private half in the key store of the
     /// device. `keyring`: as for `ImportKey`.
     MakeKey { label: String, keyring: Option<Arc<dyn KeyringStore>> },
@@ -684,7 +685,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             };
             WsResult::ShareKept { name, result }
         }
-        WsJob::ImportKey { label, pasted, keyring } => WsResult::KeyReady(ssh_keys::import_pasted(key_store(keyring).as_ref(), &label, pasted, limits)),
+        WsJob::ImportKey { label, own, password, keyring } => WsResult::KeyReady(azworkspace_core::ssh_move::import_own(key_store(keyring).as_ref(), &label, own, &password, limits)),
         WsJob::MakeKey { label, keyring } => WsResult::KeyReady(ssh_keys::generate_in_store(key_store(keyring).as_ref(), &label)),
         WsJob::ScanHostKey { server, host, port, known_hosts, services } => {
             let result = ssh::check_host_key(services.ssh.as_ref(), &known_hosts, &host, port);
@@ -928,19 +929,18 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             ws.key_work = crate::ws_servers::KeyWork::Idle;
             match result {
                 Ok(key) => {
-                    if key.generated {
-                        ws.workspace.ssh.note_made(&key, now());
-                    }
+                    let name = if key.generated { Name::ForNow(String::new()) } else { Name::Fixed(key.label.clone()) };
                     ws.key_more = crate::ws_servers::KeyMore::Shut;
                     // a pasted key goes back to the page that asked; a key that was made while something else opened changes nothing there
                     if ws.sheet == Sheet::Key {
                         ws.notice = None;
-                        ws.sheet = Sheet::None;
+                        ws.close_sheet();
                     }
+                    crate::ws_sshkeys::note_key(ws, &key, name);
                     // one of the person's own, for "Add server"; one that was made belongs to the first setup, also when that was closed meanwhile
                     if !key.generated && !ws.onboarding_open {
-                        ws.vm.pasted = Some(key);
-                        return Next::nothing();
+                        crate::ws_vm_picker::take_own(ws, key);
+                        return Next::save();
                     }
                     ws.pending_key = Some(key);
                     // its public half may be at the provider before the server is in the list

@@ -204,7 +204,8 @@ fn ssh(act: &SshAct) -> Need {
     match act {
         SshAct::PickProvider(_) | SshAct::OpenKey(_) | SshAct::CloseKey | SshAct::OpenServer(_) | SshAct::ConfigNotes | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
         SshAct::RemoveClassical(_) => servers(ANY),
-        SshAct::Key(KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::PasswordOff(_) | KeyAct::PasswordOn(_)) => servers(ANY),
+        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::PasswordOff(_) | KeyAct::PasswordOn(_)) => servers(ANY),
+        SshAct::Key(KeyAct::NewAsk | KeyAct::New | KeyAct::PutAsk(_) | KeyAct::DeleteAsk(_) | KeyAct::Delete(_) | KeyAct::Protect(_) | KeyAct::ProtectFolder(_) | KeyAct::UseForServer(_) | KeyAct::OwnBy(_)) => Need::Person,
         SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::PasswordOffAsk(_)) => Need::Person,
     }
 }

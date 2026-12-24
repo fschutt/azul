@@ -559,9 +559,36 @@ pub enum Given<'a> {
 
 /// What a pasted text is as a key text: line ends as in a file, no space around it, and the last
 /// newline OpenSSH wants. Every intermediate copy is zeroed.
-fn normalized(text: &str) -> Secret {
+pub(crate) fn normalized(text: &str) -> Secret {
     let unix = Secret::from_string(text.replace("\r\n", "\n"));
     Secret::from_string(format!("{}\n", unix.expose().trim()))
+}
+
+/// A private key of the person's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnKey {
+    File(PathBuf),
+    Text(Secret),
+}
+
+/// Reads the key file that the person chose. It stays as it is.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-too-big`, or `azworkspace-ssh-key-unreadable` with the path (also for a folder, or a pipe that would never end).
+pub fn read_key_file(path: &Path, limits: &Limits) -> Outcome<Secret> {
+    let unreadable = || Words::new("azworkspace-ssh-key-unreadable").arg("path", path.display());
+    if !fs::metadata(path).map_err(|_| unreadable())?.is_file() {
+        return Err(unreadable());
+    }
+    let file = fs::File::open(path).map_err(|_| unreadable())?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(limits.key_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    if bytes.len() > limits.key_bytes {
+        return Err(Words::new("azworkspace-ssh-key-too-big").arg("max", limits.key_bytes));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+    Ok(Secret::new(text))
 }
 
 /// Takes the private key the user pasted: reads it once to say what it is, refuses it if the
@@ -614,19 +641,11 @@ pub fn import_pasted(store: &dyn KeyStore, label: &str, pasted: Secret, limits: 
 /// text (`azworkspace-ssh-key-paste-needs-store`).
 pub fn import(_keys_dir: &Path, label: &str, given: Given<'_>, limits: &Limits) -> Outcome<KeyRef> {
     let label = clean_label(label);
-    let too_big = || Words::new("azworkspace-ssh-key-too-big").arg("max", limits.key_bytes);
     let path = match given {
         Given::File(path) => path,
         Given::Pasted(_) => return Err(Words::new("azworkspace-ssh-key-paste-needs-store")),
     };
-    let unreadable = || Words::new("azworkspace-ssh-key-unreadable").arg("path", path.display());
-    let file = fs::File::open(path).map_err(|_| unreadable())?;
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(limits.key_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
-    if bytes.len() > limits.key_bytes {
-        return Err(too_big());
-    }
-    let text = Secret::from_string(String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?);
+    let text = read_key_file(path, limits)?;
     let parsed = parse_private(text.expose())?;
     Ok(KeyRef {
         label,

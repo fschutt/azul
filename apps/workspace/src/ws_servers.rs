@@ -27,7 +27,7 @@ use crate::{
     ws_group_sheets::said,
     ws_half,
     ws_lines::{self, Line},
-    ws_look::{self, area, button, card, code, controls, dot, field, heading, line_row, muted, frame_page, plain, pressable, primary},
+    ws_look::{self, button, card, code, controls, dot, field, heading, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
     ws_domains::ago,
     Manager,
@@ -262,7 +262,7 @@ fn activity(ws: &Ws) -> Dom {
 pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
         Sheet::ChangeServer { .. } => Some(("azworkspace-server-change-title", change_form(ws, app))),
-        Sheet::Key => Some(("azworkspace-key-title", key_form(ws, app))),
+        Sheet::Key => Some(("azworkspace-key-title", crate::ws_keys_ui::own_sheet(ws, app))),
         Sheet::HostKey { host, key, changed, .. } => Some(("azworkspace-hostkey-title", host_key(app, host, &key.fingerprint, *changed))),
         Sheet::Password { address, password, ended } => Some(("azworkspace-password-title", password_sheet(ws, app, address, password, ended.as_deref()))),
         _ => None,
@@ -317,7 +317,7 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
         let own = button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet);
         // one that was pasted gives way to one that the app makes
         let made = ws.pending_key.as_ref().filter(|key| !key.generated).map(|_| button(app, "azworkspace-key-make", "workspace-key-other", Act::DropKey));
-        rows.push(controls(made.into_iter().chain([own]).collect()));
+        rows.push(controls(made.into_iter().chain([own]).chain(crate::ws_keys_ui::existing_keys(ws, app)).collect()));
     }
     pieces::column("gap: 6px;", rows)
 }
@@ -340,23 +340,6 @@ fn address_fields(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]),
     ]
-}
-
-/// The paste sheet: the user's own private key.
-fn key_form(ws: &Ws, app: &RefAny) -> Dom {
-    pieces::column(
-        "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
-        said(ws)
-            .into_iter()
-            .chain([
-                area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
-                controls(vec![
-                    button(app, "azworkspace-cancel", "workspace-key-cancel", Act::AddServerSheet),
-                    primary(app, "azworkspace-key-use", "workspace-key-use", Act::UseKey),
-                ]),
-            ])
-            .collect(),
-    )
 }
 
 /// "Is this your server?": the key it shows, to compare with what the server company shows.

@@ -444,19 +444,20 @@ impl TestLogin for SshProgram {
 }
 
 #[cfg(feature = "russh")]
-pub use read::{keep_in_store, read_private, Readable};
+pub use read::{import_own, keep_in_store, read_private, Readable};
 
 #[cfg(feature = "russh")]
 mod read {
     use std::path::Path;
 
-    use russh::keys::ssh_key::{LineEnding, PrivateKey};
+    use russh::keys::ssh_key::{Kdf, LineEnding, PrivateKey};
     use zeroize::Zeroizing;
 
     use super::{MoveFs, MAX_KEY_FILE};
     use crate::{
         key_store::KeyStore,
-        ssh_keys::{blob_of_line, clean_label, fingerprint, key_id, KeyRef},
+        limits::Limits,
+        ssh_keys::{blob_of_line, clean_label, fingerprint, import_pasted, key_id, normalized, read_key_file, KeyRef, OwnKey},
         stalwart_plan::Secret,
         words::{Outcome, Words},
     };
@@ -494,13 +495,54 @@ mod read {
         }
         let key = if key.is_encrypted() {
             let Some(passphrase) = passphrase else { return Ok(Readable::NeedsPassphrase) };
-            key.decrypt(passphrase.as_bytes()).map_err(|_| Words::new("azworkspace-keymove-passphrase-wrong"))?
+            opened(&key, passphrase)?
         } else {
             key
         };
         let pem = key.to_openssh(LineEnding::LF).map_err(|_| failed("encode"))?;
         let public_line = key.public_key().to_openssh().map_err(|_| failed("encode"))?;
         Ok(Readable::Ready { pem, public_line, algorithm })
+    }
+
+    /// Rounds of the password of a key file at most: `ssh-keygen` takes 24, and a file with a million would keep the worker busy for hours.
+    const MAX_ROUNDS: u32 = 4096;
+
+    fn opened(key: &PrivateKey, password: &str) -> Outcome<PrivateKey> {
+        if matches!(key.kdf(), Kdf::Bcrypt { rounds, .. } if *rounds > MAX_ROUNDS) {
+            return Err(Words::new("azworkspace-ssh-key-rounds").arg("max", MAX_ROUNDS));
+        }
+        key.decrypt(password.as_bytes()).map_err(|_| Words::new("azworkspace-keymove-passphrase-wrong"))
+    }
+
+    /// The text of a key without its password. One that has none, or that is no key in the OpenSSH format, comes back as it is.
+    fn without_password(text: Secret, password: &Secret) -> Outcome<Secret> {
+        let text = normalized(text.expose());
+        let Ok(key) = PrivateKey::from_openssh(text.expose()) else { return Ok(text) };
+        if !key.is_encrypted() {
+            return Ok(text);
+        }
+        if password.expose().is_empty() {
+            return Err(Words::new("azworkspace-ssh-key-needs-password"));
+        }
+        let pem = opened(&key, password.expose())?.to_openssh(LineEnding::LF).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+        Ok(Secret::new(&pem))
+    }
+
+    /// Takes a key of the person's own into the store. A file stays as it is; the store holds the key without its password.
+    ///
+    /// # Errors
+    ///
+    /// The words of [`read_key_file`] and of [`import_pasted`]; `azworkspace-ssh-key-needs-password`,
+    /// `azworkspace-keymove-passphrase-wrong`, `azworkspace-ssh-key-rounds`.
+    pub fn import_own(store: &dyn KeyStore, label: &str, own: OwnKey, password: &Secret, limits: &Limits) -> Outcome<KeyRef> {
+        let text = match own {
+            OwnKey::File(path) => read_key_file(&path, limits)?,
+            OwnKey::Text(text) => text,
+        };
+        if text.expose().len() > limits.key_bytes {
+            return Err(Words::new("azworkspace-ssh-key-too-big").arg("max", limits.key_bytes));
+        }
+        import_pasted(store, label, without_password(text, password)?, limits)
     }
 
     /// Keeps the key in the store under `label` and reads it back; a key that does not come back
