@@ -18,9 +18,10 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
-    admin_model::{Mailbox, Page, Role, Server, ServerRole, StepStatus},
+    admin_model::{self, Mailbox, Page, Server, ServerRole, StepStatus},
     checks::{self, Check, Level},
-    dns_records,
+    dns_records::{self, Expected, Need, Role, State},
+    mail_today::{mail_today, MailToday},
     presets,
     words::Words,
 };
@@ -175,12 +176,24 @@ fn main(ws: &Ws, page: Page) -> Main {
         }
         Page::Records => {
             let domain = ws.workspace.onboarding.domain.as_str();
-            let is_ready = ws.workspace.domain(domain).is_some_and(|d| !d.records.is_empty() && dns_records::required_ready(&d.records));
-            if is_ready { go(NEXT, next()) } else { held(NEXT, "azworkspace-email-records-wait") }
+            if records_ready(ws, domain) { go(NEXT, next()) } else { held(NEXT, "azworkspace-email-records-wait") }
         }
         Page::Mailbox if ws.running > 0 => held("azworkspace-mailbox-make", "azworkspace-busy"),
         Page::Mailbox => go("azworkspace-mailbox-make", next()),
         Page::Done => go("azworkspace-step-finish", next()),
+    }
+}
+
+/// Whether the records are there that mail cannot do without. While another company has the mail of the domain, the two records that it needs
+/// too do not count: they are replaced when everybody has a mailbox here.
+fn records_ready(ws: &Ws, domain: &str) -> bool {
+    let Some(domain) = ws.workspace.domain(domain) else { return false };
+    match mail_today(&domain.records) {
+        MailToday::Elsewhere(_) => {
+            let waits = |record: &Expected| record.need == Need::Required && record.role != Role::MailExchanger && record.role != Role::Spf;
+            domain.records.iter().filter(|record| waits(record)).all(|record| record.state == State::Found)
+        }
+        MailToday::LeftAlone | MailToday::NotKnown | MailToday::Nobody | MailToday::Ours => dns_records::required_ready(&domain.records),
     }
 }
 
@@ -207,6 +220,11 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         Page::Done => {
             let domain = ws.workspace.onboarding.domain.as_str();
             let mut rows = vec![plain(&t_args("azworkspace-email-done", &[("domain", Arg::from(domain))]))];
+            // the last step is left: the mail of the domain comes here
+            if let Some(line) = crate::ws_domains::mail_elsewhere(ws, domain) {
+                rows.push(line);
+                rows.push(controls(vec![button(app, "azworkspace-view-names", "workspace-email-records", Act::OpenDomain(domain.to_string()))]));
+            }
             rows.extend(sign_in(ws, domain));
             rows
         }
@@ -390,14 +408,14 @@ fn first_mailbox(ws: &mut Ws, out: &mut Vec<Effect>) -> bool {
         return false;
     }
     let theirs = ws.workspace.people.iter().find(|p| p.local_part == local && p.domain == domain).map(|p| p.mailbox == Mailbox::Yes);
-    let is_first = !ws.workspace.people.iter().any(|p| p.role == Role::Owner);
+    let is_first = !ws.workspace.people.iter().any(|p| p.role == admin_model::Role::Owner);
     match theirs {
         Some(true) => {
             ws.workspace.onboarding.first_address = local;
             return true;
         }
         Some(false) => {}
-        None => match ws.workspace.add_person("", &local, &domain, if is_first { Role::Owner } else { Role::Member }, &ws.limits) {
+        None => match ws.workspace.add_person("", &local, &domain, if is_first { admin_model::Role::Owner } else { admin_model::Role::Member }, &ws.limits) {
             Ok(added) => {
                 if is_first {
                     ws.workspace.maker_is(&added.id);

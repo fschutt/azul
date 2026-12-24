@@ -138,8 +138,10 @@ pub(crate) static SCENES: &[&str] = &[
     "email-install-runs",
     "email-records",
     "email-records-found",
+    "email-records-elsewhere",
     "email-mailbox",
     "email-done",
+    "email-done-elsewhere",
     "email-continue",
     "empty",
     "empty-domains",
@@ -868,6 +870,19 @@ fn read_back(ws: &mut Ws, domain: &str, found: usize) {
     }
 }
 
+/// The records of the domain of the flow, whose mail is at another company today.
+fn mail_elsewhere(ws: &mut Ws) {
+    let domain = ws.workspace.onboarding.domain.clone();
+    read_back(ws, &domain, usize::MAX);
+    for record in ws.workspace.domain_mut(&domain).into_iter().flat_map(|entry| entry.records.iter_mut()) {
+        match record.role {
+            dns_records::Role::MailExchanger => record.state = dns_records::State::Wrong("1 aspmx.l.google.com, 5 alt1.aspmx.l.google.com".to_string()),
+            dns_records::Role::Spf => record.state = dns_records::State::Wrong("v=spf1 include:_spf.google.com ~all".to_string()),
+            dns_records::Role::Address | dns_records::Role::Dkim | dns_records::Role::Dmarc | dns_records::Role::TlsReport | dns_records::Role::Alias | dns_records::Role::Service => {}
+        }
+    }
+}
+
 /// Adds `domain` with the mail lines for the first server, `found` of them seen.
 fn add_case(ws: &mut Ws, domain: &str, found: usize) {
     let limits = ws.limits.clone();
@@ -1139,8 +1154,16 @@ fn email_scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             email_at(ws, Page::Records);
             read_back(ws, "example.org", usize::MAX);
         }
+        "email-records-elsewhere" => {
+            email_at(ws, Page::Records);
+            mail_elsewhere(ws);
+        }
         "email-mailbox" => email_at(ws, Page::Mailbox),
         "email-done" => email_at(ws, Page::Done),
+        "email-done-elsewhere" => {
+            email_at(ws, Page::Done);
+            mail_elsewhere(ws);
+        }
         "email-continue" => {
             email_at(ws, Page::Server);
             ws.open_section(Section::Overview);

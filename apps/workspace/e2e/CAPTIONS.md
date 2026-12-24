@@ -1448,11 +1448,13 @@ Email at your own domain on a desktop window (1280 x 800, flora): every page of 
 11. The mail server is being installed
 12. The DNS records, none found yet: the main button says why it waits
 13. Every DNS record is found
-14. The first mailbox
-15. Done: how a mail app signs in
-16. Domain in dark mode
-17. Server in dark mode
-18. DNS records in dark mode
+14. The mail of the domain is at another company today: it is said, and nothing holds the flow
+15. The first mailbox
+16. Done: how a mail app signs in
+17. Done, and the mail still goes to the other company: the DNS records are one press away
+18. Domain in dark mode
+19. Server in dark mode
+20. DNS records in dark mode
 
 ## workspace_desktop_email_flow
 
@@ -1491,11 +1493,13 @@ Email at your own domain on the phone's layout (Pixel 8, 412 x 915, flora): ever
 11. The mail server is being installed
 12. The DNS records, none found yet: the main button says why it waits
 13. Every DNS record is found
-14. The first mailbox
-15. Done: how a mail app signs in
-16. Domain in dark mode
-17. Server in dark mode
-18. DNS records in dark mode
+14. The mail of the domain is at another company today: it is said, and nothing holds the flow
+15. The first mailbox
+16. Done: how a mail app signs in
+17. Done, and the mail still goes to the other company: the DNS records are one press away
+18. Domain in dark mode
+19. Server in dark mode
+20. DNS records in dark mode
 
 ## workspace_phone_email_flow
 

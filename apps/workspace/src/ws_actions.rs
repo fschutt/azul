@@ -781,6 +781,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::OpenDomain(name) => {
+            // also from the last page of a flow
+            if ws.section != Section::Domains || ws.flows.shown().is_some() {
+                ws.open_section(Section::Domains);
+            }
             ws_cloudflare::open(ws, Some(name.clone()));
             ws.tab = 1;
             let known = ws.domain_view_of(&name).is_some_and(|v| v.discovery.is_some());

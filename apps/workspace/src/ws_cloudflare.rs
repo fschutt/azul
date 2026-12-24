@@ -470,7 +470,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
                     &t_args("azworkspace-cf-conflicts", &[("count", Arg::from(done.conflicts.len())), ("names", Arg::from(names_of(&done.conflicts)))]),
                 ));
                 out.push(muted(&t("azworkspace-cf-replace-note")));
-                out.push(controls(vec![button(app, "azworkspace-cf-replace", "workspace-cf-replace", Act::CfWrite { domain: domain.clone(), replace: true })]));
+                out.push(controls(vec![button(app, "azworkspace-cf-replace", "workspace-cf-replace", crate::ws_domains::asks_first(ws, domain, Act::CfWrite { domain: domain.clone(), replace: true }))]));
             }
             for note in &report.notes {
                 out.push(line("workspace-cf-note", Level::Warn, &ws_look::say(note)));

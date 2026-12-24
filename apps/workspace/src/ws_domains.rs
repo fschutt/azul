@@ -18,6 +18,7 @@ use azul_appkit::{
 use azworkspace_core::{
     advanced::{AdvancedRow, AdvancedView, Dot},
     checks::Level,
+    mail_today::{mail_today, MailToday},
     zone_net::CheckSource,
 };
 
@@ -139,7 +140,8 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         }
     };
     let records = ws.workspace.lines_to_have(domain);
-    let mut children = vec![header(ws, app, view, &records)];
+    let mut children: Vec<Dom> = mail_elsewhere(ws, domain).into_iter().collect();
+    children.push(header(ws, app, view, &records));
     if records.is_empty() {
         children.push(card(
             "workspace-names-empty",
@@ -164,6 +166,21 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
         children.extend(wrong_cards(app, domain, &records));
     }
     children
+}
+
+/// The mail of the domain is at another company today, in one line.
+pub(crate) fn mail_elsewhere(ws: &Ws, domain: &str) -> Option<Dom> {
+    let MailToday::Elsewhere(host) = mail_today(&ws.workspace.lines_to_have(domain)) else { return None };
+    let words = t_args("azworkspace-mail-today", &[("domain", Arg::from(domain)), ("company", Arg::from(host.name()))]);
+    Some(pieces::flex_row("gap: 8px; min-width: 0px;", vec![dot(Level::Warn), plain(&words)]).with_id("workspace-mail-today"))
+}
+
+/// `act` writes the MX record of `domain`. While new mail goes to another company, or nobody knows yet, the question comes first.
+pub(crate) fn asks_first(ws: &Ws, domain: &str, act: Act) -> Act {
+    match mail_today(&ws.workspace.lines_to_have(domain)) {
+        MailToday::Elsewhere(_) | MailToday::NotKnown => Act::Ask(Box::new(act)),
+        MailToday::LeftAlone | MailToday::Nobody | MailToday::Ours => act,
+    }
 }
 
 /// The card over the lines: who keeps the names, and how the lines get in.
@@ -214,7 +231,7 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
         children.push(heading(&t_args("azworkspace-who-title", &[("provider", Arg::from(name.as_str()))])));
         children.push(muted(&t_args("azworkspace-who-found", &[("provider", Arg::from(name.as_str()))])));
         children.push(controls(vec![
-            primary_label(app, &t_args("azworkspace-connect-button", &[("provider", Arg::from(name.as_str()))]), "workspace-connect", Act::ConnectAt(domain.to_string())),
+            primary_label(app, &t_args("azworkspace-connect-button", &[("provider", Arg::from(name.as_str()))]), "workspace-connect", asks_first(ws, domain, Act::ConnectAt(domain.to_string()))),
             button(app, "azworkspace-adv-enter", "workspace-adv-enter", Act::Advanced(domain.to_string(), true)),
         ]));
     } else if let Some(preset) = crate::ws_cloudflare::native_preset(ws, view) {

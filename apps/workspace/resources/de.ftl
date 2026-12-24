@@ -21,6 +21,11 @@ azworkspace-flow-continue = Fortsetzen
 azworkspace-ask-flow-title = Eingaben verwerfen?
 azworkspace-ask-flow = Was Sie hier eingegeben haben, wird gelöscht.
 azworkspace-ask-flow-go = Verwerfen
+azworkspace-ask-mail-title = E-Mails auf Ihren Server umstellen?
+azworkspace-ask-mail = Neue E-Mails an { $domain } gehen heute an { $company }. Ab jetzt kommen sie auf Ihrem Server an. Alle brauchen dort vorher ein Postfach. Die E-Mails, die schon bei { $company } liegen, bleiben dort.
+azworkspace-ask-mail-other = Wenn es für { $domain } schon anderswo E-Mail gibt, kommen neue E-Mails ab jetzt auf Ihrem Server an. Alle brauchen dort vorher ein Postfach.
+azworkspace-ask-mail-go = Umstellen
+azworkspace-mail-today = Neue E-Mails an { $domain } gehen heute an { $company }, bis der MX-Eintrag ersetzt ist.
 
 ## Die Schritte des Assistenten
 azworkspace-step-welcome = Willkommen

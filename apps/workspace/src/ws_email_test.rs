@@ -130,6 +130,34 @@ fn the_records_hold_the_flow_until_the_ones_that_mail_needs_are_found() {
     assert_eq!(act_of(&main(&m.ws, Page::Records)), Some(&Act::Next));
 }
 
+/// The mail of the domain is at another company: everything else is set up first, and the last page says what is left.
+#[test]
+fn a_domain_whose_mail_is_elsewhere_is_not_switched_on_the_way() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(0u8);
+    let mut m = at(Page::Records);
+    m.ws.workspace.onboarding.domain = "example.org".to_string();
+    for record in &mut m.ws.workspace.domains[0].records {
+        record.state = match record.role {
+            dns_records::Role::MailExchanger => State::Wrong("1 aspmx.l.google.com".to_string()),
+            dns_records::Role::Spf => State::Wrong("v=spf1 include:_spf.google.com ~all".to_string()),
+            dns_records::Role::Address | dns_records::Role::Dkim | dns_records::Role::Dmarc | dns_records::Role::TlsReport | dns_records::Role::Alias | dns_records::Role::Service => State::Found,
+        };
+    }
+    assert_eq!(act_of(&main(&m.ws, Page::Records)), Some(&Act::Next));
+    let write = Act::CfWrite { domain: "example.org".to_string(), replace: true };
+    assert_eq!(crate::ws_domains::asks_first(&m.ws, "example.org", write.clone()), Act::Ask(Box::new(write.clone())));
+    let (_, words, _) = crate::ws_question::words(&m.ws, &write);
+    assert!(ws_look::say(&words).contains("Google"), "{words:?}");
+    let last = pieces::column("", content(&m, &app, Page::Done));
+    assert!(crate::has_id(&last, "workspace-mail-today") && crate::has_id(&last, "workspace-email-records"));
+    // a domain without mail is asked nothing
+    for record in &mut m.ws.workspace.domains[0].records {
+        record.state = State::Missing;
+    }
+    assert_eq!(crate::ws_domains::asks_first(&m.ws, "example.org", write.clone()), write);
+}
+
 #[test]
 fn an_answer_that_comes_while_another_page_is_shown_moves_the_flow_on() {
     let mut m = at(Page::Install);

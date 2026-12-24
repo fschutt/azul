@@ -89,6 +89,7 @@
 //! | [`runs`] | the runs of AzCI this computer started: a run, its jobs, the steps and the log of a job, the seam to them, and what to show when nothing was picked |
 //! | [`runs_fake`] | the stand-in runs for the tests and the sample run |
 //! | [`cli_line`] | one command line, quoted for a shell: what a button of the window equals |
+//! | [`mail_today`] | who has the mail of a domain today, by its MX record |
 //! | [`databases`] | the databases of a workspace: names, addresses without passwords, secret names, site bindings |
 //! | [`databases_backend`] | the seam to the SQL relay of azproxy: bind, set secret via stdin, check, statements, hash-chained audit |
 //! | [`databases_backend_fake`] | the in-memory SQL relay stand-in for tests and the sample run |
@@ -170,6 +171,7 @@ pub mod mail_relay;
 pub mod mail_relay_apply;
 pub mod mail_relay_probe;
 pub mod mail_settings;
+pub mod mail_today;
 pub mod port25_probe;
 pub mod port25_ticket;
 pub mod presets;

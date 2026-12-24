@@ -21,6 +21,11 @@ azworkspace-flow-continue = Continue
 azworkspace-ask-flow-title = Discard entries?
 azworkspace-ask-flow = What you entered here is deleted.
 azworkspace-ask-flow-go = Discard
+azworkspace-ask-mail-title = Switch email to your server?
+azworkspace-ask-mail = New emails to { $domain } go to { $company } today. From now on they arrive on your server. Everyone needs a mailbox there first. Emails that are already at { $company } stay there.
+azworkspace-ask-mail-other = If email for { $domain } is already set up somewhere else, new emails arrive on your server from now on. Everyone needs a mailbox there first.
+azworkspace-ask-mail-go = Switch
+azworkspace-mail-today = New emails to { $domain } go to { $company } today, until the MX record is replaced.
 
 ## The wizard's steps
 azworkspace-step-welcome = Welcome

@@ -978,6 +978,74 @@
       },
       {
         "op": "azworkspace_scene",
+        "name": "email-records-elsewhere"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "records"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-mail-today"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-tally"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The mail of the domain is at another company today: it is said, and nothing holds the flow"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
         "name": "email-mailbox"
       },
       {
@@ -1100,6 +1168,74 @@
       {
         "op": "print",
         "text": "SHOT Done: how a mail app signs in"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "email-done-elsewhere"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "email"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": "done"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-email"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-mail-today"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-email-records"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Done, and the mail still goes to the other company: the DNS records are one press away"
       },
       {
         "op": "take_screenshot"
