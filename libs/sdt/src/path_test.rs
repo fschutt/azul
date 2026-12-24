@@ -82,7 +82,7 @@ fn the_names_of_secrets_are_found_in_any_segment() {
     assert_eq!(secret_name("/.env"), Some(".env"));
     assert_eq!(secret_name("/app/.env"), Some(".env"));
     assert_eq!(secret_name("/keys/server.pem"), Some("*.pem"));
-    for key in ["/ssh/id_ed25519", "/id_rsa", "/id_rsa.pub", "/id_rsa_old.txt", "/id_ecdsa_sk", "/id_work", "/id_work.pub", "/id_work.bak", "/id_ed25519/a"] {
+    for key in ["/ssh/id_ed25519", "/id_rsa", "/id_rsa.pub", "/id_rsa_old.txt", "/id_ecdsa_sk", "/id_work", "/id_work.pub", "/id_work.bak", "/id_ed25519/a", "/id_anna.schmidt.ppk", "/id_github.com.ppk", "/id_work.PPK", "/id_ID.ppk", "/id_ID.key"] {
         assert_eq!(secret_name(key), Some("id_*"), "{key}");
     }
     assert_eq!(secret_name("/.git/config"), Some(".git/"));

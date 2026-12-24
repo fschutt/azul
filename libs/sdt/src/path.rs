@@ -68,9 +68,16 @@ pub fn inside_scope(path: &str, scope: &str) -> bool {
 /// such a name too (`id_ID.php`, `id_ID/`), and so has its code (`id_map.php`): what holds a key all the same is found by its content.
 fn is_ssh_key(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("id_") else { return false };
-    let (stem, ending) = rest.split_once('.').unwrap_or((rest, ""));
-    let is_region = stem.len() == 2 && stem.bytes().all(|byte| byte.is_ascii_uppercase());
-    ["rsa", "dsa", "ecdsa", "ed25519", "xmss"].iter().any(|kind| stem.starts_with(kind)) || (!is_region && matches!(ending, "" | "pub" | "key" | "old" | "bak" | "ppk"))
+    if ["rsa", "dsa", "ecdsa", "ed25519", "xmss"].iter().any(|kind| rest.starts_with(kind)) {
+        return true;
+    }
+    match rest.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
+        // Two capitals are a country.
+        None => !(rest.len() == 2 && rest.bytes().all(|byte| byte.is_ascii_uppercase())),
+        // The search for keys in the content does not know the ones of PuTTY (`.ppk`).
+        Some("pub" | "key" | "old" | "bak" | "ppk") => true,
+        Some(_) => false,
+    }
 }
 
 /// Why the builder refuses this path unless the owner names it (section 2.6, rule 3): a folder or a
