@@ -6,7 +6,7 @@ docs. `libs/srcgate/tests/copy_gate.rs` checks what can be checked by words.
 
 Each pair below is a text that was in the tree and what it became.
 
-## The four rules
+## The five rules
 
 They come first, and they win over everything below.
 
@@ -44,6 +44,23 @@ and a screen reader reads it as the description.
 
 **D. What will happen to data is said before the click.** A text about something that cannot be
 taken back never stands behind the (?).
+
+**E. A text says the thing itself, or it is not there.** Cover the name of the app: if the sentence
+would fit any other program too, it says nothing. Name what is open, and put the button that
+settles it beside it. When all is well, there is no line.
+
+| Before | After | German before | German after |
+| --- | --- | --- | --- |
+| One thing needs a look | No recovery code [Create code] | Eine Sache braucht einen Blick | Kein Wiederherstellungscode [Code erstellen] |
+| Everything looks good | no line | Alles in Ordnung | keine Zeile |
+| Action required | Stopped working | Aktion erforderlich | Gestört |
+| Something went wrong while this was being read. | These values could not be read. | Beim Lesen ist etwas schiefgegangen. | Diese Werte ließen sich nicht lesen. |
+| Look | Open server | Ansehen | Server öffnen |
+
+- Several open things are a number at the bell and a list, and each entry is the thing itself.
+- It is said in one place. The sidebar, the page and the foot do not repeat each other.
+- What is only not finished is no fault: grey, not counted, no warning colour.
+- A row of a sidebar holds a name of at most 26 characters. A sentence there is cut off.
 
 ## 1. A line under a title or a button goes
 
@@ -95,7 +112,10 @@ A sentence of four words or more keeps its full stop.
 ## 4. Words that say nothing
 
 Not written: "new" in front of what a button creates, "Your", "simply", "easily", "just" as
-filler, "Please", "Welcome to", "Welcome back", "Don't worry".
+filler, "Please", "Welcome to", "Welcome back", "Don't worry". Nor what fits every program (rule E):
+"needs attention", "something went wrong", "everything is fine", "looks good", "all set", "get
+started", "seamless", "take control", "Handlungsbedarf", "schiefgelaufen", "alles in Ordnung", "im
+Blick", "los geht's", "leider".
 
 | Before | After |
 | --- | --- |
@@ -122,9 +142,6 @@ what comes later.
 - A confirmation of something that cannot be taken back says so, and nothing else:
   "Deletes the secret and all its versions. This can't be undone."
 - A name that someone else gave stays as they wrote it (a provider's "Add New Record").
-- The rows of the guide on the Overview of AzWorkspace stay as the owner worded them: "Set up
-  your first key", and the same for a server, a domain, a mailbox, a team and a page. They are
-  the one place where "your" is right.
 
 ## 7. Sentences
 
@@ -164,7 +181,16 @@ sentence does not get a key that ends in one of the first set (`azapp-title-miss
 - a full stop at the end of a label, by the key's last part or after at most three words;
 - a button's text over the length of rule 2, for every key the code hands to a button;
 - one more line under a title or a button than `KNOWN` counts for the catalog;
-- one more button, title or other label with an article than `KNOWN` counts for the catalog.
+- one more button, title or other label with an article than `KNOWN` counts for the catalog;
+- a phrase that fits every program (rule E), and a button that names nothing ("Look", "Go", "Got it",
+  "Ansehen", "Los");
+- a state in the Help row of a sidebar, and a Help row that is too long for it.
+
+Until 24 December 2026 the gate knew only the form of a text: its length, its articles, its full
+stops, its politeness. "One thing needs a look" is short, has no "please" and no full stop, so it
+passed. The words can be checked only as a list of what was found, so a text still needs a reader:
+who writes one reads it aloud with rule E. A phrase that a reader finds goes into `EN_VAGUE` or
+`DE_VAGUE` of `libs/srcgate/src/copy.rs`.
 
 A text that is right and is found anyway gets a line with its reason in
 `libs/srcgate/tests/copy_allow.txt`. After a line under a title or an article is deleted, its
@@ -189,22 +215,17 @@ from there.
 
 ## 12. The nouns of site hosting
 
-Three things are set up, and every screen calls them by these words:
-
 | Noun | What it is |
 | --- | --- |
-| Runner | a server, dedicated or a VPS |
-| Website | what visitors open; many websites share the runners |
+| Server | dedicated or a VPS; it serves the websites, the mail or the CI jobs |
+| Website | what visitors open; many websites share the servers |
 | Database | plugged in from a database provider; Azlin hosts none |
+| App service ("App-Dienst") | the program on a server that runs the websites that need one |
 
-The sidebar says "Runners", "Websites" and "Databases" ("Runner", "Websites", "Datenbanken"). The
-guide on the Overview says "Set up your first runner", "Set up your first website" and "Set up
-your first database" ("Richten Sie Ihren ersten Runner ein", "Richten Sie Ihre erste
-Website ein", "Richten Sie Ihre erste Datenbank ein"). What few people change about a database
-(rule 11) comes last, under "Advanced".
-
-The guide has no row for a server: a server is a runner, and "Set up your first runner" is its
-row.
+"Runner" is a word of CI only: a server that runs CI jobs. The sidebar says "Websites", "Databases",
+"Servers" and "CI" ("Websites", "Datenbanken", "Server", "CI"). The Overview offers "Publish
+website", "Add server" and "Add database" ("Website veröffentlichen", "Server hinzufügen", "Datenbank
+hinzufügen"). What few people change about a database (rule 11) comes last, under "Advanced".
 
 ## 13. CI in AzWorkspace: two things to set up, the rest under "Advanced"
 
@@ -212,8 +233,8 @@ The page of CI has the same shape as hosting (rule 12). The main view holds two 
 
 | Row | Words | What it is |
 | --- | --- | --- |
-| Runners and their networks | "Set up your first runner" | the azci nodes and their mesh |
-| Storage | "Set up your first storage" | an Azlin Drive that takes the logs |
+| Runners and their networks | "Add runner" | the azci nodes and their mesh |
+| Storage | "Add storage" | an Azlin Drive that takes the logs |
 
 Without a storage, the logs stream to the node that started the run. The logs of steps that
 passed are deleted. The logs of failed steps are kept 7 days, unless they were viewed or

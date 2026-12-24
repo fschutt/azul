@@ -3790,7 +3790,7 @@ azworkspace-mesh-line-request = Ein Runner möchte beitreten. Die Anfrage steht 
 azworkspace-mesh-line-silent = Ein Runner antwortet seit { $minutes } Minuten nicht.
 azworkspace-mesh-notify-setting = Benachrichtigen, wenn ein Runner beitreten will
 azworkspace-notices-title = Mitteilen
-azworkspace-notices-trouble = Wenn etwas nicht in Ordnung ist
+azworkspace-notices-trouble = Wenn es eine neue Warnung gibt
 azworkspace-notices-joining = Wenn ein Runner beitreten will
 
 ## Anmeldung
@@ -4149,7 +4149,6 @@ azworkspace-password-off-reload-failed = sshd auf { $host } nicht neu geladen. N
 azworkspace-password-off-failed = Anmeldung von { $host } nicht geändert (Code { $code }).
 azworkspace-key-show-whole = Ganzen Schlüssel zeigen
 azworkspace-key-show-less = Weniger zeigen
-azworkspace-notify-note = Benachrichtigungen zeigen nur den Namen des Runners.
 
 ## Verbinden einer Seite (connect.rs, connect_fake.rs, ws_connect.rs, ws_connect_ui.rs, ws_connect_real.rs)
 

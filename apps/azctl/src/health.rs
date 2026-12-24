@@ -1,4 +1,4 @@
-//! The Health page: "Is everything OK?" in one click, and what the storage is doing.
+//! The Health page: "Health check" in one click, and what the storage is doing.
 //!
 //! - The check (`azctl check`): every server reads a sample of its chunks where they lie, checks
 //!   all 6 shards, recomputes the parity and the chunk's hash, and reports its placement groups;
@@ -339,7 +339,7 @@ pub const PRIORITIES: [&str; 7] = [
 ];
 
 /// What the page fetches: the repair status and the SMART snapshots always; the check only
-/// right after "Is everything OK?" (it reads from every disk).
+/// right after "Health check" (it reads from every disk).
 #[must_use]
 pub fn fetches(f: &Filters) -> Vec<Fetch> {
     let mut v = vec![
@@ -500,7 +500,7 @@ fn verdict_badge(verdict: &str) -> Dom {
     badge(tr(words), tone).with_id(ids::id(id::VERDICT))
 }
 
-/// "Is everything OK?": the button, then the verdict with its rows.
+/// "Health check": the button, then the verdict with its rows.
 fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let running = s.fetching(CHECK_KEY);

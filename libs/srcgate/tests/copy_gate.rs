@@ -18,6 +18,10 @@
 //!   `-subtitle`, `-sub`, `-hint`, `-help`, `-about`, `-why`, `-tagline`, `-explain`, `-blurb`,
 //!   `-desc`, `-description`) than [`KNOWN`] counts for the catalog. The count only goes down:
 //!   take a line out, or put it behind the (?) (`-info`), and lower the number;
+//! - a text that fits every program ("1 item needs attention", "Something went wrong", "Alles in
+//!   Ordnung", "Eine Sache braucht einen Blick"), and a button that names nothing ("Look",
+//!   "Ansehen"): the thing itself is said, or nothing;
+//! - a state in the Help row of a sidebar, and a Help row too long for it: it would be cut off;
 //! - one more button, title or other label with an article ("Add the lines", "Den Server
 //!   löschen") than [`KNOWN`] counts for the catalog, English and German together.
 //!
@@ -387,6 +391,41 @@ fn the_lines_under_titles_and_the_articles_in_labels_only_get_fewer() {
     }
     let wrong = judge_counts(&counted, KNOWN);
     assert!(wrong.is_empty(), "{RULE}\n{}", wrong.join("\n"));
+}
+
+/// The most characters of a sidebar's Help row: what fits beside its icon at the usual width.
+const HELP_ROW_MAX: usize = 26;
+
+/// The Help row of a sidebar holds fixed, short words. A state that stood there ("Noch kein
+/// Wiederherstellungsschlüssel") was cut off, and said a second time what the foot of the window says.
+#[test]
+fn the_help_row_of_a_sidebar_is_short_and_no_state() {
+    let base = workspace();
+    let (mut wrong, mut rows) = (Vec::new(), 0);
+    for catalog in catalogs(&base) {
+        let mut texts = Vec::new();
+        sources(&base.join(&catalog).join("src"), &mut texts);
+        for row in texts.iter().flat_map(|text| copy::sidebar_help(text)) {
+            rows += 1;
+            let key = match row {
+                copy::HelpRow::Key(key) => key,
+                copy::HelpRow::Computed(code) => {
+                    wrong.push(format!("{catalog}: the Help row is found out by `{code}`: a state belongs to the foot of the window"));
+                    continue;
+                }
+            };
+            for name in ["en", "de"] {
+                let file = format!("{catalog}/resources/{name}.ftl");
+                let text = fs::read_to_string(base.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+                let len = copy::entries(&text).iter().find(|e| e.key == key).map_or(0, |e| copy::shown_len(&e.value));
+                if len == 0 || len > HELP_ROW_MAX {
+                    wrong.push(format!("{file} {key}: {len} characters in the Help row of the sidebar, 1 to {HELP_ROW_MAX} fit"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{RULE}\n{}", wrong.join("\n"));
+    assert!(rows >= 5, "only {rows} Help rows were read");
 }
 
 /// A hit, as the tree would give it.

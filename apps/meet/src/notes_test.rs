@@ -70,7 +70,7 @@ fn without_a_model_the_notes_are_key_sentences_and_say_so() {
     assert_eq!(out.model_error, None);
     assert!(out.markdown.starts_with("# Launch\n"));
     assert!(out.markdown.contains("## Decisions\n\n- Dana: We will ship the new release on Friday"));
-    assert!(out.markdown.contains("## Action items\n\n- Sam: I will send the budget to finance by Monday"));
+    assert!(out.markdown.contains("## Tasks\n\n- Sam: I will send the budget to finance by Monday"));
     assert!(out.markdown.contains("## Open questions\n\n- Dana: Who is going to take care of the translations for the website?"));
     assert!(out.markdown.contains("## Links from the chat\n\n- https://example.org/plan.pdf\n- https://example.org/notes\n"));
     assert!(out.markdown.trim_end().ends_with("_Key sentences extracted without AI generation._"));

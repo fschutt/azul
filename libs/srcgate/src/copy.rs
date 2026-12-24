@@ -30,7 +30,14 @@
 //! 11. A thing has the name that other products use: DNS record, server, website, certificate,
 //!     token, folder. Not "line", "name", "way" or "place", and not what it is called in the code.
 //!
-//! Rules 1 to 4 and 9 are checked by words; the others are for the person who writes the text.
+//! 12. A text says the thing itself, or it is not there. A sentence that fits every program ("1 item
+//!     needs attention", "Something went wrong", "Alles in Ordnung", "Eine Sache braucht einen
+//!     Blick") says nothing of this one: "No recovery code", "The mail server is stopped", and the
+//!     button that settles it. A row of a sidebar holds a name, never a sentence or a state.
+//!
+//! Rules 1 to 4, 9 and 12 are checked by words; the others are for the person who writes the text.
+//! What the words cannot check is why rule 12 was missed for a year: every one of those texts was
+//! short, polite, without an article and without a full stop. The form was right, and it said nothing.
 //!
 //! A catalog is a Fluent file (`resources/en.ftl`, `resources/de.ftl`). [`entries`] reads its
 //! messages; [`check`] says what a value does that the rules of the apps' words forbid:
@@ -42,7 +49,9 @@
 //! - [`SHORT_STOP`]: a full stop after at most three words, which is a label too ("Not found.");
 //!   judged in the English value, the German value follows its English one;
 //! - [`BUTTON_LENGTH`]: a button's text longer than [`button_max`] characters, for the keys the
-//!   code hands to a button ([`button_keys`]).
+//!   code hands to a button ([`button_keys`]);
+//! - [`VAGUE`]: a phrase that would fit every program ([`vague_phrase`]), and a button that names
+//!   nothing it does ("Look", "Let's start", "Ansehen").
 //!
 //! [`explainers`] counts the keys that name a line under a title or a button (`-note`, `-lead`,
 //! `-intro`, `-subtitle`, `-hint`, `-help`, ...), and [`with_article`] names the buttons, titles
@@ -63,8 +72,11 @@ pub const SHORT_STOP: &str = "short-stop";
 /// A button's text that is too long.
 pub const BUTTON_LENGTH: &str = "button-length";
 
+/// A text that would fit every program.
+pub const VAGUE: &str = "vague";
+
 /// Every rule [`check`] knows, by name.
-pub static RULES: &[&str] = &[PHRASE, LABEL_STOP, SHORT_STOP, BUTTON_LENGTH];
+pub static RULES: &[&str] = &[PHRASE, LABEL_STOP, SHORT_STOP, BUTTON_LENGTH, VAGUE];
 
 /// The English phrases no text of an app says, in lower case.
 static EN_PHRASES: &[&str] = &[
@@ -91,6 +103,131 @@ static DE_PHRASES: &[&str] = &[
     "keine sorge",
     "bitte",
 ];
+
+/// The English phrases that fit every program and say nothing of this one, in lower case. Each was in a catalog, or is what a writer
+/// puts there next.
+static EN_VAGUE: &[&str] = &[
+    "needs attention",
+    "need attention",
+    "needs your attention",
+    "need your attention",
+    "requires attention",
+    "needs a look",
+    "need a look",
+    "things to look at",
+    "something to look at",
+    "worth a look",
+    "take a look",
+    "have a look",
+    "action required",
+    "action needed",
+    "action item",
+    "action items",
+    "something went wrong",
+    "something is wrong",
+    "went wrong",
+    "an error occurred",
+    "an error has occurred",
+    "unexpected error",
+    "needs you now",
+    "keep an eye on",
+    "something to watch",
+    "as it should be",
+    "as they should be",
+    "may or may not",
+    "is everything ok",
+    "everything is fine",
+    "everything is ok",
+    "everything is okay",
+    "everything is in order",
+    "everything looks good",
+    "everything works",
+    "looks good",
+    "all good",
+    "all set",
+    "all is well",
+    "good to go",
+    "ready to go",
+    "let's start",
+    "let's go",
+    "let's get started",
+    "get started",
+    "oops",
+    "uh-oh",
+    "sit back",
+    "hang tight",
+    "just a moment",
+    "almost there",
+    "congratulations",
+    "good news",
+    "seamless",
+    "seamlessly",
+    "effortless",
+    "effortlessly",
+    "hassle-free",
+    "take control",
+    "peace of mind",
+    "at your fingertips",
+    "with ease",
+    "sorry",
+    "unfortunately",
+];
+
+/// The German phrases that fit every program, in lower case.
+static DE_VAGUE: &[&str] = &[
+    "braucht einen blick",
+    "brauchen einen blick",
+    "einen blick wert",
+    "eine sache",
+    "zum ansehen",
+    "braucht aufmerksamkeit",
+    "brauchen aufmerksamkeit",
+    "ihre aufmerksamkeit",
+    "erfordert aufmerksamkeit",
+    "handlungsbedarf",
+    "aktion erforderlich",
+    "maßnahme erforderlich",
+    "handeln erforderlich",
+    "etwas ist schiefgelaufen",
+    "schiefgelaufen",
+    "schiefgegangen",
+    "ein fehler ist aufgetreten",
+    "ist ein fehler aufgetreten",
+    "unerwarteter fehler",
+    "braucht sie jetzt",
+    "im blick",
+    "wie es sein soll",
+    "wie sie sein sollen",
+    "alles in ordnung",
+    "alles gut",
+    "alles bereit",
+    "alles klar",
+    "alles bestens",
+    "sieht gut aus",
+    "los geht's",
+    "los geht’s",
+    "legen sie los",
+    "loslegen",
+    "einen moment geduld",
+    "fast geschafft",
+    "geschafft",
+    "glückwunsch",
+    "herzlichen glückwunsch",
+    "gute nachrichten",
+    "nahtlos",
+    "mühelos",
+    "kinderleicht",
+    "im handumdrehen",
+    "volle kontrolle",
+    "auf knopfdruck",
+    "leider",
+];
+
+/// The English words that are a button and name nothing it does, in lower case.
+static EN_NAMELESS: &[&str] = &["look", "go", "go on", "proceed", "do it", "got it", "understood", "yes", "sure"];
+
+/// The German words that are a button and name nothing it does, in lower case.
+static DE_NAMELESS: &[&str] = &["ansehen", "los", "verstanden", "ja", "klar"];
 
 /// The last part of a key that names a label.
 static LABEL_ENDS: &[&str] = &[
@@ -261,6 +398,55 @@ pub fn banned_phrase(value: &str, lang: Lang) -> Option<&'static str> {
         Lang::De => DE_PHRASES,
     };
     list.iter().copied().find(|p| says(&low, p))
+}
+
+/// The first phrase of `lang` in `value` that would fit every program.
+#[must_use]
+pub fn vague_phrase(value: &str, lang: Lang) -> Option<&'static str> {
+    let low = value.to_lowercase();
+    let list = match lang {
+        Lang::En => EN_VAGUE,
+        Lang::De => DE_VAGUE,
+    };
+    list.iter().copied().find(|p| says(&low, p))
+}
+
+/// Whether a button with the text `value` names nothing that it does ("Look").
+#[must_use]
+pub fn is_nameless(value: &str, lang: Lang) -> bool {
+    let list = match lang {
+        Lang::En => EN_NAMELESS,
+        Lang::De => DE_NAMELESS,
+    };
+    shown(value).iter().any(|text| list.contains(&text.trim_end_matches(['.', '!', '…']).to_lowercase().as_str()))
+}
+
+/// What stands in the Help row of a sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpRow {
+    /// Fixed words: the key that is written there.
+    Key(String),
+    /// Something the code finds out ("No recovery key yet"): a state, and a state has its place at the foot of the window.
+    Computed(String),
+}
+
+/// The Help rows that `source` (Rust text) gives a sidebar's plan (`help: "azmail-file-help".to_string(),`), but for the empty ones.
+/// Empty for a file that does not build a sidebar from `azul_appkit::sidebar_rules`.
+#[must_use]
+pub fn sidebar_help(source: &str) -> Vec<HelpRow> {
+    if !source.contains("sidebar_rules") {
+        return Vec::new();
+    }
+    let rows = source.lines().filter_map(|line| line.trim_start().strip_prefix("help: "));
+    rows.filter_map(|row| {
+        let keys: Vec<&str> = row.split('"').skip(1).step_by(2).filter(|text| is_key(text)).collect();
+        match keys.first() {
+            Some(key) => Some(HelpRow::Key((*key).to_string())),
+            None if row.starts_with("String::new()") => None,
+            None => Some(HelpRow::Computed(row.trim_end_matches(',').to_string())),
+        }
+    })
+    .collect()
 }
 
 /// The last part of a key (`azmail-send-button`: `button`).
@@ -509,6 +695,11 @@ pub fn check(entries: &[Entry], lang: Lang, buttons: &BTreeSet<String>) -> Vec<F
         };
         if let Some(phrase) = banned_phrase(&e.value, lang) {
             add(PHRASE, format!("says \"{phrase}\""));
+        }
+        if let Some(phrase) = vague_phrase(&e.value, lang) {
+            add(VAGUE, format!("\"{phrase}\" fits every program: say the thing itself"));
+        } else if buttons.contains(&e.key) && is_nameless(&e.value, lang) {
+            add(VAGUE, "a button that names nothing it does".to_string());
         }
         if is_label_key(&e.key) && ends_in_stop(&e.value) {
             add(LABEL_STOP, "a label ends in a full stop".to_string());

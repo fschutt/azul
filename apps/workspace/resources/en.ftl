@@ -3790,7 +3790,7 @@ azworkspace-mesh-line-request = A runner wants to join. The request is under CI.
 azworkspace-mesh-line-silent = A runner has not answered for { $minutes } minutes.
 azworkspace-mesh-notify-setting = Notify when a runner wants to join
 azworkspace-notices-title = Notify me
-azworkspace-notices-trouble = When something is wrong
+azworkspace-notices-trouble = When there is a new alert
 azworkspace-notices-joining = When a runner wants to join
 
 ## The login
@@ -4149,7 +4149,6 @@ azworkspace-password-off-reload-failed = sshd on { $host } could not be reloaded
 azworkspace-password-off-failed = The sign-in of { $host } could not be changed (code { $code }).
 azworkspace-key-show-whole = Show whole key
 azworkspace-key-show-less = Show less
-azworkspace-notify-note = Notifications show only the runner's name.
 
 ## Connect of a page (connect.rs, connect_fake.rs, ws_connect.rs, ws_connect_ui.rs, ws_connect_real.rs)
 

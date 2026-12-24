@@ -1115,7 +1115,7 @@ pub enum Act {
     PlanDiskBurnin { node: String, disk: String },
     /// A burning disk's Stop: `disk burnin-abort <node> <disk>`, planned.
     PlanDiskBurninAbort { node: String, disk: String },
-    /// "Is everything OK?": `check` (Health).
+    /// "Health check": `check` (Health).
     HealthCheck,
     /// `repair now` on every server (Health).
     RepairNow,
