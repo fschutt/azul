@@ -19,6 +19,7 @@ export PATH=$WORK/native/bin:$PATH
 export CC=$WORK/bin/wcc CXX=$WORK/bin/wcxx AR=wasixar RANLIB=wasixranlib NM=wasixnm PKG_CONFIG=pkg-config PKG_CONFIG_LIBDIR=$L/lib/pkgconfig PKG_CONFIG_PATH=   # never a library of this computer
 F="${LOPT:--O2} -g0 -ffile-prefix-map=$WORK=."
 HOST=(--host=wasm32-wasi --build=x86_64-pc-linux-gnu --prefix="$L" --disable-shared --enable-static)
+# drop: the program has failed already, exit 4 follows; grep only looks for lines to show, and there may be none
 run() { local log="$WORK/log/$1.log"; shift; nice -n 19 "$@" > "$log" 2>&1 || { grep -a -m 30 -E 'error|undefined|Error' "$log" | cut -c1-300 >&2 || true; echo "--" >&2; tail -n 12 "$log" | cut -c1-300 >&2; echo "failed: $* (log $log)" >&2; exit 4; }; }
 conf() { WASIXCC_AUTOCONF_WORKAROUNDS=yes run "$@"; }
 rows() { grep -v '^#' "$HERE/sources.tsv"; }
