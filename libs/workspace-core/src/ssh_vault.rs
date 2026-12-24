@@ -1,8 +1,9 @@
-//! What the workspace file keeps about the keys in the keyring and the agent: the keys moved out
-//! of `~/.ssh` (where they were, which hosts use them, how far the move got), each key's agent
-//! policy, and when a key was made here. Never a key: the keys are in the key store under their [`KeyRef::store_name`].
+//! What the workspace file keeps about the keys in the keyring and the agent: every key that the app
+//! put into the keyring with the name the person gave it, the servers a key was put on, the keys moved
+//! out of `~/.ssh` (where they were, which hosts use them, how far the move got) and each key's agent
+//! policy. Never a key: the keys are in the key store under their [`KeyRef::store_name`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +17,35 @@ use crate::{
 /// Moved keys kept at most.
 pub const MAX_MOVED: usize = 64;
 
-/// Keys whose day is kept at most; past it the oldest is forgotten.
-pub const MAX_MADE: usize = 512;
+/// Keys of the keyring in the list at most. One more is not made.
+pub const MAX_KEPT: usize = 256;
+
+/// Whether a key of the keyring is the one to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Standing {
+    InUse,
+    /// A newer key took its place on the servers.
+    Replaced,
+}
+
+/// What a key is known by in every list here: its fingerprint, or its file or its label when the fingerprint is not known.
+#[must_use]
+pub fn id_of(key: &KeyRef) -> String {
+    key.fingerprint.clone().unwrap_or_else(|| if key.path.is_empty() { key.label.clone() } else { key.path.clone() })
+}
+
+/// A key that the app put into the keyring.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptKey {
+    pub key: KeyRef,
+    /// As the person typed it.
+    pub name: String,
+    /// When it was made here, in seconds since 1970. `None`: it was made somewhere else and pasted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<u64>,
+    pub standing: Standing,
+}
 
 /// A key moved from a file into the key store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,25 +73,77 @@ pub struct SshVault {
     /// The agent starts when the person logs in (a login item), not only with the window.
     #[serde(default)]
     pub agent_at_login: bool,
-    /// When a key was made here, by its fingerprint, in seconds since 1970.
+    /// Every key that the app put into the keyring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptKey>,
+    /// The servers of the workspace that a key was put on by a press on its page, by its [`id_of`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub made: BTreeMap<String, u64>,
+    pub put_on: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl SshVault {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.moved.is_empty() && self.policies.is_empty() && !self.agent_at_login && self.made.is_empty()
+        self.moved.is_empty() && self.policies.is_empty() && !self.agent_at_login && self.kept.is_empty() && self.put_on.is_empty()
     }
 
-    /// Keeps when `key` was made here. A key without a fingerprint has no day.
-    pub fn note_made(&mut self, key: &KeyRef, at: u64) {
-        let Some(fingerprint) = &key.fingerprint else { return };
-        self.made.insert(fingerprint.clone(), at);
-        while self.made.len() > MAX_MADE {
-            let Some(oldest) = self.made.iter().min_by_key(|(_, at)| **at).map(|(fingerprint, _)| fingerprint.clone()) else { return };
-            self.made.remove(&oldest);
+    /// Whether one more key has a place in the list.
+    #[must_use]
+    pub fn has_room(&self) -> bool {
+        self.kept.len() < MAX_KEPT
+    }
+
+    /// Adds a key of the keyring to the list. One that is there keeps its name and its day and is in use again.
+    /// Past [`MAX_KEPT`] it is refused (`false`).
+    #[must_use]
+    pub fn keep(&mut self, key: &KeyRef, name: &str, made: Option<u64>) -> bool {
+        let id = id_of(key);
+        if let Some(there) = self.kept.iter_mut().find(|kept| id_of(&kept.key) == id) {
+            there.key.clone_from(key);
+            there.standing = Standing::InUse;
+            return true;
         }
+        if !self.has_room() {
+            return false;
+        }
+        let name = if name.trim().is_empty() { key.label.clone() } else { name.trim().to_string() };
+        self.kept.push(KeptKey { key: key.clone(), name, made, standing: Standing::InUse });
+        true
+    }
+
+    /// The key of the list with this id.
+    #[must_use]
+    pub fn kept_key(&self, id: &str) -> Option<&KeptKey> {
+        self.kept.iter().find(|kept| id_of(&kept.key) == id)
+    }
+
+    /// A newer key took the place of this one on its servers. The old one stays in the keyring and in the list.
+    pub fn note_replaced(&mut self, id: &str) {
+        if let Some(kept) = self.kept.iter_mut().find(|kept| id_of(&kept.key) == id) {
+            kept.standing = Standing::Replaced;
+        }
+        self.put_on.remove(id);
+    }
+
+    /// The key opens this server now.
+    pub fn note_put(&mut self, id: &str, server: &str) {
+        self.put_on.entry(id.to_string()).or_default().insert(server.to_string());
+    }
+
+    /// The key is gone from this computer: nothing is known of it any more.
+    pub fn forget(&mut self, id: &str) {
+        self.kept.retain(|kept| id_of(&kept.key) != id);
+        self.moved.retain(|moved| id_of(&moved.key) != id);
+        self.policies.remove(id);
+        self.put_on.remove(id);
+    }
+
+    /// The server is no longer in the workspace.
+    pub fn forget_server(&mut self, server: &str) {
+        for servers in self.put_on.values_mut() {
+            servers.remove(server);
+        }
+        self.put_on.retain(|_, servers| !servers.is_empty());
     }
 
     /// Adds a moved key, or replaces the one of the same fingerprint. Past [`MAX_MOVED`] the key is

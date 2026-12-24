@@ -65,6 +65,24 @@ impl KeyRef {
     pub fn store_name(&self) -> Option<String> {
         self.path.is_empty().then(|| store_name(&self.label, self.key_id.as_deref().unwrap_or("none")))
     }
+
+    /// The same place with another key in it: the key of this public line.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-key-invalid` when the line holds no key.
+    pub fn with_line(&self, line: &str) -> Outcome<KeyRef> {
+        let blob = blob_of_line(line)?;
+        Ok(KeyRef {
+            label: self.label.clone(),
+            path: self.path.clone(),
+            algorithm: key_type(line),
+            public_line: Some(line.to_string()),
+            fingerprint: Some(fingerprint(&blob)),
+            key_id: Some(key_id(&blob)),
+            generated: self.generated,
+        })
+    }
 }
 
 /// A key as read from text.
