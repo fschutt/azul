@@ -2180,6 +2180,50 @@
           "unpack": false
         }
       ],
+      "build_patches": [
+        {
+          "file": "libs/azci-tools/php/patches/0001-wasix.patch",
+          "sha384": "b7626c96adf6fb86b4d6f455796b27cd6b22eb65e4fb0b33c9c92ef04030c80ea9e8c1fd8c943881b35ab685f2e0927d",
+          "upstream": "https://github.com/wasix-org/php/commit/f6ba99e6907d28158ac8f1681e2b81ceb24efc1f",
+          "why": "PHP as a WASIX program: opcache inside the program, no fork, no users and groups, connections that wait until they stand, integers of 64 bits with pointers of 32"
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0002-long64.patch",
+          "sha384": "6a8bac9bd476465f183c4de6d3d9181758a3da2d01e7855119bd3213cc2c55751ad363f645a17e03e1057af27bab36b2",
+          "upstream": null,
+          "why": "An offset or a length over 4 GiB was cut to its lower half: str_repeat, substr and others worked with a wrong small number. It is refused now."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0003-fibers.patch",
+          "sha384": "b00af3b9f083b022814383f85b7166c625a773981c0bd2630a832800be012f836ac8aa7c9042630c24191f8ad9e85420",
+          "upstream": null,
+          "why": "Fiber::start() did nothing and said nothing. Each fiber has a stack of its own now."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0004-empty-path.patch",
+          "sha384": "510b95b12f8a610ffdf8ec371030773feb96acf355b6d39144ae7ca712be019578b2bf6df9a0f70a8ca8dc80de7ecc1b",
+          "upstream": null,
+          "why": "chmod('', mode) changed the rights of the current folder. It says now that there is no such file."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0005-offsets.patch",
+          "sha384": "2f0ffc730965520a1ff84d78e4ad158feb51c53468ea8b1f180153502c3038fc705c7324e4955d163314aff781e5e2bb",
+          "upstream": null,
+          "why": "A position in php://memory over 4 GiB wrote in front of the buffer, and ftruncate() to more than 2 GiB cut the file to 2 GiB. Both are refused now."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0006-stack-limit.patch",
+          "sha384": "b2e87ab591652d4f386bab9a1b1cdb971c84c53d36886f72cdb47cb811c3cb62c9d9a9eaa666d02c880ba40b23922160",
+          "upstream": null,
+          "why": "PHP's own check of the stack was off, so a deep recursion ended the process. It is an error of the script now, as on Linux."
+        },
+        {
+          "file": "libs/azci-tools/php/magick/limits.patch",
+          "sha384": "c6261e402cb4d4184f158e2fd61adafb072509eac36f65e0bfca77c7a732bfb7cc969cc057e10844d7a0d95ce152ff8c",
+          "upstream": null,
+          "why": "ImageMagick: a picture takes a bounded part of the memory of a site, a process does not grow with each picture, and the memory of pixels is cleared before it is handed out."
+        }
+      ],
       "build": [
         "bash \"$AZCI_TOOLS_DIR/php/build.sh\" ingest"
       ],

@@ -176,7 +176,7 @@ def advisories(project, least):
 def mended(tools, table):
     """{(tool, advisory)} whose patch is in the row today: an entry whose patch is gone counts for nothing. And {(project, version, advisory)} of
     those that NVD names for a version that has the mend already."""
-    patches = {t["name"]: {p["file"].rsplit("/", 1)[-1] for p in t.get("patches", [])} for t in tools}
+    patches = {t["name"]: {p["file"].rsplit("/", 1)[-1] for p in t.get("patches", []) + t.get("build_patches", [])} for t in tools}
     in_release = {(e["project"], e["version"], e["id"]) for e in table["in_release"]}
     return {(e["tool"], e["id"]) for e in table["mended"] if e["patch"] in patches.get(e["tool"], ())} | in_release
 
