@@ -236,6 +236,8 @@ pub struct Live<'a> {
     now: Now,
     /// A step that had to run could not, or the time of the job is over: nothing after it counts.
     stuck: Option<String>,
+    /// Why the container of the job is not known: a step that would run says it, and none runs outside of it.
+    no_container: Option<String>,
     pub unresolved: Vec<String>,
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`.
     pub summary: String,
@@ -275,6 +277,7 @@ impl<'a> Live<'a> {
             opened: 0,
             now: Now::default(),
             stuck: None,
+            no_container: None,
             unresolved: Vec::new(),
             summary: String::new(),
         };
@@ -308,7 +311,8 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// The container of the job with its variables, which can be secrets and outputs of other jobs. One that is not known stops every step.
+    /// The container of the job with its variables, which can be secrets and outputs of other jobs. While one is not known no
+    /// step can run.
     fn read_image(&mut self) {
         let Some(image) = self.image.take() else { return };
         let mut context = self.base.clone();
@@ -318,7 +322,7 @@ impl<'a> Live<'a> {
             (Ok(name), Ok(flags)) => self.image = Some(workflow::Image { name, flags }),
             (Err(why), _) | (_, Err(why)) => {
                 self.unresolved.push(format!("unresolved: {why}"));
-                self.stuck = Some(why);
+                self.no_container = Some(why);
             }
         }
     }
@@ -528,6 +532,10 @@ impl<'a> Live<'a> {
                 (Unknown::Run, planned) => out.guess = planned.as_ref().map_or(true, |planned| planned.guess),
             },
             Tri::True => {}
+        }
+        if let Some(why) = &self.no_container {
+            out.act = Act::NoRun(why.clone());
+            return out;
         }
         // what it does, with everything filled in
         match self.read_step(step, frame, &context, number, work) {
