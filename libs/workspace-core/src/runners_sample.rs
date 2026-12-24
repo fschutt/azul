@@ -15,7 +15,7 @@ use crate::{
 pub fn sample_with_runners() -> Workspace {
     let mut ws = sample_with_groups();
     let limits = Limits::default();
-    let actor = ws.people.iter().find(|p| p.role == crate::admin_model::Role::Owner).map(crate::admin_model::Person::address).unwrap_or_default();
+    let actor = ws.people.iter().find(|p| p.role == crate::admin_model::Role::Owner).map(|p| p.id.clone()).unwrap_or_default();
     let c = RunnersCtx { actor: &actor, limits: &limits };
     let mut runners = Vec::new();
     for (name, host) in [("Build runner 1", "198.51.100.21"), ("Build runner 2", "198.51.100.22"), ("Test runner", "198.51.100.23")] {

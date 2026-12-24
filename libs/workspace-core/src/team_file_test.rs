@@ -13,7 +13,7 @@ fn shared() -> TeamFile {
     let mut workspace = Workspace::default();
     workspace.add_domain("example.org", &limits).unwrap();
     for (name, role, member) in [("anna", Role::Owner, "a1"), ("ben", Role::Admin, "b2")] {
-        workspace.add_person(name, name, "example.org", role, &limits).unwrap();
+        workspace.add_person_with_mail(name, name, "example.org", role, &limits).unwrap();
         workspace.people.last_mut().unwrap().member = Some(member.to_string());
     }
     let new = NewServer { name: "build".to_string(), host: "192.0.2.1".to_string(), port: 22, user: "root".to_string(), roles: Vec::new() };
@@ -35,7 +35,7 @@ fn the_file_is_kept_and_one_that_cannot_be_read_is_an_error_and_stays() {
     let file = shared();
     save(dir.path(), &file).unwrap();
     assert_eq!(load(dir.path()), Ok(Some(file.clone())));
-    assert_eq!(file.me(), Some(("ben@example.org".to_string(), Role::Admin)));
+    assert_eq!(file.me(), Some(("person-2".to_string(), Role::Admin)));
     assert_eq!(TeamFile { ended: true, ..file }.me(), None);
     for text in ["", "{}", "[1]"] {
         std::fs::write(dir.path().join(FILE), text).unwrap();
