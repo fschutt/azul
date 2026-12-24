@@ -486,6 +486,7 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         disk: _,
         toasts: _,
         popup: _,
+        opened: _,
         popups_opened: _,
         inline_dialogs: _,
         window_width: _,

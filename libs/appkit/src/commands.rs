@@ -209,7 +209,8 @@ fn open_sheet<H: CommandHost>(mut app: RefAny, list: Commands<H::Act>, by: Opene
     match app.downcast_mut::<H>() {
         Some(mut host) => {
             host.set_opened(Some(Opened { list, by }));
-            Update::RefreshDom
+            // the thing may stand in a dialog, which is a window of its own
+            Update::RefreshDomAllWindows
         }
         None => Update::DoNothing,
     }
@@ -377,10 +378,9 @@ extern "C" fn on_sheet<H: CommandHost>(mut data: RefAny, mut info: CallbackInfo,
     match chosen {
         Some(act) => match H::run(&mut data, &mut info, act) {
             // the sheet goes in any case
-            Update::DoNothing => Update::RefreshDom,
-            more => more,
+            Update::DoNothing | Update::RefreshDom | Update::RefreshDomAllWindows => Update::RefreshDomAllWindows,
         },
-        None => Update::RefreshDom,
+        None => Update::RefreshDomAllWindows,
     }
 }
 

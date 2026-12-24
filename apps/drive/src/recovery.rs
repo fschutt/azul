@@ -34,6 +34,7 @@ use azul::{
     widgets::ButtonType,
 };
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, t_label, Arg, Phrase, Text},
     qr::QrCode,
     ui::qr_dom,
@@ -47,6 +48,7 @@ use azul_storage::{
 // pages too); `Paper` and `forget_print_copies` keep their old paths for the recovery's callers.
 pub(crate) use crate::paper::{forget_print_copies, Paper};
 use crate::{
+    drive_commands::{card_bar, Act},
     encryption::{Dialog, EncryptionJob, Sheet, WrapAnswer, WrapLook},
     ids,
     jobs::Job,
@@ -243,7 +245,7 @@ impl Kit {
 }
 
 /// Which page a paper button makes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Which {
     /// The code the dialog shows: the recovery sheet's, or the one trusted contacts gave back.
     Shown,
@@ -251,7 +253,18 @@ pub(crate) enum Which {
     Share(usize),
 }
 
-/// What a paper button carries.
+/// How a page with a recovery code is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaperWay {
+    /// The system's PDF viewer prints it.
+    Print,
+    /// A file where the person chooses.
+    Pdf,
+    /// A folder of a USB stick.
+    Stick,
+}
+
+/// What the answer of a file dialog comes back with.
 struct PaperRef {
     app: RefAny,
     which: Which,
@@ -287,46 +300,27 @@ fn set_kit_note(s: &mut DriveState, note: String) {
     }
 }
 
-/// The three paper buttons (Print, Save as PDF, Save to a USB stick) of page `which`: the
-/// kit's ids, or a printed share's by its row.
-pub(crate) fn paper_buttons(app: &RefAny, which: Which) -> Dom {
+/// The three ways to keep page `which` (Save as PDF, Print, Save to a USB stick): the kit's ids, or a printed share's by its row.
+pub(crate) fn paper_commands(which: Which) -> Commands<Act> {
     let id = |kit: AzString, what: &str| match which {
         Which::Shown => kit,
         Which::Share(row) => ids::share_paper(row, what),
     };
-    let button = |text: &str, id: AzString, callback: ButtonOnClickCallbackType| {
-        Button::create(azul_appkit::l10n::label(text))
-            .with_on_click(
-                RefAny::new(PaperRef {
-                    app: app.clone(),
-                    which,
-                }),
-                callback,
-            )
-            .dom()
-            .with_id(id)
-            .with_css("margin-right: 6px;")
-    };
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; margin-top: 8px;")
-        .with_child(button(
-            "azdrive-kit-print",
-            id(ids::KIT_PRINT, "print"),
-            on_kit_print,
-        ))
-        .with_child(button(
-            "azdrive-kit-save-pdf",
-            id(ids::KIT_SAVE, "save"),
-            on_kit_save,
-        ))
-        .with_child(button(
-            "azdrive-kit-usb",
-            id(ids::KIT_USB, "usb"),
-            on_kit_usb,
-        ))
+    let of = |id: AzString, words: &str, icon: &'static str, way: PaperWay| Command::new(id.as_str(), words, icon, Act::Paper(which, way));
+    let place = id(AzString::from_const_str("__azdrive_kit"), "paper");
+    // a file is there with and without a printer
+    Commands::of(place.as_str(), t(KIT_TITLE))
+        .main(of(id(ids::KIT_SAVE, "save"), "azdrive-kit-save-pdf", "picture_as_pdf", PaperWay::Pdf))
+        .with(of(id(ids::KIT_PRINT, "print"), "azdrive-kit-print", "print", PaperWay::Print))
+        .with(of(id(ids::KIT_USB, "usb"), "azdrive-kit-usb", "usb", PaperWay::Stick))
 }
 
-/// The kit's three buttons and its QR code, for a dialog that shows a code.
+/// [`paper_commands`], drawn.
+pub(crate) fn paper_buttons(app: &RefAny, which: Which) -> Dom {
+    Dom::create_div().with_css("display: flex; flex-direction: row; margin-top: 8px;").with_child(card_bar(app, &paper_commands(which)))
+}
+
+/// How the kit is kept, and its QR code, for a dialog that shows a code.
 pub(crate) fn kit_pieces(app: &RefAny, code: &str, note: &str) -> Vec<Dom> {
     let mut pieces = vec![paper_buttons(app, Which::Shown)];
     if !note.is_empty() {
@@ -350,12 +344,18 @@ pub(crate) fn kit_pieces(app: &RefAny, code: &str, note: &str) -> Vec<Dom> {
 
 // ==== Print, Save as PDF, Save to a USB stick ====
 
+/// Keeps page `which` in the way that was chosen.
+pub(crate) fn hand_out(app: &mut RefAny, info: &mut CallbackInfo, which: Which, way: PaperWay) -> Update {
+    match way {
+        PaperWay::Print => print_page(app, info, which),
+        PaperWay::Pdf => save_page(app, info, which),
+        PaperWay::Stick => ask_for_a_folder(app, which),
+    }
+}
+
 /// Print: the page opens in the system's PDF viewer, which prints it.
-extern "C" fn on_kit_print(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, which)) = paper_ref(&mut data) else {
-        return Update::DoNothing;
-    };
-    with_state(&mut app, &mut info, |info, _app, s| {
+fn print_page(app: &mut RefAny, info: &mut CallbackInfo, which: Which) -> Update {
+    with_state(app, info, |info, _app, s| {
         let Some(paper) = shown_paper(s, which) else {
             return;
         };
@@ -376,15 +376,12 @@ extern "C" fn on_kit_print(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// Save as PDF: the system's save dialog (the app's state let go before it), and the page is
 /// written where the user chose, readable by this user only (X-DELTA-AZDRIVE-KEYS-24).
-extern "C" fn on_kit_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, which)) = paper_ref(&mut data) else {
-        return Update::DoNothing;
-    };
+fn save_page(app: &mut RefAny, info: &mut CallbackInfo, which: Which) -> Update {
     let made = {
         let Some(s) = app.downcast_ref::<DriveState>() else {
             return Update::DoNothing;
         };
-        shown_paper(&s, which).map(|paper| (paper.file_name.clone(), paper_pdf(&mut info, &paper)))
+        shown_paper(&s, which).map(|paper| (paper.file_name.clone(), paper_pdf(info, &paper)))
     };
     let Some((name, bytes)) = made else {
         return Update::DoNothing;
@@ -403,7 +400,7 @@ extern "C" fn on_kit_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
             );
             Update::DoNothing
         }
-        Err(why) => with_state(&mut app, &mut info, |_info, _app, s| {
+        Err(why) => with_state(app, info, |_info, _app, s| {
             set_kit_note(s, why);
         }),
     }
@@ -432,14 +429,11 @@ fn on_kit_saved(info: &mut CallbackInfo, mut then: RefAny, saved: crate::paper::
 }
 
 /// Save to a USB stick: the system's folder picker.
-extern "C" fn on_kit_usb(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some((app, which)) = paper_ref(&mut data) else {
-        return Update::DoNothing;
-    };
+fn ask_for_a_folder(app: &RefAny, which: Which) -> Update {
     let _request = FileDialog::open_directory(
         azul_appkit::l10n::label("azdrive-kit-usb-title"),
         OptionString::None,
-        RefAny::new(PaperRef { app, which }),
+        RefAny::new(PaperRef { app: app.clone(), which }),
         on_kit_folder,
     );
     Update::DoNothing

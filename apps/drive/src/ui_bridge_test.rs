@@ -78,3 +78,44 @@ fn mail_in_a_bridge_without_a_drive_is_said() {
     assert!(mail_in_it(&view).is_some_and(|text| azul_appkit::l10n::t_text(&text).contains("2 e-mails wait here")));
     assert_eq!(mail_in_it(&BridgeView { now: Now::Serves, ..view }), None);
 }
+
+/// What the page of the bridge had as buttons is all there, the button is the next step, and only the removal is a danger.
+#[test]
+fn the_bridge_offers_what_it_had_and_the_button_is_the_next_step() {
+    let _words = crate::l10n::in_english();
+    let settings = BridgeSettings {
+        state: PathBuf::new(),
+        address: String::from("petra@example.com"),
+        imap_port: 1143,
+        smtp_port: 1025,
+        dav_port: 1180,
+        pim_port: 1181,
+        keyring: String::from("file"),
+        sends_as_azmail: false,
+        drive: Some(String::from("d")),
+    };
+    let all = [
+        ids::BRIDGE_CHANGE,
+        ids::BRIDGE_COPY_ALL,
+        ids::BRIDGE_COPY_PASSWORD,
+        ids::BRIDGE_OFF,
+        ids::BRIDGE_PASSWORD,
+        ids::BRIDGE_REMOVE,
+        ids::BRIDGE_START,
+    ];
+    let cases = [
+        (Now::Starting, true, ids::BRIDGE_START, None),
+        (Now::Serves, true, ids::BRIDGE_COPY_PASSWORD, Some(ids::BRIDGE_START)),
+        (Now::Off, true, ids::BRIDGE_START, None),
+        (Now::Off, false, ids::BRIDGE_START, Some(ids::BRIDGE_OFF)),
+    ];
+    for (now, at_login, main, missing) in cases {
+        let list = bridge_commands(&BridgeView { now, at_login, ..BridgeView::default() }, &settings);
+        for id in &all {
+            assert_eq!(list.find(id.as_str()).is_none(), missing.as_ref().is_some_and(|gone| gone == id), "{}", id.as_str());
+        }
+        assert_eq!(list.main_command().map(|command| command.id.as_str()), Some(main.as_str()));
+        let dangers: Vec<&str> = list.all().filter(|(weight, _)| *weight == commands::Weight::Danger).map(|(_, command)| command.id.as_str()).collect();
+        assert_eq!(dangers, [ids::BRIDGE_REMOVE.as_str()]);
+    }
+}

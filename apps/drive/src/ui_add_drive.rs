@@ -48,6 +48,7 @@ use azul::{
     },
 };
 use azul_appkit::{
+    commands::{Command, Commands},
     help::help_mark,
     l10n::{self, t, t_args, Arg},
 };
@@ -65,6 +66,7 @@ use crate::{
     add_drive::{source_groups, v1_page_allowed, AddDialog, AddPage, BuyStep, OfferState, Periods, TiersState},
     countries,
     add_flow::{self, AddEvent},
+    drive_commands::{card_bar, Act},
     ids, look, pay_words,
     sign_in::{self, SignInSettings, SignInStep},
     source_words, with_state, DriveState, Popup,
@@ -352,6 +354,13 @@ pub(crate) fn dialog(
     (title, content)
 }
 
+/// The ways to a drive that few people need.
+pub(crate) fn other_ways() -> Commands<Act> {
+    Commands::of("__azdrive_add_choice", t("azdrive-add-title"))
+        .with(Command::new(ids::ADD_CHOICE_CLAIM.as_str(), "azdrive-add-claim-button", "vpn_key", Act::Add(AddEvent::ClaimCodePage)))
+        .with(Command::new(ids::ADD_CHOICE_OPERATORS.as_str(), "azdrive-operators-title", "dns", Act::Add(AddEvent::OperatorsPage)))
+}
+
 /// The two choices, and why one of them did not open.
 fn choose(d: &AddDialog, app: &RefAny) -> Dom {
     let css = "width: 100%; margin-bottom: 10px; padding: 10px;";
@@ -381,22 +390,7 @@ fn choose(d: &AddDialog, app: &RefAny) -> Dom {
         children.push(error_line(&d.error));
     }
     children.push(buttons(vec![
-        button(
-            app,
-            "azdrive-add-claim-button",
-            ButtonType::Default,
-            AddEvent::ClaimCodePage,
-            ids::ADD_CHOICE_CLAIM,
-            None,
-        ),
-        button(
-            app,
-            "azdrive-operators-title",
-            ButtonType::Default,
-            AddEvent::OperatorsPage,
-            ids::ADD_CHOICE_OPERATORS,
-            None,
-        ),
+        card_bar(app, &other_ways()),
         button(
             app,
             "kit-button-cancel",
