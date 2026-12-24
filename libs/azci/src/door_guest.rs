@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     action_context::TOKEN,
-    azci_approve::{self, Loaded},
+    approval::{HasFile, Hosts, Loaded},
     azci_derive,
     azci_json::{Answer, Ask},
     door::{Asked, Door, Pass, Provided, Provider, Said, Setup},
@@ -234,29 +234,24 @@ pub fn for_packages(hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, 
 
 impl Keeper {
     /// Takes the secrets of a job apart, and opens its door. The second part is what the job gets, with a token for GitHub that is worth
-    /// something at this door only.
-    pub fn open(ask: &Opening<'_>, packed: &[u8]) -> Result<(Keeper, Zeroizing<Vec<u8>>, Vec<String>), String> {
+    /// something at this door only. `loaded` was worked out before the job, and nothing of it is read again.
+    pub fn open(ask: &Opening<'_>, mut loaded: Loaded, packed: &[u8]) -> Result<(Keeper, Zeroizing<Vec<u8>>, Vec<String>), String> {
         let mut values = secrets::unpack(packed)?;
         let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
         let pull = crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
-        let mut loaded = azci_approve::load_of(&ask.store.root, ask.root, ask.clone, pull.then_some(at.as_ref()))?;
-        if loaded.file.is_none() && ask.has_engine {
-            // the run has read it for all of its jobs, and has said it
-            let of_the_run = std::env::var_os("AZCI_CI_CODE_FILE").and_then(|file| azci_derive::kept(Path::new(&file).parent()?));
-            loaded.rules.derived = of_the_run.unwrap_or_else(|| {
-                let derived = match ask.work {
-                    Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
-                    Work::Command(text) => azci_derive::of_command(ask.root, text),
-                };
-                loaded.notes.extend(derived.told().cloned());
-                derived.hosts
-            });
+        if loaded.takes_derived() && loaded.hosts == Hosts::NotRead && ask.has_engine {
+            let derived = match ask.work {
+                Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
+                Work::Command(text) => azci_derive::of_command(ask.root, text),
+            };
+            loaded.notes.extend(derived.told().cloned());
+            (loaded.rules.derived, loaded.hosts) = (derived.hosts, Hosts::Read);
         }
         Keeper::with(ask, &mut values, loaded, pull)
     }
 
     fn with(ask: &Opening<'_>, values: &mut Values, loaded: Loaded, pull: bool) -> Result<(Keeper, Zeroizing<Vec<u8>>, Vec<String>), String> {
-        let mut notes = loaded.notes.clone();
+        let mut notes: Vec<String> = loaded.notes.iter().cloned().chain(loaded.withheld.iter().map(ToString::to_string)).collect();
         let mut stand_ins: BTreeMap<String, Vec<String>> = loaded.rules.stand_ins.clone();
         // the user gave the run a token of GitHub itself: it is used there, and the job does not read it
         let real = values.contains_key(TOKEN);
@@ -284,7 +279,7 @@ impl Keeper {
         }
         let names: Vec<String> = for_job.keys().cloned().collect();
         let packed = Zeroizing::new(secrets::pack(&for_job));
-        let (strict, waiting) = (loaded.file.is_some() || loaded.known, loaded.rules.unspoken.clone());
+        let (strict, waiting) = (loaded.file == HasFile::Yes || loaded.known == HasFile::Yes, loaded.rules.unspoken.clone());
         if !ask.has_engine {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
@@ -319,7 +314,8 @@ impl Keeper {
         facts.set("repository", of.repo.clone());
         let (name, text) = (job.code.to_string(), job.spec().command);
         let opening = Opening { store, root: &of.top, clone: &of.common, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
-        Keeper::open(&opening, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
+        let loaded = crate::azci_approve::load_of(&store.root, &of.top, &of.common, None)?;
+        Keeper::open(&opening, loaded, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
     }
 
     /// Where the door is on this machine.

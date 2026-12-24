@@ -2275,7 +2275,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             (Some(store), Some(root)) => {
                 // a file that cannot be read is said here, before a run ends with it
                 let mut opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
-                if opened.file.is_none() && doors {
+                if opened.takes_derived() && doors {
                     let pull = event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref());
                     opened.rules.derived = derived.entry(root.clone()).or_insert_with(|| crate::azci_derive::of_run(&store.root, root, &files, pull).hosts).clone();
                 }

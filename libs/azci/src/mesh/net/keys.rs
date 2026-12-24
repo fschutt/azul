@@ -48,6 +48,8 @@ pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";
 pub const DOMAIN_CONTROL: &str = "azci-mesh-control-v1";
 /// The domain of the signature of what each machine of the network may do as a runner.
 pub const DOMAIN_RIGHTS: &str = "azci-runner-settings-v1";
+/// The domain of the signature of what a machine that is in no network has approved for the repositories on it.
+pub const DOMAIN_APPROVALS: &str = "azci-approvals-v1";
 /// The domain of the signature of a request to join.
 pub const DOMAIN_JOIN: &str = "azci-mesh-join-v1";
 /// The domain of the signature of a release of azci (the file for the machines of the mesh).

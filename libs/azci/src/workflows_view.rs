@@ -36,7 +36,13 @@ use crate::{
     workflow::{Job, Workflow},
 };
 
-pub use crate::{azci_approve::Switch, verdict::Cause, workflow::Os};
+pub use crate::{
+    approval::{Approval, HasFile, Holds},
+    azci_approve::{Proposal, Switch, Waits},
+    azci_json::{Answer, Ask, How},
+    verdict::Cause,
+    workflow::Os,
+};
 
 /// The most files of one repository that are read.
 const MOST_FILES: usize = 200;
@@ -445,7 +451,7 @@ fn reach_of(path: &Path, root: &Path) -> Result<Reach, String> {
         return Ok(Reach::none());
     }
     let mut opened = crate::azci_approve::load(&store.root, root, None)?;
-    if opened.file.is_none() {
+    if opened.takes_derived() {
         opened.rules.derived = crate::azci_derive::of_run(&store.root, root, &[path.to_path_buf()], None).hosts;
     }
     let pages = opened.rules.deploy().is_some();
@@ -494,7 +500,68 @@ pub fn results(root: &Path) -> Results {
 
 /// Keeps what a person switched for the repository `root`. It counts from the next commit on.
 pub fn switch_results(root: &Path, to: Switch) -> Result<(), String> {
-    crate::azci_approve::Approvals::of(&Store::default_root()?, root)?.switch_commit_status(to)
+    crate::azci_approve::Switches::of(&Store::default_root()?, root)?.switch_commit_status(to)
+}
+
+/// Whether the azci.json of a repository waits for a person.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub enum Approving {
+    /// It does not, or nobody asked yet.
+    #[default]
+    Nothing,
+    Waits(Box<Proposal>),
+    /// It cannot be said, and why.
+    NotKnown(String),
+}
+
+/// What the main branch of the repository `root` opens and nobody has approved. Its server is asked.
+pub fn approving(root: &Path) -> Approving {
+    match Store::default_root().and_then(|store| crate::azci_approve::propose(&store, root)) {
+        Ok(proposal) if proposal.waits() == Waits::No => Approving::Nothing,
+        Ok(proposal) => Approving::Waits(Box::new(proposal)),
+        Err(why) => Approving::NotKnown(short(&why)),
+    }
+}
+
+/// What came of a yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Approved {
+    /// It counts. `silent`: the machines of the network that did not answer. They take it from the next one that they talk to.
+    Yes { silent: Vec<String> },
+    /// This computer has no azci, whose key signs for it alone.
+    NotInstalled,
+    /// Nothing was approved, and why.
+    No(String),
+}
+
+/// Signs what a person was shown for the repository `root`: only a button calls this. For a network the owner key in the keyring `keys` of this program
+/// signs. For this computer alone its own key does, and only azci reads that one: it approves what was shown, or nothing.
+#[cfg(feature = "mesh")]
+pub fn approve(root: &Path, proposal: &Proposal, keys: Arc<dyn azul_storage::keyring::KeyringStore>) -> Approved {
+    use crate::mesh::net::{approved::Kept, util::Home};
+    let signed = || -> Result<Kept, String> {
+        let home = Home::for_reading(Home::dir_in(&|name| std::env::var(name).ok())?, keys);
+        crate::azci_approve::accept(&Store::open_at(Store::default_root()?)?, &home, proposal)
+    };
+    let by_azci = |exe: &Path| -> Result<(), String> {
+        let mut command = std::process::Command::new(exe);
+        command.args(["config", "approve", "--yes", "--at", &proposal.mark()]).current_dir(root).stdin(std::process::Stdio::null());
+        let scratch = Store::default_root()?.join("branches").join("scratch");
+        crate::ci_watch::limited_text(&mut command, &scratch, crate::clock::now_ms(), LIMIT, Duration::from_secs(5), "azci config approve").map(|_| ())
+    };
+    let done = match proposal.holds {
+        Holds::Network => signed().map(|kept| match kept {
+            Kept::Here => Vec::new(),
+            Kept::Network { silent } => silent,
+        }),
+        Holds::Here => match program() {
+            Program::At(exe) => by_azci(&exe).map(|()| Vec::new()),
+            Program::NotInstalled => return Approved::NotInstalled,
+        },
+    };
+    done.map_or_else(|why| Approved::No(short(&why)), |silent| Approved::Yes { silent })
 }
 
 /// Reads the workflow file at `path` again and says of each job where it runs. `stop`: nobody waits for the answer any more.

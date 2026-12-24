@@ -173,7 +173,7 @@ pub fn save(store: &Store, home: &Home, id: &str, was: &Rule, rule: Rule) -> Res
     if !known.rows.iter().any(|row| row.id == id) {
         return Err("there is no such machine in the network any more".to_string());
     }
-    rights::commit(home, &owner, |record| {
+    rights::commit(home, &owner, rights::Part::Machines, |record| {
         if record.rule_of(id) != *was {
             return Err("somebody else changed the settings of this machine meanwhile".to_string());
         }

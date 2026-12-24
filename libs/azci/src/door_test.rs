@@ -6,7 +6,15 @@ use azlin_secrets::Zeroizing;
 use azlin_tls::run_ca::Guest;
 
 use super::*;
-use crate::{azci_json::File, door_out::Came, scratch::Scratch, secrets::Values};
+use crate::{
+    azci_json::{
+        tests::{rules as rules_of, unapproved},
+        File,
+    },
+    door_out::Came,
+    scratch::Scratch,
+    secrets::Values,
+};
 
 /// What reached the internet: the host, the method, the target, the headers, the body.
 type Sent = Arc<Mutex<Vec<(String, String, String, Vec<(String, String)>, String)>>>;
@@ -56,8 +64,7 @@ fn bed_with(json: &str, secrets: &[(&str, &str)], answer: impl Fn(&str) -> (u16,
 
 fn bed_of(json: &str, secrets: &[(&str, &str)], straight: bool, answer: impl Fn(&str) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static) -> Bed {
     let file: File = azci_json::read(json).unwrap();
-    let approved = file.asks.iter().map(Ask::to_string).collect();
-    let rules = Rules::of(Some(&file), &approved);
+    let rules = rules_of(&file, Some(&file));
     let values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();
@@ -226,7 +233,7 @@ fn a_native_job_reaches_the_hosts_that_are_open_and_no_other() {
 #[test]
 fn a_host_that_only_the_workflows_name_is_closed_to_a_job_with_a_secret() {
     let asked = |values: &[(&str, &str)]| {
-        let mut rules = Rules::of(None, &BTreeSet::new());
+        let mut rules = unapproved(None);
         rules.derived.insert("named.example.com".to_string());
         let values: Values = values.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
         let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
@@ -245,7 +252,7 @@ fn a_host_that_only_the_workflows_name_is_closed_to_a_job_with_a_secret() {
 
 #[test]
 fn a_native_job_reaches_public_addresses_only() {
-    let mut rules = Rules::of(None, &BTreeSet::new());
+    let mut rules = unapproved(None);
     rules.asks.insert(Ask::Open);
     let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
     let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
@@ -461,7 +468,7 @@ fn open_means_open_only_for_a_job_without_a_secret() {
 fn the_log_of_the_door_names_the_secret_and_the_host_before_it_goes() {
     let store = crate::scratch::Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-door-logged-{}", std::process::id())));
     let file = azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#).unwrap();
-    let rules = Rules::of(Some(&file), &file.asks.iter().map(Ask::to_string).collect());
+    let rules = rules_of(&file, Some(&file));
     let values: Values = BTreeMap::from([("NPM_TOKEN".to_string(), Zeroizing::new(TOKEN.to_string()))]);
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();

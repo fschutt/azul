@@ -306,6 +306,16 @@ pub fn origin(checkout: &Path) -> Option<String> {
     Some(format!("{host}/{path}").to_ascii_lowercase())
 }
 
+/// [`origin`] with the letters of the address: another server than GitHub may have a `Shop` beside a `shop`.
+pub fn origin_as_written(checkout: &Path) -> Option<String> {
+    if matches!(crate::ci_ref::git_folder(checkout), crate::ci_ref::GitFolder::NotFollowed) {
+        return None;
+    }
+    let (host, path) = place_of(&Repository::at(checkout).and_then(|repository| repository.address("origin")).ok()?)?;
+    let host = host.to_ascii_lowercase();
+    Some(if host == "github.com" { format!("{host}/{path}").to_ascii_lowercase() } else { format!("{host}/{path}") })
+}
+
 /// `owner/name` from the address of a repository on GitHub. A name or a token in front of
 /// the host is dropped.
 pub fn repository(url: &str) -> Option<String> {

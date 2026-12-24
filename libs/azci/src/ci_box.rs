@@ -27,6 +27,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
+    approval::MOST_HANDED,
     ci_ask::{self, Answer, Ask, Ended, Halt},
     ci_run::{self, JobLine},
     clock::now_ms,
@@ -154,7 +155,7 @@ fn make_checkout(src: &Path) -> Result<(), String> {
 }
 
 /// Makes the folder of the job from the files that `fill` writes and starts the process that watches it. `secrets` are the packed
-/// secrets of the job: they go to that process over its standard input and are in no file.
+/// secrets of the job: with the rules of azci.json they go to that process over its standard input, and are in no file.
 /// `sender` is the id of the machine that signed the job.
 pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Job, String> {
     let ask = Ask::parse(&spec.command)?;
@@ -171,9 +172,14 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
         applied.may_see_all(ask.secrets.iter().map(String::as_str))?;
     }
     rights::admit_secrets(secrets)?;
+    // what is asked about the secrets below is asked by their names
+    if let Some(name) = crate::secrets::unpack(secrets)?.keys().find(|name| !ask.secrets.contains(name)) {
+        return Err(format!("the job came with the secret {name} and does not name it"));
+    }
     disk_guard::admit(store)?;
     crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
+    let mut handed = Zeroizing::new(Vec::new());
     let made = (|| -> Result<(), String> {
         let io = |e: std::io::Error| e.to_string();
         crate::private::write(&mark(&job, "ci"), ci_ask::digest_of(&spec.command)).map_err(io)?;
@@ -203,13 +209,15 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
         if !src.join(&ask.file).is_file() {
             return Err(format!("the files of the job have no {}", ask.file));
         }
+        // from the files that have just come, and before a git folder is among them
+        handed = crate::azci_approve::for_sent(&store.root, &src, &ask.sent, &ask.secrets)?.with_secrets(secrets)?;
         // what it is stands in its workflow, which came with the files
         if let Some(applied) = &applied {
             applied.takes_job(origin, &src.join(&ask.file), &ask.key, &src)?;
         }
         make_checkout(&src)
     })();
-    made.and_then(|()| runner::spawn_process(store, &job, VERB, secrets, &job.log_path())).map_err(|why| runner::failed(&job, why))?;
+    made.and_then(|()| runner::spawn_process(store, &job, VERB, &handed, &job.log_path())).map_err(|why| runner::failed(&job, why))?;
     Ok(job)
 }
 
@@ -228,12 +236,18 @@ fn stop_inner(store: &Store, job: &Job, pid: u32) {
 /// `azci __ci-job CODE`: runs the job to its end and writes the answer.
 pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut packed = Zeroizing::new(Vec::new());
-    std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), crate::secrets::LARGEST_PACK as u64), &mut packed).map_err(|e| format!("reading the job's secrets: {e}"))?;
-    supervise_with(store, job, &me, &packed, LEASE)
+    supervise_with(store, job, &me, &handed()?, LEASE)
 }
 
-pub fn supervise_with(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Duration) -> Result<(), String> {
+/// What the process that starts a job hands over on the standard input: its rules and its secrets.
+pub fn handed() -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut all = Zeroizing::new(Vec::new());
+    let most = (MOST_HANDED + crate::secrets::LARGEST_PACK) as u64;
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), most), &mut all).map_err(|e| format!("reading the rules and the secrets of the job: {e}"))?;
+    Ok(all)
+}
+
+pub fn supervise_with(store: &Store, job: &Job, program: &Path, handed: &[u8], lease: Duration) -> Result<(), String> {
     let mut state = State::new(Status::Running);
     state.started_ms = now_ms();
     job.beat();
@@ -242,7 +256,7 @@ pub fn supervise_with(store: &Store, job: &Job, program: &Path, secrets: &[u8], 
     let command = job.spec().command;
     let out = job.work().join("out");
     let report = mark(job, "report");
-    let ended = run_inner(store, job, program, secrets, lease, &command, &report).unwrap_or_else(|why| Ended::Halted(Halt::NoAnswer(why)));
+    let ended = run_inner(store, job, program, handed, lease, &command, &report).unwrap_or_else(|why| Ended::Halted(Halt::NoAnswer(why)));
     match &ended {
         Ended::Code(_) => {}
         Ended::Halted(halt) => eprintln!("AzCI: {}", halt.why()),
@@ -271,14 +285,14 @@ pub fn supervise_with(store: &Store, job: &Job, program: &Path, secrets: &[u8], 
     written
 }
 
-fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Duration, command: &str, report: &Path) -> Result<Ended, String> {
+fn run_inner(store: &Store, job: &Job, program: &Path, handed: &[u8], lease: Duration, command: &str, report: &Path) -> Result<Ended, String> {
     let ask = Ask::parse(command)?;
     let tools = job.spec().tools;
     let art = job.work().join("out").join(ci_ask::ART);
     fs::create_dir_all(&art).map_err(|e| format!("{}: {e}", art.display()))?;
     let given: Vec<(String, PathBuf)> = ask.needs.iter().enumerate().map(|(number, need)| (need.id.clone(), job.work().join("given").join(number.to_string()))).filter(|(_, dir)| dir.is_dir()).collect();
     let ran: Vec<String> = ask.needs.iter().map(|need| need.id.clone()).collect();
-    let line = JobLine { file: Path::new(&ask.file), key: &ask.key, id: &ask.id, art: &art, no_cache: ask.no_cache, tools: &[], files: &tools, given: &given, ran: &ran, bust: &ask.bust, secrets: !secrets.is_empty(), native_at: None };
+    let line = JobLine { file: Path::new(&ask.file), key: &ask.key, id: &ask.id, art: &art, no_cache: ask.no_cache, tools: &[], files: &tools, given: &given, ran: &ran, bust: &ask.bust, native_at: None };
     let log = crate::private::append(&job.log_path()).map_err(|e| format!("the log: {e}"))?;
     let printed = crate::private::create(report).map_err(|e| format!("the report: {e}"))?;
     let mut inner = Command::new(program);
@@ -292,7 +306,7 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
         .env(STEP_LOG, "stderr")
         .env(SENDER, fs::read_to_string(mark(job, "sender")).map_err(|e| format!("who sent the job: {e}"))?)
         .current_dir(job.work().join("src"))
-        .stdin(if secrets.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(printed))
         .stderr(Stdio::from(log));
     // what the variables of this machine say about a ref is not the ref of the run
@@ -306,8 +320,8 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
     // with the time it started: after a restart of the machine the number belongs to another process
     let _ = crate::private::write(&mark(job, "inner.pid"), format!("{pid} {}", crate::system::started(pid).unwrap_or_default()));
     if let Some(mut stdin) = child.stdin.take() {
-        // a pack is small enough for the pipe or is read at once: `azci job` reads it before anything else
-        stdin.write_all(secrets).map_err(|e| format!("giving the job its secrets: {e}"))?;
+        // `azci job` reads it before anything else
+        stdin.write_all(handed).map_err(|e| format!("giving the job its rules: {e}"))?;
     }
     let (began, mut disk) = (Instant::now(), disk_guard::Watch::start(store));
     loop {

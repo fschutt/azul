@@ -24,6 +24,18 @@ fn lines(file: &File) -> Vec<String> {
     file.asks.iter().map(Ask::to_string).collect()
 }
 
+/// The rules of a run with the file `run` after the whole of the file `approved` was approved.
+pub(crate) fn rules(approved: &File, run: Option<&File>) -> Rules {
+    let mut once = Once::default();
+    once.add(approved);
+    Rules::of(run, meet(&approved.asks, &run.map(|file| file.asks.clone()).unwrap_or_default()), &once)
+}
+
+/// The rules of a run whose file nobody has approved.
+pub(crate) fn unapproved(run: Option<&File>) -> Rules {
+    rules(&File::default(), run)
+}
+
 #[test]
 fn the_whole_file_is_read_and_each_line_that_opens_something_is_one_a_person_can_read() {
     let file = read(WHOLE).unwrap();
@@ -52,8 +64,8 @@ fn without_a_line_about_github_azci_answers_as_with_local() {
     for text in [r#"{"version": 1}"#, r#"{"version": 1, "network": {}}"#, r#"{"version": 1, "network": {"github": "local"}}"#, r#"{"version": 1, "network": {"github": {}}}"#, r#"{"version": 1, "network": {"github": {"comments": "local", "runs": "local"}}}"#] {
         let file = read(text).unwrap();
         assert_eq!(file, File::default(), "{text}");
-        let rules = Rules::of(Some(&file), &BTreeSet::new());
-        assert_eq!((rules.github(), rules), (Answer::Local, Rules::of(None, &BTreeSet::new())), "{text}: nothing to approve, and nothing is open");
+        let rules = unapproved(Some(&file));
+        assert_eq!((rules.github(), rules), (Answer::Local, unapproved(None)), "{text}: nothing to approve, and nothing is open");
     }
 }
 
@@ -132,26 +144,27 @@ fn a_pattern_means_the_names_under_it_and_no_other() {
 }
 
 #[test]
-fn a_line_counts_only_when_it_was_approved_word_for_word() {
+fn a_line_counts_only_when_an_approved_one_covers_it() {
     let file = read(WHOLE).unwrap();
-    let nothing = Rules::of(Some(&file), &BTreeSet::new());
+    let nothing = unapproved(Some(&file));
     assert_eq!((nothing.asks.len(), nothing.waiting.len()), (0, 8));
     // closing needs nobody: also the secret that the file wants to have in the job stays out until that is approved
     assert_eq!(nothing.stand_ins, BTreeMap::from([("GPG_KEY".to_string(), vec![]), ("NOWHERE".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec![])]));
-    let approved: BTreeSet<String> = lines(&file).into_iter().collect();
-    let all = Rules::of(Some(&file), &approved);
+    let all = rules(&file, Some(&file));
     assert!(all.waiting.is_empty());
     assert_eq!(all.stand_ins, BTreeMap::from([("NOWHERE".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec!["registry.npmjs.org".to_string()])]));
     assert_eq!(all.from_stores(), [("NPM_TOKEN".to_string(), "team".to_string(), "CI_NPM".to_string())]);
-    // another target of an approved redirect is a new question
+    // another target of an approved redirect is a new question, and the approved target goes on until it is answered
     let other = read(&WHOLE.replace("worker.example.com", "worker.evil.example")).unwrap();
-    let rules = Rules::of(Some(&other), &approved);
-    assert_eq!(rules.waiting.iter().map(Ask::to_string).collect::<Vec<_>>(), ["send githubstorage.com to https://worker.evil.example/gh"]);
+    let moved = rules(&file, Some(&other));
+    assert_eq!(moved.waiting.iter().map(Ask::to_string).collect::<Vec<_>>(), ["send githubstorage.com to https://worker.evil.example/gh"]);
+    assert_eq!(moved.asks, file.asks);
     // a file that is gone, or no longer speaks of the secret, does not put the secret back into the job
-    let gone = Rules::of(None, &approved);
-    assert_eq!(gone.stand_ins, BTreeMap::from([("GPG_KEY".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec![])]));
-    assert_eq!(gone.unspoken.len(), 2, "and a step that names one does not run with a stand-in");
-    assert_eq!(Rules::of(None, &BTreeSet::new()), Rules::default());
+    let gone = rules(&file, None);
+    assert!(gone.asks.is_empty());
+    assert_eq!(gone.stand_ins, BTreeMap::from([("GPG_KEY".to_string(), vec![]), ("NOWHERE".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec![])]));
+    assert_eq!(gone.unspoken.len(), 3, "and a step that names one does not run with a stand-in");
+    assert_eq!(unapproved(None), Rules::default());
 }
 
 #[test]
@@ -165,7 +178,7 @@ fn the_schema_knows_the_keys_that_the_reader_knows() {
     assert_eq!(keys(&schema["properties"]["hooks"]), HOOKS.iter().map(|key| (*key).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     assert_eq!(keys(&network["providers"]["additionalProperties"]), ["kind", "secret", "url"]);
     assert_eq!(keys(&schema["properties"]["pages"]["properties"]["deploy"]), ["as", "auth", "network", "site"]);
-    assert_eq!(keys(&schema["properties"]["secrets"]), ["from", "in_job", "may_go_to"]);
+    assert_eq!(keys(&schema["properties"]["secrets"]), ["branches", "from", "in_job", "may_go_to"]);
 }
 
 #[test]
@@ -184,15 +197,14 @@ fn the_image_that_says_the_most_comes_first() {
 #[test]
 fn the_key_of_the_pages_is_known_also_when_its_line_does_not_count() {
     let file = |how: &str| read(&format!(r#"{{"version": 1, "secrets": {{"from": {{"KEY": {{"vault": "team", "path": "KEY"}}}}}}, "pages": {{"deploy": {{"site": "a.example", "auth": {{"secret": "KEY"}}, "as": "{how}"}}}}}}"#)).unwrap();
-    let approved: BTreeSet<String> = file("preview").asks.iter().map(Ask::to_string).collect();
-    let counts = Rules::of(Some(&file("preview")), &approved);
+    let counts = rules(&file("preview"), Some(&file("preview")));
     assert_eq!(counts.deploy().map(|to| (to.how, to.network.clone())), Some((How::Preview, None)));
     // a later commit asks for more, or says nothing about the pages: the value is still for azci alone
-    let more = Rules::of(Some(&file("live")), &approved);
-    assert!(more.deploy().is_none() && !more.waiting.is_empty() && more.keys.contains("KEY"));
-    let gone = Rules::of(Some(&read(r#"{"version": 1, "secrets": {"from": {"KEY": {"vault": "team", "path": "KEY"}}}}"#).unwrap()), &approved);
+    let more = rules(&file("preview"), Some(&file("live")));
+    assert!(more.deploy().map(|to| to.how) == Some(How::Preview) && !more.waiting.is_empty() && more.keys.contains("KEY"), "what was approved goes on");
+    let gone = rules(&file("preview"), Some(&read(r#"{"version": 1, "secrets": {"from": {"KEY": {"vault": "team", "path": "KEY"}}}}"#).unwrap()));
     assert!(gone.deploy().is_none() && gone.keys.contains("KEY"));
-    assert!(Rules::of(None, &BTreeSet::new()).keys.is_empty());
+    assert!(unapproved(None).keys.is_empty() && unapproved(Some(&file("live"))).keys.contains("KEY"));
 }
 
 #[test]
@@ -200,10 +212,16 @@ fn more_of_the_machine_is_a_line_that_waits_for_a_yes() {
     let file = read(r#"{"version": 1, "native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240}}"#).unwrap();
     let line = file.asks.iter().next().unwrap().to_string();
     assert_eq!(line, "give a native job 6 processors, 7168 MB of memory, 25600 MB of disk and 240 minutes");
-    let limits = |file: &File, approved: &BTreeSet<String>| Rules::of(Some(file), approved).asks.iter().find_map(|ask| if let Ask::Native(limits) = ask { Some(*limits) } else { None });
-    assert_eq!(limits(&file, &BTreeSet::new()), None);
-    let got = limits(&file, &BTreeSet::from([line])).unwrap();
+    assert_eq!(unapproved(Some(&file)).limits(), None);
+    let got = rules(&file, Some(&file)).limits().unwrap();
     assert_eq!((got.cpus, got.memory, got.disk, got.minutes, got.processes), (6, 7168, 25_600, 240, 1536));
+    // a smaller box is asked nobody, and of a bigger one that part counts that was approved
+    let small = read(r#"{"version": 1, "native": {"cpus": 4, "memory": 4, "disk": 25, "minutes": 60}}"#).unwrap();
+    let less = rules(&file, Some(&small));
+    assert!(less.waiting.is_empty() && less.limits().unwrap().cpus == 4);
+    let more = rules(&small, Some(&file));
+    let got = more.limits().unwrap();
+    assert_eq!((more.waiting.len(), got.cpus, got.memory, got.minutes), (1, 4, 4096, 60));
     for wrong in [r#"{"cpus": 0}"#, r#"{"memory": "7 GB"}"#, r#"{"ram": 7}"#, r#"{"minutes": 5000}"#] {
         assert!(read(&format!(r#"{{"version": 1, "native": {wrong}}}"#)).is_err(), "{wrong}");
     }
@@ -212,13 +230,13 @@ fn more_of_the_machine_is_a_line_that_waits_for_a_yes() {
 #[test]
 fn the_results_go_beside_the_commits_only_after_the_line_was_approved() {
     let file = read(r#"{"version": 1, "commit_status": true}"#).unwrap();
-    assert!(!Rules::of(Some(&file), &BTreeSet::new()).tells_commits());
-    let approved: BTreeSet<String> = lines(&file).into_iter().collect();
-    assert!(Rules::of(Some(&file), &approved).tells_commits());
+    assert!(!unapproved(Some(&file)).tells_commits());
+    let approved = file.clone();
+    assert!(rules(&approved, Some(&file)).tells_commits());
     // the line is gone, or says no: what was approved once does not count for it
     for quiet in [r#"{"version": 1}"#, r#"{"version": 1, "commit_status": false}"#] {
         let file = read(quiet).unwrap();
-        assert!(file.asks.is_empty() && !Rules::of(Some(&file), &approved).tells_commits(), "{quiet}");
+        assert!(file.asks.is_empty() && !rules(&approved, Some(&file)).tells_commits(), "{quiet}");
     }
     assert!(read(r#"{"version": 1, "commit_status": "yes"}"#).is_err());
 }
@@ -234,10 +252,9 @@ fn a_job_passes_without_a_step_only_after_the_line_was_approved_and_only_where_t
         ]
     );
     // whoever commits can change the file: nothing counts before the owner of this machine said yes
-    let waiting = Rules::of(Some(&file), &BTreeSet::new());
+    let waiting = unapproved(Some(&file));
     assert_eq!((waiting.waiting.len(), waiting.passes_without(".github/workflows/release.yml", "publish")), (2, Vec::new()));
-    let approved: BTreeSet<String> = lines(&file).into_iter().collect();
-    let rules = Rules::of(Some(&file), &approved);
+    let rules = rules(&file, Some(&file));
     let mut both = rules.passes_without(".github/workflows/release.yml", "publish");
     both.sort();
     assert_eq!(both, ["Publish to npm", "Sign"]);
@@ -246,4 +263,116 @@ fn a_job_passes_without_a_step_only_after_the_line_was_approved_and_only_where_t
     for bad in [r#"[{"job": "publish"}]"#, r#"[{"step": "x", "file": "../release.yml"}]"#, r#"[{"step": "x", "why": "y"}]"#, r#"{"step": "x"}"#] {
         assert!(read(&format!(r#"{{"version": 1, "pass_without": {bad}}}"#)).is_err(), "{bad}");
     }
+}
+
+fn asks(json: &str) -> BTreeSet<Ask> {
+    read(&format!(r#"{{"version": 1, {json}}}"#)).unwrap().asks
+}
+
+fn texts(asks: &BTreeSet<Ask>) -> Vec<String> {
+    asks.iter().map(Ask::to_string).collect()
+}
+
+#[test]
+fn an_approved_line_covers_itself_and_less_of_the_same() {
+    let one = |json: &str| asks(json).into_iter().next().unwrap();
+    let covers = |line: &str, other: &str| one(line).covers(&one(other));
+    let allow = |host: &str| format!(r#""network": {{"allow": ["{host}"]}}"#);
+    for (line, other, is) in [
+        ("*.a.example", "b.a.example", true),
+        ("*.a.example", "*.b.a.example", true),
+        ("*.b.a.example", "*.a.example", false),
+        ("a.example", "*.a.example", false),
+        ("a.example", "b.example", false),
+    ] {
+        assert_eq!(covers(&allow(line), &allow(other)), is, "{line} {other}");
+    }
+    let classical = r#""network": {"allow": [{"host": "a.example", "tls": "classical"}]}"#;
+    assert!(covers(classical, &allow("a.example")) && !covers(&allow("a.example"), classical), "the weaker key exchange is more");
+    let goes = |name: &str, host: &str| format!(r#""secrets": {{"may_go_to": {{"{name}": ["{host}"]}}}}"#);
+    assert!(covers(&goes("A", "*.a.example"), &goes("A", "b.a.example")) && !covers(&goes("A", "a.example"), &goes("B", "a.example")));
+    let branch = |name: &str| format!(r#""secrets": {{"branches": ["{name}"]}}"#);
+    assert!(covers(&branch("release/*"), &branch("release/1")) && !covers(&branch("release/1"), &branch("release/*")));
+    let step = |more: &str| format!(r#""pass_without": [{{"step": "Sign"{more}}}]"#);
+    assert!(covers(&step(""), &step(r#", "job": "a""#)) && !covers(&step(r#", "job": "a""#), &step("")));
+}
+
+#[test]
+fn the_branches_of_the_secrets_are_names_or_beginnings_of_names() {
+    let file = |name: &str| read(&serde_json::json!({"version": 1, "secrets": {"branches": [name]}}).to_string());
+    for good in ["release", "release/*", "v1.x", "a-b_c/*"] {
+        assert_eq!(texts(&file(good).unwrap().asks), [format!("give the secrets to the commits of the branch {good} too")]);
+    }
+    for bad in ["*", "**", "a*b", "", "/", "refs/heads/main", "a b", "a..b", "a.lock", "a\u{0}"] {
+        assert!(file(bad).is_err(), "{bad:?}");
+    }
+    for (pattern, name, is) in [("release/*", "release/1", true), ("release/*", "release/", false), ("release/*", "release", false), ("main", "main", true), ("main", "main2", false), ("rel*", "release/1", true)] {
+        assert_eq!(is_branch(pattern, name), is, "{pattern} {name}");
+    }
+}
+
+#[test]
+fn a_file_without_the_redirect_does_not_open_the_host_itself() {
+    let approved = asks(r#""network": {"allow": ["*.a.example"], "redirects": {"b.a.example": "https://mirror.example"}}"#);
+    let met = meet(&approved, &asks(r#""network": {"allow": ["*.a.example"]}"#));
+    assert!(texts(&met.counts).contains(&"send b.a.example to https://mirror.example".to_string()));
+    assert_eq!(texts(&met.waiting), ["reach b.a.example"]);
+    // the same when the change that took it out has been read first, and for a host that only a secret opens
+    for rest in [r#""network": {"allow": ["*.a.example"]}"#, r#""network": {"default": "allow"}"#, r#""secrets": {"may_go_to": {"TOKEN": ["b.a.example"]}}"#] {
+        let of = |text: &str| read(&format!(r#"{{"version": 1, {text}}}"#)).unwrap();
+        let after = of(rest);
+        let mut before = after.clone();
+        before.asks.extend(of(r#""network": {"redirects": {"b.a.example": "https://mirror.example"}}"#).asks);
+        let left = after_change(before.asks.clone(), Some(&before), Some(&after));
+        assert_eq!(left, before.asks);
+        let met = meet(&after_change(left, Some(&after), Some(&after)), &after.asks);
+        assert_eq!((met.counts, texts(&met.waiting)), (before.asks, vec!["reach b.a.example".to_string()]), "{rest}");
+    }
+    // nothing else opens it: the redirect goes with its line
+    let (before, after) = (asks(r#""network": {"redirects": {"b.a.example": "https://mirror.example"}}"#), read(r#"{"version": 1}"#).unwrap());
+    assert!(after_change(before, None, Some(&after)).is_empty());
+}
+
+#[test]
+fn what_a_change_closed_does_not_come_back_with_the_next_one() {
+    let file = |hosts: &[&str]| read(&serde_json::json!({"version": 1, "network": {"allow": hosts}}).to_string()).unwrap();
+    let (both, one, narrow) = (file(&["a.example", "*.b.example"]), file(&["*.b.example"]), file(&["c.b.example"]));
+    let after = after_change(both.asks.clone(), Some(&both), Some(&one));
+    assert_eq!(texts(&after), ["reach *.b.example"]);
+    let after = after_change(after, Some(&one), Some(&narrow));
+    assert_eq!(texts(&after), ["reach c.b.example"]);
+    // everything is back in the file, and only what stayed open all the time counts
+    let after = after_change(after, Some(&narrow), Some(&both));
+    let met = meet(&after, &both.asks);
+    assert_eq!((texts(&met.counts), met.waiting.len()), (vec!["reach c.b.example".to_string()], 2));
+    // a file that cannot be read closes nothing, and hides nothing that the next one closes
+    assert_eq!(after_change(both.asks.clone(), Some(&both), None), both.asks);
+    assert_eq!(texts(&after_change(both.asks.clone(), None, Some(&one))), ["reach *.b.example"]);
+}
+
+#[test]
+fn a_line_comes_back_out_of_the_record_as_the_same_value() {
+    let mut all = read(WHOLE).unwrap().asks;
+    all.extend(asks(r#""commit_status": true, "native": {"cpus": 6}, "network": {"default": "allow", "github": "github"}, "secrets": {"branches": ["release/*"]}, "pass_without": [{"step": "Sign"}]"#));
+    let text = serde_json::to_string(&all).unwrap();
+    assert_eq!(serde_json::from_str::<BTreeSet<Ask>>(&text).unwrap(), all);
+    for bad in [r#"[{"ask":"everything"}]"#, r#"[{"ask":"allow","of":{"host":"a.example","classical":false,"until":1}}]"#, r#"[{"ask":"allow","of":{"host":"a.example"}}]"#] {
+        assert!(serde_json::from_str::<BTreeSet<Ask>>(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_run_without_its_secrets_sends_and_signs_nothing() {
+    let file = read(&WHOLE.replace(r#""github": {"comments": "local", "default": "local"}"#, r#""github": "github""#)).unwrap();
+    let mut rules = rules(&file, Some(&file));
+    rules.with_secrets_only(&BTreeSet::new());
+    assert!(rules.deploy().is_none() && rules.from_stores().is_empty() && rules.github() == Answer::Local);
+    assert!(rules.stand_ins.values().all(Vec::is_empty) && !rules.asks.iter().any(|ask| matches!(ask, Ask::MayGo { .. } | Ask::InJob(_))));
+    assert!(rules.opens("registry.npmjs.org"), "the hosts stay open");
+}
+
+#[test]
+fn the_digest_is_that_of_the_bytes_of_the_file() {
+    assert_eq!(digest_of("abc"), "sha384:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
+    assert_ne!(digest_of("{}"), digest_of("{} "));
 }

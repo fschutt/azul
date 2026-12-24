@@ -9,12 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::{json, Value};
-
 use crate::{azci_generate, ci_ref::RunRef, workflow};
 
-/// The file in the folder of a run: its jobs take the hosts from there.
-static FILE: &str = ".hosts.json";
 /// The files of another commit that are written down to be read, together and each.
 const MOST_FILES: usize = 50_000;
 const LARGEST_SCRIPT: u64 = 1 << 20;
@@ -84,18 +80,6 @@ pub fn of_command(root: &Path, command: &str) -> Derived {
     let mut derived = Derived::of(azci_generate::read_command(root, command, crate::github::origin(root).as_deref()), "there is no azci.json");
     derived.first = derived.first.replace("the workflows", "the command");
     derived
-}
-
-/// Writes the hosts down for the jobs of the run in `folder`.
-pub fn keep(folder: &Path, hosts: &BTreeSet<String>) -> Result<(), String> {
-    let file = folder.join(FILE);
-    crate::private::write(&file, json!(hosts).to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
-}
-
-/// Those of the run that started this job; `None`: it was started by itself, or on another machine.
-pub fn kept(folder: &Path) -> Option<BTreeSet<String>> {
-    let value: Value = serde_json::from_str(&crate::fsio::read_text_capped(&folder.join(FILE), 1 << 20).ok()?).ok()?;
-    Some(value.as_array()?.iter().filter_map(Value::as_str).filter(|host| crate::azci_json::is_host(host)).map(str::to_string).collect())
 }
 
 /// The files of a commit that say what a run needs, in a folder of the store that goes with this value.

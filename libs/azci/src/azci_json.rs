@@ -1,7 +1,7 @@
 //! `azci.json` at the top of a repository: what its jobs may reach, where its secrets may go, what stands in for an image.
 //!
-//! The file is optional. Whoever can commit writes it, so it can only ask: a line that opens something counts after the owner of this machine
-//! has approved exactly that line (`azci_approve.rs`). What closes something counts at once. It names secrets and never holds a value.
+//! The file is optional. Whoever can commit writes it, so it can only ask: a line that opens something counts as far as a line that the owner has
+//! approved covers it ([`meet`], `azci_approve.rs`). What closes something counts at once. It names secrets and never holds a value.
 //!
 //! It is read strictly: a key that is not known is an error that names the nearest one, and so is a key that is there twice.
 
@@ -11,7 +11,11 @@ use std::{
     path::Path,
 };
 
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::{
+    de::{self, Deserializer, MapAccess, SeqAccess, Visitor},
+    Deserialize, Serialize,
+};
+use azul_crypto::{hash::{HashAlg, Hasher}, vectors::encode_hex as hex};
 use serde_json::{Map, Value};
 
 use crate::{docker_image::{self, Row}, own_limits::Limits};
@@ -20,11 +24,13 @@ use crate::{docker_image::{self, Row}, own_limits::Limits};
 pub static NAME: &str = "azci.json";
 /// The published schema, as `azci config schema` prints it.
 pub static SCHEMA: &str = include_str!("azci_json.schema.json");
-const LARGEST: u64 = 1 << 20;
+/// The most bytes of the file.
+pub const LARGEST: u64 = 1 << 20;
 const MOST_ROWS: usize = 1000;
 
 /// Who answers the calls to GitHub.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Answer {
     /// azci, from the runs and the files of this machine.
     #[default]
@@ -39,7 +45,8 @@ static KINDS: [&str; 8] = ["comments", "pull_requests", "issues", "labels", "rel
 static PROVIDERS: [&str; 4] = ["gitlab", "forgejo", "gitea", "github"];
 
 /// Where a redirect leads: `https://HOST[:PORT]/PATH`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Target {
     pub host: String,
     pub port: u16,
@@ -55,7 +62,8 @@ impl fmt::Display for Target {
 }
 
 /// Where the pages of the repository go. azci signs a deploy itself, outside of the job: the job never holds the key.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Deploy {
     /// The network of the site, for the person who reads it: the key goes to the servers that the name of the site has.
     pub network: Option<String>,
@@ -66,7 +74,8 @@ pub struct Deploy {
 }
 
 /// What becomes of the pages at the site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum How {
     /// A version that a browser with its link sees.
     Preview,
@@ -85,8 +94,24 @@ impl How {
     }
 }
 
-/// One thing that the file asks for. Its line is what a person reads and approves.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// The limits of a box as their own text, `cpus=6 memory=7168 ...`.
+mod limits_text {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    use super::Limits;
+
+    pub fn serialize<S: Serializer>(limits: &Limits, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&limits.text())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Limits, D::Error> {
+        Limits::small().with(&String::deserialize(from)?).map_err(D::Error::custom)
+    }
+}
+
+/// One thing that the file asks for. Its line is what a person reads and approves; the record of the approval holds the value itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "ask", content = "of", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Ask {
     /// Any public host, for the jobs that hold no secret.
     Open,
@@ -97,8 +122,10 @@ pub enum Ask {
     From { secret: String, store: String, name: String },
     InJob(String),
     Deploy(Deploy),
+    /// The secrets also go to the commits of this branch: its name, or how it begins and a `*`.
+    Branch(String),
     /// More of the machine for a native job than the little that every one gets.
-    Native(Limits),
+    Native(#[serde(with = "limits_text")] Limits),
     /// The result of each run beside its commit, on the server of the repository.
     CommitStatus,
     /// A job passes although azci leaves this step of it out.
@@ -126,12 +153,155 @@ impl fmt::Display for Ask {
                 };
                 write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
             }
+            Ask::Branch(name) => write!(f, "give the secrets to the commits of the branch {name} too"),
             Ask::Native(limits) => write!(f, "give a native job {} processors, {} MB of memory, {} MB of disk and {} minutes", limits.cpus, limits.memory, limits.disk, limits.minutes),
             Ask::CommitStatus => write!(f, "write the result of each run beside its commit, on the server of the repository"),
             Ask::Without { step, job, file } => {
                 let job = job.as_ref().map_or_else(|| "of any job".to_string(), |job| format!("of the job {job}"));
                 let file = file.as_ref().map(|file| format!(" in {file}")).unwrap_or_default();
                 write!(f, "pass although the step {step:?} {job}{file} is left out here, when it only sends something away")
+            }
+        }
+    }
+}
+
+/// Whether a host as the file names it means every host that the other one means.
+fn covers_host(pattern: &str, other: &str) -> bool {
+    pattern == other || (pattern.starts_with("*.") && fits(pattern, other.strip_prefix("*.").unwrap_or(other)))
+}
+
+/// Whether a branch as the file names it (`release/*`) means this one.
+pub fn is_branch(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(begin) => name.len() > begin.len() && name.starts_with(begin),
+        None => pattern == name,
+    }
+}
+
+/// The smaller one of two boxes, limit by limit.
+fn lower(one: Limits, other: Limits) -> Limits {
+    Limits {
+        cpus: one.cpus.min(other.cpus),
+        memory: one.memory.min(other.memory),
+        disk: one.disk.min(other.disk),
+        files: one.files.min(other.files),
+        processes: one.processes.min(other.processes),
+        open: one.open.min(other.open),
+        log: one.log.min(other.log),
+        minutes: one.minutes.min(other.minutes),
+    }
+}
+
+impl Ask {
+    /// Whether whoever approved this line has approved the other one with it: it is the same, or less of the same.
+    pub fn covers(&self, other: &Ask) -> bool {
+        let any = |own: &Option<String>, other: &Option<String>| own.is_none() || own == other;
+        match (self, other) {
+            (Ask::Allow { host, classical }, Ask::Allow { host: to, classical: old }) => (*classical || !*old) && covers_host(host, to),
+            (Ask::MayGo { secret, host }, Ask::MayGo { secret: of, host: to }) => secret == of && covers_host(host, to),
+            (Ask::Branch(name), Ask::Branch(of)) => name == of || is_branch(name, of),
+            (Ask::Native(most), Ask::Native(limits)) => lower(*most, *limits) == *limits,
+            (Ask::Deploy(to), Ask::Deploy(of)) => to == of || (to.how == How::Live && *to == Deploy { how: How::Live, ..of.clone() }),
+            (Ask::Without { step, job, file }, Ask::Without { step: of, job: in_job, file: in_file }) => step == of && any(job, in_job) && any(file, in_file),
+            (one, other) => one == other,
+        }
+    }
+}
+
+/// What came of the lines of a file, held against what was approved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Met {
+    /// What counts.
+    pub counts: BTreeSet<Ask>,
+    /// The lines that want more than was approved.
+    pub waiting: BTreeSet<Ask>,
+}
+
+/// Whether two lines answer the same question, so that only one of them can count: where a host is sent, where a secret comes from, the pages.
+fn is_same_question(one: &Ask, other: &Ask) -> bool {
+    match (one, other) {
+        (Ask::Redirect { from, .. }, Ask::Redirect { from: of, .. }) => from == of,
+        (Ask::From { secret, .. }, Ask::From { secret: of, .. }) => secret == of,
+        (Ask::Deploy(_), Ask::Deploy(_)) => true,
+        _ => false,
+    }
+}
+
+/// Whether one of the lines lets a job reach this host itself.
+fn opens<'a>(mut lines: impl Iterator<Item = &'a Ask>, name: &str) -> bool {
+    lines.any(|ask| match ask {
+        Ask::Open => true,
+        Ask::Allow { host, .. } | Ask::MayGo { host, .. } => fits(host, name),
+        Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => false,
+    })
+}
+
+/// Holds the lines of a file against the approved ones. Nothing counts that no approved line covers. Where a line wants more than was approved, the
+/// approved one goes on until the owner has answered.
+pub fn meet(approved: &BTreeSet<Ask>, asked: &BTreeSet<Ask>) -> Met {
+    let (mut counts, mut waiting): (BTreeSet<Ask>, BTreeSet<Ask>) = asked.iter().cloned().partition(|ask| approved.iter().any(|line| line.covers(ask)));
+    let mut old = BTreeSet::new();
+    for wider in &waiting {
+        for line in approved {
+            match (line, wider) {
+                (Ask::Native(most), Ask::Native(limits)) => drop(old.insert(Ask::Native(lower(*most, *limits)))),
+                (line, wider) if wider.covers(line) || is_same_question(line, wider) => drop(old.insert(line.clone())),
+                _ => {}
+            }
+        }
+    }
+    // the redirect of a host is gone from the file, and another line would open the host itself
+    for line in approved {
+        let Ask::Redirect { from, .. } = line else { continue };
+        if opens(counts.iter(), from) && !asked.iter().any(|ask| is_same_question(line, ask)) {
+            old.insert(line.clone());
+            waiting.insert(Ask::Allow { host: from.clone(), classical: false });
+        }
+    }
+    counts.extend(old);
+    Met { counts, waiting }
+}
+
+/// What is left of the approved lines after a change of the file from `before` to `after`: a line that the change closed, or made narrower, does not
+/// come back with a later change. `None`: a file that cannot be read, which closes nothing itself and hides nothing.
+pub fn after_change(approved: BTreeSet<Ask>, before: Option<&File>, after: Option<&File>) -> BTreeSet<Ask> {
+    let Some(after) = after else { return approved };
+    let left = |line: &Ask, file: &File| meet(&BTreeSet::from([line.clone()]), &file.asks).counts;
+    let (mut out, mut gone) = (BTreeSet::new(), Vec::new());
+    for line in approved {
+        let (was, is) = (before.map_or_else(|| BTreeSet::from([line.clone()]), |file| left(&line, file)), left(&line, after));
+        if was.iter().all(|part| is.iter().any(|own| own.covers(part))) {
+            out.insert(line);
+        } else {
+            out.extend(is);
+            gone.push(line);
+        }
+    }
+    // a redirect closes the way to the host itself: without it another line would open more than before
+    gone.retain(|line| matches!(line, Ask::Redirect { from, .. } if opens(out.iter(), from)));
+    out.extend(gone);
+    out
+}
+
+/// The secrets that a file has closed or handled once: they stay so until the owner of the repository says otherwise, whatever a later commit leaves out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Once {
+    /// No job gets the value of one without a line that says so.
+    pub secrets: BTreeSet<String>,
+    /// Those that hold a key of `pages.deploy`: azci signs with them, and no job gets one.
+    pub keys: BTreeSet<String>,
+}
+
+impl Once {
+    /// Adds the ones that this file names.
+    pub fn add(&mut self, file: &File) {
+        self.secrets.extend(file.stand_ins.iter().cloned());
+        for ask in &file.asks {
+            match ask {
+                Ask::InJob(name) | Ask::MayGo { secret: name, .. } => drop(self.secrets.insert(name.clone())),
+                Ask::Deploy(to) => drop(self.keys.insert(to.secret.clone())),
+                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::From { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => {}
             }
         }
     }
@@ -410,7 +580,7 @@ fn pages(value: &Value, file: &mut File) -> Result<(), String> {
 }
 
 fn secrets(value: &Value, file: &mut File) -> Result<(), String> {
-    let map = object(value, "secrets", &["from", "may_go_to", "in_job"])?;
+    let map = object(value, "secrets", &["from", "may_go_to", "in_job", "branches"])?;
     let pairs = |key: &str| -> Result<Vec<(String, &Value)>, String> {
         let place = format!("secrets.{key}");
         let Some(value) = map.get(key) else { return Ok(Vec::new()) };
@@ -437,7 +607,20 @@ fn secrets(value: &Value, file: &mut File) -> Result<(), String> {
         }
         file.asks.insert(Ask::InJob(name));
     }
+    for entry in map.get("branches").map(|value| list(value, "secrets.branches")).transpose()?.into_iter().flatten() {
+        let name = text(entry, "secrets.branches")?;
+        if !is_name_of_branches(name) {
+            return Err(format!("secrets.branches: {:?} is no branch: its name, or how it begins with one * at the end, like release/*", crate::textfmt::cut(&name.replace(char::is_control, "?"), 80)));
+        }
+        file.asks.insert(Ask::Branch(name.to_string()));
+    }
     Ok(())
+}
+
+/// The name of a branch, or the beginning of names and one `*`. A `*` alone would be every branch.
+fn is_name_of_branches(text: &str) -> bool {
+    let name = text.strip_suffix('*').map_or_else(|| text.to_string(), |begin| format!("{begin}x"));
+    text != "*" && text.len() <= 200 && !text.starts_with("refs/") && crate::ci_watch::ref_name_is_fine(&format!("refs/heads/{name}"))
 }
 
 /// The events that a script can be for, as the file writes them.
@@ -523,19 +706,32 @@ fn read_value(value: &Value) -> Result<File, String> {
     Ok(file)
 }
 
-/// The file of a checkout; `None` when it has none.
-pub fn of(root: &Path) -> Result<Option<File>, String> {
+/// The text of the file of a checkout; `None` when it has none.
+pub fn text_of(root: &Path) -> Result<Option<String>, String> {
     let file = root.join(NAME);
     match std::fs::symlink_metadata(&file) {
-        Err(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{NAME}: {e}")),
         Ok(meta) if !meta.is_file() => Err(format!("{NAME} is not a file")),
-        Ok(_) => read(&crate::fsio::read_text_capped_as(&file, NAME, LARGEST)?).map(Some),
+        Ok(_) => crate::fsio::read_text_capped_as(&file, NAME, LARGEST).map(Some),
     }
 }
 
-/// The file as a commit of the repository has it; `None` when the commit has none.
-pub fn at_commit(root: &Path, commit: &str) -> Result<Option<File>, String> {
-    blob_at(root, commit, NAME, LARGEST)?.map(|text| read(&text)).transpose()
+/// The file of a checkout; `None` when it has none.
+pub fn of(root: &Path) -> Result<Option<File>, String> {
+    text_of(root)?.map(|text| read(&text)).transpose()
+}
+
+/// The text of the file as a commit of the repository has it; `None` when the commit has none.
+pub fn text_at(root: &Path, commit: &str) -> Result<Option<String>, String> {
+    blob_at(root, commit, NAME, LARGEST)
+}
+
+/// The sha384 of the bytes of a file, as the record of the approval and a job that is sent name it.
+pub fn digest_of(text: &str) -> String {
+    let mut hasher = Hasher::new(HashAlg::Sha384);
+    hasher.update(text.as_bytes());
+    format!("sha384:{}", hex(&hasher.finalize().bytes))
 }
 
 /// The text of the file `name` (from the top of the repository) as a commit has it, at most `most` bytes; `None` when the commit has none. A commit
@@ -559,41 +755,32 @@ pub fn blob_at(root: &Path, commit: &str, name: &str, most: u64) -> Result<Optio
     String::from_utf8(repository.out(&["cat-file", "blob", id])?).map(Some).map_err(|_| format!("{name} is not text"))
 }
 
-/// What counts: the file with the lines that were approved.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What counts for a run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rules {
     pub asks: BTreeSet<Ask>,
     /// The secrets that no job gets the value of, with the hosts that each may go to.
     pub stand_ins: BTreeMap<String, Vec<String>>,
     /// The lines of the file that nobody has approved: they do nothing.
-    pub waiting: Vec<Ask>,
-    /// The secrets that have a stand-in although the file does not close them: their line waits, or a line that was approved once is gone.
+    pub waiting: BTreeSet<Ask>,
+    /// The secrets that have a stand-in although the file does not close them: their line waits, or a file that was approved once named them.
     pub unspoken: BTreeSet<String>,
-    /// The secrets that hold a key of `pages.deploy`, in this file or in a line that was approved once: azci signs with them, and no job gets one.
+    /// The secrets that hold a key of `pages.deploy`, in this file or in one that was approved once: azci signs with them, and no job gets one.
     pub keys: BTreeSet<String>,
     /// Without an azci.json: the hosts that the workflows of the run name (`azci_derive.rs`). No secret goes to one of them.
     pub derived: BTreeSet<String>,
 }
 
 impl Rules {
-    /// `approved` are the lines that the owner of this machine has approved for the repository, now and before. A secret that a line was approved for
-    /// stays out of the job when a later commit no longer speaks of it.
-    pub fn of(file: Option<&File>, approved: &BTreeSet<String>) -> Rules {
+    /// The rules of a run whose files have this azci.json, of which `met` counts.
+    pub fn of(file: Option<&File>, met: Met, once: &Once) -> Rules {
         let nothing = File::default();
         let file = file.unwrap_or(&nothing);
-        let (asks, waiting): (BTreeSet<Ask>, BTreeSet<Ask>) = file.asks.iter().cloned().partition(|ask| approved.contains(&ask.to_string()));
-        let waiting: Vec<Ask> = waiting.into_iter().collect();
-        let mut stand_ins: BTreeMap<String, Vec<String>> = file.stand_ins.iter().map(|name| (name.clone(), Vec::new())).collect();
-        for line in approved {
-            let sent = line.strip_prefix("send the secret ").and_then(|rest| rest.split_once(" to "));
-            let given = line.strip_prefix("give the job the value of the secret ").and_then(|rest| rest.split_once("; "));
-            if let Some((name, _)) = sent.or(given) {
-                stand_ins.entry(name.to_string()).or_default();
-            }
-        }
-        let signed = approved.iter().filter_map(|line| line.strip_prefix("publish the pages to ")?.split_once(", signed with ")?.1.split(',').next());
-        let named = file.asks.iter().filter_map(|ask| if let Ask::Deploy(to) = ask { Some(to.secret.as_str()) } else { None });
-        let keys: BTreeSet<String> = signed.chain(named).map(str::to_string).collect();
+        let Met { counts: asks, waiting } = met;
+        let mut stand_ins: BTreeMap<String, Vec<String>> = file.stand_ins.iter().chain(&once.secrets).map(|name| (name.clone(), Vec::new())).collect();
+        let named = file.asks.iter().filter_map(|ask| if let Ask::Deploy(to) = ask { Some(&to.secret) } else { None });
+        let keys: BTreeSet<String> = once.keys.iter().chain(named).cloned().collect();
         for ask in &waiting {
             if let Ask::InJob(name) = ask {
                 stand_ins.entry(name.clone()).or_default();
@@ -602,14 +789,33 @@ impl Rules {
         for ask in &asks {
             match ask {
                 Ask::MayGo { secret, host } => stand_ins.entry(secret.clone()).or_default().push(host.clone()),
-                Ask::InJob(name) => {
-                    stand_ins.remove(name);
-                }
+                Ask::InJob(name) => drop(stand_ins.remove(name)),
                 _ => {}
             }
         }
         let unspoken = stand_ins.iter().filter(|(name, hosts)| hosts.is_empty() && (!file.stand_ins.contains(*name) || waiting.iter().any(|ask| matches!(ask, Ask::MayGo { secret, .. } if secret == *name)))).map(|(name, _)| name.clone()).collect();
         Rules { asks, stand_ins, waiting, unspoken, keys, derived: BTreeSet::new() }
+    }
+
+    /// For a run that gets these secrets and no other: nothing is sent, signed or taken from a store with another one, and azci answers for GitHub.
+    pub fn with_secrets_only(&mut self, given: &BTreeSet<String>) {
+        self.asks.retain(|ask| match ask {
+            Ask::MayGo { secret, .. } | Ask::From { secret, .. } | Ask::InJob(secret) => given.contains(secret),
+            Ask::Deploy(to) => given.contains(&to.secret),
+            Ask::Github(Answer::GitHub) => given.contains(crate::action_context::TOKEN),
+            Ask::Github(Answer::Local) | Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => true,
+        });
+        self.stand_ins.iter_mut().filter(|(name, _)| !given.contains(*name)).for_each(|(_, hosts)| hosts.clear());
+    }
+
+    /// The branches whose commits get secrets besides the main one.
+    pub fn branches(&self) -> Vec<String> {
+        self.asks.iter().filter_map(|ask| if let Ask::Branch(name) = ask { Some(name.clone()) } else { None }).collect()
+    }
+
+    /// What a native job may take, when the owner agreed to more than the little that every one gets.
+    pub fn limits(&self) -> Option<Limits> {
+        self.asks.iter().find_map(|ask| if let Ask::Native(limits) = ask { Some(*limits) } else { None })
     }
 
     /// Whether a job that holds no secret reaches this host.
@@ -655,4 +861,4 @@ impl Rules {
 
 #[cfg(test)]
 #[path = "azci_json_test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -29,6 +29,7 @@
 //! `ci_net` (the members a workflow run spreads over), `exec` (the runner
 //! behind a seam), `serve` (the serving machine), `client` (this machine's side), `cli` (the words), `limits` (every cap).
 
+pub mod approved;
 pub mod blobs;
 pub mod ci_net;
 pub mod cli;

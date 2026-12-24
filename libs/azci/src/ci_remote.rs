@@ -24,6 +24,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
+    azci_approve::Sent,
     ci_ask::{self, Answer, Ask, Ended, Need},
     ci_cache,
     ci_ref::{self, RunRef},
@@ -293,6 +294,8 @@ pub struct Away {
     pub tools: Rc<RefCell<BTreeMap<Vec<String>, Vec<Used>>>>,
     pub secrets: ci_secrets::Held,
     pub judge: Rc<Judge>,
+    /// What this machine says of the repository.
+    pub sent: Rc<Sent>,
 }
 
 /// `GITHUB_SHA`, `GITHUB_REF` and the others of this checkout, for the machines that have no history of it.
@@ -348,6 +351,7 @@ impl Away {
             variables: self.variables.clone(),
             needs,
             secrets: self.secrets.names_for(entry),
+            sent: Sent::clone(&self.sent),
         };
         Ok((ask, Parts { src: self.snapshot.src(), index: self.snapshot.index(), given }))
     }

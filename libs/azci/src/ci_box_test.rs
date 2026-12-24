@@ -211,7 +211,7 @@ fn a_cancel_and_a_sender_that_is_gone_stop_the_job_and_all_it_started() {
 fn the_secrets_reach_azci_job_over_its_input_and_are_in_no_file() {
     let store = store_in("secret");
     let job = made(&store);
-    let exe = program(&store, &format!("case \"$*\" in *--secrets-stdin*) ;; *) exit 9;; esac; got=$(tr '\\0' ' '); [ \"$got\" = 'TOKEN hush-hush ' ] || exit 8; {}", good()));
+    let exe = program(&store, &format!("case \"$*\" in *--from-run*) ;; *) exit 9;; esac; got=$(tr '\\0' ' '); [ \"$got\" = 'TOKEN hush-hush ' ] || exit 8; {}", good()));
     supervise_with(&store, &job, &exe, b"TOKEN\0hush-hush\0", LEASE).unwrap();
     assert_eq!(job.state().status, Status::Passed, "{}", job.log_tail(20));
     let mut folders = vec![job.dir.clone()];

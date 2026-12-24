@@ -28,7 +28,10 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    apt, check, ci_files,
+    approval::{Hosts, Loaded, Withheld},
+    apt,
+    azci_approve::{Files, Sent},
+    check, ci_files,
     ci_ref::{self, RunRef},
     ci_remote::{self, Away, Snapshot},
     event::Event,
@@ -61,6 +64,8 @@ const MOST_CONTROL_BYTES: u64 = 64;
 const MOST_LINE_BYTES: u64 = 4096;
 const LAST_LINES: usize = 64;
 const MOST_CACHE_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The most bytes that a question to another machine has for the approved lines of azci.json. The whole question may have 64 KB.
+const MOST_SENT: usize = 40 << 10;
 /// How long the driver sleeps when no job has changed its state.
 const PAUSE: Duration = Duration::from_millis(500);
 
@@ -1180,8 +1185,6 @@ pub struct JobLine<'a> {
     /// The jobs it waited for, all of them: they ran in this run, so nothing of them is assumed.
     pub ran: &'a [String],
     pub bust: &'a [String],
-    /// The secrets of the job come over the standard input.
-    pub secrets: bool,
     /// The commit that the job runs at on this machine itself, with `--native`.
     pub native_at: Option<&'a str>,
 }
@@ -1208,9 +1211,8 @@ impl JobLine<'_> {
         if !self.bust.is_empty() {
             out.push(format!("--bust-cache={}", self.bust.join(",")).into());
         }
-        if self.secrets {
-            out.push("--secrets-stdin".into());
-        }
+        // the rules of azci.json and the secrets come over the standard input
+        out.push("--from-run".into());
         if let Some(sha) = self.native_at {
             out.extend(["--native".into(), "--at".into(), sha.into()]);
         }
@@ -1237,6 +1239,10 @@ pub struct Spawner {
     pub store: Option<Store>,
     /// The secrets of the run: a job gets the ones it reads.
     pub secrets: ci_secrets::Held,
+    /// What counts of azci.json, worked out before the first job: each job gets it from here and none reads it again.
+    pub loaded: Rc<Loaded>,
+    /// The secrets that a job reads and does not get, by the id of the job.
+    pub withheld: BTreeMap<String, Vec<Withheld>>,
     /// The file with the inputs of the dispatch.
     pub inputs: Option<PathBuf>,
     /// The commit of a run with `--native`: its jobs run on this machine itself.
@@ -1382,10 +1388,11 @@ impl Launcher for Spawner {
         let code = self.dir.join(format!("{name}.code"));
         let _ = fs::remove_file(&code);
         note_place(&self.dir, &entry.id, HERE)?;
-        let secrets = self.secrets.pack_for(entry);
+        let own = Loaded { withheld: self.withheld.get(&entry.id).cloned().unwrap_or_default(), ..Loaded::clone(&self.loaded) };
+        let handed = own.with_secrets(&self.secrets.pack_for(entry))?;
         let ran: Vec<String> = needed.iter().map(|need| name_in_file(entry, need).to_string()).collect();
         let given: Vec<(String, PathBuf)> = ran.iter().cloned().zip(needed.iter().map(|need| self.art(need))).filter(|(_, dir)| dir.is_dir()).collect();
-        let line = JobLine { file: &entry.file, key: &entry.key, id: &entry.cell, art: &art, no_cache: self.no_cache, tools: &entry.tools, files: &[], given: &given, ran: &ran, bust: &self.bust, secrets: !secrets.is_empty(), native_at: self.native_at.as_deref() };
+        let line = JobLine { file: &entry.file, key: &entry.key, id: &entry.cell, art: &art, no_cache: self.no_cache, tools: &entry.tools, files: &[], given: &given, ran: &ran, bust: &self.bust, native_at: self.native_at.as_deref() };
         let mut command = own_lane::program(&self.exe, self.native_at.is_some());
         command.args(line.arguments());
         if let Some(event) = &self.event {
@@ -1409,7 +1416,7 @@ impl Launcher for Spawner {
             .env("AZCI_CI_CODE_FILE", &code)
             .env(crate::stats::READY_VARIABLE, crate::stats::ready_text(&self.dir, &needed.iter().map(|need| self.dir.join(format!("{}.json", slug(need)))).collect::<Vec<_>>()))
             .current_dir(&self.root)
-            .stdin(if secrets.is_empty() { Stdio::null() } else { Stdio::piped() })
+            .stdin(Stdio::piped())
             .stdout(Stdio::from(report))
             .stderr(Stdio::from(log));
         // a group of its own: Ctrl-C in this terminal does not stop the jobs that run
@@ -1417,8 +1424,8 @@ impl Launcher for Spawner {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
         if let Some(mut stdin) = child.stdin.take() {
-            // `azci job` reads them before anything else; one that ended at once says why in its log
-            let _ = std::io::Write::write_all(&mut stdin, &secrets);
+            // drop: `azci job` reads it before anything else and refuses a part of it; one that ended at once says why in its log
+            let _ = std::io::Write::write_all(&mut stdin, &handed);
         }
         let _ = crate::private::write(&self.dir.join(format!("{name}.pid")), child.id().to_string());
         Ok(Box::new(Child1 { child, began: Instant::now(), report: self.dir.join(format!("{name}.json")), log: self.dir.join(format!("{name}.log")), code, art, store: self.store.clone(), dir: self.dir.clone(), id: entry.id.clone() }))
@@ -1910,32 +1917,52 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
     let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at) || foreign();
-    let mut opened = crate::azci_approve::load(&store.root, root, pull.then_some(at))?;
+    // the commit of the files that run, before a job can make another one
+    let head = own_lane::head_of(root);
+    let changed = own_lane::changed_files(root);
+    let agent = crate::agent::strict_caller().is_agent();
+    // a workflow that the commit does not have like this is one of somebody else, whatever the files beside it are
+    let has_flows = |sha: &str| files.iter().all(|file| own_lane::is_of_commit(root, &read_from(root, file, options, word), sha));
+    let files_are = match (&head, &changed) {
+        // an agent can still write to the files of a folder after this look at them; nobody writes to those of `--ref`
+        (Ok(sha), Ok(0)) if (options.reference.is_some() || native.is_some() || !agent) && has_flows(sha) => Files::Of(sha.clone()),
+        _ => Files::Other,
+    };
+    let (mut opened, stands) = crate::azci_approve::for_run(&store.root, root, pull.then_some(at), &files_are)?;
+    // a person who names a secret on the command line gives it to this run, whatever branch it is
+    let by_person = !agent && std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let is_free = stands.gives_secrets() || by_person;
+    let site_key = opened.rules.deploy().map(|to| to.secret.clone()).filter(|_| !pull && options.pages_to.is_none());
+    let from_names: Vec<String> = if pull { Vec::new() } else { opened.rules.from_stores().into_iter().map(|(name, ..)| name).collect() };
+    let given = crate::azci_approve::give(&mut opened, &stands, &options.wanted.names, by_person, &from_names);
+    let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     let own_door = native.is_some() && crate::door_guest::native_has_one();
     if native.is_none() && !doors {
         eprintln!("AzCI: the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet");
     } else if native.is_some() && !own_door {
         eprintln!("AzCI: the jobs have no network: azci has no door for native jobs on this machine (a proxy is set in its variables, or the roots that it trusts are not found)");
-    } else if opened.file.is_none() {
+    } else if opened.takes_derived() {
         let read: Vec<PathBuf> = files.iter().map(|file| read_from(root, file, options, word)).collect();
         let derived = crate::azci_derive::of_run(&store.root, root, &read, pull.then_some(at));
         derived.told().for_each(|line| eprintln!("AzCI: {}", plain(line)));
-        opened.rules.derived = derived.hosts;
+        (opened.rules.derived, opened.hosts) = (derived.hosts, Hosts::Read);
     }
     // with the token of the user the calls go to GitHub, and a script writes there only when azci.json says so
-    let answers = (doors || own_door) && (!options.wanted.names.iter().any(|name| name == crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
+    let answers = (doors || own_door) && (!given.contains(crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
     let has_gh = if native.is_some() { own_lane::folder_of("gh").is_some() } else { catalogue.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built) };
     let listing = listing.answering(answers, has_gh);
-    // nobody knows who wrote a pull request: it gets the secrets that the command line names and no other
+    // nobody knows who wrote a pull request: it gets the secrets that a person names on the command line and no other
     let from_stores = if pull { Vec::new() } else { opened.rules.from_stores() };
     // `--pages-to` of this one run counts more than what azci.json says for all
+    let pages_to = options.pages_to.as_deref().filter(|_| is_free);
+    if options.pages_to.is_some() && pages_to.is_none() {
+        left.push(Left { number: None, step: "--pages-to".to_string(), cause: Cause::NoDeployStep, what: format!("the pages stay here: {stands}"), agreed: end::Agreed::No });
+        eprintln!("AzCI: the pages stay here: {stands}");
+    }
     let site = if pull || options.pages_to.is_some() { None } else { opened.rules.deploy().cloned() };
-    let listing = listing.with_pages(options.pages_to.is_some() || site.is_some());
-    // the commit of the files that run, before a job can make another one
-    let head = own_lane::head_of(root);
+    let listing = listing.with_pages(pages_to.is_some() || site.is_some());
     let started_at = native.clone().or_else(|| head.clone().ok()).or_else(|| crate::github::Facts::of(root).field("sha").map(str::to_string));
-    let changed = own_lane::changed_files(root);
     // the workflow that makes the pages
     let mut uploads: Option<String> = None;
     let mut entries: Vec<Entry> = Vec::new();
@@ -1957,7 +1984,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         }
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
-            let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
+            let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || given.contains(&d.what));
             !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
         });
         without_what_stays_out(&workflow, &mut report, &listing);
@@ -1994,7 +2021,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     if entries.len() > MOST_JOBS {
         return Err(format!("{} jobs: at most {MOST_JOBS} are run at once", entries.len()));
     }
-    let pages = options.pages_to.as_deref().map(|text| ci_pages::Target::parse(text, options.pages_percent)).transpose()?;
+    let pages = pages_to.map(|text| ci_pages::Target::parse(text, options.pages_percent)).transpose()?;
     if pages.is_some() {
         ci_pages::check(&entries)?;
     }
@@ -2028,15 +2055,32 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         here: "here".to_string(),
         at_start,
     };
+    let mut withheld: BTreeMap<String, Vec<Withheld>> = BTreeMap::new();
     for entry in &mut entries {
+        let lost: Vec<Withheld> = opened.withheld.iter().filter(|one| native.is_none() && entry.secrets.contains(&one.secret)).cloned().collect();
+        lost.iter().for_each(|one| eprintln!("AzCI: {}: {}", entry.id, plain(&one.to_string())));
+        if !lost.is_empty() {
+            withheld.insert(entry.id.clone(), lost);
+        }
         // azci signs the pages itself: no job gets the key
-        entry.secrets.retain(|name| native.is_none() && !opened.rules.keys.contains(name) && (options.wanted.names.contains(name) || from_stores.iter().any(|(there, ..)| there == name)));
+        entry.secrets.retain(|name| native.is_none() && !opened.rules.keys.contains(name) && given.contains(name));
     }
+    let sent = Sent {
+        repository: opened.repository.clone(),
+        commit: head.clone().unwrap_or_default(),
+        file: crate::azci_json::text_of(root)?.as_deref().map(crate::azci_json::digest_of),
+        known: opened.known,
+        asks: opened.rules.asks.clone(),
+        by_person: if by_person { wanted.names.iter().cloned().collect() } else { Default::default() },
+    };
+    let needs_a_look = !sent.asks.is_empty() || !given.is_empty();
     // what another machine does not know
     let here = if !options.inputs.is_empty() {
         Some("the run has inputs, and they are on the machine that starts it")
-    } else if opened.file.is_some() {
-        Some("its azci.json is approved on the machine that starts the run")
+    } else if needs_a_look && Path::new(&sent.repository).is_absolute() {
+        Some("another machine cannot fetch the repository: it has no address")
+    } else if json!(sent).to_string().len() > MOST_SENT {
+        Some("its azci.json is too long for another machine")
     } else if pull {
         Some("the branch that the change goes to says its hosts, and it is on the machine that starts the run")
     } else {
@@ -2076,9 +2120,6 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         return Ok(0);
     }
     let Some(run) = run else { return Err("a run has no code".to_string()) };
-    if opened.file.is_none() {
-        crate::azci_derive::keep(dir, &opened.rules.derived)?;
-    }
     let began = Instant::now();
     let began_s = crate::clock::now_s();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -2093,6 +2134,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         jobserver: None,
         store: Some(store.clone()),
         secrets: ci_secrets::Held::default(),
+        loaded: Rc::new(Loaded { withheld: Vec::new(), ..opened.clone() }),
+        withheld: withheld.clone(),
         inputs: None,
         native_at: native,
         judge: Rc::default(),
@@ -2123,10 +2166,15 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     });
     crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids, more);
     // the values of the secrets, once for this machine and for each member: a member gets only what it may see
+    let makes_pages = uploads.is_some();
     if let Some(file) = uploads.filter(|_| site.is_some() && !entries.iter().any(|entry| entry.pages.is_some())) {
         let pages = Left { number: None, step: file, cause: Cause::NoDeployStep, what: "the pages stay here: no job of this run has actions/deploy-pages".to_string(), agreed: end::Agreed::No };
         eprintln!("AzCI: {}", pages.told());
         left.push(pages);
+    }
+    if let Some(one) = opened.withheld.iter().find(|one| makes_pages && Some(&one.secret) == site_key.as_ref()) {
+        eprintln!("AzCI: the pages stay here: {}", plain(&one.to_string()));
+        left.push(Left { number: None, step: "pages.deploy".to_string(), cause: Cause::NoDeployStep, what: format!("the pages stay here: {one}"), agreed: end::Agreed::No });
     }
     let site = site.filter(|_| entries.iter().any(|entry| entry.pages.is_some()));
     // how the pages are served stands in the commit, not in what a job made: read before the jobs start
@@ -2148,16 +2196,16 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     }
     // read apart from the secrets of the jobs: they run without it
     let key = site.as_ref().map(|site| {
-        let from: Vec<_> = from_stores.iter().filter(|(name, ..)| *name == site.secret && !options.wanted.names.contains(name)).cloned().collect();
-        let names: Vec<String> = options.wanted.names.iter().filter(|name| **name == site.secret).cloned().collect();
-        let store = options.wanted.store.clone().filter(|_| !names.is_empty());
-        let wanted = crate::secrets::Wanted { names, store, read_by_tools: Vec::new(), ..options.wanted.clone() };
+        let from: Vec<_> = from_stores.iter().filter(|(name, ..)| *name == site.secret && !wanted.names.contains(name)).cloned().collect();
+        let names: Vec<String> = wanted.names.iter().filter(|name| **name == site.secret).cloned().collect();
+        let store = wanted.store.clone().filter(|_| !names.is_empty());
+        let wanted = crate::secrets::Wanted { names, store, read_by_tools: Vec::new(), ..wanted.clone() };
         let got = crate::secrets::for_run_from(&wanted, &from, &[]).and_then(|all| all.into_iter().next().unwrap_or_else(|| Ok(Default::default())));
         ci_secrets::Held::of(got).value(&site.secret)
     });
     let from_read: Vec<_> = from_stores.into_iter().filter(|(name, ..)| entries.iter().any(|entry| entry.secrets.contains(name))).collect();
     let machines: Vec<String> = mesh.members().iter().map(|m| m.name.clone()).collect();
-    let held: Vec<ci_secrets::Held> = crate::secrets::for_run_from(&options.wanted, &from_read, &machines)?
+    let held: Vec<ci_secrets::Held> = crate::secrets::for_run_from(&wanted, &from_read, &machines)?
         .into_iter()
         .zip(std::iter::once("here").chain(machines.iter().map(String::as_str)))
         .map(|(got, name)| {
@@ -2177,6 +2225,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     spawner.secrets = held.next().unwrap_or_default();
     let snapshot = if mesh.members().is_empty() { None } else { Some(Rc::new(Snapshot::new(root, dir, options.reference.is_some())?)) };
     let (attempts, tools) = (Rc::default(), Rc::default());
+    let sent = Rc::new(sent);
     let mut away: Vec<Away> = snapshot
         .iter()
         .flat_map(|snapshot| mesh.members().iter().map(move |member| (snapshot, member)))
@@ -2193,6 +2242,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             tools: Rc::clone(&tools),
             secrets: held.next().unwrap_or_default(),
             judge: Rc::clone(&spawner.judge),
+            sent: Rc::clone(&sent),
         })
         .collect();
     let mut nodes: Vec<Node> = Vec::new();
@@ -2261,6 +2311,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     // the hosts that the doors of the jobs have refused, each with the line that opens it
     let refused = crate::door_log::refused(&store.root, &run.to_string(), began_s.saturating_mul(1000));
     let closed: Vec<_> = refused.into_iter().filter(|one| crate::azci_json::is_host(&one.host)).collect();
+    document["withheld"] = withheld.iter().flat_map(|(job, list)| list.iter().map(move |one| json!({"job": job, "secret": one.secret, "stands": one.stands}))).collect();
+    document["shut"] = json!(opened.shut);
     document["closed"] = closed.iter().map(|one| json!({"host": one.host, "job": one.job, "step": one.step, "label": one.label})).collect();
     let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     // `azci watch`, `azci status` and the watcher read the summary: a run without one is no green run

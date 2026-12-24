@@ -60,6 +60,68 @@ fn a_repository_on_a_server_has_the_switch_for_its_results() {
     assert!(!has(&m, ids[0]) && has(&m, ids[1]));
 }
 
+/// A repository that nobody has added, with this azci.json on its main branch.
+fn proposal(azci: &str) -> Proposal {
+    Proposal::first("github.com/alice/shop", Holds::Network, "main", &"a".repeat(40), Some(azci)).expect("an azci.json")
+}
+
+#[test]
+fn what_the_main_branch_opens_is_on_a_card_and_allow_is_the_button_of_the_page() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("ci-jobs");
+    let ids = ["workspace-ci-allow", "workspace-ci-allow-lines", "workspace-ci-allow-button"];
+    assert!(!ids.iter().any(|id| has(&m, id)));
+    m.ws.ci_ui.approving = Approving::Waits(Box::new(proposal(r#"{"version": 1, "network": {"allow": ["ziglang.org"]}}"#)));
+    assert!(ids.iter().all(|id| has(&m, id)) && has(&m, "workspace-ci-run"), "a run goes on with the lines of before");
+    m.ws.ci_ui.allowing = Allowing::Failed("the machine does not answer".to_string());
+    assert!(has(&m, "workspace-ci-allow-failed") && has(&m, "workspace-ci-allow-button"));
+    m.ws.ci_ui.approving = Approving::NotKnown("no way to the server".to_string());
+    assert!(has(&m, "workspace-ci-allow-not-known") && !has(&m, "workspace-ci-allow"));
+}
+
+#[test]
+fn the_question_names_the_one_new_host() {
+    let _words = crate::l10n::in_english();
+    let first = proposal(r#"{"version": 1, "network": {"allow": ["ziglang.org"]}}"#);
+    assert_eq!(question(&first), "Allow this repository?");
+    let mut later = first.clone();
+    later.was = Some(azci::workflows_view::Approval::of("github.com/alice/shop", "main", &"b".repeat(40), None).expect("an approval"));
+    assert_eq!(question(&later).replace(['\u{2068}', '\u{2069}'], ""), "Allow ziglang.org?");
+    let mut two = later.clone();
+    two.freed.insert("NPM_TOKEN".to_string());
+    assert!(question(&two).contains('2'));
+}
+
+#[test]
+fn every_line_that_opens_something_has_words() {
+    let _words = crate::l10n::in_english();
+    let text = r#"{
+        "version": 1,
+        "network": {
+            "default": "allow",
+            "allow": ["ziglang.org", {"host": "old.example.com", "tls": "classical"}],
+            "redirects": {"downloads.example.com": "https://my-worker.example.com/files"},
+            "github": "github"
+        },
+        "secrets": {
+            "from": {"NPM_TOKEN": {"vault": "team", "path": "NPM_TOKEN"}},
+            "may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]},
+            "in_job": ["GPG_KEY"],
+            "branches": ["release/*"]
+        },
+        "pages": {"deploy": {"site": "docs.example.com", "auth": {"secret": "AZPAGES_KEY"}, "as": "ask"}},
+        "native": {"cpus": 6, "memory": 7},
+        "pass_without": [{"step": "Publish to npm"}],
+        "commit_status": true
+    }"#;
+    let proposal = proposal(text);
+    assert!(proposal.new.len() >= 10, "{:?}", proposal.new);
+    for ask in &proposal.new {
+        let words = say(&ask_words(ask));
+        assert!(!words.is_empty() && !words.contains("azworkspace-") && !words.contains('$'), "{ask:?}: {words}");
+    }
+}
+
 #[test]
 fn every_reason_has_words() {
     let _words = crate::l10n::in_english();

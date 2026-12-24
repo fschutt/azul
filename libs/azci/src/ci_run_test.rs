@@ -1061,7 +1061,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default(), loaded: Rc::default(), withheld: BTreeMap::new() };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -1087,7 +1087,7 @@ fn a_job_is_started_as_azci_job_with_its_cell_its_tools_and_what_it_needs() {
     assert_eq!(done.job, Some(c(99)), "the code of the job is what it wrote to its code file");
     let art = run.join("art").join(slug("test[linux]"));
     assert!(art.is_dir(), "the folder for what the job uploads is made before it starts");
-    let want = format!("job /w/rust.yml test --cell test[linux] --json --collect {} --tool jq --tool curl --assume build={} --ran build --ran unseen", art.display(), run.join("art/build").display());
+    let want = format!("job /w/rust.yml test --cell test[linux] --json --collect {} --tool jq --tool curl --assume build={} --ran build --ran unseen --from-run", art.display(), run.join("art/build").display());
     assert_eq!(args, want, "a need that left no folder is not given");
     assert_eq!(fs::read_to_string(run.join(format!("{}.log", slug("test[linux]")))).unwrap().trim(), "tools: this run uses jq\na line of the log");
     assert!(fs::read_to_string(run.join(format!("{}.json", slug("test[linux]")))).unwrap().contains("\"passed\""));
@@ -1333,7 +1333,7 @@ fn a_job_that_asks_for_the_branch_in_another_way_starts_for_no_other_branch() {
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default(), loaded: Rc::default(), withheld: BTreeMap::new() };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }
@@ -1429,7 +1429,7 @@ fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default(), loaded: Rc::default(), withheld: BTreeMap::new() };
     let mut running = Vec::new();
     for id in ["Build (linux, x64)", "Build (linux_x64)"] {
         let mut job = entry(id, &[]);

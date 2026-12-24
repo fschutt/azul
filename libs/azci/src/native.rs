@@ -17,7 +17,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{job::Store, native_linux, native_setup, split::Outcome};
+use crate::{
+    azci_approve::{Added, Yes},
+    job::Store,
+    native_linux, native_setup,
+    split::Outcome,
+};
 
 /// The one runner type there is.
 const MACOS: &str = "macos";
@@ -165,6 +170,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
         ["setup", rest @ ..] => native_setup::command(store, rest)?,
         [verb @ ("allow" | "forbid"), "repo", name, rest @ ..] if rest.is_empty() || (*verb == "allow" && *rest == ["--yes"]) => {
             let repo = native_linux::valid_repo(name)?;
+            // in a checkout of it, what its azci.json opens is approved with it
+            let checkout = crate::runner::checkout_root().ok().filter(|root| *verb == "allow" && crate::azci_approve::name_of(root).is_ok_and(|name| name == format!("github.com/{repo}")));
             if *verb == "allow" && rest.is_empty() {
                 allow_repo(&repo, std::io::IsTerminal::is_terminal(&std::io::stdin()), &mut yes_on_terminal)?;
             }
@@ -175,6 +182,15 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             list.repos.retain(|known| *known != repo);
             if *verb == "allow" {
                 list.repos.push(repo.clone());
+            }
+            if let Some(root) = checkout {
+                let mut ask = crate::secrets::ask_on_the_terminal;
+                let yes = if rest.is_empty() { Yes::Asked(&mut ask) } else { Yes::Said };
+                match crate::azci_approve::add(store, &root, yes) {
+                    Added::Approved => {}
+                    Added::Refused => return Err("nothing was changed".to_string()),
+                    Added::Waits(why) => crate::say(&format!("not approved: {why}")),
+                }
             }
             native_linux::write(&store.root, &list)?;
             crate::say(&if *verb == "allow" {

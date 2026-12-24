@@ -54,10 +54,6 @@ fn a_run_opens_what_its_files_and_the_lock_files_name() {
     git(&work, &["checkout", "-q", "change"]);
     let one = of_run(&store, &work, &[work.join(".github/workflows/new.yml")], None);
     assert!(one.hosts.contains("new.example.net") && !one.hosts.contains("evil.example.net"));
-    // the jobs of a run take what the run has read
-    keep(&store, &derived.hosts).unwrap();
-    assert_eq!(kept(&store), Some(derived.hosts));
-    assert_eq!(kept(&work), None);
 }
 
 #[test]

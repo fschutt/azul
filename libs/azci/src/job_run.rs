@@ -2732,14 +2732,6 @@ fn run_with_step_cache(
     Ok(report)
 }
 
-/// The steps that a job passes without, as azci.json says. A machine that got the job from another one does not know what was approved there: the
-/// one that sent it judges again.
-fn agreed_steps(store: &Store, root: &Path, facts: &crate::github::Facts, file: &str, job: &str) -> Result<Vec<String>, String> {
-    let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
-    let pull = crate::ci_run::is_pull(Some(facts.event_name()), at.as_ref());
-    Ok(crate::azci_approve::load(&store.root, root, pull.then_some(at.as_ref()))?.rules.passes_without(file, job))
-}
-
 /// `azci job <file.yml> <job> [options]`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut file, mut job_name, mut cell) = (None, None, None);
@@ -2757,6 +2749,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut tool_files: Vec<tool_use::Used> = Vec::new();
     let mut busted: Vec<String> = Vec::new();
     let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
+    let mut of_the_run: Option<crate::approval::Loaded> = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -2793,9 +2786,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             "--forge" => forge = Some(it.next().ok_or(USAGE)?.clone()),
             "--allow-public" => allow_public = true,
-            // what a run hands to the job: the packed secrets on the standard input, read before anything else starts
-            "--secrets-stdin" => {
-                std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), crate::secrets::LARGEST_PACK as u64), &mut secrets).map_err(|e| format!("reading the job's secrets: {e}"))?;
+            // what a run hands to the job: the rules and the packed secrets on the standard input, read before anything else starts
+            "--from-run" => {
+                let (rules, packed) = crate::approval::Loaded::read(&crate::ci_box::handed()?)?;
+                (of_the_run, secrets) = (Some(rules), packed);
             }
             "--keep-going" => {
                 options.keep_going = true;
@@ -2861,8 +2855,17 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let mut secret_names: Vec<String> = crate::secrets::unpack(&secrets)?.into_keys().collect();
     if !secrets.is_empty() && (native || forge.is_some()) {
-        return Err("--secrets-stdin is for a job in the WASM lane".to_string());
+        return Err("a native job gets no secrets".to_string());
     }
+    // a job that a person starts by itself has no run that worked the rules out
+    let loaded = match of_the_run {
+        Some(loaded) => loaded,
+        None => {
+            let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
+            let pull = crate::ci_run::is_pull(Some(options.facts.event_name()), at.as_ref());
+            crate::azci_approve::load(&store.root, &root, pull.then_some(at.as_ref()))?
+        }
+    };
     // the door of the job is there before the workflow is read: the job has a token for GitHub by it
     let mut keeper = None;
     let native_door = own_at.is_some() && crate::door_guest::native_has_one();
@@ -2870,7 +2873,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
         let opening = crate::door_guest::Opening { store, root: &root, clone: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
-        match crate::door_guest::Keeper::open(&opening, &secrets) {
+        match crate::door_guest::Keeper::open(&opening, loaded.clone(), &secrets) {
             Ok((opened, packed, names)) => {
                 opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));
                 (keeper, secrets, secret_names) = (Some(opened), packed, names);
@@ -2926,7 +2929,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let found = workaround::scan(&workflow, &set, &facts);
     let uploads = ready::uploads(&workflow);
     if sender.is_none() {
-        options.pass_without = agreed_steps(store, &root, &options.facts, &file, &job_name)?;
+        // the machine that sends a job judges it again
+        options.pass_without = loaded.rules.passes_without(&file, &job_name);
     }
     // a place that cannot be used is said before the first step runs
     let hidden = crate::hidden_in(std::slice::from_ref(&secrets));
@@ -2945,7 +2949,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref())?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), loaded.rules.limits())?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());

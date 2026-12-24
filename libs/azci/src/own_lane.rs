@@ -407,6 +407,20 @@ pub fn changed_files(checkout: &Path) -> Result<usize, git::Trouble> {
     git::out_in(checkout, &["status", "--porcelain", "-z", "--untracked-files=no", git::NOT_IN_SUBMODULES]).map(|out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
 }
 
+/// Whether a file lies in the checkout and says the same as the commit has at its place. The ends of its lines may be those of Windows.
+pub fn is_of_commit(checkout: &Path, file: &Path, sha: &str) -> bool {
+    const MOST: u64 = 4 << 20;
+    let whole = |path: &Path| fs::canonicalize(path).ok();
+    let (Some(top), Some(at)) = (whole(checkout), whole(file)) else { return false };
+    let Ok(inside) = at.strip_prefix(&top) else { return false };
+    let Some(name) = inside.components().map(|part| part.as_os_str().to_str()).collect::<Option<Vec<_>>>() else { return false };
+    let unix = |text: String| text.replace("\r\n", "\n");
+    match (crate::fsio::read_text_capped(&at, MOST), crate::azci_json::blob_at(checkout, sha, &name.join("/"), MOST)) {
+        (Ok(here), Ok(Some(there))) => unix(here) == unix(there),
+        _ => false,
+    }
+}
+
 impl Place {
     /// Puts the checkout on the branch of the run, as the checkout of GitHub does: a plain `git push` goes there.
     pub fn on_branch(&self, branch: &str, sha: &str) -> Result<(), String> {
@@ -1293,10 +1307,9 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_b
     Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()? })
 }
 
-/// The limits of the line `native` of azci.json, when the owner of this machine has approved it.
+/// The limits of the line `native` of azci.json for a command, as far as they are approved. It is read before the box of the command is there.
 fn approved(store: &Path, of: &Admitted) -> Result<Option<own_limits::Limits>, String> {
-    let loaded = crate::azci_approve::load_of(store, &of.top, &of.common, None)?;
-    Ok(loaded.rules.asks.iter().find_map(|ask| if let crate::azci_json::Ask::Native(limits) = ask { Some(*limits) } else { None }))
+    Ok(crate::azci_approve::load_of(store, &of.top, &of.common, None)?.rules.limits())
 }
 
 /// The branch that origin names as its own, else master or main, whichever is there.
@@ -1311,9 +1324,10 @@ fn of_the_default(clone: &Path, sha: &str) -> bool {
 }
 
 impl Own {
-    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box.
+    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `limits`: what the owner approved for
+    /// the box, as the run has worked it out.
     #[allow(clippy::too_many_arguments)]
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>) -> Result<Own, String> {
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, limits: Option<own_limits::Limits>) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
         let Admitted { repo, top: checkout, .. } = &let_in;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
@@ -1328,7 +1342,7 @@ impl Own {
             if let Some(branch) = branch {
                 place.on_branch(branch, sha)?;
             }
-            let limits = own_limits::Limits::here(approved(&store.root, &let_in)?)?;
+            let limits = own_limits::Limits::here(limits)?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;

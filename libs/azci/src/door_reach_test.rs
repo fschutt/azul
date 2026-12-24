@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
-
 use super::*;
-use crate::shell::{commands, Shell};
+use crate::{
+    azci_json::tests::{rules, unapproved},
+    shell::{commands, Shell},
+};
 
 fn command(text: &str) -> Command {
     commands(text, Shell::Bash).remove(0)
@@ -71,8 +72,7 @@ fn a_push_to_the_repository_of_the_job_is_answered_and_no_other_one() {
 #[test]
 fn what_is_approved_is_open_and_the_rest_is_named() {
     let file = azci_json::read(r#"{"version": 1, "network": {"allow": ["*.example.com"], "redirects": {"old.example": "https://new.example"}}, "secrets": {"may_go_to": {"T": ["registry.npmjs.org"]}}}"#).unwrap();
-    let approved: BTreeSet<String> = file.asks.iter().map(Ask::to_string).collect();
-    let reach = Reach::new(Rules::of(Some(&file), &approved));
+    let reach = Reach::new(rules(&file, Some(&file)));
     for text in ["curl https://a.example.com/x", "curl https://old.example/x", "npm ci", "gh run list", "curl https://api.github.com/x", "curl \"$url\"", "curl https://$HOST/x"] {
         assert!(reach.serves(&command(text)), "{text}");
     }
@@ -80,7 +80,7 @@ fn what_is_approved_is_open_and_the_rest_is_named() {
         assert!(!reach.serves(&command(text)), "{text}");
         assert!(!Reach::none().serves(&command(text)) && !Reach::none().serves(&command("curl https://api.github.com/x")));
     }
-    assert!(!Reach::new(Rules::of(Some(&file), &BTreeSet::new())).serves(&command("npm ci")), "what nobody approved is closed");
+    assert!(!Reach::new(unapproved(Some(&file))).serves(&command("npm ci")), "what nobody approved is closed");
     let pip = command("pip install x");
     assert!(!reach.serves(&pip));
     assert_eq!(reach.closed(&pip), ["pypi.org", "files.pythonhosted.org"]);

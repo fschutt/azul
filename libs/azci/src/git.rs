@@ -827,11 +827,25 @@ impl Repository {
         line(self.command().args(words)).map_err(|trouble| self.told(trouble))
     }
 
+    /// Whether it was cloned without all of its files.
+    pub fn is_partial(&self) -> bool {
+        self.settings.last("extensions", None, "partialclone").is_some() || self.remotes().iter().any(|remote| self.settings.is_on("remote", Some(remote), "promisor") == Some(true))
+    }
+
+    /// Whether it was cloned without its whole history (`--depth`).
+    pub fn is_shallow(&self) -> bool {
+        fs::metadata(self.common.join("shallow")).is_ok_and(|meta| meta.len() > 0)
+    }
+
+    /// Whether it was cloned without the folders of its commits (`--filter=tree:0`).
+    pub fn lacks_folders(&self) -> bool {
+        self.remotes().iter().any(|remote| self.settings.last("remote", Some(remote), "partialclonefilter").is_some_and(|filter| filter.starts_with("tree:")))
+    }
+
     /// A failure of git here: in a clone that lacks files it says so.
     fn told(&self, trouble: Trouble) -> Trouble {
-        let is_partial = self.settings.last("extensions", None, "partialclone").is_some() || self.remotes().iter().any(|remote| self.settings.is_on("remote", Some(remote), "promisor") == Some(true));
         match trouble {
-            Trouble::Ended { word, code: _, said } if is_partial => Trouble::EndedInPartialClone { word, said },
+            Trouble::Ended { word, code: _, said } if self.is_partial() => Trouble::EndedInPartialClone { word, said },
             other => other,
         }
     }

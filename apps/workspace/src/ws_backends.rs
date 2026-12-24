@@ -57,6 +57,8 @@ pub(crate) struct Backends {
     pub(crate) times: Arc<dyn crate::ws_times::TimesBackend>,
     /// Where the check of a workflow takes the list of the tools and the actions of others from.
     pub(crate) ci: Sources,
+    /// The keyring with the owner key of the network, for the approval of a repository. It never asks the person. Without one nothing is approved.
+    pub(crate) ci_keys: Option<Arc<dyn KeyringStore>>,
 }
 
 impl Backends {
@@ -68,7 +70,7 @@ impl Backends {
         let azproxy = || AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone())).with_ssh(ssh.clone());
         Backends {
             pages: Arc::new(AzproxyPages::new(azproxy())),
-            mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()), Some(timer_keyring))),
+            mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()), Some(timer_keyring.clone()))),
             connect: Arc::new(azproxy()),
             databases: Arc::new(AzproxyDatabases::new(azproxy())),
             fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), keyring.clone(), ssh.clone())),
@@ -77,18 +79,19 @@ impl Backends {
             runs: Arc::new(AzciRuns::of_this_computer()),
             times: Arc::new(crate::ws_times::AzciTimes(crate::ws_mesh_real::store_root())),
             ci: Sources::Asked,
+            ci_keys: Some(timer_keyring),
         }
     }
 
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)), ci: Sources::Kept }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)), ci: Sources::Kept, ci_keys: None }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)), ci: Sources::Kept }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)), ci: Sources::Kept, ci_keys: None }
     }
 }
 

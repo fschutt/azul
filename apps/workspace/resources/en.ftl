@@ -5404,6 +5404,46 @@ azworkspace-ci-starting-label = Starting…
 azworkspace-ci-results-label = Show results of new commits at { $host }
 azworkspace-ci-results-not-read = The setting for results cannot be read: { $why }
 azworkspace-ci-results-not-kept = The setting for results was not saved: { $why }
+# What the azci.json of a repository opens, before a person allows it
+azworkspace-ci-allow-first-heading = Allow this repository?
+# $host: a host such as ziglang.org, new in azci.json
+azworkspace-ci-allow-host-heading = Allow { $host }?
+azworkspace-ci-allow-more-heading = { $count ->
+    [one] Allow 1 change?
+   *[other] Allow { $count } changes?
+}
+azworkspace-ci-allow-button = Allow
+azworkspace-ci-allowing-label = Allowing…
+azworkspace-ci-allow-main-label = Main branch: { $name }
+azworkspace-ci-allow-main-was-label = Main branch before: { $name }
+# $commit: the short id of the commit; $name: who made it
+azworkspace-ci-allow-commit-label = azci.json from commit { $commit } by { $name }
+azworkspace-ci-allow-not-asked-label = As fetched last, server not reached: { $why }
+azworkspace-ci-allow-here-label = For this computer
+azworkspace-ci-allow-network-label = For all network machines
+azworkspace-ci-allow-not-installed-label = azci is not installed on this computer
+azworkspace-ci-allow-failed = Not allowed: { $why }
+azworkspace-ci-allow-not-known = azci.json could not be checked: { $why }
+azworkspace-ci-allow-silent = Allowed. Not reached: { $names }
+# The lines of azci.json, one for each thing that jobs may do
+azworkspace-ci-ask-open = Jobs without a secret reach any public host
+azworkspace-ci-ask-host = Reach { $host }
+azworkspace-ci-ask-host-classical = Reach { $host }, also without post-quantum encryption
+azworkspace-ci-ask-redirect = Send calls for { $from } to { $to }
+azworkspace-ci-ask-github-here = Answer calls to GitHub on this computer
+azworkspace-ci-ask-github = Call GitHub with your token
+azworkspace-ci-ask-secret-to = Send the secret { $name } to { $host }
+azworkspace-ci-ask-secret-from = Take the secret { $name } from { $store } ({ $other })
+azworkspace-ci-ask-secret-in-job = Give jobs the secret { $name }, without network
+azworkspace-ci-ask-pages-preview = Publish previews to { $site }, signed with { $name }
+azworkspace-ci-ask-pages-ask = Publish drafts to { $site }, signed with { $name }
+azworkspace-ci-ask-pages-live = Publish live to { $site }, signed with { $name }
+azworkspace-ci-ask-branch = Give secrets to the branch { $name } too
+azworkspace-ci-ask-native = Per job: { $cpus } processors, { $memory } GB memory, { $disk } GB disk, { $minutes } minutes
+azworkspace-ci-ask-results = Show results beside the commits on the server
+azworkspace-ci-ask-without = Pass without the step { $step }
+azworkspace-ci-ask-freed = No longer hold back the secret { $name }
+azworkspace-ci-ask-no-file = Reach the hosts that the workflows name
 azworkspace-ci-no-repository-label = No repository for this file
 azworkspace-ci-not-started = Not started: { $why }
 # $jobs: the names of the jobs that this one waits for

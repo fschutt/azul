@@ -8,11 +8,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Program, Read, Results, Sources, Start, Started, Stop, Switch};
+use azci::workflows_view::{self, Approved, Approving, FileRow, Jobs, Judged, NotOpened, Opened, Place, Program, Proposal, Read, Results, Sources, Start, Started, Stop, Switch};
 use azul::prelude::*;
 use azul_appkit::update::{read_json, write_json};
+use azul_storage::keyring::KeyringStore;
 use azworkspace_core::words::Words;
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +53,8 @@ pub(crate) enum CiAct {
     Run,
     /// Whether the results of new commits go to the server of the open repository.
     Results(Switch),
+    /// Allows what the main branch of the open repository opens, as it is shown.
+    Allow,
 }
 
 /// The list of what was opened last, the newest first.
@@ -82,6 +86,17 @@ pub(crate) enum Check {
     Placed(BTreeMap<String, Place>),
     /// The file cannot be read any more: its row says why.
     Broken,
+    Failed(String),
+}
+
+/// How "Allow" stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Allowing {
+    #[default]
+    Not,
+    Going,
+    NotInstalled,
+    /// Nothing was allowed, and why.
     Failed(String),
 }
 
@@ -131,6 +146,9 @@ pub(crate) struct CiUi {
     pub(crate) shown: Shown,
     /// Of the open repository.
     pub(crate) results: Results,
+    /// What its azci.json opens and nobody has allowed.
+    pub(crate) approving: Approving,
+    pub(crate) allowing: Allowing,
     pub(crate) flow: Option<Flow>,
     /// The workflows whose run is starting: a second press starts none, also when the workflow was closed and opened again meanwhile.
     starting: BTreeSet<PathBuf>,
@@ -178,6 +196,10 @@ pub(crate) enum Kept {
 /// One piece of work on a worker.
 #[derive(Clone)]
 pub(crate) enum Job {
+    /// Asks the server of the repository what its main branch opens.
+    Look(PathBuf),
+    /// Signs what was shown.
+    Allow { root: PathBuf, proposal: Box<Proposal>, keys: Option<Arc<dyn KeyringStore>> },
     /// Reads the list in this file.
     Last(PathBuf),
     /// Opens `path` and puts it on the list in the file `list`.
@@ -198,6 +220,8 @@ pub(crate) enum Answer {
     Judged { path: PathBuf, stop: Stop, judged: Judged, program: Program },
     Started { path: PathBuf, started: Started },
     Switched { root: PathBuf, results: Results, kept: Kept },
+    Looked { root: PathBuf, approving: Approving },
+    Allowed { root: PathBuf, approved: Approved },
 }
 
 fn read_list(list: &Path) -> Vec<PathBuf> {
@@ -241,6 +265,11 @@ pub(crate) fn run(job: Job) -> Answer {
         }
         Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), program: program(sources), path, stop },
         Job::Start(path) => Answer::Started { started: workflows_view::start(&path), path },
+        Job::Look(root) => Answer::Looked { approving: workflows_view::approving(&root), root },
+        Job::Allow { root, proposal, keys } => {
+            let approved = keys.map_or_else(|| Approved::No("this window has no keyring".to_string()), |keys| workflows_view::approve(&root, &proposal, keys));
+            Answer::Allowed { root, approved }
+        }
         Job::Switch { root, to } => {
             let kept = workflows_view::switch_results(&root, to).map_or_else(Kept::No, |()| Kept::Yes);
             Answer::Switched { results: workflows_view::results(&root), root, kept }
@@ -318,6 +347,17 @@ pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
             ws.ci_ui.starting.insert(path.clone());
             job(Job::Start(path), out);
         }
+        CiAct::Allow => {
+            // a scene and a sample sign nothing on this computer
+            let may_sign = ws.services.sample_dns.is_none();
+            let keys = ws.services.backends.ci_keys.clone();
+            let ui = &mut ws.ci_ui;
+            if let (Shown::Repository { root, .. }, Approving::Waits(proposal), true) = (&ui.shown, &ui.approving, may_sign && ui.allowing != Allowing::Going) {
+                let (root, proposal) = (root.clone(), proposal.clone());
+                ui.allowing = Allowing::Going;
+                job(Job::Allow { root, proposal, keys }, out);
+            }
+        }
         CiAct::Results(to) => {
             // a scene and a sample write nothing on this computer
             let may_write = ws.services.sample_dns.is_none();
@@ -350,14 +390,19 @@ fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened, results: Results) -> 
         Opened::File(row) => Some(row.path.clone()),
         Opened::Not(_) => None,
     };
-    ws.ci_ui.results = results;
+    (ws.ci_ui.results, ws.ci_ui.approving, ws.ci_ui.allowing) = (results, Approving::Nothing, Allowing::Not);
+    // the server is asked while the workflows are shown
+    let look = match (&opened, ws.services.backends.ci) {
+        (Opened::Repository { root, .. }, Sources::Asked) => Some(Job::Look(root.clone())),
+        (Opened::Repository { .. }, Sources::Kept) | (Opened::File(_) | Opened::Not(_), _) => None,
+    };
     ws.ci_ui.shown = match opened {
         Opened::Repository { root, files, more_files } => Shown::Repository { root, files, more_files },
         Opened::File(row) => Shown::File(row),
         Opened::Not(why) => Shown::Not(path, why),
     };
     let job = ws.ci_ui.flow.take().and_then(|mut flow| flow.job.take());
-    let jobs = flow.map(|path| open_flow(ws, path)).map(|job| WsJob::Ci(Box::new(job))).into_iter().collect();
+    let jobs = flow.map(|path| open_flow(ws, path)).into_iter().chain(look).map(|job| WsJob::Ci(Box::new(job))).collect();
     if let Some(flow) = &mut ws.ci_ui.flow {
         flow.job = job;
     }
@@ -408,6 +453,35 @@ fn take_started(ws: &mut Ws, path: &Path, started: Started) {
     }
 }
 
+/// What came of "Allow". The jobs of the open workflow are looked at again: they reach more now.
+fn take_allowed(ws: &mut Ws, approved: Approved) -> Next {
+    ws.ci_ui.allowing = match approved {
+        Approved::Yes { silent } => {
+            if !silent.is_empty() {
+                ws.notice = Some(Words::new("azworkspace-ci-allow-silent").arg("names", silent.join(", ")));
+            }
+            ws.ci_ui.approving = Approving::Nothing;
+            Allowing::Not
+        }
+        Approved::NotInstalled => Allowing::NotInstalled,
+        Approved::No(why) => Allowing::Failed(why),
+    };
+    if ws.ci_ui.allowing != Allowing::Not {
+        return Next::default();
+    }
+    let Some(mut flow) = ws.ci_ui.flow.take() else { return Next::default() };
+    let next = open_flow(ws, flow.path.clone());
+    if let Some(open) = &mut ws.ci_ui.flow {
+        open.job = flow.job.take();
+    }
+    Next { jobs: vec![WsJob::Ci(Box::new(next))], ..Next::default() }
+}
+
+/// Whether the repository `root` is still the open one.
+fn is_open(ws: &Ws, root: &Path) -> bool {
+    matches!(&ws.ci_ui.shown, Shown::Repository { root: open, .. } if open == root)
+}
+
 /// Puts an answer into the state.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     match answer {
@@ -440,11 +514,19 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Kept::No(why) => ws.notice = Some(Words::new("azworkspace-ci-results-not-kept").arg("why", why)),
             }
             // another repository was opened meanwhile
-            if matches!(&ws.ci_ui.shown, Shown::Repository { root: open, .. } if *open == root) {
+            if is_open(ws, &root) {
                 ws.ci_ui.results = results;
             }
             Next::default()
         }
+        Answer::Looked { root, approving } => {
+            // what is being allowed was shown before this look
+            if is_open(ws, &root) && ws.ci_ui.allowing != Allowing::Going {
+                ws.ci_ui.approving = approving;
+            }
+            Next::default()
+        }
+        Answer::Allowed { root, approved } => if is_open(ws, &root) { take_allowed(ws, approved) } else { Next::default() },
     }
 }
 
@@ -478,7 +560,12 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
         Check::Broken => "broken",
         Check::Failed(_) => "failed",
     });
-    state["ci"] = serde_json::json!({ "shown": shown, "check": check });
+    let allow = match ui.approving {
+        Approving::Nothing => "nothing",
+        Approving::Waits(_) => "waits",
+        Approving::NotKnown(_) => "not-known",
+    };
+    state["ci"] = serde_json::json!({ "shown": shown, "check": check, "allow": allow });
 }
 
 #[cfg(test)]

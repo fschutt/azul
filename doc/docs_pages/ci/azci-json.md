@@ -12,7 +12,17 @@ Without the file azci reads the hosts from your workflows at the start of each r
 
 A secret stays outside of the job. The job holds a stand-in of the same shape, and azci puts the value into the login header of a request to a host of `may_go_to`. A request that carries the stand-in to another host is stopped, and the step fails with the name of the secret and of the host.
 
-Whoever commits can change the file, so each line that opens something waits for you: `azci config approve` shows the new lines and approves them for this machine. A line that closes something counts at once. For a pull request, the file of the branch it goes to counts.
+You approve the file when you add the repository, in AzWorkspace or with `azci native allow repo OWNER/NAME`. The same step shows what the main branch opens: the hosts, the secrets with the places they go to, and the size of a job. A later commit on the main branch that opens less counts at once. A line that opens more waits for Allow in AzWorkspace or for `azci config approve`. Until then the lines of before go on, and the run names the new one. A line that the main branch took out waits again when it comes back.
+
+A line counts for a run when you approved it, when the main branch has it now, and when the commit of the run has it too. So another branch or a pull request opens nothing by its own file. One that has no file while the main branch has one reaches no host. For a pull request, the file of the branch it goes to counts.
+
+The approval is a signed record: the repository, its main branch, the commit, the hash of the file and its lines. The key of the network signs it, and it holds on every machine of the network. A machine in no network signs with its own key. azci works out what counts before the first job starts and reads none of it again. A machine that takes a job from another one holds the files that came against the record itself.
+
+### Which commits get secrets
+
+A commit on the main branch gets the secrets of the file. `secrets.branches` names further branches, and each one waits for your approval like a host. azci fetches these branches from the server and looks for the commit in them, so the name that a branch or a tag has elsewhere opens nothing. A tag gets the secrets when its commit is on one of the branches. A pull request gets none, and neither does a commit that a force-push took off its branch. The run names each secret that a job did not get, and why.
+
+At a terminal you can give a secret to one run by its name, on any branch: `azci run ci:push --secret NPM_TOKEN`.
 
 ## Set up
 
@@ -38,7 +48,8 @@ Or write it yourself:
       "AZPAGES_KEY": { "vault": "team", "path": "AZPAGES_KEY" }
     },
     "may_go_to": { "NPM_TOKEN": ["registry.npmjs.org"] },
-    "in_job": ["GPG_KEY"]
+    "in_job": ["GPG_KEY"],
+    "branches": ["release/*"]
   },
   "pages": {
     "deploy": { "site": "docs.example.com", "auth": { "secret": "AZPAGES_KEY" }, "as": "preview" }
@@ -46,7 +57,7 @@ Or write it yourself:
 }
 ```
 
-2. Look at what it opens, and approve it:
+2. Commit it to the main branch and push it. Then look at what it opens, and approve it:
 
 ```bash
 azci config approve
@@ -68,20 +79,24 @@ azci run ci:push
 - `secrets.from`: the store (`vault`) and the name there (`path`).
 - `secrets.may_go_to`: the hosts of a secret.
 - `secrets.in_job`: secrets that a program holds itself, such as a signing key. The steps that read one have no network.
-- `pages.deploy`: the site, the secret with its [deploy key](/pages/proxy/docs/deploy-keys), and `preview`, `ask` or `live`. After the jobs, azci hands the artifact of `actions/upload-pages-artifact` to `azproxy deploy`, which signs it on your machine. No job gets the key, and a pull request deploys nothing. `ask` and `live` take a commit, in a run by its event (`azci run ci:push`). The folder holds the `azproxy.json` of the site.
+- `secrets.branches`: the branches whose commits get the secrets besides the main one: a name, or how it begins and a `*`.
+- `pages.deploy`: the site, the secret with its [deploy key](/pages/proxy/docs/deploy-keys), and `preview`, `ask` or `live`. After the jobs, azci hands the artifact of `actions/upload-pages-artifact` to `azproxy deploy`, which signs it on your machine. No job gets the key. A commit deploys when it may have the secrets, so a pull request deploys nothing. `ask` and `live` take a commit, in a run by its event (`azci run ci:push`). The folder holds the `azproxy.json` of the site.
 - `network.github`: `local`, where azci answers the calls to GitHub, or `github`, where GitHub does with your token. An object names the kinds: `{ "releases": "local", "comments": "local" }`.
 - `native`: more of the machine for the jobs that run as programs of Linux, `{ "cpus": 6, "memory": 7, "disk": 25, "minutes": 240 }` with memory and disk in GB. A job gets 2 processors, 4 GB, 10 GB and 60 minutes without it.
 - `pass_without`: the steps that a job passes without, `[{ "file": "release.yml", "job": "publish", "step": "Publish to npm" }]`. It counts for a step that only sends something out, by its name; `job` and `file` can be left away. The run says `passed without` with the names, and ends with 0.
 - `commit_status`: `true` writes the result of each run beside its commit, see [Run and watch](/ci/docs/run-and-watch). Nothing is written without it.
 - `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
 - `hooks`: scripts of the repository that run when a job ends: `on_finish`, `on_fail`, `on_cancel`, `on_timeout`, `on_lost`, and `on_check` at each look of azci at a job that runs. One runs once you trust it (`azci hooks trust SCRIPT`).
-- `azci config`: what the file opens, and what of it is approved. `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes every approval back, `schema` prints the schema.
+- `azci config`: what the file opens, and what of it is approved. `approve` asks about what the main branch opens now, `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes the approval of the repository back, `schema` prints the schema.
+- `azci config approve --yes --at COMMIT`: approves without a question when the main branch is at this commit. An agent cannot approve.
 
 ## Limits
 
 - A native job (`azci run --native`) reaches the same hosts and gets no secret. It can also read public data of other repositories at `api.github.com`. A line of `redirects` counts for jobs in WASM only: nobody reads what a native job sends.
 - A host that a secret may go to can take other data of the job too. At GitHub, npm, crates.io and PyPI, azci lets a request with a secret write to the repository of the job and its packages only.
 - A value that a program encrypts first is not found.
+- A machine that cannot reach the server of the repository gives no secret to its commits. The hosts that you approved stay open there.
+- azci learns of a line that the main branch took out from the history of that branch. When a force-push takes the approved commit off the branch, nothing counts until you approve again.
 
 ## Works with
 

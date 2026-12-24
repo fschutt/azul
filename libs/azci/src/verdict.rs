@@ -411,7 +411,7 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                         Lane::Native,
                         Cause::Closed { program: program.to_string(), hosts: hosts.to_string() },
                         format!("{program} reaches {hosts}, which is closed for this job"),
-                        "name it in network.allow of azci.json and approve that: azci config approve".to_string(),
+                        "name it in network.allow of azci.json on the main branch and approve that: azci config approve".to_string(),
                     ))
                 }
                 Ask::Network => Some((

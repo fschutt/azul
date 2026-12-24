@@ -138,8 +138,7 @@ cp "$HERE/native-box-tries.sh" tries.sh
 git init -q -b master; git config user.name t; git config user.email t@localhost; git remote add origin https://nobody:not-a-login@github.com/alice/shop
 git add -A; git commit -qm one; git update-ref refs/remotes/origin/master HEAD
 "$AZCI" native allow repo alice/shop --yes > /dev/null
-approval=$("$AZCI" config approve 2>&1 < /dev/null | sed -n 's/.*types azci config approve \([^ ]*\)$/\1/p' || true) # drop: it has to refuse without a code, and says the code; a wrong one stops the next line
-"$AZCI" config approve "$approval" > /dev/null || { echo "the hosts of azci.json could not be approved"; exit 2; }
+"$AZCI" config check > /dev/null || { echo "the hosts of azci.json were not approved with the repository"; exit 2; }
 for round in first second; do
   began=$(date +%s)
   if "$AZCI" job .github/workflows/hostile.yml hostile --native --at "$(git rev-parse HEAD)" > "$W/$round.txt" 2>&1; then code=0; else code=$?; fi

@@ -34,11 +34,13 @@ It says each change: a profile of AppArmor for this azci (Ubuntu 24.04 and newer
 
 `sudo ~/.local/bin/azci native box --undo` takes the same changes back. What was there before, and what somebody changed since, stays and is named.
 
-2. Put the repository on the list of the machine:
+2. Put the repository on the list of the machine, in its folder:
 
 ```bash
 azci native allow repo alice/shop
 ```
+
+azci shows what the `azci.json` of the main branch opens, and asks once for both.
 
 3. Run the jobs of a push:
 
@@ -54,7 +56,7 @@ One command in a box, with the files of this folder:
 azci run --native -- 'cargo test'
 ```
 
-A job that needs more than a small box has a line in `azci.json`. It counts when the owner of the machine has approved it with `azci config approve`:
+A job that needs more than a small box has a line in `azci.json`. It counts once it is [approved](/ci/docs/azci-json):
 
 ```json
 {

@@ -21,9 +21,11 @@ use std::{
     path::Path,
 };
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
+    azci_approve::Sent,
     end::{self, Final},
     fsio::io_error,
     job::Status,
@@ -32,7 +34,7 @@ use crate::{
 /// The first word of the command of such a job.
 pub const MARK: &str = "@azci-ci ";
 /// The version of the question and the answer. A machine tells the one it knows, and a run sends jobs to machines of the same one.
-pub const PROTOCOL: u64 = 2;
+pub const PROTOCOL: u64 = 3;
 /// The folder of the tree that carries what the jobs before it uploaded: `<GIVEN>/<number of the need>/<artifact>/...`.
 pub const GIVEN: &str = ".azci-given";
 /// The name of the answer, and of the folder of the artifacts beside it.
@@ -70,6 +72,8 @@ pub struct Ask {
     pub needs: Vec<Need>,
     /// The names of the secrets that come sealed beside the job. The values are never part of the question.
     pub secrets: Vec<String>,
+    /// The repository, the commit and the azci.json of the job. The other machine works all of it out again and takes the job only when it fits.
+    pub sent: Sent,
 }
 
 /// Whether the command of a job is such a question.
@@ -95,7 +99,7 @@ impl Ask {
         let value = json!({
             "v": PROTOCOL, "run": self.run, "attempt": self.attempt, "file": self.file, "key": self.key, "id": self.id,
             "no_cache": self.no_cache, "bust": self.bust, "variables": self.variables.iter().map(|(n, v)| json!([n, v])).collect::<Vec<_>>(),
-            "needs": self.needs.iter().map(|n| json!({"id": n.id, "artifacts": n.artifacts})).collect::<Vec<_>>(), "secrets": self.secrets,
+            "needs": self.needs.iter().map(|n| json!({"id": n.id, "artifacts": n.artifacts})).collect::<Vec<_>>(), "secrets": self.secrets, "sent": self.sent,
         });
         format!("{MARK}{value}")
     }
@@ -142,7 +146,9 @@ impl Ask {
             variables,
             needs,
             secrets: texts(&value, "secrets")?,
+            sent: Sent::deserialize(value.get("sent").unwrap_or(&Value::Null)).map_err(|e| format!("the workflow job says nothing good of its azci.json: {e}"))?,
         };
+        ask.sent.check()?;
         if !is_plain(&ask.file) {
             return Err(format!("the workflow file {:?} is not a path below the checkout", ask.file));
         }

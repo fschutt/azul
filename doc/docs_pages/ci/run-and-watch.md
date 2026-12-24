@@ -82,13 +82,13 @@ Pull requests of the repository owner and of your own account run. `--accept ali
 
 ## Results on GitHub, GitLab and Forgejo
 
-The service can tell the server of the repository about each run. Ask for it with a line in [azci.json](/ci/docs/azci-json), and approve it for this machine with `azci config approve`:
+The service can tell the server of the repository about each run. Ask for it with a line in [azci.json](/ci/docs/azci-json) on the main branch, and approve it with `azci config approve`:
 
 ```json
 { "version": 1, "commit_status": true }
 ```
 
-The service reads the file in the folder where you installed it: pull there after a change. With an azci.json, the hosts of the jobs come from that file and no longer from the workflows, and the jobs run on the machine that starts the run.
+The service reads the file in the folder where you installed it: pull there after a change. With an azci.json, the hosts of the jobs come from that file and no longer from the workflows.
 
 Or open the repository in AzWorkspace under CI jobs, and switch the results on there. This switch goes before the line, and changes nothing else.
 

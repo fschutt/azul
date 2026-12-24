@@ -131,6 +131,35 @@ fn the_switch_for_the_results_shows_what_was_kept_and_an_answer_for_another_repo
 }
 
 #[test]
+fn allow_signs_what_is_shown_once_and_the_card_goes_when_it_is_signed() {
+    let mut ws = shown("ci-jobs");
+    let text = r#"{"version": 1, "network": {"allow": ["ziglang.org"]}}"#;
+    let proposal = Proposal::first("github.com/alice/shop", azci::workflows_view::Holds::Here, "main", &"a".repeat(40), Some(text)).expect("an azci.json");
+    let waits = || Approving::Waits(Box::new(proposal.clone()));
+    let root = ws.ci_ui.root().expect("a repository").to_path_buf();
+    let mut out = Vec::new();
+    // the look at another repository says nothing about this one
+    let _next = apply(&mut ws, Answer::Looked { root: root.join("other"), approving: waits() });
+    assert_eq!(ws.ci_ui.approving, Approving::Nothing);
+    let _next = apply(&mut ws, Answer::Looked { root: root.clone(), approving: waits() });
+    assert_eq!(ws.ci_ui.approving, waits());
+    reduce(&mut ws, CiAct::Allow, &mut out);
+    assert!(out.is_empty(), "a scene signs nothing");
+    ws.services.sample_dns = None;
+    reduce(&mut ws, CiAct::Allow, &mut out);
+    reduce(&mut ws, CiAct::Allow, &mut out);
+    assert_eq!((out.len(), ws.ci_ui.allowing.clone()), (1, Allowing::Going));
+    // a look that ends meanwhile changes nothing of what is being signed
+    let _next = apply(&mut ws, Answer::Looked { root: root.clone(), approving: Approving::Nothing });
+    assert_eq!(ws.ci_ui.approving, waits());
+    let _next = apply(&mut ws, Answer::Allowed { root: root.clone(), approved: Approved::No("the network has other settings now".to_string()) });
+    assert!(matches!(ws.ci_ui.allowing, Allowing::Failed(_)) && ws.ci_ui.approving == waits(), "it is asked again");
+    let next = apply(&mut ws, Answer::Allowed { root, approved: Approved::Yes { silent: vec!["build-2".to_string()] } });
+    assert_eq!((ws.ci_ui.approving.clone(), ws.ci_ui.allowing.clone()), (Approving::Nothing, Allowing::Not));
+    assert!(ws.notice.is_some() && next.jobs.len() == 1, "the machine that did not answer is named, and the jobs are looked at again");
+}
+
+#[test]
 fn a_workflow_that_is_starting_starts_once_also_when_it_is_opened_again() {
     let mut ws = shown("ci-jobs");
     ws.services.sample_dns = None;

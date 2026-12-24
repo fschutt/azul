@@ -815,7 +815,7 @@ pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Opt
     let to = root.join(azci_json::NAME);
     let mut new = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map_err(|e| crate::fsio::io_error(&to, &e))?;
     std::io::Write::write_all(&mut new, text.as_bytes()).map_err(|e| crate::fsio::io_error(&to, &e))?;
-    crate::say("azci.json is written; azci config approve approves it for this machine");
+    crate::say("azci.json is written; it counts once it is on the main branch and approved (azci config approve)");
     Ok(u8::from(!found.fakes.is_empty() || !found.unread.is_empty()))
 }
 

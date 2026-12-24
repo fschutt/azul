@@ -4,7 +4,7 @@
 //!
 //! Every name comes from a file that a person opened, so it is shown as text and never read as anything else.
 
-use azci::workflows_view::{Cause, FileRow, Flow, JobRow, Left, NotOpened, Os, Place, Read, Results, Start, Why};
+use azci::workflows_view::{Answer, Approving, Ask, Cause, FileRow, Flow, HasFile, Holds, How, JobRow, Left, NotOpened, Os, Place, Proposal, Read, Results, Start, Waits, Why};
 use azul::prelude::*;
 use azul_appkit::{
     commands::{Command, Commands},
@@ -16,7 +16,7 @@ use azworkspace_core::{checks::Level, words::Words};
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_ci::{self, Check, CiAct, Last, NoStart, Run, Shown},
+    ws_ci::{self, Allowing, Check, CiAct, Last, NoStart, Run, Shown},
     ws_commands::{again, page_bar},
     ws_groups_ui::PICKED,
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, muted, plain, pressable, say},
@@ -196,11 +196,12 @@ fn job_row(app: &RefAny, job: &JobRow, index: usize, check: &Check, is_open: boo
     pieces::column("gap: 4px; min-width: 0px;", parts)
 }
 
-/// The button that runs the open workflow, or the one that leads to azci.
-fn run_button(app: &RefAny, run: &Run) -> Option<Dom> {
+/// The button that runs the open workflow, or the one that leads to azci. While azci.json waits, "Allow" is the button of the page.
+fn run_button(app: &RefAny, run: &Run, approving: &Approving) -> Option<Dom> {
     match run {
         Run::NotKnown => None,
         Run::NotInstalled => Some(button(app, "azworkspace-ci-install-button", "workspace-ci-install", Act::OpenUrl(INSTALL_PAGE.to_string()))),
+        Run::Ready | Run::CouldNotStart(_) if matches!(approving, Approving::Waits(_)) => Some(button(app, "azworkspace-ci-run-button", "workspace-ci-run", act(CiAct::Run))),
         Run::Ready | Run::CouldNotStart(_) => Some(ws_look::primary(app, "azworkspace-ci-run-button", "workspace-ci-run", act(CiAct::Run))),
         Run::Starting => Some(ws_look::idle_button(app, "azworkspace-ci-run-button", "workspace-ci-run", act(CiAct::Run), "azworkspace-ci-starting-label")),
     }
@@ -218,12 +219,12 @@ fn run_line(run: &Run) -> Option<Dom> {
 }
 
 /// The open workflow: its name, how the look at it stands, and its jobs in the order in which they run.
-fn detail(app: &RefAny, file: &FileRow, open: &ws_ci::Flow) -> Dom {
+fn detail(app: &RefAny, file: &FileRow, open: &ws_ci::Flow, approving: &Approving) -> Dom {
     let mut children = Vec::new();
     match &file.read {
         Read::Flow(flow) => {
             let mut head = vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 0px;", vec![heading(&flow.name), muted(&file_line(&file.file, flow))])];
-            head.extend(run_button(app, &open.run));
+            head.extend(run_button(app, &open.run, approving));
             children.push(pieces::flex_row("gap: 12px; align-items: center; min-width: 0px;", head));
             children.extend(run_line(&open.run));
             match &open.check {
@@ -283,7 +284,7 @@ fn repository(ws: &Ws, app: &RefAny, files: &[FileRow], more_files: usize) -> Do
     if ws.phone {
         if let Some((file, flow)) = open {
             let back = controls(vec![button(app, "azworkspace-ci-back-button", "workspace-ci-back", act(CiAct::CloseFlow))]);
-            return pieces::column("gap: 12px; min-width: 0px;", vec![back, detail(app, file, flow)]);
+            return pieces::column("gap: 12px; min-width: 0px;", vec![back, detail(app, file, flow, &ws.ci_ui.approving)]);
         }
     }
     let rows: Vec<Dom> = files.iter().enumerate().map(|(i, file)| flow_row(app, file, i, open.is_some_and(|(row, _)| row.path == file.path))).chain(more(more_files)).collect();
@@ -293,7 +294,7 @@ fn repository(ws: &Ws, app: &RefAny, files: &[FileRow], more_files: usize) -> Do
         return list;
     }
     let mut columns = vec![list];
-    columns.extend(open.map(|(file, flow)| detail(app, file, flow)));
+    columns.extend(open.map(|(file, flow)| detail(app, file, flow, &ws.ci_ui.approving)));
     pieces::flex_row("gap: 16px; align-items: flex-start; min-width: 0px;", columns)
 }
 
@@ -309,6 +310,88 @@ fn results(app: &RefAny, results: &Results) -> Option<Dom> {
     }
 }
 
+/// A line of azci.json that opens something, in words.
+fn ask_words(ask: &Ask) -> Words {
+    match ask {
+        Ask::Open => Words::new("azworkspace-ci-ask-open"),
+        Ask::Allow { host, classical: false } => Words::new("azworkspace-ci-ask-host").arg("host", host),
+        Ask::Allow { host, classical: true } => Words::new("azworkspace-ci-ask-host-classical").arg("host", host),
+        Ask::Redirect { from, to } => Words::new("azworkspace-ci-ask-redirect").arg("from", from).arg("to", to.to_string()),
+        Ask::Github(Answer::Local) => Words::new("azworkspace-ci-ask-github-here"),
+        Ask::Github(Answer::GitHub) => Words::new("azworkspace-ci-ask-github"),
+        Ask::MayGo { secret, host } => Words::new("azworkspace-ci-ask-secret-to").arg("name", secret).arg("host", host),
+        Ask::From { secret, store, name } => Words::new("azworkspace-ci-ask-secret-from").arg("name", secret).arg("store", store).arg("other", name),
+        Ask::InJob(secret) => Words::new("azworkspace-ci-ask-secret-in-job").arg("name", secret),
+        Ask::Deploy(to) => {
+            let words = Words::new(match to.how {
+                How::Preview => "azworkspace-ci-ask-pages-preview",
+                How::Ask => "azworkspace-ci-ask-pages-ask",
+                How::Live => "azworkspace-ci-ask-pages-live",
+            });
+            words.arg("site", &to.site).arg("name", &to.secret)
+        }
+        Ask::Branch(name) => Words::new("azworkspace-ci-ask-branch").arg("name", name),
+        Ask::Native(limits) => Words::new("azworkspace-ci-ask-native")
+            .arg("cpus", limits.cpus.to_string())
+            .arg("memory", (limits.memory >> 10).to_string())
+            .arg("disk", (limits.disk >> 10).to_string())
+            .arg("minutes", limits.minutes.to_string()),
+        Ask::CommitStatus => Words::new("azworkspace-ci-ask-results"),
+        Ask::Without { step, .. } => Words::new("azworkspace-ci-ask-without").arg("step", step),
+    }
+}
+
+/// What is asked: about a repository that nobody has added, about one new host by its name, else about the number of the lines.
+fn question(proposal: &Proposal) -> String {
+    let count = proposal.new.len() + proposal.freed.len() + usize::from(proposal.main_was.is_some());
+    match (proposal.waits(), proposal.new.first()) {
+        (Waits::New, _) => t("azworkspace-ci-allow-first-heading"),
+        (_, Some(Ask::Allow { host, .. })) if count == 1 => t_args("azworkspace-ci-allow-host-heading", &[("host", Arg::from(host.as_str()))]),
+        _ => t_args("azworkspace-ci-allow-more-heading", &[("count", Arg::from(whole(count)))]),
+    }
+}
+
+/// What the azci.json of the main branch opens and nobody has allowed, with the button that allows it.
+fn allow(app: &RefAny, ui: &ws_ci::CiUi) -> Option<Dom> {
+    let proposal = match &ui.approving {
+        Approving::Nothing => return None,
+        Approving::NotKnown(why) => return Some(plain(&t_args("azworkspace-ci-allow-not-known", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-allow-not-known")),
+        Approving::Waits(proposal) => proposal,
+    };
+    let mut lines = vec![t_args("azworkspace-ci-allow-main-label", &[("name", Arg::from(proposal.main.as_str()))])];
+    lines.extend(proposal.main_was.as_ref().map(|was| t_args("azworkspace-ci-allow-main-was-label", &[("name", Arg::from(was.as_str()))])));
+    lines.extend(proposal.changed.as_ref().map(|(commit, who)| t_args("azworkspace-ci-allow-commit-label", &[("commit", Arg::from(commit.as_str())), ("name", Arg::from(who.as_str()))])));
+    lines.extend(proposal.not_asked.as_ref().map(|why| t_args("azworkspace-ci-allow-not-asked-label", &[("why", Arg::from(why.as_str()))])));
+    lines.push(t(match proposal.holds {
+        Holds::Here => "azworkspace-ci-allow-here-label",
+        Holds::Network => "azworkspace-ci-allow-network-label",
+    }));
+    let mut asks: Vec<String> = proposal.new.iter().map(|ask| say(&ask_words(ask))).collect();
+    asks.extend(proposal.freed.iter().map(|name| t_args("azworkspace-ci-ask-freed", &[("name", Arg::from(name.as_str()))])));
+    if proposal.has_file() == HasFile::No {
+        asks.push(t("azworkspace-ci-ask-no-file"));
+    }
+    let row = |text: String| pieces::block("font-size: 13px; min-width: 0px; word-break: break-word;", pieces::text(text));
+    let label = "azworkspace-ci-allow-button";
+    let id = "workspace-ci-allow-button";
+    let allow = match ui.allowing {
+        Allowing::Going => ws_look::idle_button(app, label, id, act(CiAct::Allow), "azworkspace-ci-allowing-label"),
+        Allowing::Not | Allowing::NotInstalled | Allowing::Failed(_) => ws_look::primary(app, label, id, act(CiAct::Allow)),
+    };
+    let mut children = vec![
+        heading(&question(proposal)),
+        pieces::column("gap: 4px; min-width: 0px;", asks.into_iter().map(row).collect()).with_id("workspace-ci-allow-lines"),
+        pieces::column("gap: 1px; min-width: 0px;", lines.iter().map(|line| muted(line)).collect()),
+        controls(vec![allow]),
+    ];
+    children.extend(match &ui.allowing {
+        Allowing::Not | Allowing::Going => None,
+        Allowing::NotInstalled => Some(plain(&t("azworkspace-ci-allow-not-installed-label")).with_id("workspace-ci-allow-failed")),
+        Allowing::Failed(why) => Some(plain(&t_args("azworkspace-ci-allow-failed", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-allow-failed")),
+    });
+    Some(card("workspace-ci-allow", children))
+}
+
 /// The page of the CI jobs tab.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
@@ -321,10 +404,11 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
         Shown::Nothing => children.extend(last(app, ui)),
         Shown::Opening(_) => children.push(muted(&t("azworkspace-ci-reading-label")).with_id("workspace-ci-reading")),
         Shown::Repository { files, more_files, .. } => {
+            children.extend(allow(app, ui));
             children.extend(results(app, &ui.results));
             children.push(repository(ws, app, files, *more_files));
         }
-        Shown::File(_) => children.extend(ui.open().map(|(file, flow)| detail(app, file, flow))),
+        Shown::File(_) => children.extend(ui.open().map(|(file, flow)| detail(app, file, flow, &ui.approving))),
         Shown::Not(_, why) => {
             children.push(plain(&not_opened(why)).with_id("workspace-ci-not-opened"));
             children.extend(last(app, ui));

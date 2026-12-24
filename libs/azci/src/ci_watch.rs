@@ -30,7 +30,7 @@ use azlin_secrets::Zeroizing;
 use serde_json::Value;
 
 use crate::{
-    azci_approve::CommitStatus,
+    azci_approve::{Added, CommitStatus},
     ci_files,
     ci_hook_in::{self, Bell},
     ci_ref::{self, RunRef},
@@ -1466,6 +1466,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if !arguments.remove {
         may_run(store, &arguments, &repo)?;
+        match crate::azci_approve::add(store, &repo, crate::azci_approve::Yes::Asked(&mut crate::secrets::ask_on_the_terminal)) {
+            Added::Approved => {}
+            Added::Refused => return Err("nothing was installed".to_string()),
+            Added::Waits(why) => eprintln!("AzCI: not approved: {why}"),
+        }
         if arguments.comment && !crate::azci_approve::load(&store.root, &repo, None)?.commit_status.is_on() {
             return Err("--comment goes with the results beside the commits, and nobody asked for those: \"commit_status\": true in azci.json and azci config approve, or the switch in AzWorkspace (CI jobs)".to_string());
         }

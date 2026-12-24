@@ -255,11 +255,9 @@ fn a_secret_under_another_spelling_is_another_secret() {
 #[test]
 fn a_secret_is_open_only_when_the_file_the_approval_and_the_settings_all_open_it() {
     let text = r#"{"version": 1, "secrets": {"from": {"KEY": {"vault": "store", "path": "KEY"}}}}"#;
-    let lines: BTreeSet<String> = crate::azci_json::read(text).unwrap().asks.iter().map(ToString::to_string).collect();
     for (file, approval, settings) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
-        let asked = crate::azci_json::read(if file { text } else { r#"{"version": 1}"# }).unwrap();
-        let approved = if approval { lines.clone() } else { BTreeSet::new() };
-        let rules = crate::azci_json::Rules::of(Some(&asked), &approved);
+        let read = |has: bool| crate::azci_json::read(if has { text } else { r#"{"version": 1}"# }).unwrap();
+        let rules = crate::azci_json::tests::rules(&read(approval), Some(&read(file)));
         let applied = applied(Rule { secrets: if settings { names(&["KEY"]) } else { names(&[]) }, ..Rule::default() });
         let open = rules.from_stores().iter().any(|(name, ..)| name == "KEY" && applied.may_see(name).is_ok());
         assert_eq!(open, file && approval && settings, "file {file}, approval {approval}, settings {settings}");

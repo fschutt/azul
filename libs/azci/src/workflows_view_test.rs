@@ -206,7 +206,7 @@ fn the_switch_for_the_results_is_there_for_a_repository_on_a_known_server_only()
     git(&["remote", "set-url", "origin", "git@github.com:acme/site.git"]);
     let at = |switch| Ok(Results::At { host: "github.com".to_string(), switch });
     assert_eq!(results_in(&store, &root), at(Switch::Off));
-    crate::azci_approve::Approvals::of(&store, &root).expect("a list").switch_commit_status(Switch::On).expect("kept");
+    crate::azci_approve::Switches::of(&store, &root).expect("a list").switch_commit_status(Switch::On).expect("kept");
     assert_eq!(results_in(&store, &root), at(Switch::On));
 }
 

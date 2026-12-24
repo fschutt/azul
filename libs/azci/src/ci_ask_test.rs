@@ -23,6 +23,14 @@ fn ask() -> Ask {
         variables: vec![("GITHUB_SHA".to_string(), "a".repeat(40))],
         needs: vec![Need { id: "build".to_string(), artifacts: vec!["out".to_string(), "empty".to_string()] }],
         secrets: vec!["TOKEN".to_string()],
+        sent: Sent {
+            repository: "github.com/acme/site".to_string(),
+            commit: "a".repeat(40),
+            known: crate::approval::HasFile::Yes,
+            file: Some(crate::azci_json::digest_of("{}")),
+            asks: crate::azci_json::read(r#"{"version": 1, "network": {"allow": ["a.example"]}, "secrets": {"may_go_to": {"TOKEN": ["a.example"]}}}"#).unwrap().asks,
+            by_person: ["TOKEN".to_string()].into(),
+        },
     }
 }
 
@@ -47,13 +55,16 @@ fn a_question_that_steers_this_machine_is_refused() {
         Ask { variables: vec![("AZCI_HOME".to_string(), "/tmp".to_string())], ..ask() },
         Ask { variables: vec![("GITHUB_SHA".to_string(), "a\nb".to_string())], ..ask() },
         Ask { needs: vec![Need { id: "b".to_string(), artifacts: vec!["../up".to_string()] }], ..ask() },
+        Ask { sent: Sent { commit: "--upload-pack=x".to_string(), ..ask().sent }, ..ask() },
     ];
     for one in bad {
         assert!(Ask::parse(&one.to_command()).is_err(), "{one:?}");
     }
-    let other = ask().to_command().replace("\"v\":2", "\"v\":3");
+    let other = ask().to_command().replace("\"v\":3", "\"v\":4");
     assert!(Ask::parse(&other).unwrap_err().contains("version"));
     assert!(Ask::parse("@azci-ci {").is_err());
+    let silent = ask().to_command().replace("\"sent\":", "\"said\":");
+    assert!(Ask::parse(&silent).unwrap_err().contains("azci.json"), "a question without it is not taken");
 }
 
 #[test]

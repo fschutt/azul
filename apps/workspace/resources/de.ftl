@@ -5404,6 +5404,46 @@ azworkspace-ci-starting-label = Wird gestartet …
 azworkspace-ci-results-label = Ergebnisse neuer Commits bei { $host } zeigen
 azworkspace-ci-results-not-read = Die Einstellung für Ergebnisse kann nicht gelesen werden: { $why }
 azworkspace-ci-results-not-kept = Die Einstellung für Ergebnisse wurde nicht gespeichert: { $why }
+# What the azci.json of a repository opens, before a person allows it
+azworkspace-ci-allow-first-heading = Dieses Repository erlauben?
+# $host: a host such as ziglang.org, new in azci.json
+azworkspace-ci-allow-host-heading = { $host } neu erlauben?
+azworkspace-ci-allow-more-heading = { $count ->
+    [one] 1 Änderung erlauben?
+   *[other] { $count } Änderungen erlauben?
+}
+azworkspace-ci-allow-button = Erlauben
+azworkspace-ci-allowing-label = Wird erlaubt …
+azworkspace-ci-allow-main-label = Hauptbranch: { $name }
+azworkspace-ci-allow-main-was-label = Hauptbranch bisher: { $name }
+# $commit: the short id of the commit; $name: who made it
+azworkspace-ci-allow-commit-label = azci.json aus Commit { $commit } von { $name }
+azworkspace-ci-allow-not-asked-label = Stand des letzten Abrufs, Server nicht erreicht: { $why }
+azworkspace-ci-allow-here-label = Für diesen Computer
+azworkspace-ci-allow-network-label = Für alle Rechner des Netzwerks
+azworkspace-ci-allow-not-installed-label = azci ist auf diesem Computer nicht installiert
+azworkspace-ci-allow-failed = Nicht erlaubt: { $why }
+azworkspace-ci-allow-not-known = azci.json konnte nicht geprüft werden: { $why }
+azworkspace-ci-allow-silent = Erlaubt. Nicht erreicht: { $names }
+# The lines of azci.json, one for each thing that jobs may do
+azworkspace-ci-ask-open = Jobs ohne Geheimnis erreichen jeden öffentlichen Host
+azworkspace-ci-ask-host = { $host } erreichen
+azworkspace-ci-ask-host-classical = { $host } erreichen, auch ohne Post-Quanten-Verschlüsselung
+azworkspace-ci-ask-redirect = Anfragen an { $from } an { $to } senden
+azworkspace-ci-ask-github-here = Anfragen an GitHub auf diesem Computer beantworten
+azworkspace-ci-ask-github = GitHub mit Ihrem Token anfragen
+azworkspace-ci-ask-secret-to = Das Geheimnis { $name } an { $host } senden
+azworkspace-ci-ask-secret-from = Das Geheimnis { $name } aus { $store } nehmen ({ $other })
+azworkspace-ci-ask-secret-in-job = Jobs das Geheimnis { $name } geben, ohne Netzwerk
+azworkspace-ci-ask-pages-preview = Vorschauen auf { $site } veröffentlichen, signiert mit { $name }
+azworkspace-ci-ask-pages-ask = Entwürfe auf { $site } veröffentlichen, signiert mit { $name }
+azworkspace-ci-ask-pages-live = Direkt auf { $site } veröffentlichen, signiert mit { $name }
+azworkspace-ci-ask-branch = Geheimnisse auch dem Branch { $name } geben
+azworkspace-ci-ask-native = Je Job: { $cpus } Prozessoren, { $memory } GB Arbeitsspeicher, { $disk } GB Speicherplatz, { $minutes } Minuten
+azworkspace-ci-ask-results = Ergebnisse neben den Commits auf dem Server zeigen
+azworkspace-ci-ask-without = Ohne den Schritt { $step } bestehen
+azworkspace-ci-ask-freed = Das Geheimnis { $name } nicht länger zurückhalten
+azworkspace-ci-ask-no-file = Die Hosts erreichen, die in den Workflows stehen
 azworkspace-ci-no-repository-label = Kein Repository für diese Datei
 azworkspace-ci-not-started = Nicht gestartet: { $why }
 # $jobs: the names of the jobs that this one waits for

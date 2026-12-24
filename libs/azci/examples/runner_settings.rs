@@ -7,6 +7,7 @@
 //! - `runner_settings save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]`, with the
 //!   `AZCI_HOME` of the machine that has the owner key: what is not named is the default.
 //! - `runner_settings show`: what each machine follows.
+//! - `runner_settings forge FROM TO`: the record in the file `FROM` once more with the key of this machine, which is not the owner. No machine takes it.
 
 use std::{collections::BTreeSet, net::SocketAddr, path::Path, process::ExitCode};
 
@@ -16,7 +17,7 @@ use azci::{
         client, keys,
         members::{self, Member, Role},
         rights_net::{self, Follows, Overview},
-        util::Home,
+        util::{hex, unhex, Home},
     },
     rights::Rule,
 };
@@ -28,7 +29,8 @@ fn main() -> ExitCode {
         ["found", dir] => found(Path::new(dir)),
         ["show"] => overview().map(|(_, _, seen)| print(&seen)),
         ["save", machine, changes @ ..] => save(machine, changes),
-        _ => Err("usage: runner_settings found DIR | show | save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]".to_string()),
+        ["forge", from, to] => forge(Path::new(from), Path::new(to)),
+        _ => Err("usage: runner_settings found DIR | show | forge FROM TO | save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]".to_string()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -107,6 +109,15 @@ fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
     }
     print(&rights_net::save(&store, &home, &to, &was, rule)?);
     Ok(())
+}
+
+fn forge(from: &Path, to: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let mut record: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let body = unhex(record["body"].as_str().ok_or("the record has no body")?, 1 << 20)?;
+    let signature = keys::sign(&keys::load_or_create(&Home::open_quietly()?)?, keys::DOMAIN_RIGHTS, &body)?;
+    record["sig"] = hex(&signature).into();
+    std::fs::write(to, record.to_string()).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 fn print(seen: &Overview) {

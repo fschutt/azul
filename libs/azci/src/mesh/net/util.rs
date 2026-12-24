@@ -157,6 +157,16 @@ impl Home {
         self.dir.join("rights.state.json")
     }
 
+    /// What was approved on this machine alone, for a machine in no network and for repositories without an address (`approved.rs`).
+    pub fn approvals_file(&self) -> PathBuf {
+        self.dir.join("approvals.json")
+    }
+
+    /// The highest number of these approvals that this machine has signed.
+    pub fn approvals_floor_file(&self) -> PathBuf {
+        self.dir.join("approvals.floor")
+    }
+
     /// The key of the owner: only the founder has it.
     pub fn owner_key_file(&self) -> PathBuf {
         self.dir.join("owner.key")

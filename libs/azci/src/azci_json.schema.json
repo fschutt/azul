@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://azul.rs/schemas/azci-1.json",
   "title": "azci.json",
-  "description": "What the CI jobs of a repository may reach. A line that opens something counts after the owner of the machine has approved it: azci config approve.",
+  "description": "What the CI jobs of a repository may reach. The one of the main branch counts, and a line that opens something counts after the owner has approved it: when the repository is added, later with azci config approve.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version"],
@@ -100,13 +100,14 @@
           "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["vault", "path"], "properties": { "vault": { "type": "string" }, "path": { "$ref": "#/$defs/secret" } } }
         },
         "may_go_to": { "type": "object", "propertyNames": { "$ref": "#/$defs/secret" }, "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/host" } }, "description": "The job gets a stand-in. azci puts the value into the headers of a request to one of these hosts." },
-        "in_job": { "type": "array", "items": { "$ref": "#/$defs/secret" }, "description": "The job gets the value, and the steps that read it have no network." }
+        "in_job": { "type": "array", "items": { "$ref": "#/$defs/secret" }, "description": "The job gets the value, and the steps that read it have no network." },
+        "branches": { "type": "array", "items": { "type": "string", "pattern": "^[^*]+\\*?$", "maxLength": 200 }, "description": "The branches whose commits get the secrets besides the main one: a name, or how it begins and a *, like release/*." }
       }
     },
     "native": {
       "type": "object",
       "additionalProperties": false,
-      "description": "More of the machine for a job that runs as programs of Linux: a box gets 2 processors, 4 GB of memory, 10 GB of disk and 60 minutes. Counts after azci config approve, and never above what the machine gives.",
+      "description": "More of the machine for a job that runs as programs of Linux: a box gets 2 processors, 4 GB of memory, 10 GB of disk and 60 minutes. Counts once it is approved, and never above what the machine gives.",
       "properties": {
         "cpus": { "type": "integer", "minimum": 1, "maximum": 1024 },
         "memory": { "type": "integer", "minimum": 1, "maximum": 4096, "description": "GB" },
@@ -116,7 +117,7 @@
     },
     "pass_without": {
       "type": "array",
-      "description": "Steps that azci leaves out because they only send something away (a release, a package, a deploy). A job that ran in all but these passes. Counts after azci config approve.",
+      "description": "Steps that azci leaves out because they only send something away (a release, a package, a deploy). A job that ran in all but these passes. Counts once it is approved.",
       "items": {
         "type": "object",
         "additionalProperties": false,

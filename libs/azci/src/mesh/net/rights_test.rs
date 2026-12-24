@@ -35,7 +35,7 @@ fn no_tests() -> Rule {
 
 impl Net {
     fn save(&self, rule: Rule) -> Signed {
-        commit(&self.pc, &self.owner, |record| {
+        commit(&self.pc, &self.owner, Part::Machines, |record| {
             record.set(&self.box_id, rule);
             Ok(())
         })
@@ -79,20 +79,20 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
 
     // the owner of another network, with a record for this one and with one of its own
     let other = super::tests::net("rights-refuse-other");
-    let foreign = Record { network: net.network.now().unwrap().id(), epoch: 9, issued: 1, runners: Vec::new() };
+    let foreign = Record { network: net.network.now().unwrap().id(), epoch: 9, issued: 1, runners: Vec::new(), repositories: Vec::new() };
     assert!(foreign.sign(&other.owner).is_err(), "it does not even sign for a network that is not its own");
-    let body = foreign.body();
+    let body = foreign.body().unwrap();
     let forged = json!({"v": 1, "body": hex(&body), "sig": hex(&other.owner.sign(DOMAIN_RIGHTS, &body).unwrap())});
     still(offer(&net.box_, &forged, "mallory"), &unsigned);
     still(offer(&net.box_, &other.save(Rule::default()).envelope, "mallory"), &unsigned);
 
     // the owner's key, but for another network, another purpose or with other words
-    let elsewhere = Record { network: "0".repeat(64), ..foreign.clone() }.body();
+    let elsewhere = Record { network: "0".repeat(64), ..foreign.clone() }.body().unwrap();
     let signed = |body: &[u8], domain: &str| json!({"v": 1, "body": hex(body), "sig": hex(&net.owner.sign(domain, body).unwrap())});
     still(offer(&net.box_, &signed(&elsewhere, DOMAIN_RIGHTS), "mallory"), &|why| *why == Fault::OtherNetwork);
     still(offer(&net.box_, &signed(&body, super::super::keys::DOMAIN_RELEASE), "mallory"), &unsigned);
     let mut altered = second.envelope.clone();
-    altered["body"] = json!(hex(&Record { epoch: 3, runners: Vec::new(), ..second.record.clone() }.body()));
+    altered["body"] = json!(hex(&Record { epoch: 3, runners: Vec::new(), ..second.record.clone() }.body().unwrap()));
     still(offer(&net.box_, &altered, "mallory"), &unsigned);
 
     // a member signs with its own key
@@ -101,7 +101,7 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
     still(offer(&net.box_, &own, "mallory"), &unsigned);
 
     // the same number with other words, by the owner's own hand
-    let twin = signed(&Record { runners: Vec::new(), ..second.record.clone() }.body(), DOMAIN_RIGHTS);
+    let twin = signed(&Record { runners: Vec::new(), ..second.record.clone() }.body().unwrap(), DOMAIN_RIGHTS);
     still(offer(&net.box_, &twin, "mallory"), &|why| *why == Fault::Twice { version: 2 });
 }
 
@@ -176,12 +176,12 @@ fn a_change_names_only_members_and_raises_the_number() {
     let signed = net.save(rule);
     assert_eq!(signed.record.rule_of(&net.box_id).senders, Some([agent.id_text()].into()), "an id that is no member goes out");
     let _ = net.network.remove(&net.owner, "helper").unwrap();
-    let signed = commit(&net.pc, &net.owner, |_| Ok(())).unwrap();
+    let signed = commit(&net.pc, &net.owner, Part::Machines, |_| Ok(())).unwrap();
     assert_eq!((signed.record.epoch, signed.record.rule_of(&net.box_id).senders), (2, Some(BTreeSet::new())), "nobody is left, and that is not everybody");
     let signed = net.save(Rule::default());
     assert!(signed.record.runners.is_empty() && signed.record.epoch == 3);
     let stranger = Owner::generate().unwrap();
-    assert!(commit(&net.pc, &stranger, |_| Ok(())).is_err());
+    assert!(commit(&net.pc, &stranger, Part::Machines, |_| Ok(())).is_err());
     assert_eq!(load(&net.pc).unwrap().unwrap().record.epoch, 3);
 }
 
@@ -217,7 +217,7 @@ fn a_machine_that_joins_has_to_have_the_settings_that_the_list_names() {
     // the owner lost both files: they are not taken for none, and the ones that start anew have a higher number all the same
     std::fs::remove_file(net.pc.rights_file()).unwrap();
     std::fs::remove_file(net.pc.rights_state_file()).unwrap();
-    assert!(commit(&net.pc, &net.owner, |_| Ok(())).is_err());
+    assert!(commit(&net.pc, &net.owner, Part::Machines, |_| Ok(())).is_err());
     assert_eq!(start_anew(&net.pc, &net.owner).unwrap().record.epoch, 3);
 }
 

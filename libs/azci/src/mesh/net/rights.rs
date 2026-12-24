@@ -1,4 +1,5 @@
-//! What each machine of the network may do as a runner: one signed record for the whole network, beside the list of members.
+//! What each machine of the network may do as a runner, and what was approved for each repository: one signed record for the whole network, beside the list
+//! of members.
 //!
 //! The holder of the owner key signs it (AzWorkspace does it when a person saves). A machine keeps a record only when it is signed by the
 //! owner of its list, is for this network and has a higher number than every one it has seen. Anything else changes nothing, and
@@ -7,7 +8,8 @@
 //! ```text
 //! rights.json        {"v":1,"body":"<hex of the JSON below>","sig":"<hex of the signature set>"}   (domain azci-runner-settings-v1)
 //! body               {"v":1,"network":"<id>","epoch":N,"issued":T,"runners":[{"id":"<id of the member>","builds":true,"tests":true,
-//!                     "heavy":null,"compute":false,"compute_idle":true,"secrets":null,"senders":null}]}
+//!                     "heavy":null,"compute":false,"compute_idle":true,"secrets":null,"senders":null}],
+//!                     "repositories":[{"repository":"github.com/owner/name","main":"main","commit":"<id>","at":T,"file":"sha384:<hex>","asks":[..],"once":{..}}]}
 //! rights.state.json  {"v":1,"epoch":N,"since":T,"from":"pc","refused":{"at":T,"from":"pc","why":{"fault":".."}}}
 //! ```
 //!
@@ -15,14 +17,19 @@
 //! `null` stands for the default (`crate::rights::Rule`). `senders` holds the ids of members, whose keys sign what they send: a name is
 //! only shown. A machine that the record does not name has the defaults.
 //!
+//! The two parts are changed apart ([`Part`]): a save of the settings of a machine never changes what was approved for a repository, and the other way
+//! round.
+//!
 //! `epoch` of the state is a floor, and so is the number of the settings in the signed list of members, for a machine that has just joined. A record below
 //! the floor is not taken. When the record or the state cannot be read any more the machine takes no job until a good record comes.
 
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::{
+    approval::Approval,
     clock::now_s,
     fsio::{lock_file_for, read_capped, write_private},
     refusal::{Fault, Refusal},
@@ -44,7 +51,9 @@ const MAX_RECORD_BYTES: usize = 256 << 10;
 pub const MAX_NAMES: usize = 256;
 /// The keys of a runner in the record. Another one could be a limit that this azci does not know, so it is refused.
 static RUNNER_KEYS: [&str; 8] = ["id", "builds", "tests", "heavy", "compute", "compute_idle", "secrets", "senders"];
-static BODY_KEYS: [&str; 5] = ["v", "network", "epoch", "issued", "runners"];
+static BODY_KEYS: [&str; 6] = ["v", "network", "epoch", "issued", "runners", "repositories"];
+/// The most repositories of a network.
+const MAX_REPOSITORIES: usize = 1000;
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// What the owner decided for one machine of the list.
@@ -63,6 +72,16 @@ pub struct Record {
     pub epoch: u64,
     pub issued: u64,
     pub runners: Vec<Runner>,
+    pub repositories: Vec<Approval>,
+}
+
+/// Which part of the record a save is about. The other one stays as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The settings of the machines.
+    Machines,
+    /// What was approved for the repositories.
+    Repositories,
 }
 
 /// A record with the envelope that the owner signed.
@@ -128,7 +147,7 @@ impl Runner {
 
 impl Record {
     fn empty(view: &View) -> Record {
-        Record { network: view.id(), epoch: 0, issued: 0, runners: Vec::new() }
+        Record { network: view.id(), epoch: 0, issued: 0, runners: Vec::new(), repositories: Vec::new() }
     }
 
     /// The rule of the member `id`: its own, or the defaults.
@@ -144,9 +163,10 @@ impl Record {
         }
     }
 
-    fn body(&self) -> Vec<u8> {
+    fn body(&self) -> Result<Vec<u8>, String> {
         let runners: Vec<Value> = self.runners.iter().map(Runner::json).collect();
-        serde_json::to_vec(&json!({"v": 1, "network": self.network, "epoch": self.epoch, "issued": self.issued, "runners": runners})).unwrap_or_default()
+        let repositories = serde_json::to_value(&self.repositories).map_err(|e| format!("the approvals: {e}"))?;
+        serde_json::to_vec(&json!({"v": 1, "network": self.network, "epoch": self.epoch, "issued": self.issued, "runners": runners, "repositories": repositories})).map_err(|e| format!("the settings of the machines: {e}"))
     }
 
     /// The record, signed by the owner of the network.
@@ -154,9 +174,9 @@ impl Record {
         if network_id(&owner.verify) != self.network {
             return Err("this is not the owner key of the network that the settings are for".to_string());
         }
-        let body = self.body();
+        let body = self.body()?;
         if body.len() > MAX_RECORD_BYTES {
-            return Err(format!("the settings of the machines are over {} KB", MAX_RECORD_BYTES >> 10));
+            return Err(format!("nothing is saved: the settings of the machines and the approvals of {} repositories are over {} KB together", self.repositories.len(), MAX_RECORD_BYTES >> 10));
         }
         let signature = owner.sign(DOMAIN_RIGHTS, &body)?;
         Ok(json!({"v": 1, "body": hex(&body), "sig": hex(&signature)}))
@@ -185,9 +205,21 @@ impl Record {
         if runners.iter().map(|runner| &runner.id).collect::<BTreeSet<_>>().len() != runners.len() {
             return Err(damaged("they have one machine twice"));
         }
+        let repositories = approvals_in(&value["repositories"])?;
         let number = |key: &str| value[key].as_u64().ok_or_else(|| damaged(format!("they have no {key}")));
-        Ok(Record { network, epoch: number("epoch")?, issued: number("issued")?, runners })
+        Ok(Record { network, epoch: number("epoch")?, issued: number("issued")?, runners, repositories })
     }
+}
+
+/// The approvals of a record. One that says something unknown here could close something, so the whole record is not read.
+pub(super) fn approvals_in(value: &Value) -> Result<Vec<Approval>, Fault> {
+    let list = value.as_array().filter(|list| list.len() <= MAX_REPOSITORIES).ok_or_else(|| damaged(format!("they have no list of at most {MAX_REPOSITORIES} repositories")))?;
+    let list = list.iter().map(|one| Approval::deserialize(one).map_err(|e| Fault::Later(e.to_string()))).collect::<Result<Vec<_>, _>>()?;
+    list.iter().try_for_each(Approval::check).map_err(damaged)?;
+    if list.iter().map(|one| &one.repository).collect::<BTreeSet<_>>().len() != list.len() {
+        return Err(damaged("they have one repository twice"));
+    }
+    Ok(list)
 }
 
 /// What this machine noted about the settings it was offered.
@@ -398,21 +430,29 @@ pub fn offer(home: &Home, envelope: &Value, from: &str) -> Result<Offered, Fault
 }
 
 /// Changes the settings on the machine that holds the owner key: `change` gets the record as it is, and what it leaves is signed with the
-/// next number and kept, unless it says why not. Machines that left the list go out of it. Settings that cannot be read are not taken for
-/// none: [`start_anew`].
-pub fn commit(home: &Home, owner: &Owner, change: impl FnOnce(&mut Record) -> Result<(), String>) -> Result<Signed, String> {
+/// next number and kept, unless it says why not. A change of the other part than `part` is none. Machines that left the list go out of it. Settings that
+/// cannot be read are not taken for none: [`start_anew`].
+pub fn commit(home: &Home, owner: &Owner, part: Part, change: impl FnOnce(&mut Record) -> Result<(), String>) -> Result<Signed, String> {
     let _alone = alone(home)?;
     let view = view_of(home)?;
-    let mut record = load(home)?.map_or_else(|| Record::empty(&view), |held| held.record);
+    let before = load(home)?.map_or_else(|| Record::empty(&view), |held| held.record);
+    let mut record = before.clone();
     change(&mut record)?;
+    match part {
+        Part::Machines => record.repositories = before.repositories,
+        Part::Repositories => record.runners = before.runners,
+    }
     sign_next(home, owner, &view, record)
 }
 
-/// Signs the defaults for every machine, also when the settings here cannot be read any more.
+/// Signs the defaults for every machine, also when the settings here cannot be read any more. What was approved for the repositories stays when it can be
+/// read; when it cannot, nothing is approved any more.
 pub fn start_anew(home: &Home, owner: &Owner) -> Result<Signed, String> {
     let _alone = alone(home)?;
     let view = view_of(home)?;
-    sign_next(home, owner, &view, Record::empty(&view))
+    // drop: a person asks for this where the settings cannot be read; the approvals go with them, and that closes hosts and opens none
+    let repositories = load(home).ok().flatten().map(|held| held.record.repositories).unwrap_or_default();
+    sign_next(home, owner, &view, Record { repositories, ..Record::empty(&view) })
 }
 
 /// Signs `record` with the next number and keeps it, and signs the list with that number: whoever has the list knows then that older

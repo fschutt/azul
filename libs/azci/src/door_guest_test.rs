@@ -1,7 +1,10 @@
 use std::fs;
 
 use super::*;
-use crate::{azci_json::Rules, scratch::Scratch};
+use crate::{
+    azci_json::tests::{rules, unapproved},
+    scratch::Scratch,
+};
 
 static PEM: &str = "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n";
 
@@ -48,9 +51,9 @@ fn opened(root: &Scratch, secrets: &[(&str, &str)], json: &str, has_engine: bool
     facts.set("repository", "acme/site".to_string());
     let ask = Opening { store: &store, root, clone: root, facts: &facts, workflow: "ci.yml", job: "build", work: Work::File("ci.yml"), permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine, away: false, seconds: 60, native: false };
     let file = crate::azci_json::read(json).unwrap();
-    let rules = Rules::of(Some(&file), &file.asks.iter().map(Ask::to_string).collect());
+    let rules = rules(&file, Some(&file));
     let mut values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
-    Keeper::with(&ask, &mut values, Loaded { file: Some(file), rules, ..Loaded::default() }, false).map(|(keeper, packed, names)| (keeper, secrets::unpack(&packed).unwrap(), names))
+    Keeper::with(&ask, &mut values, Loaded { file: HasFile::Yes, rules, ..Loaded::default() }, false).map(|(keeper, packed, names)| (keeper, secrets::unpack(&packed).unwrap(), names))
 }
 
 #[test]
@@ -100,14 +103,14 @@ fn a_step_with_a_secret_that_waits_for_approval_does_not_run_with_its_stand_in()
     let ask = Opening { store: &store, root: &root, clone: &root, facts: &facts, workflow: "ci.yml", job: "build", work: Work::File("ci.yml"), permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine: true, away: false, seconds: 60, native: false };
     let file = crate::azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"], "NOWHERE": []}, "in_job": ["KEY"]}}"#).unwrap();
     let mut values: Values = ["A", "NOWHERE", "KEY"].iter().map(|name| ((*name).to_string(), Zeroizing::new("0123456789abcdef".to_string()))).collect();
-    let rules = Rules::of(Some(&file), &BTreeSet::new());
-    let (keeper, ..) = Keeper::with(&ask, &mut values, Loaded { file: Some(file), rules, ..Loaded::default() }, false).unwrap();
+    let waiting = unapproved(Some(&file));
+    let (keeper, ..) = Keeper::with(&ask, &mut values, Loaded { file: HasFile::Yes, rules: waiting, ..Loaded::default() }, false).unwrap();
     let refuses = |name: &str| keeper.refuses(&BTreeSet::from([name.to_string()]));
     assert!(refuses("KEY").unwrap().contains("azci config approve") && refuses("A").is_some());
     assert!(refuses("NOWHERE").is_none(), "its owner has said that it goes nowhere");
     // a commit that takes the line out again changes nothing for the secret
-    let approved = BTreeSet::from(["give the job the value of the secret KEY; its steps have no network".to_string()]);
-    assert_eq!(Rules::of(None, &approved).unspoken, BTreeSet::from(["KEY".to_string()]));
+    let approved = crate::azci_json::read(r#"{"version": 1, "secrets": {"in_job": ["KEY"]}}"#).unwrap();
+    assert_eq!(rules(&approved, None).unspoken, BTreeSet::from(["KEY".to_string()]));
 }
 
 #[test]

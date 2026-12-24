@@ -5,7 +5,7 @@ use std::{
 
 use super::*;
 use crate::{
-    azci_approve::{Approvals, Switch},
+    azci_approve::{Switch, Switches},
     end::Final,
     scratch::Scratch,
 };
@@ -1440,7 +1440,7 @@ fn a_server_is_told_only_when_somebody_asked_for_it_whatever_token_or_sign_in_th
     fs::write(work.join("azci.json"), r#"{"version": 1, "commit_status": true}"#).unwrap();
     assert_eq!(telling(&store, false, &work, &with_token, &mut said), None);
     assert!(said.contains("azci config approve"), "{said}");
-    let switch = |to: Switch| Approvals::of(&store.root, &work).unwrap().switch_commit_status(to).unwrap();
+    let switch = |to: Switch| Switches::of(&store.root, &work).unwrap().switch_commit_status(to).unwrap();
     switch(Switch::On);
     assert_eq!(telling(&store, true, &work, &with_gh, &mut said), Some(Telling { comment: true }));
     assert!(said.contains("through gh"), "{said}");
