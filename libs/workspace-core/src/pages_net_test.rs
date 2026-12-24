@@ -215,7 +215,11 @@ fn a_deploy_says_the_next_number_and_whether_the_version_waits() {
     assert_eq!(plans[0].command(&project("")), "azproxy deploy blog --network main --site www.example.org --framework astro --version 4");
     assert_eq!(project("").path(), "blog");
     ws.note_page_mode(&page, true).expect("staged");
-    assert!(ws.plan_page_deploy(&c, &page).expect("a plan")[0].staged, "a page that holds versions back");
+    let waits = ws.plan_page_deploy(&c, &page).expect("a plan").remove(0);
+    assert!(waits.staged, "a page that holds versions back");
+    // without a share azproxy gives a new version to everybody, also on a site that holds versions back
+    assert_eq!(waits.command(&DeploySource::Folder("site".to_string())), "azproxy deploy site --network main --site www.example.org --percent 0 --version 4");
+    assert_eq!(waits.command(&DeploySource::Sdt("Site.sdt".to_string())), "azproxy deploy Site.sdt --network main --site www.example.org --percent 0");
 }
 
 #[test]

@@ -343,6 +343,15 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let one = &shop.proxies[0];
     assert_eq!((one.live, one.staged.clone(), one.rollout, one.previews.clone(), one.bytes), (Some(3), vec![4], Some((4, 25)), vec![(4, 1_800_003_600)], 2048));
     assert_eq!(sites[0].proxies[1].live, None, "web2 answered and has no blog");
+    let share = |live: u64, percent: u8| {
+        let mut shop = site("shop.example.org", live, &[]);
+        shop.rollout = Some(RolloutInfo { percent, new_version: Some(4), new_root: "04".repeat(32), old_version: Some(3), old_root: Some("03".repeat(32)) });
+        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop]), memory: None, peers: None, disk: None }] };
+        sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap()[0].proxies[0].rollout
+    };
+    assert_eq!(share(3, 0), None, "nobody gets it: it waits");
+    assert_eq!(share(4, 100), None, "it is the live version, and a rollback goes to the one before");
+    assert_eq!(share(3, 100), Some((4, 100)), "the server has not taken it yet");
     let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None }] };
     assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));

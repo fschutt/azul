@@ -244,7 +244,7 @@ fn deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: 
     let pick = if st.source == SourceKind::Folder { PathKind::Folder } else { PathKind::File };
     rows.push(path_field(app, key(DeployField::Path), &st.drafts.path, label, ph, "workspace-deploy-path", pick));
     rows.extend(made_by(st, app));
-    if found.versions.is_empty() {
+    if found.live.is_none() {
         rows.push(muted(&t("azworkspace-pages-deploy-first")).with_id("workspace-deploy-first"));
     } else {
         rows.push(switch(app, "workspace-deploy-staged", &t("azworkspace-pages-deploy-staged"), ui.staged, act(DeployAct::Staged(!ui.staged)), true));

@@ -480,7 +480,7 @@ impl PagesBackend for FakePages {
         world.fan_out(&plan.site.network, |machine, now| {
             let site = machine.sites.entry(host.clone()).or_default();
             site.versions.insert(version);
-            if !site.staged_mode || site.live.is_none() {
+            if !(plan.staged && site.staged_mode) || site.live.is_none() {
                 site.live = Some(version);
                 site.rollout = None;
             }

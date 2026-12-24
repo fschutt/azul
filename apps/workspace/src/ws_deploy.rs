@@ -27,7 +27,7 @@ use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
     networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
-    pages::{PageMode, PagesCtx},
+    pages::{Page, PageMode, PagesCtx},
     pages_backend::{Delivery, NetworkRead, PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
@@ -1039,6 +1039,12 @@ fn folder_not_ready(st: &DeployUi) -> Option<Words> {
     }
 }
 
+/// Puts the choices of the form into a plan: whether the new version waits, and what is made smaller.
+fn as_chosen(st: &DeployUi, page: &Page, source: &DeploySource, plan: &mut DeployPlan) {
+    plan.staged = st.staged && page.live.is_some();
+    plan.smaller = smaller_in(st, source);
+}
+
 fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
     let path = st.path();
     if path.is_empty() {
@@ -1055,7 +1061,7 @@ fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> P
     let waiting_now = !found.follow_newest;
     let modes = if st.staged == waiting_now { Vec::new() } else { model.plan_page_mode(&c, page, st.staged)? };
     let source = source_of(st, path);
-    deploys.iter_mut().for_each(|plan| plan.smaller = smaller_in(st, &source));
+    deploys.iter_mut().for_each(|plan| as_chosen(st, found, &source, plan));
     let (before, after) = if first { (Vec::new(), modes) } else { (modes, Vec::new()) };
     Ok((Call::Deploy { page: page.to_string(), source, before, deploys, after }, page_networks(model, page)))
 }
@@ -1195,7 +1201,9 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
                 SourceKind::Sdt => "FILE",
             };
             let source = source_of(st, if typed.is_empty() { empty } else { typed });
-            model.plan_page_deploy(&c, page).map(|plans| plans.into_iter().map(|p| DeployPlan { smaller: smaller_in(st, &source), ..p }.command(&source)).collect()).unwrap_or_default()
+            let (Some(found), Ok(mut plans)) = (model.page(page), model.plan_page_deploy(&c, page)) else { return Vec::new() };
+            plans.iter_mut().for_each(|plan| as_chosen(st, found, &source, plan));
+            plans.iter().map(|plan| plan.command(&source)).collect()
         }
         DeploySheet::Rollout { .. } => version()
             .and_then(|label| model.plan_page_rollout(&c, page, &label, st.percent).ok())
