@@ -28,7 +28,7 @@ use azul::{
     str::String as AzString,
     widgets::{Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
 };
-use azul_appkit::{l10n::label, text_ribbon::bar_tool};
+use azul_appkit::{l10n::label, text_ribbon::bar_tool, typeface::TextFace};
 
 use super::{
     address_input, attachments_row, azlin_bar, compose_ref, crypt_bar, editor_dom, field_input, link_bar, local_bar,
@@ -76,7 +76,7 @@ pub(crate) fn shows_more_recipients(open: bool, cc: &str, bcc: &str, cc_typed: &
 
 /// The whole window below the system's bars: the tools, the header fields, the text and the
 /// formatting.
-pub(crate) fn column(s: &crate::MailApp, c: &Compose, app: &RefAny, azlin: bool) -> Dom {
+pub(crate) fn column(s: &crate::MailApp, c: &Compose, app: &RefAny, azlin: bool, face: TextFace<'_>) -> Dom {
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(top_tools(c, app));
@@ -98,7 +98,7 @@ pub(crate) fn column(s: &crate::MailApp, c: &Compose, app: &RefAny, azlin: bool)
     if !c.attachments.is_empty() {
         column.add_child(attachments_row(c, app, ROW_INSET));
     }
-    column.add_child(editor_dom(c, app));
+    column.add_child(editor_dom(c, app, face));
     // what Save and Send did, or why they could not: a line only while there is something to say
     if !matches!(c.status, ComposeStatus::Editing) {
         column.add_child(status_bar(c));

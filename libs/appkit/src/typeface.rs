@@ -49,6 +49,12 @@ impl TextFace<'_> {
         }
     }
 
+    /// The text of the app theme `name` (`CallbackInfo::get_theme`): Flora and its colours (`flora:green`) have Flora's.
+    #[must_use]
+    pub fn of_theme_named(name: &str) -> Self {
+        Self::of_theme(name == "flora" || name.starts_with("flora:"))
+    }
+
     /// Whether the text is set in Calmet UI.
     #[must_use]
     pub fn is_calmet(self) -> bool {

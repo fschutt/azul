@@ -40,6 +40,16 @@ fn a_bullet_goes_with_the_font_of_the_text() {
 }
 
 #[test]
+fn the_colours_of_flora_have_floras_text() {
+    for name in ["flora", "flora:green"] {
+        assert_eq!(TextFace::of_theme_named(name), TextFace::Flora, "{name}");
+    }
+    for name in ["", "flat", "floral"] {
+        assert_eq!(TextFace::of_theme_named(name), TextFace::Flat, "{name}");
+    }
+}
+
+#[test]
 fn the_bold_words_have_garamonds_bold_in_calmet_text_only() {
     let sheets = |face| with_bold_words(Dom::create_div(), face).css.as_slice().len();
     assert_eq!(sheets(TextFace::Flora), 1);
