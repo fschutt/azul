@@ -173852,8 +173852,8 @@
                                 },
                                 "RowMenuRequested": {
                                     "doc": [
-                                        "A right click on a row (or its rail button): the app opens the row's menu there",
-                                        "(`CallbackInfo::open_menu_for_hit_node`)."
+                                        "A right click on a row (or its rail button): the app opens the row's menu at the",
+                                        "pointer (`CallbackInfo::open_menu`)."
                                     ]
                                 },
                                 "RowDropped": {

@@ -20,7 +20,7 @@ use azul_appkit::{
     sidebar_rules::{Glyph, Plan, Row, Section},
 };
 
-use crate::{ids, Action, AppState};
+use crate::{ids, ui_worksheet::AskedWith, Action, AppState};
 
 /// The icon of an open workbook's row: with `azul-appkit/haiku-icons`, flora draws a table for it.
 const DOC_ICON: &str = "table_chart";
@@ -228,10 +228,15 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         // the toggle, the handle, a swipe from the rail, a tap on the pushed-aside view
         SidebarEventKind::StateChanged => crate::with_app(&mut data, &mut info, |_, _, s| s.sidebar = event.state),
         // the pen of a sheet's row, a right click on it or a long press: its quick actions
-        SidebarEventKind::RowStatusClicked | SidebarEventKind::RowMenuRequested | SidebarEventKind::RowLongPressed => {
+        kind @ (SidebarEventKind::RowStatusClicked | SidebarEventKind::RowMenuRequested | SidebarEventKind::RowLongPressed) => {
+            let asked = if kind == SidebarEventKind::RowStatusClicked {
+                AskedWith::Button
+            } else {
+                AskedWith::Pointer
+            };
             crate::with_app(&mut data, &mut info, |info, app, s| {
                 if let Some(sheet) = sheet_of_tag(event.tag).and_then(|index| u32::try_from(index).ok()) {
-                    crate::ui_worksheet::open(info, app, s, sheet);
+                    crate::ui_worksheet::open(info, app, s, sheet, asked);
                 }
             })
         }

@@ -1072,8 +1072,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
     with_state(&mut data, &mut info, |info, app, s| side_event(info, app, s, event))
 }
 
-/// A right click on a row: its menu, at the row (where the pointer is when the row cannot
-/// anchor it).
+/// A right click on a row: its menu, where the pointer is.
 fn open_row_menu(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Update {
     let app = data.clone();
     let entries = {
@@ -1088,10 +1087,7 @@ fn open_row_menu(data: &mut RefAny, info: &mut CallbackInfo, tag: usize) -> Upda
     if entries.is_empty() {
         return Update::DoNothing;
     }
-    let menu = menu_of(&app, entries);
-    if !info.open_menu_for_hit_node(menu.clone()) {
-        info.open_menu(menu);
-    }
+    info.open_menu(menu_of(&app, entries));
     Update::DoNothing
 }
 

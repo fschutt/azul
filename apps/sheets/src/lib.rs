@@ -4819,7 +4819,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         // opens with the pointer.
         Some(VirtualKeyCode::F10) if modifiers.shift => with_app(&mut data, &mut info, |info, app, s| {
             let sheet = s.sheet;
-            ui_worksheet::open(info, app, s, sheet);
+            ui_worksheet::open(info, app, s, sheet, ui_worksheet::AskedWith::Button);
         }),
         // F4 while a formula is being edited: the reference at the caret
         // cycles through $A$1, A$1, $A1, A1 (Excel).

@@ -1245,8 +1245,8 @@ pub enum SidebarEventKind {
     /// `index` is its place in the list the app gave, and `tag` its tag.
     /// `expand` says whether a toggle should be on now (a plain button: false).
     QuickAction,
-    /// A right click on a row (or its rail button): the app opens the row's menu there
-    /// (`CallbackInfo::open_menu_for_hit_node`).
+    /// A right click on a row (or its rail button): the app opens the row's menu at the
+    /// pointer (`CallbackInfo::open_menu`).
     RowMenuRequested,
     /// Items dragged in the window were dropped on a row that accepts drops
     /// ([`SidebarRow::accepts_drops`]); `CallbackInfo::get_key_modifiers` says copy or move.
