@@ -59,7 +59,7 @@
     now(named(path), number(mode));
   };
   fs.chmod = function (path, mode, callback) {
-    chmod.call(fs, path, mode, (error) => (error ? callback(error) : later(named(path), number(mode)).then(() => callback(null), callback)));
+    chmod.call(fs, path, mode, (error) => (error ? callback(error) : later(named(path), number(mode)).then(() => process.nextTick(callback, null), (why) => process.nextTick(callback, why))));
   };
   fs.promises.chmod = async function (path, mode) {
     await chmodPromise.call(fs.promises, path, mode);
@@ -70,7 +70,10 @@
   const creates = (flags) => (typeof flags === "number" ? (flags & fs.constants.O_CREAT) !== 0 : /[wa]/.test(String(flags || "r")));
   const wanted = (path, flags, mode) => {
     if (mode === undefined || mode === null || typeof mode === "function" || (number(mode) & 0o111) === 0 || typeof path === "number" || !creates(flags)) return null;
-    return typeof path === "object" && !(path instanceof URL) && !Buffer.isBuffer(path) ? null : fs.existsSync(path) ? null : [named(path), number(mode) & ~(process.umask() || 0o022)];
+    if (typeof path === "object" && !(path instanceof URL) && !Buffer.isBuffer(path)) return null;
+    // by its whole name: the C library makes a name whole in one place for all threads, and an open that runs there meanwhile would get this one
+    const file = named(path);
+    return fs.existsSync(file) ? null : [file, number(mode) & ~(process.umask() || 0o022)];
   };
   const of = (options, flag = "w") => (options && typeof options === "object" ? [options.flag || flag, options.mode] : [flag, undefined]);
   fs.openSync = function (path, flags, mode) {
@@ -82,7 +85,7 @@
   fs.open = function (path, flags, mode, callback) {
     const set = wanted(path, flags, mode);
     if (!set) return open.apply(fs, arguments);
-    open.call(fs, path, flags, mode, (error, handle) => (error ? callback(error) : later(...set).then(() => callback(null, handle), callback)));
+    open.call(fs, path, flags, mode, (error, handle) => (error ? callback(error) : later(...set).then(() => process.nextTick(callback, null, handle), (why) => process.nextTick(callback, why))));
   };
   fs.promises.open = async function (path, flags, mode) {
     const set = wanted(path, flags, mode);
@@ -98,7 +101,7 @@
   fs.writeFile = function (path, data, options, callback) {
     const set = wanted(path, ...of(options));
     if (!set) return writeFile.apply(fs, arguments);
-    writeFile.call(fs, path, data, options, (error) => (error ? callback(error) : later(...set).then(() => callback(null), callback)));
+    writeFile.call(fs, path, data, options, (error) => (error ? callback(error) : later(...set).then(() => process.nextTick(callback, null), (why) => process.nextTick(callback, why))));
   };
   fs.promises.writeFile = async function (path, data, options) {
     const set = wanted(path, ...of(options));
