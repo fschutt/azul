@@ -16,7 +16,7 @@
 //   azl-files-N  /_azl/f/HASH          a file by the SHA-256 of its bytes
 //   azl-state-N  /_azl/state           {"cur": VERSION, "prev": VERSION or null}: the versions that are here whole
 //                /_azl/m/VERSION.json  the list of a version (its name is the hash of its bytes)
-//                /_azl/c/CLIENT        the version a tab began with
+//                /_azl/c/CLIENT        the version a tab began with, and when
 //                /_azl/who             {"server": true}: this visitor has a session at the server (or may have one), so the server gives every page
 "use strict";
 
@@ -47,7 +47,6 @@ const key = (path) => new URL(path, self.location.origin).href;
 const lists = new Map(); // VERSION -> list, checked
 const large = new Map(); // HASH -> Blob, checked
 const tabs = new Map(); //  client id -> VERSION
-const given = new Map(); // client id -> when it got its page
 let state; //               undefined: not read yet
 
 const isName = (version) => typeof version === "string" && /^[0-9a-f]{32}$/.test(version);
@@ -175,13 +174,12 @@ const takeBack = ({ unsure, before }) =>
 async function noteTab(client, version) {
   if (!client || !version || tabs.get(client) === version) return;
   tabs.set(client, version);
-  given.set(client, Date.now());
-  await write(`/_azl/c/${client}`, version);
+  await write(`/_azl/c/${client}`, { version, at: Date.now() });
 }
 
 async function versionOf(client) {
   if (!client) return null;
-  if (!tabs.has(client)) tabs.set(client, await readJson(`/_azl/c/${client}`));
+  if (!tabs.has(client)) tabs.set(client, (await readJson(`/_azl/c/${client}`))?.version);
   return tabs.get(client);
 }
 
@@ -464,12 +462,11 @@ self.addEventListener("message", (event) => {
         const cache = await caches.open(STATE);
         for (const request of all ? await cache.keys() : []) {
           const [, client] = /\/_azl\/c\/(.+)$/.exec(request.url) || [];
+          if (!client || open.has(client)) continue;
           // The browser does not name a tab whose page is still on its way.
-          if (client && !open.has(client) && !(Math.abs(Date.now() - given.get(client)) < EVERY)) {
-            tabs.delete(client);
-            given.delete(client);
-            await cache.delete(request);
-          }
+          if (Math.abs(Date.now() - (await readJson(`/_azl/c/${client}`))?.at) < EVERY) continue;
+          tabs.delete(client);
+          await cache.delete(request);
         }
         event.ports[0]?.postMessage({ done: true });
       })(),
