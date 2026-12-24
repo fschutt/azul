@@ -174,20 +174,29 @@ fn a_group_takes_the_kinds_that_fit_in_the_one_above_it() {
 
 // ---- the people ----
 
+/// The press on a role of the person whose card is open.
+fn ask(ws: &Ws, role: Role) -> PeopleAct {
+    PeopleAct::AskRole { person: ws.groups_ui.person.clone().expect("a person"), role }
+}
+
+fn asked(ws: &Ws) -> Option<Role> {
+    ws.groups_ui.role_ask.as_ref().map(|(_, role)| *role)
+}
+
 #[test]
 fn a_role_is_asked_once_and_changed_with_the_second_press() {
     let mut ws = window();
     let ben = address(&ws, "ben");
     go(&mut ws, PeopleAct::OpenPerson(ben.clone()));
-    assert!(go(&mut ws, PeopleAct::AskRole(Role::Admin)).is_empty());
-    assert_eq!(ws.groups_ui.role_ask, Some(Role::Admin));
+    assert!({ let ask = ask(&ws, Role::Admin); go(&mut ws, ask) }.is_empty());
+    assert_eq!(asked(&ws), Some(Role::Admin));
     assert_eq!(ws.workspace.person(&ben).map(|p| p.role), Some(Role::Member), "nothing changed yet");
     go(&mut ws, PeopleAct::CancelRole);
-    assert_eq!(ws.groups_ui.role_ask, None);
-    go(&mut ws, PeopleAct::AskRole(Role::Admin));
+    assert_eq!(asked(&ws), None);
+    { let ask = ask(&ws, Role::Admin); go(&mut ws, ask) };
     assert_eq!(go(&mut ws, PeopleAct::ConfirmRole), vec![Effect::Save]);
     assert_eq!(ws.workspace.person(&ben).map(|p| p.role), Some(Role::Admin));
-    assert_eq!(ws.groups_ui.role_ask, None);
+    assert_eq!(asked(&ws), None);
 }
 
 #[test]
@@ -195,8 +204,8 @@ fn the_role_a_person_has_already_is_not_asked() {
     let mut ws = window();
     let ben = address(&ws, "ben");
     go(&mut ws, PeopleAct::OpenPerson(ben));
-    go(&mut ws, PeopleAct::AskRole(Role::Member));
-    assert_eq!(ws.groups_ui.role_ask, None);
+    { let ask = ask(&ws, Role::Member); go(&mut ws, ask) };
+    assert_eq!(asked(&ws), None);
 }
 
 #[test]
@@ -204,10 +213,10 @@ fn the_last_owner_keeps_the_role_and_the_refusal_is_said() {
     let mut ws = window();
     let anna = address(&ws, "anna");
     go(&mut ws, PeopleAct::OpenPerson(anna.clone()));
-    go(&mut ws, PeopleAct::AskRole(Role::Member));
-    assert_eq!(ws.groups_ui.role_ask, Some(Role::Member));
-    assert!(go(&mut ws, PeopleAct::ConfirmRole).is_empty());
+    { let ask = ask(&ws, Role::Member); go(&mut ws, ask) };
+    assert_eq!(asked(&ws), None, "what cannot be done is not asked");
     assert_eq!(notice_key(&ws), Some("azworkspace-model-last-owner"));
+    assert!(go(&mut ws, PeopleAct::ConfirmRole).is_empty());
     assert_eq!(ws.workspace.person(&anna).map(|p| p.role), Some(Role::Owner));
 }
 
@@ -219,19 +228,34 @@ fn an_admin_may_name_members_but_not_an_owner_and_a_member_names_nobody() {
     ws.workspace.set_role(&ben, Role::Admin).expect("a role");
     ws.groups_ui.actor = Some(ben);
     go(&mut ws, PeopleAct::OpenPerson(anna));
-    go(&mut ws, PeopleAct::AskRole(Role::Admin));
-    assert_eq!(ws.groups_ui.role_ask, None, "an admin does not touch an owner");
+    { let ask = ask(&ws, Role::Admin); go(&mut ws, ask) };
+    assert_eq!(asked(&ws), None, "an admin does not touch an owner");
     assert_eq!(notice_key(&ws), Some("azworkspace-groups-not-allowed"));
     ws.notice = None;
     let dora = address(&ws, "dora");
     go(&mut ws, PeopleAct::OpenPerson(dora));
-    go(&mut ws, PeopleAct::AskRole(Role::Admin));
-    assert_eq!(ws.groups_ui.role_ask, Some(Role::Admin), "but a member may be made admin");
-    go(&mut ws, PeopleAct::AskRole(Role::Owner));
-    assert_eq!(ws.groups_ui.role_ask, None, "and nobody may be made owner by an admin");
+    { let ask = ask(&ws, Role::Admin); go(&mut ws, ask) };
+    assert_eq!(asked(&ws), Some(Role::Admin), "but a member may be made admin");
+    { let ask = ask(&ws, Role::Owner); go(&mut ws, ask) };
+    assert_eq!(asked(&ws), None, "and nobody may be made owner by an admin");
     ws.groups_ui.actor = Some(address(&ws, "clara"));
-    go(&mut ws, PeopleAct::AskRole(Role::Guest));
-    assert_eq!(ws.groups_ui.role_ask, None);
+    { let ask = ask(&ws, Role::Guest); go(&mut ws, ask) };
+    assert_eq!(asked(&ws), None);
+}
+
+/// The list can change between the press and the "Yes": the role goes to the person whose card was open, or to nobody.
+#[test]
+fn a_role_goes_to_the_person_who_was_asked_about_and_to_nobody_else() {
+    let mut ws = window();
+    let ben = address(&ws, "ben");
+    // the page shows a person before anybody was chosen: the button of the card is about that one
+    ws.groups_ui.person = None;
+    go(&mut ws, PeopleAct::AskRole { person: ben.clone(), role: Role::Admin });
+    assert_eq!(asked(&ws), Some(Role::Admin));
+    let before: Vec<Role> = ws.workspace.people.iter().filter(|p| p.address() != ben).map(|p| p.role).collect();
+    ws.workspace.people.retain(|p| p.address() != ben);
+    assert!(go(&mut ws, PeopleAct::ConfirmRole).is_empty());
+    assert_eq!(ws.workspace.people.iter().map(|p| p.role).collect::<Vec<_>>(), before);
 }
 
 #[test]

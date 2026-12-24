@@ -10,7 +10,7 @@
 
 use azul_appkit::l10n::{t, t_args, Arg};
 use azworkspace_core::{
-    admin_model::{Action, Role},
+    admin_model::{Action, Person, Role},
     group_policy::{Approval, Audit, Policy, PolicyField, PolicyPatch, Sharing},
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, GroupState},
     words::{Outcome, Words},
@@ -73,10 +73,14 @@ pub(crate) enum PeopleAct {
     /// Only draws again (the search of the add sheet).
     Refresh,
     OpenPerson(String),
-    /// A role was pressed: the change waits for a second press.
-    AskRole(Role),
+    /// A role of this person was pressed: the change waits for a second press.
+    AskRole { person: String, role: Role },
     ConfirmRole,
     CancelRole,
+    /// The one who made the workspace is this person: the entry gets the account and the role of the owner.
+    IsMe(String),
+    /// The entry that has the account of the one who sits here is somebody else's.
+    NotMe,
     OpenGroup(String),
     /// Folds or opens a group of the tree.
     Fold(String),
@@ -119,7 +123,7 @@ pub(crate) fn only_looks(act: &PeopleAct) -> bool {
         act,
         PeopleAct::Refresh
             | PeopleAct::OpenPerson(_)
-            | PeopleAct::AskRole(_)
+            | PeopleAct::AskRole { .. }
             | PeopleAct::CancelRole
             | PeopleAct::OpenGroup(_)
             | PeopleAct::Fold(_)
@@ -142,6 +146,7 @@ fn may_take_away(act: &PeopleAct) -> bool {
     matches!(
         act,
         PeopleAct::ConfirmRole
+            | PeopleAct::NotMe
             | PeopleAct::AddMember(_)
             | PeopleAct::RemoveMember { .. }
             | PeopleAct::MoveGroup(_)
@@ -161,8 +166,8 @@ pub(crate) struct GroupsUi {
     pub(crate) folded: Vec<String>,
     /// The person the People tab shows.
     pub(crate) person: Option<String>,
-    /// A role that was pressed and waits for the second press.
-    pub(crate) role_ask: Option<Role>,
+    /// The role that was pressed, and the person whose it will be: it waits for the second press. The list can change in between.
+    pub(crate) role_ask: Option<(String, Role)>,
     /// The members list holds only the people put into the group itself.
     pub(crate) direct_only: bool,
     /// The person picked in the add sheet.
@@ -466,6 +471,31 @@ fn may_name(ws: &Ws, from: Role, to: Role) -> bool {
     me.allows(Action::ManagePeople) && (me.allows(Action::ManageOwners) || (from != Role::Owner && to != Role::Owner))
 }
 
+/// Why the actor may not give `person` the role `to`: the button is off and says it. `None` when they may, and for the role that the person has.
+pub(crate) fn role_refused(ws: &Ws, person: &Person, to: Role) -> Option<Words> {
+    let not_allowed = || Some(Words::new("azworkspace-groups-not-allowed"));
+    if !ws.actor_role().is_some_and(|me| me.allows(Action::ManagePeople)) {
+        return not_allowed();
+    }
+    if person.role == to {
+        return None;
+    }
+    if !may_name(ws, person.role, to) {
+        return not_allowed();
+    }
+    ws.workspace.check_role(&person.address(), to).err()
+}
+
+/// Why the actor may not remove the person: the button is off and says it.
+pub(crate) fn removal_refused(ws: &Ws, address: &str) -> Option<Words> {
+    if !ws.allowed(None).contains(&GroupAction::SetMemberRole) {
+        return Some(Words::new("azworkspace-groups-not-allowed"));
+    }
+    let actor = ws.actor();
+    let c = GroupCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
+    ws.workspace.check_removal(&c, address).err()
+}
+
 /// What the buttons of the people sections do. A change that takes access away is asked about first.
 pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
     if may_take_away(&act) {
@@ -487,16 +517,18 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 ws.sheet = Sheet::Groups(GroupSheet::Person { address });
             }
         }
-        PeopleAct::AskRole(role) => {
-            let current = ws.groups_ui.person.as_deref().and_then(|a| ws.workspace.person(a)).map(|p| p.role);
-            ws.groups_ui.role_ask = current.filter(|current| *current != role && may_name(ws, *current, role)).map(|_| role);
-            if current.is_some_and(|current| !may_name(ws, current, role)) {
-                ws.notice = Some(Words::new("azworkspace-groups-not-allowed"));
+        PeopleAct::AskRole { person, role } => {
+            ws.groups_ui.role_ask = None;
+            match ws.workspace.person(&person).map(|p| (p.role, role_refused(ws, p, role))) {
+                Some((_, Some(why))) => ws.notice = Some(why),
+                Some((current, None)) if current != role => ws.groups_ui.role_ask = Some((person, role)),
+                // the role is the one they have, or the person is gone
+                Some((_, None)) | None => {}
             }
         }
         PeopleAct::CancelRole => ws.groups_ui.role_ask = None,
         PeopleAct::ConfirmRole => {
-            if let (Some(address), Some(role)) = (ws.groups_ui.person.clone(), ws.groups_ui.role_ask.take()) {
+            if let Some((address, role)) = ws.groups_ui.role_ask.take() {
                 let from = ws.workspace.person(&address).map(|p| p.role);
                 if from.is_some_and(|from| may_name(ws, from, role)) {
                     let result = ws.workspace.set_role(&address, role).map(|()| Vec::new());
@@ -505,6 +537,18 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                     ws.notice = Some(Words::new("azworkspace-groups-not-allowed"));
                 }
             }
+        }
+        PeopleAct::IsMe(address) => {
+            let result = if crate::ws_people::is_unlisted(ws) { ws.workspace.maker_is(&address) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
+            if worked(ws, result.map(|()| Vec::new()), out) {
+                ws.workspace.access.note(azul_appkit::update::unix_now(), &actor, &address, azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
+                ws.groups_ui.person = Some(address);
+            }
+        }
+        PeopleAct::NotMe => {
+            let account = ws.login.signed_in_id().unwrap_or_default().to_string();
+            let result = if ws.team.file.is_some() { Err(Words::new("azworkspace-people-not-me-shared")) } else { ws.workspace.not_me(&account) };
+            worked(ws, result.map(|_address| Vec::new()), out);
         }
         PeopleAct::OpenGroup(id) => {
             ws.groups_ui.group = Some(id.clone());

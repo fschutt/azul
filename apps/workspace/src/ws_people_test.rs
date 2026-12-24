@@ -139,7 +139,8 @@ fn the_card_of_a_person_has_a_chip_per_role_the_groups_and_the_button_that_remov
 fn a_role_that_was_pressed_is_asked_with_a_yes_and_a_no() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
-    ws.groups_ui.role_ask = Some(Role::Admin);
+    ws.groups_ui.role_ask = Some((address(&ws, "ben"), Role::Admin));
+    assert!(!has_id(&person_card(&ws, &app(), &address(&ws, "clara")), "workspace-person-role-ask"), "it is about Ben");
     let card = person_card(&ws, &app(), &address(&ws, "ben"));
     for id in ["workspace-person-role-ask", "workspace-person-role-yes", "workspace-person-role-no"] {
         assert!(has_id(&card, id), "{id}");
@@ -153,6 +154,40 @@ fn the_card_of_a_person_who_is_gone_says_nobody_is_open() {
     let card = person_card(&ws, &app(), "gone@nowhere.example");
     assert!(has_id(&card, "workspace-person-detail"));
     assert!(!has_id(&card, "workspace-person-remove"));
+}
+
+/// The one who made the workspace stands in the list from the start, with the role, and before anybody they add.
+#[test]
+fn the_one_who_made_the_workspace_stands_in_the_list() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    ws.workspace.people.clear();
+    ws.workspace.maker = Some(crate::ws::SAMPLE_ACCOUNT.to_string());
+    let id = ws.actor();
+    assert_eq!((open_person(&ws), is_unlisted(&ws)), (Some(id.clone()), true));
+    let card = person_card(&ws, &app(), &id);
+    assert!(has_id(&card, "workspace-people-your-address") && !has_id(&card, "workspace-person-remove"));
+    ws.workspace.add_domain("shop.example", &Limits::default()).expect("a domain");
+    ws.workspace.add_person("Lena", "lena", "shop.example", Role::Member, &Limits::default()).expect("a person");
+    assert_eq!(open_person(&ws), Some(id));
+    let card = person_card(&ws, &app(), "lena@shop.example");
+    assert!(has_id(&card, "workspace-person-is-me") && !has_id(&card, "workspace-person-role-why"));
+    assert_eq!(whose(&ws, Whose::SomebodyElse), Whose::SomebodyElse);
+    ws.drafts.whose = Some(Whose::Mine);
+    assert_eq!(whose(&ws, Whose::SomebodyElse), Whose::Mine);
+    ws.workspace.maker = None;
+    assert_eq!(whose(&ws, Whose::Mine), Whose::SomebodyElse, "only the one who has no entry has one to add");
+}
+
+/// The last owner keeps the role: the other roles and "Remove person" are off, and the reasons stand on the card.
+#[test]
+fn the_card_says_why_a_button_is_off() {
+    let _words = crate::l10n::in_english();
+    let ws = window();
+    let card = person_card(&ws, &app(), &address(&ws, "anna"));
+    assert!(has_id(&card, "workspace-person-role-why") && has_id(&card, "workspace-person-remove-why"));
+    let card = person_card(&ws, &app(), &address(&ws, "ben"));
+    assert!(!has_id(&card, "workspace-person-role-why") && !has_id(&card, "workspace-person-remove-why"));
 }
 
 #[test]

@@ -546,6 +546,21 @@ fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_th
     }
 }
 
+/// The page is about the address of the one who sets the workspace up. When they say that it is somebody else's, that person is a member.
+#[test]
+fn the_first_address_of_somebody_else_is_a_member_s() {
+    let mut ws = with_confirmed_server();
+    ws.workspace.people.clear();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "lena@example.org".to_string();
+    reduce(&mut ws, Act::PickWhose(Whose::SomebodyElse));
+    reduce(&mut ws, Act::Next);
+    let lena = ws.workspace.person("lena@example.org").expect("the person was added");
+    assert_eq!((lena.role, lena.account.as_deref()), (Role::Member, None));
+    assert_eq!(ws.workspace.maker.as_deref(), Some(crate::ws::SAMPLE_ACCOUNT), "the workspace stays with the one who made it");
+}
+
 /// The setup is no way to make a second owner: only an owner may do that, in the People section.
 #[test]
 fn the_first_address_of_a_workspace_that_has_an_owner_adds_a_member() {

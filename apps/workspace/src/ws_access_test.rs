@@ -103,7 +103,7 @@ fn a_role_that_takes_a_key_away_is_asked_about_and_nothing_happens_before() {
     let mut w = Window::new("access-role");
     let ben = w.who("ben");
     w.press(Act::People(PeopleAct::OpenPerson(ben.clone())));
-    w.press(Act::People(PeopleAct::AskRole(Role::Member)));
+    w.press(Act::People(PeopleAct::AskRole { person: ben.clone(), role: Role::Member }));
     w.press(Act::People(PeopleAct::ConfirmRole));
     assert_eq!(w.ws.sheet, Sheet::Groups(GroupSheet::Change));
     assert_eq!(w.ws.workspace.person(&ben).map(|p| p.role), Some(Role::Admin), "not yet");
@@ -120,7 +120,7 @@ fn a_question_that_is_left_changes_nothing_and_does_not_come_back_with_another_b
     let mut w = Window::new("access-cancel");
     let ben = w.who("ben");
     w.press(Act::People(PeopleAct::OpenPerson(ben.clone())));
-    w.press(Act::People(PeopleAct::AskRole(Role::Member)));
+    w.press(Act::People(PeopleAct::AskRole { person: ben.clone(), role: Role::Member }));
     w.press(Act::People(PeopleAct::ConfirmRole));
     w.press(Act::CloseSheet);
     assert_eq!(w.ws.workspace.person(&ben).map(|p| p.role), Some(Role::Admin));

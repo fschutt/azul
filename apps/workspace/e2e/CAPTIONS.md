@@ -219,7 +219,7 @@ The People section on a desktop window (1280 x 800, flora): the people of the wo
 
 1. People: five people with their roles and groups; Ben is chosen, with what the role Member allows and Remove this person
 2. A role was pressed: the question names the person and the role and says what they may then do, with Yes and No
-3. A workspace with nobody in it: one sentence and the button that adds the first person
+3. Nobody was added yet: the one who made the workspace is in the list, as its owner
 
 ## workspace_desktop_groups
 
@@ -595,7 +595,7 @@ The People section on the phone's layout (Pixel 8, 412 x 915, flora): the people
 
 1. People: five people with their roles and groups; Ben is chosen
 2. A role was pressed: the question names the person and the role and says what they may then do, with Yes and No
-3. A workspace with nobody in it: one sentence and the button that adds the first person
+3. Nobody was added yet: the one who made the workspace is in the list, as its owner
 
 ## workspace_phone_groups
 

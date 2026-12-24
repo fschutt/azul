@@ -12,15 +12,15 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Action, Mailbox, Person, Role, PERMISSIONS},
     checks::Level,
-    groups::{permission_rows, Closure, GroupAction, GroupRole},
+    groups::{permission_rows, Closure, GroupRole},
     words::Words,
 };
 
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_groups::{group_name, person_name, GroupSheet, PeopleAct},
-    ws_groups_ui::{act, chip, gbutton, icon_in, pill, tag, GREEN, GREY, PICKED},
+    ws_groups::{group_name, person_name, removal_refused, role_refused, GroupSheet, PeopleAct},
+    ws_groups_ui::{act, chip, icon_in, pill, tag, GREEN, GREY, PICKED},
     ws_look::{self, card, code, controls, dot, frame_page, heading, muted, plain, pressable, primary},
     ws_mail::role_words,
     ws_nav::{Section, View},
@@ -71,15 +71,107 @@ fn role_label(role: Role) -> Dom {
     pill(&t(role_words(role)), background, colour)
 }
 
+// ---- the one who made the workspace ----
+
+/// Whom a new address is for. Only the one who made the workspace and has no entry among the people is asked: everybody else adds somebody else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Whose {
+    Mine,
+    SomebodyElse,
+}
+
+/// The id of the account that made the workspace, as long as it has no entry among the people: an owner all the same
+/// ([`azworkspace_core::admin_model::Workspace::maker`]).
+fn unlisted(ws: &Ws) -> Option<String> {
+    ws.workspace.maker.as_deref().map(|account| ws.workspace.known_as(account))
+}
+
+/// Whether the one who acts is that account.
+pub(crate) fn is_unlisted(ws: &Ws) -> bool {
+    unlisted(ws).is_some_and(|id| id == ws.actor())
+}
+
+/// Whom the new address of the form is for: what was picked, else `unless`.
+pub(crate) fn whose(ws: &Ws, unless: Whose) -> Whose {
+    if is_unlisted(ws) {
+        ws.drafts.whose.unwrap_or(unless)
+    } else {
+        Whose::SomebodyElse
+    }
+}
+
+/// The question whom the new address is for.
+pub(crate) fn whose_row(app: &RefAny, picked: Whose) -> Dom {
+    let choice = |label: &str, id: &str, whose: Whose| chip(app, &t(label), id, Act::PickWhose(whose), picked == whose);
+    pieces::flex_row(
+        "gap: 8px; align-items: center; flex-wrap: wrap;",
+        vec![muted(&t("azworkspace-person-whose")), choice("azworkspace-person-whose-mine", "workspace-person-whose-mine", Whose::Mine), choice("azworkspace-person-whose-other", "workspace-person-whose-other", Whose::SomebodyElse)],
+    )
+    .with_id("workspace-person-whose")
+}
+
+/// The words for the one who made the workspace: "You", or the account when somebody else looks at it.
+fn unlisted_name(ws: &Ws, id: &str) -> String {
+    let account = id.strip_prefix(azworkspace_core::admin_model::ACCOUNT).unwrap_or(id);
+    if is_unlisted(ws) {
+        t("azworkspace-people-you")
+    } else {
+        crate::ws_accounts::title(&ws.login.accounts, account)
+    }
+}
+
+fn unlisted_row(ws: &Ws, app: &RefAny, id: &str, selected: bool) -> Dom {
+    let name = unlisted_name(ws, id);
+    let row = vec![dot(Level::Ok), pieces::block("font-weight: bold; font-size: 14px; flex-grow: 1; min-width: 160px;", pieces::text(name.as_str())), role_label(Role::Owner)];
+    pressable(app, row_box(row, selected), &name, act(PeopleAct::OpenPerson(id.to_string()))).with_id("workspace-people-row-maker")
+}
+
+/// The card of the one who made the workspace: the owner, and the button that adds their address.
+fn unlisted_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
+    let mut rows = vec![pieces::block("font-weight: bold; font-size: 18px;", pieces::text(unlisted_name(ws, id))), muted(&t("azworkspace-people-role")), controls(vec![role_label(Role::Owner)])];
+    rows.extend(may_do(Role::Owner));
+    if is_unlisted(ws) {
+        rows.push(controls(vec![ws_look::button(app, "azworkspace-people-your-address", "workspace-people-your-address", Act::AddMyself)]));
+    }
+    card("workspace-person-detail", rows)
+}
+
+/// "This is me" and "This is not me": who sits here is the entry, or is not. A shared workspace has it in its signed list.
+fn me_or_not(ws: &Ws, app: &RefAny, person: &Person) -> Option<Dom> {
+    if ws.team.file.is_some() {
+        return None;
+    }
+    let button = |label: &str, id: &str, what: PeopleAct| Some(controls(vec![ws_look::button(app, label, id, Act::Ask(Box::new(act(what))))]));
+    let is_mine = ws.has_sign_in() && person.role == Role::Owner && person.account.as_deref().is_some_and(|account| ws.login.signed_in_id() == Some(account));
+    if is_mine {
+        button("azworkspace-people-not-me", "workspace-person-not-me", PeopleAct::NotMe)
+    } else if is_unlisted(ws) && person.account.is_none() {
+        button("azworkspace-people-is-me", "workspace-person-is-me", PeopleAct::IsMe(person.address()))
+    } else {
+        None
+    }
+}
+
 // ---- the people ----
 
-/// The person the page shows: the one chosen, else the first.
+/// The person the page shows: the one chosen, else the one who made the workspace and has no entry, else the first.
 fn open_person(ws: &Ws) -> Option<String> {
+    let maker = unlisted(ws);
     ws.groups_ui
         .person
         .clone()
-        .filter(|a| ws.workspace.person(a).is_some())
+        .filter(|id| ws.workspace.person(id).is_some() || maker.as_ref() == Some(id))
+        .or(maker)
         .or_else(|| ws.workspace.people.first().map(Person::address))
+}
+
+/// The box of a row of the list.
+fn row_box(row: Vec<Dom>, selected: bool) -> Dom {
+    let tint = if selected { PICKED } else { "" };
+    pieces::flex_row(
+        &format!("gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 8px; min-width: 0px; {tint}"),
+        row,
+    )
 }
 
 /// The names of the groups a person was put into, with "everyone" left out.
@@ -116,12 +208,7 @@ fn person_row(ws: &Ws, app: &RefAny, person: &Person, index: usize, selected: bo
     } else {
         row.push(pieces::block("width: 130px; font-size: 12px; opacity: 0.75;", pieces::text(mailbox)));
     }
-    let tint = if selected { PICKED } else { "" };
-    let inside = pieces::flex_row(
-        &format!("gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 8px; min-width: 0px; {tint}"),
-        row,
-    );
-    pressable(app, inside, &name, act(PeopleAct::OpenPerson(address))).with_id(format!("workspace-people-row-{index}").as_str())
+    pressable(app, row_box(row, selected), &name, act(PeopleAct::OpenPerson(address))).with_id(format!("workspace-people-row-{index}").as_str())
 }
 
 fn people(m: &Manager, app: &RefAny) -> Dom {
@@ -131,19 +218,16 @@ fn people(m: &Manager, app: &RefAny) -> Dom {
         ws_look::button(app, "azworkspace-access-check", "workspace-access-check", Act::Access(crate::ws_access::AccessAct::Look)),
         ws_look::button(app, "azworkspace-access-sheet-log", "workspace-access-log", Act::Access(crate::ws_access::AccessAct::ShowLog)),
     ])];
-    if ws.workspace.people.is_empty() {
+    let maker = unlisted(ws);
+    if ws.workspace.people.is_empty() && maker.is_none() {
         children.push(muted(&t("azworkspace-people-empty")));
     }
     children.push(crate::ws_team_ui::card_of(ws, app));
     children.extend(crate::ws_access_ui::cards(ws, app));
     let open = open_person(ws);
-    let rows: Vec<Dom> = ws
-        .workspace
-        .people
-        .iter()
-        .enumerate()
-        .map(|(i, person)| person_row(ws, app, person, i, !ws.phone && open.as_deref() == Some(person.address().as_str())))
-        .collect();
+    let is_open = |id: &str| !ws.phone && open.as_deref() == Some(id);
+    let mut rows: Vec<Dom> = maker.iter().map(|id| unlisted_row(ws, app, id, is_open(id))).collect();
+    rows.extend(ws.workspace.people.iter().enumerate().map(|(i, person)| person_row(ws, app, person, i, is_open(&person.address()))));
     let list = pieces::column("gap: 6px; flex-grow: 1; min-width: 0px;", rows);
     if ws.phone || open.is_none() {
         children.push(list);
@@ -183,6 +267,9 @@ fn role_question(ws: &Ws, app: &RefAny, person: &Person, to: Role) -> Dom {
         pieces::text(t_args("azworkspace-people-role-ask", &[("name", Arg::from(person_name(ws, &person.address()))), ("role", Arg::from(t(role_words(to))))])),
     )];
     rows.extend(role_change(person.role, to).iter().map(|line| plain(line)));
+    if to == Role::Owner {
+        rows.push(plain(&t("azworkspace-people-role-owner-warn")).with_id("workspace-person-role-warn"));
+    }
     rows.push(controls(vec![
         ws_look::button(app, "azworkspace-people-role-cancel", "workspace-person-role-no", act(PeopleAct::CancelRole)),
         primary(app, "azworkspace-people-role-confirm", "workspace-person-role-yes", act(PeopleAct::ConfirmRole)),
@@ -193,27 +280,44 @@ fn role_question(ws: &Ws, app: &RefAny, person: &Person, to: Role) -> Dom {
 /// One person: the role (changed with a second press), the groups, what the role may do, and the
 /// button that removes them.
 pub(crate) fn person_card(ws: &Ws, app: &RefAny, address: &str) -> Dom {
+    if unlisted(ws).as_deref() == Some(address) {
+        return unlisted_card(ws, app, address);
+    }
     let Some(person) = ws.workspace.person(address) else {
         return card("workspace-person-detail", vec![muted(&t("azworkspace-people-none-open"))]);
     };
-    let me = ws.actor_role();
-    let may_name = me.is_some_and(|me| me.allows(Action::ManagePeople));
     let mut rows = vec![pieces::block("font-weight: bold; font-size: 18px;", pieces::text(person_name(ws, address))), code(address)];
+    rows.extend(me_or_not(ws, app, person));
     rows.push(muted(&t("azworkspace-people-role")));
+    // why a button is off stands under the buttons as well: a phone has no pointer that could rest on one
+    let mut whys: Vec<String> = Vec::new();
+    let mut say_why = |words: &Words| -> Option<String> {
+        let words = ws_look::say(words);
+        let is_new = !whys.contains(&words);
+        whys.push(words.clone());
+        is_new.then_some(words)
+    };
+    let mut lines = Vec::new();
     let chips: Vec<Dom> = ROLES
         .iter()
         .map(|role| {
             let id = format!("workspace-person-role-{}", role_slug(*role));
-            if may_name {
-                chip(app, &t(role_words(*role)), &id, act(PeopleAct::AskRole(*role)), person.role == *role)
-            } else {
-                ws_look::idle_button(app, role_words(*role), &id, act(PeopleAct::AskRole(*role)), "azworkspace-groups-not-allowed")
+            let ask = act(PeopleAct::AskRole { person: address.to_string(), role: *role });
+            match role_refused(ws, person, *role) {
+                None => chip(app, &t(role_words(*role)), &id, ask, person.role == *role),
+                Some(why) => {
+                    lines.extend(say_why(&why));
+                    ws_look::idle_button(app, role_words(*role), &id, ask, &why.key)
+                }
             }
         })
         .collect();
     rows.push(controls(chips));
-    if let Some(to) = ws.groups_ui.role_ask {
-        rows.push(role_question(ws, app, person, to));
+    if !lines.is_empty() {
+        rows.push(muted(&lines.join(" ")).with_id("workspace-person-role-why"));
+    }
+    if let Some((_, to)) = ws.groups_ui.role_ask.as_ref().filter(|(asked, _)| asked == address) {
+        rows.push(role_question(ws, app, person, *to));
     }
     rows.extend(crate::ws_team_ui::of_person(ws, app, person));
     rows.push(muted(&t("azworkspace-people-groups")));
@@ -227,24 +331,29 @@ pub(crate) fn person_card(ws: &Ws, app: &RefAny, address: &str) -> Dom {
         pills.push(tag(&text, if g.via.is_none() { GREEN } else { GREY }));
     }
     rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", pills).with_id("workspace-person-groups"));
-    rows.push(heading(&t_args("azworkspace-people-may-do", &[("role", Arg::from(t(role_words(person.role))))])));
+    rows.extend(may_do(person.role));
+    rows.extend(crate::ws_access_ui::holds(ws, app, address));
+    let remove = act(PeopleAct::Sheet(GroupSheet::Offboard { address: address.to_string() }));
+    match removal_refused(ws, address) {
+        None => rows.push(controls(vec![ws_look::button(app, "azworkspace-people-remove", "workspace-person-remove", remove)])),
+        Some(why) => {
+            rows.push(controls(vec![ws_look::idle_button(app, "azworkspace-people-remove", "workspace-person-remove", remove, &why.key)]));
+            rows.extend(say_why(&why).map(|words| muted(&words).with_id("workspace-person-remove-why")));
+        }
+    }
+    card("workspace-person-detail", rows)
+}
+
+/// What a role may do and what not.
+fn may_do(role: Role) -> Vec<Dom> {
+    let mut rows = vec![heading(&t_args("azworkspace-people-may-do", &[("role", Arg::from(t(role_words(role))))]))];
     for (action, _) in &PERMISSIONS {
-        let allowed = person.role.allows(*action);
+        let allowed = role.allows(*action);
         let mark = if allowed { icon_in("check", "#2e9e4f") } else { icon_in("close", "#9a9a9a") };
         let text = pieces::block(if allowed { "font-size: 13px;" } else { "font-size: 13px; opacity: 0.55;" }, pieces::text(t(action_words(*action))));
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![mark, text]));
     }
-    rows.extend(crate::ws_access_ui::holds(ws, app, address));
-    let may_remove = ws.allowed(None).contains(&GroupAction::SetMemberRole);
-    rows.push(controls(vec![gbutton(
-        app,
-        "azworkspace-people-remove",
-        "workspace-person-remove",
-        act(PeopleAct::Sheet(GroupSheet::Offboard { address: address.to_string() })),
-        may_remove,
-        "azworkspace-groups-not-allowed",
-    )]));
-    card("workspace-person-detail", rows)
+    rows
 }
 
 // ---- the permissions ----

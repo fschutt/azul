@@ -181,9 +181,15 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: TeamSheet) -> (&'static str, D
     let title = match sheet {
         TeamSheet::Share => {
             rows.push(plain(&t("azworkspace-team-share-what")));
-            rows.extend(place(ws, app));
-            rows.extend(problem);
-            rows.push(controls(vec![go("azworkspace-team-share", "workspace-team-share-go", TeamAct::Share)]));
+            // the list says who may say the rest: the owner stands in it first
+            if crate::ws_people::is_unlisted(ws) {
+                rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-team-yourself-first"))]).with_id("workspace-team-yourself-first"));
+                rows.push(controls(vec![primary(app, "azworkspace-people-your-address", "workspace-team-your-address", Act::AddMyself)]));
+            } else {
+                rows.extend(place(ws, app));
+                rows.extend(problem);
+                rows.push(controls(vec![go("azworkspace-team-share", "workspace-team-share-go", TeamAct::Share)]));
+            }
             "azworkspace-team-share"
         }
         TeamSheet::Join => {

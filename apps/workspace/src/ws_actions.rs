@@ -5,14 +5,14 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{ConnectPath, Goal, Mailbox, Page, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Goal, Mailbox, Page, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
     presets,
     stalwart_plan::{Secret, StepId},
-    words::Words,
+    words::{Outcome, Words},
     zone_net::{self, CheckSource},
 };
 
@@ -23,6 +23,7 @@ use crate::{
     ws_jobs::{self, WsJob},
     ws_look,
     ws_nav::Section,
+    ws_people::Whose,
     ws_picker::{self, Mode, Pick},
     Manager,
 };
@@ -130,6 +131,10 @@ pub(crate) enum Act {
     AddPerson,
     /// The domain of the new person.
     PickPersonDomain(String),
+    /// Whom the new address is for.
+    PickWhose(crate::ws_people::Whose),
+    /// Opens the form of a new person for the one who made the workspace and has no entry among the people.
+    AddMyself,
     /// Makes the mailbox of this address on the server (again: it gets a new password).
     MakeMailbox(String),
     /// Runs a fix on this server.
@@ -491,8 +496,8 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     start_or_say(ws, busy, server, job, out);
 }
 
-/// "Next" on the page of the first address: the person is added (the owner, when there is none yet) and the server makes
-/// the mailbox. A mailbox that is made already lets the user go on.
+/// "Next" on the page of the first address: the person is added and the server makes the mailbox. It is the address of the one who sets the workspace up,
+/// and so the owner's, unless they say that it is somebody else's. A mailbox that is made already lets the user go on.
 fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     let domain = ws.workspace.onboarding.domain.clone();
     let local = ws.drafts.first_address.split('@').next().unwrap_or_default().trim().to_ascii_lowercase();
@@ -501,7 +506,6 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
         return;
     }
     let made = ws.workspace.people.iter().find(|p| p.local_part == local && p.domain == domain).map(|p| p.mailbox == Mailbox::Yes);
-    let first = !ws.workspace.people.iter().any(|p| p.role == Role::Owner);
     match made {
         Some(true) => {
             ws.workspace.onboarding.next();
@@ -509,13 +513,8 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Some(false) => {}
-        None => match ws.workspace.add_person("", &local, &domain, if first { Role::Owner } else { Role::Member }, &ws.limits) {
-            Ok(added) => {
-                if first {
-                    ws.workspace.maker_is(&added.id);
-                }
-                ws.notice = added.notes.into_iter().next();
-            }
+        None => match add_whose(ws, Whose::Mine, "", &local, &domain) {
+            Ok(added) => ws.notice = added.notes.into_iter().next(),
             Err(words) => {
                 ws.notice = Some(words);
                 return;
@@ -525,6 +524,15 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
     make_mailbox(ws, &domain, &local, None, out);
+}
+
+/// Adds a person. Whoever is added is a member; only the one who made the workspace gets the entry of an owner, their own, and only when the form says
+/// that it is theirs. `unless` is what the form says before anything was picked.
+fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: &str) -> Outcome<Added> {
+    match crate::ws_people::whose(ws, unless) {
+        Whose::Mine => ws.workspace.add_maker(name, local, domain, &ws.limits),
+        Whose::SomebodyElse => ws.workspace.add_person(name, local, domain, Role::Member, &ws.limits),
+    }
 }
 
 /// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
@@ -1197,22 +1205,20 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::PickPersonDomain(name) => ws.drafts.person_domain = Some(name),
+        Act::PickWhose(whose) => ws.drafts.whose = Some(whose),
+        Act::AddMyself => {
+            ws.open_section(Section::Mail);
+            ws.drafts.whose = Some(Whose::Mine);
+            out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", Section::Mail.name())));
+        }
         Act::AddPerson => {
             let domain = person_domain(ws).unwrap_or_default();
             let (name, local) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
-            let role = if ws.workspace.people.is_empty() {
-                azworkspace_core::admin_model::Role::Owner
-            } else {
-                azworkspace_core::admin_model::Role::Member
-            };
-            match ws.workspace.add_person(&name, &local, &domain, role, &ws.limits) {
+            match add_whose(ws, Whose::SomebodyElse, &name, &local, &domain) {
                 Ok(added) => {
-                    // the first person is the one who sits here: the account is his from now on
-                    if role == azworkspace_core::admin_model::Role::Owner {
-                        ws.workspace.maker_is(&added.id);
-                    }
                     ws.drafts.person_name.clear();
                     ws.drafts.person_local.clear();
+                    ws.drafts.whose = None;
                     let local = local.trim().to_ascii_lowercase();
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);

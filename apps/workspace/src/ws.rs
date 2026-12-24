@@ -410,6 +410,8 @@ pub(crate) struct Drafts {
     pub(crate) person_local: String,
     /// The domain that was picked for the new person; none: the one whose mail works, else the first.
     pub(crate) person_domain: Option<String>,
+    /// Whom the new address is for, as it was picked ([`crate::ws_people::whose`]).
+    pub(crate) whose: Option<crate::ws_people::Whose>,
     pub(crate) group_query: String,
     pub(crate) group_name: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
@@ -1314,6 +1316,8 @@ impl Ws {
         self.onboarding_open = false;
         // a flow stays begun, and the Overview goes on with it
         self.flows.hide();
+        // the next person is somebody else again until it is said
+        self.drafts.whose = None;
     }
 
     /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key
