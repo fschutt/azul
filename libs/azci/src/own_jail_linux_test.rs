@@ -55,6 +55,21 @@ fn a_handle_is_never_one_of_a_link() {
 }
 
 #[test]
+fn a_mount_shows_the_folder_below_and_never_the_whole_or_what_a_link_names() {
+    let (folder, fd) = root("source");
+    for how in [How::Write, How::Read, How::Over] {
+        let of = |below: &str| source(&Mount { from: folder.clone(), below: PathBuf::from(below), to: "/there".to_string(), how, upper: PathBuf::new() });
+        let there = fs::canonicalize(folder.join("there")).unwrap();
+        assert_eq!(fs::read_link(by_handle(&of("there").unwrap())).unwrap(), there, "{how:?}");
+        assert_eq!(fs::read_link(by_handle(&of("").unwrap())).unwrap(), fs::read_link(by_handle(&fd)).unwrap(), "{how:?}");
+        for below in ["link", "link/file", "file", "inner", "../outside", "nothing"] {
+            assert!(of(below).is_err(), "{how:?} {below}");
+        }
+    }
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_path_that_reads_as_an_option_makes_no_layers() {
     let good = Path::new("/a/upper");
     for bad in ["/a,b", "/a:b", "/a\\b", "/a\"b", "relative"] {
