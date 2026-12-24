@@ -220,11 +220,12 @@ fn extract_color(lib: &ObjcLib, color_obj: Id) -> Option<ColorU> {
         let rgba_sel = lib.sel(b"getRed:green:blue:alpha:\0");
         lib.send_get_rgba(converted, rgba_sel, &mut r, &mut g, &mut b, &mut a);
 
+        // Rounded: cut off, a colour of the system comes out one step too dark.
         Some(ColorU::new(
-            (r.clamp(0.0, 1.0) * 255.0) as u8,
-            (g.clamp(0.0, 1.0) * 255.0) as u8,
-            (b.clamp(0.0, 1.0) * 255.0) as u8,
-            (a.clamp(0.0, 1.0) * 255.0) as u8,
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (a.clamp(0.0, 1.0) * 255.0).round() as u8,
         ))
     }
 }
@@ -456,6 +457,10 @@ pub(crate) fn discover_timed(
         q_if_known!(control_background, b"controlBackgroundColor\0");
         q_if_known!(placeholder_text, b"placeholderTextColor\0");
         q_if_known!(text_selection_background, b"selectedTextBackgroundColor\0");
+        q_if_known!(
+            text_selection_background_inactive,
+            b"unemphasizedSelectedTextBackgroundColor\0"
+        );
         // Semantic status colors (`system:danger`, `system:warning`, `system:success`); foreground
         // text colors keep theme defaults.
         q_if_known!(danger, b"systemRedColor\0");
@@ -912,7 +917,7 @@ std::thread_local! {
 }
 
 /// Polls system appearance (throttled to `APPEARANCE_POLL_INTERVAL`) and returns a re-discovered
-/// `SystemStyle` if the desktop theme changed, letting the caller apply `adopt_system_style`.
+/// `SystemStyle` if the desktop theme, its accent or its highlight changed, letting the caller apply `adopt_system_style`.
 pub(crate) fn adopt_observed_theme(
     common: &mut crate::desktop::shell2::common::event::CommonWindowState,
 ) -> Option<alloc::sync::Arc<SystemStyle>> {
@@ -963,13 +968,15 @@ fn adopt_probed_theme(
         probe_language(&known).is_some_and(|language| language != common.detected_language);
     let theme_moved = theme.is_some_and(|theme| common.desktop_theme() != theme);
     let preferences_moved = reported.is_some_and(|reported| reported != common.detected_preferences);
-    if !theme_moved && !preferences_moved && !language_moved {
+    let palette = probe_palette_stamp();
+    let palette_moved = palette.is_some_and(|stamp| common.palette_moved(stamp));
+    if !theme_moved && !preferences_moved && !language_moved && !palette_moved {
         return None;
     }
     let Some(theme) = theme.filter(|_| theme_moved) else {
-        // Only the accessibility settings or the language moved: the style is discovered again (an
-        // increased contrast and a reduced transparency change the system colours too), nothing of
-        // the window's theme is touched.
+        // Only the accessibility settings, the language or the accent and highlight colours moved: the
+        // style is discovered again (an increased contrast and a reduced transparency change the system
+        // colours too), nothing of the window's theme is touched.
         common.snapshot_window_state_baseline("macos.adopt_observed_preferences");
         return Some(alloc::sync::Arc::new(discover(&known)));
     };
@@ -989,17 +996,50 @@ fn adopt_probed_theme(
     // Re-discover the full `SystemStyle` (matching Windows `WM_THEMECHANGED`) so dynamic colors
     // and metrics update; the app's known languages and the held one keep the right-to-left-ness
     // of the resolved language.
-    Some(rediscovered_style_for(theme, &known))
+    Some(rediscovered_style_for(theme, palette, &known))
+}
+
+/// The accent and the text highlight AppKit answers now, for the app's appearance, as one number
+/// (`CommonWindowState::palette_stamp`): System Settings > Appearance changes both without a change of light and dark.
+fn probe_palette_stamp() -> Option<u64> {
+    with_probe_lib(|lib| unsafe {
+        let app = lib.send_id(lib.cls(b"NSApplication\0"), lib.sel(b"sharedApplication\0"));
+        if app.is_null() {
+            return None;
+        }
+        let appearance = lib.send_id(app, lib.sel(b"effectiveAppearance\0"));
+        let appearances = lib.cls(b"NSAppearance\0");
+        let set = lib.sel(b"setCurrentAppearance:\0");
+        let previous = lib.send_id(appearances, lib.sel(b"currentAppearance\0"));
+        // As in `discover`: without it a colour answers for the light appearance.
+        if !appearance.is_null() {
+            let _ = lib.send_id_id(appearances, set, appearance);
+        }
+        let colors = lib.cls(b"NSColor\0");
+        let read = |name: &[u8]| extract_color(lib, lib.send_id(colors, lib.sel(name)));
+        let accent = read(b"controlAccentColor\0");
+        let highlight = read(b"selectedTextBackgroundColor\0");
+        if !appearance.is_null() {
+            let _ = lib.send_id_id(appearances, set, previous);
+        }
+        let number = |c: ColorU| u64::from(u32::from_be_bytes([c.r, c.g, c.b, c.a]));
+        Some((number(accent?) << 32) | number(highlight?))
+    })
 }
 
 /// Caches the re-discovered `SystemStyle` per theme switch so multiple windows on the same
 /// switch do not repeat AppKit queries while still refreshing if the user switches back.
-fn rediscovered_style_for(theme: azul_core::window::DarkLightMode, known_languages: &[azul_css::system::SystemLanguage]) -> alloc::sync::Arc<SystemStyle> {
+fn rediscovered_style_for(
+    theme: azul_core::window::DarkLightMode,
+    palette: Option<u64>,
+    known_languages: &[azul_css::system::SystemLanguage],
+) -> alloc::sync::Arc<SystemStyle> {
     use std::sync::Mutex;
 
     static CACHE: Mutex<
         Option<(
             azul_core::window::DarkLightMode,
+            Option<u64>,
             alloc::sync::Arc<SystemStyle>,
         )>,
     > = Mutex::new(None);
@@ -1007,13 +1047,13 @@ fn rediscovered_style_for(theme: azul_core::window::DarkLightMode, known_languag
     let mut guard = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((cached_theme, style)) = guard.as_ref() {
-        if *cached_theme == theme {
+    if let Some((cached_theme, cached_palette, style)) = guard.as_ref() {
+        if *cached_theme == theme && *cached_palette == palette {
             return alloc::sync::Arc::clone(style);
         }
     }
     let style = alloc::sync::Arc::new(discover(known_languages));
-    *guard = Some((theme, alloc::sync::Arc::clone(&style)));
+    *guard = Some((theme, palette, alloc::sync::Arc::clone(&style)));
     style
 }
 

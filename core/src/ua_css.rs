@@ -44,7 +44,7 @@ use azul_css::{
                 LayoutScrollbarWidth, ScrollbarColorCustom, ScrollbarFadeDelay,
                 ScrollbarFadeDuration, ScrollbarVisibilityMode, StyleScrollbarColor,
             },
-            text::{StyleTextColor, StyleTextDecoration},
+            text::{StyleTextColor, StyleTextDecoration, StyleUserSelect},
             StyleTextAlign, StyleVerticalAlign,
         },
     },
@@ -160,6 +160,10 @@ static DISPLAY_LIST_ITEM: CssProperty =
 /// cursor: pointer (for clickable elements like buttons, links)
 static CURSOR_POINTER: CssProperty =
     CssProperty::Cursor(CssPropertyValue::Exact(StyleCursor::Pointer));
+
+/// user-select: text (for editing hosts)
+static USER_SELECT_TEXT: CssProperty =
+    CssProperty::UserSelect(CssPropertyValue::Exact(StyleUserSelect::Text));
 
 /// cursor: text (for selectable text elements)
 static CURSOR_TEXT: CssProperty = CssProperty::Cursor(CssPropertyValue::Exact(StyleCursor::Text));
@@ -1185,6 +1189,8 @@ pub static UA_PROPERTY_TYPES: &[CssPropertyType] = &[
     // Only the editing-host / textarea defaults set it; the compact tier has
     // no slot for it, which the doc above covers (the slow path stores it).
     CssPropertyType::OverflowWrap,
+    // As `OverflowWrap`: only an editing host has a default, and no compact slot holds it.
+    CssPropertyType::UserSelect,
     CssPropertyType::Direction,
     CssPropertyType::VerticalAlign,
     CssPropertyType::BorderCollapse,
@@ -1324,7 +1330,8 @@ pub fn get_ua_link_property(
 
 /// Returns inherited UA defaults for `contenteditable` editing hosts.
 ///
-/// These are `white-space: pre-wrap` (preserving and hanging trailing spaces for caret movement,
+/// `user-select: text` lets editable text be selected below a parent with `user-select: none`
+/// (CSS UI 4, section 6.1). The others are `white-space: pre-wrap` (preserving and hanging trailing spaces for caret movement,
 /// CSS Text 3 section 4.1.2) and `overflow-wrap: break-word` (overridable by author CSS).
 #[must_use]
 pub fn get_ua_editing_host_property(
@@ -1333,6 +1340,7 @@ pub fn get_ua_editing_host_property(
     match property_type {
         CssPropertyType::WhiteSpace => Some(&WHITE_SPACE_PRE_WRAP),
         CssPropertyType::OverflowWrap => Some(&OVERFLOW_WRAP_BREAK_WORD),
+        CssPropertyType::UserSelect => Some(&USER_SELECT_TEXT),
         _ => None,
     }
 }

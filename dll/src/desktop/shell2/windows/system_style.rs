@@ -205,6 +205,11 @@ pub(crate) fn discover_timed(
             OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 17));
         style.colors.text_selection_background =
             OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 13));
+        // A selection in a window without the keyboard: BTNFACE under BTNTEXT.
+        style.colors.text_selection_background_inactive =
+            OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 15));
+        style.colors.selection_text_inactive =
+            OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 18));
         style.colors.accent_text = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 14));
         style.colors.separator = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 16));
         style.colors.link = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 26));
@@ -309,12 +314,16 @@ pub(crate) fn discover_timed(
     // GetSysColor stays light in dark mode; use the palette of the discovered theme (not under high contrast).
     if !high_contrast {
         let theme = style.mode;
+        // Selected text is the pair of the user's scheme in both modes (HIGHLIGHT under HIGHLIGHTTEXT).
+        let (selection, selected) = (style.colors.text_selection_background, style.colors.selection_text);
         azul_css::system::adopt_theme_palette(
             &mut style,
             theme,
             defaults::windows_11_light,
             defaults::windows_11_dark,
         );
+        style.colors.text_selection_background = selection;
+        style.colors.selection_text = selected;
     }
 
     // Load user stylesheets (`%USERPROFILE%\.azul\css\<theme>\` and legacy `%APPDATA%\azul\styles\<exe>.css`).
