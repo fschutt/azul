@@ -5,7 +5,8 @@
 //! the material, in a window WebRender draws: it eases in over 140 ms and out
 //! over 320 ms, follows the cursor through GPU values (no new frame of the
 //! material, no new display list), and asks for frames only while it moves.
-//! A window the CPU draws has no sheen.
+//! It is where the surface is on the screen, scrolled or not, also when the
+//! surface is the canvas. A window the CPU draws has no sheen.
 
 use azul_core::{
     dom::{Dom, DomId},
@@ -26,13 +27,9 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// One div with `css` at the window's top-left in a 400 x 300 window, laid
-/// out and with its first frame prepared.
-fn lay_out(css: &str) -> LayoutWindow {
+/// `dom` in a 400 x 300 window, laid out.
+fn lay_out_dom(dom: Dom) -> LayoutWindow {
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
-    let dom = Dom::create_body()
-        .with_css("margin: 0px;")
-        .with_child(Dom::create_div().with_css(css));
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(400.0, 300.0);
     lw.current_window_state = ws.clone();
@@ -43,7 +40,20 @@ fn lay_out(css: &str) -> LayoutWindow {
         &ExternalSystemCallbacks::rust_internal(),
         &mut None,
     )
-    .expect("the div lays out");
+    .expect("the page lays out");
+    lw
+}
+
+/// A body with one div with `css` at its top-left.
+fn one_div(css: &str) -> Dom {
+    Dom::create_body()
+        .with_css("margin: 0px;")
+        .with_child(Dom::create_div().with_css(css))
+}
+
+/// [`one_div`] laid out and with its first frame prepared.
+fn lay_out(css: &str) -> LayoutWindow {
+    let mut lw = lay_out_dom(one_div(css));
     lw.prepare_frame_content();
     lw
 }
@@ -277,6 +287,120 @@ fn the_sheen_is_a_layer_over_the_material_that_follows_the_cursor() {
         ),
         "a cursor move changes GPU values only: the display list is the one it was"
     );
+}
+
+/// The cursor at (`x`, `y`) of the window, and the sheen after 140 ms of it.
+fn sheen_under(lw: &mut LayoutWindow, node: NodeId, x: f32, y: f32) -> f32 {
+    lw.current_window_state.mouse_state.cursor_position =
+        CursorPosition::InWindow(LogicalPosition::new(x, y));
+    let _ = lw.step_material_sheen(0.14);
+    lw.prepare_frame_gl(&OptionGlContextPtr::None);
+    lw.material_sheen_of(DomId::ROOT_ID, node)
+        .expect("a surface that shines")
+}
+
+#[test]
+fn a_material_in_a_scrolled_box_shines_where_it_is_on_the_screen() {
+    let mut lw = lay_out_dom(
+        Dom::create_body().with_css("margin: 0px;").with_child(
+            Dom::create_div()
+                .with_css("width: 300px; height: 100px; overflow: auto;")
+                .with_child(Dom::create_div().with_css("height: 200px;"))
+                .with_child(
+                    Dom::create_div()
+                        .with_css("width: 200px; height: 60px; background: builtin(leather);"),
+                ),
+        ),
+    );
+    let (scroller, leather) = (NodeId::new(1), NodeId::new(3));
+    lw.scroll_manager.set_scroll_position(
+        DomId::ROOT_ID,
+        scroller,
+        LogicalPosition::new(0.0, 160.0),
+        std::time::Instant::now().into(),
+    );
+    let scrolled = lw
+        .scroll_manager
+        .get_current_offset(DomId::ROOT_ID, scroller)
+        .unwrap_or_default();
+    assert!((scrolled.y - 160.0).abs() < 0.5, "scrolled to its end: {scrolled:?}");
+    lw.prepare_frame_gl(&OptionGlContextPtr::None);
+    let (opacity, transform, _) = sheen_layer(&lw).expect("a sheen layer over the leather");
+
+    // Laid out at y = 200, on the screen from 40 to 100.
+    assert_eq!(
+        sheen_under(&mut lw, leather, 100.0, 230.0),
+        0.0,
+        "nothing is there on the screen: it is where the leather lies in the box's content"
+    );
+    let lit = sheen_under(&mut lw, leather, 100.0, 70.0);
+    assert!(lit > 0.5, "the cursor is over the leather: {lit}");
+    let (bound_opacity, translation) = sheen_values(&lw, opacity, transform);
+    assert!(bound_opacity.is_some_and(|o| o > 0.3), "{bound_opacity:?}");
+    let [tx, ty] = translation.expect("the highlight is moved by a GPU value");
+    assert!(
+        (tx - 100.0).abs() < 0.5 && (ty - 30.0).abs() < 0.5,
+        "the highlight sits under the cursor: ({tx}, {ty}) in the leather"
+    );
+}
+
+#[test]
+fn a_material_that_is_the_canvas_shines_under_the_cursor() {
+    let mut lw =
+        lay_out_dom(Dom::create_body().with_css("margin: 0px; background: builtin(leather);"));
+    lw.prepare_frame_gl(&OptionGlContextPtr::None);
+    let (opacity, transform, _) = sheen_layer(&lw).expect("a sheen layer over the canvas");
+    let body = NodeId::new(0);
+    assert_eq!(lw.material_sheen_of(DomId::ROOT_ID, body), Some(0.0), "at rest");
+    let lit = sheen_under(&mut lw, body, 310.0, 250.0);
+    assert!(lit > 0.5, "the cursor is over the canvas: {lit}");
+    let (bound_opacity, translation) = sheen_values(&lw, opacity, transform);
+    assert!(bound_opacity.is_some_and(|o| o > 0.3), "{bound_opacity:?}");
+    let [tx, ty] = translation.expect("the highlight is moved by a GPU value");
+    assert!(
+        (tx - 310.0).abs() < 0.5 && (ty - 250.0).abs() < 0.5,
+        "the highlight sits under the cursor: ({tx}, {ty})"
+    );
+}
+
+/// Every picture of the window's list is `picture` from now on.
+fn draw_in_the_list(lw: &mut LayoutWindow, picture: &ImageRef) {
+    let layout = lw
+        .get_layout_result_mut(&DomId::ROOT_ID)
+        .expect("laid out");
+    for item in &mut std::sync::Arc::make_mut(&mut layout.display_list).items {
+        if let DisplayListItem::Image { image, .. } = item {
+            *image = picture.clone();
+        }
+    }
+}
+
+#[test]
+fn a_list_with_an_older_picture_of_a_material_is_shown_the_newest_and_keeps_its_light() {
+    let leather = NodeId::new(1);
+    let mut lw = lay_out_dom(one_div(
+        "width: 200px; height: 60px; background: builtin(leather);",
+    ));
+    // Before the first frame the list draws the callback: nothing.
+    let (_, declared) = frame(&lw);
+    lw.prepare_frame_gl(&OptionGlContextPtr::None);
+    let (_, first) = frame(&lw);
+    assert!(lw.set_material_light(MaterialLight::from_direction(180.0, 40.0)));
+    lw.prepare_frame_gl(&OptionGlContextPtr::None);
+    let (_, newest) = frame(&lw);
+    assert_ne!(declared.get_hash(), first.get_hash());
+    assert_ne!(first.get_hash(), newest.get_hash(), "another light, another frame");
+
+    for older in [&first, &declared] {
+        draw_in_the_list(&mut lw, older);
+        let renders = lw.material_renderer.renders();
+        lw.prepare_frame_gl(&OptionGlContextPtr::None);
+        assert_eq!(frame(&lw).1.get_hash(), newest.get_hash());
+        assert_eq!(lw.material_renderer.renders(), renders, "it was drawn already");
+        assert!(sheen_layer(&lw).is_some(), "its light is there still");
+        let lit = sheen_under(&mut lw, leather, 100.0, 30.0);
+        assert!(lit > 0.5, "and shines: {lit}");
+    }
 }
 
 /// The colour of the sheen's highlight: its gradient's first stop.

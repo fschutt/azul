@@ -6268,6 +6268,7 @@ pub fn generate_display_list_impl<T: ParsedFontTrait + Sync + 'static>(
             );
             let canvas_rect = generator.ctx.canvas_rect;
             let root_box = generator.get_paint_rect(tree.root).unwrap_or(canvas_rect);
+            let mut sheen_drawn = false;
             for (i, layer) in layers.iter().enumerate() {
                 let repeat = layer_value(&repeats, layers.len(), i)
                     .unwrap_or(azul_css::props::style::StyleBackgroundRepeat::PatternRepeat);
@@ -6285,6 +6286,18 @@ pub fn generate_display_list_impl<T: ParsedFontTrait + Sync + 'static>(
                     layer,
                     &generator.ctx.resolved_content(),
                 );
+                // A material shines under the cursor as the canvas too
+                // (`DisplayListGenerator::paint_box_decorations`).
+                if !sheen_drawn {
+                    sheen_drawn = generator.push_material_sheen(
+                        &mut builder,
+                        source,
+                        &source_state,
+                        layer,
+                        canvas_rect,
+                        BorderRadius::default(),
+                    );
+                }
                 if let azul_css::props::style::StyleBackgroundContent::Color(c) = layer {
                     debug_info!(
                         generator.ctx,

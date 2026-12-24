@@ -2040,6 +2040,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         background_callback_inputs: _,
         // A subset of those layers, for the few frames a render takes.
         background_callbacks_waiting: _,
+        // Two hashes per frame a layer or a list has.
+        background_frame_sources: _,
         // A light and a counter.
         material_light: _,
         background_frames_generation: _,
@@ -2803,6 +2805,12 @@ pub struct LayoutWindow {
     /// every frame until it answers, and while any waits the window asks for
     /// frames ([`Self::needs_animation_frame`]).
     pub background_callbacks_waiting: BTreeSet<BackgroundSlot>,
+    /// Which declared callback drew each background frame that a layer or a
+    /// display list still has. An item of a list names its layer by the image
+    /// it draws; the overlay knows the layer's newest frame only, and an item
+    /// that draws an older one is the layer's too
+    /// ([`Self::invoke_background_image_callbacks_into_overlay`]).
+    pub background_frame_sources: BTreeMap<ImageRefHash, ImageRefHash>,
     /// The window's own material light (`CallbackInfo::set_material_light`):
     /// the light's colour, strength, ambient share and god rays for every
     /// material here, and - once [`Self::material_light_is_own`] - its
@@ -4902,6 +4910,7 @@ impl LayoutWindow {
             font_resolutions: FontResolutions::default(),
             background_callback_inputs: BTreeMap::new(),
             background_callbacks_waiting: BTreeSet::new(),
+            background_frame_sources: BTreeMap::new(),
             material_light: crate::texture::MaterialLight::DEFAULT,
             background_frames_generation: 0,
             material_light_is_own: false,
@@ -14865,6 +14874,8 @@ impl LayoutWindow {
             };
         }
         let old = self.content_overlay.set_background(slot, image.clone());
+        self.background_frame_sources
+            .insert(image.get_hash(), slot.declared);
         // The items draw the declared callback until the layer's first frame,
         // then the frame before this one.
         let mut replaced = vec![slot.declared];
@@ -14889,6 +14900,48 @@ impl LayoutWindow {
             (Some(_), _) => ContentDirtyTier::Paint,
         };
         ContentChangeResult { tier }
+    }
+
+    /// Point the items of layer `slot` that draw one of `outdated` at the
+    /// layer's newest frame, if it has one.
+    ///
+    /// [`Self::apply_background_image_change`] does it for the items that drew
+    /// the frame before, at the moment the new one comes. A list may hold an
+    /// item with another picture all the same: the callback itself, or a frame
+    /// from before (a list built, or put back, from what was true earlier; a
+    /// callback that answered with the frame the layer has already). Nothing
+    /// changes for such a layer any more, so nothing would draw it again: it
+    /// stayed empty under its light, or showed an old surface for good.
+    fn show_the_newest_background_frame(
+        &mut self,
+        slot: BackgroundSlot,
+        outdated: &BTreeSet<ImageRefHash>,
+    ) {
+        use crate::solver3::display_list::DisplayListItem;
+
+        let Some(frame) = self.content_overlay.background_frame(&slot).cloned() else {
+            return;
+        };
+        let newest = frame.get_hash();
+        let replaced: Vec<ImageRefHash> =
+            outdated.iter().copied().filter(|hash| *hash != newest).collect();
+        // Asked first: a patch copies a list a renderer still holds.
+        let still_drawn = self.layout_results.get(&slot.dom).is_some_and(|lr| {
+            let list = &lr.display_list;
+            list.items.iter().enumerate().any(|(index, item)| {
+                matches!(
+                    item,
+                    DisplayListItem::Image { image, .. }
+                        if list.node_mapping.get(index).copied().flatten() == slot.node
+                            && replaced.contains(&image.get_hash())
+                )
+            })
+        });
+        if still_drawn {
+            let _ = self.patch_display_list(slot.dom, |list| {
+                list.patch_background_image(slot.node, &replaced, &frame)
+            });
+        }
     }
 
     /// Change the display list of `dom_id` in place with `patch`, `None` for
@@ -15261,6 +15314,10 @@ impl LayoutWindow {
         }
 
         let mut seen: BTreeSet<BackgroundSlot> = BTreeSet::new();
+        // The pictures the items draw, and of each layer the ones that are not
+        // its newest frame.
+        let mut drawn_by_a_list: BTreeSet<ImageRefHash> = BTreeSet::new();
+        let mut outdated: BTreeMap<BackgroundSlot, BTreeSet<ImageRefHash>> = BTreeMap::new();
         let mut asks: Vec<Ask> = Vec::new();
         let mut shining: BTreeMap<(DomId, NodeId), (LogicalRect, LogicalRect)> = BTreeMap::new();
         for (dom_id, lr) in &self.layout_results {
@@ -15286,7 +15343,10 @@ impl LayoutWindow {
                 let node = lr.display_list.node_mapping.get(index).copied().flatten();
                 let declared_hash = if declared.contains_key(&hash) {
                     hash
-                } else if let Some(declared_hash) = shown.get(&(*dom_id, node, hash)) {
+                } else if let Some(declared_hash) = shown
+                    .get(&(*dom_id, node, hash))
+                    .or_else(|| self.background_frame_sources.get(&hash))
+                {
                     *declared_hash
                 } else {
                     continue;
@@ -15306,15 +15366,21 @@ impl LayoutWindow {
                     node,
                     declared: declared_hash,
                 };
+                drawn_by_a_list.insert(hash);
+                let newest = self.content_overlay.background_frame(&slot);
+                if newest.map(ImageRef::get_hash) != Some(hash) {
+                    outdated.entry(slot).or_default().insert(hash);
+                }
                 // The first item of a layer is its rect: the tiles of a
                 // repeated layer share one frame.
                 if !seen.insert(slot) {
                     continue;
                 }
                 let rect = *bounds.inner();
-                if let (Some(n), true) = (node, materials.contains(&declared_hash)) {
-                    let area = sheen_area(self, *dom_id, &lr.styled_dom, n).unwrap_or(rect);
-                    shining.insert((*dom_id, n), (area, rect));
+                if drawn_by_webrender && materials.contains(&declared_hash) {
+                    if let Some((n, area, surface)) = sheen_place(self, *dom_id, lr, node, rect) {
+                        shining.insert((*dom_id, n), (area, surface));
+                    }
                 }
                 let radii = [
                     border_radius.top_left,
@@ -15450,6 +15516,15 @@ impl LayoutWindow {
             .retain(|slot, _| seen.contains(slot));
         self.background_callbacks_waiting
             .retain(|slot| seen.contains(slot));
+        {
+            let kept: BTreeSet<ImageRefHash> = self
+                .content_overlay
+                .iter_backgrounds()
+                .map(|(_, frame)| frame.get_hash())
+                .collect();
+            self.background_frame_sources
+                .retain(|frame, _| kept.contains(frame) || drawn_by_a_list.contains(frame));
+        }
         for (slot, inputs, image, deferred) in drawn {
             if deferred {
                 // Asked again on the next frames (its inputs are not taken
@@ -15466,6 +15541,9 @@ impl LayoutWindow {
             let _ = self.apply_content_change(
                 crate::overlay::ContentChange::BackgroundImageCallbackResult { slot, image },
             );
+        }
+        for (slot, outdated) in &outdated {
+            self.show_the_newest_background_frame(*slot, outdated);
         }
 
         // The sheen: the surfaces whose hover drives it, their layers' keys
@@ -36655,6 +36733,8 @@ impl LayoutWindow {
             background_callback_inputs,
             // The layers still waiting for a frame follow their nodes.
             background_callbacks_waiting,
+            // Keyed by picture, not by node.
+            background_frame_sources: _,
             // The window's light, keyed by nothing.
             material_light: _,
             background_frames_generation: _,
@@ -37221,10 +37301,63 @@ fn node_custom_properties(
     (core::ptr::from_ref(map), hasher.finish())
 }
 
+/// Where the cursor lights the material that paints `rect` (as its display
+/// list says it) for `node`: the node whose sheen it is, the area whose hover
+/// drives it, and the surface itself, both on the screen as they are now.
+///
+/// A list says where a box is in its scrolled content; the cursor is where it
+/// is in the window. The canvas (`node` is `None`) is the whole window, and its
+/// sheen that of the element whose background it paints. A view's canvas has
+/// none.
+fn sheen_place(
+    lw: &LayoutWindow,
+    dom: DomId,
+    lr: &DomLayoutResult,
+    node: Option<NodeId>,
+    rect: LogicalRect,
+) -> Option<(NodeId, LogicalRect, LogicalRect)> {
+    let Some(node) = node else {
+        if dom != DomId::ROOT_ID {
+            return None;
+        }
+        let tree = &lr.layout_tree;
+        let root = tree.get(LayoutNodeId::new(tree.root))?.dom_node_id?;
+        let state = lr
+            .styled_dom
+            .styled_nodes
+            .as_container()
+            .get(root)
+            .map_or_default(|s| s.styled_node_state);
+        let source = solver3::getters::body_background_propagated_to(&lr.styled_dom, root, &state)
+            .unwrap_or(root);
+        let window = LogicalRect::new(
+            LogicalPosition::zero(),
+            lw.current_window_state.size.dimensions,
+        );
+        return Some((source, window, window));
+    };
+    let id = DomNodeId {
+        dom,
+        node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+    };
+    let moved = lw
+        .get_node_laid_out_bounds_on_screen(id)
+        .zip(lw.get_node_position(id))
+        .map_or(LogicalPosition::zero(), |(now, laid_out)| {
+            LogicalPosition::new(now.origin.x - laid_out.x, now.origin.y - laid_out.y)
+        });
+    let surface = LogicalRect::new(
+        LogicalPosition::new(rect.origin.x + moved.x, rect.origin.y + moved.y),
+        rect.size,
+    );
+    let area = sheen_area(lw, dom, &lr.styled_dom, node).unwrap_or(surface);
+    Some((node, area, surface))
+}
+
 /// The area whose hover drives the sheen of material node `node`: with
 /// `--azul-sheen-area: <name>` the outermost ancestor-or-self carrying the
 /// same name (custom properties inherit, so the name is set once on the
-/// area), its laid-out rect in window logical px. `None` without the
+/// area), its rect on the screen as it is now, logical px. `None` without the
 /// property - the surface's own rect is its area then.
 fn sheen_area(lw: &LayoutWindow, dom: DomId, styled_dom: &StyledDom, node: NodeId) -> Option<LogicalRect> {
     let name_of = |n: NodeId| -> Option<String> {
@@ -37247,11 +37380,10 @@ fn sheen_area(lw: &LayoutWindow, dom: DomId, styled_dom: &StyledDom, node: NodeI
         }
         top = parent;
     }
-    let r = lw.get_node_bounds(dom, top)?;
-    Some(LogicalRect::new(
-        LogicalPosition::new(r.origin.x as f32, r.origin.y as f32),
-        LogicalSize::new(r.size.width as f32, r.size.height as f32),
-    ))
+    lw.get_node_laid_out_bounds_on_screen(DomNodeId {
+        dom,
+        node: NodeHierarchyItemId::from_crate_internal(Some(top)),
+    })
 }
 
 /// What a background layer's callback frame was drawn from
