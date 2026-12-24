@@ -228,7 +228,7 @@ pub fn note_fault(job: &Job, fault: &Fault) {
     }
     let text = match fault {
         Fault::TurnedAway(why) => format!("turned-away {why}"),
-        Fault::Lost(why) => format!("lost {why}"),
+        Fault::Lost(why) => format!("{} {why}", Status::Lost.name()),
         Fault::StoppedAnswering(silent) => {
             format!("stopped-answering {} {} {}\n{}", silent.last_ms.map_or("-".to_string(), |ms| ms.to_string()), silent.began.word(), silent.machine, silent.why)
         }
@@ -249,7 +249,7 @@ pub(crate) fn fault_of(job: &Job) -> Option<Fault> {
     let why = || crate::textfmt::one_line(rest, 400);
     Some(match kind {
         "turned-away" => Fault::TurnedAway(why()),
-        "lost" => Fault::Lost(why()),
+        kind if kind == Status::Lost.name() => Fault::Lost(why()),
         "stopped-answering" => Fault::StoppedAnswering(silent_of(job, rest)),
         // the word of another version too: what is not known is not started again
         _ => Fault::StoppedAnswering(Silent { machine: machine_of(job), last_ms: None, began: HadBegun::NotKnown, why: why() }),
