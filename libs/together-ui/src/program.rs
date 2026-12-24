@@ -32,6 +32,10 @@ const LOOK_MS: u64 = 80;
 const PREFIX: &str = "shared-";
 /// How often it is asked whether a file is written that has to say what it was made from (ms).
 const MARK_AGAIN_MS: u64 = 1_000;
+/// So long the word that this device leaves has to get out: the program may end right after it.
+const LEAVING: std::time::Duration = std::time::Duration::from_millis(250);
+/// A window that stays open after all is with the others again after so long (ms).
+const LEFT_MS: u64 = 3_000;
 
 /// What became of the wish to show a document that came by a link.
 #[must_use]
@@ -108,6 +112,8 @@ pub struct WithOthers {
     wants: Vec<(String, Right)>,
     /// The documents that came by a link, until the window has their text.
     joins: Vec<Join>,
+    /// When the window was closed, or was to be (ms).
+    left_at: Option<u64>,
 }
 
 struct Join {
@@ -466,6 +472,7 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
     // Nobody sits in front of a run without a window: a script reads what it needs, and takes the network away.
     let script = std::env::var("AZ_BACKEND").is_ok_and(|b| b == "headless");
     let off = script.then(|| std::env::var("AZSHARE_OFFLINE_FILE").ok()).flatten().is_some_and(|file| PathBuf::from(file).exists());
+    let off = off || app.with_others().left_at.is_some_and(|at| now.saturating_sub(at) < LEFT_MS);
     let text_file = script.then(|| std::env::var("AZSHARE_TEXT_FILE").ok()).flatten();
     for (id, right) in std::mem::take(&mut app.with_others_mut().wants) {
         match app.with_others_mut().of_mut(&id) {
@@ -522,6 +529,20 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
         TimerCallbackReturn::continue_unchanged()
+    }
+}
+
+/// The window closes. The others hear it now, and not when nothing came from here for long enough.
+pub fn window_closes<P: Program>(app: &mut P) {
+    let all = app.with_others_mut();
+    let mut is_heard = false;
+    for (_, live) in &mut all.live {
+        is_heard |= !live.live.together.connected_to().is_empty();
+        live.live.set_off(true);
+    }
+    if is_heard {
+        all.left_at = Some(now());
+        std::thread::sleep(LEAVING);
     }
 }
 

@@ -320,10 +320,22 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")
         .with_child(ShellThemeScope::create(root).with_accent(ShellThemeAccent::Blue).dom())
         .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_focus)
+        .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_closing)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key)
 }
 
 // ==== Callbacks ====
+
+/// The window is asked to close. With nothing left to write it goes (else `on_close_guard` is asked first).
+extern "C" fn on_closing(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        commands::sync_doc(&mut st, &mut info);
+        if !st.has_unwritten_changes() && !st.is_saving() {
+            program::window_closes(&mut *st);
+        }
+    }
+    Update::DoNothing
+}
 
 /// The window has the focus again: words another app learned meanwhile count here too.
 extern "C" fn on_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {

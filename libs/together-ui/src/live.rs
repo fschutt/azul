@@ -103,8 +103,7 @@ impl Live {
                 endpoint.close();
             }
             self.up_at = None;
-            let gone: Vec<u64> = self.together.connected_to().iter().map(|c| c.0).collect();
-            gone.into_iter().for_each(|handle| self.together.disconnected(handle));
+            self.together.all_disconnected();
         }
     }
 
