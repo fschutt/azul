@@ -138,6 +138,7 @@ pack() {
   while IFS=$'\t' read -r f _ _ d _ l; do [ "$l" = - ] || cp "$S/$d/$l" "$P/licences/${d%%-[0-9]*}.txt"; done < <(rows)
   d=$(src php); cp "$d/Zend/LICENSE" "$P/licences/Zend.txt"; cp "$d/ext/mbstring/libmbfl/LICENSE" "$P/licences/libmbfl.txt"
   # parts of PHP, of libwebp and of the libc without a file of their own in what was unpacked
+  cp "$(src libjpeg-turbo)/README.ijg" "$P/licences/libjpeg-ijg.txt"
   for n in gd timelib libbcmath xxhash libwebp-patents musl wasix-libc llvm; do cp "$HERE/../install/licences/texts/$n.txt" "$P/licences/"; done
   sed -n '1,/^\*\//p' "$d/ext/pcre/pcre2lib/pcre2.h" > "$P/licences/pcre2.txt"; grep -q 'Redistribution and use' "$P/licences/pcre2.txt"
   { printf '%s\n' '[package]' 'entrypoint = "php"' '' '[fs]' '"/etc/ssl" = "./ssl"' '"/icu" = "./icu"' '"/usr/share/licenses/php" = "./licences"'
