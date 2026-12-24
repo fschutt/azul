@@ -735,7 +735,7 @@ impl MaterialParams {
     #[must_use]
     pub fn of(material: Material) -> Self {
         let (tint, roughness, relief, variation, sheen, sheen_size, bevel) = match material {
-            // a soft white nappa, cool and nearly neutral under the warm light: the tint of `widgets::tabs::LEATHER_TINT` by day
+            // a soft white nappa, cool and nearly neutral under the warm light: the tint of `widgets::tabs::leather_tint_css` by day
             Material::Leather => ([0xE8, 0xED, 0xF4], [0.55, 0.66], 1.0, 0.3, 0.4, 240.0, 0.0),
             Material::Aluminium => ([0xE9, 0xC6, 0x72], [0.14, 0.3], 0.9, 0.46, 0.55, 150.0, 1.0),
             Material::BlueJeans => ([0x2D, 0x40, 0x61], [0.78, 0.96], 1.0, 0.55, 0.12, 220.0, 2.0),

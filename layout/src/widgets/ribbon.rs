@@ -4905,7 +4905,7 @@ impl Ribbon {
             // The leather's tint and its pillow: one surface from the top of
             // the strip down to the golden line, its seam.
             container.root.set_css(if touch {
-                crate::widgets::tabs::FLAT_STRIP_CSS
+                crate::widgets::tabs::EVEN_STRIP_CSS
             } else {
                 crate::widgets::tabs::PILL_STRIP_CSS
             });
@@ -5114,12 +5114,12 @@ fn lead_host(location: Dom) -> Dom {
 }
 
 /// The colours a fade at an end of the band dissolves into: the band's own surface, by day and by
-/// night. The leather's is its tint; any other band's is its background, a plain colour or the last
+/// night. The leather's is the one it shows; any other band's is its background, a plain colour or the last
 /// colour of a gradient face. `None` for a band whose surface is neither (no fade then: the band
 /// still scrolls).
 fn band_surface(leather: bool, style: &[Cond]) -> Option<(ColorU, ColorU)> {
     if leather {
-        return Some(crate::widgets::tabs::LEATHER_TINT);
+        return Some(crate::widgets::tabs::LEATHER_BASE);
     }
     let face = |dark: bool| -> Option<ColorU> {
         style

@@ -462,6 +462,90 @@ fn the_leather_of_a_strip_is_lighter_at_its_top_than_at_its_foot_and_has_a_highl
     );
 }
 
+/// The layers of a stretch of leather made `how`, by day and by night.
+fn leather_layers(how: super::LaneStyle) -> Vec<Vec<azul_css::props::style::StyleBackgroundContent>> {
+    use azul_css::props::property::CssProperty;
+    let look = super::pill_look(UiTheme::Flora, None);
+    let grounds: Vec<_> = super::leather_lane(&look, None, how)
+        .root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(p, _)| match p {
+            CssProperty::BackgroundContent(v) => v.get_property().map(|layers| layers.as_ref().to_vec()),
+            _ => None,
+        })
+        .collect();
+    assert!(!grounds.is_empty());
+    grounds
+}
+
+#[test]
+fn the_stretches_of_a_touch_strip_are_one_leather_without_a_shade_of_their_own() {
+    use azul_css::props::style::StyleBackgroundContent;
+    for how in [super::LaneStyle::FLAT_OPEN, super::LaneStyle::FLAT_RULED] {
+        for layers in leather_layers(how) {
+            assert!(
+                matches!(layers.as_slice(), [StyleBackgroundContent::Color(_), StyleBackgroundContent::Image(_)]),
+                "{how:?}: the leather over its colour and nothing else: {layers:?}"
+            );
+        }
+    }
+    for layers in leather_layers(super::LaneStyle::PILLOWED) {
+        assert_eq!(layers.last(), Some(&super::leather_shade()), "a desktop's strip is a rounded band");
+    }
+}
+
+#[cfg(feature = "materials")]
+#[test]
+fn the_leather_of_a_touch_strip_is_lit_the_same_everywhere() {
+    use crate::texture::{materials::MaterialParams, Material};
+    let declared = |css: &'static str| {
+        move |name: &str| -> Option<String> {
+            css.split(';').find_map(|declaration| {
+                let (property, value) = declaration.split_once(':')?;
+                (property.trim().strip_prefix("--")? == name).then(|| value.trim().to_string())
+            })
+        }
+    };
+    let even = MaterialParams::from_custom_properties(Material::Leather, declared(super::EVEN_STRIP_CSS), [0.0; 4]);
+    for (x, y) in [(0.0, 0.0), (40.0, 0.0), (40.0, 31.0), (80.0, 62.0)] {
+        let light = even.shine.light_at(x, y, 80.0, 62.0);
+        assert!((light - 1.0).abs() < 1e-6, "{light} at {x}, {y} of the cover over a camera's gap");
+    }
+    assert!(even.pillow.width <= 0.0);
+    // The strip of a desktop has its light over the middle.
+    let strip = MaterialParams::from_custom_properties(Material::Leather, declared(super::PILL_STRIP_CSS), [0.0; 4]);
+    assert!(strip.shine.light_at(40.0, 0.0, 80.0, 62.0) > 1.1);
+}
+
+#[test]
+fn a_pill_dissolves_into_the_colour_the_leather_shows() {
+    use azul_css::props::{property::CssProperty, style::StyleBackgroundContent};
+    let fades = super::lane_fades_ends(8.0, 44.0, None, 62.0, 0.0, 0.0, false);
+    assert_eq!(fades.len(), 2);
+    let (light, dark) = super::LEATHER_BASE;
+    for fade in &fades {
+        let colours: Vec<_> = fade
+            .root
+            .style
+            .iter_inline_properties()
+            .filter_map(|(p, _)| match p {
+                CssProperty::BackgroundContent(v) => v.get_property(),
+                _ => None,
+            })
+            .flat_map(|layers| layers.as_ref().iter())
+            .filter_map(|layer| match layer {
+                StyleBackgroundContent::LinearGradient(gradient) => Some(gradient),
+                _ => None,
+            })
+            .flat_map(|gradient| gradient.stops.as_ref().iter())
+            .map(|stop| stop.color.to_color_u_default())
+            .filter(|colour| colour.a != 0)
+            .collect();
+        assert_eq!(colours, vec![light, dark], "by day and by night");
+    }
+}
+
 #[test]
 fn the_selected_flora_pill_has_the_gold_edge_and_the_others_have_none_and_the_change_takes_420_ms() {
     use crate::widgets::button::ButtonType;
