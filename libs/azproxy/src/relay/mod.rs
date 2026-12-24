@@ -13,20 +13,27 @@
 
 pub mod audit;
 pub mod backend;
+#[cfg(feature = "server")]
 pub mod client;
 pub mod command;
 pub mod dialect;
+#[cfg(feature = "server")]
 mod everybody;
+#[cfg(feature = "server")]
 pub mod front;
 pub mod libsql;
 pub mod mysql;
 #[cfg(feature = "install")]
 pub mod remote;
+#[cfg(feature = "server")]
 pub mod route;
+#[cfg(feature = "server")]
 pub mod service;
 pub mod settings;
 pub mod store;
+#[cfg(feature = "server")]
 mod trouble;
+#[cfg(feature = "server")]
 mod watch;
 
 use std::{

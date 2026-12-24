@@ -4,7 +4,7 @@
 # proxy is in a network; then the service is stopped and does not start again, nothing on the server is deleted). Two proxies
 # are installed as in smoke-rollout.sh (the first has the old names, the second is an instance). It edits ~/.ssh, adds two
 # users and two services, and opens two ports. Runners only. Run it on its own runner.
-#   bash libs/azproxy/smoke-verbs.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)>
+#   bash libs/azproxy/smoke-verbs.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features --features server)>
 set -euo pipefail
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
 azproxy="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"

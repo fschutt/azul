@@ -252,7 +252,7 @@ impl Fleet {
                 log(&format!("{host}: {}", if *paused { "paused: visitors get a short page and 503" } else { "goes on" }));
             }
             // the sockets that are open end with it
-            self.sites.line().switch(host, line::command::is_on(&run.store) && !paused);
+            self.sites.line().switch(host, crate::line_command::is_on(&run.store) && !paused);
         }
         self.sites.set_has_paused(paused.contains(&true));
     }

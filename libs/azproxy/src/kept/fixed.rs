@@ -25,10 +25,9 @@ use super::{
 use crate::{
     edge::{IMMUTABLE, REVALIDATE},
     site::{Encoding, Route, Site, SiteFile},
+    webclient::is_runtime,
 };
 
-/// The folders of a version whose files the browser loads to run the site: always in memory, whatever their size.
-pub static RUNTIME: [&str; 3] = ["_azl/rt/", "_azl/app/", "_azl/sw"];
 /// The most bytes of one version that stay in memory whatever happens; past them the files are answered as every other file.
 const MOST_BYTES: usize = 128 * 1024 * 1024;
 /// A file that a page loads is held up to this size, and the ones of a version up to this many bytes and files.
@@ -64,12 +63,6 @@ impl Pins {
         let bodies = self.bodies.lock().unwrap_or_else(PoisonError::into_inner);
         bodies.values().filter_map(Weak::upgrade).fold((0, 0), |(count, bytes), body| (count + 1, bytes + body.len()))
     }
-}
-
-/// Whether a file is one that the browser needs to run the site.
-#[must_use]
-pub fn is_runtime(path: &str) -> bool {
-    RUNTIME.iter().any(|folder| path.starts_with(folder)) && !path.ends_with(".toml")
 }
 
 /// Whether a file of the version before is still given: the name says what is in it (the digest of the content stands in it), and the live

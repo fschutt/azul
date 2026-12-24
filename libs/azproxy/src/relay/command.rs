@@ -102,8 +102,19 @@ pub(crate) fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
 
 /// The user this program runs as, and its name; `None` on a system without `/proc`.
 pub(crate) fn own_user() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+    owner_of(Path::new("/proc/self")).ok().flatten()
+}
+
+/// The user that a file or folder belongs to; `None` on a system whose users have no numbers.
+fn owner_of(path: &Path) -> std::io::Result<Option<u32>> {
+    let meta = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    return Ok(Some(std::os::unix::fs::MetadataExt::uid(&meta)));
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Ok(None)
+    }
 }
 
 /// The name of a user, from `/etc/passwd`; its number when it has none there.
@@ -115,10 +126,9 @@ fn user_name(uid: u32) -> String {
 /// Refuses to write in the folder of a proxy as another user than the one it belongs to. What root wrote there the proxy could not read,
 /// and a link that the user of the proxy put there would lead root to a file of its choice.
 pub(crate) fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
-    use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?.uid();
-    match user {
-        Some(user) if user != owner => Err(Failure::new(exit::DENIED, "relay-user", format!("{} belongs to {name}, and this runs as {}: run it as {name} (sudo -u {name} azproxy ...)", root.display(), user_name(user), name = user_name(owner)))),
+    let owner = owner_of(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?;
+    match (user, owner) {
+        (Some(user), Some(owner)) if user != owner => Err(Failure::new(exit::DENIED, "relay-user", format!("{} belongs to {name}, and this runs as {}: run it as {name} (sudo -u {name} azproxy ...)", root.display(), user_name(user), name = user_name(owner)))),
         _ => Ok(()),
     }
 }

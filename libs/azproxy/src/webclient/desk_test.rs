@@ -1,14 +1,16 @@
 use std::path::Path;
 
+use azul_crypto::compat::sha256;
 use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
     fixtures,
-    http::Extras,
+    http::{Body, Extras},
     limits::Limits,
     plan::Plan,
     rollout::{Picture, Split},
+    webclient::{is_own, version_of},
 };
 
 pub const NOW: u64 = 1_800_000_000;
@@ -157,7 +159,7 @@ fn a_preview_of_a_site_that_has_nothing_live_yet_has_its_worker() {
     let token = "ab".repeat(32);
     let grant = rollout::Preview { token: crate::plan::token_hash("site.example.org", &token), until: NOW + 60, site: preview, of_key: false };
     shared.set_picture(Picture { host: "site.example.org".to_string(), staged: true, previews: vec![grant], ..Picture::default() });
-    let owner = Extras { cookie: Some(format!("{}={token}", rollout::PREVIEW_COOKIE)), ..Extras::default() };
+    let owner = Extras { cookie: Some(format!("{}={token}", http::PREVIEW_COOKIE)), ..Extras::default() };
     assert_eq!(site_line(&shared, &owner).0, digest[..32]);
     let said = ask_with(&shared, &request(VERSION_PATH), &owner).unwrap();
     assert_eq!((said.status, text(&said)), (200, format!("{{\"v\":\"{}\"}}", &digest[..32])));
@@ -239,7 +241,7 @@ fn the_worker_names_the_version_of_this_visitor_and_not_the_name_of_another() {
     let token = "ab".repeat(32);
     let grant = rollout::Preview { token: crate::plan::token_hash("site.example.org", &token), until: NOW + 60, site: preview, of_key: false };
     shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![grant], ..Picture::default() });
-    let invited = Extras { cookie: Some(format!("{}={token}", rollout::PREVIEW_COOKIE)), ..Extras::default() };
+    let invited = Extras { cookie: Some(format!("{}={token}", http::PREVIEW_COOKIE)), ..Extras::default() };
     let (now, before, _) = site_line(&shared, &invited);
     assert_eq!((now.as_str(), before.len()), (&three[..32], 2));
     let everybody = text(&ask(&shared, WORKER_PATH));

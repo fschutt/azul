@@ -23,13 +23,12 @@ use std::{io::Write, path::Path};
 use azdrive_cli::tools::exit::{self, Failure};
 
 use crate::{
-    adopt::{Adopter, Already},
+    adopt::{staged_words, Adopter, Already, Outcome},
     app_database::Holds,
     limits::Limits,
     site::Live,
     status::{Seen, State, Status},
     store::Store,
-    sync::Outcome,
 };
 
 /// What `accept` decided.
@@ -122,7 +121,7 @@ fn finish(store: &Store, now: u64, current: Option<&Live>, outcome: Outcome) -> 
         }
         Outcome::Staged(site) => {
             let (state, version, root) = current.map_or((State::Waiting, 0, None), |live| (State::Serving, live.version, Some(live.root)));
-            let status = Status { checked: now, state, version, root, note: format!("{} (put in place by push)", crate::sync::staged_words(store, &site)) };
+            let status = Status { checked: now, state, version, root, note: format!("{} (put in place by push)", staged_words(store, &site)) };
             let _ = status.save(store);
             Ok(Accepted::Staged { version: site.version, files: site.files().len(), holds: crate::app_database::holds(store, site.meta.as_deref()) })
         }
@@ -162,7 +161,7 @@ pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, put:
 pub fn describe_taken(accepted: &Accepted, taken: crate::serving::Taken) -> String {
     match (accepted, taken) {
         (Accepted::Live { version, files }, crate::serving::Taken::Prepares) => {
-            format!("accepted: version {version} is in place ({files} files); the server makes its pages now and goes live with it when they are ready, in {} minutes at the latest", crate::kept::deploy::MOST_WAIT.as_secs() / 60)
+            format!("accepted: version {version} is in place ({files} files); the server makes its pages now and goes live with it when they are ready, in {} minutes at the latest", crate::shows::MOST_WAIT.as_secs() / 60)
         }
         (Accepted::Live { version, files }, crate::serving::Taken::NotYet) => {
             format!("accepted: version {version} is in place ({files} files); the running server did not answer with it within {} seconds, and takes it at its next look", crate::serving::WAIT_SECONDS)

@@ -4,11 +4,9 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use azrun::{
-    bridge::Link,
     unit::Names,
     words::{Kept, Standing},
 };
@@ -58,6 +56,18 @@ pub(crate) fn can_run_apps(root: &Path) -> bool {
     runner_was_here(root) || fs::symlink_metadata(socket_for(root)).is_ok()
 }
 
+/// What the runner that listens on `socket` says about itself and its apps, within two seconds.
+#[cfg(feature = "server")]
+fn state_at(socket: PathBuf) -> Result<serde_json::Value, String> {
+    azrun::bridge::Link::new(socket).state_within(std::time::Duration::from_secs(2))
+}
+
+/// The program of a desktop has no way to a runner.
+#[cfg(not(feature = "server"))]
+fn state_at(_: PathBuf) -> Result<serde_json::Value, String> {
+    Err("this build of azproxy cannot ask it".to_string())
+}
+
 /// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
 /// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
 #[must_use]
@@ -66,7 +76,7 @@ pub fn missing_runner(root: &Path) -> Option<String> {
     match fs::metadata(&socket) {
         Ok(_) => None,
         // The other servers of its network run the app for it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::hub::has_others(&Store::new(root)) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::roster::has_others(&Store::new(root)) => None,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
             Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
@@ -174,7 +184,7 @@ impl<T: OfRunner> Told<T> {
         match socket.try_exists() {
             Ok(false) => Told::NoRunner,
             Err(error) => Told::NoAnswer(error.to_string()),
-            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
+            Ok(true) => state_at(socket).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
         }
     }
 
@@ -281,7 +291,7 @@ impl AppMemory {
 /// What the runner has for all sites, for [`memory_of_site`]; `None` when it does not answer within two seconds.
 #[must_use]
 pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
-    Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()
+    state_at(socket_for(root)).ok()
 }
 
 /// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts.

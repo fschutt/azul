@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 use crate::records::Refusal;
 
 pub mod command;
+#[cfg(feature = "server")]
 pub mod door;
 pub mod list;
 pub mod owner;

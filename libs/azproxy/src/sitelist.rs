@@ -351,7 +351,7 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
         let store = proxy.site(host)?;
         let mut info = collect_site(&store, host, now, pinned.contains(host), mem);
         info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
-        info.monitor.asked = only.and_then(|_| crate::kept::asked::load(&store.asked_file()));
+        info.monitor.asked = only.and_then(|_| crate::asked::load(&store.asked_file()));
         if info.services.app.is_some() {
             let state = runner.get_or_insert_with(|| crate::runner_says::state_of_runner(proxy.proxy_root()));
             info.monitor.app_memory = Some(crate::runner_says::memory_of_site(state.as_ref(), host));
@@ -408,7 +408,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     let rollout = held_back.filter(|(_, next)| goes_back.as_ref() != Some(&next.root)).map(|(now, next)| RolloutInfo { percent: 0, new_version: Some(next.version), new_root: next.root, old_version: Some(now.version), old_root: Some(now.root) }).or(rollout);
     let ends: Vec<(u64, u64)> = plan.grants.iter().filter(|grant| grant.until > now).filter_map(|grant| Some((number(&grant.root)?, grant.until))).collect();
     let rolled_back = crate::autoback::Back::load(store, &plan).map(|back| back.to_json());
-    let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), loaded: Some(crate::rollout::loaded_previews(store, &plan, now)), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };
+    let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), loaded: Some(crate::plan::loaded_previews(store, &plan, now)), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };
     let follows = store.place().ok().map(|place| place.object);
     let certificate = match CertStatus::load(store) {
         Ok(Some(status)) => {

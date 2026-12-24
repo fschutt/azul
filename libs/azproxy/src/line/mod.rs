@@ -14,7 +14,6 @@
 
 pub mod callsql;
 pub mod client;
-pub mod command;
 pub mod counts;
 pub mod hand;
 pub mod jobs;

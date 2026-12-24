@@ -11,7 +11,6 @@ use std::{
 use azdrive_cli::{
     tools::exit::{self, Failure},
     transport::UreqTransport,
-    upload::S3Opener,
 };
 
 use azlin_sdt::{
@@ -25,7 +24,7 @@ use crate::{
     args::{self, Parsed},
     acme, acme_dns, acme_owner, builds, certs,
     changes::{self, Change},
-    clock::{self, Clock}, commands,
+    clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     control, firstrun::{For, Stage}, firstrun_order::{self, AppStand}, folders, help,
@@ -41,11 +40,7 @@ use crate::{
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
     records::{self, Body, PageState, PreviewGrant},
-    runner::Runner,
-    localserve, serve,
-    server::Shared,
     shows, sitelist,
-    status::State,
     store::{pick_site, Store},
     tls::Policy,
     unit::{Instance, Mode, CONFIG_PATH},
@@ -161,9 +156,29 @@ fn mode_of(word: &str) -> Result<Mode, Failure> {
     Mode::parse(word).ok_or_else(|| Failure::usage(format!("--mode {word:?}: give system (a service of the system, with root or sudo) or user (a service of the user that signs in)")))
 }
 
+/// What a build of azproxy can leave out (the features in `Cargo.toml`), when a command needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Without {
+    /// `install`: the program of a server reaches no other one over ssh.
+    Ssh,
+    /// `server`: the program of a desktop serves no site itself.
+    Server,
+}
+
+impl From<Without> for Failure {
+    fn from(without: Without) -> Failure {
+        let (code, words) = match without {
+            Without::Ssh => ("no-ssh", "this build of azproxy runs on a server and has no ssh part. Use the full program on your own computer (the default build)"),
+            Without::Server if cfg!(windows) => ("not-on-windows", "azproxy on Windows serves no website itself. Install it on a server that runs Linux: azproxy install USER@SERVER"),
+            Without::Server => ("no-server", "this build of azproxy has no server part. Use the full program (the default build), or run the command on the server"),
+        };
+        Failure::new(exit::REFUSED, code, words)
+    }
+}
+
 #[cfg(not(feature = "install"))]
 pub(crate) fn no_ssh() -> Failure {
-    Failure::new(exit::REFUSED, "no-ssh", "this build of azproxy runs on a server and has no ssh part. Use the full program on your own computer (the default build)")
+    Without::Ssh.into()
 }
 
 pub(crate) fn home_of(env: &Env) -> Result<Home, Failure> {
@@ -173,12 +188,14 @@ pub(crate) fn home_of(env: &Env) -> Result<Home, Failure> {
 fn root_of(parsed: &Parsed, config: &Config) -> Result<PathBuf, Failure> {
     match parsed.value("root") {
         Some(root) => std::path::absolute(root).map_err(|error| Failure::io(root, &error)),
+        // A folder that nobody named is the one of the proxy that runs on this computer. A build without the server part has none.
+        None if cfg!(not(feature = "server")) && parsed.value("config").is_none() => Err(Without::Server.into()),
         None => Ok(config.root.clone()),
     }
 }
 
 /// The settings of a run: the file, then the flags over it.
-fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
+pub(crate) fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
     let explicit = parsed.value("config");
     let path = explicit.map_or_else(|| PathBuf::from(CONFIG_PATH), PathBuf::from);
     let mut config = if path.is_file() {
@@ -202,7 +219,7 @@ fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
     Ok((config, store))
 }
 
-fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
+pub(crate) fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
     let mut limits = Limits { poll_seconds: config.poll_seconds, ..Limits::default() };
     // The settings of the owner's last record come over the settings file and under the flags of the person at the server.
     control::load_limits(&Store::new(config.root.clone()), &mut limits)?;
@@ -212,75 +229,6 @@ fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
 
 pub(crate) fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
-}
-
-fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let (config, proxy) = resolve(parsed)?;
-    let limits = limits_of(parsed, &config)?;
-    let store = pick_site(&proxy, parsed.value("site"), false, &limits)?;
-    store.ensure()?;
-    let shared = Shared::new(serve::load_current(&store, &limits, &mut |line| {
-        let _ = writeln!(err, "azproxy: {line}");
-    }));
-    let opener = S3Opener::default();
-    let transport = UreqTransport::for_links(limits.link_private);
-    let pass = Runner { store: &store, limits: &limits, opener: &opener, transport: &transport, shared: &shared, keeper: None, memory: None }.step(env.now);
-    say(out, &format!("{}: version {}: {}\n", pass.status.state.word(), pass.status.version, pass.status.note))?;
-    Ok(match pass.status.state {
-        State::Serving | State::Waiting => exit::OK,
-        State::Refused | State::Expired => exit::REFUSED,
-        State::Down => exit::TRY_LATER,
-    })
-}
-
-fn serve_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    if parsed.has("file") {
-        return serve_file(parsed, env, out, err, &AtomicBool::new(false));
-    }
-    for flag in ["lan", "public"] {
-        if parsed.has(flag) {
-            return Err(Failure::usage(format!("serve: --{flag} is for a page served from a file: azproxy serve --file PATH --{flag}. Try: azproxy help serve")));
-        }
-    }
-    let (mut config, store) = resolve(parsed)?;
-    config.runtime = env.vars.get("RUNTIME_DIRECTORY").and_then(|dirs| dirs.split(':').next().map(PathBuf::from));
-    let limits = limits_of(parsed, &config)?;
-    let clock: Clock = Arc::new(clock::now);
-    let stop = crate::ending::stop_on_signal();
-    let opener = S3Opener::default();
-    let mut log = |line: &str| {
-        let _ = writeln!(err, "azproxy: {line}");
-    };
-    serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log)?;
-    Ok(exit::OK)
-}
-
-/// `serve --file PATH [--lan] [--port N] [--bind ADDRESS] [--public]`: a page served from this computer for a look.
-fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write, stop: &AtomicBool) -> Result<i32, Failure> {
-    let source = parsed.value("file").unwrap_or_default();
-    for flag in ["config", "root", "limit"] {
-        if parsed.has(flag) {
-            return Err(Failure::usage(format!("serve --file: --{flag} does not apply: a page served from a file has a state folder of its own. Try: azproxy help serve")));
-        }
-    }
-    let port = match parsed.value("port") {
-        None => localserve::DEFAULT_PORT,
-        Some(text) => text.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))?,
-    };
-    let lan = parsed.has("lan");
-    let found = if lan && parsed.value("bind").is_none() { localserve::lan_address() } else { None };
-    let (bind, exposure) = localserve::choose_bind(lan, parsed.has("public"), parsed.value("bind"), found)?;
-    let home = home_of(env)?;
-    let prepared = localserve::prepare(&home, Path::new(source), &bind, exposure, port, env.now, &mut azul_crypto::rng::OsRng)?;
-    say(out, &localserve::banner(source, &prepared, port))?;
-    let _ = out.flush();
-    let clock: Clock = Arc::new(clock::now);
-    let opener = S3Opener::default();
-    let mut log = |line: &str| {
-        let _ = writeln!(err, "azproxy: {line}");
-    };
-    serve::serve(&prepared.store, &prepared.config, &prepared.limits, &opener, &UreqTransport::for_links(prepared.limits.link_private), &clock, stop, &mut log)?;
-    Ok(exit::OK)
 }
 
 fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
@@ -4343,13 +4291,13 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "relay" => relay_command(&parsed, env, out, err),
         "access" => crate::visitor::command::run(&parsed, env, out, err),
         "deploy-key" => crate::deploykey::command::run(&parsed, env, out, err),
-        "line" => crate::line::command::run(&parsed, env, out),
+        "line" => crate::line_command::run(&parsed, env, out),
         "mail" => crate::outside::command::run(&parsed, env, out),
         "hosts" => crate::outside::hosts_command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
         "refresh" => crate::refresh::run(&parsed, env, out),
         "numbers" => {
-            let done = crate::numbers::command::run(&parsed, env, out);
+            let done = crate::numbers_command::run(&parsed, env, out);
             crate::relay::command::said(&parsed, out, done)
         }
         "changes" => {
@@ -4364,8 +4312,12 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "mcp" => crate::mcp::command(env, parsed.value("root"), parsed.has("tools"), &mut std::io::stdin().lock(), out),
         "cert-check" => cert_check_command(&parsed, env, out),
         "acme-check" => acme_check_command(&parsed, out),
-        "serve" => serve_command(&parsed, env, out, err),
-        "sync" => sync_command(&parsed, env, out, err),
+        #[cfg(feature = "server")]
+        "serve" => crate::serve_command::serve(&parsed, env, out, err),
+        #[cfg(feature = "server")]
+        "sync" => crate::serve_command::sync(&parsed, env, out, err),
+        #[cfg(not(feature = "server"))]
+        "serve" | "sync" => Err(Without::Server.into()),
         "status" => status_command(&parsed, env, out, err),
         "check" => check_command(&parsed, env, out),
         "network" => network_command(&parsed, env, out, err),

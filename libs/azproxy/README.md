@@ -1,7 +1,7 @@
 # azproxy
 
 The mini PageProxy. Two builds of one program. The one for your computer installs the other on a server over ssh (`azproxy
-install`): the server build is a separate file, made with `--no-default-features` for a static Linux target (musl), and
+install`): the server build is a separate file, made with `--no-default-features --features server` for a static Linux target (musl), and
 the install copies that file; it does not copy itself. The server build follows a public link (a `.sdt` file) for each
 site, and serves the newest verified version of each file as static pages, over HTTPS. A file can also be put on it by
 hand. One proxy serves many sites, each by its host.
@@ -419,7 +419,7 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
 The provider is `rustls-rustcrypto-azul`, the owner's fork of the pure-Rust provider, the one `azdrive` and the mail core
 use. Its README says that it is not audited and that its ML-KEM crate is not audited either. ring, the other provider in
 the tree's lock, has classical groups only and is not part of this program (no `ring` and no `aws-lc` in
-`cargo tree -p azlin-azproxy --no-default-features`). Anyone who needs more than "not audited" puts a TLS front with an
+`cargo tree -p azlin-azproxy --no-default-features --features server`). Anyone who needs more than "not audited" puts a TLS front with an
 audited provider in front of the plain listener and leaves azproxy on the loopback.
 
 ### Key exchange
@@ -566,7 +566,8 @@ The release build for the owner's desktop (macOS, Windows, a Linux desktop) has 
 keyring, with azul linked into the program (`keyring-static`), one file with nothing beside it. `build-release.sh OUT_DIR`
 makes it for this computer, named for `make-manifest.sh`. So the command line and AzWorkspace on one computer use the same
 entry: AzWorkspace reads `io.azlin.azproxy`/`owner-key` and `control-key` too, and moves `owner.key` and `control.key` of the
-folder of azproxy into the keyring the same way. The build for a server stays `--no-default-features`, its keys files
+folder of azproxy into the keyring the same way. On Windows it is made without the feature `server`: `serve`, `sync` and the other
+commands of a server answer there that they run on Linux (`not-on-windows`). The build for a server is made with `--no-default-features --features server`, its keys files
 (`build-servers.sh` does that). `keyring` (azul linked at run time, `AZ_LINK_PATH`) is for the tests
 below. Neither is a default feature: a default feature would link azul into `cargo test -p azlin-azproxy`.
 
@@ -703,7 +704,7 @@ the restart.
 
 ## Tests
 
-`cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
+`cargo test -p azlin-azproxy` (and `--no-default-features --features server` for the program that runs on a server). `smoke.sh` runs the
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
 link through the simulator, a deploy of a file, and a second site with its own page and certificate. `smoke-acme.sh` runs the certificate from an
 authority (Pebble) on two servers, issue and renewal, and with `--here` as an ordinary user on one. `smoke-network.sh` runs a network

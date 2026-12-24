@@ -183,7 +183,7 @@ impl Store {
         self.state_dir().join("jobs.txt")
     }
 
-    /// The preview links that the running proxy has loaded ([`crate::rollout::loaded_previews`]).
+    /// The preview links that the running proxy has loaded ([`crate::plan::loaded_previews`]).
     #[must_use]
     pub fn loaded_previews_file(&self) -> PathBuf {
         self.state_dir().join("previews.txt")

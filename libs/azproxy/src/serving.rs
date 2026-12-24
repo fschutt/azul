@@ -60,6 +60,7 @@ impl Gives {
     }
 }
 
+#[cfg(feature = "server")]
 impl Gives {
     /// What the picture in the memory of a server gives.
     #[must_use]

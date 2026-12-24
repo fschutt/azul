@@ -29,7 +29,7 @@ use crate::{
     limits::Limits,
     place::Place,
     plan::{Mode, Plan},
-    adopt::{Adopter, Already},
+    adopt::{staged_words, Adopter, Already, Outcome},
     site::{Live, Site},
     status::{Seen, State, Status},
     store::Store,
@@ -37,28 +37,6 @@ use crate::{
 
 /// The size of one ranged read.
 pub const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
-
-/// What a look found. A look makes one of these and hands it on at once, so the size of the largest
-/// variant costs nothing worth a box.
-#[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
-pub enum Outcome {
-    /// There is no file at the place.
-    Missing,
-    /// The file is the one the last look saw, or the live version again.
-    Unchanged,
-    /// The file changed while it was read.
-    Busy,
-    /// A new version is live.
-    Switched(Site),
-    /// A new version was checked and kept, and is not live: the site is in the mode staged.
-    Staged(Site),
-    /// The file was refused: the sentence says why.
-    Refused(String),
-    /// The link answered that the page is gone (404 or 410): the status of the answer and the words the server wrote in
-    /// its body (shown, never acted on).
-    Gone(u16, String),
-}
 
 /// What a pass leaves behind.
 #[derive(Debug)]
@@ -82,11 +60,6 @@ fn drive_failure(error: &DriveError, what: &str) -> Failure {
 
 fn same(a: &ObjectInfo, b: &ObjectInfo) -> bool {
     a.size == b.size && a.etag == b.etag && a.modified == b.modified
-}
-
-/// Why a version that was taken is not live.
-pub(crate) fn staged_words(store: &Store, site: &Site) -> String {
-    format!("version {} is not live: {}", site.version, crate::app_database::holds(store, site.meta.as_deref()))
 }
 
 /// The pass that follows from what a look found: the status line, written to `state/status.txt`, and the version

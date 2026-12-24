@@ -32,8 +32,7 @@ use super::{
 };
 use crate::{
     answers::{ahead::{Connected, Ending, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Old, Question, Said, MOST_ANSWER},
-    kept::marks,
-    sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
+    sqlgate::{allowlist::Kind, effect, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
 const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
@@ -574,7 +573,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         }
         // The end of a long one names no table: what it wrote first is not known by then.
-        let end: &str = if within.as_ref().is_some_and(|within| marks::end_of(within.begun.elapsed()).is_empty()) { "" } else { &text };
+        let end: &str = if within.as_ref().is_some_and(|within| effect::end_of(within.begun.elapsed()).is_empty()) { "" } else { &text };
         if does == Does::Ends {
             target.wrote(end);
         }
