@@ -59,13 +59,6 @@
       box.classList.toggle('gal-big');
       go(now, false);
     });
-    box.addEventListener('keydown', function (e) {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
-      var to = { ArrowRight: now + 1, ArrowLeft: now - 1, Home: 0, End: items.length - 1 }[e.key];
-      if (to === undefined) return;
-      e.preventDefault();
-      go(to, true);
-    });
     box.addEventListener('close', function () {
       row.textContent = '';
       items = [];
@@ -169,4 +162,15 @@
     e.preventDefault();
     open(link);
   });
+
+  // While the row is open the keys are its own: the search panel of the page would take Escape for itself, and `/` opens it.
+  document.addEventListener('keydown', function (e) {
+    if (!box || !box.open) return;
+    e.stopPropagation();
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    var to = { ArrowRight: now + 1, ArrowLeft: now - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    go(to, true);
+  }, true);
 })();
