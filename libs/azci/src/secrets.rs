@@ -585,6 +585,15 @@ pub fn person_is_here(
 
 /// Asks on the terminal of the user (`/dev/tty`), which a pipe of the agent does not reach.
 pub(crate) fn ask_on_the_terminal(question: &str) -> Option<bool> {
+    typed_on_the_terminal(question).map(|answer| answer == "yes")
+}
+
+/// A small question that ends with `[y/N]`: `y` is a yes too.
+pub(crate) fn ask_y_or_n(question: &str) -> Option<bool> {
+    typed_on_the_terminal(question).map(|answer| matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+fn typed_on_the_terminal(question: &str) -> Option<String> {
     #[cfg(unix)]
     {
         let tty = fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
@@ -593,7 +602,7 @@ pub(crate) fn ask_on_the_terminal(question: &str) -> Option<bool> {
         out.flush().ok()?;
         let mut line = String::new();
         BufReader::new(tty).read_line(&mut line).ok()?;
-        Some(line.trim() == "yes")
+        Some(line.trim().to_string())
     }
     #[cfg(not(unix))]
     {

@@ -211,6 +211,63 @@ pub struct Found {
     pub unread: BTreeSet<String>,
     /// Hosts that are open and may be look-alikes, a sentence for each.
     pub alike: BTreeSet<String>,
+    /// The secrets that the workflow files name at any place.
+    pub uses: Uses,
+}
+
+/// The secrets that a workflow can take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Uses {
+    /// These, in capitals: GitHub reads the name of a secret in any letters.
+    Names(BTreeSet<String>),
+    /// Every one: a name is worked out in the run, or a workflow of another repository gets all of them.
+    Every,
+}
+
+impl Default for Uses {
+    fn default() -> Uses {
+        Uses::Names(BTreeSet::new())
+    }
+}
+
+impl Uses {
+    /// Reads every place of a workflow file that can name a secret. The value of an `if` is an expression with and without its marks.
+    fn read(&mut self, yaml: &Yaml, is_condition: bool) {
+        match yaml {
+            Yaml::String(text) if is_condition => self.expression(text),
+            Yaml::String(text) => text.split("${{").skip(1).for_each(|part| self.expression(part.split("}}").next().unwrap_or(""))),
+            Yaml::Sequence(items) => items.iter().for_each(|item| self.read(item, false)),
+            Yaml::Mapping(map) => {
+                for (name, value) in map {
+                    self.read(name, false);
+                    self.read(value, name.as_str() == Some("if"));
+                }
+            }
+            Yaml::Tagged(tagged) => self.read(&tagged.value, is_condition),
+            Yaml::Null | Yaml::Bool(_) | Yaml::Number(_) => {}
+        }
+    }
+
+    fn expression(&mut self, text: &str) {
+        let text = text.to_ascii_uppercase();
+        let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        for (at, mark) in text.match_indices("SECRETS") {
+            let after = &text[at + mark.len()..];
+            // `needs.build.outputs.secrets` and `my_secrets` are something else
+            if text[..at].ends_with(|c: char| in_name(c) || c == '.') || after.starts_with(in_name) {
+                continue;
+            }
+            let after = after.trim_start();
+            let named = after.strip_prefix('.').or_else(|| after.strip_prefix('[')?.trim_start().strip_prefix(['\'', '"'])).unwrap_or("");
+            let name: String = named.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            match self {
+                Uses::Names(names) if !name.is_empty() => {
+                    names.insert(name);
+                }
+                Uses::Names(_) | Uses::Every => *self = Uses::Every,
+            }
+        }
+    }
 }
 
 /// Hosts, each with the file that names it; an empty text where the command or nobody does.
@@ -618,9 +675,15 @@ impl Reader<'_> {
             }
         }
         let yaml = yaml_read::read(text)?;
+        self.found.uses.read(&yaml, false);
         let of_all = holding(field(&yaml, "env"));
         for (key, job) in field(&yaml, "jobs").and_then(Yaml::as_mapping).into_iter().flatten().filter_map(|(key, job)| Some((plain_text(key)?, job))) {
             let of_job = holding(field(job, "env"));
+            // a workflow of this repository is read by itself
+            let is_elsewhere = field(job, "uses").and_then(Yaml::as_str).is_some_and(|uses| !uses.starts_with("./"));
+            if is_elsewhere && field(job, "secrets").and_then(Yaml::as_str) == Some("inherit") {
+                self.found.uses = Uses::Every;
+            }
             if field(job, "uses").is_some() && field(job, "secrets").is_some() {
                 self.found.open.insert(format!("the job {key} in {shown} gives secrets to: a workflow of another file"));
             }
@@ -742,6 +805,28 @@ impl Found {
         out
     }
 
+    /// The secrets that the file names and the workflows leave alone. The key of `pages.deploy` is for azci itself. Where a workflow is not read, or can
+    /// take every secret, all of them count as used.
+    pub fn unused(&self, file: &File) -> Vec<String> {
+        let used = match &self.uses {
+            Uses::Names(names) if self.unread.is_empty() => names,
+            Uses::Names(_) | Uses::Every => return Vec::new(),
+        };
+        let (mut named, mut own) = (file.stand_ins.clone(), BTreeSet::from([crate::action_context::TOKEN.to_string()]));
+        for ask in &file.asks {
+            match ask {
+                Ask::MayGo { secret, .. } | Ask::From { secret, .. } | Ask::InJob(secret) => {
+                    named.insert(secret.clone());
+                }
+                Ask::Deploy(to) => {
+                    own.insert(to.secret.clone());
+                }
+                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Without { .. } => {}
+            }
+        }
+        named.into_iter().filter(|name| !own.contains(name) && !used.contains(&name.to_ascii_uppercase())).collect()
+    }
+
     /// What a person reads before the file is written.
     pub fn sheet(&self) -> String {
         let mut out = Vec::new();
@@ -757,7 +842,7 @@ impl Found {
         part("GitHub, answered by azci:", self.kinds.iter().map(|(kind, at)| format!("{kind}: {}", some(at))).collect());
         part("not read:", self.unread.iter().chain(&self.open).cloned().collect());
         part("not written:", self.fakes.iter().cloned().collect());
-        if out.is_empty() { "the workflows reach nothing".to_string() } else { out.join("\n") }
+        if out.is_empty() { "the workflows work offline".to_string() } else { out.join("\n") }
     }
 }
 
@@ -789,9 +874,13 @@ pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Opt
     let file = azci_json::of(root)?;
     let found = read(root)?;
     if check || file.is_some() {
-        let lacking = found.lacking(&file.unwrap_or_default());
+        let file = file.unwrap_or_default();
+        let (lacking, unused) = (found.lacking(&file), found.unused(&file));
         lacking.iter().for_each(|line| crate::say(line));
         found.open.iter().for_each(|line| crate::say(&format!("not read: {line}")));
+        if !unused.is_empty() {
+            crate::say(&format!("unused secrets, consider removing: {}", unused.join(", ")));
+        }
         if lacking.is_empty() {
             crate::say("azci.json has what the workflows need");
         }
@@ -803,10 +892,10 @@ pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Opt
     if !yes {
         match confirm(&format!("{}\n\n{text}\nWrite azci.json? Type yes:", found.sheet())) {
             Some(true) => {}
-            Some(false) => return Err("nothing was written".to_string()),
+            Some(false) => return Err("stopped before azci.json was written".to_string()),
             None => {
                 crate::say(&format!("{}\n\n{text}", found.sheet()));
-                return Err("nothing was written: a person says yes at a terminal, or --yes does".to_string());
+                return Err("to write azci.json, say yes at a terminal or add --yes".to_string());
             }
         }
     } else {

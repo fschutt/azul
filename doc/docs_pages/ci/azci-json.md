@@ -69,7 +69,7 @@ azci config approve
 azci run ci:push
 ```
 
-4. In your CI, a job with `azci config generate --check` ends red when a workflow needs a host or a secret that the file lacks, and prints the line to add. It names what it did not read, such as an unknown action.
+4. In your CI, a job with `azci config generate --check` ends red when a workflow needs a host or a secret that the file lacks, and prints the line to add. It names what it did not read, such as an unknown action, and the secrets of the file that your workflows leave unused.
 
 ## Reference
 
@@ -87,7 +87,7 @@ azci run ci:push
 - `commit_status`: `true` writes the result of each run beside its commit, see [Run and watch](/ci/docs/run-and-watch). Nothing is written without it.
 - `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
 - `hooks`: scripts of the repository that run when a job ends: `on_finish`, `on_fail`, `on_cancel`, `on_timeout`, `on_lost`, and `on_check` at each look of azci at a job that runs. One runs once you trust it (`azci hooks trust SCRIPT`).
-- `azci config`: what the file opens, and what of it is approved. `approve` asks about what the main branch opens now, `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes the approval of the repository back, `schema` prints the schema.
+- `azci config`: the new lines and the approved ones, and how many secrets stay closed (`azci config show --secrets` names them). Where `azci.json` is missing it offers to generate it. `approve` asks about what the main branch opens now, `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes the approval of the repository back, `schema` prints the schema.
 - `azci config approve --yes --at COMMIT`: approves without a question when the main branch is at this commit. An agent cannot approve.
 
 ## Limits

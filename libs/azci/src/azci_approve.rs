@@ -42,7 +42,9 @@ mod records {
 }
 
 const LARGEST: u64 = 4 << 20;
-const USAGE: &str = "usage: azci config [show | approve [--yes [--at COMMIT]] | forget | check | generate [--check | --yes] | schema]";
+const USAGE: &str = "usage: azci config [show [--secrets] | approve [--yes [--at COMMIT]] | forget | check | generate [--check | --yes] | schema]";
+
+static MISSING: &str = "azci.json is missing: run azci config generate";
 
 /// Finds what was approved for a repository.
 pub type Find<'a> = &'a dyn Fn(&str) -> Result<Option<Approval>, Shut>;
@@ -312,7 +314,7 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
             }
             None => {
                 if azci_json::of(root)?.is_some() {
-                    notes.push("azci.json opens nothing: the branch that the pull request goes to is not known here (--base BRANCH says it)".to_string());
+                    notes.push("azci.json is closed: name the branch that the pull request goes to (--base BRANCH)".to_string());
                 }
                 None
             }
@@ -325,13 +327,14 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
         let text = |lines: Vec<&Ask>| lines.into_iter().map(Ask::to_string).collect::<Vec<_>>().join("; ");
         let (on_main, elsewhere): (Vec<&Ask>, Vec<&Ask>) = rules.waiting.iter().partition(|ask| counted.new_on_main.contains(ask));
         match (&counted.shut, &approval) {
-            (Some(shut), _) => notes.push(format!("azci.json opens nothing: {shut}")),
+            (Some(Shut::NoRecord), _) => notes.push("azci.json waits for approval (azci config approve)".to_string()),
+            (Some(shut), _) => notes.push(format!("azci.json is closed: {shut}")),
             (None, Some(approval)) => {
                 if !on_main.is_empty() {
-                    notes.push(format!("not approved, so it does nothing: {} (azci config approve)", text(on_main)));
+                    notes.push(format!("new, waits for approval: {} (azci config approve)", text(on_main)));
                 }
                 if !elsewhere.is_empty() {
-                    notes.push(format!("the azci.json of {} does not have it, so it does nothing: {}", approval.main, text(elsewhere)));
+                    notes.push(format!("counts once the azci.json of {} has it: {}", approval.main, text(elsewhere)));
                 }
             }
             (None, None) => {}
@@ -343,10 +346,8 @@ fn look(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, 
     // whoever pushes a branch without the file gets no other hosts for it
     let known = has(was_approved.is_some() || counted.on_main == HasFile::Yes || (file.is_none() && approval.is_none() && branches.as_ref().is_some_and(Branches::main_has_file)));
     if file.is_none() && known == HasFile::Yes && matches!(counted.shut, None | Some(Shut::NoRecord)) {
-        notes.push(match was_approved {
-            Some(approval) => format!("the files have no azci.json, and the one of {} was approved: no host is open", approval.main),
-            None => "the files have no azci.json, and the main branch has one: no host is open".to_string(),
-        });
+        let main = was_approved.map_or("the main branch", |approval| approval.main.as_str());
+        notes.push(format!("every host is closed: {main} has an azci.json, and these files lack it"));
     }
     let loaded = Loaded { file: has(file.is_some()), rules, repository, known, shut: counted.shut, hosts: Hosts::NotRead, withheld: Vec::new(), notes, commit_status };
     Ok((loaded, Seen { main: approval.map(|approval| approval.main), branches, fetched }))
@@ -714,8 +715,23 @@ pub fn add(store: &Store, clone: &Path, yes: Yes) -> Added {
     }
 }
 
-/// The sheet of `azci config`: what the file of the folder opens here, and what does not count of it.
-fn sheet(loaded: &Loaded) -> String {
+/// How `azci config` shows the secrets that stay closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShowClosed {
+    /// How many there are.
+    Count,
+    /// `--secrets`: each by its name.
+    Names,
+}
+
+/// The secrets that go to no host. One that a new line opens is shown by that line.
+fn closed(rules: &Rules) -> Vec<String> {
+    let is_new = |name: &str| rules.waiting.iter().any(|ask| matches!(ask, Ask::MayGo { secret, .. } | Ask::InJob(secret) if secret == name));
+    rules.stand_ins.iter().filter(|(name, hosts)| hosts.is_empty() && !is_new(name)).map(|(name, _)| name.clone()).collect()
+}
+
+/// The sheet of `azci config`: what the file of the folder opens here, and what waits for a yes.
+fn sheet(loaded: &Loaded, show: ShowClosed) -> String {
     let mut out = vec![format!("azci.json of {}", loaded.repository)];
     let mut part = |title: &str, lines: Vec<String>| {
         if !lines.is_empty() {
@@ -723,13 +739,67 @@ fn sheet(loaded: &Loaded) -> String {
             out.extend(lines.into_iter().map(|line| format!("  {line}")));
         }
     };
-    part("not approved:", loaded.rules.waiting.iter().map(Ask::to_string).collect());
+    part("new:", loaded.rules.waiting.iter().map(Ask::to_string).collect());
     part("approved:", loaded.rules.asks.iter().map(Ask::to_string).collect());
-    part("closed:", loaded.rules.stand_ins.iter().filter(|(_, hosts)| hosts.is_empty()).map(|(name, _)| format!("the secret {name} goes nowhere")).collect());
-    if out.len() == 1 {
-        out.push("it asks for nothing".to_string());
+    let closed = closed(&loaded.rules);
+    match (show, closed.len()) {
+        (_, 0) if out.len() == 1 => out.push("every host is closed".to_string()),
+        (_, 0) => {}
+        (ShowClosed::Names, _) => {
+            out.push("closed secrets, a job gets a stand-in for each:".to_string());
+            out.extend(closed.iter().map(|name| format!("  {name}")));
+        }
+        (ShowClosed::Count, 1) => out.push("1 secret stays closed, a job gets a stand-in for it (azci config show --secrets)".to_string()),
+        (ShowClosed::Count, many) => out.push(format!("{many} secrets stay closed, a job gets a stand-in for each (azci config show --secrets)")),
     }
     out.join("\n")
+}
+
+/// The answer to the offer to write an azci.json.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+enum Offered {
+    Generate,
+    Later,
+    /// An agent or a script: it gets a line and no question.
+    Nobody,
+}
+
+fn offered(is_person: bool, ask: &mut dyn FnMut(&str) -> Option<bool>) -> Offered {
+    if !is_person {
+        return Offered::Nobody;
+    }
+    match ask("azci.json is missing, generate it? [y/N]") {
+        Some(true) => Offered::Generate,
+        Some(false) => Offered::Later,
+        None => Offered::Nobody,
+    }
+}
+
+/// `azci config` and `azci config show`
+fn show(store: &Store, root: &Path, closed: ShowClosed) -> Result<u8, String> {
+    let loaded = load(&store.root, root, None)?;
+    if loaded.file == HasFile::Yes {
+        crate::say(&sheet(&loaded, closed));
+    }
+    loaded.notes.iter().for_each(|line| crate::say(line));
+    match loaded.commit_status {
+        CommitStatus::Switched(switch) => crate::say(&switched_line(switch)),
+        CommitStatus::NotAsked | CommitStatus::Waits | CommitStatus::InFile => {}
+    }
+    if loaded.file == HasFile::Yes || loaded.known == HasFile::Yes {
+        return Ok(0);
+    }
+    let at_terminal = std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let is_person = at_terminal && !crate::agent::strict_caller().is_agent();
+    match offered(is_person, &mut crate::secrets::ask_y_or_n) {
+        Offered::Generate => crate::azci_generate::command(root, &[], &mut crate::secrets::ask_on_the_terminal),
+        Offered::Later => Ok(0),
+        Offered::Nobody => {
+            crate::say(MISSING);
+            Ok(0)
+        }
+    }
 }
 
 /// `azci config ...`
@@ -742,7 +812,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if let ["generate", rest @ ..] = &words[..] {
         return crate::azci_generate::command(&crate::runner::checkout_root()?, rest, &mut crate::secrets::ask_on_the_terminal);
     }
-    if !matches!(words[..], [] | ["show"] | ["check"] | ["forget"] | ["approve"] | ["approve", "--yes"] | ["approve", "--yes", "--at", _]) {
+    if !matches!(words[..], [] | ["show"] | ["--secrets"] | ["show", "--secrets"] | ["check"] | ["forget"] | ["approve"] | ["approve", "--yes"] | ["approve", "--yes", "--at", _]) {
         return Err(USAGE.to_string());
     }
     let root = crate::runner::checkout_root()?;
@@ -753,18 +823,18 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             // AzWorkspace says with the commit what it has shown
             if let ["--yes", "--at", at] = rest {
                 if *at != proposal.commit() && *at != proposal.mark() {
-                    return Err(format!("nothing was approved: {} or its approval has changed meanwhile", proposal.main));
+                    return Err(format!("{} or its approval changed meanwhile: look at the new lines and approve them", proposal.main));
                 }
             }
             match proposal.waits() {
-                Waits::No => crate::say("there is nothing new to approve"),
+                Waits::No => crate::say(&format!("every line is approved: {}", proposal.repository)),
                 Waits::New | Waits::More => {
                     let mut ask = crate::secrets::ask_on_the_terminal;
                     let yes = if rest.is_empty() { Yes::Asked(&mut ask) } else { Yes::Said };
                     match answered(&proposal, crate::agent::strict_caller().is_agent(), yes) {
                         Answered::Yes => accept_here(store, &proposal)?,
-                        Answered::No => return Err("nothing was approved".to_string()),
-                        Answered::Nobody => return Err(format!("nothing was approved: a person says yes at a terminal\n{}", proposal.sheet())),
+                        Answered::No => return Err("the approval stays as it was".to_string()),
+                        Answered::Nobody => return Err(format!("a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
                     }
                 }
             }
@@ -772,20 +842,15 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         ["check"] => {
             let loaded = load(&store.root, &root, None)?;
-            loaded.rules.waiting.iter().for_each(|line| crate::say(&format!("not approved: {line}")));
-            crate::say(if loaded.file == HasFile::Yes { "azci.json is right" } else { "there is no azci.json" });
+            loaded.rules.waiting.iter().for_each(|line| crate::say(&format!("waits for approval: {line}")));
+            match loaded.file {
+                HasFile::No => crate::say(MISSING),
+                HasFile::Yes if loaded.rules.waiting.is_empty() => crate::say("azci.json: 0 lines wait for approval"),
+                HasFile::Yes => {}
+            }
             Ok(u8::from(!loaded.rules.waiting.is_empty()))
         }
-        _ => {
-            let loaded = load(&store.root, &root, None)?;
-            crate::say(&if loaded.file == HasFile::Yes { sheet(&loaded) } else { format!("{} has no azci.json", loaded.repository) });
-            loaded.notes.iter().for_each(|line| crate::say(line));
-            match loaded.commit_status {
-                CommitStatus::Switched(switch) => crate::say(&switched_line(switch)),
-                CommitStatus::NotAsked | CommitStatus::Waits | CommitStatus::InFile => {}
-            }
-            Ok(0)
-        }
+        _ => show(store, &root, if words.contains(&"--secrets") { ShowClosed::Names } else { ShowClosed::Count }),
     }
 }
 
@@ -805,17 +870,17 @@ fn forget(store: &Store, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bo
         Err(shut) => vec![format!("every approval of this machine: {shut}")],
     };
     if list.is_empty() {
-        crate::say("nothing is approved");
+        crate::say(&format!("{repository} waits for its first approval"));
         return Ok(0);
     }
     if crate::agent::strict_caller().is_agent() {
-        return Err("nothing was changed: an agent takes no approval away".to_string());
+        return Err("a person takes the approval back at a terminal (azci config forget)".to_string());
     }
     let lines: Vec<String> = list.iter().map(|line| format!("  {line}")).collect();
     match confirm(&format!("approved for {repository}:\n{}\nForget all of it? Type yes:", lines.join("\n"))) {
         Some(true) => {}
-        Some(false) => return Err("nothing was changed".to_string()),
-        None => return Err("nothing was changed: a person says yes at a terminal".to_string()),
+        Some(false) => return Err("the approval stays as it was".to_string()),
+        None => return Err("a person takes the approval back at a terminal (azci config forget)".to_string()),
     }
     let home = crate::mesh::net::util::Home::open()?;
     match found {

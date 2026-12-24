@@ -53,7 +53,7 @@ fn whoever_adds_a_repository_approves_its_file_and_is_asked_again_only_for_more(
     // before the yes nothing is open, and no commit gets a secret
     let (loaded, stands) = desk.run();
     assert_eq!((loaded.rules.asks.len(), loaded.rules.waiting.len(), loaded.shut.clone(), stands), (0, 2, Some(Shut::NoRecord), Stands::Shut(Shut::NoRecord)));
-    assert!(loaded.notes.iter().any(|note| note.starts_with("azci.json opens nothing: nobody has approved it")), "{:?}", loaded.notes);
+    assert!(loaded.notes.iter().any(|note| note.starts_with("azci.json waits for approval")), "{:?}", loaded.notes);
     desk.accept();
     let (loaded, stands) = desk.run();
     assert_eq!((hosts(&loaded.rules.asks), loaded.notes.len(), stands), (vec!["a.example", "b.example"], 0, Stands::Main));
@@ -73,7 +73,7 @@ fn whoever_adds_a_repository_approves_its_file_and_is_asked_again_only_for_more(
     assert!(more.starts_with(&proposal.changed.unwrap().0));
     let (loaded, stands) = desk.run();
     assert_eq!((hosts(&loaded.rules.asks), stands), (vec!["a.example"], Stands::Main));
-    assert_eq!(loaded.notes, ["not approved, so it does nothing: reach ziglang.example (azci config approve)"]);
+    assert_eq!(loaded.notes, ["new, waits for approval: reach ziglang.example (azci config approve)"]);
     desk.accept();
     assert_eq!(hosts(&desk.run().0.rules.asks), ["a.example", "ziglang.example"]);
 }
@@ -106,7 +106,7 @@ fn a_branch_without_the_file_that_main_has_opens_no_hosts_of_its_workflows() {
     desk.bed.commit(Some(&json(&["a.example"])));
     // the clone is behind main, or it is a branch that took the file out
     let (loaded, _) = desk.run();
-    assert!(!loaded.takes_derived() && loaded.notes.iter().any(|note| note.contains("the main branch has one")), "{:?}", loaded.notes);
+    assert!(!loaded.takes_derived() && loaded.notes.iter().any(|note| note.starts_with("every host is closed: the main branch has an azci.json")), "{:?}", loaded.notes);
     *desk.kept.borrow_mut() = None;
     desk.bed.in_work(&["fetch", "-q"]);
     assert!(!desk.run().0.takes_derived(), "also when nobody has approved anything");
@@ -145,7 +145,7 @@ fn the_file_of_another_branch_opens_nothing_and_its_commits_get_no_secret() {
     desk.bed.in_work(&["commit", "-q", "-a", "-m", "mine"]);
     let (loaded, stands) = desk.run();
     assert_eq!((hosts(&loaded.rules.asks), stands), (vec!["a.example"], Stands::Side(strings(&["main"]))));
-    assert_eq!(loaded.notes, ["the azci.json of main does not have it, so it does nothing: reach evil.example"]);
+    assert_eq!(loaded.notes, ["counts once the azci.json of main has it: reach evil.example"]);
     // a line for the branch, in the file of the branch itself
     fs::write(desk.bed.work().join("azci.json"), r#"{"version": 1, "secrets": {"branches": ["mine", "ma*"]}}"#).unwrap();
     desk.bed.in_work(&["commit", "-q", "-a", "-m", "mine too"]);
@@ -224,6 +224,30 @@ fn a_secret_goes_to_the_branches_that_have_it_and_where_a_person_names_it() {
     assert!(loaded.rules.stand_ins.values().all(Vec::is_empty) && loaded.withheld.iter().all(|one| one.stands == side));
     let (names, loaded) = given(Stands::Pull, true);
     assert_eq!((names, loaded.withheld.len()), (strings(&["NAMED"]), 2), "only what the person named");
+}
+
+#[test]
+fn the_sheet_counts_the_closed_secrets_and_shows_one_that_a_line_opens_as_new() {
+    let of = |goes: &str| azci_json::read(&format!(r#"{{"version": 1, "network": {{"allow": ["a.example"]}}, "secrets": {{"may_go_to": {{"ONE": [], "TWO": [], "MOVES": [{goes}]}}}}}}"#)).unwrap();
+    let shown = |approved: &File, now: &File, show| sheet(&Loaded { repository: "github.com/acme/site".to_string(), rules: azci_json::tests::rules(approved, Some(now)), ..Loaded::default() }, show);
+    let (before, after) = (of(""), of("\"evil.example\""));
+    let text = shown(&before, &before, ShowClosed::Count);
+    assert_eq!(text, "azci.json of github.com/acme/site\napproved:\n  reach a.example\n3 secrets stay closed, a job gets a stand-in for each (azci config show --secrets)");
+    // a secret that was closed and goes to a host now is a new line, whatever is counted
+    let text = shown(&before, &after, ShowClosed::Count);
+    assert!(text.contains("\nnew:\n  send the secret MOVES to evil.example\n") && text.contains("\n2 secrets stay closed"), "{text}");
+    let text = shown(&before, &after, ShowClosed::Names);
+    assert!(text.contains("new:\n  send the secret MOVES to evil.example\n") && text.ends_with(":\n  ONE\n  TWO"), "{text}");
+    let empty = azci_json::read(r#"{"version": 1}"#).unwrap();
+    assert!(shown(&empty, &empty, ShowClosed::Count).ends_with("\nevery host is closed"));
+}
+
+#[test]
+fn only_a_person_is_asked_whether_azci_json_is_generated() {
+    assert_eq!(offered(false, &mut |_| panic!("an agent or a script waits for nobody")), Offered::Nobody);
+    for (answer, then) in [(Some(true), Offered::Generate), (Some(false), Offered::Later), (None, Offered::Nobody)] {
+        assert_eq!(offered(true, &mut |question| { assert!(question.ends_with("[y/N]")); answer }), then);
+    }
 }
 
 /// A job that came with this azci.json.

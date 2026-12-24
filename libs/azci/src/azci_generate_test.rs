@@ -87,6 +87,28 @@ fn a_check_names_the_line_that_is_missing() {
 }
 
 #[test]
+fn a_secret_that_the_workflows_leave_alone_is_named() {
+    let steps = "      # ${{ secrets.COMMENTED }}\n      - run: ./x\n        if: secrets.IN_IF != ''\n        env: { A: '${{ secrets.In_Env }}', B: \"${{ secrets['INDEXED'] }}\", C: '${{ needs.a.outputs.secrets }}' }\n";
+    let file = azci_json::read(r#"{"version": 1, "network": {"allow": ["a.example"]}, "secrets": {"from": {"STORED": {"vault": "team", "path": "x"}}, "in_job": ["SIGN"],
+        "may_go_to": {"COMMENTED": [], "IN_IF": [], "IN_ENV": ["a.example"], "INDEXED": [], "OLD": ["a.example"], "GITHUB_TOKEN": []}},
+        "pages": {"deploy": {"site": "docs.example.com", "auth": {"secret": "KEY"}, "as": "preview"}}}"#).unwrap();
+    let unused = |name: &str, more: &[(&str, &str)]| {
+        let mut files = vec![(".github/workflows/build.yml", flow(steps))];
+        files.extend(more.iter().map(|(path, text)| (*path, (*text).to_string())));
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+        read(&repository(name, &files)).unwrap().unused(&file)
+    };
+    assert_eq!(unused("unused", &[]), ["COMMENTED", "OLD", "SIGN", "STORED"]);
+    let other = ".github/workflows/other.yml";
+    let called = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/build.yml\n    secrets: inherit\n";
+    assert_eq!(unused("unused-called", &[(other, called)]).len(), 4, "the called file is read by itself");
+    // where any secret can be meant all of them count as used
+    for (at, text) in [called.replace("./.github", "acme/flows/.github").replace("build.yml", "build.yml@v1"), flow("      - run: ./x\n        env: { ALL: '${{ toJSON(secrets) }}' }\n"), flow("      - run: ./x\n        env: { ONE: '${{ secrets[matrix.name] }}' }\n"), "on: push\njobs: [\n".to_string()].iter().enumerate() {
+        assert!(unused(&format!("unused-any-{at}"), &[(other, text.as_str())]).is_empty(), "{text}");
+    }
+}
+
+#[test]
 fn the_file_is_written_after_a_yes_and_never_over_another() {
     let root = repository("write", &[(".github/workflows/build.yml", &flow("      - run: go build ./...\n"))]);
     assert!(command(&root, &[], &mut |_| Some(false)).is_err() && !root.join("azci.json").exists());
