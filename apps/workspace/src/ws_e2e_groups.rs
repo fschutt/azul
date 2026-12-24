@@ -10,7 +10,7 @@ use azworkspace_core::{
     admin_model::{Mailbox, Person, Role, Workspace},
     groups::{day_of, GroupKind},
     groups_ops::sample_with_groups,
-    groups_settings::{GroupsDoc, GroupsFile, GROUPS_FMT},
+    groups_settings::{groups_doc, GroupsDoc, GroupsFile, GROUPS_FMT},
 };
 
 use crate::{
@@ -295,7 +295,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.workspace.drive.folder = "/home/anna/AzDrive/team".to_string();
             let mut groups = ws.workspace.groups.clone();
             groups.rev += 2;
-            let file = GroupsFile { doc: GroupsDoc { fmt_ver: GROUPS_FMT, groups }, key_id: "3fa9c1d27b84e05a6c1f9d3b72e40a58".to_string(), own_key: false };
+            let file = GroupsFile { doc: GroupsDoc { fmt_ver: GROUPS_FMT, groups, people: groups_doc(&ws.workspace).people }, key_id: "3fa9c1d27b84e05a6c1f9d3b72e40a58".to_string(), own_key: false };
             ws.groups_ui.file = Some(file);
             ws.sheet = Sheet::Groups(GroupSheet::Import);
         }

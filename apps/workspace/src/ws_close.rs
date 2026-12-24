@@ -17,7 +17,7 @@ use crate::{model, ws_access::LastSave, ws_jobs::WsJob, ws_sign_out::Kind, Manag
 
 /// The kinds of work that only look at something in one of their calls, by the key of the words of that call. The words are asked only for
 /// jobs that hold other calls too ([`holds`]).
-static LOOKS: [&str; 31] = [
+static LOOKS: &[&str] = &[
     "azworkspace-busy-audit",
     "azworkspace-busy-file-read",
     "azworkspace-busy-fleet-adopt",

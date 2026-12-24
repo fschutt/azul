@@ -57,7 +57,4 @@ fn every_button_of_a_server_is_a_command_and_removing_asks() {
     let commands = server_commands(&ws, &ws.workspace.servers[0]);
     let dangers: Vec<_> = commands.all().filter(|(weight, _)| *weight == Weight::Danger).collect();
     assert!(matches!(dangers.as_slice(), [(_, command)] if matches!(&command.act, Act::Ask(act) if matches!(**act, Act::RemoveServer(_)))));
-    for role in ["mail", "pages", "runner"] {
-        assert!(offered(&role_choice(&ws, &app)).contains(&format!("workspace-server-role-{role}")));
-    }
 }

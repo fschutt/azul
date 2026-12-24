@@ -61,7 +61,7 @@ pub(crate) fn sentence(line: &Line) -> String {
 }
 
 /// The bell with the number of faults.
-fn bell(app: &RefAny, count: usize) -> Dom {
+fn bell(ws: &Ws, app: &RefAny, count: usize) -> Dom {
     let name = t_args("azworkspace-foot-bell", &[("count", Arg::from(count))]);
     let face = pieces::flex_row(
         "gap: 4px; padding: 2px 6px; min-height: 24px; flex-shrink: 0; border-radius: 6px; cursor: pointer; box-sizing: border-box;",
@@ -70,7 +70,9 @@ fn bell(app: &RefAny, count: usize) -> Dom {
             pieces::block("font-weight: bold; font-size: 13px;", pieces::text(count.to_string())),
         ],
     );
-    pressable(app, face, &name, Act::OpenView(FAULTS.0, FAULTS.1)).with_id("workspace-foot-bell")
+    let (section, view) = FAULTS;
+    let number = ws.views_of(section).iter().position(|one| *one == view).unwrap_or(0);
+    pressable(app, face, &name, Act::OpenView(section, number)).with_id("workspace-foot-bell")
 }
 
 /// The foot of the window.
@@ -79,7 +81,7 @@ pub(crate) fn foot(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
     let mut row = match open {
         Open::Nothing => vec![],
         Open::One(line) => vec![line_dot(line)],
-        Open::Several { worst, count } => vec![bell(app, count), line_dot(worst)],
+        Open::Several { worst, count } => vec![bell(ws, app, count), line_dot(worst)],
     };
     match open {
         Open::Nothing => {}

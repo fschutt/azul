@@ -92,8 +92,8 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::OpenUrl(url) => next.open_urls.push(url),
             Effect::Copy(text) => next.copy.push(text),
             Effect::Say(line) => println!("{line}"),
-            // only a button opens a dialog
-            Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::AskPerson(_) => {}
+            // only a button opens a dialog, or the system's sheet to hand something on
+            Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::AskPerson(_) | Effect::HandOn(_) => {}
         }
     }
     next

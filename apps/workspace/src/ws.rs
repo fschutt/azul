@@ -486,6 +486,8 @@ impl Drafts {
             Field::Runners(_) | Field::Ssh(_) => "",
             // the texts of the pages and of a new site are kept by their screens (`Ws::draft`)
             Field::Pages(_) | Field::File(_) | Field::NewSite(_) => "",
+            // the texts of "Add server" are kept by its flow (`Ws::draft`)
+            Field::Vm(_) => "",
         }
     }
 
@@ -549,6 +551,8 @@ impl Drafts {
             Field::Runners(_) | Field::Ssh(_) => return,
             // the texts of the pages and of a new site are kept by their screens (`Ws::keep_draft`)
             Field::Pages(_) | Field::File(_) | Field::NewSite(_) => return,
+            // the texts of "Add server" are kept by its flow (`Ws::keep_draft`)
+            Field::Vm(_) => return,
         };
         *slot = text.to_string();
     }

@@ -88,12 +88,12 @@ fn a_sheet_of_a_group_that_is_gone_says_so_and_has_no_form() {
 #[test]
 fn what_was_typed_finds_a_person_by_name_or_by_address() {
     let ws = window();
-    let ben = person_id(&ws, "ben");
-    assert!(matches(&ws, &ben, ""));
-    assert!(matches(&ws, &ben, "ben"));
-    assert!(matches(&ws, &ben, "ben example"));
-    assert!(matches(&ws, &ben, "ben@"));
-    assert!(!matches(&ws, &ben, "dora"));
+    let ben = ws.workspace.person(&person_id(&ws, "ben")).expect("Ben");
+    assert!(matches(ben, ""));
+    assert!(matches(ben, "ben"));
+    assert!(matches(ben, "ben example"));
+    assert!(matches(ben, "ben@"));
+    assert!(!matches(ben, "dora"));
 }
 
 #[test]

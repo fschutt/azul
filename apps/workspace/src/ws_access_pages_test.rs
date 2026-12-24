@@ -19,6 +19,7 @@ use azul_storage::{
 };
 use azworkspace_core::{
     access::Place,
+    admin_model::Who,
     networks::{MemberChange, NetworkSync},
     pages_backend::{Delivery, PreviewLink, SiteReport, Synced},
     pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
@@ -192,8 +193,13 @@ impl Bench {
 
     fn take(&self, key: &str) -> Taken {
         let items = vec![Ref::new(RefKind::PageSender, key, "Sam Sender")];
-        take(&self.workspace, &["main".to_string()], self.servers.as_ref(), &Take { place: Place::Pages, person: "sam@example.org".to_string(), items, whole: true }, azproxy::clock::now()).unwrap()
+        take(&self.workspace, &["main".to_string()], self.servers.as_ref(), &Take { place: Place::Pages, person: sam(), items, whole: true }, azproxy::clock::now()).unwrap()
     }
+}
+
+/// The person whose versions they are.
+fn sam() -> Who {
+    Who { id: "person-9".to_string(), address: Some("sam@example.org".to_string()) }
 }
 
 #[test]
@@ -311,6 +317,6 @@ fn a_site_that_takes_versions_of_nobody_knows_whom_is_no_answer() {
     }
     let dir = TempDir::new("azworkspace-access-pages-old");
     let item = Ref::new(RefKind::PageSender, "ab".repeat(32), "Sam Sender");
-    let taken = take(dir.path(), &["main".to_string()], &Old, &Take { place: Place::Pages, person: "sam@example.org".to_string(), items: vec![item], whole: true }, 5).unwrap();
+    let taken = take(dir.path(), &["main".to_string()], &Old, &Take { place: Place::Pages, person: sam(), items: vec![item], whole: true }, 5).unwrap();
     assert_eq!(taken.missed, ["old"], "an older program does not say whose the next version is");
 }

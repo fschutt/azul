@@ -1,5 +1,5 @@
 use super::*;
-use crate::admin_model::sample;
+use crate::admin_model::{sample, Person};
 
 const TODAY: u32 = 20_833;
 

@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use azul_storage::transport::{HttpCall, HttpReply, Method};
 use azworkspace_core::{
+    admin_model::Who,
     mesh::{Found, JoinRequest, Machines, Removed},
     mesh_fake::FakeMesh,
     runner_rules::{Rules, RunnerList},
@@ -132,7 +133,7 @@ fn a_device_leaves_the_drive_and_its_token_is_refused_from_then_on() {
     let (admin, ben, clara) = (with_drive(&tokens, "admin-token"), with_drive(&tokens, "ben-token"), with_drive(&tokens, "clara-token"));
     let seen: Vec<String> = admin.look(&place).unwrap().entries.iter().map(|e| e.item.id.clone()).collect();
     assert_eq!(seen, ["m_ben", "m_clara"], "without this computer");
-    let out = Take { place: place.clone(), person: "ben@a.example".into(), items: vec![Ref::new(RefKind::DriveMember, "m_ben", "")], whole: true };
+    let out = Take { place: place.clone(), person: who("ben@a.example"), items: vec![Ref::new(RefKind::DriveMember, "m_ben", "")], whole: true };
     assert!(ben.look(&place).is_ok());
     // off, then on again: the step comes back
     *tokens.on.lock().unwrap() = false;
@@ -151,8 +152,13 @@ fn site() -> Place {
     Place::Site { host: "a.example".into(), network: "main".into() }
 }
 
+/// Somebody whom the systems know by their mail address.
+fn who(address: &str) -> Who {
+    Who { id: "person-9".to_string(), address: Some(address.to_string()) }
+}
+
 fn take(person: &str) -> Take {
-    Take { place: site(), person: person.into(), items: Vec::new(), whole: true }
+    Take { place: site(), person: who(person), items: Vec::new(), whole: true }
 }
 
 #[test]
@@ -233,7 +239,7 @@ fn a_machine_leaves_the_runners_and_a_silent_one_keeps_the_step_open() {
     let seen = real.look(&Place::Mesh).unwrap();
     let silent: Vec<String> = real.mesh.machines().unwrap().list.iter().filter(|m| m.kind == MachineKind::Member && matches!(m.state, MachineState::Silent(_))).map(|m| m.name.clone()).collect();
     let item = seen.entries.iter().find(|e| !silent.contains(&e.item.id)).unwrap().item.clone();
-    let taken = real.take(&Take { place: Place::Mesh, person: "x".into(), items: vec![item.clone()], whole: true }).unwrap();
+    let taken = real.take(&Take { place: Place::Mesh, person: who("x"), items: vec![item.clone()], whole: true }).unwrap();
     assert_eq!((taken.gone, taken.missed), (vec![item], silent));
 }
 
@@ -284,7 +290,7 @@ fn a_list_with_machines_missing_proves_nothing_about_them() {
     let real = RealSystems { mesh: Arc::new(Partly(FakeMesh::sample(0))), ..systems(Proxy::team(&[])) };
     assert!(real.look(&Place::Mesh).unwrap().cut);
     let item = Ref::new(RefKind::Machine, "in-the-other-list", "");
-    let taken = real.take(&Take { place: Place::Mesh, person: "x".into(), items: vec![item], whole: true }).unwrap();
+    let taken = real.take(&Take { place: Place::Mesh, person: who("x"), items: vec![item], whole: true }).unwrap();
     assert_eq!(taken.open.map(|w| w.key), Some("azworkspace-mesh-unreachable".to_string()), "the step stays open with the reason");
 }
 

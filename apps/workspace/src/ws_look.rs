@@ -24,7 +24,7 @@ use azul_appkit::{
 use azworkspace_core::{checks::Level, words::Words};
 
 use crate::{
-    ws::Field,
+    ws::{Field, Ws},
     ws_actions::{self, Act, PathKind},
     ws_lines::{Kind, Line},
 };
