@@ -51,7 +51,9 @@ fn every_template_of_before_says_the_same_in_the_new_form_and_gives_the_same_sig
         let (before, after) = (sitemeta::parse(&text, &options, &Limits::default()).unwrap(), sitemeta::parse(&from_json.signed, &options, &Limits::default()).unwrap());
         assert_eq!(before, after, "{name}");
         assert_eq!(before, from_json.meta, "{name}");
-        assert!(!from_json.signed.contains("web"), "{name}: a site without a new key is for every proxy:\n{}", from_json.signed);
+        let tree = crate::tomlite::parse(&from_json.signed).unwrap();
+        let Some(Value::Table(about)) = tree.get("site") else { panic!("{name}: no table of the site:\n{}", from_json.signed) };
+        assert!(about.get("web").is_none(), "{name}: a site without a new key is for every proxy:\n{}", from_json.signed);
         // The text that is written is the text that is read: converting it back and forth changes nothing.
         assert_eq!(json_of_signed(&from_json.signed).unwrap(), json, "{name}");
     }
