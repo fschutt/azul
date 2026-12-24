@@ -28,7 +28,8 @@ impl Pre {
     pub(crate) fn of(ws: &Ws) -> Pre {
         Pre {
             actor: ws.actor(),
-            seat: if ws.login.shown() { Seat::Left } else { Seat::Taken },
+            // what somebody started who is only away goes on as if he sat there
+            seat: if ws.login.shown() && !ws.works_on() { Seat::Left } else { Seat::Taken },
             today: ws.today(),
             now: azul_appkit::update::unix_now(),
             calm: ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.login.shown() && !ws.is_stranger() && !ws.servers_wait_for_keys(),

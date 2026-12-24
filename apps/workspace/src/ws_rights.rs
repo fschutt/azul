@@ -3,8 +3,7 @@
 //! not compile without its line in the table.
 //!
 //! **Who acts** is the person whose account key this computer holds and has proven (`ws_login`), never a name that is typed or written in a file.
-//! An account that the workspace does not know is shown its code and nothing of the workspace ([`Ws::is_stranger`]). A sign-in that is remembered
-//! from an earlier start is a file: it may look, and the first action that needs a right proves the key ([`asks_key`]).
+//! An account that the workspace does not know is shown its code and nothing of the workspace ([`Ws::is_stranger`]).
 //!
 //! This is what the window offers. It holds nobody who changes the program: what holds then is a key (the control key of the pages, the owner key
 //! of the runners, a token, an SSH login).
@@ -12,7 +11,7 @@
 use azworkspace_core::{admin_model::Action, words::Words};
 
 use crate::{
-    ws::{Field, Ws}, ws_guide::Step, ws_login, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
+    ws::{Field, Ws}, ws_guide::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_half::HalfAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_rule_editor::RuleAct, ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
@@ -272,43 +271,9 @@ pub(crate) fn refused(ws: &Ws, act: &Act) -> Option<Words> {
     }
 }
 
-/// Whether `act` opens a form of a deploy or changes a choice in it: no server and no folder is touched.
-fn only_fills_in(act: &DeployAct) -> bool {
-    match act {
-        DeployAct::Sheet(_) | DeployAct::Back(_) | DeployAct::Folder(_) | DeployAct::RollOutFolder(_) | DeployAct::Form { .. } | DeployAct::NewPage(_) | DeployAct::CopyLink(_) => true,
-        DeployAct::Source(_) | DeployAct::LookFolder | DeployAct::Made(_) | DeployAct::AllFrameworks | DeployAct::Staged(_) | DeployAct::Advanced | DeployAct::Smaller(..) => true,
-        DeployAct::Version(_) | DeployAct::Percent(_) | DeployAct::Minutes(_) | DeployAct::Look => true,
-        DeployAct::Workflow | DeployAct::Deploy | DeployAct::Rollout | DeployAct::RollBack | DeployAct::Preview | DeployAct::EndPreviews(_) => false,
-        DeployAct::Remove(_) | DeployAct::Pause { .. } | DeployAct::Resend(_) | DeployAct::Pin { .. } | DeployAct::Memory | DeployAct::Enter => false,
-    }
-}
-
-/// Whether the key has to be proven before `act` is done: nobody proved it in this run, the sign-in is remembered, and `act` is more than a look.
-pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
-    let looks = match act {
-        Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
-        Act::People(act) => crate::ws_groups::only_looks(act),
-        // a folder is only kept, and its form opens
-        Act::Half(HalfAct::KeepFolder(_) | HalfAct::PutOnline(_)) => true,
-        // it leads to a form; the flow of a server makes a key for it
-        Act::Half(HalfAct::Get { need, .. }) => match need {
-            azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::WhichDomain => true,
-            azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => false,
-        },
-        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest | crate::ws_recovery::RecoveryAct::SaveCopy) => false,
-        // a form is filled in before anything is asked: AzDrive opens one, and a start asks the keyring nothing
-        Act::Deploy(act) if only_fills_in(act) => true,
-        Act::NewSite(NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_)) => true,
-        // the keys of the space are in the keyring
-        Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::JoinBack | TeamAct::AddPerson | TeamAct::InviteBack | TeamAct::PickDrive(_) | TeamAct::CopyCode | TeamAct::ShareCode),
-        act => !matches!(need(ws, act), Need::Right(..)),
-    };
-    !looks && ws.has_sign_in() && ws.login.step == ws_login::Step::Remembered
-}
-
-/// Whether the timer may do `act` by itself now: the right is there, and no key has to be asked for first.
+/// Whether the timer may do `act` by itself now: the right is there.
 pub(crate) fn by_itself(ws: &Ws, act: &Act) -> bool {
-    refused(ws, act).is_none() && !asks_key(ws, act)
+    refused(ws, act).is_none()
 }
 
 #[cfg(test)]

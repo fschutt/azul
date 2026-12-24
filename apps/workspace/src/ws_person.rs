@@ -1,5 +1,8 @@
-//! The question to the person at this computer before a stored value is put on the screen: Touch ID, Face ID, a fingerprint, or
-//! the password of the computer when there is no finger to give.
+//! The question to the person at this computer before somebody signs in, and before a stored value is put on the screen: Touch ID,
+//! Face ID, a fingerprint, or the password of the computer when there is no finger to give.
+//!
+//! The key of an account may lie in the keyring so that the system hands it to this program in silence ([`Guard::Nobody`]). Then the
+//! program asks, each time, before it signs in with the key ([`Question::InDialog`]).
 //!
 //! Only the window can open the dialog of the system, and only a worker may wait for a person. So the button starts both
 //! ([`crate::ws_actions::Effect::AskPerson`] and the work): the worker waits in [`Asked::confirm`], and the window puts the answer
@@ -16,12 +19,13 @@ use azul::{
     prelude::*,
     str::String as AzString,
 };
+use azul_storage::keyring::KeyringError;
 use azworkspace_core::{
     secret_stores::{CheckError, UserCheck},
     words::Words,
 };
 
-use crate::{ws_look, Manager};
+use crate::{ws_login::Refusal, ws_look, Manager};
 
 /// How long the work waits for the person. The dialog of the system closes by itself before that.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -77,6 +81,104 @@ pub(crate) enum Begun {
     Asked(Asked),
     /// The dialog of an older question is still on the screen.
     StillOpen,
+}
+
+/// Who asks the person before the key of an account is handed out, as a read that asks nobody finds it.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Guard {
+    /// The system asks when the key is read.
+    System,
+    /// Nobody: the system hands the key to this program in silence.
+    Nobody,
+    /// The keyring said something else, and nobody knows whether a second read would ask.
+    NotKnown(KeyringError),
+}
+
+impl Guard {
+    /// What the refusal of a read that asks nobody says.
+    pub(crate) fn of(error: KeyringError) -> Guard {
+        match error {
+            KeyringError::NotAsked => Guard::System,
+            error @ (KeyringError::Denied | KeyringError::Deferred | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut | KeyringError::Unavailable | KeyringError::Failed(_)) => {
+                Guard::NotKnown(error)
+            }
+        }
+    }
+
+    /// The line of the log.
+    pub(crate) fn code(&self) -> String {
+        match self {
+            Guard::System => String::from("the system has to ask before it hands out the key"),
+            Guard::Nobody => String::from("the system hands out the key without a question: AzWorkspace asks"),
+            Guard::NotKnown(error) => format!("the key was not read in silence, AzWorkspace asks: {error}"),
+        }
+    }
+}
+
+/// Which question is on the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum How {
+    /// The one of the keyring, when the key is read.
+    #[default]
+    OnRead,
+    /// The one this program opens ([`ask`]).
+    InDialog,
+}
+
+/// How the person is asked before the key of an account is used.
+#[derive(Clone, Debug)]
+pub(crate) enum Question {
+    /// Not yet: this work finds out who has to ask, and nobody signs in with it.
+    NotYet,
+    /// The system asks when the key is read, and the page says so.
+    OnRead,
+    /// The dialog is open, and the work waits for its answer.
+    InDialog(Arc<Asked>),
+    /// The person showed that it is he in another way: the recovery code. Or a sample run, which has nobody to ask.
+    NotNeeded,
+}
+
+/// What the person said to a question about the key.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// It is he, or the read of the key asks him.
+    Yes,
+    /// This computer has no way to ask: no password, no finger, no program that asks.
+    CannotAsk,
+    No(Refusal),
+}
+
+impl Question {
+    /// Waits for the person. Blocking: a worker calls it.
+    pub(crate) fn wait(&self) -> Said {
+        match self {
+            Question::NotYet | Question::OnRead | Question::NotNeeded => Said::Yes,
+            Question::InDialog(asked) => match asked.system.wait(asked.number, PATIENCE) {
+                Ok(()) => Said::Yes,
+                Err(CheckError::Unavailable) => Said::CannotAsk,
+                Err(CheckError::Cancelled) => Said::No(Refusal::Closed),
+                Err(CheckError::Denied) => Said::No(Refusal::WrongPassword),
+            },
+        }
+    }
+
+    /// Which question the page announces.
+    pub(crate) const fn how(&self) -> How {
+        match self {
+            Question::InDialog(_) => How::InDialog,
+            Question::NotYet | Question::OnRead | Question::NotNeeded => How::OnRead,
+        }
+    }
+
+    /// Whether the page has said that the system asks.
+    pub(crate) const fn is_said(&self) -> bool {
+        match self {
+            Question::OnRead | Question::InDialog(_) => true,
+            Question::NotYet | Question::NotNeeded => false,
+        }
+    }
 }
 
 /// What the answer of the system means for the value.
@@ -137,6 +239,26 @@ impl SystemCheck {
             }
             slot = self.said.wait_timeout(slot, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+
+    /// The question for a key that `guard` keeps, or why there is none now. `system`: the dialogs of this window. [`Question::InDialog`] wants
+    /// [`ask`] at once.
+    pub(crate) fn question(system: Option<&Arc<SystemCheck>>, guard: &Guard) -> Result<Question, Refusal> {
+        match (guard, system) {
+            (Guard::System, _) => Ok(Question::OnRead),
+            (Guard::Nobody | Guard::NotKnown(_), Some(system)) => match SystemCheck::begin(system) {
+                Begun::Asked(asked) => Ok(Question::InDialog(Arc::new(asked))),
+                Begun::StillOpen => Err(Refusal::StillOpen),
+            },
+            // a window without dialogs asks nobody, and lets nobody in
+            (Guard::Nobody | Guard::NotKnown(_), None) => Err(Refusal::NotAsked),
+        }
+    }
+
+    /// Whether a question is on the screen: whoever plays the person in a test answers then.
+    #[cfg(test)]
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.slot.lock().unwrap_or_else(PoisonError::into_inner).dialog, Dialog::Open(_))
     }
 
     fn has_a_way(&self) -> bool {

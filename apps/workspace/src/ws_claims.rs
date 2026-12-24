@@ -237,6 +237,7 @@ impl Ws {
         if self.running == 0 {
             self.busy = None;
             self.holds = false;
+            self.work_is_done();
         }
     }
 }

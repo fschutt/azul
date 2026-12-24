@@ -22,7 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_e2e::press,
     ws_login::{LoginAct, Open, Refusal, Step, LATE},
-    ws_mac_test::{arrives, begin, page, Mac, Person, OLD_PLACE},
+    ws_mac_test::{arrives, begin, next_start_asks, page, AtDialog, Mac, Person, OLD_PLACE},
     ws_recovery::RecoveryAct,
 };
 
@@ -240,7 +240,6 @@ fn from_every_state_of_the_computer_there_is_a_way_on() {
             press(&mut ws, login(LoginAct::Choose(family.second.clone())));
             press(&mut ws, login(LoginAct::LogIn));
             assert_eq!(ws.login.signed_in_id(), Some(family.second.as_str()), "{name}: the other account: {}", step_words(&ws));
-            // whoever is signed in at the end of the program is it at the next start: she leaves
             press(&mut ws, login(LoginAct::SignOut));
         }
         by_code(cell, &name);
@@ -378,8 +377,100 @@ fn asks(name: &str) -> (Mac, TempDir, Ws, String) {
     (mac, home, ws, id)
 }
 
-fn is_remembered(home: &TempDir) -> bool {
-    home.path().join(account::SIGNED_IN_FILE).exists()
+/// The program is closed while somebody is signed in, and started again: the key lies in the keychain, this program reads it in silence, and
+/// all the same nobody is in before he shows himself. Each time.
+#[test]
+fn a_double_click_on_the_program_lets_nobody_in() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("ways-double-click"));
+    let id = create(&mut mac.start(&home));
+    for (does, words) in [(AtDialog::Closes, "azworkspace-login-closed"), (AtDialog::IsAnother, "azworkspace-login-wrong-password")] {
+        mac.at_dialog(does);
+        let mut ws = mac.start(&home);
+        assert!(ws.login.shown() && ws.actor_role().is_none(), "nobody is in");
+        let before = mac.dialogs();
+        press(&mut ws, login(LoginAct::LogIn));
+        assert_eq!((step_words(&ws).as_str(), mac.dialogs()), (words, before + 1));
+        is_open(&ws, words);
+        assert!(!ws.services.gate.is_open());
+    }
+    mac.at_dialog(AtDialog::ShowsHimself);
+    for n in 0..2 {
+        let mut ws = mac.start(&home);
+        let before = mac.dialogs();
+        press(&mut ws, login(LoginAct::LogIn));
+        assert_eq!((ws.login.signed_in_id(), mac.dialogs()), (Some(id.as_str()), before + 1), "start {n}");
+    }
+    assert_eq!(mac.questions(), 0, "one question, and not two");
+}
+
+/// He goes away while the dialog is open, and somebody else presses "Log in" again: no second dialog, and nobody is in.
+#[test]
+fn a_dialog_that_is_still_open_counts_for_its_own_press_only() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("ways-still-open"));
+    create(&mut mac.start(&home));
+    mac.at_dialog(AtDialog::Leaves);
+    let mut ws = mac.start(&home);
+    let quiet = begin(&mut ws, login(LoginAct::LogIn)).expect("the quiet read");
+    let asking = arrives(&mut ws, quiet).expect("the work that waits for the dialog");
+    assert!(matches!(ws.login.step, Step::Asking(_)) && has_id(&page(&ws).0, "workspace-login-asks"));
+    press(&mut ws, login(LoginAct::Cancel));
+    assert!(arrives(&mut ws, asking).is_none());
+    press(&mut ws, login(LoginAct::LogIn));
+    assert_eq!(step_words(&ws), "azworkspace-kept-check-open");
+    is_open(&ws, "the older dialog is open");
+    // it is answered at last: that yes signs nobody in, and the next press asks anew
+    mac.at_dialog(AtDialog::ShowsHimself);
+    while ws.services.secrets.system.as_ref().is_some_and(|system| system.is_open()) {
+        std::thread::yield_now();
+    }
+    assert!(ws.login.shown());
+    let before = mac.dialogs();
+    press(&mut ws, login(LoginAct::LogIn));
+    assert!(ws.login.signed_in() && mac.dialogs() == before + 1);
+}
+
+/// Where the program may bind an entry to the person it does so at the first sign-in, for every account: from then on the system itself asks
+/// before it hands out the key, and no other program of this person reads it in silence either.
+#[test]
+fn a_signed_program_binds_the_key_to_the_person() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("ways-bound"));
+    let first = create(&mut mac.start(&home));
+    let quiet = |entry: &str| azul_storage::keyring::KeyringStore::get(&mac.quiet(), entry);
+    assert!(quiet(ACCOUNT_KEY_NAME).is_ok(), "a program without a signature cannot bind it");
+    mac.is_signed();
+    let mut ws = mac.start(&home);
+    press(&mut ws, login(LoginAct::LogIn));
+    assert!(ws.login.signed_in() && quiet(ACCOUNT_KEY_NAME).is_err(), "bound at the next sign-in");
+    press(&mut ws, login(LoginAct::SignOut));
+    let second = create(&mut ws);
+    assert!(quiet(&own_entry(&second)).is_err(), "a new one from the beginning");
+    press(&mut ws, login(LoginAct::SignOut));
+    let (dialogs, questions) = (mac.dialogs(), mac.questions());
+    press(&mut ws, login(LoginAct::Choose(first.clone())));
+    press(&mut ws, login(LoginAct::LogIn));
+    assert_eq!((ws.login.signed_in_id(), mac.dialogs(), mac.questions()), (Some(first.as_str()), dialogs, questions + 1), "the system asks, and nobody else");
+    mac.person(Person::Closes);
+    let mut ws = mac.start(&home);
+    press(&mut ws, login(LoginAct::LogIn));
+    assert!(ws.login.shown() && step_words(&ws) == "azworkspace-login-closed");
+}
+
+/// A computer that has no way to ask: he comes in, and hears once that everybody does.
+#[test]
+fn a_computer_that_cannot_ask_says_so_once() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("ways-cannot-ask"));
+    create(&mut mac.start(&home));
+    mac.at_dialog(AtDialog::CannotBeAsked);
+    for said in [Some("azworkspace-login-nobody-asked"), None] {
+        let mut ws = mac.start(&home);
+        press(&mut ws, login(LoginAct::LogIn));
+        assert!(ws.login.signed_in());
+        assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), said);
+    }
 }
 
 /// "Cancel" in every moment of a login. What comes later signs nobody in, and the next press works.
@@ -411,7 +502,7 @@ fn cancel_gives_the_page_back_at_every_moment() {
     is_open(&ws, "cancelled while the system asks");
     assert!(crate::ws_jobs::answered(&mut ws, Some(turn), answer).jobs.is_empty());
     is_open(&ws, "answered after Cancel");
-    assert!(!is_remembered(&home), "nobody is signed in at the next start either");
+    assert!(next_start_asks(&mac, &home), "nobody is signed in at the next start either");
 
     // cancelled before the question came: it does not come any more
     mac.of_another_build(ACCOUNT_KEY_NAME);
@@ -451,19 +542,20 @@ fn a_question_nobody_answers_is_said_and_can_be_asked_again() {
     assert!(!crate::ws_host_login::tick(&mut ws, Instant::now()) && !has_id(&page(&ws).0, "workspace-login-late"));
     let then = Instant::now() + LATE;
     assert!(crate::ws_host_login::tick(&mut ws, then), "the page is drawn anew");
-    assert!(matches!(ws.login.step, Step::NoAnswer(_, Open::Question)), "{:?}", ws.login.step);
+    assert!(matches!(ws.login.step, Step::NoAnswer(_, Open::Question(_))), "{:?}", ws.login.step);
     assert!(!crate::ws_host_login::tick(&mut ws, then), "once");
     let (dom, said) = page(&ws);
     for id in ["workspace-login-late", "workspace-login-again", "workspace-login-cancel"] {
         assert!(has_id(&dom, id), "{id}: {said:?}");
     }
-    // the first question is answered at last, with yes, after the second press: its answer does not count, but nothing has to be asked again
+    // the first question is answered at last, with yes, after the second press: its answer does not count, and he is asked once more
     let (turn, answer) = (ws.turn, crate::ws_jobs::run(asking, &Limits::default()));
     let quiet = begin(&mut ws, login(LoginAct::Again)).expect("the same press once more");
     assert!(!has_id(&page(&ws).0, "workspace-login-late") && ws.running == 1);
     crate::ws_jobs::answered(&mut ws, Some(turn), answer);
     assert!(ws.login.is_busy() && ws.running == 1);
-    let _copies = arrives(&mut ws, quiet);
+    let asking = arrives(&mut ws, quiet).expect("the read after the question");
+    let _copies = arrives(&mut ws, asking);
     assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
 }
 
@@ -486,27 +578,9 @@ fn a_new_account_that_is_given_up_leaves_no_riddle() {
     let turn = ws.turn;
     crate::ws_jobs::answered(&mut ws, Some(turn), answer);
     is_open(&ws, "given up after the key was made");
-    assert!(ws.login.file.is_some() && !is_remembered(&home), "the account is there, and waits for its login");
+    assert!(ws.login.file.is_some() && next_start_asks(&mac, &home), "the account is there, and waits for its login");
     press(&mut ws, login(LoginAct::LogIn));
     assert!(ws.login.signed_in());
-}
-
-/// The key is asked for behind the workspace, and nobody answers: the page says so, and the button works again.
-#[test]
-fn a_question_behind_the_workspace_does_not_hold_it_up() {
-    let _english = crate::l10n::in_english();
-    let (mac, home) = (Mac::new(), TempDir::new("ways-inside"));
-    create(&mut mac.start(&home));
-    mac.of_another_build(ACCOUNT_KEY_NAME);
-    let mut ws = mac.start(&home);
-    assert_eq!(ws.login.step, Step::Remembered);
-    let quiet = begin(&mut ws, Act::AddServerSheet).expect("the key first");
-    let asking = arrives(&mut ws, quiet).expect("the read that asks");
-    assert!(crate::ws_host_login::tick(&mut ws, Instant::now() + LATE));
-    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-login-late-inside"));
-    assert!(ws.proving.is_none() && ws.running == 0 && ws.login.step == Step::Remembered);
-    assert!(arrives(&mut ws, asking).is_none());
-    assert!(ws.sheet == crate::ws::Sheet::None && ws.flows.shown().is_none(), "what was pressed then is not done now");
 }
 
 /// What went wrong stands under "Details" and in the file a person can send, and neither has a secret or the whole id.
@@ -533,22 +607,22 @@ fn details_and_the_log_say_the_step_and_what_the_system_said() {
 #[test]
 fn what_a_question_brings_after_cancel_is_not_kept() {
     let _english = crate::l10n::in_english();
-    let (mac, home, mut ws, id) = asks("ways-not-kept");
+    let (mac, _home, mut ws, id) = asks("ways-not-kept");
     mac.person(Person::AllowsOnce);
     let quiet = begin(&mut ws, login(LoginAct::LogIn)).unwrap();
     let asking = arrives(&mut ws, quiet).unwrap();
     let (turn, answer) = (ws.turn, crate::ws_jobs::run(asking, &Limits::default()));
     press(&mut ws, login(LoginAct::Cancel));
     crate::ws_jobs::answered(&mut ws, Some(turn), answer);
-    assert!(!is_remembered(&home) && !ws.services.gate.is_open());
+    assert!(ws.login.shown() && !ws.services.gate.is_open());
     assert_eq!(mac.questions(), 1);
     press(&mut ws, login(LoginAct::LogIn));
     assert_eq!((ws.login.signed_in_id(), mac.questions()), (Some(id.as_str()), 2), "asked anew");
 }
 
-/// The window has gone to another account when the answer comes: the first one is not signed in at the next start.
+/// The window has gone to another account when the answer comes: nobody is signed in by it.
 #[test]
-fn an_answer_for_the_account_of_before_signs_nobody_in_at_the_next_start() {
+fn an_answer_for_the_account_of_before_signs_nobody_in() {
     let _english = crate::l10n::in_english();
     let (mac, home) = (Mac::new(), TempDir::new("ways-older-turn"));
     let mut ws = mac.start(&home);
@@ -557,15 +631,15 @@ fn an_answer_for_the_account_of_before_signs_nobody_in_at_the_next_start() {
     let berta = create(&mut ws);
     press(&mut ws, login(LoginAct::SignOut));
     press(&mut ws, login(LoginAct::Choose(anna)));
-    let job = begin(&mut ws, login(LoginAct::LogIn)).unwrap();
-    let (turn, answer) = (ws.turn, crate::ws_jobs::run(job, &Limits::default()));
-    assert!(is_remembered(&home), "the work was done before anybody gave up");
+    let quiet = begin(&mut ws, login(LoginAct::LogIn)).unwrap();
+    let asking = arrives(&mut ws, quiet).expect("the read after the question");
+    let (turn, answer) = (ws.turn, crate::ws_jobs::run(asking, &Limits::default()));
     press(&mut ws, login(LoginAct::Cancel));
-    press(&mut ws, login(LoginAct::Choose(berta)));
+    press(&mut ws, login(LoginAct::Choose(berta.clone())));
     assert_ne!(ws.turn, turn);
     assert!(crate::ws_jobs::answered(&mut ws, Some(turn), answer).jobs.is_empty());
-    assert!(ws.login.shown() && !is_remembered(&home));
-    assert!(mac.start(&home).login.shown());
+    assert!(ws.login.shown() && ws.login.file.as_ref().map(|file| file.key_id()) == Some(berta.as_str()));
+    assert!(next_start_asks(&mac, &home));
 }
 
 /// Two windows make the first account of a computer in the same moment: one of them does, and no key is written over another.
@@ -582,7 +656,6 @@ fn two_first_accounts_at_once_are_one_account() {
         let _done = answer.join().unwrap();
     }
     let mut ws = mac.start(&home);
-    press(&mut ws, login(LoginAct::SignOut));
     press(&mut ws, login(LoginAct::LogIn));
     assert!(ws.login.signed_in(), "the key is the one of the account that is listed: {}", step_words(&ws));
     assert_eq!(ws.login.accounts.all().count(), 1);

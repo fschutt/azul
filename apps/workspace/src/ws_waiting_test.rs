@@ -124,7 +124,7 @@ fn the_line_names_the_folder_or_the_page() {
 /// An account of this computer that belongs to the person with this number.
 fn account_of_person(m: &mut Manager, nr: usize) -> Account {
     let store = MemoryKeyStore::default();
-    let (made, _session) = account::create_with_session_now(&store, azul_appkit::update::unix_now(), account::SESSION_MAX_SECONDS).unwrap();
+    let made = account::create_now(&store, azul_appkit::update::unix_now()).unwrap();
     m.ws.workspace.people[nr].account = Some(made.key_id.clone());
     made
 }

@@ -42,6 +42,8 @@ use azul_appkit::{
     sidebar_rules::{self as plan, Plan, User},
     ui::title_insets,
 };
+use azworkspace_core::words::Words;
+
 use crate::{
     ws::Ws,
     ws_access::{AccessAct, LastSave},
@@ -135,9 +137,8 @@ pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo)
             "position: absolute; top: 0px; right: 0px; width: {width}px; height: {height}px; background: system:window-background; border-bottom-left-radius: 6px;"
         )));
     }
-    for modal in crate::modals(m, app) {
-        column.add_child(modal);
-    }
+    // the question before an app is removed waits behind the page, like everything else that asks for a yes
+    column.add_child(crate::about(m, app));
     held(m, app, column)
 }
 
@@ -290,7 +291,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let mut column = vec![];
     column.extend(not_saved(ws, Some(crate::ws_look::button(app, "azworkspace-access-again", "workspace-save-again", Act::Access(AccessAct::Tick)))));
     if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
-        column.push(notice(app, &crate::ws_look::say(words)));
+        column.push(notice(app, words));
     }
     column.extend(crate::ws_half::strip(ws, app));
     if ws.waits_for_keys() && ws.flows.shown().is_none() {
@@ -338,15 +339,13 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 
 /// The last thing to tell: a line over the page with a way to dismiss it. It is no error style:
 /// most of what it says is an answer ("Saved in ...").
-fn notice(app: &RefAny, text: &str) -> Dom {
-    pieces::flex_row(
-        "gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;",
-        vec![
-            pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(text)),
-            crate::ws_look::button(app, "azworkspace-dismiss", "workspace-dismiss", Act::Dismiss),
-        ],
-    )
-    .with_id(s("workspace-notice"))
+fn notice(app: &RefAny, words: &Words) -> Dom {
+    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px; user-select: text;", pieces::text(crate::ws_look::say(words)))];
+    if words.key == crate::ws_lock::TOLD {
+        row.push(crate::ws_look::button(app, "azworkspace-section-settings", "workspace-notice-settings", Act::Open(Section::Settings)));
+    }
+    row.push(crate::ws_look::button(app, "azworkspace-dismiss", "workspace-dismiss", Act::Dismiss));
+    pieces::flex_row("gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;", row).with_id(s("workspace-notice"))
 }
 
 /// The workspace is not on the disk: the line stays until it is, whatever is pressed. `again` is the button, where somebody may press it.

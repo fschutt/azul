@@ -13,9 +13,11 @@
 //! Where the page stands is one [`Step`], and why nobody signed in is one [`Refusal`]: each end of a press has a variant of its own, and the
 //! sentences are made from them where they are shown.
 //!
-//! "Log in" first asks the keyring quietly ([`Step::Working`]). Only when the system would have to ask the person, the screen says so in one
-//! line ([`Step::Asking`]) and asks again, once, for the key of the one account that is chosen. A refusal is one sentence and the
-//! buttons; nothing asks by itself a second time. A key that is not there is never replaced by a new one.
+//! "Log in" always asks the person: a finger, a face, the password of the computer. First the keyring is asked quietly
+//! ([`Step::Working`]), and nobody signs in with that. It says who has to ask ([`Guard`]): the system, when the key is read, or, where the
+//! system hands the key to this program in silence, the program with the dialog of the system. The screen says so in one line
+//! ([`Step::Asking`]), and only after a yes the key signs. A refusal is one sentence and the buttons; nothing asks by itself a second
+//! time. A key that is not there is never replaced by a new one. A computer that has no way to ask signs in and says that it has none.
 //!
 //! No answer of the system holds the person up ([`Wait`]): "Cancel" goes back to the buttons at any time, and after
 //! [`LATE`] a sentence says that nothing came ([`Step::NoAnswer`]). What the work finds after "Cancel" is thrown away.
@@ -23,13 +25,8 @@
 //! The computer may know more than one account (`accounts_here`), each with a workspace of its own: they are listed before anything is
 //! asked, the one that was used last is chosen.
 //!
-//! A sign-in is remembered (`account::save_session`, a signed, expiring file with the key's id and
-//! nothing secret): the next start verifies its signature against `account.json` and opens signed
-//! in while unexpired, still asking the keyring nothing ([`Step::Remembered`]). The keyring is read
-//! again only by an action that needs the key's signature, and by the first one that needs a right
-//! (`ws_rights::asks_key`): the files of a remembered sign-in can be copied, the key cannot. When the session expires (checked on
-//! start, every timer tick, and every action), the marker is deleted, the keyring gate is closed,
-//! and the login screen returns. "Sign out" does the same immediately.
+//! A sign-in ends with the window, and before that when the person is away (`ws_lock`). Nothing of it is written: every start shows this
+//! screen, and every sign-in asks.
 //!
 //! The screen is the one gate of the window: while it is shown, the layout of the window shows it and no
 //! other screen (the workspace, the install wizard, the apps, the settings), whatever `--screen` chose.
@@ -56,9 +53,14 @@ use azworkspace_core::{
 use crate::{
     screen::{Cmd, Facts},
     ws_keystore::Why,
+    ws_lock,
     ws_login_log as log,
+    ws_person::{Guard, How, Question, Said},
     ws_recovery::{FromCopy, NotBack},
 };
+
+/// The key of the sentence that this computer has no way to ask the person.
+pub(crate) const NOBODY_ASKED: &str = "azworkspace-login-nobody-asked";
 
 /// How long the person waits before a sentence says that the system has not answered.
 pub(crate) const LATE: Duration = Duration::from_secs(20);
@@ -83,6 +85,8 @@ pub(crate) struct Wait {
     /// `None`: nothing is waited for, or it was said already that nothing came.
     since: Option<Instant>,
     pub(crate) stop: Stop,
+    /// Which question is on the screen, when the system asks.
+    pub(crate) how: How,
 }
 
 impl Wait {
@@ -94,7 +98,8 @@ impl Wait {
     }
 
     /// The system asks the person now, for the same press: he has the whole time for his answer.
-    pub(crate) fn asks(&mut self) -> Stop {
+    pub(crate) fn asks(&mut self, how: How) -> Stop {
+        self.how = how;
         self.since = Some(Instant::now());
         self.stop.clone()
     }
@@ -134,7 +139,7 @@ pub(crate) enum Open {
     /// The system, which was asked quietly.
     Work,
     /// The question of the system, which is on the screen of the person.
-    Question,
+    Question(How),
 }
 
 /// Where the screen stands.
@@ -154,33 +159,6 @@ pub(crate) enum Step {
     Refused(Refusal),
     /// The key was proven: the workspace opens.
     SignedIn(Account),
-    /// An earlier start signed in and the device remembers it: the workspace opens, no key was asked.
-    Remembered,
-}
-
-/// The end of a session on the clock of the program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Ends {
-    /// Which session: its end by the time of day.
-    session: u64,
-    /// How long the program will have run then.
-    at: Duration,
-    /// The file that lets the next start open signed in is gone: by a clock that was set back it would hold for longer than the session.
-    is_forgotten: bool,
-}
-
-/// By how many seconds the two clocks may disagree before the one of the day counts as set back.
-const APART: u64 = 60;
-
-/// What the time did to a session.
-#[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Session {
-    /// Nobody is signed in, or this run has no login.
-    None,
-    Runs,
-    /// It ended now, and the screen is shown.
-    Ended,
 }
 
 /// Why nobody is signed in: one variant for each reason.
@@ -197,6 +175,8 @@ pub(crate) enum Refusal {
     Denied,
     /// The system would have to ask the person, and showed him nothing.
     NotAsked,
+    /// The dialog of an earlier question is still on the screen: a yes to it must not count for this one.
+    StillOpen,
     /// This computer has no keyring that answers.
     NoKeyring,
     /// The keyring failed: what it said.
@@ -221,10 +201,6 @@ pub(crate) enum Refusal {
     NotWritten(Words),
     /// The recovery code brought nothing back: the sentence about it.
     Code(Words),
-    /// The time of the sign-in is over.
-    Expired,
-    /// The sign-in is over, and the file that remembers it could not be deleted.
-    NotForgotten(Words),
 }
 
 impl Refusal {
@@ -263,6 +239,7 @@ impl Refusal {
             Refusal::Closed => Words::new("azworkspace-login-closed"),
             Refusal::WrongPassword => Words::new("azworkspace-login-wrong-password"),
             Refusal::LockedOut => Words::new("azworkspace-login-locked-out"),
+            Refusal::StillOpen => Words::new("azworkspace-kept-check-open"),
             Refusal::Denied | Refusal::NotAsked | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
             Refusal::NoAccount => Fault::NoKey.words(),
             Refusal::KeyGone => Words::new("azworkspace-login-key-gone"),
@@ -271,8 +248,7 @@ impl Refusal {
             Refusal::Exists => Fault::Exists.words(),
             Refusal::NotKept(_) | Refusal::NotGivenBack => Words::new("azworkspace-login-not-kept"),
             Refusal::Unusable(code) => Fault::Unusable(code).words(),
-            Refusal::NotWritten(words) | Refusal::Code(words) | Refusal::NotForgotten(words) => words.clone(),
-            Refusal::Expired => Words::new("azworkspace-login-session-expired"),
+            Refusal::NotWritten(words) | Refusal::Code(words) => words.clone(),
         }
     }
 
@@ -280,7 +256,7 @@ impl Refusal {
     #[must_use]
     pub(crate) fn code(&self) -> String {
         match self {
-            Refusal::NotWritten(words) | Refusal::Code(words) | Refusal::NotForgotten(words) => words.key.clone(),
+            Refusal::NotWritten(words) | Refusal::Code(words) => words.key.clone(),
             reason => format!("{reason:?}"),
         }
     }
@@ -298,14 +274,11 @@ pub(crate) struct LoginUi {
     pub(crate) route: Route,
     /// The month the screen was opened in, by the local date: it picks the picture.
     pub(crate) month: u32,
-    /// Unix timestamp when the current session expires (only tracked for real runs with a login).
-    pub(crate) session_expires_at: Option<u64>,
-    /// The end of that session on the clock of the program, which no change of the time of day moves: which session (its end), and how long
-    /// the program will have run then.
-    pub(crate) ends_running: Option<Ends>,
+    /// Why the sign-in before ended without a press of the person. `None`: there was none, or he signed out himself.
+    pub(crate) locked: Option<ws_lock::Why>,
     /// The accounts this computer knows. The one of `file` is chosen.
     pub(crate) accounts: AccountsHere,
-    /// The work of a press, or the proof of the key behind the screen.
+    /// The work of a press.
     pub(crate) wait: Wait,
     /// The press before was the one with the recovery code.
     pub(crate) is_by_code: bool,
@@ -314,7 +287,7 @@ pub(crate) struct LoginUi {
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, ends_running: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, locked: None, accounts: AccountsHere::default(), wait: Wait::default(), is_by_code: false }
     }
 }
 
@@ -322,23 +295,15 @@ impl LoginUi {
     /// The screen of a real start on the home folder `home`: the list of the accounts and the file of the one that was used last are read
     /// (files; no keyring is asked), and the screen comes first.
     pub(crate) fn at_start(home: &Path, phone: bool) -> LoginUi {
-        Self::at_start_at(home, phone, azul_appkit::update::unix_now())
-    }
-
-    /// [`at_start`] at timestamp `now`: verifies any remembered signed v2 session marker against
-    /// `account.json` without touching the keyring.
-    pub(crate) fn at_start_at(home: &Path, phone: bool, now: u64) -> LoginUi {
         let accounts = AccountsHere::load(home);
         let first = accounts.all().next().cloned();
-        let expires_at = first.as_ref().and_then(|known| account::remembered_now(&known.dir_in(home), Some(&known.account), now));
         LoginUi {
             required: true,
             file: first.map(|known| known.account),
-            step: if expires_at.is_some() { Step::Remembered } else { Step::Idle },
+            step: Step::Idle,
             route: Route::of(phone, false),
             month: crate::ws_login_art::this_month(),
-            session_expires_at: expires_at,
-            ends_running: None,
+            locked: None,
             accounts,
             wait: Wait::default(),
             is_by_code: false,
@@ -347,7 +312,7 @@ impl LoginUi {
 
     /// The same screen with the account `file` chosen, and nothing going on.
     pub(crate) fn with_chosen(&self, file: AccountFile, accounts: AccountsHere) -> LoginUi {
-        LoginUi { file: Some(file), accounts, step: Step::Idle, session_expires_at: None, ends_running: None, wait: Wait::default(), is_by_code: false, ..self.clone() }
+        LoginUi { file: Some(file), accounts, step: Step::Idle, locked: None, wait: Wait::default(), is_by_code: false, ..self.clone() }
     }
 
     /// The folder of the workspace of the account that is chosen; without one, the home folder.
@@ -365,7 +330,7 @@ impl LoginUi {
     pub(crate) fn doing(&self) -> Option<Doing> {
         match self.step {
             Step::Working(doing) | Step::Asking(doing) | Step::NoAnswer(doing, _) => Some(doing),
-            Step::Idle | Step::Cancelled | Step::Refused(_) | Step::SignedIn(_) | Step::Remembered => None,
+            Step::Idle | Step::Cancelled | Step::Refused(_) | Step::SignedIn(_) => None,
         }
     }
 
@@ -378,8 +343,8 @@ impl LoginUi {
     pub(crate) fn no_answer(&mut self) {
         match self.step {
             Step::Working(doing) => self.step = Step::NoAnswer(doing, Open::Work),
-            Step::Asking(doing) => self.step = Step::NoAnswer(doing, Open::Question),
-            Step::Idle | Step::Cancelled | Step::NoAnswer(..) | Step::Refused(_) | Step::SignedIn(_) | Step::Remembered => {}
+            Step::Asking(doing) => self.step = Step::NoAnswer(doing, Open::Question(self.wait.how)),
+            Step::Idle | Step::Cancelled | Step::NoAnswer(..) | Step::Refused(_) | Step::SignedIn(_) => {}
         }
     }
 
@@ -387,46 +352,17 @@ impl LoginUi {
     pub(crate) fn refusal(&self) -> Option<&Refusal> {
         match &self.step {
             Step::Refused(refusal) => Some(refusal),
-            Step::Idle | Step::Cancelled | Step::Working(_) | Step::Asking(_) | Step::NoAnswer(..) | Step::SignedIn(_) | Step::Remembered => None,
+            Step::Idle | Step::Cancelled | Step::Working(_) | Step::Asking(_) | Step::NoAnswer(..) | Step::SignedIn(_) => None,
         }
     }
 
-    /// Ends a live or remembered session at its time, by the time of day (`now`) or by how long the program has run (`running`), whichever
-    /// comes first: a clock that was ahead at the sign-in and is set back later does not make it longer, neither in this run nor at the next
-    /// start, which finds no `signed-in.json` then. The end deletes that file too, and shows the screen with its sentence.
-    pub(crate) fn pass_time(&mut self, dir: &std::path::Path, now: u64, running: Duration) -> Session {
-        let Some(expires_at) = self.session_expires_at.filter(|_| self.required && self.signed_in()) else {
-            return Session::None;
-        };
-        let left_by_day = expires_at.saturating_sub(now);
-        let mut ends = match self.ends_running {
-            Some(ends) if ends.session == expires_at => ends,
-            // The first look at this session. The clock may have been set back between the sign-in and now: no session is longer than the most.
-            Some(_) | None => Ends { session: expires_at, at: running.saturating_add(Duration::from_secs(left_by_day.min(account::SESSION_MAX_SECONDS))), is_forgotten: false },
-        };
-        if left_by_day > 0 && running < ends.at {
-            let is_set_back = left_by_day > (ends.at - running).as_secs().saturating_add(APART);
-            // one that cannot be deleted is tried again at the next step
-            ends.is_forgotten = ends.is_forgotten || (is_set_back && account::forget(dir).is_ok());
-            self.ends_running = Some(ends);
-            return Session::Runs;
-        }
-        let forgotten = account::forget(dir);
-        self.session_expires_at = None;
-        self.ends_running = None;
-        // a marker that stays would sign the next start in: the person hears of it
-        self.step = Step::Refused(forgotten.err().map_or(Refusal::Expired, Refusal::NotForgotten));
-        Session::Ended
-    }
-
-    /// The app was away (the computer slept): whoever was signed in signs in again. Answers whether somebody was.
-    pub(crate) fn suspend(&mut self, dir: &std::path::Path) -> bool {
+    /// The person is not at the window any more: whoever comes signs in. Answers whether somebody was signed in.
+    pub(crate) fn lock(&mut self, why: ws_lock::Why) -> bool {
         if !self.required || !self.signed_in() {
             return false;
         }
-        let forgotten = account::forget(dir);
-        self.session_expires_at = None;
-        self.step = forgotten.map_or_else(|words| Step::Refused(Refusal::NotForgotten(words)), |()| Step::Idle);
+        self.step = Step::Idle;
+        self.locked = Some(why);
         true
     }
 
@@ -435,18 +371,14 @@ impl LoginUi {
         self.required && !self.signed_in()
     }
 
-    /// Whether someone signed in: in this run, or remembered from an earlier one.
+    /// Whether somebody proved his key and is still here.
     pub(crate) fn signed_in(&self) -> bool {
-        matches!(self.step, Step::SignedIn(_) | Step::Remembered)
+        self.account().is_some()
     }
 
-    /// The id of the key that signed in, in this run or remembered.
+    /// The id of the key that signed in.
     pub(crate) fn signed_in_id(&self) -> Option<&str> {
-        match &self.step {
-            Step::SignedIn(account) => Some(&account.key_id),
-            Step::Remembered => self.file.as_ref().map(AccountFile::key_id),
-            _ => None,
-        }
+        self.account().map(|account| account.key_id.as_str())
     }
 
     /// The label of the account that signed in, for the place that names the user (the foot of the sidebar):
@@ -482,7 +414,7 @@ pub(crate) enum LoginAct {
     Cancel,
     /// The same press once more, when no answer came.
     Again,
-    /// "Sign out" (on the settings page): the device forgets the sign-in and the screen comes back.
+    /// "Sign out" (on the settings page): the screen comes back.
     SignOut,
     /// Shows the field for the recovery code.
     AskCode,
@@ -515,7 +447,7 @@ pub(crate) enum LoginAct {
 pub(crate) enum Out {
     /// `is_sure`: the person wants a new account although there is a key.
     Job { doing: Doing, file: Option<AccountFile>, is_sure: bool },
-    /// The file that remembers the sign-in is deleted.
+    /// The window forgets what it holds of the person.
     SignOut,
 }
 
@@ -529,8 +461,8 @@ pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<Log
         if !st.required || !st.signed_in() {
             return Vec::new();
         }
-        st.session_expires_at = None;
         st.step = Step::Idle;
+        st.locked = None;
         return vec![Cmd::Notice(Some(Words::new("azworkspace-login-signed-out"))), Cmd::Out(Out::SignOut)];
     }
     if st.is_busy() || st.signed_in() {
@@ -575,8 +507,8 @@ pub(crate) struct Job {
     pub(crate) keyring: Arc<dyn KeyringStore>,
     /// The same, asking the person nothing.
     pub(crate) quiet: Arc<dyn KeyringStore>,
-    /// Whether the system may ask about the key of the account: it was said on the screen.
-    pub(crate) asking: Asking,
+    /// How the person is asked before the key is used.
+    pub(crate) question: Question,
     /// The entry of the account's key.
     pub(crate) entry: String,
     /// How long the line about the question is on the screen before the system asks.
@@ -601,7 +533,6 @@ pub(crate) struct Job {
 #[derive(Clone, Debug)]
 pub(crate) struct SignedIn {
     pub(crate) account: Account,
-    pub(crate) expires_at: u64,
     /// The accounts of this computer after it.
     pub(crate) accounts: AccountsHere,
     /// For the copies of the keys. `None`: no key is copied in this run, and [`Answer::said`] says why.
@@ -614,9 +545,8 @@ pub(crate) struct SignedIn {
 pub(crate) enum Came {
     /// The key was proven.
     SignedIn(Box<SignedIn>),
-    /// The key could not be read without a question of the system, and this is what the quiet read said: the screen says what comes, and the
-    /// work is done again with the question.
-    HasToAsk(KeyringError),
+    /// The person has to be asked first, and this is by whom: the screen says what comes, and the work is done again with the question.
+    HasToAsk(Guard),
     /// Nobody signed in: why.
     Refused(Refusal),
     /// The person did not want it any more, and nothing was made.
@@ -672,7 +602,7 @@ fn finish_removals(job: &Job, limits: &Limits) {
 /// What the work with the key came to.
 enum Proven {
     /// The key is the account's, and signs.
-    Account(Box<(Account, account::SignedInFile)>),
+    Account(Box<Account>),
     Refused(Refusal),
     /// The person did not want it any more, and no key was made.
     Stopped,
@@ -680,9 +610,9 @@ enum Proven {
 
 impl Proven {
     /// `error`: what the keyring said when it refused.
-    fn of(result: Result<(Account, account::SignedInFile), Fault>, error: Option<KeyringError>, job: &Job) -> Proven {
+    fn of(result: Result<Account, Fault>, error: Option<KeyringError>, job: &Job) -> Proven {
         match result {
-            Ok(both) => Proven::Account(Box::new(both)),
+            Ok(account) => Proven::Account(Box::new(account)),
             Err(fault) => Proven::Refused(Refusal::of_fault(fault, error, job)),
         }
     }
@@ -711,11 +641,11 @@ fn create(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
         return Proven::Stopped;
     }
     let made = if job.is_first {
-        account::create_with_session_now(store, job.now, account::SESSION_MAX_SECONDS)
+        account::create_now(store, job.now)
     } else {
-        account::create_beside_now(store, job.now, account::SESSION_MAX_SECONDS)
+        account::create_beside_now(store, job.now)
     };
-    if let (false, Ok((signed, _))) = (job.is_first, &made) {
+    if let (false, Ok(signed)) = (job.is_first, &made) {
         job.entry = account::own_entry(&signed.key_id);
         job.dir = azworkspace_core::accounts_here::folder_of(&job.home, &signed.key_id);
     }
@@ -724,7 +654,7 @@ fn create(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
 
 /// "Log in" with the key that is here.
 fn log_in(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
-    let read = |file: Option<&AccountFile>| account::log_in_with_session_now(store, file, job.now, account::SESSION_MAX_SECONDS);
+    let read = |file: Option<&AccountFile>| account::log_in_now(store, file, job.now);
     let mut result = read(job.file.as_ref());
     if job.any_account && matches!(result, Err(Fault::OtherKey)) {
         // The account file of another workspace, or of an account that this one does not know: the key that is here counts.
@@ -737,18 +667,21 @@ fn log_in(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
 /// "Use the recovery code": the keys come back into the first place where the code opens the file, and the account of that place signs in.
 /// The files of a copy go into that place before. `Err`: what the press came to instead.
 fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>, folder: &mut Folder) -> Result<Option<Words>, Came> {
+    // what comes back asks nobody whose code opens the file: only the system may have to
+    let has_to_ask = |_error: KeyringError| Err(Came::HasToAsk(Guard::System));
+    let asking = if job.question.is_said() || matches!(job.question, Question::NotNeeded) { Asking::User } else { Asking::Never };
     if let Some((path, way)) = job.copy.take().zip(ways.first()) {
         match crate::ws_recovery::unpack(&way.dir, &path, code, job.now, &way.keyrings, &job.stop) {
             Ok(FromCopy::There(back)) => *folder = Folder::OfCopy(back),
             Ok(FromCopy::NotWanted) => return Err(Came::Stopped),
-            Err(NotBack::HasToAsk(error)) => return Err(Came::HasToAsk(error)),
+            Err(NotBack::HasToAsk(error)) => return has_to_ask(error),
             Err(NotBack::Key(error)) => return Err(Came::Refused(Refusal::of(error, Doing::LogIn))),
             Err(NotBack::Said(words)) => return Err(Came::Refused(Refusal::Code(words))),
         }
     }
     let mut refusal = Refusal::Code(Words::new("azworkspace-recovery-none-here"));
     for way in ways {
-        match crate::ws_recovery::restore(&job.home, &way.dir, code, &way.keyrings, &way.quiet, job.asking) {
+        match crate::ws_recovery::restore(&job.home, &way.dir, code, &way.keyrings, &way.quiet, asking) {
             Ok(said) => {
                 (job.dir, job.entry, job.keyring, job.quiet) = (way.dir, way.entry, way.keyrings.shared, way.quiet.shared);
                 // The file that is here may be of the account that was made because the key was gone.
@@ -756,7 +689,7 @@ fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>, folder: &mut Folder) ->
                 return Ok(said);
             }
             // the code opened the file of this place: no other one is its
-            Err(NotBack::HasToAsk(error)) => return Err(Came::HasToAsk(error)),
+            Err(NotBack::HasToAsk(error)) => return has_to_ask(error),
             Err(NotBack::Key(error)) => refusal = Refusal::of(error, Doing::LogIn),
             Err(NotBack::Said(words)) => refusal = Refusal::Code(words),
         }
@@ -778,7 +711,7 @@ pub(crate) fn run(mut job: Job, limits: &Limits) -> Answer {
     };
     let line = match &came {
         Came::SignedIn(_) => String::from("done"),
-        Came::HasToAsk(error) => format!("the system has to ask for the key: {error}"),
+        Came::HasToAsk(guard) => guard.code(),
         Came::Refused(refusal) => refusal.code(),
         Came::Stopped => String::from("given up"),
     };
@@ -790,11 +723,30 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     let why = Why::default();
     let keys = |keyring: &Arc<dyn KeyringStore>| crate::ws_keystore::KeyringKeys::noting(keyring.clone(), why.clone());
     finish_removals(job, limits);
-    // whatever the reason is: the read that may ask is tried, and its answer counts
-    if job.doing == Doing::LogIn && job.recover.is_none() && job.asking == Asking::Never && keys(&job.quiet).get(account::ACCOUNT_KEY_NAME).is_err() {
-        return Came::HasToAsk(why.take().unwrap_or(KeyringError::NotAsked));
+    // the code is a proof of its own, and a new key is nobody's yet
+    let needs_person = job.doing == Doing::LogIn && job.recover.is_none();
+    let is_asked = match &job.question {
+        Question::NotYet => false,
+        Question::OnRead | Question::InDialog(_) | Question::NotNeeded => true,
+    };
+    if needs_person && !is_asked {
+        match job.quiet.get(account::ACCOUNT_KEY_NAME).map(|key| key.map(azworkspace_core::secret_stores::Zeroizing::new)) {
+            // Only that it came in silence counts: the key is dropped here.
+            Ok(Some(_)) => return Came::HasToAsk(Guard::Nobody),
+            Err(error) => return Came::HasToAsk(Guard::of(error)),
+            // nobody is asked about a key that is not there
+            Ok(None) => {}
+        }
     }
     std::thread::sleep(job.pause);
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    match job.question.wait() {
+        Said::Yes => {}
+        Said::CannotAsk => *said = Some(Words::new(NOBODY_ASKED)),
+        Said::No(refusal) => return Came::Refused(refusal),
+    }
     if job.stop.is_set() {
         return Came::Stopped;
     }
@@ -809,8 +761,10 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
         Doing::Create => create(job, &store, &why),
         Doing::LogIn => log_in(job, &store, &why),
     };
-    let (account, session) = match proven {
-        Proven::Account(both) => *both,
+    let account = match proven {
+        // the quiet read did not see it, and nobody was asked
+        Proven::Account(_) if needs_person && !is_asked => return Came::HasToAsk(Guard::Nobody),
+        Proven::Account(account) => *account,
         Proven::Refused(refusal) => return Came::Refused(refusal),
         Proven::Stopped => return Came::Stopped,
     };
@@ -821,11 +775,6 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
         if let Err(words) = account::save_file(&job.dir, &account.file, limits) {
             return Came::Refused(Refusal::NotWritten(words));
         }
-    }
-    let expires_at = session.expires_at;
-    if !job.stop.is_set() {
-        // the next start opens signed in until expiry; a marker that cannot be written only means the login is shown again
-        let _ = account::save_session(&job.dir, &session, limits);
     }
     let accounts = crate::ws_accounts::signed_in(job, &account, limits);
     // the note of the newest code is worth no second question
@@ -838,13 +787,16 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             None
         }
     };
-    Came::SignedIn(Box::new(SignedIn { account, expires_at, accounts, proof }))
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof }))
 }
 
-/// The keys of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.
+/// The keyring of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.
+pub(crate) fn keyring_of(job: &Job) -> Arc<dyn KeyringStore> {
+    if job.doing == Doing::Create && !job.is_first { crate::ws_keystore::OfAccount::new(job.keyring.clone(), &job.entry) } else { job.keyring.clone() }
+}
+
 fn store_of(job: &Job) -> crate::ws_keystore::KeyringKeys {
-    let keyring = if job.doing == Doing::Create && !job.is_first { crate::ws_keystore::OfAccount::new(job.keyring.clone(), &job.entry) } else { job.keyring.clone() };
-    crate::ws_keystore::KeyringKeys::new(keyring)
+    crate::ws_keystore::KeyringKeys::new(keyring_of(job))
 }
 
 /// Puts what the work came to into the screen: somebody is signed in, or the sentence and the buttons.
@@ -855,11 +807,9 @@ pub(crate) fn apply(st: &mut LoginUi, came: Result<SignedIn, Refusal>) -> Vec<Lo
             // no sentence says so: the workspace opens, and the place that names the user shows `account_label`
             st.accounts = signed.accounts;
             st.file = Some(signed.account.file.clone());
-            st.session_expires_at = Some(signed.expires_at);
             st.step = Step::SignedIn(signed.account);
         }
         Err(refusal) => {
-            st.session_expires_at = None;
             st.step = Step::Refused(refusal);
         }
     }

@@ -147,12 +147,13 @@ impl Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(crate::ws_keyssh::KeySsh::new(None)) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
-        // each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again
-        let of_account = |keyring| OfAccount::new(keyring, entry);
-        let keyring = of_account(gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action"))));
-        let owner_keyring = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")));
-        let timer_keyring = of_account(gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::Never))));
-        let timer_owner = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never)));
+        // Each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again. Work of
+        // somebody who left goes on with it.
+        let of_account = |keyring: Arc<dyn KeyringStore>| OfAccount::new(keyring, entry);
+        let keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action").of_this_session()));
+        let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action").of_this_session());
+        let timer_keyring = of_account(Arc::new(azlin_keyring(&gate, Asking::Never).of_this_session()));
+        let timer_owner: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never).of_this_session());
         let proven = crate::ws_recovery::Proven::default();
         let with_copy = |keyring: Arc<dyn KeyringStore>, service: &'static str| match dir {
             Some(dir) => crate::ws_recovery::WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone()),
@@ -213,10 +214,10 @@ impl Services {
     /// The stores of secrets of the workspace in `dir`: they live in `<azlin folder>/ci`, where AzCI looks too.
     fn with_secret_stores(mut self, dir: &std::path::Path) -> Services {
         if self.is_real() {
-            let keyring = self.gate.for_this_session(Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action")));
+            let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action").of_this_session());
             let keyring = crate::ws_recovery::WithCopy::new(keyring, azworkspace_core::secret_stores_library::KEYRING_SERVICE, dir.to_path_buf(), self.proven.clone());
             self.ci_keyring = Some(keyring.clone());
-            self.timer_ci = Some(self.gate.for_this_session(Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::Never))));
+            self.timer_ci = Some(Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::Never).of_this_session()));
             self.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
         }
         self
@@ -976,8 +977,11 @@ pub(crate) struct Ws {
     /// The recovery code: whether there is one, and the one that is shown.
     pub(crate) recovery: crate::ws_recovery::RecoveryUi,
     pub(crate) accounts_ui: crate::ws_accounts::AccountsUi,
-    /// The action that waits until the key of a remembered sign-in is proven ([`crate::ws_rights::asks_key`]).
-    pub(crate) proving: Option<Box<crate::ws_actions::Act>>,
+    /// The last thing to tell, kept while the window is locked: it is said to whoever signs in again ([`crate::ws_lock`]).
+    pub(crate) aside: Option<Words>,
+    /// The services of the session whose person left while his work ran: what follows from that work has them. `None`: no work goes on
+    /// behind the page that signs in.
+    pub(crate) at_work: Option<Box<Services>>,
     /// The picture of the art panel of the login screen, decoded the first time the screen is laid out.
     pub(crate) login_art: Option<azul::image::ImageRef>,
     /// The picture was decoded once (or could not be): it is not tried again.
@@ -1066,16 +1070,6 @@ impl Ws {
         Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()), team })
     }
 
-    /// The computer slept, or the app was held, for more than five seconds: the person signs in again. Answers whether somebody
-    /// was signed in, or had shown that an account to remove is his.
-    pub(crate) fn suspended(&mut self) -> bool {
-        if !self.login.suspend(&self.dir) {
-            return crate::ws_accounts::slept(self);
-        }
-        self.lock();
-        true
-    }
-
     /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. The servers of an earlier version
     /// are read anew with the next sign-in.
     pub(crate) fn let_go(&mut self) {
@@ -1084,8 +1078,8 @@ impl Ws {
         self.buy.loaded = false;
     }
 
-    /// Nobody is signed in any more: the keyring is closed for everything that still runs, and what was typed or shown of a
-    /// secret is gone.
+    /// The person signed out, or his account goes: the keyring is closed for everything that still runs, and what was typed or shown is gone.
+    /// When the window locks by itself, more of it stays ([`crate::ws_lock`]).
     pub(crate) fn lock(&mut self) {
         if self.connect_ui.is_going() {
             self.leave(crate::ws_sign_out::Left::Page);
@@ -1098,7 +1092,7 @@ impl Ws {
         self.field = Field::None;
         self.pending_key = None;
         self.key_work = crate::ws_servers::KeyWork::Idle;
-        crate::ws_host_login::nobody_waits(self);
+        self.aside = None;
         crate::ws_accounts::closed(self);
         self.connect_ui.forget();
         self.zone_ui.forget();
@@ -1116,6 +1110,7 @@ impl Ws {
         self.ci_ui = crate::ws_ci::CiUi::default();
         crate::ws_team::locked(self);
         self.let_go();
+        self.work_ends();
         self.close_keyring();
     }
 
@@ -1125,6 +1120,11 @@ impl Ws {
         let gate = self.services.gate.clone();
         gate.close();
         self.services.proven.set(None);
+        self.renew_services();
+    }
+
+    /// The services of the session that runs now: those of the one before have keyrings that are shut, or at work for him who left.
+    pub(crate) fn renew_services(&mut self) {
         if self.services.is_real() {
             self.services = self.services.at(&self.dir, &self.login.entry());
         }
@@ -1133,6 +1133,7 @@ impl Ws {
     /// The window goes to the workspace of the account that `login` has chosen. What belongs to the window stays; everything of the
     /// workspace before is gone.
     pub(crate) fn go_to(&mut self, login: crate::ws_login::LoginUi) {
+        self.work_ends();
         let mut next = Ws::in_folder(self.home.clone(), login, self.services.clone());
         next.turn = self.turn.wrapping_add(1);
         (next.phone, next.seen_phone, next.width, next.form) = (self.phone, self.seen_phone, self.width, self.form);
@@ -1162,8 +1163,6 @@ impl Ws {
         let services = services.at(&dir, &login.entry());
         let mut ws = Ws::read(home, dir, services);
         ws.login = login;
-        // An earlier start signed in, and nothing was made since: the workspace is his.
-        ws.claim();
         ws.look_recovery();
         ws
     }
@@ -1313,7 +1312,8 @@ impl Ws {
             login_art: None,
             login_art_tried: false,
             opened: None,
-            proving: None,
+            aside: None,
+            at_work: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),
             accounts_ui: crate::ws_accounts::AccountsUi::default(),
             team: crate::ws_team::TeamUi::default(),
