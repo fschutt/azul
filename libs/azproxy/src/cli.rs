@@ -1547,7 +1547,13 @@ fn cert_hook_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget
     let mut hook = dns_hook_of(program, parsed, env)?;
     let more: Vec<String> = parsed.values("name").into_iter().map(str::to_string).collect();
     let names = acme::names_of(host, &more)?;
+    // Asked before the certificate authority is: a certificate that cannot go anywhere is not asked for.
+    need_ssh()?;
     let home = home_of(env)?;
+    match target {
+        CertTarget::Network(name) => networks::members_of(&home, name).map(drop)?,
+        CertTarget::Proxy(name) | CertTarget::Root(name) => home.record(name).map(drop)?,
+    }
     let (CertTarget::Root(scope) | CertTarget::Proxy(scope) | CertTarget::Network(scope)) = target;
     let directory = acme_owner::directory_of(parsed.value("acme-directory"), parsed.has("staging"))?;
     if parsed.has("staging") {
@@ -2747,8 +2753,9 @@ fn follow_link(verb: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
 }
 
 /// A step for one server, as a row: the trouble is a line on `err`, and the status is the one of the row. A name that this computer has no record
-/// of is no server that was asked.
+/// of is no server that was asked. Every such step goes over ssh, so a program without that part says this first.
 fn on_one(env: &Env, name: &str, err: &mut dyn Write, step: &mut dyn FnMut(&mut dyn Write) -> Result<(), Failure>) -> Result<i32, Failure> {
+    need_ssh()?;
     home_of(env)?.record(name)?;
     let answers = Answers::ask(&[name], |_| outcome::of(step(err)));
     outcome::say_troubles(&answers, err);
