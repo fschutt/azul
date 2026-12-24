@@ -1873,10 +1873,11 @@ fn flora_button_face(kind: FloraButtonKind, boxed: bool) -> Vec<CssPropertyWithC
         }
         FloraButtonKind::Quiet => {
             v.extend(decl::themed_ink(LIGHT_QT, DARK_QT));
-            v.push(CssPropertyWithConditions::simple(CssProperty::TextDecoration(
-                StyleTextDecoration::Underline.into(),
-            )));
             if boxed {
+                // Words are underlined; a line under an icon is a stroke of no icon.
+                v.push(CssPropertyWithConditions::simple(CssProperty::TextDecoration(
+                    StyleTextDecoration::Underline.into(),
+                )));
                 // `.btn-quiet`: the faintest paper (`--fl-rT` falling to
                 // `--fl-fld2`) in a separator's hairline, a lit lip, no foot.
                 v.extend(decl::border(1));
