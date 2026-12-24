@@ -83,3 +83,10 @@ fn a_config_trusts_what_the_shared_config_says() {
         assert!(with(AppConfig::create()).is_empty(), "{broken}");
     }
 }
+
+/// An app says nothing about it, and its interface is a frame.
+#[test]
+fn the_interface_of_an_app_cannot_be_selected() {
+    assert_eq!(AppConfig::create().user_select, StyleUserSelect::Auto, "azul's default is a browser's");
+    assert_eq!(with_a_frame(AppConfig::create()).user_select, StyleUserSelect::None);
+}

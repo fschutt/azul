@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use azul::{
     app::{App, AppConfig},
     callbacks::RefAny,
+    css::StyleUserSelect,
     error::ResultRawImageDecodeImageError,
     file::FilePath,
     http::TrustRoots,
@@ -88,12 +89,12 @@ impl AppIdentity {
             .unwrap_or_default()
     }
 
-    /// `App::create` of this app: `config` with the id, with the certificates of the shared config, and with the icon of a
-    /// program that runs without a package.
+    /// `App::create` of this app: `config` with the id, with the certificates of the shared config, with the icon of a
+    /// program that runs without a package, and with an interface that is no text ([`with_a_frame`]).
     #[must_use]
     pub fn create_app(&self, data: RefAny, config: AppConfig) -> App {
         // the shared config's word is the last one
-        let mut config = with_shared_trust(config.with_app_id(self.id()));
+        let mut config = with_shared_trust(with_a_frame(config.with_app_id(self.id())));
         let icon = shows_its_own_icon() && self.register_icon(&mut config);
         let mut app = App::create(data, config);
         if icon {
@@ -113,6 +114,14 @@ impl AppIdentity {
         config.icon_provider.register_image_icon(PACK, ICON, image);
         true
     }
+}
+
+/// `config` of an app whose interface cannot be selected: titles, buttons, rows and hints are a frame around the content. What
+/// a person wrote or received and what one wants to copy says `user-select: text` where it is drawn, and a text field selects
+/// by itself. azul's own default is a browser's, where everything can be selected.
+#[must_use]
+pub fn with_a_frame(config: AppConfig) -> AppConfig {
+    config.with_user_select(StyleUserSelect::None)
 }
 
 /// `config` with what this person's shared config says about certificates: every connection of the app follows it.
