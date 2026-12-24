@@ -7,6 +7,9 @@
 //! * a host that `azci.json` opens and its owner has approved gets the request, with the secrets that may go there put in on the way,
 //! * everything else is refused, and a request that carries a secret to where it may not go is stopped, which makes the job red.
 //!
+//! The cargo of the store has no TLS. It finds the door on the loopback of the job as a proxy ([`Door::on_the_loopback`]) and says the whole address
+//! (`GET https://HOST/PATH`); the rules are the same, and the door does the TLS.
+//!
 //! A step that holds the value of a secret has no door and no network at all.
 
 use std::{
@@ -97,6 +100,28 @@ pub struct Pass {
     /// `Bearer ...`: the word of the step, for the engine and never for the guest.
     pub word: String,
     step: Arc<Step>,
+    /// The door on the loopback of the job, open as long as the step has its pass.
+    #[cfg(unix)]
+    _on_loopback: Option<OnLoopback>,
+}
+
+/// The port of the door on the loopback of a job. No program of a job listens there.
+pub const LOOPBACK_PORT: u16 = 1;
+
+#[cfg(unix)]
+struct OnLoopback {
+    socket: std::path::PathBuf,
+    ended: Arc<AtomicBool>,
+}
+
+#[cfg(unix)]
+impl Drop for OnLoopback {
+    fn drop(&mut self) {
+        self.ended.store(true, Ordering::Release);
+        // the listener looks at the flag when somebody comes
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket);
+        let _ = std::fs::remove_file(&self.socket);
+    }
 }
 
 /// A call to GitHub, as the provider gets it.
@@ -190,6 +215,18 @@ struct Shared {
     answered: Mutex<HashMap<String, SocketAddr>>,
 }
 
+impl Shared {
+    /// The step of a word, with one more connection that is going; `None`: no step has this word now.
+    fn enter(&self, word: &str) -> Option<Arc<Step>> {
+        let steps = self.steps.lock().unwrap_or_else(PoisonError::into_inner);
+        steps.iter().find(|(there, _)| azul_crypto::ct::ct_eq(there.as_bytes(), word.as_bytes())).map(|(_, step)| {
+            // counted before the step can end
+            step.going.fetch_add(1, Ordering::AcqRel);
+            step.clone()
+        })
+    }
+}
+
 pub struct Door {
     shared: Arc<Shared>,
     address: SocketAddr,
@@ -239,7 +276,35 @@ impl Door {
         let step = Arc::new(Step { number, label: label.to_string(), action, holds, said: Mutex::default(), going: AtomicUsize::new(0) });
         let word = format!("Bearer {}", crate::door_secrets::word("")?);
         self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner).insert(word.clone(), step.clone());
-        Ok(Pass { word, step })
+        Ok(Pass {
+            word,
+            step,
+            #[cfg(unix)]
+            _on_loopback: None,
+        })
+    }
+
+    /// Opens the door for a step on the loopback of its job too, whose ports are Unix sockets in `folder`: there it takes requests with their whole
+    /// address and without TLS. Whoever comes is a guest of the step, as nobody else sees the folder.
+    #[cfg(unix)]
+    pub fn on_the_loopback(&self, folder: &std::path::Path, pass: &mut Pass) -> Result<(), String> {
+        let socket = folder.join(LOOPBACK_PORT.to_string());
+        let failed = |e: io::Error| crate::fsio::io_error(&socket, &e);
+        match std::fs::remove_file(&socket) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&socket).map_err(failed)?;
+        let ended = Arc::new(AtomicBool::new(false));
+        let (shared, word, over) = (self.shared.clone(), pass.word.clone(), ended.clone());
+        pass._on_loopback = Some(OnLoopback { socket: socket.clone(), ended });
+        thread::Builder::new().name("door-loopback".to_string()).spawn(move || listen_on_loopback(&listener, &shared, &word, &over)).map_err(failed)?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    pub fn on_the_loopback(&self, _: &std::path::Path, _: &mut Pass) -> Result<(), String> {
+        Ok(())
     }
 
     /// The step has ended: what it did here.
@@ -301,6 +366,49 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
     }
 }
 
+#[cfg(unix)]
+fn listen_on_loopback(listener: &std::os::unix::net::UnixListener, shared: &Arc<Shared>, word: &str, ended: &AtomicBool) {
+    for stream in listener.incoming() {
+        if ended.load(Ordering::Acquire) || shared.ended.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(stream) = stream else {
+            // out of files, for a moment
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if shared.open.load(Ordering::Acquire) >= MOST_CONNECTIONS || stream.set_read_timeout(Some(SILENCE)).and(stream.set_write_timeout(Some(SILENCE))).is_err() {
+            continue;
+        }
+        let Some(step) = shared.enter(word) else { return };
+        shared.open.fetch_add(1, Ordering::AcqRel);
+        let inside = shared.clone();
+        let made = thread::Builder::new().name("door-guest".to_string()).stack_size(1 << 20).spawn({
+            let step = step.clone();
+            move || {
+                let (_one, _of_the_step) = (Count(&inside.open), Count(&step.going));
+                let mut stream = BufReader::new(stream);
+                let visit = Visit { shared: &inside, step: &step };
+                while visit.with_its_address(&mut stream) {}
+            }
+        });
+        if made.is_err() {
+            shared.open.fetch_sub(1, Ordering::AcqRel);
+            step.going.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The host and the path of a request that says its whole address.
+#[cfg(unix)]
+fn whole(target: &str) -> Option<(String, String)> {
+    let rest = target.strip_prefix("https://")?;
+    let (name, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = name.strip_suffix(":443").unwrap_or(name).to_ascii_lowercase();
+    let is_public = azci_json::is_host(&host) && host.parse::<IpAddr>().is_err();
+    is_public.then(|| (host, if path.is_empty() { "/".to_string() } else { path.to_string() }))
+}
+
 /// The word of a step: as the engine says it, or as a program does that has the door for its proxy (`http://azci:WORD@127.0.0.1:PORT`).
 fn word_of(said: &str) -> String {
     let basic = said.split_once(' ').filter(|(kind, _)| kind.eq_ignore_ascii_case("basic")).and_then(|(_, code)| crate::cache_goprog::base64_decode(code.trim())).and_then(|bytes| String::from_utf8(bytes).ok());
@@ -322,15 +430,7 @@ fn greet(shared: &Shared, stream: TcpStream) {
         Err(fault) => return refuse_greeting(&mut writer, if fault.0 == 0 { 400 } else { fault.0 }, fault.1),
     };
     let word = word_of(head.header("proxy-authorization").unwrap_or(""));
-    let step = {
-        let steps = shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
-        steps.iter().find(|(there, _)| azul_crypto::ct::ct_eq(there.as_bytes(), word.as_bytes())).map(|(_, step)| {
-            // counted before the step can end
-            step.going.fetch_add(1, Ordering::AcqRel);
-            step.clone()
-        })
-    };
-    let Some(step) = step else { return refuse_greeting(&mut writer, 407, "this door is for the steps of a job") };
+    let Some(step) = shared.enter(&word) else { return refuse_greeting(&mut writer, 407, "this door is for the steps of a job") };
     let _one = Count(&step.going);
     serve(shared, &step, &head, stream, &mut writer);
 }
@@ -600,21 +700,53 @@ impl Visit<'_> {
 
     /// Reads one request and answers it. `false`: the connection ends.
     fn one<S: Read + Write>(&self, host: &str, tls: bool, stream: &mut BufReader<S>) -> bool {
+        self.head(host, stream).is_some_and(|head| self.answer(host, tls, &head, stream))
+    }
+
+    /// The same for a request on the loopback of the job, which names its host itself (`GET https://HOST/PATH`). Its way out has TLS.
+    #[cfg(unix)]
+    fn with_its_address<S: Read + Write>(&self, stream: &mut BufReader<S>) -> bool {
+        let Some(mut head) = self.head("a host", stream) else { return false };
+        self.say(|said| said.asked = true);
+        let named = whole(&head.target);
+        // a name can carry a secret by itself: `value.evil.example`
+        let name = head.target.split("://").last().and_then(|rest| rest.split('/').next()).unwrap_or(&head.target);
+        if let Some(secret) = self.shared.setup.vault.found_in(name.as_bytes()).or_else(|| self.shared.setup.vault.found_in(name.to_ascii_lowercase().as_bytes())) {
+            self.stopped(&Stop { secret: secret.to_string(), why: "it is in the name of a host".to_string() }, "a host", &head.method, "");
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false);
+            return false;
+        }
+        let Some((host, path)) = named else {
+            self.refused("a host", &head.method, "", "only https to a public name is let through");
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(400, "azci: a request here names its whole address, https://HOST/PATH with a public name"), false);
+            return false;
+        };
+        head.target = path;
+        self.answer(&host, true, &head, stream)
+    }
+
+    /// The start of a request. `None`: there is none, or none that can be answered.
+    fn head<S: Read + Write>(&self, host: &str, stream: &mut BufReader<S>) -> Option<Head> {
         let head = match http::read_head(stream) {
             Ok(Some(head)) => head,
-            Ok(None) | Err(Fault(0, _)) => return false,
+            Ok(None) | Err(Fault(0, _)) => return None,
             Err(Fault(status, why)) => {
                 self.refused(host, "?", "", why);
                 let _ = http::write_answer(stream.get_mut(), "GET", &Answer::error(status, &format!("azci: {why}")), false);
-                return false;
+                return None;
             }
         };
         if !METHODS.contains(&head.method.as_str()) {
             Body::new(stream, head.length).skip(MOST_REFUSED);
             self.refused(host, "?", "", "the method of its request is not known");
             let _ = http::write_answer(stream.get_mut(), "GET", &Answer::error(501, "azci: the method of the request is not known"), false);
-            return false;
+            return None;
         }
+        Some(head)
+    }
+
+    /// Answers a request to a host. `false`: the connection ends.
+    fn answer<S: Read + Write>(&self, host: &str, tls: bool, head: &Head, stream: &mut BufReader<S>) -> bool {
         // a request names the host of its connection: another one would be a way around the rules
         let named = head.header("host").map(|value| value.strip_suffix(":443").or_else(|| value.strip_suffix(":80")).unwrap_or(value));
         if !head.target.starts_with('/') || named.is_some_and(|named| !named.eq_ignore_ascii_case(host)) || head.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("host")).count() > 1 {
@@ -627,15 +759,15 @@ impl Visit<'_> {
         }
         let known = tls && (GITHUB.contains(&host) || host == OWN_GIT);
         if known {
-            if let Some(keep) = self.provided(host, &head, stream) {
+            if let Some(keep) = self.provided(host, head, stream) {
                 return keep;
             }
         }
         match self.way(host) {
             // what the provider did not take is a push to another repository
-            _ if host == OWN_GIT => self.closed(host, tls, &head, stream),
-            Way::Out { to, redirected } if tls => self.pass(host, &to, redirected, &head, stream),
-            _ => self.closed(host, tls, &head, stream),
+            _ if host == OWN_GIT => self.closed(host, tls, head, stream),
+            Way::Out { to, redirected } if tls => self.pass(host, &to, redirected, head, stream),
+            _ => self.closed(host, tls, head, stream),
         }
     }
 

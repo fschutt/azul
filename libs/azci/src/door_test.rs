@@ -508,6 +508,63 @@ fn a_job_in_a_container_reaches_a_service_by_its_name() {
     assert_eq!((bed.greet(&pass.word, "redis:1").1, bed.greet(&pass.word, "postgres:5432").1), (502, 403));
 }
 
+/// What a program without TLS gets that asks the door on the loopback in `folder`.
+#[cfg(unix)]
+fn ask_on_the_loopback(folder: &std::path::Path, text: &str) -> Option<String> {
+    let mut stream = std::os::unix::net::UnixStream::connect(folder.join(LOOPBACK_PORT.to_string())).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    stream.write_all(text.as_bytes()).unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    Some(answer)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_without_tls_asks_on_the_loopback_and_the_rules_are_the_same() {
+    let folder = Scratch::new(std::env::temp_dir().join(format!("azci-door-loopback-{}", std::process::id())));
+    std::fs::create_dir_all(&*folder).unwrap();
+    let bed = bed(r#"{"version": 1, "network": {"allow": ["index.crates.io"]}, "secrets": {"may_go_to": {"KEY": ["registry.npmjs.org"]}}}"#, &[("KEY", KEY)]);
+    let mut pass = bed.step();
+    assert!(ask_on_the_loopback(&folder, "").is_none(), "there is no port before it is opened");
+    // what a step left there that was killed is no hindrance
+    drop(std::os::unix::net::UnixListener::bind(folder.join(LOOPBACK_PORT.to_string())).unwrap());
+    bed.door.on_the_loopback(&folder, &mut pass).unwrap();
+    let request = |method: &str, target: &str, host: &str, more: &str| format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
+    let asked = |text: &str| ask_on_the_loopback(&folder, text).unwrap();
+
+    // two requests over one connection, and the host sees the path only
+    let one = request("GET", "https://index.crates.io/config.json", "index.crates.io", "");
+    let two = request("GET", "https://Index.crates.io:443/it/oa/itoa?x=1", "index.crates.io", "Connection: close\r\n");
+    let said = asked(&format!("{one}{two}"));
+    assert_eq!(said.matches("HTTP/1.1 200").count(), 2, "{said}");
+    let sent: Vec<(String, String)> = bed.sent.lock().unwrap().iter().map(|(host, _, target, _, _)| (host.clone(), target.clone())).collect();
+    assert_eq!(sent, [("index.crates.io".to_string(), "/config.json".to_string()), ("index.crates.io".to_string(), "/it/oa/itoa?x=1".to_string())]);
+
+    // everything else is refused, whatever the request calls itself
+    for (text, status) in [
+        (request("GET", "https://static.crates.io/x", "static.crates.io", ""), 403),
+        (request("GET", "https://index.crates.io/x", "static.crates.io", ""), 400),
+        (request("GET", "http://index.crates.io/x", "index.crates.io", ""), 400),
+        (request("GET", "/x", "index.crates.io", ""), 400),
+        (request("GET", "https://127.0.0.1/x", "127.0.0.1", ""), 400),
+        (request("GET", "https://me@index.crates.io/x", "index.crates.io", ""), 400),
+        (request("CONNECT", "index.crates.io:443", "index.crates.io", ""), 501),
+        (request("GET", &format!("https://index.crates.io/{KEY}"), "index.crates.io", ""), 403),
+        (request("GET", &format!("https://{KEY}.example.com/"), "example.com", ""), 403),
+        (request("GET", "https://index.crates.io/x", "index.crates.io", &format!("X-Key: {KEY}\r\n")), 403),
+    ] {
+        let said = asked(&text);
+        assert!(said.starts_with(&format!("HTTP/1.1 {status} ")), "{text} {said}");
+    }
+    assert_eq!(bed.sent(), 2, "nothing of it left");
+    let said = bed.door.end(&pass);
+    assert!(said.asked && said.refused.iter().any(|line| line.starts_with("static.crates.io")) && !said.stopped.is_empty(), "{said:?}");
+    assert!(ask_on_the_loopback(&folder, &two).is_none_or(|said| said.is_empty()), "the step has ended");
+    drop(pass);
+    assert_eq!(std::fs::read_dir(&*folder).unwrap().count(), 0, "the port goes with the pass");
+}
+
 #[test]
 fn the_addresses_of_a_host_are_tried_in_turns_and_the_one_that_answered_first() {
     let at = |text: &str| text.parse::<SocketAddr>().unwrap();
