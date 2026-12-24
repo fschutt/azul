@@ -602,9 +602,14 @@ impl SiteInfo {
 
     /// The state a visitor depends on, as one text: two proxies that serve the same have the same text.
     fn state(&self) -> String {
+        format!("{}|{}", self.holding(), u8::from(self.paused.is_some()))
+    }
+
+    /// What the server holds, as one text. A pause is no part of it: the versions are there while visitors get the short page.
+    fn holding(&self) -> String {
         let roots = |versions: &[VersionRef]| versions.iter().map(|one| one.root.as_str()).collect::<Vec<_>>().join(",");
         let rollout = self.share().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
-        format!("{}|{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned), u8::from(self.paused.is_some()))
+        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned))
     }
 
     /// How this row differs from `other` for the visitors, in words; `None` when it does not.
@@ -935,6 +940,9 @@ impl Listing {
         if same_version && groups.iter().any(|group| Some(&group.reference.mode) != first.map(|main| &main.reference.mode)) {
             return format!("azproxy site mode {host} staged{scope}   (from then on a new version waits on every server for its share)");
         }
+        if missing.is_empty() && first.is_some_and(|main| groups.iter().all(|group| group.reference.holding() == main.reference.holding())) {
+            return format!("azproxy site go-on {host}{scope}   (or azproxy site pause {host}{scope}; a server that did not hear it does then)");
+        }
         format!("azproxy deploy FOLDER --site {host}{}   (the same version again; a server that is behind takes it)", for_deploy(scope))
     }
 
@@ -944,9 +952,12 @@ impl Listing {
     }
 
     /// What most of the servers hold for `host`, and whether all of them that answered hold the same (and all have the site).
+    /// A server that is paused holds what the others hold: a rollback does not wait for it to go on.
     #[must_use]
     pub fn held(&self, host: &str) -> Option<(&SiteInfo, bool)> {
-        self.main_row(host).map(|row| (row, self.agrees(host)))
+        let (groups, missing) = self.groups(host);
+        let row = groups.first()?.reference;
+        Some((row, missing.is_empty() && groups.iter().all(|group| group.reference.holding() == row.holding())))
     }
 
     /// The certificate of `host` on every server that answered: the one that ends first, and the servers that have none in use.
