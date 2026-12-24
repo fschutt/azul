@@ -963,11 +963,11 @@ fn limit_colour(level: Level) -> ChartColor {
     }
 }
 
-/// The name of a limit line: the level and the number.
+/// The name of a limit line: the number. A limit only colours the chart; who is told of something is a rule of the alerts.
 fn limit_name(threshold: &Threshold, unit: Unit) -> String {
     t_args(
         if threshold.below { "azworkspace-graphs-limit-below-name" } else { "azworkspace-graphs-limit-above-name" },
-        &[("level", Arg::from(t(ws_look::level_words(threshold.level)))), ("value", Arg::from(unit.format(threshold.value.get())))],
+        &[("value", Arg::from(unit.format(threshold.value.get())))],
     )
 }
 
