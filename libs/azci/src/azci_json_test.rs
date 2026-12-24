@@ -376,3 +376,14 @@ fn the_digest_is_that_of_the_bytes_of_the_file() {
     assert_eq!(digest_of("abc"), "sha384:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
     assert_ne!(digest_of("{}"), digest_of("{} "));
 }
+
+/// The record of an approval holds the lines themselves: one that comes back as another line, or not at all, would close what a person has opened.
+#[test]
+fn the_limits_of_a_native_job_come_back_from_the_record_as_they_were() {
+    let limits = crate::own_limits::Limits::small().with("cpus=6 memory=7168 disk=14336 minutes=240").unwrap();
+    let written = serde_json::to_string(&Ask::Native(limits)).unwrap();
+    assert!(written.contains("cpus=6 memory=7168 disk=14336"), "{written}");
+    assert_eq!(serde_json::from_str::<Ask>(&written).unwrap(), Ask::Native(limits));
+    // a record without its limits is no record
+    assert!(serde_json::from_str::<Ask>(r#"{"ask":"native"}"#).is_err());
+}
