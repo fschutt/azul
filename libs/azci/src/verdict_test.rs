@@ -204,7 +204,7 @@ fn an_action_a_secret_and_a_context_are_named_as_written() {
     assert!(missing.blockers.iter().any(|b| b.what == "uses: actions/setup-dotnet@v4" && b.step == Some(1) && b.why.contains(".NET")), "{:?}", missing.blockers);
     let secret = &job(&verdicts, "secret").blockers[0];
     assert_eq!((secret.step, secret.what.as_str()), (Some(1), "echo ${{ secrets.DEPLOY_TOKEN }}"));
-    assert!(secret.why.contains("DEPLOY_TOKEN") && secret.fix.contains("azci secret"), "{secret:?}");
+    assert!(secret.why.contains("DEPLOY_TOKEN") && secret.fix.contains("--secret DEPLOY_TOKEN"), "{secret:?}");
     let context = &job(&verdicts, "context").blockers[0];
     assert!(context.what.contains("GITHUB_RUN_NUMBER") && context.why.contains("GITHUB_RUN_NUMBER"), "{context:?}");
     let mac = &job(&verdicts, "mac").blockers.iter().find(|b| b.what.contains("codesign")).unwrap().clone();

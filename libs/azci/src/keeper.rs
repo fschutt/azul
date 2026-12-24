@@ -47,6 +47,11 @@ pub fn has_a_workspace(root: &Path) -> bool {
     root.parent().is_some_and(|above| WORKSPACE_FILES.iter().any(|name| !is_missing(above.join(name))))
 }
 
+/// Whether the secrets of this computer are with AzWorkspace: it has a workspace, or AzWorkspace has left its note.
+pub fn gives_secrets(root: &Path) -> bool {
+    has_a_workspace(root) || std::fs::symlink_metadata(root.join(NOTE_FILE)).is_ok()
+}
+
 /// Notes in the node folder `root` that `program` holds the keyring. A note that says so already stays.
 ///
 /// # Errors
@@ -121,6 +126,7 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
         environment: text("environment"),
         store: text("store"),
         read_by_tools: list("read_by_tools").iter().filter_map(pair).collect(),
+        ..Wanted::default()
     };
     Ok((wanted, text("runner").unwrap_or_default()))
 }

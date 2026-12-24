@@ -1752,8 +1752,9 @@ fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch
 }
 
 /// `azci run ci:EVENT ...` and `azci run FILE.yml ...`
-pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
-    let options = parse(args)?;
+pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given) -> Result<u8, String> {
+    let mut options = parse(args)?;
+    options.wanted.given = given.clone();
     // a place that is none is said before anything runs
     let place = |text: &Option<String>| text.as_deref().map(crate::ci_outputs::place_of).transpose();
     let places = (place(&options.logs_to)?, place(&options.artifacts_to)?);

@@ -144,17 +144,17 @@ fn a_verb_with_the_code_of_a_job_on_a_mesh_member_is_the_verb_of_this_machine() 
     let found = Resolved::Mesh("box".to_string());
     let on_box = job_on(&store, Some("box"));
     for verb in ["status", "wait", "watch", "logs", "files", "get", "cancel"] {
-        assert_eq!(on_other(&store, &found, &words(&format!("{verb} {} -f", on_box.code))), Ok(None), "{verb} runs here, with the code");
+        assert_eq!(on_other(&store, &found, &words(&format!("{verb} {} -f", on_box.code)), &crate::secrets::Given::default()), Ok(None), "{verb} runs here, with the code");
     }
     // the code of a job on another member, or of a job of this machine, is no job on `box`
     let elsewhere = job_on(&store, Some("pc"));
-    let why = on_other(&store, &found, &words(&format!("logs {}", elsewhere.code))).unwrap_err();
+    let why = on_other(&store, &found, &words(&format!("logs {}", elsewhere.code)), &crate::secrets::Given::default()).unwrap_err();
     assert!(why.contains("runs on pc, not on box") && why.contains(&format!("Next: azci logs {} --node pc", elsewhere.code)), "{why}");
     let here = job_on(&store, None);
-    let why = on_other(&store, &found, &words(&format!("wait {}", here.code))).unwrap_err();
+    let why = on_other(&store, &found, &words(&format!("wait {}", here.code)), &crate::secrets::Given::default()).unwrap_err();
     assert!(why.contains("runs on this machine, not on box") && why.contains(&format!("Next: azci wait {}", here.code)), "{why}");
     let missing = Code::draw(&|_| false).unwrap();
-    let why = on_other(&store, &found, &words(&format!("cancel {missing}"))).unwrap_err();
+    let why = on_other(&store, &found, &words(&format!("cancel {missing}")), &crate::secrets::Given::default()).unwrap_err();
     assert!(why.contains("there is no job"), "{why}");
 }
 
@@ -162,7 +162,7 @@ fn a_verb_with_the_code_of_a_job_on_a_mesh_member_is_the_verb_of_this_machine() 
 fn a_word_that_is_no_verb_of_a_member_says_what_works() {
     let store = store("member-verbs");
     for verb in ["metrics", "split", "install"] {
-        let why = on_other(&store, &Resolved::Mesh("box".to_string()), &words(verb)).unwrap_err();
+        let why = on_other(&store, &Resolved::Mesh("box".to_string()), &words(verb), &crate::secrets::Given::default()).unwrap_err();
         assert!(why.contains(&format!("`azci {verb} --node box`")) && why.contains("Next: azci run --node box -- "), "{why}");
     }
 }
@@ -171,7 +171,7 @@ fn a_word_that_is_no_verb_of_a_member_says_what_works() {
 fn a_forge_node_takes_its_own_run_verb() {
     let store = store("forge-verbs");
     forge_node(&store, "gh");
-    let why = on_other(&store, &Resolved::Forge("gh".to_string()), &words("run -- ls")).unwrap_err();
+    let why = on_other(&store, &Resolved::Forge("gh".to_string()), &words("run -- ls"), &crate::secrets::Given::default()).unwrap_err();
     assert!(why.contains("Next: azci forge run gh REF RUNNER"), "{why}");
 }
 
