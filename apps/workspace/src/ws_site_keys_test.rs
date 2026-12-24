@@ -12,7 +12,7 @@ const HOST: &str = "shop.example.net";
 
 fn world() -> (Workspace, Stage) {
     let model = sample_world().0;
-    let owner = model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).unwrap().address();
+    let owner = model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).unwrap().id.clone();
     (model, Stage::new(&owner))
 }
 

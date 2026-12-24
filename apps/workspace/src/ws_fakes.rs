@@ -353,8 +353,7 @@ fn sample_sync(now: u64, held: &[String]) -> String {
     status.spool_files = 2;
     status.spool_bytes = 180_000;
     let people = azworkspace_core::admin_model::sample().people;
-    for (i, person) in people.iter().enumerate() {
-        let address = person.address();
+    for (i, address) in people.iter().filter_map(azworkspace_core::admin_model::Person::address).enumerate() {
         let first = i == 0;
         status.mailboxes.push(MailboxStatus {
             id: mailbox_id(&address),
@@ -377,7 +376,7 @@ fn sample_sync(now: u64, held: &[String]) -> String {
             last_error: None,
         });
     }
-    let anna = people.first().map(|p| mailbox_id(&p.address())).unwrap_or_default();
+    let anna = people.first().and_then(azworkspace_core::admin_model::Person::address).map(|address| mailbox_id(&address)).unwrap_or_default();
     let events = [
         Event::new(now.saturating_sub(90_000), &anna, Step::Deleted).email("e0").hash("5c0d9e71"),
         Event::new(now.saturating_sub(200), &anna, Step::Seen).email("e1").hash("b07e55d2"),

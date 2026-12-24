@@ -127,7 +127,7 @@ fn a_key_is_refused_before_any_connection_when_it_cannot_work() {
 fn a_member_may_neither_give_nor_take_a_key() {
     let (mut ws, ssh) = window(true);
     let before = ssh.scripts.lock().expect("the scripts").len();
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "ben").map(admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
     for press_this in [DriveAct::GiveKey, DriveAct::TakeKey] {
         ws.notice = None;
         assert!(ws_actions::reduce(&mut ws, act(press_this)).is_empty());

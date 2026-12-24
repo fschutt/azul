@@ -57,7 +57,7 @@ fn the_deploy_keys_of_a_person_need_a_yes_or_a_no_before_anything_goes_on() {
         assert!(ws.access_ui.decided.iter().all(|item| item.kind != RefKind::DeployKey), "{name}: nothing is chosen beforehand");
         assert!(!format!("{:?}", open(&ws)).contains("Deploy keys: "), "{name}: and nothing says that they end");
         let press = crate::ws_e2e::press;
-        let go_on = |ws: &mut Ws| press(ws, if name == "sheet-offboard" { act(PeopleAct::Offboard(ben.clone())) } else { go(AccessAct::Lost { address: ben.clone(), device: "Laptop".to_string() }) });
+        let go_on = |ws: &mut Ws| press(ws, if name == "sheet-offboard" { act(PeopleAct::Offboard(ben.clone())) } else { go(AccessAct::Lost { person: ben.clone(), device: "Laptop".to_string() }) });
         let jobs = |ws: &Ws| ws.workspace.access.jobs.len();
         let choose = |ws: &mut Ws, item: Ref, stay: bool| press(ws, go(AccessAct::Choose { items: vec![item], stay }));
         let key = |digits: &str| Ref::new(RefKind::DeployKey, digits.repeat(32), "");

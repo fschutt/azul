@@ -56,9 +56,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: PasswordAct, out: &mut Vec<Effect>) {
             let Sheet::NewPassword(ask) = &ws.sheet else { return };
             let ask = ask.clone();
             ws.sheet = Sheet::None;
-            let person = ws.workspace.people.iter().find(|p| p.address() == ask.address).map(|p| (p.domain.clone(), p.local_part.clone()));
-            if let Some((domain, local)) = person {
-                ws_actions::make_mailbox(ws, &domain, &local, Some(ask.all), out);
+            if let Some((local, domain)) = ask.address.split_once('@').filter(|_| ws.workspace.person(&ask.address).is_some()) {
+                ws_actions::make_mailbox(ws, domain, local, Some(ask.all), out);
             }
         }
     }

@@ -182,7 +182,7 @@ impl RealSystems {
         };
         let theirs = |member: &Value| {
             let id = text(member, "id");
-            take.items.iter().any(|i| i.kind == RefKind::SiteMember && i.id.eq_ignore_ascii_case(id)) || (take.whole && person_of(member).is_some_and(|p| p.eq_ignore_ascii_case(&take.person)))
+            take.items.iter().any(|i| i.kind == RefKind::SiteMember && i.id.eq_ignore_ascii_case(id)) || (take.whole && person_of(member).is_some_and(|p| take.person.is(&p)))
         };
         let mut settings = site.settings.clone();
         let mut gone: Vec<Ref> = Vec::new();
@@ -344,7 +344,7 @@ impl AccessSystems for RealSystems {
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {
         match &take.place {
-            Place::Mail { server } => self.mail(server)?.take(&take.person, &take.items, take.whole),
+            Place::Mail { server } => self.mail(server)?.take(take.person.address.as_deref(), &take.items, take.whole),
             Place::MailAdmin { server } => {
                 let reach = self.reach(server)?;
                 rotate_admin(reach.ssh.as_ref(), &reach.target, &self.limits)

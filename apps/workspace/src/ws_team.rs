@@ -216,10 +216,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: TeamAct, out: &mut Vec<Effect>) {
         TeamAct::CopyCode => out.extend(ws.team.code.as_ref().map(|(_, code)| Effect::Copy(code.to_string()))),
         TeamAct::Withdraw(id) => look(ws, Call::Withdraw { id }, out),
         TeamAct::LetIn { address, member } => {
-            let is_there = ws.team.arrivals.iter().any(|one| one.address == address && one.member == member);
-            if let Some(person) = ws.workspace.people.iter_mut().find(|person| is_there && person.member.is_none() && person.address() == address) {
+            let is_there = ws.team.arrivals.iter().any(|one| one.person == address && one.member == member);
+            if let Some(person) = ws.workspace.people.iter_mut().find(|person| is_there && person.member.is_none() && person.id == address) {
                 person.member = Some(member);
-                ws.team.arrivals.retain(|one| one.address != address);
+                ws.team.arrivals.retain(|one| one.person != address);
                 out.push(Effect::Save);
                 look(ws, Call::Look, out);
             }
@@ -251,7 +251,7 @@ fn start_anew(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn share(ws: &mut Ws, out: &mut Vec<Effect>) {
     let account = ws.login.signed_in_id().unwrap_or_default().to_string();
     // He is in the list first: it says who may say the rest.
-    let me = ws.workspace.people.iter().find(|person| person.account.as_deref() == Some(account.as_str()) && person.role == Role::Owner).map(azworkspace_core::admin_model::Person::address);
+    let me = ws.workspace.people.iter().find(|person| person.account.as_deref() == Some(account.as_str()) && person.role == Role::Owner).map(|person| person.id.clone());
     let Some(name) = me else {
         ws.team.problem = Some(Words::new("azworkspace-team-yourself-first"));
         return;
@@ -491,9 +491,9 @@ fn say_my_account(ws: &mut Ws, file: &TeamFile) {
     if !ws.is_of_the_team() || ws.workspace.people.iter().any(|person| person.member.as_deref() != Some(file.member.as_str()) && person.account.as_deref() == Some(file.account.as_str())) {
         return;
     }
-    let is_only_one = |address: &str| ws.team.computers.iter().filter(|computer| computer.address == address).map(|computer| computer.own).eq([true]);
+    let is_only_one = |person: &str| ws.team.computers.iter().filter(|computer| computer.person == person).map(|computer| computer.own).eq([true]);
     let Some(at) = ws.workspace.people.iter().position(|person| person.member.as_deref() == Some(file.member.as_str())) else { return };
-    let is_said = ws.workspace.people.get(at).is_some_and(|person| person.account.as_deref() == Some(file.account.as_str()) || (person.account.is_some() && !is_only_one(&person.address())));
+    let is_said = ws.workspace.people.get(at).is_some_and(|person| person.account.as_deref() == Some(file.account.as_str()) || (person.account.is_some() && !is_only_one(&person.id)));
     if let Some(person) = ws.workspace.people.get_mut(at).filter(|_| !is_said && !file.account.is_empty()) {
         person.account = Some(file.account.clone());
         ws.team.changed = true;

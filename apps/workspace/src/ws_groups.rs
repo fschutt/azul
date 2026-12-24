@@ -27,7 +27,7 @@ pub(crate) enum GroupSheet {
     /// One group (a phone shows it as a sheet, a desktop beside the tree).
     Detail { group: String },
     /// One person (the same).
-    Person { address: String },
+    Person { person: String },
     /// Put a person into a group.
     Add { group: String },
     /// A new group in `parent` (`None`: on the top level), or the new name of `rename`.
@@ -37,7 +37,7 @@ pub(crate) enum GroupSheet {
     /// The rules that hold for a group: read on a phone, set when `edit`.
     Rules { group: String, edit: bool },
     /// What it takes to remove a person, before it is done.
-    Offboard { address: String },
+    Offboard { person: String },
     /// The question before an empty group is deleted for good.
     Delete { group: String },
     /// What a groups file holds and who signed it, before it replaces the groups here.
@@ -49,7 +49,7 @@ pub(crate) enum GroupSheet {
     /// Whose a key, a machine or a device of a drive is.
     Owner { place: azworkspace_core::access::Place, item: azworkspace_core::access::Ref },
     /// The question before a lost device is closed.
-    Lost { address: String, device: String },
+    Lost { person: String, device: String },
     /// Which places are for this group only.
     Places { group: String },
     /// Who took what away from whom, and when.
@@ -202,7 +202,7 @@ impl Ws {
         self.login.required && self.services.is_real()
     }
 
-    /// Who acts: the person whose account key this computer holds and has proven, by address; an account that is none of the people by its id
+    /// Who acts: the person whose account key this computer holds and has proven, by the id; an account that is none of the people by its own
     /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in, but for an answer to work that was
     /// started before.
     pub(crate) fn actor(&self) -> String {
@@ -210,7 +210,7 @@ impl Ws {
             let Some(account) = self.who_works() else { return String::new() };
             // In a workspace that several people have the signed list says who he is, by the key of his member.
             return match &self.team.file {
-                Some(_) => self.team_me().map(|(address, _)| if address.is_empty() { self.workspace.known_as(account) } else { address }).unwrap_or_default(),
+                Some(_) => self.team_me().map(|(person, _)| if person.is_empty() { self.workspace.known_as(account) } else { person }).unwrap_or_default(),
                 None => self.workspace.known_as(account),
             };
         }
@@ -221,7 +221,7 @@ impl Ws {
         [Role::Owner, Role::Admin]
             .iter()
             .find_map(|role| self.workspace.people.iter().find(|p| p.role == *role))
-            .map_or_else(|| self.workspace.known_as(crate::ws::SAMPLE_ACCOUNT), azworkspace_core::admin_model::Person::address)
+            .map_or_else(|| self.workspace.known_as(crate::ws::SAMPLE_ACCOUNT), |person| person.id.clone())
     }
 
     /// The account that is signed in has a new workspace, which is saved with the first thing that is put into it
@@ -239,16 +239,16 @@ impl Ws {
         self.has_sign_in() && !self.login.shown() && self.unreadable.is_none() && !self.workspace.is_empty() && !self.workspace.names_an_account()
     }
 
-    /// "Yes, it is mine": the account that is signed in is the one of the owner `address` from now on. It is written into the log.
-    pub(crate) fn own(&mut self, address: Option<&str>, out: &mut Vec<Effect>) {
+    /// "Yes, it is mine": the account that is signed in is the one of the owner `person` from now on. It is written into the log.
+    pub(crate) fn own(&mut self, person: Option<&str>, out: &mut Vec<Effect>) {
         let account = self.login.signed_in_id().unwrap_or_default().to_string();
         if !self.is_unowned() {
             return;
         }
-        match self.workspace.own(&account, address) {
+        match self.workspace.own(&account, person) {
             Ok(()) => {
                 let by = self.workspace.known_as(&account);
-                self.workspace.access.note(azul_appkit::update::unix_now(), &by, address.unwrap_or_default(), azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
+                self.workspace.access.note(azul_appkit::update::unix_now(), &by, person.unwrap_or_default(), azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
                 out.push(Effect::Save);
             }
             Err(words) => self.notice = Some(words),
@@ -283,12 +283,27 @@ pub(crate) fn group_name(group: &Group) -> String {
     }
 }
 
-/// The name of a person, or the address when they have no name.
-pub(crate) fn person_name(ws: &Ws, address: &str) -> String {
-    match ws.workspace.person(address) {
-        Some(person) if !person.name.trim().is_empty() => person.name.clone(),
-        _ => address.to_string(),
+/// What the person `named`, by the id or a mail address, is called: the name, and what tells them from somebody of the same name. One without a name is
+/// called by the address, one who left by the name they had.
+pub(crate) fn person_name(ws: &Ws, named: &str) -> String {
+    let Some(person) = ws.workspace.person(named) else {
+        return ws.workspace.access.left_person(named).unwrap_or(named).to_string();
+    };
+    let name = person.name.trim();
+    if name.is_empty() {
+        return person.address().unwrap_or_else(|| person.id.clone());
     }
+    let same: Vec<&Person> = ws.workspace.people.iter().filter(|other| other.name.trim().eq_ignore_ascii_case(name)).collect();
+    if same.len() < 2 {
+        return name.to_string();
+    }
+    let has_role_alone = same.iter().filter(|other| other.address().is_none() && other.role == person.role).count() == 1;
+    let beside = match person.address() {
+        Some(address) => address,
+        None if has_role_alone => t(crate::ws_mail::role_words(person.role)),
+        None => (same.iter().take_while(|other| other.id != person.id).count() + 1).to_string(),
+    };
+    format!("{name} ({beside})")
 }
 
 const MONTHS: [&str; 12] = [
@@ -488,17 +503,17 @@ pub(crate) fn role_refused(ws: &Ws, person: &Person, to: Role) -> Option<Words> 
     if !may_name(ws, person.role, to) {
         return not_allowed();
     }
-    ws.workspace.check_role(&person.address(), to).err()
+    ws.workspace.check_role(&person.id, to).err()
 }
 
 /// Why the actor may not remove the person: the button is off and says it.
-pub(crate) fn removal_refused(ws: &Ws, address: &str) -> Option<Words> {
+pub(crate) fn removal_refused(ws: &Ws, person: &str) -> Option<Words> {
     if !ws.allowed(None).contains(&GroupAction::SetMemberRole) {
         return Some(Words::new("azworkspace-groups-not-allowed"));
     }
     let actor = ws.actor();
     let c = GroupCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
-    ws.workspace.check_removal(&c, address).err()
+    ws.workspace.check_removal(&c, person).err()
 }
 
 /// What the buttons of the people sections do. A change that takes access away is asked about first.
@@ -515,11 +530,11 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
     let today = ws.today();
     match act {
         PeopleAct::Refresh => {}
-        PeopleAct::OpenPerson(address) => {
-            ws.groups_ui.person = Some(address.clone());
+        PeopleAct::OpenPerson(person) => {
+            ws.groups_ui.person = Some(person.clone());
             ws.groups_ui.role_ask = None;
             if ws.phone {
-                ws.sheet = Sheet::Groups(GroupSheet::Person { address });
+                ws.sheet = Sheet::Groups(GroupSheet::Person { person });
             }
         }
         PeopleAct::AskRole { person, role } => {
@@ -534,10 +549,10 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
         }
         PeopleAct::CancelRole => ws.groups_ui.role_ask = None,
         PeopleAct::ConfirmRole => {
-            if let Some((address, role)) = ws.groups_ui.role_ask.take() {
-                match ws.workspace.person(&address).map(|p| may_name(ws, p.role, role)) {
+            if let Some((person, role)) = ws.groups_ui.role_ask.take() {
+                match ws.workspace.person(&person).map(|p| may_name(ws, p.role, role)) {
                     Some(true) => {
-                        let result = ws.workspace.set_role(&address, role).map(|()| Vec::new());
+                        let result = ws.workspace.set_role(&person, role).map(|()| Vec::new());
                         worked(ws, result, out);
                     }
                     Some(false) => ws.notice = Some(Words::new("azworkspace-groups-not-allowed")),
@@ -545,12 +560,12 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 }
             }
         }
-        PeopleAct::IsMe(address) => {
-            let may = ws.workspace.person(&address).is_some_and(|person| crate::ws_people::may_be_me(ws, person));
-            let result = if may { ws.workspace.maker_is(&address) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
+        PeopleAct::IsMe(person) => {
+            let may = ws.workspace.person(&person).is_some_and(|entry| crate::ws_people::may_be_me(ws, entry));
+            let result = if may { ws.workspace.maker_is(&person) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
             if worked(ws, result.map(|()| Vec::new()), out) {
-                ws.workspace.access.note(azul_appkit::update::unix_now(), &actor, &address, azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
-                ws.groups_ui.person = Some(address);
+                ws.workspace.access.note(azul_appkit::update::unix_now(), &actor, &person, azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
+                ws.groups_ui.person = Some(person);
             }
         }
         PeopleAct::NotMe => {
@@ -563,7 +578,7 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 ws.workspace.not_me(&account)
             };
             let entry = result.as_ref().ok().cloned();
-            if worked(ws, result.map(|_address| Vec::new()), out) {
+            if worked(ws, result.map(|_person| Vec::new()), out) {
                 let person = entry.as_deref().unwrap_or_default();
                 ws.workspace.access.note(azul_appkit::update::unix_now(), &actor, person, azworkspace_core::access::audit::Act::LostAccount, None, Vec::new(), None);
                 // the page shows the entry: its role, its groups and what it still holds
@@ -603,7 +618,7 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             }
             out.push(Effect::Save);
         }
-        PeopleAct::PickPerson(address) => pick_person(ws, &address, today),
+        PeopleAct::PickPerson(person) => pick_person(ws, &person, today),
         PeopleAct::ChangeMember { group, person } => {
             open_sheet(ws, GroupSheet::Add { group });
             pick_person(ws, &person, today);
@@ -687,22 +702,22 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 Err(words) => ws.notice = Some(words),
             }
         }
-        PeopleAct::Offboard(address) => crate::ws_access::reduce(ws, crate::ws_access::AccessAct::Remove(address), out),
+        PeopleAct::Offboard(person) => crate::ws_access::reduce(ws, crate::ws_access::AccessAct::Remove(person), out),
     }
 }
 
 /// A person is picked in the add sheet. One who is in the group already shows their role and
 /// end day, to be changed.
-fn pick_person(ws: &mut Ws, address: &str, today: u32) {
+fn pick_person(ws: &mut Ws, person: &str, today: u32) {
     let group = match &ws.sheet {
         Sheet::Groups(GroupSheet::Add { group }) => Some(group.clone()),
         _ => None,
     };
-    if let Some(m) = group.and_then(|g| ws.workspace.groups.membership(&g, address).cloned()) {
+    if let Some(m) = group.and_then(|g| ws.workspace.groups.membership(&g, person).cloned()) {
         ws.groups_ui.role = Some(m.role);
         ws.groups_ui.until = m.expires_on.map(|end| end.saturating_sub(today));
     }
-    ws.groups_ui.pick = Some(address.to_string());
+    ws.groups_ui.pick = Some(person.to_string());
 }
 
 /// "Make the group" or "Rename" of the name sheet.

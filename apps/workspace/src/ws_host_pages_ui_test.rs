@@ -151,7 +151,7 @@ fn with_no_pages_vm_the_card_says_to_add_one() {
 fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
     let _words = crate::l10n::in_english();
     let mut m = manager(0);
-    m.ws.groups_ui.actor = m.ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    m.ws.groups_ui.actor = m.ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "clara")).map(|p| p.id.clone());
     assert!(m.ws.groups_ui.actor.is_some());
     let card = page_card(&m.ws, &app(), &id_of(&m, "Company site"));
     assert!(has_id(&card, "workspace-page-not-allowed"));

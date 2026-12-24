@@ -174,7 +174,7 @@ fn a_build_without_the_library_says_so_on_the_page() {
 fn a_member_sees_the_stores_and_the_names_but_no_button_that_changes_or_shows_anything() {
     let _words = crate::l10n::in_english();
     let (mut m, _fake) = manager(true);
-    let ben = m.ws.workspace.people.iter().find(|p| p.local_part == "ben").map(azworkspace_core::admin_model::Person::address).expect("a member");
+    let ben = m.ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone()).expect("a member");
     m.ws.groups_ui.actor = Some(ben);
     let dom = page(&m, &app());
     assert_ids(

@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, Mailbox, Page, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Goal, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
@@ -516,7 +516,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-ob-first-empty"));
         return;
     }
-    let made = ws.workspace.people.iter().find(|p| p.local_part == local && p.domain == domain).map(|p| p.mailbox == Mailbox::Yes);
+    let made = ws.workspace.person(&format!("{local}@{domain}")).map(Person::has_mailbox);
     match made {
         Some(true) => {
             ws.workspace.onboarding.next();
@@ -524,13 +524,21 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Some(false) => {}
-        None => match add_whose(ws, Whose::Mine, "", &local, &domain) {
-            Ok(added) => ws.notice = added.notes.into_iter().next(),
-            Err(words) => {
-                ws.notice = Some(words);
-                return;
+        None => {
+            // whoever sets the workspace up and is in the list without mail gets the address: nobody is there twice
+            let mine = ws.workspace.person(&ws.actor()).filter(|person| person.mail.is_none()).map(|person| person.id.clone());
+            let added = match mine {
+                Some(person) => ws.workspace.give_mail(&person, &local, domain.as_str(), &ws.limits).map(|()| None),
+                None => add_whose(ws, Whose::Mine, "", &local, &domain).map(|added| added.notes.into_iter().next()),
+            };
+            match added {
+                Ok(note) => ws.notice = note,
+                Err(words) => {
+                    ws.notice = Some(words);
+                    return;
+                }
             }
-        },
+        }
     }
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
@@ -541,8 +549,8 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// that it is theirs. `unless` is what the form says before anything was picked.
 fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: &str) -> Outcome<Added> {
     match crate::ws_people::whose(ws, unless) {
-        Whose::Mine => ws.workspace.add_maker(name, local, domain, &ws.limits),
-        Whose::SomebodyElse => ws.workspace.add_person(name, local, domain, Role::Member, &ws.limits),
+        Whose::Mine => ws.workspace.add_maker_with_mail(name, local, domain, &ws.limits),
+        Whose::SomebodyElse => ws.workspace.add_person_with_mail(name, local, domain, Role::Member, &ws.limits),
     }
 }
 
@@ -1257,9 +1265,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::MakeMailbox(address) => {
-            let person = ws.workspace.people.iter().find(|p| p.address() == address).map(|p| (p.domain.clone(), p.local_part.clone()));
-            if let Some((domain, local)) = person {
-                make_mailbox(ws, &domain, &local, None, &mut out);
+            if let Some((local, domain)) = address.split_once('@').filter(|_| ws.workspace.person(&address).is_some()) {
+                make_mailbox(ws, domain, local, None, &mut out);
             }
         }
         Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),

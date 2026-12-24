@@ -9,7 +9,7 @@ fn model() -> Workspace {
 
 fn stage(model: &Workspace) -> Stage {
     let owner = model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).unwrap();
-    Stage::new(&owner.address())
+    Stage::new(&owner.id)
 }
 
 fn job(cmds: &[Cmd]) -> Option<Job> {

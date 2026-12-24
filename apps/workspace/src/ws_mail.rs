@@ -97,7 +97,7 @@ fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         MailState::SettingUp => children.push(steps(m, app)),
         MailState::Works | MailState::Trouble => {}
     }
-    let boxes = ws.workspace.people.iter().filter(|person| person.mailbox == Mailbox::Yes).count();
+    let boxes = ws.workspace.people.iter().filter(|person| person.has_mailbox()).count();
     let to_look_at = lines.iter().filter(|line| line.place.is_of_mail() && line.level != Level::Ok).count();
     children.extend(ways(ws, app, lines, Section::Mail, |view| match view {
         View::Mailboxes => Fact::Text(boxes.to_string()),
@@ -112,24 +112,25 @@ fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
     let mut children = vec![status_card(m, app, lines, None)];
-    if ws.workspace.people.is_empty() {
+    let with_address: Vec<_> = ws.workspace.people.iter().filter_map(|person| Some((person, person.mail.as_ref()?, person.address()?))).collect();
+    if with_address.is_empty() {
         children.push(muted(&t("azworkspace-people-none")));
     }
-    for person in &ws.workspace.people {
-        let (level, words) = match &person.mailbox {
+    for (person, mail, address) in with_address {
+        let (level, words) = match &mail.mailbox {
             Mailbox::Yes => (Level::Ok, t("azworkspace-mailbox-yes")),
             Mailbox::No => (Level::Warn, t("azworkspace-mailbox-no")),
             Mailbox::Failed(why) => (Level::Warn, ws_look::say(why)),
         };
-        let id = format!("workspace-person-{}", person.address());
+        let id = format!("workspace-person-{}", person.id);
         // a mailbox that is not made is made with one press; one that is made can get a new password
-        let (label, kind, act) = if person.mailbox == Mailbox::Yes {
-            ("azworkspace-mailbox-new-password", "password", Act::Password(crate::ws_password::PasswordAct::Ask(person.address())))
+        let (label, kind, act) = if person.has_mailbox() {
+            ("azworkspace-mailbox-new-password", "password", Act::Password(crate::ws_password::PasswordAct::Ask(address.clone())))
         } else {
-            ("azworkspace-mailbox-make", "make", Act::MakeMailbox(person.address()))
+            ("azworkspace-mailbox-make", "make", Act::MakeMailbox(address.clone()))
         };
         let end = vec![button(app, label, &format!("{id}-{kind}"), act)];
-        children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), end));
+        children.push(line_row(&id, level, &person.name, &format!("{address} - {} - {words}", t(role_words(person.role))), end));
     }
     let domains = &ws.workspace.domains;
     let mut add = vec![heading(&t("azworkspace-person-add-title"))];

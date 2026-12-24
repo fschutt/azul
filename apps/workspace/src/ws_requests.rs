@@ -379,10 +379,10 @@ fn note_page(model: &mut Workspace, f: &Facts<'_>, did: &Did, cmds: &mut Vec<Cmd
 /// that name it stays with nobody, and People asks whose it is.
 fn note_sender(model: &mut Workspace, key: &str, name: &str) -> bool {
     let folded = |name: &str| name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let mut same = model.people.iter().filter(|person| folded(&person.name) == folded(name)).map(azworkspace_core::admin_model::Person::address);
-    let (Some(address), None) = (same.next(), same.next()) else { return false };
+    let mut same = model.people.iter().filter(|person| folded(&person.name) == folded(name)).map(|person| person.id.clone());
+    let (Some(person), None) = (same.next(), same.next()) else { return false };
     let before = model.access.holdings.len();
-    model.access.hold(&Place::Pages, Ref::new(RefKind::PageSender, key, name), &address);
+    model.access.hold(&Place::Pages, Ref::new(RefKind::PageSender, key, name), &person);
     model.access.holdings.len() != before
 }
 

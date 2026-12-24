@@ -44,7 +44,7 @@ fn window(refuse: Option<&'static str>) -> (Ws, Arc<Told>, String) {
     ws.drafts.drive.bucket = "d-team".to_string();
     ws.drafts.drive.key = MADE_UP_KEY.to_string();
     let _saved = ws_actions::reduce(&mut ws, act(DriveAct::Save));
-    let anna = ws.workspace.people.first().map(admin_model::Person::address).expect("a person");
+    let anna = ws.workspace.people.first().and_then(admin_model::Person::address).expect("a person");
     (ws, told, anna)
 }
 
@@ -73,7 +73,7 @@ fn a_drive_that_cannot_be_opened_says_why_and_a_member_may_not_start() {
     assert_eq!(notice(&ws), Some("azworkspace-back-sign-in"));
     let (mut ws, told, anna) = window(None);
     press(&mut ws, act(DriveAct::AskBack(anna)));
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "ben").map(admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
     assert!(ws_actions::reduce(&mut ws, act(DriveAct::BringBack)).is_empty());
     assert_eq!(notice(&ws), Some("azworkspace-drive-not-allowed"));
     assert!(told.asks.lock().expect("the asks").is_empty());

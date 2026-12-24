@@ -77,7 +77,7 @@ pub(crate) enum AccessAct {
     PickDevice(String),
     SaveOwner,
     /// One device of a person is lost (after the question).
-    Lost { address: String, device: String },
+    Lost { person: String, device: String },
     /// The successor gets a new password for a kept mailbox.
     NewPassword(String),
     /// "Release" was pressed: what it means is said first.
@@ -288,12 +288,12 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
     })
 }
 
-/// The addresses by the ids of the accounts, of the people who left too: a place that answers later still says what is theirs.
+/// The ids of the people by the ids of their accounts, of those who left too: a place that answers later still says what is theirs.
 fn accounts(lists: &Workspace) -> std::collections::BTreeMap<String, String> {
-    let left = lists.access.left_accounts.iter().map(|one| (one.account.clone(), one.address.clone()));
+    let left = lists.access.left_accounts.iter().map(|one| (one.account.clone(), one.person.clone()));
     // whoever made the workspace may stand in no list
     let maker = lists.maker.iter().map(|account| (account.clone(), lists.known_as(account)));
-    left.chain(maker).chain(lists.people.iter().filter_map(|person| Some((person.account.clone()?, person.address())))).collect()
+    left.chain(maker).chain(lists.people.iter().filter_map(|person| Some((person.account.clone()?, person.id.clone())))).collect()
 }
 
 /// Every place of the workspace.
@@ -406,7 +406,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             let book = &ws.workspace.access;
             if let (Ok(found), false) = (&seen, book.gone.is_empty() && book.kept.is_empty()) {
                 let (today, lists) = (sure_day(ws), ws.workspace.clone());
-                back = ws.workspace.access.recheck(&|person, at| wanted(&lists, &lists.access, person, at, today), &|person| lists.person(person).is_some(), &place, found, now);
+                back = ws.workspace.access.recheck(&|who, at| lists.person_who(who).is_some_and(|person| wanted(&lists, &lists.access, &person.id, at, today)), &|who| lists.person_who(who).is_some(), &place, found, now);
             }
             ws.access_ui.looks.insert(place, seen);
             if back {
@@ -549,7 +549,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
     let (actor, today, day, now) = (ws.actor(), ws.today(), sure_day(ws), ws.clock());
     match act {
         AccessAct::Look => look(ws, true, out),
-        AccessAct::Successor(address) => ws.access_ui.successor = Some(address),
+        AccessAct::Successor(person) => ws.access_ui.successor = Some(person),
         AccessAct::Choose { items, stay } => {
             for item in items {
                 ws.access_ui.choice.spare.retain(|s| !s.same(&item));
@@ -574,11 +574,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
         }
         AccessAct::AskRelease(address) => ws.access_ui.release = address,
         AccessAct::Remove(_) if ws.access_ui.looking > 0 => ws.notice = Some(Words::new("azworkspace-access-wait")),
-        AccessAct::Remove(address) => {
-            let name = person_name(ws, &address);
-            let removal = Removal { address, successor: ws.access_ui.successor.clone(), choice: ws.access_ui.choice.clone() };
+        AccessAct::Remove(person) => {
+            let name = person_name(ws, &person);
+            let removal = Removal { person, successor: ws.access_ui.successor.clone(), choice: ws.access_ui.choice.clone() };
             let places = all_places(ws);
-            let plan = plan_removal(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, &places, &removal.address, &removal.choice, now);
+            let plan = plan_removal(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, &places, &removal.person, &removal.choice, now);
             if plan.is_ok_and(|p| undecided(ws, &p)) {
                 ws.notice = Some(Words::new("azworkspace-access-foreign-decide"));
                 return;
@@ -632,19 +632,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 Err(words) => ws.notice = Some(words),
             }
         }
-        AccessAct::Lost { address, device } => {
+        AccessAct::Lost { person, device } => {
             if ws.access_ui.looking > 0 {
                 ws.notice = Some(Words::new("azworkspace-access-wait"));
                 return;
             }
             let places = all_places(ws);
             let sites = Sites { looks: &ws.access_ui.looks, places: &places, choice: &ws.access_ui.choice };
-            if undecided(ws, &plan_lost(&ws.workspace, &address, &device, sites)) {
+            if undecided(ws, &plan_lost(&ws.workspace, &person, &device, sites)) {
                 ws.notice = Some(Words::new("azworkspace-access-keys-decide"));
                 return;
             }
             let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
-            match ws.workspace.lose_device_at(&c, &address, &device, sites, now) {
+            match ws.workspace.lose_device_at(&c, &person, &device, sites, now) {
                 Ok(job) => {
                     ws.sheet = job.map_or(Sheet::None, |job| Sheet::Groups(GroupSheet::Access { job }));
                     write(ws, out);

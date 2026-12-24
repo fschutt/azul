@@ -210,18 +210,19 @@ pub(crate) fn lines(workspace: &Workspace, updates_ready: usize) -> Vec<Line> {
         domain_lines(domain, &mut out);
     }
     for person in &workspace.people {
-        match &person.mailbox {
+        let (Some(mail), Some(address)) = (&person.mail, person.address()) else { continue };
+        match &mail.mailbox {
             Mailbox::Yes => {}
             Mailbox::No => out.push(Line {
-                id: format!("person:{}", person.address()),
+                id: format!("person:{}", person.id),
                 level: Level::Warn,
                 source: person.name.clone(),
-                words: Words::new("azworkspace-line-mailbox-open").arg("address", person.address()),
+                words: Words::new("azworkspace-line-mailbox-open").arg("address", address),
                 fix: None,
                 place: Place::Mail,
             }),
             Mailbox::Failed(words) => out.push(Line {
-                id: format!("person:{}", person.address()),
+                id: format!("person:{}", person.id),
                 level: Level::Warn,
                 source: person.name.clone(),
                 words: words.clone(),
@@ -370,7 +371,7 @@ pub(crate) fn setup_steps(workspace: &Workspace) -> Vec<SetupStep> {
     // looked at, and no complaint about the certificate
     let certificate = names
         && server.is_some_and(|s| s.checked_at > 0 && !s.checks.iter().any(|c| c.id == "certificate" && c.level != Level::Ok));
-    let address = workspace.people.iter().any(|p| p.mailbox == Mailbox::Yes);
+    let address = workspace.people.iter().any(azworkspace_core::admin_model::Person::has_mailbox);
     let flags = [installed, names, certificate, address];
     let mut next_found = false;
     let keys = [

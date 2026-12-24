@@ -18,7 +18,7 @@ use azul::{
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     access::mail::{Ended, GONE, UNSURE},
-    admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::Endpoints,
@@ -493,6 +493,11 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
 pub(crate) fn fix_job(ws: &Ws, server: &str, fix: Fix) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
     Some(WsJob::ServerFix { server: server.to_string(), fix, target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
+}
+
+/// The mail of the person whose address is `local@domain`.
+fn mail_at<'a>(ws: &'a mut Ws, local: &str, domain: &str) -> Option<&'a mut PersonMail> {
+    ws.workspace.people.iter_mut().filter_map(|person| person.mail.as_mut()).find(|mail| mail.local_part == local && mail.is_at(domain))
 }
 
 /// The job that makes the mailbox of `local@domain` on `server`.
@@ -1009,7 +1014,6 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             ws.password_runs = false;
             let address = format!("{local}@{domain}");
             let mut next = Next::save();
-            let theirs = |p: &&mut azworkspace_core::admin_model::Person| p.local_part == local && p.domain == domain;
             let log = if ended.is_some() { "azworkspace-password-made-log" } else { "azworkspace-mailbox-made-log" };
             let made = match result {
                 Ok(Some(secret)) => {
@@ -1028,9 +1032,9 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
                 Ok(None) => Mailbox::Failed(Words::new("azworkspace-mailbox-no-password").arg("address", &address)),
                 Err(words) => {
-                    if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
+                    if let Some(mail) = mail_at(ws, &local, &domain) {
                         // a mailbox that is there stays made, whatever kept it from a new password
-                        person.mailbox = match &person.mailbox {
+                        mail.mailbox = match &mail.mailbox {
                             _ if words.key == GONE => Mailbox::No,
                             Mailbox::Yes => Mailbox::Yes,
                             _ => Mailbox::Failed(words.clone()),
@@ -1052,8 +1056,8 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             if made_now {
                 crate::ws_access::mailbox_made(ws, &address);
             }
-            if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
-                person.mailbox = made;
+            if let Some(mail) = mail_at(ws, &local, &domain) {
+                mail.mailbox = made;
             }
             if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
                 ws.workspace.onboarding.next();

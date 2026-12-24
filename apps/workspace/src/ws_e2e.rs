@@ -760,7 +760,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
     }
     press(ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     if name == "mail-sync" {
-        let anna = ws.workspace.people.first().map(|p| p.address()).unwrap_or_default();
+        let anna = ws.workspace.people.first().and_then(azworkspace_core::admin_model::Person::address).unwrap_or_default();
         press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_files::Backlog::Copy)));
         ws.notice = None;
     }
@@ -996,8 +996,8 @@ fn trouble(ws: &mut Ws) {
         ];
     }
     add_case(ws, CASE_NO_TEMPLATE, 3);
-    if let Some(person) = ws.workspace.people.last_mut() {
-        person.mailbox = Mailbox::No;
+    if let Some(mail) = ws.workspace.people.last_mut().and_then(|person| person.mail.as_mut()) {
+        mail.mailbox = Mailbox::No;
     }
     ws.updates_ready = 1;
 }

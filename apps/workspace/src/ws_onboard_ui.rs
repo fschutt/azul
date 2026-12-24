@@ -328,7 +328,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
 /// shown once when the mailbox was made.
 fn sign_in(ws: &Ws, domain: &str) -> Vec<Dom> {
     let first = &ws.workspace.onboarding.first_address;
-    if first.is_empty() || !ws.workspace.people.iter().any(|p| p.local_part == *first && p.mailbox == azworkspace_core::admin_model::Mailbox::Yes) {
+    if first.is_empty() || !ws.workspace.person(&format!("{first}@{domain}")).is_some_and(azworkspace_core::admin_model::Person::has_mailbox) {
         return Vec::new();
     }
     let host = azworkspace_core::dns_records::mail_host(domain);

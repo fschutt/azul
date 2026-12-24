@@ -98,8 +98,8 @@ fn unowned(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if owners.is_empty() {
         rows.push(primary(app, "azworkspace-own-yes", "workspace-own-yes", Act::Own(None)));
     }
-    for (at, address) in owners.into_iter().enumerate() {
-        rows.push(crate::ws_look::button_text(app, &t_args("azworkspace-own-yes-as", &[("address", Arg::from(address.as_str()))]), &format!("workspace-own-yes-{at}"), Act::Own(Some(address))));
+    for (at, person) in owners.into_iter().enumerate() {
+        rows.push(crate::ws_look::button_text(app, &t_args("azworkspace-own-yes-as", &[("address", Arg::from(crate::ws_groups::person_name(ws, &person)))]), &format!("workspace-own-yes-{at}"), Act::Own(Some(person))));
     }
     rows.push(button(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)));
     if let Some(words) = &ws.notice {

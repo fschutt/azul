@@ -46,7 +46,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             let site = ws.site_ui.shown(&ws.workspace).map(|site| site.host).unwrap_or_default();
             ("azworkspace-ask-outside-title", Words::new("azworkspace-ask-outside").arg("site", site), "azworkspace-outside-off")
         }
-        Act::People(PeopleAct::IsMe(address)) => ("azworkspace-ask-is-me-title", Words::new("azworkspace-ask-is-me").arg("name", crate::ws_groups::person_name(ws, address)), "azworkspace-people-is-me"),
+        Act::People(PeopleAct::IsMe(person)) => ("azworkspace-ask-is-me-title", Words::new("azworkspace-ask-is-me").arg("name", crate::ws_groups::person_name(ws, person)), "azworkspace-people-is-me"),
         Act::People(PeopleAct::NotMe) => ("azworkspace-ask-not-me-title", Words::new("azworkspace-ask-not-me").arg("name", crate::ws_groups::person_name(ws, &ws.actor())), "azworkspace-people-not-me"),
         Act::Team(TeamAct::StartAnew) => ("azworkspace-ask-team-title", Words::new("azworkspace-ask-team"), "azworkspace-ask-team-go"),
         Act::Zone(crate::ws_zone::ZoneAct::RemoveToken) => ("azworkspace-ask-zone-token-title", Words::new("azworkspace-ask-zone-token"), "azworkspace-zone-remove"),

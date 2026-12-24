@@ -213,7 +213,7 @@ fn a_page_that_came_from_a_file_asks_for_no_source() {
 fn a_member_who_may_not_change_the_pages_gets_no_sheet() {
     let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "clara")).map(|p| p.id.clone());
     go(&mut ws, ConnectAct::Open { page });
     assert!(!matches!(ws.sheet, Sheet::PageConnect(_)));
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pages-not-allowed"));
@@ -974,7 +974,7 @@ fn domain_connect_start_refuses_unonboarded_template_ipv6_and_three_servers() {
         other => panic!("expected network target, got {other:?}"),
     };
     let extra = ws.workspace.pages_vm_servers().iter().find(|s| !ws.workspace.network(&net_id).unwrap().members.contains(&s.id)).unwrap().id.clone();
-    let actor = ws.workspace.people.iter().find(|p| p.role == azworkspace_core::admin_model::Role::Owner).map(azworkspace_core::admin_model::Person::address).unwrap();
+    let actor = ws.workspace.people.iter().find(|p| p.role == azworkspace_core::admin_model::Role::Owner).map(|p| p.id.clone()).unwrap();
     let c = azworkspace_core::pages::PagesCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
     ws.workspace.set_network_member(&c, &net_id, &extra, true).unwrap();
     go(&mut ws, ConnectAct::Start);

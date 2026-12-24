@@ -85,10 +85,13 @@ fn an_install_that_stopped_is_a_red_line_with_its_reason() {
 #[test]
 fn a_person_without_a_mailbox_and_updates_waiting_are_lines_of_their_own() {
     let mut ws = sample();
-    ws.people[1].mailbox = Mailbox::No;
+    ws.people[1].mail.as_mut().expect("mail").mailbox = Mailbox::No;
     let found = lines(&ws, 3);
     assert_eq!(found.len(), 2);
     assert!(found.iter().any(|l| l.place == Place::Mail));
+    // whoever has no mail here lacks no mailbox
+    ws.people[1].mail = None;
+    assert_eq!(lines(&ws, 3).len(), 1);
     let updates = found.iter().find(|l| l.place == Place::Updates).expect("the updates line");
     assert_eq!(updates.words.get("count"), Some("3"));
 }

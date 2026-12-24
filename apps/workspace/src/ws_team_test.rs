@@ -75,19 +75,25 @@ fn anna(desk: &Desk, folder: &TempDir) -> Ws {
     ws.drafts.team_folder = folder.path().display().to_string();
     act(&mut ws, TeamAct::Share);
     assert_eq!((ws.team.problem.clone(), &ws.sheet), (None, &Sheet::None));
-    assert_eq!((ws.actor(), ws.actor_role()), ("anna@example.org".to_string(), Some(Role::Owner)));
+    assert_eq!((ws.actor(), ws.actor_role()), (id(&ws, "anna"), Some(Role::Owner)));
     ws
+}
+
+/// The id of the person whose address begins with `local`.
+fn id(ws: &Ws, local: &str) -> String {
+    ws.workspace.key_of(&format!("{local}@example.org"))
 }
 
 /// Ben joins with a code of Anna's, and she lets him in.
 fn ben(desk: &Desk, folder: &TempDir, anna: &mut Ws) -> Ws {
-    joins(desk, folder, anna, "ben@example.org")
+    let ben = id(anna, "ben");
+    joins(desk, folder, anna, &ben)
 }
 
 fn joins(desk: &Desk, folder: &TempDir, anna: &mut Ws, who: &str) -> Ws {
     act(anna, TeamAct::Invite(who.to_string()));
-    let (address, code) = anna.team.code.clone().unwrap();
-    assert_eq!((address.as_str(), &anna.sheet), (who, &Sheet::Team(TeamSheet::Code)));
+    let (person, code) = anna.team.code.clone().unwrap();
+    assert_eq!((person.as_str(), &anna.sheet), (who, &Sheet::Team(TeamSheet::Code)));
     let mut ws = desk.start();
     press(&mut ws, Act::Login(LoginAct::Create));
     act(&mut ws, TeamAct::OpenJoin);
@@ -100,8 +106,8 @@ fn joins(desk: &Desk, folder: &TempDir, anna: &mut Ws, who: &str) -> Ws {
     assert!(ws.is_stranger() && ws.workspace.servers.is_empty(), "nobody let him in yet");
     look(anna);
     let one = anna.team.arrivals.first().cloned().unwrap();
-    assert_eq!((one.address.as_str(), Some(&one.member)), (who, ws.team.file.as_ref().map(|file| &file.member)));
-    act(anna, TeamAct::LetIn { address: one.address, member: one.member });
+    assert_eq!((one.person.as_str(), Some(&one.member)), (who, ws.team.file.as_ref().map(|file| &file.member)));
+    act(anna, TeamAct::LetIn { address: one.person, member: one.member });
     look(&mut ws);
     look(&mut ws);
     assert_eq!((ws.actor(), ws.actor_role(), ws.is_stranger()), (who.to_string(), Some(Role::Member), false));
@@ -131,7 +137,7 @@ fn a_second_person_comes_in_and_both_see_what_the_other_changes() {
     // both keep it over a restart
     at_ben.save(&ben);
     let again = at_ben.start();
-    assert_eq!((again.actor(), again.workspace.servers.len()), ("ben@example.org".to_string(), 1));
+    assert_eq!((again.actor(), again.workspace.servers.len()), (id(&anna, "ben"), 1));
     // new things of two computers have other names
     let new = || NewServer { name: "db".to_string(), host: "192.0.2.9".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Runner] };
     let ids = [&mut anna, &mut ben].map(|ws| ws.workspace.add_server(new(), &Limits::default()).unwrap().id);
@@ -155,16 +161,17 @@ fn a_member_gives_himself_nothing() {
     assert_eq!((ben.workspace.people[1].role, ben.workspace.servers[0].host.as_str()), (Role::Member, "192.0.2.1"), "it goes back");
     // past every check of the window
     let file = ben.team.file.clone().unwrap();
-    let mut value = file.state.entry(Kind::Person, "ben@example.org").unwrap().value.clone();
+    let him = id(&anna, "ben");
+    let mut value = file.state.entry(Kind::Person, &him).unwrap().value.clone();
     value["role"] = "Owner".into();
-    let change = Change { kind: Kind::Person, id: "ben@example.org".to_string(), value: Some(value) };
+    let change = Change { kind: Kind::Person, id: him.clone(), value: Some(value) };
     let space = ben.team.service.clone().unwrap().space(team::SPACE, false).unwrap();
     for line in team::lines(&[change]).unwrap() {
         space.log(team::LOG).unwrap().append(&line).unwrap();
     }
     look(&mut anna);
     let file = anna.team.file.as_ref().unwrap();
-    assert_eq!(file.state.person_of(&ben.team.file.as_ref().unwrap().member), Some(("ben@example.org".to_string(), Role::Member)));
+    assert_eq!(file.state.person_of(&ben.team.file.as_ref().unwrap().member), Some((him, Role::Member)));
     assert_eq!(anna.workspace.people[1].role, Role::Member);
     assert!(!file.state.refused.is_empty());
 }
@@ -245,7 +252,7 @@ fn a_second_computer_of_the_same_person() {
     ws.drafts.team_folder = folder.path().display().to_string();
     ws.drafts.team_code = code.to_string();
     act(&mut ws, TeamAct::Join);
-    assert_eq!((ws.actor(), ws.actor_role(), ws.workspace.servers.len()), ("anna@example.org".to_string(), Some(Role::Owner), 1));
+    assert_eq!((ws.actor(), ws.actor_role(), ws.workspace.servers.len()), (id(&anna, "anna"), Some(Role::Owner), 1));
     look(&mut anna);
     let other = anna.team.computers.iter().find(|computer| !computer.own).unwrap().id.clone();
     assert_eq!(anna.team.computers.len(), 2);
@@ -410,11 +417,11 @@ fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
 /// Dora is in the account and has a role in the space, and nobody wrote her into the list.
 fn dora(desk: &Desk, anna: &Ws, role: azlin_space_kit::Role) -> (Service, Arrival) {
     let service = anna.team.service.clone().unwrap();
-    let code = service.invite_member("dora@example.org").unwrap();
+    let code = service.invite_member("person-90").unwrap();
     let place = anna.team.file.as_ref().unwrap().place.clone();
     let job = Job { call: Call::Join { code, account: "dora-key".to_string() }, place, file: None, send: Vec::new(), service: None, keyring: desk.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1 };
     let found = crate::ws_team_work::run(job).result.unwrap();
-    let her = Arrival { address: "dora@example.org".to_string(), member: found.file.member.clone() };
+    let her = Arrival { person: "person-90".to_string(), member: found.file.member.clone() };
     if role == azlin_space_kit::Role::Manager {
         service.set_rank(&her.member, azlin_space_kit::Rank::Administrator).unwrap();
     }
@@ -444,7 +451,7 @@ fn whoever_makes_the_list_unreadable_is_taken_out() {
     let mut anna = anna(&at_anna, &folder);
     let ben = ben(&at_ben, &folder, &mut anna);
     holds_up(ben.team.service.as_ref().unwrap(), &folder, &mut anna);
-    assert!(matches!(&anna.team.door, Door::Damaged { by: Some(one), .. } if one.address == "ben@example.org"), "{:?}", anna.team.door);
+    assert!(matches!(&anna.team.door, Door::Damaged { by: Some(one), .. } if one.person == id(&anna, "ben")), "{:?}", anna.team.door);
     assert!(anna.team.door.may_stay_shut() && anna.team.strangers.is_empty(), "she can share hers anew, and he is a person of the list");
     anna.workspace.remove_person("ben@example.org").unwrap();
     look(&mut anna);
@@ -472,9 +479,10 @@ fn an_owner_who_was_put_out_does_not_lose_her_workspace() {
     assert_eq!((&anna.team.door, anna.team.problem.clone()), (&Door::ClosedToOwner, None));
     assert_eq!((anna.is_stranger(), anna.actor_role()), (false, Some(Role::Owner)));
     // He would take the only key with him: he stays, and she is told.
-    anna.workspace.remove_person("ben@example.org").unwrap();
+    let him = id(&anna, "ben");
+    anna.workspace.remove_person(&him).unwrap();
     act(&mut anna, TeamAct::Look);
-    assert_eq!(anna.team.door, Door::OnlyKeyOf("ben@example.org".to_string()));
+    assert_eq!(anna.team.door, Door::OnlyKeyOf(him));
     assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2);
     // So she shares what she has in another place, and it is there after a restart, too. A look that ran meanwhile brings the old list not back.
     let mut out = Vec::new();
@@ -509,7 +517,8 @@ fn an_administrator_does_not_put_the_owner_out() {
     press_one(&mut anna, Act::AddPerson);
     anna.running = 0;
     look(&mut anna);
-    let mut carla = joins(&at_carla, &folder, &mut anna, "carla@example.org");
+    let her = id(&anna, "carla");
+    let mut carla = joins(&at_carla, &folder, &mut anna, &her);
     let ben = ben_the_administrator(&at_ben, &folder, &mut anna);
     let her = anna.team.file.as_ref().unwrap().member.clone();
     ben.team.service.clone().unwrap().space(team::SPACE, false).unwrap().revoke(&her).unwrap();
@@ -537,7 +546,8 @@ fn a_stranger_does_not_put_the_owner_out() {
     press_one(&mut anna, Act::AddPerson);
     anna.running = 0;
     look(&mut anna);
-    let mut carla = joins(&at_carla, &folder, &mut anna, "carla@example.org");
+    let her = id(&anna, "carla");
+    let mut carla = joins(&at_carla, &folder, &mut anna, &her);
     let (dora, her) = dora(&at_dora, &anna, azlin_space_kit::Role::Manager);
     let owner = anna.team.file.as_ref().unwrap().member.clone();
     dora.space(team::SPACE, false).unwrap().revoke(&owner).unwrap();
@@ -621,7 +631,7 @@ fn a_look_without_a_change_writes_nothing() {
     let (at_anna, at_ben, laptop, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), Desk::new("team-laptop"), TempDir::new("team-folder"));
     let mut anna = anna(&at_anna, &folder);
     let mut ben = ben(&at_ben, &folder, &mut anna);
-    anna.workspace.people[1].mailbox = azworkspace_core::admin_model::Mailbox::Yes;
+    anna.workspace.people[1].mail.as_mut().unwrap().mailbox = azworkspace_core::admin_model::Mailbox::Yes;
     act(&mut anna, TeamAct::AddComputer);
     let (_, code) = anna.team.code.clone().unwrap();
     let mut second = laptop.start();
@@ -758,7 +768,7 @@ fn a_list_that_is_not_whole_takes_nobody_out() {
     act(&mut ws, TeamAct::Join);
     assert_eq!((ws.actor_role(), ws.workspace.people.len()), (Some(Role::Owner), 1));
     let count = |ws: &Ws| ws.team.service.clone().unwrap().members().unwrap().len();
-    assert_eq!((count(&ws), ws.team.strangers.clone()), (2, vec![Arrival { address: "ben@example.org".to_string(), member: his.clone() }]));
+    assert_eq!((count(&ws), ws.team.strangers.clone()), (2, vec![Arrival { person: id(&anna, "ben"), member: his.clone() }]));
     look(&mut ws);
     assert_eq!(count(&ws), 2);
     // Her own word takes him out.
@@ -774,7 +784,8 @@ fn an_administrator_whose_line_comes_late_takes_nothing_away() {
     let mut anna = anna(&at_anna, &folder);
     anna.workspace.set_role("ben@example.org", Role::Admin).unwrap();
     look(&mut anna);
-    act(&mut anna, TeamAct::Invite("ben@example.org".to_string()));
+    let ben = id(&anna, "ben");
+    act(&mut anna, TeamAct::Invite(ben));
     let (_, code) = anna.team.code.clone().unwrap();
     let mut ben = at_ben.start();
     press(&mut ben, Act::Login(LoginAct::Create));
@@ -785,7 +796,7 @@ fn an_administrator_whose_line_comes_late_takes_nothing_away() {
     look(&mut anna);
     let (log, last) = list_of(&folder);
     let one = anna.team.arrivals.first().cloned().unwrap();
-    act(&mut anna, TeamAct::LetIn { address: one.address, member: one.member });
+    act(&mut anna, TeamAct::LetIn { address: one.person, member: one.member });
     // the lines that let him in are not there yet
     let aside = TempDir::new("team-late");
     let late: Vec<(PathBuf, PathBuf)> = (last + 1..=list_of(&folder).1).map(|number| line_in(&log, number)).map(|line| (aside.path().join(line.file_name().unwrap()), line)).collect();
@@ -818,7 +829,7 @@ fn a_history_that_does_not_name_him_takes_nothing_from_the_others() {
     look(&mut anna);
     // He has judged as many lines as she has, and they do not name him.
     let mut state = serde_json::to_value(&anna.team.file.as_ref().unwrap().state).unwrap();
-    let him = serde_json::json!(["person", "ben@example.org"]);
+    let him = serde_json::json!(["person", id(&anna, "ben")]);
     let entry = state["entries"].as_array_mut().unwrap().iter_mut().find(|entry| entry[0] == him).unwrap();
     entry[1]["value"].as_object_mut().unwrap().remove("member").unwrap();
     let file = ben.team.file.as_mut().unwrap();
@@ -827,7 +838,7 @@ fn a_history_that_does_not_name_him_takes_nothing_from_the_others() {
     ben.workspace.list_read = file.state.read;
     assert_eq!(ben.workspace.servers.len(), 1);
 
-    anna.workspace.people.iter_mut().find(|person| person.address() == "ben@example.org").unwrap().name = "Ben Example".to_string();
+    anna.workspace.people.iter_mut().find(|person| person.is("ben@example.org")).unwrap().name = "Ben Example".to_string();
     look(&mut anna);
     look(&mut ben);
     assert!(is_told(&ben, OTHER_STATE), "{:?}", ben.team.told);
@@ -910,7 +921,8 @@ fn whoever_joins_brings_no_name_and_no_rules_along() {
     let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
     let mut anna = anna(&at_anna, &folder);
     anna.workspace.set_role("ben@example.org", Role::Admin).unwrap();
-    act(&mut anna, TeamAct::Invite("ben@example.org".to_string()));
+    let ben = id(&anna, "ben");
+    act(&mut anna, TeamAct::Invite(ben));
     let (_, code) = anna.team.code.clone().unwrap();
     let was = team::shared(&anna.workspace);
     let mut ben = at_ben.start();
@@ -924,7 +936,7 @@ fn whoever_joins_brings_no_name_and_no_rules_along() {
     assert_eq!((ben.team.problem.clone(), ben.workspace.name.as_str()), (None, ""));
     look(&mut anna);
     let one = anna.team.arrivals.first().cloned().unwrap();
-    act(&mut anna, TeamAct::LetIn { address: one.address, member: one.member });
+    act(&mut anna, TeamAct::LetIn { address: one.person, member: one.member });
     look(&mut ben);
     look(&mut ben);
     look(&mut anna);

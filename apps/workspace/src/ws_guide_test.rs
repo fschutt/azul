@@ -66,7 +66,7 @@ fn a_database_in_the_list_ends_its_offer() {
     let mut workspace = sample();
     assert!(left(Who::Builder, &Has::of(&window_on(workspace.clone()))).contains(&Step::Database));
     let limits = Limits::default();
-    let owner = workspace.people.first().map(|p| p.address()).unwrap_or_default();
+    let owner = workspace.people.first().map(|p| p.id.clone()).unwrap_or_default();
     let c = azworkspace_core::pages::PagesCtx { actor: &owner, today: 20_833, limits: &limits };
     assert!(workspace.add_database(&c, "shop", "postgres://db.example.net/shop").is_ok());
     assert!(!left(Who::Builder, &Has::of(&window_on(workspace))).contains(&Step::Database));

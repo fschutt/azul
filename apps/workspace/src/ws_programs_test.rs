@@ -17,7 +17,7 @@ const HOST_KEY: &str = "SHA256:c2FtcGxlLWhvc3Qta2V5LW9mLXRoZS1zZXJ2ZXI";
 
 /// A workspace and the world around the screen, for the person who owns it.
 fn world_on(model: Workspace) -> (Workspace, Stage) {
-    let owner = model.people.iter().find(|p| p.role == Role::Owner).map(|p| p.address()).expect("an owner");
+    let owner = model.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).expect("an owner");
     (model, Stage::new(&owner))
 }
 

@@ -1,5 +1,5 @@
 use azworkspace_core::{
-    admin_model::{sample, NewServer, ServerRole, Workspace},
+    admin_model::{sample, Mailbox, NewServer, ServerRole, Workspace},
     limits::Limits,
     zone_net::CheckSource,
 };
@@ -306,7 +306,7 @@ fn a_person_is_added_with_an_address_and_a_mailbox_to_make() {
     ws.drafts.person_local = "carl".to_string();
     let effects = reduce(&mut ws, Act::AddPerson);
     assert!(effects.contains(&Effect::Save));
-    assert_eq!(ws.workspace.people.last().map(|p| p.address()), Some("carl@example.org".to_string()));
+    assert_eq!(ws.workspace.people.last().and_then(|p| p.address()), Some("carl@example.org".to_string()));
     ws.drafts.person_local = "carl".to_string();
     assert!(reduce(&mut ws, Act::AddPerson).is_empty(), "the address is taken");
     assert!(ws.notice.is_some());
@@ -528,8 +528,8 @@ fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_th
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
     assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress, "the page waits for the server");
     work_through(&mut ws, effects);
-    let carla = ws.workspace.people.iter().find(|p| p.address() == "carla@example.org").expect("the person was added");
-    assert_eq!(carla.mailbox, Mailbox::Yes);
+    let carla = ws.workspace.person("carla@example.org").expect("the person was added");
+    assert!(carla.has_mailbox());
     assert_eq!(carla.role, Role::Owner);
     assert_eq!(ws.workspace.onboarding.page, Page::Done);
     assert_eq!(ws.workspace.onboarding.first_address, "carla");
@@ -566,7 +566,7 @@ fn the_first_address_of_a_workspace_that_has_an_owner_adds_a_member() {
     ws.workspace.onboarding.page = Page::FirstAddress;
     ws.drafts.first_address = "carla".to_string();
     reduce(&mut ws, Act::Next);
-    let carla = ws.workspace.people.iter().find(|p| p.address() == "carla@example.org").expect("the person was added");
+    let carla = ws.workspace.person("carla@example.org").expect("the person was added");
     assert_eq!(carla.role, Role::Member);
 }
 
@@ -628,7 +628,7 @@ fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be
     ws.drafts.first_address = "carla".to_string();
     let effects = reduce(&mut ws, Act::Next);
     work_through(&mut ws, effects);
-    let carla = ws.workspace.people.iter().find(|p| p.local_part == "carla").expect("the person was added");
+    let carla = ws.workspace.person("carla@example.org").and_then(|p| p.mail.as_ref()).expect("the person was added");
     assert!(matches!(carla.mailbox, Mailbox::Failed(_)));
     assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
     assert!(ws.notice.is_some());
@@ -648,7 +648,7 @@ fn a_person_added_on_the_mail_page_gets_the_mailbox_at_once_and_a_new_password_i
     let effects = reduce(&mut ws, Act::AddPerson);
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
     work_through(&mut ws, effects);
-    assert!(ws.workspace.people.iter().any(|p| p.local_part == "ben2" && p.mailbox == Mailbox::Yes));
+    assert!(ws.workspace.person("ben2@example.org").is_some_and(|p| p.has_mailbox()));
     ws.sheet = Sheet::None;
     let ask = crate::ws_password::PasswordAct::Ask("anna@example.org".to_string());
     assert!(reduce(&mut ws, Act::Password(ask)).is_empty(), "a question first");

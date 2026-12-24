@@ -158,7 +158,7 @@ fn a_save_before_the_first_look_says_that_the_stores_are_not_read() {
 #[test]
 fn a_member_may_not_change_a_store_or_a_secret_or_see_a_value() {
     let mut b = looked();
-    let ben = b.ws.workspace.people.iter().find(|p| p.local_part == "ben").map(azworkspace_core::admin_model::Person::address).expect("a member");
+    let ben = b.ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone()).expect("a member");
     assert!(b.ws.workspace.may_manage_secrets(&ben).is_err());
     b.ws.groups_ui.actor = Some(ben);
     let before = b.fake.calls().len();

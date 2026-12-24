@@ -135,7 +135,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "pages-limited" => {
             // a member of the workspace: every button is there and dim, and one line says why
             start(ws, 0);
-            ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+            ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.name.starts_with("Clara")).map(|p| p.id.clone());
             ws.pages_ui.page = Some(page(ws, "Company site"));
         }
         "page-detail" => {

@@ -13,7 +13,7 @@ fn window() -> Ws {
 }
 
 fn ben(ws: &Ws) -> Mailbox {
-    ws.workspace.people.iter().find(|p| p.local_part == "ben").expect("ben").mailbox.clone()
+    ws.workspace.person("ben@example.org").and_then(|p| p.mail.as_ref()).expect("ben").mailbox.clone()
 }
 
 fn asked() -> Ws {
@@ -57,13 +57,12 @@ fn the_admin_can_keep_the_app_passwords() {
 #[test]
 fn a_mailbox_that_is_not_on_the_server_can_be_made_again() {
     let mut ws = window();
-    if let Some(p) = ws.workspace.people.iter_mut().find(|p| p.local_part == "ben") {
-        p.local_part = "bella".to_string();
-    }
+    let mail = ws.workspace.people.iter_mut().filter_map(|p| p.mail.as_mut()).find(|mail| mail.local_part == "ben").expect("ben");
+    mail.local_part = "bella".to_string();
     crate::ws_e2e::press(&mut ws, Act::Password(PasswordAct::Ask("bella@example.org".to_string())));
     crate::ws_e2e::press(&mut ws, Act::Password(PasswordAct::Go));
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some(GONE));
-    assert!(ws.workspace.people.iter().any(|p| p.local_part == "bella" && p.mailbox == Mailbox::No));
+    assert!(ws.workspace.person("bella@example.org").is_some_and(|p| !p.may_have_mailbox()));
     crate::ws_e2e::press(&mut ws, Act::MakeMailbox("bella@example.org".to_string()));
     assert!(matches!(&ws.sheet, Sheet::Password { ended: None, .. }), "a new mailbox had nothing to end");
 }
