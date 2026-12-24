@@ -31,15 +31,18 @@ pub mod exchange;
 pub mod file;
 pub mod ground;
 pub mod ids;
+pub mod mention;
 pub mod moving;
 pub mod numbers;
 pub mod project;
 pub mod rank;
 pub mod sheet;
+pub mod sight;
 #[cfg(feature = "space")]
 pub mod space;
 pub mod stamp;
 pub mod task;
+pub mod team;
 
 #[cfg(test)]
 mod fakes_test;

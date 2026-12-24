@@ -55,6 +55,24 @@ fn lock(book: &Mutex<Book>) -> MutexGuard<'_, Book> {
     book.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Writes everything new to the folder of this computer. The book is not locked while a file is written.
+///
+/// # Errors
+///
+/// Something could not be written. It stays open, and the next call tries again.
+pub fn save(book: &Mutex<Book>, shelf: &dyn Shelf) -> Result<(), ShelfTrouble> {
+    loop {
+        let Some(errand) = lock(book).errand() else { return Ok(()) };
+        match errand.run(shelf) {
+            Ok(done) => lock(book).done(done),
+            Err(why) => {
+                lock(book).undone(&errand);
+                return Err(why);
+            }
+        }
+    }
+}
+
 /// Brings a project and the drive to the same state. `at_once`: how many files are read at the same time.
 pub fn exchange(book: &Mutex<Book>, ground: &dyn Ground, shelf: &dyn Shelf, at_once: usize, dice: &mut dyn Dice) -> Exchanged {
     let mut run = Run { book, ground, shelf, at_once: at_once.max(1), read: 0, wrote: 0, unsaved: None };
@@ -78,13 +96,14 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn save(&mut self) {
-        self.unsaved = lock(self.book).save(self.shelf).err();
+        self.unsaved = save(self.book, self.shelf).err();
     }
 
     fn all(&mut self, dice: &mut dyn Dice) -> Result<Ended, Trouble> {
         self.project()?;
         for _ in 0..ROUNDS {
             self.pull()?;
+            lock(self.book).has_all();
             self.save();
             if self.ground.right() == Right::Read {
                 // Whoever only reads has nothing to send.
@@ -196,17 +215,18 @@ impl Run<'_> {
         loop {
             let highest = lock(self.book).highest();
             desk.settle(highest, self.ground, dice)?;
-            let mut book = lock(self.book);
-            let waiting = book.without_number();
+            let waiting = lock(self.book).without_number();
             let before = waiting.len();
             for uid in waiting {
-                match book.give(uid, self.shelf, dice) {
+                // Each number is crossed out on the disk: whoever works in the window gets the book in between.
+                let given = lock(self.book).give(uid, self.shelf, dice);
+                match given {
                     Given::Number(_) => {}
                     Given::NoneLeft => break,
                     Given::NotSaved(why) => return Err(Trouble::Shelf(why)),
                 }
             }
-            let after = book.without_number().len();
+            let after = lock(self.book).without_number().len();
             if after == 0 {
                 return Ok(());
             }
