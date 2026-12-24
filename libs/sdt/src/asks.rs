@@ -313,9 +313,11 @@ pub fn of<R: ReadAt + ?Sized>(file: &SdtFile, source: &R) -> Result<Asks> {
     let mut list = of_meta(&file.meta);
     // The packager asks before it takes such a file; whoever made this one may have used another.
     let mut left = LOOK_BYTES;
-    for entry in file.index.entries.iter().filter(|entry| entry.part == Part::File && secret_name(&entry.path).is_some()) {
+    for entry in file.index.entries.iter().filter(|entry| entry.part == Part::File) {
+        let Some(pattern) = secret_name(&entry.path) else { continue };
         let cost = entry.unpacked.max(LOOK_LEAST);
-        let content = if entry.unpacked > SCAN_BYTES || cost > left {
+        // What a `.env` or a file of `.git/` holds does not change the answer.
+        let content = if !matches!(pattern, "*.pem" | "id_*") || entry.unpacked > SCAN_BYTES || cost > left {
             None
         } else {
             left -= cost;

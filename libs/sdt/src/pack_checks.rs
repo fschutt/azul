@@ -561,8 +561,10 @@ fn is_no_key(bytes: &[u8]) -> bool {
     // without its first line ("openssh-key-v"), and a key of age.
     let words = [KEY_WORDS, PUTTY_WORDS, b"LS0tLS1CRUdJ", b"UHVUVFktVXNl", b"b3BlbnNzaC1rZXktd", b"AGE-SECRET-KEY-"];
     let is_text = !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
-    // The body of every other key begins with these letters.
-    is_text && !bytes.trim_ascii_start().starts_with(b"MII") && words.iter().all(|word| find(bytes, word, 0).is_none())
+    // The bodies of the other keys without their first line: RSA and DSA, EC, Ed25519.
+    let begins = [&b"MII"[..], b"MIG", b"MIH", b"MHcCAQ", b"MHQCAQ", b"MC4CAQ"];
+    let text = bytes.trim_ascii_start();
+    is_text && !begins.iter().any(|begin| text.starts_with(begin)) && words.iter().all(|word| find(bytes, word, 0).is_none())
 }
 
 /// Whether a `.pem` holds certificates or public keys and nothing that is private.

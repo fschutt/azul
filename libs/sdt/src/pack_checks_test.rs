@@ -43,7 +43,7 @@ fn a_key_is_told_by_what_the_file_holds_and_its_name_says_how_closely_to_look() 
     assert_eq!(why("/img/logo.svg", putty), Some(Why::Key(1)));
     assert_eq!(why("/Lang/id_ID.php", &format!("\n{putty}")), Some(Why::Key(2)));
     for path in ["/id_rsa", "/id_rsa.php", "/id_work", "/id_anna.schmidt.ppk"] {
-        for text in [pem("OPENSSH ").as_str(), pem("RSA ").as_str(), putty, "\u{feff}PuTTY-User-Key-File-2: ssh-rsa\n", "SSH PRIVATE KEY FILE FORMAT 1.1\n", "LS0tLS1CRUdJTiBPUEVOU1NI\n", "UHVUVFktVXNlci1LZXktRmls\n", "SSH_KEY=\"LS0tLS1CRUdJTiBPUEVOU1NI\"\n", "b3BlbnNzaC1rZXktdjEAAAAA\n", "\nMIIEpAIBAAKCAQEA\n", "# mine\nAGE-SECRET-KEY-1\n"] {
+        for text in [pem("OPENSSH ").as_str(), pem("RSA ").as_str(), putty, "\u{feff}PuTTY-User-Key-File-2: ssh-rsa\n", "SSH PRIVATE KEY FILE FORMAT 1.1\n", "LS0tLS1CRUdJTiBPUEVOU1NI\n", "UHVUVFktVXNlci1LZXktRmls\n", "SSH_KEY=\"LS0tLS1CRUdJTiBPUEVOU1NI\"\n", "b3BlbnNzaC1rZXktdjEAAAAA\n", "\nMIIEpAIBAAKCAQEA\n", "MHcCAQEEIAAA\n", "MC4CAQAwBQYDK2Vw\n", "# mine\nAGE-SECRET-KEY-1\n"] {
             assert_eq!(why(path, text), Some(Why::Name("id_*")), "{path} {text:?}");
         }
         assert_eq!(why_suspect(path, Some(&[0x30, 0x82, 0x04, 0xa4, 0, 0])), Some(Why::Name("id_*")), "{path}: a key that is no text");
