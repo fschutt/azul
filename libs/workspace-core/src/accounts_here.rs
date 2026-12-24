@@ -124,8 +124,6 @@ fn is_sound(known: &Known) -> bool {
 pub enum Told {
     /// The window signs out by itself when the person is not at it.
     LocksByItself,
-    /// This computer has no way to ask the person who he is.
-    NobodyAsks,
 }
 
 /// The accounts, the one that was used last first.

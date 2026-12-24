@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use azworkspace_core::{
     account::{self, AccountFile},
     account_remove,
-    accounts_here::{folder_of, AccountsHere, Known, Told},
+    accounts_here::{folder_of, AccountsHere, Known},
     admin_model,
     words::Words,
 };
@@ -18,7 +18,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
-    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Step, Way},
+    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Person, Refusal, Step, Way},
     ws_person::{Guard, How, Question, SystemCheck},
 };
 
@@ -119,10 +119,27 @@ fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy && ws.saving {
         return;
     }
+    if let Some(refusal) = missing(ws) {
+        ws.login.step = Step::Refused(refusal);
+        ws.close_keyring();
+        return;
+    }
     ws.login.step = Step::Working(Doing::LogIn);
     ws.login.is_by_code = true;
     let job = recovery_job(ws, Question::NotYet);
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
+}
+
+/// The field that is empty still.
+fn missing(ws: &Ws) -> Option<Refusal> {
+    let has_no_file = match ws.recovery.asks {
+        crate::ws_recovery::Asks::Copy => ws.drafts.recovery_path.trim().is_empty(),
+        crate::ws_recovery::Asks::Code | crate::ws_recovery::Asks::Nothing => false,
+    };
+    if has_no_file {
+        return Some(Refusal::NoFileChosen);
+    }
+    ws.drafts.recovery_code.trim().is_empty().then_some(Refusal::NoCodeTyped)
 }
 
 /// The work with the code that was typed.
@@ -149,13 +166,26 @@ pub(crate) fn cancel(ws: &mut Ws) {
         ws.login.wait.end();
         ws.login.step = Step::Cancelled;
         leave_work(ws);
+        ws.close_password();
         ws.close_keyring();
         crate::ws_login_log::note(&ws.home, "sign-in", ws.login.file.as_ref().map(AccountFile::key_id).unwrap_or_default(), "cancelled");
     }
 }
 
+/// "Cancel" below the fields for the code and the backup, while nothing runs: the page is the one without them.
+fn close_fields(ws: &mut Ws) {
+    ws.recovery.asks = crate::ws_recovery::Asks::Nothing;
+    ws.drafts.recovery_path.clear();
+    if ws.login.refusal().is_some() {
+        ws.login.step = Step::Idle;
+    }
+}
+
 /// A step of the timer: whether a sentence about an answer that does not come is due now.
 pub(crate) fn tick(ws: &mut Ws, now: Instant) -> bool {
+    if ws.password_field().is_some() {
+        ws.login.wait.goes_on(now);
+    }
     let is_late = ws.login.wait.turns_late(now);
     if is_late {
         ws.login.no_answer();
@@ -262,7 +292,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
     }
     let act = match act {
         LoginAct::Cancel => {
-            cancel(ws);
+            if ws.login.is_busy() {
+                cancel(ws);
+            } else {
+                close_fields(ws);
+            }
             ws.drafts.recovery_code.clear();
             return;
         }
@@ -419,7 +453,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         return Next::nothing();
     }
     let code_next = ws.accounts_ui.code_next;
-    let mut proof = None;
+    let (mut proof, mut person) = (None, Person::NotSeen);
     let was_locked = ws.login.locked.take();
     if let Ok(signed) = &came {
         // the page and the texts behind a locked window are for him who left it
@@ -428,7 +462,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         if let Some(words) = stays_for(ws).filter(|_| goes) {
             return stays_here(ws, signed.accounts.clone(), was_locked, words);
         }
-        proof = signed.proof.clone();
+        (proof, person) = (signed.proof.clone(), signed.person);
         if goes {
             // a new account, or one that the code brought back, has a workspace of its own
             let login = ws.login.with_chosen(signed.account.file.clone(), signed.accounts.clone());
@@ -439,6 +473,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut out = Vec::new();
     if ws.login.signed_in() {
         ws.claim();
+        match person {
+            Person::Showed => ws.proof.given(),
+            Person::NotSeen => ws.proof.forget(),
+        }
         ws.drafts.recovery_code.clear();
         ws.accounts_ui.after_sign_in();
         ws.tell_left();
@@ -454,11 +492,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // he wanted a recovery code before the account goes from this computer
     next.act = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
     let back = if ws.login.signed_in() { ws.recovery.back.take() } else { None };
-    // a computer that has no way to ask says so once, and not at every sign-in
-    let said = answer.said.filter(|words| words.key != ws_login::NOBODY_ASKED || crate::ws_accounts::tell_once(ws, Told::NobodyAsks));
     let said = match back {
-        Some(back) => crate::ws_recovery::words_of_back(&back, said),
-        None => said,
+        Some(back) => crate::ws_recovery::words_of_back(&back, answer.said),
+        None => answer.said,
     };
     if said.is_some() {
         ws.notice = said;

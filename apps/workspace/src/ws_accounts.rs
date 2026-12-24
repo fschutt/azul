@@ -549,8 +549,7 @@ fn prove(job: &Job) -> Came {
     }
     let refused = |refusal| Came::Refused(Stays::NoLogin(refusal));
     match job.question.wait() {
-        // a computer that cannot ask lets everybody log in too who sits at it
-        Said::Yes | Said::CannotAsk => {}
+        Said::Yes => {}
         Said::No(refusal) => return refused(refusal),
     }
     if job.stop.is_set() {
@@ -873,6 +872,7 @@ fn stop(ws: &mut Ws) {
     if removal.stage.during().is_some() {
         leave_work(ws);
     }
+    ws.close_password();
 }
 
 /// The page or the sheet of the removal closes: nothing goes any more that did not go yet, and what was read for it is forgotten.
@@ -901,6 +901,9 @@ fn leave(ws: &mut Ws) {
 /// recovery code that is on the page. The code goes, and with it the work that would need it once more. Answers whether something went.
 pub(crate) fn slept(ws: &mut Ws) -> bool {
     let is_code_there = !ws.drafts.recovery_code.is_empty();
+    // the field stays: who types into it now has to know the password
+    let was_typed = !ws.drafts.local_password.is_empty();
+    ws.drafts.local_password = Default::default();
     let is_his_way_back = ws.login.is_busy() && ws.login.is_by_code;
     if is_his_way_back {
         crate::ws_host_login::cancel(ws);
@@ -915,12 +918,16 @@ pub(crate) fn slept(ws: &mut Ws) -> bool {
     if goes {
         closed(ws);
     }
-    goes || is_his_way_back || is_code_there
+    goes || is_his_way_back || is_code_there || was_typed
 }
 
 /// A step of the timer: whether the sentence about an answer that does not come is due.
 pub(crate) fn tick(ws: &mut Ws, now: Instant) -> bool {
+    let types = ws.password_field().is_some();
     let Some(removal) = &mut ws.accounts_ui.removal else { return false };
+    if types {
+        removal.wait.goes_on(now);
+    }
     let is_late = removal.wait.turns_late(now);
     if let Some(during) = removal.stage.during().filter(|_| is_late) {
         removal.stage = Stage::NoAnswer(during);
@@ -1119,7 +1126,7 @@ fn reason(ws: &Ws) -> Option<String> {
         Some(Stage::Runs(_) | Stage::NoAnswer(_) | Stage::Code | Stage::Sure(_)) => return None,
         None => {}
     }
-    ws.login.refusal().map(|refusal| format!("log in: {}", refusal.code()))
+    ws.login.refusal().filter(|refusal| refusal.has_details()).map(|refusal| format!("log in: {}", refusal.code()))
 }
 
 /// What went wrong, for whoever helps: the step and what the system said, the letters of the key, the file with the log.
@@ -1162,7 +1169,10 @@ pub(crate) enum Waits {
 }
 
 /// While something runs or the system asks: what it is, "Cancel" at any time, and after a while that nothing came. `words`: what runs.
-pub(crate) fn waiting(app: &RefAny, words: &'static str, waits: Waits) -> Vec<Dom> {
+pub(crate) fn waiting(ws: &Ws, app: &RefAny, words: &'static str, waits: Waits) -> Vec<Dom> {
+    if let Some(field) = ws.password_field() {
+        return crate::ws_person_ui::rows(ws, app, field, Act::Login(LoginAct::Cancel));
+    }
     let (Waits::Runs(open) | Waits::NoAnswer(open) | Waits::NoAnswerYet(open)) = waits;
     let mut rows = vec![match open {
         Open::Question(how) => plain(&say(&question(how))).with_id("workspace-login-asks"),
@@ -1195,9 +1205,9 @@ pub(crate) fn removal(ws: &Ws, app: &RefAny) -> Option<Vec<Dom>> {
     match &removal.stage {
         Stage::Runs(during) => {
             let open = if *during == During::Asking { Open::Question(removal.wait.how) } else { Open::Work };
-            rows.extend(waiting(app, sentence(*during), Waits::Runs(open)));
+            rows.extend(waiting(ws, app, sentence(*during), Waits::Runs(open)));
         }
-        Stage::NoAnswer(during) => rows.extend(waiting(app, sentence(*during), match during {
+        Stage::NoAnswer(during) => rows.extend(waiting(ws, app, sentence(*during), match during {
             During::Proving => Waits::NoAnswer(Open::Work),
             During::Asking => Waits::NoAnswer(Open::Question(removal.wait.how)),
             During::Going => Waits::NoAnswerYet(Open::Work),

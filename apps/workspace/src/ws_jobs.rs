@@ -178,6 +178,10 @@ pub(crate) enum WsJob {
     Times(Box<crate::ws_times::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
     Account(Box<crate::ws_accounts::Job>),
+    /// The check of the password of the local account. The question it was typed for has the answer.
+    Password(Box<crate::ws_person::PasswordJob>),
+    /// Waits for the person who is to show himself before an action.
+    Proof(Box<crate::ws_proof::Job>),
     Team(Box<crate::ws_team_work::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
@@ -239,6 +243,8 @@ impl WsJob {
             WsJob::Times(_) => "times",
             WsJob::Recovery(_) => "recovery",
             WsJob::Account(_) => "account",
+            WsJob::Password(_) => "password",
+            WsJob::Proof(_) => "proof",
             WsJob::Team(_) => "team",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
@@ -266,6 +272,8 @@ pub(crate) type StepReports = Vec<(StepId, Result<CheckReport, Words>)>;
 #[derive(Clone, Debug)]
 pub(crate) enum WsResult {
     Saved(Result<(), Words>),
+    /// Whether the person at the computer showed that it is him.
+    Proof(crate::ws_proof::Answer),
     Discovered { domain: String, result: Result<Discovery, Words>, can_sign: bool },
     /// Who keeps the DNS of what was typed, and who sold it.
     Identified { typed: String, result: Result<Box<DomainFacts>, Words> },
@@ -344,6 +352,8 @@ pub(crate) enum WsResult {
     Times(Box<crate::ws_times::Answer>),
     Recovery(crate::ws_recovery::Answer),
     Account(Box<crate::ws_accounts::Answer>),
+    /// The question has its answer: the window is drawn anew.
+    PasswordChecked,
     Team(crate::ws_team_work::Answer),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
@@ -784,6 +794,11 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
+        WsJob::Password(job) => {
+            crate::ws_person::check_password(&job);
+            WsResult::PasswordChecked
+        }
+        WsJob::Proof(job) => WsResult::Proof(crate::ws_proof::run(&job)),
         WsJob::Team(job) => WsResult::Team(crate::ws_team_work::run(*job)),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
@@ -1140,6 +1155,8 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
         WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
+        WsResult::PasswordChecked => Next::nothing(),
+        WsResult::Proof(answer) => crate::ws_proof::apply(ws, answer),
         WsResult::Team(answer) => crate::ws_team::apply(ws, answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),

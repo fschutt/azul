@@ -93,6 +93,8 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     let (mac, home, mut ws, id) = signed_in("lock-beside");
     assert_eq!(mac.dialogs(), 0, "the first account of a computer is nobody's yet");
     let code = write_down(&mut ws);
+    let before = mac.dialogs();
+    assert_eq!(before, 1, "the code is a secret, and was asked for");
     assert!(ws.person_left(Why::Away));
 
     mac.at_dialog(AtDialog::IsAnother);
@@ -103,7 +105,7 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     ws.drafts.recovery_code = code.clone();
     login(&mut ws, LoginAct::Recover);
     assert!(ws.login.shown() && ws.login.refusal().is_some() && !ws.services.gate.is_open());
-    assert_eq!((mac.dialogs(), ws.login.locked), (2, Some(Why::Away)));
+    assert_eq!((mac.dialogs(), ws.login.locked), (before + 2, Some(Why::Away)));
 
     mac.at_dialog(AtDialog::ShowsHimself);
     ws.drafts.recovery_code = code;
@@ -115,6 +117,12 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
 /// code of somebody else do not let anybody in, and neither does the right code after a no.
 #[test]
 fn where_the_question_does_not_work_the_code_is_the_way_in() {
+    for (computer, refusal) in [(AtDialog::IsBroken, Refusal::NotAsked), (AtDialog::CannotBeAsked, Refusal::NobodyAsks)] {
+        only_his_code_comes_in(computer, &refusal);
+    }
+}
+
+fn only_his_code_comes_in(computer: AtDialog, refusal: &Refusal) {
     let _english = crate::l10n::in_english();
     let (mac, home, mut ws, id) = signed_in("lock-broken");
     let code = write_down(&mut ws);
@@ -134,10 +142,10 @@ fn where_the_question_does_not_work_the_code_is_the_way_in() {
         with_code(&mut ws, &code);
         assert!(ws.login.shown(), "{no:?}");
     }
-    mac.at_dialog(AtDialog::IsBroken);
+    mac.at_dialog(computer);
     for act in [LoginAct::LogIn, LoginAct::Create] {
         login(&mut ws, act.clone());
-        assert_eq!(ws.login.refusal(), Some(&Refusal::NotAsked), "{act:?}");
+        assert_eq!(ws.login.refusal(), Some(refusal), "{act:?}");
     }
     std::fs::copy(file(&other_home), file(&home)).unwrap();
     with_code(&mut ws, &other_code);
@@ -232,7 +240,7 @@ fn the_person_finds_his_place_and_what_he_typed() {
     assert!(ws.person_left(Why::Away));
     let (dom, texts) = page(&ws);
     assert!(has_id(&dom, "workspace-login-log-in"));
-    assert!(!texts.iter().any(|text| ["vps1", "203.0.113.7", "Garden shop"].iter().any(|what| text.contains(what))), "nothing of the workspace is on the page: {texts:?}");
+    assert!(!texts.iter().any(|text| ["vps1", "203.0.113.7"].iter().any(|what| text.contains(what))), "only the name of the workspace is on the page: {texts:?}");
     login(&mut ws, LoginAct::LogIn);
     assert!(is_as_it_was(&ws), "{:?} {:?}", ws.section, ws.sheet);
 

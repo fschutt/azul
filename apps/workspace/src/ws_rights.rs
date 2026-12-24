@@ -50,7 +50,7 @@ const fn people() -> Need {
 pub(crate) fn needs(act: &Act) -> Need {
     match act {
         // whose workspace it is, it asks itself: once, of a file that names nobody ([`Ws::is_unowned`])
-        Act::Login(_) | Act::CopyText(_) | Act::CopyPassword | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) | Act::Browse(Field::RecoveryPath, _) => Need::Nothing,
+        Act::Login(_) | Act::Person(_) | Act::CopyText(_) | Act::CopyPassword | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) | Act::Browse(Field::RecoveryPath, _) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
         // the server, the email and the database begin with a form that only a person with the right can send

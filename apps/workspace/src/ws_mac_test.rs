@@ -261,7 +261,7 @@ impl Mac {
                 timer_owner: keyring(owner, true),
                 gate: gate.clone(),
                 proven: proven.clone(),
-                secrets: crate::ws_secrets::SecretServices { check: person.clone(), system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
+                secrets: crate::ws_secrets::SecretServices { system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
                 ..Services::sample()
             }
         });

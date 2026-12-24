@@ -41,7 +41,7 @@ impl Computer {
                 gate: gate.clone(),
                 proven: proven.clone(),
                 proxy_home: Some(dir.join("proxy")),
-                secrets: crate::ws_secrets::SecretServices { check: person.clone(), system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
+                secrets: crate::ws_secrets::SecretServices { system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
                 ..Services::sample()
             }
         });

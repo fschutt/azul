@@ -331,6 +331,8 @@ pub(crate) enum Field {
     GroupName,
     /// The recovery code, as it is typed. In memory only.
     RecoveryCode,
+    /// The password of the local account of this computer. In memory only.
+    LocalPassword,
     /// What the person calls the account.
     AccountName,
     /// The folder of a shared workspace.
@@ -412,6 +414,7 @@ pub(crate) struct Drafts {
     pub(crate) person_name: String,
     /// The recovery code as it is typed again, or typed to come back.
     pub(crate) recovery_code: String,
+    pub(crate) local_password: crate::ws_person_ui::PasswordDraft,
     pub(crate) account_name: String,
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
@@ -460,6 +463,7 @@ impl Drafts {
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
             Field::RecoveryCode => &self.recovery_code,
+            Field::LocalPassword => self.local_password.text(),
             Field::AccountName => &self.account_name,
             Field::TeamFolder => &self.team_folder,
             Field::TeamCode => &self.team_code,
@@ -513,6 +517,10 @@ impl Drafts {
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
             Field::RecoveryCode => &mut self.recovery_code,
+            Field::LocalPassword => {
+                self.local_password = crate::ws_person_ui::PasswordDraft::of(text);
+                return;
+            }
             Field::AccountName => &mut self.account_name,
             Field::TeamFolder => &mut self.team_folder,
             Field::TeamCode => &mut self.team_code,
@@ -982,6 +990,8 @@ pub(crate) struct Ws {
     /// The recovery code: whether there is one, and the one that is shown.
     pub(crate) recovery: crate::ws_recovery::RecoveryUi,
     pub(crate) accounts_ui: crate::ws_accounts::AccountsUi,
+    /// Whether the person has shown himself for what touches a secret.
+    pub(crate) proof: crate::ws_proof::Proof,
     /// The last thing to tell, kept while the window is locked: it is said to whoever signs in again ([`crate::ws_lock`]).
     pub(crate) aside: Option<Words>,
     /// The services of the session whose person left while his work ran: what follows from that work has them. `None`: no work goes on
@@ -1092,6 +1102,8 @@ impl Ws {
         if self.fleet_ui.has_more() {
             self.leave(crate::ws_sign_out::Left::Update);
         }
+        self.close_password();
+        self.proof.forget();
         self.close_sheet();
         self.drafts = Drafts::default();
         self.field = Field::None;
@@ -1324,6 +1336,7 @@ impl Ws {
             at_work: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),
             accounts_ui: crate::ws_accounts::AccountsUi::default(),
+            proof: crate::ws_proof::Proof::default(),
             team: crate::ws_team::TeamUi::default(),
         }
     }

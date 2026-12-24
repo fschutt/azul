@@ -438,10 +438,33 @@ pub(crate) fn path_field(app: &RefAny, which: Field, value: &str, label: &str, p
 /// to look for a typing error, until it is pressed again or the page or the sheet is left.
 #[must_use]
 pub(crate) fn secret_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+    secret_line(app, which, value, label, placeholder, id, css, Takes::OnPress)
+}
+
+/// The same, and it has the keyboard as soon as it is on the screen.
+#[must_use]
+pub(crate) fn first_secret_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+    secret_line(app, which, value, label, placeholder, id, css, Takes::AtOnce)
+}
+
+/// When a field takes the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    OnPress,
+    AtOnce,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn secret_line(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str, takes: Takes) -> Dom {
     let readable = app.clone().downcast_ref::<crate::Manager>().is_some_and(|m| m.ws.readable == which);
     let (kind, words, icon) = if readable { (TextInputKind::Text, "azworkspace-eye-hide", "visibility_off") } else { (TextInputKind::Password, "azworkspace-eye-show", "visibility") };
     let eye = icon_button(app, words, icon, &format!("{id}-eye"), Act::Reveal(which.clone()));
-    labelled(label, pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![pieces::column("flex-grow: 1; min-width: 0px;", vec![input_of(kind, app, which, value, label, placeholder, id)]), eye]), css)
+    let input = input_of(kind, app, which, value, label, placeholder, id);
+    let input = match takes {
+        Takes::OnPress => input,
+        Takes::AtOnce => input.with_attribute(azul::dom::AttributeType::Autofocus),
+    };
+    labelled(label, pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![pieces::column("flex-grow: 1; min-width: 0px;", vec![input]), eye]), css)
 }
 
 /// The label over what it is about.

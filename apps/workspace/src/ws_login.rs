@@ -17,7 +17,7 @@
 //! ([`Step::Working`]), and nobody signs in with that. It says who has to ask ([`Guard`]): the system, when the key is read, or, where the
 //! system hands the key to this program in silence, the program with the dialog of the system. The screen says so in one line
 //! ([`Step::Asking`]), and only after a yes the key signs. A refusal is one sentence and the buttons; nothing asks by itself a second
-//! time. A key that is not there is never replaced by a new one. A computer that has no way to ask signs in and says that it has none.
+//! time. A key that is not there is never replaced by a new one. A computer that has no way to ask, no finger and no password, signs nobody in.
 //!
 //! "Create new account" and the recovery code ask the person too, as soon as this computer knows an account ([`needs_person`]): the keyring
 //! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. Only the first account
@@ -63,9 +63,6 @@ use crate::{
     ws_person::{Guard, How, Question, Said},
     ws_recovery::{FromCopy, NotBack},
 };
-
-/// The key of the sentence that this computer has no way to ask the person.
-pub(crate) const NOBODY_ASKED: &str = "azworkspace-login-nobody-asked";
 
 /// How long the person waits before a sentence says that the system has not answered.
 pub(crate) const LATE: Duration = Duration::from_secs(20);
@@ -113,6 +110,11 @@ impl Wait {
     pub(crate) fn end(&mut self) {
         self.stop.now();
         *self = Wait::default();
+    }
+
+    /// The person types: the time that the system has for its answer begins at `now`.
+    pub(crate) fn goes_on(&mut self, now: Instant) {
+        self.since = self.since.map(|_| now);
     }
 
     /// The answer came.
@@ -180,6 +182,8 @@ pub(crate) enum Refusal {
     Denied,
     /// The system would have to ask the person, and showed him nothing.
     NotAsked,
+    /// This computer has no way to ask: no finger, no password, no PIN.
+    NobodyAsks,
     /// The dialog of an earlier question is still on the screen: a yes to it must not count for this one.
     StillOpen,
     /// This computer has no keyring that answers.
@@ -206,6 +210,10 @@ pub(crate) enum Refusal {
     NotWritten(Words),
     /// The recovery code brought nothing back: the sentence about it.
     Code(Words),
+    /// "Get everything back" without a file.
+    NoFileChosen,
+    /// "Get everything back" without a code.
+    NoCodeTyped,
 }
 
 impl Refusal {
@@ -246,6 +254,7 @@ impl Refusal {
             Refusal::LockedOut => Words::new("azworkspace-login-locked-out"),
             Refusal::StillOpen => Words::new("azworkspace-kept-check-open"),
             Refusal::NotAsked => Words::new("azworkspace-login-not-asked"),
+            Refusal::NobodyAsks => Words::new("azworkspace-kept-check-unavailable"),
             Refusal::Denied | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
             Refusal::NoAccount => Fault::NoKey.words(),
             Refusal::KeyGone => Words::new("azworkspace-login-key-gone"),
@@ -255,6 +264,32 @@ impl Refusal {
             Refusal::NotKept(_) | Refusal::NotGivenBack => Words::new("azworkspace-login-not-kept"),
             Refusal::Unusable(code) => Fault::Unusable(code).words(),
             Refusal::NotWritten(words) | Refusal::Code(words) => words.clone(),
+            Refusal::NoFileChosen => Words::new("azworkspace-copy-no-file"),
+            Refusal::NoCodeTyped => Words::new("azworkspace-recovery-not-typed"),
+        }
+    }
+
+    /// Whether something failed, so that whoever helps wants its details. The others tell the person what to do next, and that is all there is.
+    #[must_use]
+    pub(crate) const fn has_details(&self) -> bool {
+        match self {
+            Refusal::NoAccount | Refusal::Exists | Refusal::NobodyAsks | Refusal::NoFileChosen | Refusal::NoCodeTyped => false,
+            Refusal::Closed
+            | Refusal::WrongPassword
+            | Refusal::LockedOut
+            | Refusal::Denied
+            | Refusal::NotAsked
+            | Refusal::StillOpen
+            | Refusal::NoKeyring
+            | Refusal::Broken(_)
+            | Refusal::KeyGone
+            | Refusal::KeyDamaged
+            | Refusal::OtherKey
+            | Refusal::NotKept(_)
+            | Refusal::NotGivenBack
+            | Refusal::Unusable(_)
+            | Refusal::NotWritten(_)
+            | Refusal::Code(_) => true,
         }
     }
 
@@ -546,6 +581,17 @@ pub(crate) struct SignedIn {
     pub(crate) accounts: AccountsHere,
     /// For the copies of the keys. `None`: no key is copied in this run, and [`Answer::said`] says why.
     pub(crate) proof: Option<crate::ws_recovery::Proof>,
+    pub(crate) person: Person,
+}
+
+/// Whether the person showed himself at this sign-in. Only that opens what is secret for a while ([`crate::ws_proof`]).
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Person {
+    /// He said yes to the question of this computer.
+    Showed,
+    /// The recovery code, the key of the first account, or the question of the keyring, which this program does not see.
+    NotSeen,
 }
 
 /// What the work of a press came to.
@@ -789,13 +835,13 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     if job.stop.is_set() {
         return Came::Stopped;
     }
+    let mut person = Person::NotSeen;
     match job.question.wait() {
-        Said::Yes => {}
-        Said::CannotAsk => *said = Some(Words::new(NOBODY_ASKED)),
+        Said::Yes => person = job.question.person(),
         // he did not say no: the code of his own account lets him in
-        Said::No(Refusal::NotAsked) => {
+        Said::No(refusal @ (Refusal::NotAsked | Refusal::NobodyAsks)) => {
             if !leaves_his_ways(job) {
-                return Came::Refused(Refusal::NotAsked);
+                return Came::Refused(refusal);
             }
         }
         Said::No(refusal) => return Came::Refused(refusal),
@@ -805,7 +851,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     }
     if let Some((code, ways)) = job.recover.take() {
         match bring_back(job, &code, ways, folder) {
-            Ok(words) => *said = words.or_else(|| said.take()),
+            Ok(words) => *said = words,
             Err(came) => return came,
         }
     }
@@ -841,7 +887,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             None
         }
     };
-    Came::SignedIn(Box::new(SignedIn { account, accounts, proof }))
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof, person }))
 }
 
 /// The keyring of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.

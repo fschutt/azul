@@ -16,6 +16,8 @@ pub mod apple;
 pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(target_os = "windows")]
+mod windows_password;
 
 /// Dispatches a biometric prompt to the native backend and parks the outcome in `results`.
 ///

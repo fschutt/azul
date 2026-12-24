@@ -22,7 +22,7 @@ use azul_storage::keyring::KeyringStore;
 use azul_storage_azul::azul_keyring::AppKeyrings;
 use azworkspace_core::{
     runners::RunnersCtx,
-    secret_stores::{Access, Caps, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
+    secret_stores::{Access, Caps, CheckError, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
     secret_stores_fake::{FakeCheck, FakeStores, NoCheck, NoStores},
     secret_stores_library::{LibraryStores, StorageKeyring},
     secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown},
@@ -32,9 +32,10 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect},
+    ws_ci_ask::End,
     ws_jobs::{Next, WsJob},
     ws_nav::{Section, View},
-    ws_person::{Begun, SystemCheck},
+    ws_person::SystemCheck,
     ws_sign_out::Kind,
 };
 
@@ -44,8 +45,9 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct SecretServices {
     pub(crate) stores: Arc<dyn SecretStores>,
+    /// Who answers for a value in a sample run. In a real one nobody does: only the proof counts ([`crate::ws_proof`]).
     pub(crate) check: Arc<dyn UserCheck>,
-    /// The same question as `check`, when it is the one of the system: the window opens the dialog and puts the answer in.
+    /// The question to the person at this computer: the window opens the dialog and puts the answer in.
     pub(crate) system: Option<Arc<SystemCheck>>,
     /// The folder where AzCI looks for the program that holds the keyring; none in a sample run.
     pub(crate) keeper: Option<PathBuf>,
@@ -55,7 +57,6 @@ impl SecretServices {
     /// After a sign-out the question to the person goes on: its dialog may still be on the screen, and it holds no secret.
     pub(crate) fn keep_question(&mut self, before: Option<Arc<SystemCheck>>) {
         if let (Some(system), Some(_)) = (before, &self.system) {
-            self.check = system.clone();
             self.system = Some(system);
         }
     }
@@ -69,8 +70,8 @@ impl SecretServices {
     /// The real world: the stores of the shared library in `root` (`~/.azlin/ci`), opened by the
     /// first call on a worker, the keyring of the system, and its question to the person.
     pub(crate) fn real_in(root: PathBuf, keyring: Arc<dyn KeyringStore>) -> SecretServices {
-        let system = Arc::new(SystemCheck::default());
-        SecretServices { stores: Arc::new(LibraryStores::lazy(root.clone(), keyring)), check: system.clone(), system: Some(system), keeper: Some(root) }
+        let system = Arc::new(SystemCheck::of_this_computer());
+        SecretServices { stores: Arc::new(LibraryStores::lazy(root.clone(), keyring)), check: Arc::new(NoCheck), system: Some(system), keeper: Some(root) }
     }
 
     /// The stand-ins: two stores with a few secrets, and a person who says yes.
@@ -455,24 +456,32 @@ fn refusal(rights: &dyn Fn(&str) -> Result<Standing, Refusal>, dir: &Path, runne
     }
 }
 
-/// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, without a window. The keyring is opened by the
-/// person's own command (`azci run --secret`) and never shows a dialog, as in AzCI.
+/// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, once the person has shown who he is ([`crate::ws_ci_ask`]).
 pub(crate) fn answer_azci() -> i32 {
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return End::ToATerminal.code();
+    }
     read_test_switches();
+    let question = match azci::keeper::Question::read(std::io::stdin().lock()) {
+        Ok(question) => question,
+        Err(why) => return End::NotGiven(why).code(),
+    };
+    let names = question.told();
+    let then = move || give_to_azci(&question);
+    let end = if names.is_empty() { then() } else { crate::ws_ci_ask::first(azworkspace_core::local_account_terminal::Terminal::of_this_run(), &names, Box::new(then)) };
+    end.code()
+}
+
+/// Reads the values and writes them to azci. The keyring shows no dialog.
+fn give_to_azci(question: &azci::keeper::Question) -> End {
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
         // the workspace is in the folder above the node folder (`Ws::open`)
         let dir = root.parent().ok_or("the node folder of azci has no folder above it")?.to_path_buf();
         let refused = |runner: &str, name: &str| refusal(&azci::rights::of_machine, &dir, runner, name);
-        azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, std::io::stdin().lock(), std::io::stdout().lock())
+        azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, question, std::io::stdout().lock())
     });
-    match answered {
-        Ok(()) => 0,
-        Err(why) => {
-            eprintln!("{}{why}", azci::keeper::SAYS);
-            1
-        }
-    }
+    answered.map_or_else(End::NotGiven, |()| End::Given)
 }
 
 /// Runs `job`. Blocking: a worker calls it.
@@ -629,25 +638,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
             start(ws, "azworkspace-busy-kept-work", call, out);
         }
         SecretsAct::Show(key) => reveal(ws, key, CheckFor::Show, out),
-        SecretsAct::EditOpen(key) => {
-            if ws.services.secrets.check.can_ask() {
-                reveal(ws, key, CheckFor::Edit, out);
-            } else {
-                edit_blind(ws, &key);
-            }
-        }
+        SecretsAct::EditOpen(key) => reveal(ws, key, CheckFor::Edit, out),
         SecretsAct::EditReload => {
-            let Some((key, version)) = ws.secrets_ui.shown.as_ref().map(|s| (s.key.clone(), s.version)) else { return };
-            match ws.secrets_ui.conflict {
-                // nobody shows the old value here: the next save replaces what is there now
-                Some(current) if !ws.services.secrets.check.can_ask() => {
-                    ws.secrets_ui.shown = Some(blind(key, current));
-                    ws.secrets_ui.conflict = None;
-                    ws.notice = Some(Words::new("azworkspace-kept-edit-blind-reload").arg("version", current));
-                }
-                _ if !ws.services.secrets.check.can_ask() => ws.notice = Some(Words::new("azworkspace-kept-edit-blind-same").arg("version", version)),
-                _ => reveal(ws, key, CheckFor::Edit, out),
-            }
+            let Some(key) = ws.secrets_ui.shown.as_ref().map(|s| s.key.clone()) else { return };
+            reveal(ws, key, CheckFor::Edit, out);
         }
         SecretsAct::EditSave => {
             if !allowed(ws) {
@@ -671,45 +665,20 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
     }
 }
 
-/// An edit that starts without the old value: the check cannot be asked here, so nothing is shown.
-/// The save is still made against the version of the list.
-fn blind(key: SecretKey, version: u64) -> Shown {
-    Shown { key, version, value: Zeroizing::new(String::new()) }
-}
-
-fn edit_blind(ws: &mut Ws, key: &SecretKey) {
-    if !allowed(ws) {
-        return;
-    }
-    let listed = ws.secrets_ui.view.secrets.iter().find(|info| info.name == key.name && info.scope == key.scope).map(|info| info.version);
-    match listed {
-        Some(version) => {
-            secrets_flow::wipe(&mut ws.drafts.secrets.new_value);
-            ws.secrets_ui.shown = Some(blind(key.clone(), version));
-            ws.secrets_ui.conflict = None;
-            ws.sheet = Sheet::Secrets(SecretSheet::Edit);
-        }
-        None => ws.notice = Some(StoreError::NotFound.words()),
-    }
-}
-
+/// Reads a value for the screen. In a real run only while the proof of the person holds, which the gate before every action has asked for
+/// ([`crate::ws_proof`]).
 fn reveal(ws: &mut Ws, key: SecretKey, why: CheckFor, out: &mut Vec<Effect>) {
     if allowed(ws) {
         ws.notice = None;
-        let check: Arc<dyn UserCheck> = match &ws.services.secrets.system {
+        let check: Arc<dyn UserCheck> = match (ws.proof.shown(), ws.services.is_real()) {
+            (Some(shown), _) => Arc::new(shown),
             // a sample run: its person answers without a dialog
-            None => ws.services.secrets.check.clone(),
-            Some(system) => match SystemCheck::begin(system) {
-                Begun::Asked(asked) => Arc::new(asked),
-                Begun::StillOpen => {
-                    ws.notice = Some(Words::new("azworkspace-kept-check-open"));
-                    return;
-                }
-            },
+            (None, false) => ws.services.secrets.check.clone(),
+            (None, true) => {
+                ws.notice = Some(CheckError::NotNow.words());
+                return;
+            }
         };
-        if ws.services.secrets.system.is_some() {
-            out.push(Effect::AskPerson(why.words(&key.name)));
-        }
         start_asked(ws, "azworkspace-busy-kept-ask", check, Call::Reveal(key, why), out);
     }
 }
@@ -802,7 +771,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         // somebody signed out while the value was on its way: whoever is here now did not ask for it
         Done::Revealed { .. } if visit != ws.secrets_ui.visit => Next::default(),
-        Done::Revealed { key, why, result } => {
+        Done::Revealed { key: _, why, result } => {
             match result {
                 Ok(shown) => {
                     let same = ws.secrets_ui.shown.as_ref().is_some_and(|before| before.key == shown.key);
@@ -814,8 +783,6 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     ws.notice = None;
                     ws.sheet = Sheet::Secrets(if why == CheckFor::Show { SecretSheet::Shown } else { SecretSheet::Edit });
                 }
-                // the first answer of a computer that cannot ask: the edit goes on without the old value
-                Err(_) if why == CheckFor::Edit && !ws.services.secrets.check.can_ask() => edit_blind(ws, &key),
                 Err(words) => ws.notice = Some(words),
             }
             Next::default()

@@ -20,8 +20,14 @@ use crate::{ws::Services, ws_actions::Act, ws_e2e::press, ws_runs_real::AzciRuns
 
 /// The answer of `azci run --attach`: whether the job passed, and all it said.
 fn job(azci: &str, home: &Path, options: &[&str], command: &str) -> (bool, String) {
+    job_with(azci, home, options, command, "yes")
+}
+
+/// `person`: what the stand-in at the terminal does (`ws_ci_ask.rs`).
+fn job_with(azci: &str, home: &Path, options: &[&str], command: &str, person: &str) -> (bool, String) {
     let checkout = home.join("checkout");
     std::fs::create_dir_all(&checkout).expect("a folder to run in");
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&checkout).status().expect("git starts").success(), "azci runs in a checkout only");
     let done = Command::new(azci)
         .arg("run")
         .args(options)
@@ -29,6 +35,7 @@ fn job(azci: &str, home: &Path, options: &[&str], command: &str) -> (bool, Strin
         .current_dir(&checkout)
         .env("HOME", home)
         .env("AZCI_HOME", home.join("azci"))
+        .env("AZWORKSPACE_TEST_PERSON", person)
         .output()
         .expect("azci starts");
     (done.status.success(), format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)))
@@ -57,15 +64,21 @@ fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_dele
     let keyring = AppKeyrings::opened_in(KEYRING_SERVICE, "a test").user();
     let mut ws = Ws::with(home.join("workspace"), sample_with_runners(), Limits::default(), Services::sample(), None);
     ws.services.secrets = SecretServices::real_in(root.clone(), keyring);
+    // nobody sits at the window of this test
+    ws.proof.given();
     press(&mut ws, Act::Secrets(SecretsAct::Reload));
     assert_eq!(ws.secrets_ui.view.keyring, None, "the keyring of the test answers");
 
     let show = r#"printf 'length %s\n' "${#DEPLOY_TOKEN}"; echo "it is $DEPLOY_TOKEN""#;
     save(&mut ws, ScopeKind::Org, "", "for-everything-1");
     save(&mut ws, ScopeKind::Repo, "me/shop", "for-the-shop-only-22");
-    // the note names this test; the real program answers from here on
-    azci::keeper::note(&root, &PathBuf::from(program)).expect("the note");
+    // each change notes the program that made it, which is this test: the real one has to answer
+    let program = PathBuf::from(program);
+    let the_real_one_answers = || azci::keeper::note(&root, &program).expect("the note");
+    the_real_one_answers();
 
+    let (passed, said) = job_with(&azci, &home, &["--secret", "DEPLOY_TOKEN"], show, "away");
+    assert!(!passed && said.contains("nobody is there") && !said.contains("length"), "nobody showed himself: {said}");
     let (passed, said) = job(&azci, &home, &["--secret", "DEPLOY_TOKEN"], show);
     assert!(passed && said.contains("length 16") && said.contains("it is ***") && !said.contains("for-everything-1"), "{said}");
     let (passed, said) = job(&azci, &home, &["--secret", "DEPLOY_TOKEN", "--repo", "me/shop"], show);
@@ -77,6 +90,7 @@ fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_dele
     let shop = ws.secrets_ui.view.secrets.iter().find(|s| s.scope.kind == ScopeKind::Repo).cloned().expect("the secret");
     let key = SecretKey { store: ws.secrets_ui.view.active.clone(), scope: shop.scope, name: shop.name };
     press(&mut ws, Act::Secrets(SecretsAct::Rotate(key)));
+    the_real_one_answers();
     let (passed, said) = job(&azci, &home, &["--secret", "DEPLOY_TOKEN", "--repo", "me/shop"], show);
     assert!(passed && said.contains("length 40"), "{said}");
 
@@ -87,6 +101,7 @@ fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_dele
         press(&mut ws, Act::Secrets(SecretsAct::DeleteSecret));
     }
     assert!(ws.secrets_ui.view.secrets.is_empty(), "{:?}", ws.secrets_ui.view.secrets);
+    the_real_one_answers();
     let (passed, said) = job(&azci, &home, &["--secret", "DEPLOY_TOKEN"], show);
     assert!(!passed && said.contains("there is no secret DEPLOY_TOKEN"), "{said}");
 

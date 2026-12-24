@@ -28,6 +28,7 @@ use crate::{
     ws_nav::Section,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
+    ws_proof,
     ws_servers::{KeyWork, ServerTab, Shows},
     Manager,
 };
@@ -219,6 +220,8 @@ pub(crate) enum Act {
     Fleet(crate::ws_fleet::FleetAct),
     /// A button of the login screen: "Create new account", "Log in".
     Login(crate::ws_login::LoginAct),
+    /// The field for the password of the local account ([`crate::ws_person_ui`]).
+    Person(crate::ws_person_ui::PersonAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
     /// "Advanced" of a domain at Cloudflare: the token, the records of the zone.
@@ -857,7 +860,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
-        crate::ws_lines::Place::Recovery(_) => crate::ws_recovery::reduce(ws, crate::ws_recovery::RecoveryAct::Open, out),
+        crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
     }
 }
 
@@ -894,6 +897,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         if !by_timer {
             ws.notice = Some(words);
         }
+        return out;
+    }
+    if ws_proof::pass(ws, &act, &mut out) == ws_proof::Gate::Shut {
         return out;
     }
     let page_before = ws.workspace.onboarding.page;
@@ -1034,6 +1040,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
+        Act::Person(act) => crate::ws_person_ui::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
         Act::Zone(act) => crate::ws_host_zone::reduce(ws, act, &mut out),
         Act::Requests(act) => crate::ws_host_requests::reduce(ws, act, &mut out),
@@ -1515,6 +1522,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
         Field::RecoveryCode if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Save)),
         Field::RecoveryCode => Some(Act::Login(crate::ws_login::LoginAct::Recover)),
+        Field::LocalPassword => Some(Act::Person(crate::ws_person_ui::PersonAct::Confirm)),
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
         Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
         Field::InviteName => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
@@ -1606,6 +1614,10 @@ fn locked_by_time(ws: &mut Ws, info: &CallbackInfo) -> bool {
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
 fn reduce_timed(ws: &mut Ws, act: Act) -> Vec<Effect> {
+    // nobody is asked who he is by a timer
+    if ws_proof::wants(ws, &act) != ws_proof::Wants::Nothing {
+        return Vec::new();
+    }
     let person = ws.services.clone();
     ws.services = person.for_timer();
     let said = ws.notice.clone();
@@ -1650,7 +1662,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         return Update::RefreshDom;
     }
     // a dialog of the system can still lie over the login screen: what it answers is nobody's action
-    if ws.login.shown() && !matches!(act, Act::Login(_) | Act::Browse(Field::RecoveryPath, _)) {
+    if ws.login.shown() && !matches!(act, Act::Login(_) | Act::Person(_) | Act::Reveal(Field::LocalPassword) | Act::Browse(Field::RecoveryPath, _)) {
         return Update::DoNothing;
     }
     let place = (guard.ws.section, guard.ws.tab);

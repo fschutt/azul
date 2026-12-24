@@ -224,6 +224,9 @@ mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
 mod ws_person;
+mod ws_person_ui;
+mod ws_proof;
+mod ws_ci_ask;
 mod ws_sample_de;
 mod ws_save;
 mod ws_secrets;
@@ -953,6 +956,12 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             }
             _ => return Update::DoNothing,
         }
+        info.prevent_default();
+        return Update::RefreshDom;
+    }
+    // the question who somebody is lies over everything of the workspace
+    if key == Some(VirtualKeyCode::Escape) && m.ws.password_field().is_some() {
+        m.ws.close_password();
         info.prevent_default();
         return Update::RefreshDom;
     }

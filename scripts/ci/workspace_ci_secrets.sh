@@ -10,14 +10,15 @@ target="${CARGO_TARGET_DIR:-target}"
 export LD_LIBRARY_PATH="$AZ_LINK_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # the azci of the install script: no window, no keyring. A target folder of its own keeps it apart from the one with a window.
 cargo build --locked -p azlin-azci --no-default-features --features metrics-db --target-dir "$target/headless-azci"
-cargo build --locked -p azlin-workspace --bin AzWorkspace
+# with test-hooks the person at the terminal is a stand-in (AZWORKSPACE_TEST_PERSON); a build for users has none
+cargo build --locked -p azlin-workspace --features test-hooks --bin AzWorkspace
 work="$(mktemp -d)"
 trap 'rm -r "${work:?}"' EXIT
 export AZ_KEYRING=file AZ_KEYRING_FILE="$work/keyring.json" AZ_BACKEND=headless
-export AZWORKSPACE_TEST_AZCI="$PWD/$target/headless-azci/debug/azci" AZWORKSPACE_TEST_PROGRAM="$PWD/$target/debug/AzWorkspace"
-case "$target" in /*)
-  export AZWORKSPACE_TEST_AZCI="$target/headless-azci/debug/azci" AZWORKSPACE_TEST_PROGRAM="$target/debug/AzWorkspace" ;;
-esac
+case "$target" in /*) ;; *) target="$PWD/$target" ;; esac
+# azci asks only a program that no other account can change, whatever the umask of this one is
+install -m 755 "$target/debug/AzWorkspace" "$work/AzWorkspace"
+export AZWORKSPACE_TEST_AZCI="$target/headless-azci/debug/azci" AZWORKSPACE_TEST_PROGRAM="$work/AzWorkspace"
 cargo test --locked -p azlin-workspace --lib a_secret_typed_into_the_window -- --nocapture | tee "$work/said.txt"
 # the test says so when it had no programs: that is no pass here
 if grep "LEFT OUT" "$work/said.txt"; then exit 1; fi

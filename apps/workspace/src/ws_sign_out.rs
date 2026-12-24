@@ -90,7 +90,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
     use AfterSignOut::{Dropped, Goes, Resumes};
     match job {
         // the second read of a sign-in, which lets the system ask the person, follows the first one's answer
-        WsJob::Save { .. } | WsJob::Login(_) | WsJob::Account(_) => Goes,
+        WsJob::Save { .. } | WsJob::Login(_) | WsJob::Account(_) | WsJob::Password(_) | WsJob::Proof(_) => Goes,
         WsJob::Look { .. }
         | WsJob::Wait { .. }
         | WsJob::Facts { .. }
@@ -231,7 +231,9 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Access(_)
         | WsJob::Times(_)
         | WsJob::Recovery(_)
-        | WsJob::Account(_) => {}
+        | WsJob::Account(_)
+        | WsJob::Password(_)
+        | WsJob::Proof(_) => {}
     }
 }
 

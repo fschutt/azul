@@ -329,6 +329,11 @@ windows = { version = "0.62", optional = true, features = [
     # Windows Hello: the key of a protected keyring item, and the question of the biometric gate.
     "Security_Credentials",
     "Security_Credentials_UI",
+    # The password dialog where Windows Hello is not set up, and the check of what was typed (extra/biometric/windows_password.rs).
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Security_Authentication_Identity",
+    "Win32_System_Threading",
     "Win32_Foundation",
     "Win32_System_WinRT",
     "Win32_System_Com",
