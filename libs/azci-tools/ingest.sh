@@ -7,6 +7,7 @@
 #
 # Each result carries its provenance: the base it came from and our patches on top, from
 # tools.json. A build applies the patches in order and stops when one no longer applies.
+# "build_patches" of a row are the ones that its own build script applies: they are only recorded here.
 # When upstream has released a fix, delete its entry in tools.json and build again.
 #
 # A "build" tool needs cargo. On the development Mac, run this on a runner:
@@ -317,6 +318,10 @@ def provenance(t):
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
     patches = t.get("patches", [])
+    for p in t.get("build_patches", []):  # the build script of the row applies these itself (a row that unpacks its sources itself)
+        if hashlib.sha384((REPO / p["file"]).read_bytes()).hexdigest() != p["sha384"]:
+            raise RuntimeError(f"{p['file']}: it is not the patch that tools.json records")
+        patches = patches + [p]
     if "go" in t:  # the modules and the standard library are compiled into the program: their patches change it as its own do
         of_modules = [{**{k: m[k] for k in ("file", "sha384", "upstream")}, "why": f"{m['module']} {m['version']}: {m['why']}"} for m in t.get("module_patches", [])]
         patches = patches + of_modules + spec["go_build"]["patches"]

@@ -53,7 +53,7 @@ names = {t["name"] for t in tools["tools"]}
 n = 0
 patch_paths = []
 for t in tools["tools"]:
-    for p in t.get("patches", []):
+    for p in t.get("patches", []) + t.get("build_patches", []):
         f = repo / p["file"]
         if not f.exists():
             fail(f"tools.json {t['name']}: patch file {p['file']} is missing")
@@ -63,6 +63,14 @@ for t in tools["tools"]:
         names.add(p.get("name") or f.stem)
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
+# A record without a patch says that the tool is the original. Every patch in the folder of the build script of a row is one that some row names:
+# in "patches" (ingest.sh applies them), "build_patches" (the build script does, ingest.sh records them), or those of its crates and modules.
+named = {p["file"] for t in tools["tools"] for key in ("patches", "build_patches", "crate_patches", "module_patches") for p in t.get(key, [])}
+for t in tools["tools"]:
+    for folder in sorted(set(re.findall(r"\$AZCI_TOOLS_DIR/([A-Za-z0-9._-]+)/", json.dumps(t.get("build", ""))))) if t["get"] == "build" else []:
+        for f in sorted((here / folder).rglob("*.patch")):
+            if str(f.relative_to(repo)) not in named:
+                fail(f"tools.json {t['name']}: {f.relative_to(repo)} changes the tool and no row names it (build_patches, when the build script applies it)")
 # cargo.rustflags (optional): codegen flags appended to the WASIX rustflags of build_cargo, as pairs "-C", "<key>=<value>" with a key of the list
 # below; a link-arg names one library of the sysroot (-l<name>). Nothing that changes where code or sources come from (--config, --extern, -L,
 # --sysroot, -Z, a linker path) is allowed.
