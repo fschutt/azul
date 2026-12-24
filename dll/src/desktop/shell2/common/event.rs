@@ -2241,6 +2241,9 @@ pub struct CommonWindowState {
     /// window's override was laid over it: the base a changed override is applied to again, and
     /// what a shell's next read of the language is compared with.
     pub detected_language: azul_css::system::SystemLanguage,
+    /// What the platform said last of the colours a person chooses in its settings (the accent, the highlight), as one
+    /// number; another number means they moved, also without a change of light and dark. `None`: not read yet.
+    pub palette_stamp: Option<u64>,
     /// What this window was told to take for the language the system reports, whatever the
     /// platform says (`CallbackChange::SetSystemLanguageOverride`, the `set_system_language` e2e
     /// op). `None`: the platform's word. Not the app's own choice of language
@@ -2571,6 +2574,7 @@ impl CommonWindowState {
             detected_preferences,
             accessibility_override,
             detected_language,
+            palette_stamp: None,
             language_override: None,
             app_data,
             undo_manager,
@@ -2692,6 +2696,13 @@ impl CommonWindowState {
             }
             _ => pinned,
         }
+    }
+
+    /// Takes the platform's present word on the colours a person chooses ([`Self::palette_stamp`]) and says whether they
+    /// moved since this window heard it last. The first word is what the window's style was made from.
+    #[must_use]
+    pub fn palette_moved(&mut self, stamp: u64) -> bool {
+        self.palette_stamp.replace(stamp).is_some_and(|before| before != stamp)
     }
 
     /// The languages that give a language the platform reports its right-to-left-ness: the app's

@@ -243,6 +243,7 @@ impl AppShared {
         layout_window.set_app_settings(config);
         layout_window.set_app_e2e(config);
         layout_window.set_app_node_identity(config);
+        layout_window.set_app_user_select(config);
         layout_window.gpu_provision = self.gpu_provision;
         layout_window.mode = self.mode();
         layout_window

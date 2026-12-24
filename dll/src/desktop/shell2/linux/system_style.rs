@@ -1661,6 +1661,17 @@ fn discover_kde_style(env: &PlatformEnv, gs: &Gsettings) -> Result<SystemStyle, 
     if let Some(c) = read_kde_color("Colors:Window", "ForegroundInactive") {
         style.colors.selection_background_inactive = OptionColorU::Some(c);
     }
+    // Selected text in a window without the keyboard, as KColorScheme makes it: the window's
+    // background tinted with 40 % of the selection, under the window's ink.
+    if let (Some(window), Some(selection)) = (
+        read_kde_color("Colors:Window", "BackgroundNormal"),
+        read_kde_color("Colors:Selection", "BackgroundNormal"),
+    ) {
+        style.colors.text_selection_background_inactive =
+            OptionColorU::Some(window.interpolate(&selection, 0.4));
+        style.colors.selection_text_inactive =
+            read_kde_color("Colors:Window", "ForegroundNormal").into();
+    }
     // Breeze draws separators in the window group's alternate background.
     if let Some(c) = read_kde_color("Colors:Window", "BackgroundAlternate") {
         style.colors.separator = OptionColorU::Some(c);
@@ -2880,6 +2891,14 @@ pub(crate) fn adopt_observed_theme(
 
 /// Re-discovered style cached by theme so multi-window theme switches run discovery once
 /// per transition rather than once per window.
+/// The style discovered again because the accent or the selection colour moved ([`PaletteNews::Moved`]). Not from the
+/// cache of the light and dark switch: that one holds the colours before.
+pub(crate) fn restyled_in_new_colors(
+    common: &crate::desktop::shell2::common::event::CommonWindowState,
+) -> alloc::sync::Arc<SystemStyle> {
+    alloc::sync::Arc::new(discover(&common.languages_known(), &common.app.settings().platform))
+}
+
 fn rediscovered_style_for(
     theme: azul_core::window::DarkLightMode,
     known_languages: &[azul_css::system::SystemLanguage],
@@ -3153,14 +3172,55 @@ const PREFERENCE_SETTLE: core::time::Duration = core::time::Duration::from_milli
 /// The read nobody announced: a key no signal covers (a Plasma setting written without `--notify`).
 const PREFERENCE_BACKSTOP: core::time::Duration = core::time::Duration::from_secs(120);
 
-/// The desktop's accessibility settings, watched from a thread of the window's own and handed over through a channel.
+/// What a read of the settings found that the one before had not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SettingsReport {
+    /// The accessibility settings as they are now.
+    pub(crate) preferences: azul_css::accessibility::AccessibilityPreferences,
+    /// Whether the colours a person chooses moved.
+    pub(crate) palette: PaletteNews,
+}
+
+/// Whether the accent or the selection colour of the desktop moved between two reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteNews {
+    /// They are what they were.
+    Same,
+    /// The style is to be discovered again.
+    Moved,
+}
+
+/// The colours a person chooses in the desktop's settings, as the desktop writes them: Plasma's selection pair and
+/// accent, GNOME's accent. Two reads are compared, nobody reads the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChosenColors(Vec<Option<String>>);
+
+impl ChosenColors {
+    fn read(env: &PlatformEnv) -> Self {
+        let desktop_env = azul_css::system::detect_linux_desktop_env(env);
+        if matches!(linux_settings_source(&desktop_env), LinuxSettingsSource::KdeConfig) {
+            let sources = kde_color_sources(env);
+            let read = |group: &str, key: &str| {
+                sources.iter().find_map(|source| source.get(group, key)).map(String::from)
+            };
+            return Self(vec![
+                read("Colors:Selection", "BackgroundNormal"),
+                read("Colors:Selection", "ForegroundNormal"),
+                read("General", "AccentColor"),
+            ]);
+        }
+        Self(vec![Gsettings::new().get("org.gnome.desktop.interface", "accent-color")])
+    }
+}
+
+/// The desktop's accessibility settings and its accent, watched from a thread of the window's own and handed over through a channel.
 /// No global state: the watcher belongs to the window that made it, and its thread ends with the window (a send to a
 /// receiver that is gone fails, and the thread returns).
 ///
 /// The window takes what changed in its next loop turn ([`Self::newest`]); an idle window wakes on its next event,
 /// which is when the user comes back from the Settings window they changed it in.
 pub(crate) struct PreferenceWatcher {
-    receiver: std::sync::mpsc::Receiver<azul_css::accessibility::AccessibilityPreferences>,
+    receiver: std::sync::mpsc::Receiver<SettingsReport>,
     /// The thread holds a `Weak` of this: when the window (and with it the watcher) is gone, the
     /// thread finds nobody at its next wake and ends, without waiting for a change to fail a send.
     _alive: std::sync::Arc<()>,
@@ -3184,10 +3244,17 @@ impl PreferenceWatcher {
         Self { receiver, _alive: alive }
     }
 
-    /// The newest settings the watcher found that were not the ones before, if any arrived.
+    /// The newest settings the watcher found that were not the ones before, if any arrived. Colours that moved in any
+    /// of several reports moved.
     #[must_use]
-    pub(crate) fn newest(&self) -> Option<azul_css::accessibility::AccessibilityPreferences> {
-        self.receiver.try_iter().last()
+    pub(crate) fn newest(&self) -> Option<SettingsReport> {
+        self.receiver.try_iter().reduce(|before, now| SettingsReport {
+            preferences: now.preferences,
+            palette: match (before.palette, now.palette) {
+                (PaletteNews::Same, PaletteNews::Same) => PaletteNews::Same,
+                (PaletteNews::Moved, _) | (_, PaletteNews::Moved) => PaletteNews::Moved,
+            },
+        })
     }
 }
 
@@ -3204,22 +3271,23 @@ enum Wait {
 /// The thread: read, wait for an announcement or the backstop, read again, send what differs.
 fn watch_preferences(
     env: &PlatformEnv,
-    sender: &std::sync::mpsc::Sender<azul_css::accessibility::AccessibilityPreferences>,
+    sender: &std::sync::mpsc::Sender<SettingsReport>,
     window: &std::sync::Weak<()>,
 ) {
-    let mut sent = read_preferences(env);
+    let mut sent = (read_preferences(env), ChosenColors::read(env));
     let mut on_change = || {
         // the window is gone: nobody wants the settings, and the read is not made
         if window.strong_count() == 0 {
             return false;
         }
-        let now = read_preferences(env);
+        let now = (read_preferences(env), ChosenColors::read(env));
         if now == sent {
             return true;
         }
+        let palette = if now.1 == sent.1 { PaletteNews::Same } else { PaletteNews::Moved };
         sent = now;
         // `false`: the window is gone, nobody wants it
-        sender.send(now).is_ok()
+        sender.send(SettingsReport { preferences: sent.0, palette }).is_ok()
     };
     loop {
         match wait_for_announcements(env, &mut on_change) {

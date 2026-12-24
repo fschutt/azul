@@ -7728,6 +7728,8 @@ where
                 .get_css_property_cache()
                 .get_cursor(node_data, &node_id, &styled_node_state)
             {
+                let cursor =
+                    super::getters::text_cursor_or_arrow(self.ctx.styled_dom, node_id, &styled_node_state, *cursor);
                 return match cursor {
                     StyleCursor::Default => CursorType::Default,
                     StyleCursor::Pointer => CursorType::Pointer,
@@ -7762,8 +7764,14 @@ where
             }
         }
 
-        // Default: Text cursor (I-beam) for text nodes
-        CursorType::Text
+        // Default: Text cursor (I-beam) for text nodes whose text can be selected
+        if node_data.is_none()
+            || super::getters::is_text_selectable(self.ctx.styled_dom, node_id, &styled_node_state)
+        {
+            CursorType::Text
+        } else {
+            CursorType::Default
+        }
     }
 
     /// Emits drawing commands for text selections only (not cursor).

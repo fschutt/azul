@@ -7734,8 +7734,20 @@ impl X11Window {
         // The desktop's accessibility settings (the text size, the contrast, the motion ...): what the watcher
         // thread found since the last turn. The adoption restyles, and the pass tells the window's listeners.
         if let Some(reported) = self.preference_watcher.newest() {
-            if self.adopt_reported_preferences_and_tell(reported).is_some() {
+            if self.adopt_reported_preferences_and_tell(reported.preferences).is_some() {
                 self.needs_redraw.raise();
+            }
+            // Another accent or selection colour: the whole palette is read again.
+            match reported.palette {
+                super::system_style::PaletteNews::Same => {}
+                super::system_style::PaletteNews::Moved => {
+                    let style = super::system_style::restyled_in_new_colors(&self.common);
+                    self.snapshot_window_state_baseline("linux.palette_moved");
+                    if self.adopt_system_style(style) {
+                        let _ = self.process_window_events(0);
+                        self.needs_redraw.raise();
+                    }
+                }
             }
         }
     }

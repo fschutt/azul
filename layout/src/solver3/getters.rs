@@ -43,6 +43,7 @@ use azul_css::{
             StyleVerticalAlign, StyleVisibility, StyleWhiteSpace,
         },
     },
+    system::WindowActivation,
 };
 
 use crate::{
@@ -4449,16 +4450,18 @@ pub fn get_selection_style(
     let node_data = &styled_dom.node_data.as_container()[node_id];
     let node_state = &StyledNodeState::default();
 
-    // Try to get selection background from CSS, otherwise use system color, otherwise hard-coded
-    // default
-    let default_bg = system_style
-        .and_then(|ss| ss.colors.selection_background.as_option().copied())
-        .unwrap_or(ColorU {
-            r: 51,
-            g: 153,
-            b: 255, // Standard blue selection color
-            a: 128, // Semi-transparent
-        });
+    // What the system paints selected text in, for the mode this document shows and for a window with or without the
+    // keyboard: its text selection, not the colour of a selected row (`SystemColors::selection_background`).
+    let context = styled_dom.css_property_cache.ptr.dynamic_context.as_deref();
+    let window = match context {
+        Some(context) if !context.window_focused => WindowActivation::Inactive,
+        _ => WindowActivation::Active,
+    };
+    let paint = system_style.map(|style| {
+        style.text_selection(context.map_or(style.mode, |context| context.mode), window)
+    });
+    // Without a system: a half transparent blue.
+    let default_bg = paint.map_or(ColorU { r: 51, g: 153, b: 255, a: 128 }, |paint| paint.background);
 
     // A `system:` keyword in either colour resolves against the cascade's
     // theme (the defaults below are concrete already).
@@ -4470,7 +4473,7 @@ pub fn get_selection_style(
         .map_or(default_bg, |c| system_colors_resolved(styled_dom, c).inner);
 
     // Try to get selection text color from CSS, otherwise use system color
-    let default_text = system_style.and_then(|ss| ss.colors.selection_text.as_option().copied());
+    let default_text = paint.and_then(|paint| paint.text.into_option());
 
     let text_color = styled_dom
         .css_property_cache
@@ -9707,24 +9710,65 @@ pub fn get_scrollbar_width_px(
     style.visual_width_px
 }
 
-/// Checks if text in a node is selectable based on CSS `user-select` property.
+/// Whether the text of a node can be selected: the used value of CSS `user-select` (CSS UI 4, section 6.1).
 ///
-/// Returns `true` if the text can be selected (default behavior),
-/// `false` if `user-select: none` is set.
+/// - `text` and `all` can, `none` cannot; the property is inherited.
+/// - `auto` takes the parent's answer, also where it is written below a `none`; at the root of a document it is
+///   what the document inherits (`AppConfig::user_select`, the host of a view), and without that it can.
+/// - Editable text can: an editing host has `user-select: text` as its default (`ua_css`).
 #[must_use]
 pub fn is_text_selectable(
     styled_dom: &StyledDom,
     node_id: NodeId,
     node_state: &StyledNodeState,
 ) -> bool {
-    let node_data = &styled_dom.node_data.as_container()[node_id];
+    let nodes = styled_dom.node_data.as_container();
+    let hierarchy = styled_dom.node_hierarchy.as_container();
+    let states = styled_dom.styled_nodes.as_container();
+    let cache = &styled_dom.css_property_cache.ptr;
+    let mut at = Some((node_id, node_state));
+    while let Some((node, state)) = at {
+        // Nobody above said anything either: the property is inherited.
+        let Some(said) = cache.get_user_select(&nodes[node], &node, state) else {
+            return true;
+        };
+        match said.get_property() {
+            Some(StyleUserSelect::None) => return false,
+            Some(StyleUserSelect::Text | StyleUserSelect::All) => return true,
+            // `initial` is `auto`.
+            Some(StyleUserSelect::Auto) | None => {}
+        }
+        at = hierarchy[node]
+            .parent_id()
+            .map(|parent| (parent, &states[parent].styled_node_state));
+    }
+    !cache.inherited_from_host.iter().any(|(_, value)| {
+        value
+            .property
+            .as_user_select()
+            .and_then(|v| v.get_property())
+            .is_some_and(|us| *us == StyleUserSelect::None)
+    })
+}
 
-    styled_dom
-        .css_property_cache
-        .ptr
-        .get_user_select(node_data, &node_id, node_state)
-        .and_then(|v| v.get_property())
-        .is_none_or(|us| *us != StyleUserSelect::None) // Default: text is selectable
+/// The cursor over the letters of a text node: the one its cascade says. The text cursor is the default of letters
+/// that can be selected; over the ones that cannot it is the arrow, so that what lies behind them (a text field around
+/// its hint, a row that opens something) shows its own.
+#[must_use]
+pub fn text_cursor_or_arrow(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+    cursor: StyleCursor,
+) -> StyleCursor {
+    match cursor {
+        StyleCursor::Text | StyleCursor::VerticalText
+            if !is_text_selectable(styled_dom, node_id, node_state) =>
+        {
+            StyleCursor::Default
+        }
+        other => other,
+    }
 }
 
 /// Checks if a node has the `contenteditable` attribute set directly.
@@ -13940,6 +13984,74 @@ mod autotest_generated {
 
         let sd = body_with_divs(1, "div { user-select: text; }");
         assert!(is_text_selectable(&sd, NodeId::new(1), &normal()));
+    }
+
+    /// `body > dom`, styled the way a window's page is.
+    fn page_of(dom: Dom) -> StyledDom {
+        StyledDom::create_from_dom(Dom::create_body().with_child(dom))
+    }
+
+    /// `auto` is what the parent answers (CSS UI 4, section 6.1), and content below an interface says `text`.
+    #[test]
+    fn auto_below_none_cannot_be_selected_and_text_below_none_can() {
+        let page = |inner: &str| {
+            let dom = Dom::create_div().with_css("user-select: none;").with_child(
+                Dom::create_div()
+                    .with_css(inner)
+                    .with_child(Dom::create_p_with_text("words")),
+            );
+            page_of(dom)
+        };
+        for (inner, can) in [
+            ("", false),
+            ("user-select: auto;", false),
+            ("user-select: initial;", false),
+            ("user-select: none;", false),
+            ("user-select: text;", true),
+            ("user-select: all;", true),
+        ] {
+            let sd = page(inner);
+            for node in 2..sd.node_data.len() {
+                assert_eq!(
+                    is_text_selectable(&sd, NodeId::new(node), &normal()),
+                    can,
+                    "`{inner}` below `none`, node {node}"
+                );
+            }
+        }
+    }
+
+    /// The text a person types is theirs, also in a program whose interface cannot be selected; a handle inside it is not.
+    #[test]
+    fn editable_text_can_be_selected_below_none() {
+        let mut editable = Dom::create_div().with_children(
+            vec![
+                Dom::create_p_with_text("typed"),
+                Dom::create_p_with_text("handle").with_css("user-select: none;"),
+            ]
+            .into(),
+        );
+        editable.root.set_contenteditable(true);
+        // body(0) > frame(1) > host(2) > p(3) > text(4), p(5) > text(6)
+        let sd = page_of(Dom::create_div().with_css("user-select: none;").with_child(editable));
+        let can = |i: usize| is_text_selectable(&sd, NodeId::new(i), &normal());
+        assert!(!can(1), "the frame");
+        assert!(can(2) && can(3) && can(4), "the host and what was typed into it");
+        assert!(!can(5) && !can(6), "a part that says `none` itself");
+    }
+
+    /// Letters that cannot be selected show no text cursor: the arrow, or the cursor of what lies behind them.
+    #[test]
+    fn the_text_cursor_stands_only_over_letters_that_can_be_selected() {
+        let sd = page_of(
+            Dom::create_div()
+                .with_child(Dom::create_p_with_text("content"))
+                .with_child(Dom::create_p_with_text("frame").with_css("user-select: none;")),
+        );
+        let over = |i: usize, cursor| text_cursor_or_arrow(&sd, NodeId::new(i), &normal(), cursor);
+        assert_eq!(over(3, StyleCursor::Text), StyleCursor::Text);
+        assert_eq!(over(5, StyleCursor::Text), StyleCursor::Default);
+        assert_eq!(over(5, StyleCursor::Pointer), StyleCursor::Pointer);
     }
 
     #[test]
