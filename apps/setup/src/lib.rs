@@ -57,7 +57,7 @@ use azul::{
 
 use azul_appkit::{
     about::AboutInfo,
-    args::{AppArgs, AppSpec, ModePref, Theme},
+    args::{AppArgs, AppSpec, LanguagePref, ModePref, Theme},
     settings::AppSettings,
     shortcuts::Shortcut,
     ui as kit,
@@ -144,15 +144,6 @@ fn log_line(line: &Logged) -> AzString {
         Logged::Copied(path) => ("azsetup-log-copied", path),
     };
     AzString::from(t_args(key, &[("path", Arg::from(path.as_str()))]))
-}
-
-/// The Interface language choice's selection: the language AzOffice speaks now.
-fn language_index() -> usize {
-    match azul_appkit::l10n::locale().split('-').next() {
-        Some("de") => 1,
-        Some("fr") => 2,
-        _ => 0,
-    }
 }
 
 /// A key of the resources, said in the window's language.
@@ -353,9 +344,43 @@ fn finish_page() -> WizardFinishPage {
     ]))
 }
 
-/// The ids of the two settings of the look, which hold for every Azlin app (the kit keeps them).
+/// The ids of the settings of the look, which hold for every Azlin app (the kit keeps them).
 const THEME_SETTING: &str = "appearance.theme";
 const MODE_SETTING: &str = "appearance.mode";
+const LANGUAGE_SETTING: &str = "general.language";
+
+/// What every Azlin app shares, as the kit has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SharedChoices {
+    theme: Theme,
+    mode: ModePref,
+    language: LanguagePref,
+}
+
+/// The places of the shared settings in effect among their choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SharedPlaces {
+    theme: Option<usize>,
+    mode: Option<usize>,
+    language: Option<usize>,
+}
+
+/// What the person chose of the shared settings; `None`: not touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Chosen {
+    theme: Option<Theme>,
+    mode: Option<ModePref>,
+    language: Option<LanguagePref>,
+}
+
+/// The place of a language among the choices ([`LanguagePref::ALL`]).
+const fn place_of(language: LanguagePref) -> usize {
+    match language {
+        LanguagePref::System => 0,
+        LanguagePref::English => 1,
+        LanguagePref::German => 2,
+    }
+}
 
 /// The key a setting's applied value is kept under in settings.json.
 fn setting_key(id: &str) -> String {
@@ -410,21 +435,21 @@ fn restored(like: &ShellSettingValue, text: &str) -> Option<ShellSettingValue> {
 }
 
 /// The values settings.json remembers, laid over the table's defaults: the
-/// appearance from the kit's theme and mode, every other setting from its
+/// theme, the mode and the language from the kit, every other setting from its
 /// `setting.<id>` key.
 fn with_remembered(
     mut settings: Vec<ShellSetting>,
-    theme: Theme,
-    mode: ModePref,
+    shared: SharedChoices,
     saved: &AppSettings,
 ) -> Vec<ShellSetting> {
     for setting in &mut settings {
         let id = setting.id.as_str().to_string();
         let value = match id.as_str() {
-            THEME_SETTING => restored(&setting.value, if theme.is_flora() { "1" } else { "0" }),
+            THEME_SETTING => restored(&setting.value, if shared.theme.is_flora() { "1" } else { "0" }),
+            LANGUAGE_SETTING => restored(&setting.value, &place_of(shared.language).to_string()),
             MODE_SETTING => restored(
                 &setting.value,
-                match mode {
+                match shared.mode {
                     ModePref::Light => "0",
                     ModePref::Dark => "1",
                     ModePref::System => "2",
@@ -442,7 +467,7 @@ fn with_remembered(
     settings
 }
 
-/// Keeps the values in effect in settings.json (on a Thread), each under `setting.<id>`. The theme and the mode are the kit's.
+/// Keeps the values in effect in settings.json (on a Thread), each under `setting.<id>`. What every app shares is the kit's.
 fn remember(st: &Setup, info: &mut CallbackInfo) {
     {
         let mut kit_ref = st.kit.clone();
@@ -451,8 +476,8 @@ fn remember(st: &Setup, info: &mut CallbackInfo) {
         };
         for setting in st.settings.settings.as_ref() {
             let id = setting.id.as_str();
-            // the look goes the kit's way when it is chosen (`on_settings`)
-            if id == THEME_SETTING || id == MODE_SETTING {
+            // what every app shares goes the kit's way when it is chosen (`on_settings`)
+            if matches!(id, THEME_SETTING | MODE_SETTING | LANGUAGE_SETTING) {
                 continue;
             }
             if let Some(text) = stored(&setting.applied) {
@@ -463,32 +488,35 @@ fn remember(st: &Setup, info: &mut CallbackInfo) {
     kit::save_settings(&st.kit, info);
 }
 
-/// The place of the theme and of the mode in effect among their choices.
-fn look_in_effect(settings: &ShellSettingsDialog) -> (Option<usize>, Option<usize>) {
+/// The places of the shared settings in effect.
+fn shared_in_effect(settings: &ShellSettingsDialog) -> SharedPlaces {
     let place = |id: &str| settings.value_of(s(id)).into_option().map(|value| value.as_index());
-    (place(THEME_SETTING), place(MODE_SETTING))
+    SharedPlaces { theme: place(THEME_SETTING), mode: place(MODE_SETTING), language: place(LANGUAGE_SETTING) }
 }
 
-/// The theme and the mode that came into effect since they were `before`: what the person chose, for every Azlin app. What stands in the
+/// The shared settings that came into effect since they were `before`: what the person chose, for every Azlin app. What stands in the
 /// dialog without having been touched is no choice: another app may have chosen something else since.
-fn chosen_look(before: (Option<usize>, Option<usize>), settings: &ShellSettingsDialog, now: Theme) -> (Option<Theme>, Option<ModePref>) {
-    let (theme, mode) = look_in_effect(settings);
-    let theme = theme.filter(|_| theme != before.0).map(|place| match place {
+fn chosen_look(before: SharedPlaces, settings: &ShellSettingsDialog, now: Theme) -> Chosen {
+    let SharedPlaces { theme, mode, language } = shared_in_effect(settings);
+    let theme = theme.filter(|_| theme != before.theme).map(|place| match place {
         // Flora keeps the stone the user chose (a spin, `flora:green`).
         1 if now.is_flora() => now,
         1 => Theme::Flora,
         _ => Theme::Flat,
     });
-    let mode = mode.filter(|_| mode != before.1).map(|place| match place {
+    let mode = mode.filter(|_| mode != before.mode).map(|place| match place {
         0 => ModePref::Light,
         1 => ModePref::Dark,
         _ => ModePref::System,
     });
-    (theme, mode)
+    let language = language
+        .filter(|_| language != before.language)
+        .and_then(|place| LanguagePref::ALL.into_iter().find(|l| place_of(*l) == place));
+    Chosen { theme, mode, language }
 }
 
 /// The settings window's table: every kind of setting.
-fn settings_dialog(theme: Theme, mode: ModePref, saved: &AppSettings) -> ShellSettingsDialog {
+fn settings_dialog(shared: SharedChoices, saved: &AppSettings) -> ShellSettingsDialog {
     let shortcut = |ctrl: bool, shift: bool, key: VirtualKeyCode| {
         ShellSettingValue::Shortcut(ShellSettingShortcut::create(GlobalHotkey::create(
             HotkeyModifiers {
@@ -541,16 +569,15 @@ fn settings_dialog(theme: Theme, mode: ModePref, saved: &AppSettings) -> ShellSe
             ),
         ),
         ShellSetting::create(
-            s("general.language"),
+            s(LANGUAGE_SETTING),
             s("azsetup-set-language"),
             0,
             s("azsetup-group-language"),
             ShellSettingValue::Choice(ShellSettingChoice::create(
-                strs(&["English", "Deutsch", "Fran\u{e7}ais"]),
-                language_index(),
+                strs(&["kit-language-system", "kit-language-english", "kit-language-german"]),
+                place_of(LanguagePref::System),
             )),
         )
-        .with_requires_restart(true)
         .with_keywords(s("azsetup-keywords-language")),
         ShellSetting::create(
             s("editing.author"),
@@ -650,7 +677,7 @@ fn settings_dialog(theme: Theme, mode: ModePref, saved: &AppSettings) -> ShellSe
         "azsetup-cat-advanced",
     ]))
         .with_category_icons(strs(&["tune", "edit", "palette", "build"]))
-        .with_settings(ShellSettingVec::from_vec(with_remembered(settings, theme, mode, saved)))
+        .with_settings(ShellSettingVec::from_vec(with_remembered(settings, shared, saved)))
         .with_apply_mode(ShellSettingsApplyMode::platform())
 }
 
@@ -1085,7 +1112,7 @@ extern "C" fn on_settings(
         return Update::DoNothing;
     };
     let kind = event.kind;
-    let before = look_in_effect(&st.settings);
+    let before = shared_in_effect(&st.settings);
     st.settings.apply_event(event);
     let label = match kind {
         ShellSettingsEventKind::Changed => "changed",
@@ -1103,12 +1130,15 @@ extern "C" fn on_settings(
         let mut kit_ref = st.kit.clone();
         kit_ref.downcast_ref::<kit::Kit>().map_or(Theme::Flora, |k| k.settings.theme)
     };
-    let (theme, mode) = chosen_look(before, &st.settings, now);
+    let Chosen { theme, mode, language } = chosen_look(before, &st.settings, now);
     if let Some(theme) = theme {
         kit::choose_theme(&st.kit, &mut info, theme);
     }
     if let Some(mode) = mode {
         kit::choose_mode(&st.kit, &mut info, mode);
+    }
+    if let Some(language) = language {
+        kit::choose_language(&st.kit, &mut info, language);
     }
     let instant = matches!(st.settings.apply_mode, ShellSettingsApplyMode::Instant);
     if matches!(kind, ShellSettingsEventKind::Apply | ShellSettingsEventKind::Ok)
@@ -1199,13 +1229,13 @@ pub fn start() {
         step = Step::at(n);
     }
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args);
-    let (theme, mode, saved) = {
+    let (shared, saved) = {
         let mut k = kit_ref.clone();
         k.downcast_ref::<kit::Kit>().map_or(
-            (Theme::Flat, ModePref::System, AppSettings::default()),
+            (SharedChoices { theme: Theme::Flat, mode: ModePref::System, language: LanguagePref::System }, AppSettings::default()),
             |k| {
                 let (theme, mode) = k.effective();
-                (theme, mode, k.settings.clone())
+                (SharedChoices { theme, mode, language: k.language() }, k.settings.clone())
             },
         )
     };
@@ -1216,7 +1246,7 @@ pub fn start() {
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
     let _language = language
-        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .filter(|l| *l != LanguagePref::System)
         .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let path = default_folder();
     let state = Setup {
@@ -1232,7 +1262,7 @@ pub fn start() {
         confirm_cancel: false,
         leaving: false,
         about_open: screen == Screen::About,
-        settings: settings_dialog(theme, mode, &saved),
+        settings: settings_dialog(shared, &saved),
         path,
         kit: kit_ref.clone(),
     };
@@ -1254,7 +1284,7 @@ mod remembered_settings_tests {
     /// The dialog holds the look that AzSetup started with. What a person did not touch there is no choice.
     #[test]
     fn apply_chooses_only_what_was_changed_in_the_dialog() {
-        let mut dialog = settings_dialog(Theme::Flora, ModePref::Light, &AppSettings::default());
+        let mut dialog = settings_dialog(SharedChoices { theme: Theme::Flora, mode: ModePref::Light, language: LanguagePref::System }, &AppSettings::default());
         let put = |dialog: &mut ShellSettingsDialog, id: &str, place: usize| {
             let mut settings = dialog.settings.as_ref().to_vec();
             for setting in settings.iter_mut().filter(|setting| setting.id.as_str() == id) {
@@ -1262,17 +1292,23 @@ mod remembered_settings_tests {
             }
             dialog.settings = ShellSettingVec::from_vec(settings);
         };
-        let before = look_in_effect(&dialog);
-        assert_eq!(before, (Some(1), Some(0)));
-        assert_eq!(chosen_look(before, &dialog, Theme::Flat), (None, None), "the design was changed in another app, and nothing here");
+        let nothing = Chosen { theme: None, mode: None, language: None };
+        let before = shared_in_effect(&dialog);
+        assert_eq!(before, SharedPlaces { theme: Some(1), mode: Some(0), language: Some(0) });
+        assert_eq!(chosen_look(before, &dialog, Theme::Flat), nothing, "the design was changed in another app, and nothing here");
         put(&mut dialog, MODE_SETTING, 1);
-        assert_eq!(chosen_look(before, &dialog, Theme::Flat), (None, Some(ModePref::Dark)));
-        let before = look_in_effect(&dialog);
+        assert_eq!(chosen_look(before, &dialog, Theme::Flat), Chosen { mode: Some(ModePref::Dark), ..nothing });
+        let before = shared_in_effect(&dialog);
         put(&mut dialog, THEME_SETTING, 0);
-        assert_eq!(chosen_look(before, &dialog, Theme::FloraGreen), (Some(Theme::Flat), None));
-        let before = look_in_effect(&dialog);
+        assert_eq!(chosen_look(before, &dialog, Theme::FloraGreen), Chosen { theme: Some(Theme::Flat), ..nothing });
+        let before = shared_in_effect(&dialog);
         put(&mut dialog, THEME_SETTING, 1);
-        assert_eq!(chosen_look(before, &dialog, Theme::Flat), (Some(Theme::Flora), None));
+        assert_eq!(chosen_look(before, &dialog, Theme::Flat), Chosen { theme: Some(Theme::Flora), ..nothing });
+        for language in LanguagePref::ALL.into_iter().rev() {
+            let before = shared_in_effect(&dialog);
+            put(&mut dialog, LANGUAGE_SETTING, place_of(language));
+            assert_eq!(chosen_look(before, &dialog, Theme::Flat), Chosen { language: Some(language), ..nothing });
+        }
     }
 
     #[test]
@@ -1292,7 +1328,7 @@ mod remembered_settings_tests {
             let back = restored(&v, &text).expect("read back");
             assert_eq!(back.display_text().as_str(), v.display_text().as_str(), "{text}");
         }
-        let shortcut = settings_dialog(Theme::Flat, ModePref::System, &AppSettings::default())
+        let shortcut = settings_dialog(SharedChoices { theme: Theme::Flat, mode: ModePref::System, language: LanguagePref::System }, &AppSettings::default())
             .value_of(s("editing.palette"))
             .into_option()
             .expect("the palette shortcut");
