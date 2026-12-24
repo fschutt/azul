@@ -10,6 +10,8 @@ fn root(name: &str) -> (PathBuf, OwnedFd) {
     let root = fs::canonicalize(folder.join("root")).unwrap();
     std::os::unix::fs::symlink(root.parent().unwrap().join("outside"), root.join("link")).unwrap();
     std::os::unix::fs::symlink("../outside/file", root.join("file")).unwrap();
+    std::os::unix::fs::symlink("there", root.join("inner")).unwrap();
+    std::os::unix::fs::symlink("there/new", root.join("empty")).unwrap();
     let fd = handle(libc::AT_FDCWD, &root, NO_LINKS).unwrap();
     (root, fd)
 }
@@ -30,7 +32,7 @@ fn a_place_is_made_below_the_root() {
 #[test]
 fn no_link_and_no_way_up_leads_a_place_out_of_the_root() {
     let (folder, fd) = root("link");
-    for (to, is) in [("/link", true), ("/link/new", true), ("/link/new", false), ("/file", false), ("/link/file", false)] {
+    for (to, is) in [("/link", true), ("/link/new", true), ("/link/new", false), ("/file", false), ("/link/file", false), ("/inner", true), ("/inner", false), ("/inner/new", false), ("/empty", false), ("/empty", true)] {
         assert!(place(&fd, to, is).is_err(), "{to}");
     }
     for to in ["", "/", "/..", "/there/../../outside", "/./there"] {
@@ -38,6 +40,7 @@ fn no_link_and_no_way_up_leads_a_place_out_of_the_root() {
     }
     let outside = folder.parent().unwrap().join("outside");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1, "nothing was made there");
+    assert_eq!(fs::read_dir(folder.join("there")).unwrap().count(), 0, "nothing was made behind a link that stays in the box");
     assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "of the machine");
     fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
