@@ -1,0 +1,930 @@
+//! A project as this device knows it.
+//!
+//! A task is known by its uid, and it lives at a number. Most of the time that is all there is to it: the numbers of two devices are never the
+//! same. After a bucket or a virtual machine was set back to an older state they can be. Then the task that the drive has under the number
+//! keeps it; the other one gets a new number, and the old number names both ([`Found::Several`]). Nobody is led to the wrong one without a
+//! word.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use crate::{
+    file::{self, Read, Slot},
+    ground::{Etag, Shelf, ShelfTrouble, When},
+    ids::{Address, Dice, Key, ProjectId, Tag, Uid},
+    numbers::{Desk, Given},
+    project::{ColumnCell, Project, ProjectCell, SprintCell, NAME},
+    sheet::{Cell, Change, Merged, Person, Sheet},
+    stamp::Clock,
+    task::{Born, Is, Task, TaskCell, Words, COMMENTS, FOREIGN, LABEL, LABELS, TEXT, TIES, TITLE},
+};
+
+/// A file on the drive that this program leaves alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Left {
+    /// A newer version of AzTasks wrote it, with this version of the files.
+    Newer(u32),
+    /// Nobody can read it.
+    Damaged(String),
+}
+
+/// What is known of a file on the drive.
+#[derive(Debug, Clone, Default)]
+struct Known {
+    /// The version that this device has read or written last. `None`: it never saw one, or the file is gone.
+    etag: Option<Etag>,
+    /// This device has something that the file does not have.
+    is_ahead: bool,
+    /// Counts the changes on this device, to see whether something came in while the file was being written.
+    turn: u64,
+    /// The file cannot be read by this program, in this version of it.
+    left: Option<(Etag, Left)>,
+}
+
+impl Known {
+    fn ahead(&mut self) {
+        self.is_ahead = true;
+        self.turn += 1;
+    }
+}
+
+/// A number.
+#[derive(Debug, Clone, Default)]
+struct Number {
+    /// The task that lives here.
+    holder: Option<Uid>,
+    /// Other tasks that had the number.
+    also: BTreeSet<Uid>,
+    known: Known,
+}
+
+/// A file of the drive as it lies in the folder of this computer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Kept<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etag: Option<Etag>,
+    is_ahead: bool,
+    is: T,
+}
+
+/// A task that has no number, as it lies in the folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Loose {
+    task: Task,
+    /// The number that it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    was: Option<u64>,
+}
+
+/// Something that the person has to be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A task has another number now: two tasks had the same one. The old number leads to both.
+    Renumbered {
+        /// The task.
+        task: Uid,
+        /// The number that it had.
+        from: u64,
+        /// The number that it has.
+        to: u64,
+    },
+}
+
+/// What a number or a link leads to.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// This task. It may have another number now, or be in another project, or deleted: the task says so.
+    Task(Uid),
+    /// More than one task had this number. The first one has it now, if any has. One that this device has not received yet is named as well.
+    Several(Vec<Uid>),
+    /// The number is another task's than the one that the link was copied from, and that one is not known here.
+    NotThatOne(Vec<Uid>),
+    /// No task that this device knows.
+    NotKnown,
+}
+
+/// How a change ended.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// It was made.
+    Done,
+    /// The field had this value already.
+    Same,
+    /// The text is longer than this many characters. Nothing was changed.
+    TooLong(usize),
+    /// The task has this many of them already. Nothing was changed.
+    TooMany(usize),
+    /// There is no such task, or no project yet.
+    NotThere,
+}
+
+/// What came of making a task.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Made {
+    /// It is there.
+    Task {
+        /// Which one it is.
+        uid: Uid,
+        /// Its number, if there was one in hand. Else it gets one when the drive is reached.
+        number: Given,
+    },
+    /// Nothing was made: this is wrong with one of its fields.
+    Refused(Edit),
+}
+
+/// How a project was opened.
+#[must_use]
+#[derive(Debug)]
+pub enum Opened {
+    /// Here it is. Files of the folder that nobody can read are named; what was in them comes from the drive again, but for changes that had not
+    /// been sent.
+    Book(Box<Book>, Vec<String>),
+    /// A newer version of AzTasks wrote the folder.
+    Newer(u32),
+}
+
+/// A project as this device knows it.
+#[derive(Debug, Clone)]
+pub struct Book {
+    id: ProjectId,
+    me: Person,
+    clock: Clock,
+    project: Option<Project>,
+    project_known: Known,
+    tasks: BTreeMap<Uid, Task>,
+    numbers: BTreeMap<u64, Number>,
+    /// Where each task lives. More than one number only inside [`Book::take`].
+    homes: BTreeMap<Uid, BTreeSet<u64>>,
+    /// The tasks without a number, and the number that they had.
+    loose: BTreeMap<Uid, Option<u64>>,
+    unsaved: Unsaved,
+    events: Vec<Event>,
+}
+
+/// What the folder of this computer does not have yet.
+#[derive(Debug, Clone, Default)]
+struct Unsaved {
+    project: bool,
+    numbers: BTreeSet<u64>,
+    loose: BTreeSet<Uid>,
+}
+
+impl Book {
+    fn empty(id: ProjectId, me: Person, clock: Clock) -> Book {
+        Book {
+            id,
+            me,
+            clock,
+            project: None,
+            project_known: Known::default(),
+            tasks: BTreeMap::new(),
+            numbers: BTreeMap::new(),
+            homes: BTreeMap::new(),
+            loose: BTreeMap::new(),
+            unsaved: Unsaved::default(),
+            events: Vec::new(),
+        }
+    }
+
+    /// Opens a project from the folder of this computer. One that is not there yet is empty until the drive was read.
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be read.
+    pub fn open(id: ProjectId, me: Person, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Result<Opened, ShelfTrouble> {
+        let device = Desk::new(id, shelf).device(dice)?;
+        let mut book = Book::empty(id, me, Clock::new(device));
+        let mut damaged: Vec<String> = Vec::new();
+        /// The content of a file; `continue`s or answers for all that is none.
+        macro_rules! read {
+            ($kind:ty, $name:expr) => {
+                match shelf.load($name)?.map(|bytes| file::read::<$kind>($name, &bytes)) {
+                    None => None,
+                    Some(Read::Is(it)) => Some(it),
+                    Some(Read::Newer(version)) => return Ok(Opened::Newer(version)),
+                    Some(Read::Damaged(_)) => {
+                        damaged.push($name.clone());
+                        None
+                    }
+                }
+            };
+        }
+        if let Some(kept) = read!(Kept<Project>, &book.project_file()) {
+            book.saw(&kept.is.sheet);
+            book.clock.saw(kept.is.born.at);
+            book.project = Some(kept.is);
+            book.project_known = Known { etag: kept.etag, is_ahead: kept.is_ahead, ..Known::default() };
+        }
+        let numbers = format!("{id}/n/");
+        for name in shelf.names(&numbers)? {
+            let number = name.strip_prefix(&numbers).and_then(|rest| rest.strip_suffix(".json"));
+            let Some(number) = number.and_then(|digits| digits.parse::<u64>().ok()) else { continue };
+            let Some(kept) = read!(Kept<Slot>, &name) else { continue };
+            let holder = kept.is.task.as_ref().map(|task| task.uid);
+            let known = Known { etag: kept.etag, is_ahead: kept.is_ahead, ..Known::default() };
+            book.numbers.insert(number, Number { holder, also: kept.is.also, known });
+            if let Some(task) = kept.is.task {
+                let uid = task.uid;
+                let is_double = book.homes.contains_key(&uid);
+                book.homes.entry(uid).or_default().insert(number);
+                let _: Merged = book.join(task);
+                if is_double {
+                    book.ahead(uid);
+                }
+            }
+        }
+        for name in shelf.names(&format!("{id}/loose/"))? {
+            let Some(Loose { task, was }) = read!(Loose, &name) else { continue };
+            let uid = task.uid;
+            let is_new = book.join(task).got;
+            if book.homes.contains_key(&uid) {
+                if is_new {
+                    book.ahead(uid);
+                }
+                book.unsaved.loose.insert(uid);
+            } else {
+                book.loose.insert(uid, was);
+            }
+        }
+        book.one_home_each();
+        Ok(Opened::Book(Box::new(book), damaged))
+    }
+
+    /// Begins a project. It is on the drive after the next exchange.
+    pub fn begin(&mut self, key: Key, cells: Vec<ProjectCell>, now: u64) -> Edit {
+        if let Some(wrong) = cells.iter().map(check_project).find(|check| *check != Edit::Done) {
+            return wrong;
+        }
+        let at = self.clock.tick(now);
+        self.project = Some(Project { id: self.id, key, born: Born { at, by: self.me.clone() }, sheet: Sheet::default() });
+        self.project_known.ahead();
+        self.unsaved.project = true;
+        for cell in cells {
+            self.put_project(cell, now);
+        }
+        Edit::Done
+    }
+
+    /// The project.
+    #[must_use]
+    pub fn id(&self) -> ProjectId {
+        self.id
+    }
+
+    /// Whoever works here.
+    #[must_use]
+    pub fn me(&self) -> &Person {
+        &self.me
+    }
+
+    /// The project itself. `None`: it has not arrived yet.
+    #[must_use]
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
+    /// The tasks, the deleted and the moved ones too.
+    pub fn tasks(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.values()
+    }
+
+    /// A task.
+    #[must_use]
+    pub fn task(&self, uid: Uid) -> Option<&Task> {
+        self.tasks.get(&uid)
+    }
+
+    /// The number of a task. One that lost its number to another task is still called by it until it has a new one.
+    #[must_use]
+    pub fn number(&self, uid: Uid) -> Option<u64> {
+        let home = self.homes.get(&uid).and_then(|homes| homes.first().copied());
+        home.or_else(|| self.loose.get(&uid).copied().flatten())
+    }
+
+    /// The id of a task, as people say it: `WEB-123`.
+    #[must_use]
+    pub fn address(&self, uid: Uid) -> Option<Address> {
+        let key = self.project.as_ref()?.key.clone();
+        self.number(uid).map(|number| Address { key, number })
+    }
+
+    /// What a number leads to. `tag`: the one of the link that it came with, if it came with one.
+    pub fn find(&self, number: u64, tag: Option<Tag>) -> Found {
+        let here = self.numbers.get(&number);
+        let mut tasks: Vec<Uid> = here.into_iter().flat_map(|here| here.holder.iter().chain(&here.also)).copied().collect();
+        if let Some(tag) = tag {
+            let is_it = |uid: &&Uid| uid.tag() == tag;
+            // A link says which task it means. That one is right wherever it lives now.
+            return match tasks.iter().find(is_it).or_else(|| self.tasks.keys().find(is_it)) {
+                Some(uid) => Found::Task(*uid),
+                None if tasks.is_empty() => Found::NotKnown,
+                None => Found::NotThatOne(tasks),
+            };
+        }
+        match (tasks.pop(), tasks.is_empty()) {
+            (None, _) => Found::NotKnown,
+            (Some(uid), true) => Found::Task(uid),
+            (Some(uid), false) => {
+                tasks.push(uid);
+                Found::Several(tasks)
+            }
+        }
+    }
+
+    /// The files on the drive that this program leaves alone, by their numbers.
+    pub fn left(&self) -> impl Iterator<Item = (u64, &Left)> {
+        self.numbers.iter().filter_map(|(number, here)| here.known.left.as_ref().map(|(_, left)| (*number, left)))
+    }
+
+    /// The file of the project itself, if this program leaves it alone.
+    #[must_use]
+    pub fn project_left(&self) -> Option<&Left> {
+        self.project_known.left.as_ref().map(|(_, left)| left)
+    }
+
+    /// How many files of this device the drive does not have yet.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        let numbers = self.numbers.values().filter(|here| here.known.is_ahead && here.known.left.is_none()).count();
+        numbers + self.loose.len() + usize::from(self.project_known.is_ahead)
+    }
+
+    /// What has to be told, once.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    // ---- changes of this device
+
+    /// Makes a task. It gets a number at once when one is in hand.
+    pub fn make(&mut self, cells: Vec<TaskCell>, now: u64, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Made {
+        let uid = Uid::draw(dice);
+        let born = Born { at: self.clock.tick(now), by: self.me.clone() };
+        let task = Task { uid, born, sheet: Sheet::default() };
+        if let Some(wrong) = cells.iter().map(|cell| check(&task, cell)).find(|check| *check != Edit::Done) {
+            return Made::Refused(wrong);
+        }
+        self.tasks.insert(uid, task);
+        self.loose.insert(uid, None);
+        self.unsaved.loose.insert(uid);
+        for cell in cells {
+            self.put(uid, cell, now);
+        }
+        Made::Task { uid, number: self.give(uid, shelf, dice) }
+    }
+
+    /// Takes in a task that comes from another project, with the same uid.
+    pub(crate) fn receive(&mut self, task: Task, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Given {
+        let uid = task.uid;
+        let _: Merged = self.join(task);
+        if let Some(home) = self.homes.get(&uid).and_then(|homes| homes.first().copied()) {
+            self.ahead(uid);
+            return Given::Number(home);
+        }
+        self.loose.entry(uid).or_insert(None);
+        self.unsaved.loose.insert(uid);
+        self.give(uid, shelf, dice)
+    }
+
+    /// Gives a number to a task that has none.
+    pub(crate) fn give(&mut self, uid: Uid, shelf: &dyn Shelf, dice: &mut dyn Dice) -> Given {
+        let given = Desk::new(self.id, shelf).give(dice, |number| self.numbers.contains_key(&number));
+        if let Given::Number(number) = given {
+            let mut here = Number { holder: Some(uid), ..Number::default() };
+            here.known.ahead();
+            self.numbers.insert(number, here);
+            self.homes.entry(uid).or_default().insert(number);
+            self.unsaved.numbers.insert(number);
+            self.unsaved.loose.insert(uid);
+            if let Some(Some(from)) = self.loose.remove(&uid) {
+                self.events.push(Event::Renumbered { task: uid, from, to: number });
+            }
+        }
+        given
+    }
+
+    /// The tasks that have no number yet.
+    pub(crate) fn without_number(&self) -> Vec<Uid> {
+        self.loose.keys().copied().collect()
+    }
+
+    /// Changes a field of a task.
+    pub fn set(&mut self, uid: Uid, cell: TaskCell, now: u64) -> Edit {
+        let Some(task) = self.tasks.get(&uid) else { return Edit::NotThere };
+        match check(task, &cell) {
+            Edit::Done if task.sheet.newest(&cell.field()).is_some_and(|before| before.set == cell) => Edit::Same,
+            Edit::Done => {
+                self.put(uid, cell, now);
+                Edit::Done
+            }
+            other @ (Edit::Same | Edit::TooLong(_) | Edit::TooMany(_) | Edit::NotThere) => other,
+        }
+    }
+
+    fn put(&mut self, uid: Uid, cell: TaskCell, now: u64) {
+        if let Some(task) = self.tasks.get_mut(&uid) {
+            task.sheet.add(change(&mut self.clock, &self.me, &task.sheet, cell, now));
+            self.ahead(uid);
+        }
+    }
+
+    /// Writes a comment.
+    pub fn say(&mut self, uid: Uid, text: String, now: u64, dice: &mut dyn Dice) -> Edit {
+        let made = self.clock.tick(now);
+        self.set(uid, TaskCell::Comment { id: Uid::draw(dice), by: self.me.clone(), made, words: Words::Said(text) }, now)
+    }
+
+    /// Changes a field of the project.
+    pub fn set_project(&mut self, cell: ProjectCell, now: u64) -> Edit {
+        let Some(project) = self.project.as_ref() else { return Edit::NotThere };
+        match check_project(&cell) {
+            Edit::Done if project.sheet.newest(&cell.field()).is_some_and(|before| before.set == cell) => Edit::Same,
+            Edit::Done => {
+                self.put_project(cell, now);
+                Edit::Done
+            }
+            other @ (Edit::Same | Edit::TooLong(_) | Edit::TooMany(_) | Edit::NotThere) => other,
+        }
+    }
+
+    fn put_project(&mut self, cell: ProjectCell, now: u64) {
+        if let Some(project) = self.project.as_mut() {
+            project.sheet.add(change(&mut self.clock, &self.me, &project.sheet, cell, now));
+            self.project_known.ahead();
+            self.unsaved.project = true;
+        }
+    }
+
+    /// The file of a task has to be written, here and on the drive.
+    fn ahead(&mut self, uid: Uid) {
+        for number in self.homes.get(&uid).into_iter().flatten() {
+            if let Some(here) = self.numbers.get_mut(number) {
+                here.known.ahead();
+                self.unsaved.numbers.insert(*number);
+            }
+        }
+        if self.loose.contains_key(&uid) {
+            self.unsaved.loose.insert(uid);
+        }
+    }
+
+    // ---- what comes in
+
+    fn saw<C: Cell>(&mut self, sheet: &Sheet<C>) {
+        if let Some(last) = sheet.last() {
+            self.clock.saw(last);
+        }
+    }
+
+    /// Joins what another copy of a task has to this one.
+    fn join(&mut self, task: Task) -> Merged {
+        self.saw(&task.sheet);
+        self.clock.saw(task.born.at);
+        match self.tasks.get_mut(&task.uid) {
+            Some(ours) => {
+                // The beginning is the same in every copy; if two should differ, everybody takes the same one.
+                if task.born < ours.born {
+                    ours.born = task.born;
+                }
+                ours.sheet.merge(&task.sheet)
+            }
+            None => {
+                self.tasks.insert(task.uid, task);
+                Merged { got: true, lacks: false }
+            }
+        }
+    }
+
+    /// Takes in what the drive has under a number. The task that the drive has there keeps the number.
+    pub(crate) fn take(&mut self, number: u64, slot: Slot, etag: Etag) {
+        let theirs = slot.task.as_ref().map(|task| task.uid);
+        let ours = self.numbers.get(&number).and_then(|here| here.holder);
+        let mut called: BTreeMap<Uid, Option<u64>> = BTreeMap::new();
+        for uid in ours.into_iter().chain(theirs) {
+            called.insert(uid, self.number(uid));
+        }
+        let mut is_ahead = false;
+        if let Some(task) = slot.task {
+            let uid = task.uid;
+            let merged = self.join(task);
+            is_ahead = merged.lacks;
+            if merged.got && ours != Some(uid) {
+                self.ahead(uid);
+            }
+        }
+        let has_other_home = theirs.is_some_and(|uid| self.homes.contains_key(&uid));
+        let here = self.numbers.entry(number).or_default();
+        let holder = match (ours, theirs) {
+            (_, None) => None,
+            // It has moved out, and the drive does not know it yet.
+            (None, Some(uid)) if has_other_home && here.also.contains(&uid) => None,
+            (_, Some(uid)) => Some(uid),
+        };
+        here.also.extend(ours.into_iter().chain(theirs).chain(slot.also.iter().copied()));
+        if let Some(uid) = holder {
+            here.also.remove(&uid);
+        }
+        is_ahead |= holder != theirs || here.also != slot.also;
+        here.holder = holder;
+        here.known = Known { etag: Some(etag), is_ahead, turn: here.known.turn + 1, left: None };
+        self.unsaved.numbers.insert(number);
+        if ours != holder {
+            if let Some(uid) = ours {
+                self.leave(uid, number);
+            }
+            if let Some(uid) = holder {
+                self.homes.entry(uid).or_default().insert(number);
+                if self.loose.remove(&uid).is_some() {
+                    self.unsaved.loose.insert(uid);
+                }
+            }
+        }
+        self.one_home_each();
+        for (uid, before) in called {
+            if let (Some(from), Some(to)) = (before, self.number(uid)) {
+                if from != to {
+                    self.events.push(Event::Renumbered { task: uid, from, to });
+                }
+            }
+        }
+    }
+
+    /// A task does not live at a number any more.
+    fn leave(&mut self, uid: Uid, number: u64) {
+        if let Some(homes) = self.homes.get_mut(&uid) {
+            homes.remove(&number);
+            if homes.is_empty() {
+                self.homes.remove(&uid);
+                self.loose.insert(uid, Some(number));
+                self.unsaved.loose.insert(uid);
+            }
+        }
+    }
+
+    /// A task that lives at two numbers keeps the smaller one: two devices found a new number for it at the same time.
+    fn one_home_each(&mut self) {
+        let doubles = self.homes.iter().filter(|(_, homes)| homes.len() > 1);
+        let doubles: Vec<(Uid, u64)> = doubles.flat_map(|(uid, homes)| homes.iter().skip(1).map(|number| (*uid, *number))).collect();
+        for (uid, number) in doubles {
+            if let Some(here) = self.numbers.get_mut(&number) {
+                here.holder = None;
+                here.also.insert(uid);
+                here.known.ahead();
+                self.unsaved.numbers.insert(number);
+            }
+            self.leave(uid, number);
+            // The one that stays has everything that lay at the other one.
+            self.ahead(uid);
+        }
+    }
+
+    /// The drive has a file that this program cannot read.
+    pub(crate) fn leave_alone(&mut self, number: u64, etag: Etag, left: Left) {
+        self.numbers.entry(number).or_default().copy.left = Some((etag, left));
+    }
+
+    /// Takes in the project's own file.
+    pub(crate) fn take_project(&mut self, theirs: Project, etag: Etag) {
+        self.saw(&theirs.sheet);
+        self.clock.saw(theirs.born.at);
+        let is_ahead = match self.project.as_mut() {
+            Some(ours) => {
+                let merged = ours.sheet.merge(&theirs.sheet);
+                merged.lacks
+            }
+            None => {
+                self.project = Some(theirs);
+                false
+            }
+        };
+        self.project_known = Known { etag: Some(etag), is_ahead, turn: self.project_known.turn + 1, left: None };
+        self.unsaved.project = true;
+    }
+
+    // ---- what goes out
+
+    /// Which of these files have to be read: all that are new, or have changed. What the drive had and has no more is put back.
+    pub(crate) fn wanted(&mut self, listed: &BTreeMap<u64, Etag>) -> Vec<(u64, Etag)> {
+        let known = self.numbers.iter().filter(|(_, here)| here.known.etag.is_some() || here.known.left.is_some());
+        let missing: Vec<u64> = known.map(|(number, _)| *number).filter(|number| !listed.contains_key(number)).collect();
+        for number in missing {
+            self.gone(number);
+        }
+        let is_known = |number: &u64, etag: &Etag| {
+            self.numbers.get(number).is_some_and(|here| match &here.known.left {
+                Some((left, _)) => left == etag,
+                None => here.known.etag.as_ref() == Some(etag),
+            })
+        };
+        listed.iter().filter(|(number, etag)| !is_known(number, etag)).map(|(number, etag)| (*number, etag.clone())).collect()
+    }
+
+    /// The drive has no file under a number that this device has seen there: it is put back.
+    pub(crate) fn gone(&mut self, number: u64) {
+        if let Some(here) = self.numbers.get_mut(&number) {
+            here.known.etag = None;
+            here.known.left = None;
+            here.known.ahead();
+            self.unsaved.numbers.insert(number);
+        }
+    }
+
+    /// The highest number that a task is known to have.
+    pub(crate) fn highest(&self) -> u64 {
+        self.numbers.keys().next_back().copied().unwrap_or(0)
+    }
+
+    /// The next file for the drive after `done`: new numbers first, then the others, and at the end the numbers that nobody has any more, when
+    /// the task is safe at its new one.
+    pub(crate) fn outgoing(&self, done: &BTreeSet<u64>) -> Option<Outgoing> {
+        let ready = self.numbers.iter().filter(|(number, here)| !done.contains(number) && self.is_ready(here));
+        let (number, _) = ready.min_by_key(|(number, here)| (here.holder.is_none(), here.known.etag.is_some(), **number))?;
+        self.outgoing_of(*number)
+    }
+
+    fn is_ready(&self, here: &Number) -> bool {
+        let is_safe = |uid: &Uid| {
+            let home = self.homes.get(uid).and_then(|homes| homes.first()).and_then(|number| self.numbers.get(number));
+            home.is_some_and(|home| !home.known.is_ahead) || !self.tasks.contains_key(uid)
+        };
+        here.known.is_ahead && here.known.left.is_none() && (here.holder.is_some() || here.also.iter().all(is_safe))
+    }
+
+    /// The file of a number for the drive, if there is something new in it.
+    pub(crate) fn outgoing_of(&self, number: u64) -> Option<Outgoing> {
+        let here = self.numbers.get(&number).filter(|here| self.is_ready(here))?;
+        let slot = Slot { task: here.holder.and_then(|uid| self.tasks.get(&uid)).cloned(), also: here.also.clone() };
+        Some(Outgoing {
+            bytes: file::write_slot(self.id, number, &slot),
+            number,
+            when: here.known.etag.clone().map_or(When::New, When::Still),
+            turn: here.known.turn,
+        })
+    }
+
+    /// A file of a number is on the drive.
+    pub(crate) fn sent(&mut self, number: u64, turn: u64, etag: Etag) {
+        if let Some(here) = self.numbers.get_mut(&number) {
+            here.known.etag = Some(etag);
+            here.known.is_ahead = here.known.turn != turn;
+            self.unsaved.numbers.insert(number);
+        }
+    }
+
+    /// The project's own file for the drive, if there is something new in it.
+    pub(crate) fn outgoing_project(&self) -> Option<(Vec<u8>, When, u64)> {
+        let project = self.project.as_ref().filter(|_| self.project_known.is_ahead && self.project_known.left.is_none())?;
+        let when = self.project_known.etag.clone().map_or(When::New, When::Still);
+        Some((file::write_project(project), when, self.project_known.turn))
+    }
+
+    /// The project's own file is on the drive.
+    pub(crate) fn sent_project(&mut self, turn: u64, etag: Etag) {
+        self.project_known.etag = Some(etag);
+        self.project_known.is_ahead = self.project_known.turn != turn;
+        self.unsaved.project = true;
+    }
+
+    /// The version of the project's file that this device knows. `None`: none, or the file is gone.
+    pub(crate) fn project_etag(&self) -> Option<&Etag> {
+        match &self.project_known.left {
+            Some((etag, _)) => Some(etag),
+            None => self.project_known.etag.as_ref(),
+        }
+    }
+
+    /// The drive has no file of the project: it is put back.
+    pub(crate) fn project_gone(&mut self) {
+        if self.project_known.etag.take().is_some() {
+            self.project_known.ahead();
+            self.unsaved.project = true;
+        }
+    }
+
+    /// The project's file cannot be read by this program.
+    pub(crate) fn leave_project_alone(&mut self, etag: Etag, left: Left) {
+        self.project_known.left = Some((etag, left));
+    }
+
+    // ---- the folder of this computer
+
+    fn project_file(&self) -> String {
+        format!("{}/project.json", self.id)
+    }
+
+    fn number_file(&self, number: u64) -> String {
+        format!("{}/n/{number}.json", self.id)
+    }
+
+    fn loose_file(&self, uid: Uid) -> String {
+        format!("{}/loose/{uid}.json", self.id)
+    }
+
+    /// Whether the folder has everything.
+    #[must_use]
+    pub fn is_saved(&self) -> bool {
+        !self.unsaved.project && self.unsaved.numbers.is_empty() && self.unsaved.loose.is_empty()
+    }
+
+    /// Writes what is new to the folder of this computer. What another process of this computer wrote there in the meantime is taken in.
+    ///
+    /// # Errors
+    ///
+    /// Something could not be written. It stays open, and the next call tries again.
+    pub fn save(&mut self, shelf: &dyn Shelf) -> Result<(), ShelfTrouble> {
+        if self.unsaved.project {
+            if let Some(project) = self.project.clone() {
+                let known = &self.project_known;
+                let mut kept = Kept { etag: known.etag.clone(), is_ahead: known.is_ahead, is: project };
+                let mut got = false;
+                let name = self.project_file();
+                shelf.change(&name, &mut |old| {
+                    if let Some(old) = parse::<Kept<Project>>(&name, old) {
+                        got = kept.is.sheet.merge(&old.is.sheet).got;
+                        kept.is_ahead |= got;
+                    }
+                    Ok(file::write(&name, &kept))
+                })?;
+                if got {
+                    self.saw(&kept.is.sheet);
+                    self.project = Some(kept.is);
+                    self.project_known.ahead();
+                }
+            }
+            self.unsaved.project = false;
+        }
+        // Tasks without a number first: one that lost its number is only in the file that is about to get another task.
+        for uid in self.unsaved.loose.clone() {
+            if let (Some(was), Some(task)) = (self.loose.get(&uid), self.tasks.get(&uid)) {
+                self.save_loose(shelf, task.clone(), *was)?;
+                self.unsaved.loose.remove(&uid);
+            }
+        }
+        // A number that nobody has any more comes after the one that its task has now.
+        let is_vacant = |book: &Book, number: &u64| book.numbers.get(number).is_some_and(|here| here.holder.is_none());
+        while let Some(number) = self.unsaved.numbers.iter().copied().min_by_key(|number| (is_vacant(self, number), *number)) {
+            self.save_number(shelf, number)?;
+            self.unsaved.numbers.remove(&number);
+        }
+        for uid in self.unsaved.loose.clone() {
+            if !self.loose.contains_key(&uid) {
+                shelf.forget(&self.loose_file(uid))?;
+            }
+            self.unsaved.loose.remove(&uid);
+        }
+        Ok(())
+    }
+
+    fn save_loose(&self, shelf: &dyn Shelf, task: Task, was: Option<u64>) -> Result<(), ShelfTrouble> {
+        let mut loose = Loose { task, was };
+        let name = self.loose_file(loose.task.uid);
+        shelf.change(&name, &mut |old| {
+            if let Some(old) = parse::<Loose>(&name, old) {
+                let _: Merged = loose.task.sheet.merge(&old.task.sheet);
+            }
+            Ok(file::write(&name, &loose))
+        })
+    }
+
+    fn save_number(&mut self, shelf: &dyn Shelf, number: u64) -> Result<(), ShelfTrouble> {
+        let name = self.number_file(number);
+        let Some(here) = self.numbers.get(&number) else { return Ok(()) };
+        if here.holder.is_none() && here.also.is_empty() {
+            // Only known as a file that this program leaves alone.
+            return Ok(());
+        }
+        let holder = here.holder;
+        let before = parse::<Kept<Slot>>(&name, shelf.load(&name)?).and_then(|kept| kept.is.task);
+        if let Some(other) = before.filter(|before| Some(before.uid) != holder) {
+            // The file has another task. That one is laid beside it until its own file is written.
+            let uid = other.uid;
+            if self.join(other).got {
+                self.ahead(uid);
+            }
+            if let Some(task) = self.tasks.get(&uid).cloned() {
+                self.save_loose(shelf, task, Some(number))?;
+                self.unsaved.loose.insert(uid);
+            }
+        }
+        let task = holder.and_then(|uid| self.tasks.get(&uid)).cloned();
+        let Some(here) = self.numbers.get(&number) else { return Ok(()) };
+        let slot = Slot { task, also: here.also.clone() };
+        let mut kept = Kept { etag: here.known.etag.clone(), is_ahead: here.known.is_ahead, is: slot };
+        let mut got = false;
+        shelf.change(&name, &mut |old| {
+            let old = parse::<Kept<Slot>>(&name, old).and_then(|old| old.is.task);
+            if let (Some(ours), Some(old)) = (kept.is.task.as_mut(), old) {
+                if ours.uid == old.uid {
+                    got = ours.sheet.merge(&old.sheet).got;
+                    kept.is_ahead |= got;
+                }
+            }
+            Ok(file::write(&name, &kept))
+        })?;
+        if let Some(task) = kept.is.task.filter(|_| got) {
+            let _: Merged = self.join(task);
+            if let Some(here) = self.numbers.get_mut(&number) {
+                here.known.ahead();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The next change of a field in `sheet`.
+fn change<C: Cell>(clock: &mut Clock, me: &Person, sheet: &Sheet<C>, set: C, now: u64) -> Change<C> {
+    let over = sheet.newest(&set.field()).map(|before| before.at);
+    let at = clock.tick(now);
+    Change { at, set, by: me.clone(), clock: (at.ms != now).then_some(now), over }
+}
+
+fn length(text: &str, most: usize) -> Edit {
+    if text.chars().count() > most { Edit::TooLong(most) } else { Edit::Done }
+}
+
+/// Whether a value is within the limits of a project.
+fn check_project(cell: &ProjectCell) -> Edit {
+    match cell {
+        ProjectCell::Name(name)
+        | ProjectCell::Column { set: ColumnCell::Name(name), .. }
+        | ProjectCell::Sprint { set: SprintCell::Name(name), .. } => length(name, NAME),
+        ProjectCell::Text(text) | ProjectCell::Sprint { set: SprintCell::Goal(text), .. } => length(text, TEXT),
+        ProjectCell::Unit(_)
+        | ProjectCell::Fate(_)
+        | ProjectCell::Column { set: ColumnCell::Stage(_) | ColumnCell::Place(_) | ColumnCell::Is(_), .. }
+        | ProjectCell::Sprint { set: SprintCell::From(_) | SprintCell::To(_) | SprintCell::Stage(_), .. } => Edit::Done,
+    }
+}
+
+/// Whether a value is within the limits of a task.
+fn check(task: &Task, cell: &TaskCell) -> Edit {
+    // What is there already can be changed, also when there is no room for another one.
+    let room = |has_it: bool, count: usize, most: usize| if has_it || count < most { Edit::Done } else { Edit::TooMany(most) };
+    match cell {
+        TaskCell::Title(text) => length(text, TITLE),
+        TaskCell::Text(text) => length(text, TEXT),
+        TaskCell::Comment { id, words: Words::Said(text), .. } => match length(text, TEXT) {
+            Edit::Done => {
+                let comments = task.facts().comments;
+                room(comments.iter().any(|comment| comment.id == *id), comments.len(), COMMENTS)
+            }
+            other @ (Edit::Same | Edit::TooLong(_) | Edit::TooMany(_) | Edit::NotThere) => other,
+        },
+        TaskCell::Label { name, is: Is::There } => match length(name, LABEL) {
+            Edit::Done => {
+                let labels = task.facts().labels;
+                room(labels.contains(name), labels.len(), LABELS)
+            }
+            other @ (Edit::Same | Edit::TooLong(_) | Edit::TooMany(_) | Edit::NotThere) => other,
+        },
+        TaskCell::Tie { kind, to, is: Is::There, .. } => {
+            let ties = task.facts().ties;
+            room(ties.contains_key(&(*kind, *to)), ties.len(), TIES)
+        }
+        TaskCell::Foreign { name, .. } => {
+            let foreign = task.facts().foreign;
+            room(foreign.contains_key(name), foreign.len(), FOREIGN)
+        }
+        TaskCell::Comment { words: Words::Deleted, .. }
+        | TaskCell::Label { is: Is::Gone, .. }
+        | TaskCell::Tie { is: Is::Gone, .. }
+        | TaskCell::Kind(_)
+        | TaskCell::Column(_)
+        | TaskCell::Assignee(_)
+        | TaskCell::Reporter(_)
+        | TaskCell::Priority(_)
+        | TaskCell::Estimate(_)
+        | TaskCell::Sprint(_)
+        | TaskCell::Place(_)
+        | TaskCell::Parent(_)
+        | TaskCell::Due(_)
+        | TaskCell::Hold(_)
+        | TaskCell::Fate(_)
+        | TaskCell::From(_) => Edit::Done,
+    }
+}
+
+/// A file for the drive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Outgoing {
+    pub(crate) number: u64,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) when: When,
+    pub(crate) turn: u64,
+}
+
+/// A file of the folder, if it can be read. One that cannot is written anew.
+fn parse<T: DeserializeOwned>(name: &str, bytes: Option<Vec<u8>>) -> Option<T> {
+    match file::read::<T>(name, &bytes?) {
+        Read::Is(it) => Some(it),
+        Read::Newer(_) | Read::Damaged(_) => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "book_test.rs"]
+mod tests;
