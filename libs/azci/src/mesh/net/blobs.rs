@@ -593,7 +593,7 @@ impl Giving {
             words = match talk.question(MAX_CONTROL, Duration::from_secs(FRAME_WAIT_S)).await {
                 Ok(Question::Mesh(words)) => words,
                 Ok(Question::Ask(..)) => return Err("a question about something else on a stream for a file".to_string()),
-                // The other side has the file, or is gone. One that was silent for so long asks on a stream of its own again.
+                // The other side has what it wanted, or is gone, or was silent for so long; its other streams go on.
                 Err(_) => return Ok(()),
             };
         }

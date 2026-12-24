@@ -53,6 +53,12 @@ fn a_follower_that_cannot_start_says_it_in_the_job() {
     assert_eq!(never_left.state().status, Status::Failed);
     assert!(matches!(fault_of(&never_left), Some(Fault::TurnedAway(why)) if why.contains("the key cannot be read")));
 
+    // any other job says it in its log
+    let plain = job(None);
+    cannot_follow(&plain, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
+    assert_eq!((plain.state().status, plain.state().exit), (Status::Failed, Some(127)));
+    assert!(fs::read_to_string(plain.log_path()).unwrap().contains("the key cannot be read"));
+
     let there = job(Some("b0x"));
     cannot_follow(&there, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
     assert!(!remote::ended(&there), "the next look at the job asks the box again");
