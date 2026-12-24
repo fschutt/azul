@@ -42,6 +42,20 @@ fn a_chunked_answer_and_an_answer_that_ends_with_the_connection_are_read_whole()
     assert_eq!(get(&path, "/").unwrap().text(), "until the end");
 }
 
+/// Who has no place for a request answers without reading it.
+#[test]
+fn an_answer_from_before_the_request_was_read_counts() {
+    let scratch = Scratch::new("client-early");
+    let path = scratch.path().join("c");
+    let listener = UnixListener::bind(&path).unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nfull");
+    });
+    let reply = call(&path, "POST", "/", &[], &vec![b'a'; 4 << 20], Duration::from_secs(10)).unwrap();
+    assert_eq!((reply.status, reply.text()), (503, "full".to_string()));
+}
+
 #[test]
 fn a_socket_that_is_not_there_gives_a_sentence_that_names_it() {
     let scratch = Scratch::new("client-missing");
