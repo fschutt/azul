@@ -406,7 +406,7 @@ fn result_row<S: BarHost>(app: &RefAny, i: usize, row: &ResultRow, selected: boo
         .with_id(AzString::from(format!("{ROW_ID_PREFIX}{i}")))
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; min-height: {row_px}px; padding: 0px 12px; \
-             box-sizing: border-box; cursor: default; font-size: {font}px; {colors}"
+             box-sizing: border-box; font-size: {font}px; {colors}"
         ))
         .with_accessibility_info(AccessibilityInfo {
             states: AccessibilityStateVec::from_vec(states),
@@ -511,7 +511,7 @@ fn row<S: BarHost>(app: &RefAny, i: usize, hit: &Hit, command: &Command, ctx: &C
         .with_id(AzString::from(format!("{ROW_ID_PREFIX}{i}")))
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; min-height: {row_px}px; padding: 0px 12px; \
-             box-sizing: border-box; cursor: default; font-size: {font}px; {colors} {dim}"
+             box-sizing: border-box; font-size: {font}px; {colors} {dim}"
         ))
         .with_accessibility_info(AccessibilityInfo {
             states: AccessibilityStateVec::from_vec(states),

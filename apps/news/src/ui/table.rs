@@ -73,7 +73,7 @@ const DATE_COL: &str = "flex-shrink: 0; padding-right: 8px;";
 const ROWS: &str = "flex-grow: 1; min-height: 0px; width: 100%; \
                     background: system:control-background;";
 const ROW: &str = "display: flex; flex-direction: row; height: 58px; box-sizing: border-box; \
-                   padding: 6px 10px 6px 0px; flex-shrink: 0; font-size: 12px; cursor: default; \
+                   padding: 6px 10px 6px 0px; flex-shrink: 0; font-size: 12px; cursor: pointer; \
                    border-bottom: 1px solid system:separator;";
 /// A card's marks, the unread dot over the star.
 const CARD_MARKS: &str = "display: flex; flex-direction: column; align-items: center; \
@@ -477,7 +477,7 @@ pub const CARD_ROW_PX: f32 = 262.0;
 const CARD: &str = "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; \
                     min-width: 0px; height: 250px; box-sizing: border-box; overflow: hidden; \
                     border-radius: 6px; border: 1px solid system:separator; \
-                    background: system:window-background; cursor: default;";
+                    background: system:window-background;";
 const CARD_SELECTED: &str = "border: 2px solid system:accent;";
 const CARD_PICTURE: &str = "height: 130px; flex-shrink: 0; background-size: cover; \
                             background-position: center; background-color: system:control-background;";
@@ -659,7 +659,7 @@ fn card(s: &NewsApp, table: &TableData, r: ArticleRef, index: usize) -> Dom {
     Dom::create_div()
         .with_id(ids::article(index))
         .with_class(ids::MAGAZINE_CARD_CLASS)
-        .with_css(format!("{CARD} {}", if selected { CARD_SELECTED } else { "" }))
+        .with_css(format!("{CARD} cursor: pointer; {}", if selected { CARD_SELECTED } else { "" }))
         .with_accessibility_name(title.as_str())
         .with_child(top)
         .with_child(

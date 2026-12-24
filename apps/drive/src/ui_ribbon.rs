@@ -240,7 +240,7 @@ fn check(app: &RefAny, text: &str, which: Toggle, on: bool) -> RibbonItem {
             ))
             .with_item(RibbonItem::Custom(
                 Dom::create_span_with_text(label(text))
-                    .with_css("font-size: 12px; margin-left: 4px; cursor: default;")
+                    .with_css("font-size: 12px; margin-left: 4px; cursor: pointer;")
                     .with_callback(
                         EventFilter::Hover(HoverEventFilter::Click),
                         action_ref(app, Action::Toggle(which)),

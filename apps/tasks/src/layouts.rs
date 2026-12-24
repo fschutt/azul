@@ -65,11 +65,11 @@ const DAY_NUMBER_TODAY: &str = "font-size: 0.6875rem; flex-shrink: 0; align-self
                                 system:accent-text;";
 const PLANNED: &str = "font-size: 0.6875rem; flex-shrink: 0; padding: 1px 4px; border-radius: 3px; \
                        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \
-                       background: system:control-background; cursor: default;";
+                       background: system:control-background; cursor: pointer;";
 const PLANNED_SELECTED: &str = "font-size: 0.6875rem; flex-shrink: 0; padding: 1px 4px; \
                                 border-radius: 3px; white-space: nowrap; overflow: hidden; \
                                 text-overflow: ellipsis; background: system:accent; color: \
-                                system:accent-text; cursor: default;";
+                                system:accent-text; cursor: pointer;";
 const MORE: &str = "font-size: 0.6875rem; flex-shrink: 0; color: system:secondary-text;";
 
 /// How many tasks a day of the month shows before "+N more".
@@ -254,10 +254,10 @@ const PHONE_WEEK: &str = "display: flex; flex-direction: row; flex-shrink: 0;";
 // A day is a finger's box (a 360 dp window gives each of the seven columns 49 dp): its number over its dots.
 const PHONE_DAY: &str = "display: flex; flex-direction: column; align-items: center; justify-content: center; \
                          flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 44px; gap: 2px; \
-                         border-radius: 8px; box-sizing: border-box;";
+                         border-radius: 8px; box-sizing: border-box; cursor: pointer;";
 const PHONE_DAY_PICKED: &str = "display: flex; flex-direction: column; align-items: center; justify-content: center; \
                                 flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 44px; gap: 2px; \
-                                border-radius: 8px; box-sizing: border-box; background: system:selection-background;";
+                                border-radius: 8px; box-sizing: border-box; cursor: pointer; background: system:selection-background;";
 const PHONE_NUMBER: &str = "font-size: 0.875rem; flex-shrink: 0;";
 const PHONE_NUMBER_OTHER: &str = "font-size: 0.875rem; flex-shrink: 0; color: system:tertiary-text;";
 const PHONE_NUMBER_TODAY: &str = "font-size: 0.875rem; flex-shrink: 0; padding: 0px 7px; border-radius: 11px; \
@@ -541,7 +541,7 @@ fn card(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime) -> Dom {
         .dom()
         .with_id(ids::board_card(&t.id))
         .with_class(ids::BOARD_CARD_CLASS)
-        .with_css("flex-shrink: 0;")
+        .with_css("flex-shrink: 0; cursor: pointer;")
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_name(t.title.as_str())
         .with_attribute(AttributeType::draggable(true));

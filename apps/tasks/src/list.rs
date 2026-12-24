@@ -67,11 +67,11 @@ const SECTION_OVERDUE: &str = "font-size: 0.6875rem; font-weight: bold; letter-s
 // ink): the blocks stand last, as the old rows had them.
 const ROW_DECLS: &str = "display: flex; flex-direction: row; align-items: flex-start; padding: 6px \
                          8px; gap: 8px; border-radius: 6px; border-bottom: 1px solid \
-                         system:separator; cursor: default; flex-shrink: 0;";
+                         system:separator; cursor: pointer; flex-shrink: 0;";
 const ROW_BLOCKS: &str = "@theme(flora) { border-radius: 3px; }";
 const ROW_SELECTED_DECLS: &str = "display: flex; flex-direction: row; align-items: flex-start; \
                                   padding: 6px 8px; gap: 8px; border-radius: 6px; border-bottom: 1px \
-                                  solid transparent; flex-shrink: 0; background: var(--az-accent-soft, #e1e6e1);";
+                                  solid transparent; cursor: pointer; flex-shrink: 0; background: var(--az-accent-soft, #e1e6e1);";
 const ROW_SELECTED_BLOCKS: &str = "@media (prefers-color-scheme: dark) { background: \
                                    var(--az-accent-soft, #2f4c39); } @theme(flora) { border-radius: \
                                    3px; background: system:selection-background; }";

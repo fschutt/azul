@@ -1704,7 +1704,7 @@ fn group_header(s: &DriveState, app: &RefAny, label: &str, count: usize) -> Dom 
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
              height: {}px; padding: 0px 8px; flex-shrink: 0; font-size: 13px; font-weight: 600; \
-             cursor: default; {}",
+             {}",
             s.header_px(),
             look::ITEM
         ))

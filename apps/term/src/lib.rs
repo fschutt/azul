@@ -757,7 +757,7 @@ fn strip_css(chrome: TabsInTitlebar) -> String {
          box-sizing: border-box; height: {height}px; padding-top: {top}px; \
          padding-left: {left}px; padding-right: {right}px; \
          background: system:under-page-background; border-bottom: 1px solid system:separator; \
-         font-size: 12px; cursor: default; -azul-app-region: drag;",
+         font-size: 12px; -azul-app-region: drag;",
         height = css_px(TAB_ROW_PX + chrome.top) + 1.0,
         top = css_px(chrome.top),
         left = css_px(chrome.left),
@@ -778,17 +778,17 @@ const TAB_SCROLLER_CSS: &str = "display: flex; flex-direction: row; align-items:
 const TAB_CSS: &str = "display: flex; flex-direction: row; align-items: center; \
      flex-grow: 0; flex-shrink: 1; width: 180px; min-width: 110px; max-width: 180px; \
      box-sizing: border-box; padding: 0px 6px; border-right: 1px solid system:separator; \
-     color: system:secondary-text; -azul-app-region: no-drag; \
+     color: system:secondary-text; cursor: pointer; -azul-app-region: no-drag; \
      :hover { background: rgba(127, 127, 127, 0.14); }";
 /// The active tab: lit, the window's own ground.
 const TAB_ACTIVE_CSS: &str = "display: flex; flex-direction: row; align-items: center; \
      flex-grow: 0; flex-shrink: 1; width: 180px; min-width: 110px; max-width: 180px; \
      box-sizing: border-box; padding: 0px 6px; border-right: 1px solid system:separator; \
-     color: system:text; background: system:window-background; -azul-app-region: no-drag;";
+     color: system:text; background: system:window-background; cursor: pointer; -azul-app-region: no-drag;";
 /// A tab's close button, at its start (the old iTerm's place).
 const TAB_CLOSE_CSS: &str = "width: 16px; height: 16px; flex-shrink: 0; display: flex; \
      align-items: center; justify-content: center; border-radius: 3px; font-size: 13px; \
-     line-height: 16px; color: system:tertiary-text; -azul-app-region: no-drag; \
+     line-height: 16px; color: system:tertiary-text; cursor: pointer; -azul-app-region: no-drag; \
      :hover { background: rgba(127, 127, 127, 0.28); color: system:text; }";
 /// A tab's title.
 const TAB_TITLE_CSS: &str = "flex-grow: 1; min-width: 0px; overflow: hidden; \
@@ -809,7 +809,7 @@ const BELL_FLASH_TICKS: u8 = 9;
 /// The "+" after the tabs - beside their scroller, so it stays in reach
 /// however many there are.
 const NEW_TAB_CSS: &str = "width: 28px; flex-shrink: 0; display: flex; align-items: center; \
-     justify-content: center; font-size: 16px; color: system:secondary-text; \
+     justify-content: center; font-size: 16px; color: system:secondary-text; cursor: pointer; \
      -azul-app-region: no-drag; \
      :hover { background: rgba(127, 127, 127, 0.14); color: system:text; }";
 /// The box the terminal fills.

@@ -379,7 +379,7 @@ pub(crate) fn header(s: &DriveState, app: &RefAny) -> Dom {
             Dom::create_div()
                 .with_class(ids::COLUMN_CLASS)
                 .with_css(format!(
-                    "{} width: {width}px; min-width: {width}px;",
+                    "{} width: {width}px; min-width: {width}px; cursor: default;",
                     look::COLUMN
                 ))
                 .with_child(Dom::create_span_with_text(label(header))),

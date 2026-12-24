@@ -1162,7 +1162,7 @@ fn setting_check(app: &RefAny, text: &str, which: Toggle, on: bool) -> Dom {
         )
         .with_child(
             Dom::create_span_with_text(l10n::label(text))
-                .with_css("margin-left: 8px;")
+                .with_css("margin-left: 8px; cursor: pointer;")
                 .with_callback(
                     EventFilter::Hover(HoverEventFilter::Click),
                     action_ref(app, Action::Toggle(which)),
