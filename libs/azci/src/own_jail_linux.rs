@@ -186,7 +186,8 @@ fn plain(path: &Path) -> Done<String> {
 /// `source` to be read, with the files of `cover` in the place of its own ones. They are a layer and not a mount on each file: such a mount falls off when
 /// somebody outside gives another file that name, as git does each time it writes its settings.
 fn covered(source: &OwnedFd, target: &OwnedFd, cover: &Path) -> Done {
-    mount("overlay", &by_handle(target), "overlay", QUIET | NOT_WRITTEN, &format!("lowerdir={}:{},userxattr", plain(cover)?, by_handle(source)))
+    let options = format!("lowerdir={}:{},userxattr", plain(cover)?, by_handle(source));
+    mount("overlay", &by_handle(target), "overlay", QUIET | NOT_WRITTEN, &options).map_err(|why| format!("a repository with plain settings, which its disk has to allow (vfat, exFAT and folders without upper and lower case do not): {why}"))
 }
 
 fn overlay(target: &str, lower: &[PathBuf], upper: &Path) -> Done {

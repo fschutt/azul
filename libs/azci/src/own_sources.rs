@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     fsio,
+    git_config::{Setting, Settings},
     own_end::{Hidden, NoBox},
     own_jail,
 };
@@ -380,24 +381,17 @@ fn plain_settings(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Whether the settings of a repository can hold a login: a token in a header or in an address, or a program that is asked for one.
+/// Whether the settings of a repository can hold a login: a token in a header or in an address, or a program that is asked for one. Words in an address
+/// say nothing, and settings that cannot be read can hold anything.
 pub fn holds_a_login(settings: &str) -> bool {
-    settings.lines().map(str::to_ascii_lowercase).any(|line| ["extraheader", "[credential", "password", "token"].iter().any(|word| line.contains(word)) || names_a_login(&line))
+    let secret = |one: &Setting| one.section == "credential" || ["extraheader", "password", "token", "secret"].iter().any(|word| one.name.contains(word));
+    names_a_login(settings) || Settings::read(settings).map_or(true, |all| all.0.iter().any(secret))
 }
 
-/// The files that the settings of a repository read besides themselves, as they are written there.
+/// The files that the settings of a repository read besides themselves, as they are written there. git reads none for settings that it does not understand.
 pub fn included(settings: &str) -> Vec<String> {
-    let (mut found, mut inside) = (Vec::new(), false);
-    for line in settings.lines().map(str::trim) {
-        if let Some(section) = line.strip_prefix('[') {
-            inside = section.trim_start().to_ascii_lowercase().starts_with("include");
-        }
-        // a value can stand behind the name of its section
-        let line = if line.starts_with('[') { line.split_once(']').map_or("", |(_, rest)| rest.trim()) } else { line };
-        let value = line.split_once('=').filter(|(name, _)| inside && name.trim().eq_ignore_ascii_case("path")).map(|(_, value)| value.trim().trim_matches('"').to_string());
-        found.extend(value);
-    }
-    found
+    let Ok(all) = Settings::read(settings) else { return Vec::new() };
+    all.0.into_iter().filter(|one| one.section.starts_with("include") && one.name == "path").filter_map(|one| one.value).collect()
 }
 
 /// Whether an address in the text has a login in front of its host: a password, or for the web also a name alone, which can be a token.

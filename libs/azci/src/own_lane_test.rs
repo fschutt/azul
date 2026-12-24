@@ -467,6 +467,7 @@ fn a_command_reads_the_folders_of_repositories_and_no_login_in_them() {
         (all.into_iter().map(|one| (one.folder, one.covers.into_iter().collect::<Vec<_>>())).collect::<Vec<_>>(), said)
     };
     let names = |covers: &[(PathBuf, String)]| covers.iter().map(|(path, _)| path.display().to_string()).collect::<Vec<_>>();
+    let three = |at: &str| ["config", "config.lock", "config.worktree"].map(|name| format!("{at}{name}")).to_vec();
     let header = "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==\n";
     let write = |path: PathBuf, text: &str| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -478,24 +479,29 @@ fn a_command_reads_the_folders_of_repositories_and_no_login_in_them() {
     in_git(&repo.join("plain"), &["init", "-q"]);
     write(common.join("modules/kept/config"), "[core]\n\tbare = false\n");
     let (all, said) = look();
-    assert_eq!((all.len(), &all[0].0, names(&all[0].1), said.len()), (1, &common, vec!["config".to_string()], 0));
+    assert_eq!((all.len(), &all[0].0, names(&all[0].1), said.len()), (1, &common, three(""), 0));
     assert!(!all[0].1[0].1.contains("word"), "{}", all[0].1[0].1);
     // an older submodule, one with the name of a folder of a repository, one of a worktree, and a file that the settings read
     for name in ["config.worktree", "modules/a/old/config", "modules/logs/config", "worktrees/x/config.worktree", "worktrees/x/modules/s/config"] {
         write(common.join(name), header);
     }
     write(common.join("worktrees/x/HEAD"), "ref: refs/heads/x\n");
-    write(common.join("token.inc"), header);
+    write(common.join("token.inc"), "[include]\n\tpath = deep/more.inc\n");
+    write(common.join("deep/more.inc"), header);
     in_git(&repo, &["config", "include.path", "token.inc"]);
     fs::create_dir_all(repo.join("with")).unwrap();
     in_git(&repo.join("with"), &["init", "-q"]);
+    // the word in an address is no login
+    in_git(&repo.join("plain"), &["remote", "add", "origin", "https://github.com/a/tokenizers"]);
     in_git(&repo.join("with"), &["remote", "add", "origin", "https://me:word@github.com/a/b"]);
     in_git(&repo, &["init", "-q", "--bare", "elsewhere"]);
     write(repo.join("elsewhere/config"), header);
     let (all, said) = look();
     assert_eq!(all.iter().map(|(folder, _)| folder.clone()).collect::<Vec<_>>(), [common.clone(), repo.join("elsewhere"), repo.join("with/.git")]);
-    assert_eq!(names(&all[0].1), ["config", "config.worktree", "modules/a/old/config", "modules/logs/config", "token.inc", "worktrees/x/config.worktree", "worktrees/x/modules/s/config"]);
-    assert_eq!((names(&all[1].1), names(&all[2].1), said.len()), (vec!["config".to_string()], vec!["config".to_string()], 7));
+    let one = |name: &str| vec![name.to_string()];
+    let wanted = [three(""), one("deep/more.inc"), three("modules/a/old/"), three("modules/logs/"), one("token.inc"), one("worktrees/x/config.worktree"), three("worktrees/x/modules/s/")].concat();
+    assert_eq!(names(&all[0].1), wanted);
+    assert_eq!((names(&all[1].1), names(&all[2].1), said.len()), (three(""), three(""), 7), "{said:?}");
     for (path, text) in all.iter().flat_map(|(_, covers)| covers) {
         assert!(!crate::own_sources::holds_a_login(text) && crate::own_sources::included(text).is_empty(), "{path:?}: {text}");
     }

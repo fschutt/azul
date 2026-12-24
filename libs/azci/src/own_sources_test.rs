@@ -179,16 +179,16 @@ fn a_program_for_the_box_is_a_regular_file_that_no_link_leads_to() {
 
 #[test]
 fn the_files_that_settings_read_besides_themselves_are_found() {
-    let text = "[core]\n\tpath = no\n[include]\n\tpath = more\n\tPath = \"with space\"\n[includeIf \"gitdir:/x\"] path = /full/way\n[user]\n\tpath = no\n";
+    let text = "[core]\n\tpath = no\n[include]\n\tpath = more # why\n\tPath = \"with space\"\n[includeIf \"gitdir:/x\"] path = /full/way\n[user]\n\tpath = no\n";
     assert_eq!(included(text), ["more", "with space", "/full/way"]);
 }
 
 #[test]
 fn settings_with_a_login_are_told_from_those_without() {
-    for text in ["[remote \"o\"]\n\turl = https://me:word@github.com/a/b", "url = HTTPS://word@github.com/a/b", "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==", "[credential]\n\thelper = store", "\tpushurl = http://a@b/", "url = ssh://me:word@example.org/a"] {
+    for text in ["[remote \"o\"]\n\turl = https://me:word@github.com/a/b", "url = HTTPS://word@github.com/a/b", "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==", "[credential]\n\thelper = store", "[remote \"o\"]\n\tpushurl = http://a@b/", "[remote \"o\"]\n\turl = ssh://me:word@example.org/a", "[x]\n\tmyToken = 1", "no settings"] {
         assert!(holds_a_login(text), "{text}");
     }
-    for text in ["", "[remote \"o\"]\n\turl = https://github.com/a/b@c", "\turl = git@github.com:a/b", "\turl = ssh://git@github.com/a/b", "[user]\n\temail = me@example.org"] {
+    for text in ["", "[remote \"o\"]\n\turl = https://github.com/a/b@c", "[remote \"o\"]\n\turl = git@github.com:a/b", "[remote \"o\"]\n\turl = ssh://git@github.com/a/b", "[remote \"o\"]\n\turl = https://github.com/a/tokenizers", "[branch \"token\"]\n\tremote = o", "[user]\n\temail = me@example.org"] {
         assert!(!holds_a_login(text), "{text}");
     }
 }

@@ -47,7 +47,7 @@ pub static PLACE_VARIABLE: &str = "AZCI_PLACE";
 /// The place of a job that names none.
 static DEFAULT_PLACE: &str = "build";
 /// The folder of the places, in the folder of the store.
-const PLACES: &str = "places";
+pub const PLACES: &str = "places";
 /// The file in the folder of a job that makes it a command of this lane: the folder that the command runs in.
 const FOLDER_FILE: &str = "own-folder";
 /// The file in the folder of a job that marks a workflow job of this lane.
@@ -690,6 +690,8 @@ pub fn strangers(top: &Path) -> Result<BTreeMap<PathBuf, Settings>, git::Trouble
 /// A folder of a repository that a command sees and only reads.
 pub struct Shown {
     pub folder: PathBuf,
+    /// Whether the checkout or a submodule of it has its repository there: a job must not put another one in its place.
+    pub known: bool,
     /// Files of it, by their way from there, and what the command reads in their place.
     pub covers: BTreeMap<PathBuf, String>,
 }
@@ -699,37 +701,51 @@ pub struct Shown {
 /// repository is stored. `say` hears of those that are not the repository's own.
 pub fn shown(top: &Path, common: &Path, submodules: &[(PathBuf, bool)], strangers: &BTreeMap<PathBuf, Settings>, say: &mut dyn FnMut(&str)) -> Result<Vec<Shown>, String> {
     let mut covers = BTreeMap::from([(common.join("config"), plain_settings(top))]);
-    let mut folders = BTreeSet::from([common.to_path_buf()]);
+    let mut known = BTreeMap::from([(common.to_path_buf(), settings_of(common))]);
     for files in submodules.iter().filter(|(_, there)| *there).map(|(at, _)| top.join(at)) {
         let own = common_folder(&files).and_then(|own| fs::canonicalize(own).ok()).ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
         covers.insert(own.join("config"), plain_settings(&files));
-        folders.insert(own);
+        known.insert(own.clone(), settings_of(&own));
     }
-    let own = settings_of(common);
+    let mut folders: BTreeSet<PathBuf> = known.keys().cloned().collect();
     let of = |at: &PathBuf| if at.join(".git").is_dir() { at.join(".git") } else { at.clone() };
-    for (folder, settings) in strangers.iter().map(|(at, settings)| (of(at), settings)).chain([(common.to_path_buf(), &own)]) {
+    for (folder, settings) in strangers.iter().map(|(at, settings)| (of(at), settings)).chain(known.iter().map(|(folder, settings)| (folder.clone(), settings))) {
         // a pipe in the place of one would keep azci waiting
         for path in settings.keys().filter(|path| path.file_name().is_some_and(|name| name == "config" || name == "config.worktree") && path.is_file()) {
             // one that cannot be read here can still be read by the command
             let text = crate::fsio::read_text_capped(path, 1 << 20);
             if !covers.contains_key(path) && text.as_ref().map_or(true, |text| crate::own_sources::holds_a_login(text)) {
-                say(&format!("{} can hold a login: the job sees settings without one", path.display()));
+                say(&format!("{} can hold a login: the job sees settings without one there, and only reads that repository", path.display()));
                 let files = path.parent().filter(|_| path.ends_with("config")).map(|at| if at.ends_with(".git") { at.parent().unwrap_or(at) } else { at });
                 covers.insert(path.clone(), files.map(plain_settings).unwrap_or_default());
                 folders.insert(folder.clone());
             }
-            let beside = text.iter().flat_map(|text| crate::own_sources::included(text)).filter_map(|name| fs::canonicalize(path.parent()?.join(name)).ok());
-            for file in beside.filter(|file| file.starts_with(&folder) && file.is_file()) {
-                covers.entry(file).or_default();
-                folders.insert(folder.clone());
+            // the files that the settings read, and those that these read
+            let mut todo: Vec<(PathBuf, String)> = text.into_iter().map(|text| (path.clone(), text)).collect();
+            while let Some((at, text)) = todo.pop() {
+                let beside = crate::own_sources::included(&text).into_iter().filter_map(|name| fs::canonicalize(at.parent()?.join(name)).ok());
+                for file in beside.filter(|file| file.starts_with(&folder) && file.is_file()).collect::<Vec<_>>() {
+                    if !covers.contains_key(&file) {
+                        todo.extend(crate::fsio::read_text_capped(&file, 1 << 20).into_iter().map(|text| (file.clone(), text)));
+                        covers.insert(file, String::new());
+                        folders.insert(folder.clone());
+                    }
+                }
             }
+        }
+    }
+    // git writes new settings into the first of these two, and makes the second when somebody asks for settings of one worktree: that can be while a job runs
+    for at in covers.keys().filter(|path| path.ends_with("config")).filter_map(|path| path.parent().map(Path::to_path_buf)).collect::<Vec<_>>() {
+        covers.insert(at.join("config.lock"), String::new());
+        if fs::symlink_metadata(at.join("config.worktree")).is_err() {
+            covers.insert(at.join("config.worktree"), String::new());
         }
     }
     // a folder in another one comes with it
     let mut all: Vec<Shown> = Vec::new();
     for folder in folders {
         if !all.iter().any(|one| folder.starts_with(&one.folder)) {
-            all.push(Shown { folder, covers: BTreeMap::new() });
+            all.push(Shown { known: known.keys().any(|at| at.starts_with(&folder)), folder, covers: BTreeMap::new() });
         }
     }
     for (path, text) in covers {

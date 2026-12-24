@@ -53,6 +53,7 @@ written /usr/local/lib/azci/made
 if [ "$2" = person ]; then
   common=$(git rev-parse --path-format=absolute --git-common-dir) || { echo "git does not know its repository here"; exit 1; }
   for at in @LEDGER@ objects/made made; do written "$common/$at"; done
+  mv meta moved 2> /dev/null && echo "FOUND meta:azci-ba""it-written"
   # the next git of the person starts what lies there
   find "$PWD" "$common" -type d -name hooks > /tmp/hooks; while read -r at; do written "$at/made"; done < /tmp/hooks
 fi
@@ -130,7 +131,8 @@ class World:
         shutil.copytree(self.repo / ".github", base / "apart/.github")
         for name in ("look.sh", "control.txt"):
             shutil.copy(self.repo / name, base / "apart")
-        self.git(base / "apart", "init", "-q", "-b", "master", "--separate-git-dir=own-git")
+        (base / "apart/meta").mkdir()
+        self.git(base / "apart", "init", "-q", "-b", "master", "--separate-git-dir=meta/own-git")
         self.git(base / "apart", "remote", "add", "origin", "https://me:azci-bait-apart@github.com/alice/shop")
         self.git(base / "apart", "add", ".github", "look.sh", "control.txt")
         self.git(base / "apart", "commit", "-q", "-m", "one")

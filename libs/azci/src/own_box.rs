@@ -759,7 +759,8 @@ impl Sealed {
         possible(outside.store)?;
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);
-        for part in [outside.store.to_path_buf(), outside.store.join(FOLDER)].iter().filter(|part| fs::symlink_metadata(part).is_ok()) {
+        guarded.store(outside.store)?;
+        for part in [FOLDER, "jobs", crate::own_lane::PLACES].map(|name| outside.store.join(name)).iter().filter(|part| fs::symlink_metadata(part).is_ok()) {
             guarded.store(part)?;
         }
         let (files, whose) = match outside.persons {
@@ -835,22 +836,24 @@ impl Sealed {
         if let Some(repository) = outside.persons {
             let submodules = crate::own_lane::submodules(outside.files).map_err(|why| NoBox::Made(format!("{}: its submodules are not known: {why}", outside.files.display())))?;
             let worktrees = crate::own_lane::worktrees(repository, outside.files);
-            // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule, or of
-            // another worktree
-            let above: BTreeSet<PathBuf> = submodules.iter().map(|(path, _)| path).chain(&worktrees).flat_map(|path| path.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
+            // looked at now, after the job has waited: the settings of a repository can hold a login, and in the box they say how it is stored and nothing else
+            repositories = crate::own_lane::strangers(outside.files).map_err(String::from)?;
+            let shown = crate::own_lane::shown(outside.files, repository, &submodules, &repositories, say)?;
+            // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule, of
+            // another worktree, or of the one that a `.git` file names
+            let known = shown.iter().filter(|one| one.known).filter_map(|one| one.folder.strip_prefix(outside.files).ok()?.parent());
+            let above: BTreeSet<PathBuf> = submodules.iter().map(|(path, _)| path.as_path()).chain(worktrees.iter().map(PathBuf::as_path)).chain(known).flat_map(|path| path.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
             for at in above {
                 // one that was never fetched is an empty folder, and stays one
                 let (folder, absent) = (outside.files.join(&at), submodules.contains(&(at.clone(), false)));
                 if fs::symlink_metadata(&folder).is_ok_and(|meta| !meta.is_dir()) {
-                    return Err(NoBox::Made(format!("{}: a submodule belongs there, and it is no folder", folder.display())));
+                    return Err(NoBox::Made(format!("{}: a submodule or a repository belongs there, and it is no folder", folder.display())));
                 }
                 own_jail::folder_below(outside.files, &at)?;
                 mounts.push((Source::Checkout(at.clone()), format!("{checkout}/{}", at.display()), if absent { How::Read } else { How::Write }));
             }
-            // looked at now, after the job has waited: the settings of a repository can hold a login, and in the box they say how it is stored and nothing else
-            repositories = crate::own_lane::strangers(outside.files).map_err(String::from)?;
             let mut there = BTreeSet::new();
-            for (number, one) in crate::own_lane::shown(outside.files, repository, &submodules, &repositories, say)?.into_iter().enumerate() {
+            for (number, one) in shown.into_iter().enumerate() {
                 let cover = own.join(own_sources::cover_folder(number));
                 private::make_folder(&cover).map_err(|e| fsio::io_error(&cover, &e))?;
                 for (path, text) in &one.covers {
