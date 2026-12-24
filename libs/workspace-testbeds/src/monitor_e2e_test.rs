@@ -16,7 +16,8 @@ use azworkspace_core::{
     dns::{DnsLookup, Kind as Dns, StaticDns},
     dns_records::{Expected, Need, Role, State},
     metrics::{
-        alerts::{AlertLine, Event, EventKind},
+        alerts::{About, AlertLine, Event, EventKind, Speech},
+        condition::Subject,
         engine::Engine,
         saved::Monitor,
         source::{collect_parallel, Context, Source},
@@ -54,6 +55,12 @@ fn engine() -> Engine {
 
 fn name_of(key: &str, value: &str) -> Option<String> {
     (key == "server" && value == "srv-1").then(|| "Mail server".to_string())
+}
+
+/// What is wrong now: the first line of each cause and the others below it.
+fn lines(engine: &Engine, now: u64) -> Vec<AlertLine> {
+    let causes = engine.incidents(now, Speech { name_of: &name_of, ..Speech::PLAIN });
+    causes.into_iter().flat_map(|cause| std::iter::once(cause.first).chain(cause.more)).collect()
 }
 
 fn rules_of(lines: &[AlertLine]) -> Vec<String> {
@@ -97,7 +104,7 @@ fn a_quiet_server_raises_nothing_in_an_hour() {
     let mut engine = engine();
     run(&srv, &mut engine, &src, 60, |_, _| {}, |i, e, events| {
         assert!(events.is_empty(), "tick {i}: {events:?}");
-        assert!(e.lines(srv.now(), &name_of).is_empty(), "tick {i}");
+        assert!(lines(e, srv.now()).is_empty(), "tick {i}");
     });
     assert!(engine.gaps.is_empty(), "{:?}", engine.gaps);
     assert!(engine.notes.is_empty(), "{:?}", engine.notes);
@@ -127,10 +134,10 @@ fn a_disk_that_filled_while_the_app_was_closed_fires_from_the_servers_own_histor
     assert!(fired(&events, "disk-85"), "{events:?}");
     assert!(!fired(&events, "disk-95"));
     assert!(events.iter().all(|e| e.notify), "the first firing tells the user");
-    let lines = engine.lines(now, &name_of);
+    let lines = lines(&engine, now);
     assert_eq!(rules_of(&lines), vec!["disk-85"]);
     let line = &lines[0];
-    assert_eq!(line.area, "servers");
+    assert_eq!(line.subject, Subject::Server);
     assert_eq!(line.check.level, Level::Warn);
     assert_eq!(line.check.words.key, "azworkspace-alert-disk-85");
     assert_eq!(line.check.words.get("server"), Some("Mail server"));
@@ -200,7 +207,7 @@ fn a_service_that_fails_is_a_line_with_its_fix_after_three_minutes_and_goes_when
             if resolved(events, "unit-failed") {
                 resolved_at.push(i);
             }
-            let lines = e.lines(srv.now(), &name_of);
+            let lines = lines(e, srv.now());
             match i {
                 0..=12 => assert!(lines.is_empty(), "tick {i}"),
                 13..=24 => {
@@ -216,8 +223,8 @@ fn a_service_that_fails_is_a_line_with_its_fix_after_three_minutes_and_goes_when
     );
     assert_eq!(fired_at, vec![13]);
     assert_eq!(resolved_at, vec![25]);
-    let history: Vec<_> = engine.alerts.history.iter().map(|c| (c.rule.as_str(), format!("{:?}", c.what))).collect();
-    assert_eq!(history, vec![("unit-failed", "Fired".to_string()), ("unit-failed", "Resolved".to_string())]);
+    let history: Vec<_> = engine.alerts.log.iter().map(|c| (matches!(&c.about, About::Alert(alert) if alert.rule == "unit-failed"), format!("{:?}", c.what))).collect();
+    assert_eq!(history, vec![(true, "Fired".to_string()), (true, "Resolved".to_string())]);
 }
 
 #[test]
@@ -262,7 +269,7 @@ fn the_mail_queue_the_certificate_and_the_ports_each_raise_their_own_line() {
     assert_eq!(first.get("queue-growing"), Some(&40));
     assert_eq!(first.get("port-closed-server"), Some(&40));
     assert_eq!(first.get("port-closed-app"), Some(&45));
-    let lines = engine.lines(srv.now(), &name_of);
+    let lines = lines(&engine, srv.now());
     // of the two certificate rules only the worse shows
     assert_eq!(rules_of(&lines), vec!["cert-3", "port-closed-app", "port-closed-app", "port-closed-server", "queue-growing"]);
     let port = lines.iter().find(|l| l.rule == "port-closed-server").expect("the server's own line");
@@ -343,10 +350,10 @@ fn the_mail_to_the_drive_raises_the_lag_the_stuck_files_and_the_storage_that_doe
     assert_eq!(first.get("sync-lag-1d"), Some(&22));
     assert_eq!(first.get("storage-down"), Some(&15));
     assert_eq!(first.get("failed-files"), Some(&35));
-    let lines = engine.lines(srv.now(), &name_of);
+    let lines = lines(&engine, srv.now());
     // one line for the lag (the worse), one for the storage (the worse), one for the files
     assert_eq!(rules_of(&lines), vec!["failed-files", "storage-down", "sync-lag-1d"]);
-    assert!(lines.iter().all(|l| l.area == "mail"));
+    assert!(lines.iter().all(|l| l.subject == Subject::Mail));
 }
 
 struct SharedDns(Mutex<StaticDns>);
@@ -395,12 +402,12 @@ fn a_record_that_goes_missing_at_the_name_provider_is_a_line_with_the_fix_that_a
         },
     );
     assert_eq!(first, Some(15));
-    let lines = engine.lines(srv.now(), &name_of);
+    let lines = lines(&engine, srv.now());
     assert_eq!(rules_of(&lines), vec!["drift-required"]);
     assert_eq!(lines[0].check.fix, Some(Fix::AddDnsRecords));
     assert_eq!(lines[0].check.words.get("check"), Some("mx"));
     assert_eq!(lines[0].check.words.get("domain"), Some(name.as_str()));
-    assert_eq!(lines[0].area, "domains");
+    assert_eq!(lines[0].subject, Subject::Domain);
     // the registry is not wired in this rig: the page says the end date is not known, in a gap
     assert!(engine.gaps.iter().any(|g| g.what == "expiry"));
 }
@@ -478,5 +485,5 @@ fn the_history_and_the_alerts_survive_a_restart_of_the_app_and_nobody_is_told_tw
     // the same minute is judged again: nothing new fires, nothing is told
     let events = again.judge(newest);
     assert!(events.is_empty(), "{events:?}");
-    assert_eq!(rules_of(&again.lines(newest, &name_of)), vec!["disk-95"]);
+    assert_eq!(rules_of(&lines(&again, newest)), vec!["disk-95"]);
 }

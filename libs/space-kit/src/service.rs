@@ -439,7 +439,7 @@ impl Stored {
 }
 
 impl Me {
-    fn seal_name(&self, member: &MemberId, name: &str) -> Result<String> {
+    pub(crate) fn seal_name(&self, member: &MemberId, name: &str) -> Result<String> {
         seal_name(&self.names, member, name)
     }
 
