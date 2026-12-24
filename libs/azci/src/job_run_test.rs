@@ -1511,6 +1511,11 @@ fn a_failure_that_the_step_lets_pass_stays_passed_and_is_told() {
         assert_eq!(report.steps[0].end, if step.contains("continue-on-error") { StepEnd::LetPass } else { StepEnd::Passed }, "{step}");
         assert!(report.steps[0].reason.contains("pass") && report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
     }
+    // the steps after it read what they read on GitHub, also when the exit code of the guest hid the failure
+    let steps = "        id: tests\n        continue-on-error: true\n        run: cargo test -p x\n      - name: red\n        if: steps.tests.outcome == 'failure' && steps.tests.conclusion == 'success'\n        run: echo red\n      - name: green\n        if: steps.tests.outcome == 'success'\n        run: echo green\n";
+    let report = told("said-lets-outcome", Place::Guest, steps, &[RED]);
+    assert_eq!(report.steps.iter().map(|step| step.end).collect::<Vec<_>>(), [StepEnd::LetPass, StepEnd::Passed, StepEnd::Skipped]);
+    assert_eq!(ended(&report), is("passed", 0));
 }
 
 #[test]

@@ -293,6 +293,11 @@ impl Search<'_> {
         (taken, below)
     }
 
+    /// The line that spells out this path before its first pattern.
+    fn naming(&self, path: &[String]) -> Option<&Pattern> {
+        self.patterns.iter().find(|pattern| pattern.kind == Kind::Takes && pattern.start().starts_with(path))
+    }
+
     fn at(&self, path: &[String]) -> PathBuf {
         path.iter().fold(self.work.to_path_buf(), |at, name| at.join(name))
     }
@@ -395,15 +400,18 @@ impl Search<'_> {
                     return Ok(());
                 }
                 (Leads::Out(_), Some(at)) => return Err(Refused::Link { line: self.patterns[at].line.clone(), link: self.at(path) }),
-                (Leads::Out(Outside::Folder), None) => {
-                    self.chosen.outside.push(self.at(path));
+                (Leads::Out(outside), None) => {
+                    // `link/*` goes through the link as `link/file` does
+                    if let Some(pattern) = self.naming(path) {
+                        return Err(Refused::Link { line: pattern.line.clone(), link: self.at(path) });
+                    }
+                    match outside {
+                        Outside::Folder => self.chosen.outside.push(self.at(path)),
+                        Outside::System => self.chosen.system += 1,
+                        Outside::File => {}
+                    }
                     return Ok(());
                 }
-                (Leads::Out(Outside::System), None) => {
-                    self.chosen.system += 1;
-                    return Ok(());
-                }
-                (Leads::Out(Outside::File), None) => return Ok(()),
             }
         }
         if meta.is_dir() {

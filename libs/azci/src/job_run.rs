@@ -1311,20 +1311,19 @@ fn missing_program(work: &Path, number: usize, said: &said::Said) -> Option<Stri
 }
 
 /// How a step with exit status 0 ended by what its output says, and the text for its report: empty when it says nothing of a failure. In a guest
-/// the status can be a lie, so a failure that neither the script nor `continue-on-error` lets pass fails the step; on a machine of its own the
-/// status stands, and the line is a note.
+/// the status can be a lie, so a failure that the script does not let pass fails the step, and `continue-on-error` does with it what it does with
+/// every failure; on a machine of its own the status stands, and the line is a note.
 fn judge_output(said: &said::Said, planned: &Planned, script: &str, interpreter: &str, place: Place, read: &dyn Fn(&str) -> Option<String>) -> (StepEnd, String) {
-    let may_fail = matches!(&planned.act, Act::Run { keep_going: true, .. });
     let told = |failure: &said::Failure| format!("the output says that {} failed: \"{}\"", failure.runner, failure.line);
     if place == Place::Native {
         return (StepEnd::Passed, said.failures.first().map_or_else(String::new, |failure| format!("exit 0, and {}", told(failure))));
     }
-    let lets = |failure: &&said::Failure| may_fail || swallow::on_purpose(script, kind_of(interpreter), failure.programs, read);
+    let lets = |failure: &&said::Failure| swallow::on_purpose(script, kind_of(interpreter), failure.programs, read);
     if let Some(failure) = said.failures.iter().find(|failure| !lets(failure)) {
-        return (StepEnd::Failed, format!("exit 0, but {}", told(failure)));
+        let passes = if matches!(&planned.act, Act::Run { keep_going: true, .. }) { ", which continue-on-error lets pass" } else { "" };
+        return (StepEnd::Failed, format!("exit 0, but {}{passes}", told(failure)));
     }
-    let who = if may_fail { "continue-on-error lets" } else { "the script lets" };
-    (StepEnd::Passed, said.failures.first().map_or_else(String::new, |failure| format!("exit 0, and {}, which {who} pass", told(failure))))
+    (StepEnd::Passed, said.failures.first().map_or_else(String::new, |failure| format!("exit 0, and {}, which the script lets pass", told(failure))))
 }
 
 /// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
