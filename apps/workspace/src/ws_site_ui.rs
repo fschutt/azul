@@ -71,14 +71,14 @@ pub(crate) fn tile(id: &str, label: &str, value: &str, note: &str) -> Dom {
     pieces::column("gap: 2px; min-width: 130px; flex-grow: 1; padding: 10px 14px; border: 1px solid system:separator; border-radius: 8px;", lines).with_id(id)
 }
 
-/// The row of symbols that a phone has in place of the sidebar.
-const RAIL: f32 = 48.0;
+/// The width of the open sidebar. A phone's closed one is a bar at the foot and takes none.
+const SIDEBAR: f32 = 240.0;
 /// What stands beside the charts: the edges of the page, and the edges and the border of a card.
 const CARD: f32 = 58.0;
 
 /// The width of a chart when `per_row` of them share the page.
 fn chart_width(width: f32, phone: bool, per_row: usize) -> f32 {
-    let room = if width > 100.0 { width } else { 1000.0 } - if phone { RAIL } else { 240.0 } - CARD;
+    let room = if width > 100.0 { width } else { 1000.0 } - if phone { 0.0 } else { SIDEBAR } - CARD;
     let per_row = if phone { 1.0 } else { per_row as f32 };
     ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 900.0)
 }

@@ -75,7 +75,7 @@ fn a_chart_fits_the_window_and_a_phone_has_one_column() {
     m.ws.width = 412.0;
     m.ws.phone = true;
     assert_eq!(chart_width(&m.ws, 2), chart_width(&m.ws, 1));
-    assert!(chart_width(&m.ws, 1) >= 260.0 && chart_width(&m.ws, 1) + 26.0 <= 412.0 - 48.0 - 32.0);
+    assert!(chart_width(&m.ws, 1) >= 260.0 && chart_width(&m.ws, 1) + 26.0 <= 412.0 - 32.0);
 }
 
 #[test]

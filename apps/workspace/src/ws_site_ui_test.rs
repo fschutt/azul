@@ -11,8 +11,8 @@ fn the_numbers_are_written_short() {
 #[test]
 fn the_charts_fit_their_page() {
     assert!(chart_width(1280.0, false, 2) * 2.0 + 40.0 <= 1280.0 - 240.0);
-    // The row of symbols, twice the edge of the page, and the card around the chart.
+    // Twice the edge of the page, and the card around the chart.
     for width in [360.0, 412.0] {
-        assert!(chart_width(width, true, 2) + 2.0 * (8.0 + 1.0) <= width - 48.0 - 2.0 * 16.0, "{width}");
+        assert!(chart_width(width, true, 2) + 2.0 * (8.0 + 1.0) <= width - 2.0 * 16.0, "{width}");
     }
 }
