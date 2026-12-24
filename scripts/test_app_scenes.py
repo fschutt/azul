@@ -74,14 +74,14 @@ class AppScenes(unittest.TestCase):
         (self.dir / "b").write_bytes(b"x" * 100)
         self.assertEqual([scenes.has_test_hooks(self.dir / name) for name in "ab"], [True, False])
 
-    def seen(self, lines, right="", every_scene=True):
+    def seen(self, lines, right="", every_scene=True, scene="x"):
         """(label, word, why) of the interface gate for a program that saw `lines`."""
         gate = scenes.interface_gate
         file = self.dir / "out/seen.jsonl"
         file.write_text("".join(json.dumps({"test": "t", "at": "p.a < body", **line}) + "\n" for line in lines))
         with unittest.mock.patch.object(gate, "RIGHT", self.dir / "right.txt"):
             gate.RIGHT.write_text(right)
-            return [(label, word, why) for label, word, _, _, why in gate.verdicts([("AzX", "x", file)], self.dir / "out", every_scene)]
+            return [(label, word, why) for label, word, _, _, why in gate.verdicts([("AzX", scene, file)], self.dir / "out", every_scene)]
 
     def test_what_can_be_selected_and_what_the_pointer_says(self):
         frame = {"is": "text", "can_be_selected": "no", "words": "Inbox"}
@@ -94,6 +94,19 @@ class AppScenes(unittest.TestCase):
             self.assertEqual((label, word, len(why)), ("interface/AzX", "RED", 1))
             self.assertTrue(why[0].startswith(f"{fault}: 'Send' "), why)
             self.assertEqual(self.seen([frame, line], f"AzX | {fault} | Send | p.a* | it is right"), [("interface/AzX", "ok", [])])
+
+    def test_the_top_of_a_window_moves_it(self):
+        frame = {"is": "text", "can_be_selected": "no", "words": "Inbox"}
+        right = [frame, {"is": "top", "free": 640, "of": 1180}, {"is": "top", "free": 95, "of": 360}, {"is": "dead", "by": "no_drag", "wide": 8, "words": ""}]
+        self.assertEqual(self.seen(right), [("interface/AzX", "ok", [])])
+        for line, says in (({"is": "top", "free": 60, "of": 1180}, "top: '60 of 1180 px' leaves too little"), ({"is": "dead", "by": "text", "wide": 48, "words": "Inbox"}, "dead: 'Inbox' "),
+                           ({"is": "covered", "what": "letters", "words": "Settings"}, "covered: 'Settings' lies below"),
+                           ({"is": "covered", "what": "scrolled", "words": "Settings"}, "scrolled: 'Settings' passes below")):
+            [(_, word, [why])] = self.seen([frame, line])
+            self.assertEqual((word, why.startswith(says)), ("RED", True), why)
+        self.assertEqual([(word, len(why)) for _, word, why in self.seen([frame], scene="frame/AzX/desktop")], [("RED", 1)])
+        self.assertEqual(self.seen([frame, right[1]], scene="frame/AzX/desktop"), [("interface/AzX", "ok", [])])
+        self.assertEqual(self.seen([frame], scene="frame/AzX/phone"), [("interface/AzX", "ok", [])])
 
     def test_a_line_of_the_list_that_fits_nothing_is_red(self):
         frame = {"is": "text", "can_be_selected": "no", "words": "Inbox"}

@@ -14,7 +14,7 @@ scripts/ci/editing/known_red.txt and is `known`; a line of it that is green agai
 first-start/PROGRAM/desktop and .../phone need no file: every program of the list starts with an empty folder, and its window paints words
 (scripts/ci/first_start.py). `first-start` as NAME runs these alone.
 
-interface/PROGRAM is what all scenes of a program saw of its interface: what can be selected and over what the pointer is a hand; frame/PROGRAM/desktop
+interface/PROGRAM is what all scenes of a program saw of its interface: what can be selected, over what the pointer is a hand and by what the window is moved; frame/PROGRAM/desktop
 and .../phone are the scenes for it that every program has (scripts/ci/interface_gate.py). `frame` as NAME runs these alone. OUT/interface/ holds the lists.
 
 OUT (default target/app-scenes) gets results.txt (file | ok, RED or skipped | passed | failed | seconds), one log a file, the pictures in
