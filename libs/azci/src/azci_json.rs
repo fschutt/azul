@@ -99,6 +99,8 @@ pub enum Ask {
     Deploy(Deploy),
     /// More of the machine for a native job than the little that every one gets.
     Native(Limits),
+    /// The result of each run beside its commit, on the server of the repository.
+    CommitStatus,
     /// A job passes although azci leaves this step of it out.
     Without { step: String, job: Option<String>, file: Option<String> },
 }
@@ -125,6 +127,7 @@ impl fmt::Display for Ask {
                 write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
             }
             Ask::Native(limits) => write!(f, "give a native job {} processors, {} MB of memory, {} MB of disk and {} minutes", limits.cpus, limits.memory, limits.disk, limits.minutes),
+            Ask::CommitStatus => write!(f, "write the result of each run beside its commit, on the server of the repository"),
             Ask::Without { step, job, file } => {
                 let job = job.as_ref().map_or_else(|| "of any job".to_string(), |job| format!("of the job {job}"));
                 let file = file.as_ref().map(|file| format!(" in {file}")).unwrap_or_default();
@@ -488,7 +491,7 @@ fn pass_without(value: &Value, file: &mut File) -> Result<(), String> {
 }
 
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "pass_without"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "pass_without", "commit_status"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
@@ -502,6 +505,11 @@ fn read_value(value: &Value) -> Result<File, String> {
     }
     if let Some(value) = map.get("native") {
         file.asks.insert(Ask::Native(native(value)?));
+    }
+    if let Some(value) = map.get("commit_status") {
+        if value.as_bool().ok_or("commit_status is true or false")? {
+            file.asks.insert(Ask::CommitStatus);
+        }
     }
     if let Some(value) = map.get("images") {
         let pairs = value.as_object().filter(|pairs| pairs.len() <= MOST_ROWS).ok_or("images is an object: { \"node:20\": [\"node\"] }")?;
@@ -622,6 +630,11 @@ impl Rules {
     /// Where the pages go, when the owner of this machine approved it.
     pub fn deploy(&self) -> Option<&Deploy> {
         self.asks.iter().find_map(|ask| if let Ask::Deploy(to) = ask { Some(to) } else { None })
+    }
+
+    /// Whether the results of the runs go beside the commits, when the owner of this machine approved it.
+    pub fn tells_commits(&self) -> bool {
+        self.asks.contains(&Ask::CommitStatus)
     }
 
     /// The names of the steps that a job passes without. `file` is the workflow, `job` the name of the job in it.

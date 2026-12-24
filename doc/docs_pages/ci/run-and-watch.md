@@ -82,7 +82,15 @@ Pull requests of the repository owner and of your own account run. `--accept ali
 
 ## Results on GitHub, GitLab and Forgejo
 
-The service tells the server of the repository about each run: a commit gets one status for each workflow, `pending` at the start and `success`, `failure` or `error` at the end. Required checks of a protected branch work with these statuses.
+The service can tell the server of the repository about each run. Ask for it with a line in [azci.json](/ci/docs/azci-json), and approve it for this machine with `azci config approve`:
+
+```json
+{ "version": 1, "commit_status": true }
+```
+
+Or open the repository in AzWorkspace under CI jobs, and switch the results on there. This switch goes before the line.
+
+A commit then gets one status for each workflow, `pending` at the start and `success`, `failure` or `error` at the end. Required checks of a protected branch work with these statuses.
 
 `success` means that every job of the workflow passed with all of its steps, or is not meant for this event. A job that ran only in part, or that azci left out because it publishes or needs GitHub, makes an `error` that names it: put the steps that publish into a workflow of their own. A second branch or tag on the same commit gets its own line, such as `azci / Tests (push tag v1.2.0)`.
 
@@ -92,11 +100,11 @@ Store a token once. It needs the right to set a commit status and nothing more:
 azci secret set AZCI_STATUS_TOKEN
 ```
 
-- GitHub: a fine-grained token for the repository with "Commit statuses: Read and write", and "Pull requests: Read and write" for `--comment`. When there is no token, azci asks `gh`.
+- GitHub: a fine-grained token for the repository with "Commit statuses: Read and write", and "Pull requests: Read and write" for `--comment`. When there is no token, azci uses the sign-in of `gh`.
 - GitLab: a project token with the role Developer and the scope `api`.
 - Forgejo and Gitea: a token with the scope `write:repository`, and `write:issue` for `--comment`.
 
-`--comment` writes one comment under a pull request whose run is red. `--no-status` keeps the results on this machine.
+`--comment` writes one comment under a pull request whose run is red.
 
 github.com, gitlab.com, codeberg.org and gitea.com are known. Name your own server in `ci.toml` in the folder of azci (`$AZCI_HOME`, else `~/.local/share/azci` on Linux, `~/Library/Application Support/AzCI` on a Mac, `%LOCALAPPDATA%\AzCI` on Windows):
 
@@ -141,7 +149,7 @@ azci watch CODE --hook ./on-end.sh
 - `--json`: the answer as JSON.
 - `--job-timeout T`: stop the job after T; it counts as failed.
 - `--on-finish A`, `--on-fail A`, `--on-any A`, `--on-check A`: what azci does when the job ends: `resume`, `notify` or `exec:SCRIPT`. `--check-every T` sets how often azci looks (10m by default, 0 turns it off). `--max-resumes N` caps the wakes of one job (3 by default).
-- `--on-push`, `--remote NAME`, `--every SECONDS`, `--once`, `--accept ACCOUNTS`, `--hook PORT`, `--comment`, `--no-status`: the service that runs new commits.
+- `--on-push`, `--remote NAME`, `--every SECONDS`, `--once`, `--accept ACCOUNTS`, `--hook PORT`, `--comment`: the service that runs new commits.
 
 `azci wait CODE [CODE ...]`: `--timeout T`, `--any`, `--all` (default), `--json`. Exit codes: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
 

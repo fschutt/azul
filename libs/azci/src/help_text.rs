@@ -150,8 +150,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--every", "SECONDS", "with --on-push: how often to look (60)"),
             ("--accept", "ACCOUNTS", "with --on-push and ci:pr: the pull requests of the repository owner and of your own account run; ACCOUNTS, a comma list of GitHub accounts, adds accounts, and any runs the pull requests of every account"),
             ("--hook", "PORT", "with --on-push: look at once when the server of the repository calls 127.0.0.1:PORT (its webhook, with the secret AZCI_HOOK_SECRET)"),
-            ("--comment", "", "with --on-push and ci:pr: a red run leaves a comment under the pull request"),
-            ("--no-status", "", "with --on-push: the results stay on this machine; the default is a status for each commit and workflow, with the token AZCI_STATUS_TOKEN or through gh"),
+            ("--comment", "", "with --on-push and ci:pr: a red run leaves a comment under the pull request, beside the results that commit_status in azci.json asks for"),
             ("--once", "", "with --on-push: look once and run what is new"),
             ("--native", "", "the jobs run on this machine itself, with its compilers: for a repository on its list (azci native allow repo OWNER/NAME)"),
             ("--only", "BRANCHES", "with --on-push and ci:push: a comma list of the branches that start a run, such as main,release/*; other branches and the tags start none"),
@@ -1209,6 +1208,8 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "The scope of a secret is --repo, --env or --runner; with none of them it belongs to the organization. The narrowest scope wins: runner,",
             "environment, repository, organization. A job on this machine is the runner local; a job on a node is the runner with the name of the node.",
+            "The values are in the keyring of the computer. On a computer that lacks one, a run takes each secret that it names from the variable of that",
+            "name, for this run only: azci secret set prints the line to type.",
         ],
     },
     Cmd {

@@ -111,6 +111,26 @@ fn a_run_that_has_begun_is_shown_on_the_runs_tab_and_one_that_has_not_says_why()
 }
 
 #[test]
+fn the_switch_for_the_results_shows_what_was_kept_and_an_answer_for_another_repository_is_dropped() {
+    let mut ws = shown("ci-jobs");
+    let mut out = Vec::new();
+    reduce(&mut ws, CiAct::Results(Switch::On), &mut out);
+    assert!(out.is_empty(), "a scene writes nothing");
+    ws.services.sample_dns = None;
+    reduce(&mut ws, CiAct::Results(Switch::On), &mut out);
+    assert_eq!(out.len(), 1);
+    let root = ws.ci_ui.root().expect("a repository").to_path_buf();
+    let at = |switch| Results::At { host: "github.com".to_string(), switch };
+    let _next = apply(&mut ws, Answer::Switched { root: root.clone(), results: at(Switch::On), kept: Kept::Yes });
+    assert_eq!((ws.ci_ui.results.clone(), ws.notice.is_none()), (at(Switch::On), true));
+    let _next = apply(&mut ws, Answer::Switched { root: root.join("other"), results: at(Switch::Off), kept: Kept::Yes });
+    assert_eq!(ws.ci_ui.results, at(Switch::On));
+    // the disk did not take it: the switch stands as the file says, and the reason is shown
+    let _next = apply(&mut ws, Answer::Switched { root, results: at(Switch::On), kept: Kept::No("disk full".to_string()) });
+    assert!(ws.ci_ui.results == at(Switch::On) && ws.notice.is_some());
+}
+
+#[test]
 fn a_workflow_that_is_starting_starts_once_also_when_it_is_opened_again() {
     let mut ws = shown("ci-jobs");
     ws.services.sample_dns = None;

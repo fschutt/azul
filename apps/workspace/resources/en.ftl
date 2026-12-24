@@ -5261,6 +5261,10 @@ azworkspace-ci-check-failed = The jobs could not be checked: { $why }
 azworkspace-ci-run-button = Run
 azworkspace-ci-install-button = Install azci
 azworkspace-ci-starting-label = Starting…
+# $host: the server of the repository, such as github.com
+azworkspace-ci-results-label = Show results of new commits at { $host }
+azworkspace-ci-results-not-read = The setting for results cannot be read: { $why }
+azworkspace-ci-results-not-kept = The setting for results was not saved: { $why }
 azworkspace-ci-no-repository-label = No repository for this file
 azworkspace-ci-not-started = Not started: { $why }
 # $jobs: the names of the jobs that this one waits for

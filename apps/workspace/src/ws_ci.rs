@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Program, Read, Sources, Start, Started, Stop};
+use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Program, Read, Results, Sources, Start, Started, Stop, Switch};
 use azul::prelude::*;
 use azul_appkit::update::{read_json, write_json};
 use azworkspace_core::words::Words;
@@ -49,6 +49,8 @@ pub(crate) enum CiAct {
     Job(String),
     /// Runs the open workflow with the azci of this computer.
     Run,
+    /// Whether the results of new commits go to the server of the open repository.
+    Results(Switch),
 }
 
 /// The list of what was opened last, the newest first.
@@ -127,6 +129,8 @@ impl Drop for Flow {
 pub(crate) struct CiUi {
     pub(crate) last: Last,
     pub(crate) shown: Shown,
+    /// Of the open repository.
+    pub(crate) results: Results,
     pub(crate) flow: Option<Flow>,
     /// The workflows whose run is starting: a second press starts none, also when the workflow was closed and opened again meanwhile.
     starting: BTreeSet<PathBuf>,
@@ -161,7 +165,7 @@ struct List {
     paths: Vec<PathBuf>,
 }
 
-/// What came of writing the list.
+/// What came of writing the list, or what was switched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum Kept {
@@ -182,15 +186,18 @@ pub(crate) enum Job {
     Judge { path: PathBuf, sources: Sources, stop: Stop },
     /// Starts this workflow.
     Start(PathBuf),
+    /// Switches the results of the repository `root`.
+    Switch { root: PathBuf, to: Switch },
 }
 
 /// What the work found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     Last(Vec<PathBuf>),
-    Opened { path: PathBuf, opened: Opened, last: Vec<PathBuf>, kept: Kept },
+    Opened { path: PathBuf, opened: Opened, results: Results, last: Vec<PathBuf>, kept: Kept },
     Judged { path: PathBuf, stop: Stop, judged: Judged, program: Program },
     Started { path: PathBuf, started: Started },
+    Switched { root: PathBuf, results: Results, kept: Kept },
 }
 
 fn read_list(list: &Path) -> Vec<PathBuf> {
@@ -226,10 +233,18 @@ pub(crate) fn run(job: Job) -> Answer {
                 Opened::Not(NotOpened::NoAccess | NotOpened::NoWorkflows | NotOpened::OtherFile | NotOpened::Failed(_)) => {}
             }
             let kept = if last == before { Kept::Yes } else { write_json(&list, &List { paths: last.clone() }).map_or_else(|error| Kept::No(error.to_string()), |()| Kept::Yes) };
-            Answer::Opened { path, opened, last, kept }
+            let results = match &opened {
+                Opened::Repository { root, .. } => workflows_view::results(root),
+                Opened::File(_) | Opened::Not(_) => Results::NoServer,
+            };
+            Answer::Opened { path, opened, results, last, kept }
         }
         Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), program: program(sources), path, stop },
         Job::Start(path) => Answer::Started { started: workflows_view::start(&path), path },
+        Job::Switch { root, to } => {
+            let kept = workflows_view::switch_results(&root, to).map_or_else(Kept::No, |()| Kept::Yes);
+            Answer::Switched { results: workflows_view::results(&root), root, kept }
+        }
     }
 }
 
@@ -303,6 +318,15 @@ pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
             ws.ci_ui.starting.insert(path.clone());
             job(Job::Start(path), out);
         }
+        CiAct::Results(to) => {
+            // a scene and a sample write nothing on this computer
+            let may_write = ws.services.sample_dns.is_none();
+            if let Shown::Repository { root, .. } = &ws.ci_ui.shown {
+                if may_write {
+                    job(Job::Switch { root: root.clone(), to }, out);
+                }
+            }
+        }
     }
 }
 
@@ -314,7 +338,7 @@ fn first_flow(ui: &CiUi, files: &[FileRow]) -> Option<PathBuf> {
     files.iter().find(was_open).or_else(|| files.iter().find(starts_on_push)).or_else(|| files.iter().find(is_read)).map(|file| file.path.clone())
 }
 
-fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened) -> Next {
+fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened, results: Results) -> Next {
     // something else was opened while this was on its way
     if ws.ci_ui.shown != Shown::Opening(path.clone()) {
         return Next::default();
@@ -326,6 +350,7 @@ fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened) -> Next {
         Opened::File(row) => Some(row.path.clone()),
         Opened::Not(_) => None,
     };
+    ws.ci_ui.results = results;
     ws.ci_ui.shown = match opened {
         Opened::Repository { root, files, more_files } => Shown::Repository { root, files, more_files },
         Opened::File(row) => Shown::File(row),
@@ -393,13 +418,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             Next::default()
         }
-        Answer::Opened { path, opened, last, kept } => {
+        Answer::Opened { path, opened, results, last, kept } => {
             ws.ci_ui.last = Last::Known(last);
             match kept {
                 Kept::Yes => {}
                 Kept::No(why) => ws.notice = Some(Words::new("azworkspace-ci-list-not-kept").arg("why", why)),
             }
-            take_opened(ws, path, opened)
+            take_opened(ws, path, opened, results)
         }
         Answer::Judged { path, stop, judged, program } => {
             take_judged(&mut ws.ci_ui, &path, &stop, judged, program);
@@ -407,6 +432,17 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Started { path, started } => {
             take_started(ws, &path, started);
+            Next::default()
+        }
+        Answer::Switched { root, results, kept } => {
+            match kept {
+                Kept::Yes => {}
+                Kept::No(why) => ws.notice = Some(Words::new("azworkspace-ci-results-not-kept").arg("why", why)),
+            }
+            // another repository was opened meanwhile
+            if matches!(&ws.ci_ui.shown, Shown::Repository { root: open, .. } if *open == root) {
+                ws.ci_ui.results = results;
+            }
             Next::default()
         }
     }

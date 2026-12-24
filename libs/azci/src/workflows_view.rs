@@ -36,7 +36,7 @@ use crate::{
     workflow::{Job, Workflow},
 };
 
-pub use crate::{verdict::Cause, workflow::Os};
+pub use crate::{azci_approve::Switch, verdict::Cause, workflow::Os};
 
 /// The most files of one repository that are read.
 const MOST_FILES: usize = 200;
@@ -463,6 +463,38 @@ fn tools_from(sources: Sources) -> Result<Catalogue, String> {
         Ok(list) if !list.is_empty() => Ok(list),
         Ok(_) | Err(_) => Catalogue::from_manifest(crate::runtime::MANIFEST, "tools.json"),
     }
+}
+
+/// Whether the results of new commits are written beside them, on the server of the repository. The service of azci on this computer does it
+/// (`azci run ci:push --on-push`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub enum Results {
+    /// The repository is on no server that shows such results.
+    #[default]
+    NoServer,
+    At { host: String, switch: Switch },
+    /// What was approved or switched for the repository cannot be read, and why.
+    NotRead(String),
+}
+
+fn results_in(store: &Path, root: &Path) -> Result<Results, String> {
+    // without a remote, or with one on a server of no known kind, nobody can be told
+    let Ok(address) = crate::git::Repository::at(root).and_then(|repository| repository.address("origin")) else { return Ok(Results::NoServer) };
+    let settings = crate::mesh::settings::text_in(store)?.unwrap_or_default();
+    let Ok(place) = crate::forge_source::Place::of(&address, &settings) else { return Ok(Results::NoServer) };
+    let is_on = crate::azci_approve::load(store, root, None)?.commit_status.is_on();
+    Ok(Results::At { host: place.host, switch: if is_on { Switch::On } else { Switch::Off } })
+}
+
+/// How the results of the repository `root` are switched.
+pub fn results(root: &Path) -> Results {
+    Store::default_root().and_then(|store| results_in(&store, root)).unwrap_or_else(|why| Results::NotRead(short(&why)))
+}
+
+/// Keeps what a person switched for the repository `root`. It counts from the next commit on.
+pub fn switch_results(root: &Path, to: Switch) -> Result<(), String> {
+    crate::azci_approve::Approvals::of(&Store::default_root()?, root)?.switch_commit_status(to)
 }
 
 /// Reads the workflow file at `path` again and says of each job where it runs. `stop`: nobody waits for the answer any more.

@@ -195,6 +195,22 @@ fn pages_that_the_run_brings_online_itself_are_not_left_out() {
 }
 
 #[test]
+fn the_switch_for_the_results_is_there_for_a_repository_on_a_known_server_only() {
+    let root = repository("results", &[]);
+    let store = root.join("store");
+    let git = |words: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&*root).args(words).status().expect("git").success(), "{words:?}");
+    git(&["init", "-q", "-b", "main"]);
+    assert_eq!(results_in(&store, &root), Ok(Results::NoServer));
+    git(&["remote", "add", "origin", "https://git.example.org/acme/site"]);
+    assert_eq!(results_in(&store, &root), Ok(Results::NoServer), "nobody knows what kind of server that is");
+    git(&["remote", "set-url", "origin", "git@github.com:acme/site.git"]);
+    let at = |switch| Ok(Results::At { host: "github.com".to_string(), switch });
+    assert_eq!(results_in(&store, &root), at(Switch::Off));
+    crate::azci_approve::Approvals::of(&store, &root).expect("a list").switch_commit_status(Switch::On).expect("kept");
+    assert_eq!(results_in(&store, &root), at(Switch::On));
+}
+
+#[test]
 fn a_key_that_reads_as_the_job_of_a_called_file_is_refused() {
     let root = repository("key", &[(".github/workflows/ci.yml", "on: push\njobs:\n  \"a / b\":\n    runs-on: ubuntu-latest\n    steps:\n      - run: sort a\n")]);
     let Opened::File(file) = open(&root.join(".github/workflows/ci.yml")) else { panic!("a workflow file") };
