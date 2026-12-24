@@ -172,6 +172,8 @@ fn a_worker_that_a_cap_ended_says_so_and_the_first_process_goes_on() {
     }
     let home = crate::testkit::with_caps(&mut rig);
     let instance = start(&rig, true);
+    // As the kernel has it from the start: what the worker finds here when it begins is not why it ends.
+    std::fs::write(home.join("app-0/memory.events.local"), "oom 0\n").unwrap();
     let first = request(&instance).unwrap();
     let second = request(&instance).unwrap();
     let (pid, worker) = (instance.view()["pid"].clone(), instance.workers.view()[0]["pid"].as_u64().unwrap());

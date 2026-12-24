@@ -3,8 +3,7 @@
 //!
 //! The pieces, from the bottom: `strict` (the small text files), `limits`, `config`, `place`, `store` (the state
 //! folder of a proxy and the folder of each of its sites, `sites/HOST/`), `status`; `site` (a decoded version and its
-//! index), `sites` (which host is which site), `migrate` (the folders of the first version become a site),
-//! `http` and `server` (the listener);
+//! index), `sites` (which host is which site), `http` and `server` (the listener);
 //! `link` and `fetch` (a public link and how it is asked), `adopt` (the rules for taking a file, the same for a link, a
 //! drive and a push), `follow` (one look at a link), `sync` (one look at a drive place), `push` (a file by hand),
 //! `runner` and `serve` (the loop);

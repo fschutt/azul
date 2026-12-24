@@ -57,6 +57,24 @@ fn an_answer_from_before_the_request_was_read_counts() {
 }
 
 #[test]
+fn an_answer_that_came_before_the_request_was_written_counts() {
+    let scratch = Scratch::new("client-refused");
+    let path = scratch.path().join("c");
+    let listener = UnixListener::bind(&path).unwrap();
+    let stream = connect(&path).unwrap();
+    let (mut refusing, _) = listener.accept().unwrap();
+    refusing.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nfull").unwrap();
+    drop(refusing);
+    let reply = call_on(stream, &path, "GET", "/", &[], &[], Duration::from_secs(10)).unwrap();
+    assert_eq!((reply.status, reply.text().as_str()), (503, "full"));
+    // Closed without a word: the sentence names the socket.
+    let stream = connect(&path).unwrap();
+    drop(listener.accept().unwrap());
+    let error = call_on(stream, &path, "GET", "/", &[], &[], Duration::from_secs(10)).unwrap_err();
+    assert!(error.contains(&path.display().to_string()), "{error}");
+}
+
+#[test]
 fn a_socket_that_is_not_there_gives_a_sentence_that_names_it() {
     let scratch = Scratch::new("client-missing");
     let error = get(&scratch.path().join("absent"), "/").unwrap_err();

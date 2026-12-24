@@ -387,34 +387,6 @@ fn a_live_version_that_cannot_be_loaded_is_left_out_with_a_line_in_the_log() {
 }
 
 #[test]
-fn the_files_of_the_first_version_become_a_site_when_the_proxy_starts() {
-    let dir = TempDir::new("azproxy-serve");
-    let keys = keyset();
-    let proxy = proxy_with_key(&dir, &keys);
-    // The layout of the first version: everything in the folder itself, and a certificate for example.test.
-    let old = Store::new(proxy.root());
-    old.ensure().unwrap();
-    let (bytes, written) = container(&keys, SITE, 1, &small_site());
-    let name = crate::store::version_name(1, &written.root);
-    crate::fixtures::decode(&open(bytes, &keys), &old.versions_dir().join(&name)).unwrap();
-    old.set_current(&name).unwrap();
-    std::fs::write(old.place_file(), Place { source: Source::Folder(dir.path().join("drive")), object: "site.sdt".to_string(), publisher: None }.to_text()).unwrap();
-    let pki = crate::pki::make(&["example.test"], crate::pki::LONG, 1);
-    perm::make_private_dir(&old.tls_dir()).unwrap();
-    perm::write_file(&old.bundle_file(), &crate::certs::join_bundle(&pki.chain_pem, &pki.key_pem), 0o600, true).unwrap();
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let mut log = Vec::new();
-    let started = start(&proxy, &local(0), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
-    assert!(log.iter().any(|line| line.starts_with("the files of the first version are now the site example.test: moved place.txt, state, incoming, versions, tls")), "{log:?}");
-    assert!(log.iter().any(|line| line.starts_with("example.test: live at the start: version 1 (4 files)")), "{log:?}");
-    assert!(get(started.addr, "/style.css").ends_with("body{margin:0}"));
-    assert!(!proxy.root().join("place.txt").exists() && !proxy.root().join("state").exists(), "nothing of it is left in the folder of the proxy");
-    assert!(proxy.site("example.test").unwrap().place_file().is_file());
-    assert!(proxy.bridge_key_file().is_file(), "the key stays where it was");
-    started.stop();
-}
-
-#[test]
 fn the_folders_of_the_sites_are_looked_at_again_and_a_site_that_comes_or_goes_is_started_or_taken_out() {
     let dir = TempDir::new("azproxy-serve");
     let proxy = Store::new(dir.path().join("state"));
