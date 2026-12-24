@@ -23,9 +23,10 @@ pub const HINT_TEXT_CSS: &str =
 
 /// The rule of the bold words in a document whose text is in [`STACK`]: EB Garamond's bold. Calmet UI has no bold, so a word stayed as
 /// it was when Bold was pressed. A word with a font of its own, and the inline code, keep theirs (a node's own declarations win).
-/// The words take the room of the line they stand in and no more, so a line does not grow when one of its words becomes bold.
+/// EB Garamond stands 0.0115 em higher in its line than Calmet UI ((1.007 - 0.298 - 0.968 + 0.282) / 2, the two fonts' own heights):
+/// that much lower, a line does not grow by a fraction of a pixel when one of its words becomes bold.
 const BOLD_WORDS_SHEET: &str =
-    ".__azul-rte-bold { font-family: \"EB Garamond\", \"Hoefler Text\", Georgia, serif; line-height: 1; }";
+    ".__azul-rte-bold { font-family: \"EB Garamond\", \"Hoefler Text\", Georgia, serif; vertical-align: -0.0115em; }";
 
 /// What the text of a document is set in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
