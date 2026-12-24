@@ -3,7 +3,7 @@
 ```
 npm ci
 npm run dev
-npm run build
+npx nuxt generate
 ```
 
 The page is in `app/app.vue`.

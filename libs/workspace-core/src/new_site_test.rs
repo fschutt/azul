@@ -85,7 +85,8 @@ fn a_field_that_is_wrong_is_said() {
     assert_eq!(key(&|form| form.network = "net-99".to_string()), "azworkspace-file-no-servers");
     assert_eq!(key(&|form| form.data = SiteData::New("libsql://db.example.org".to_string())), "azworkspace-newsite-database-mysql");
     assert_eq!(key(&|form| form.data = SiteData::New("mysql://wp:geheim@db.example.org/wp".to_string())), "azworkspace-databases-address-secret");
-    assert_eq!(workspace.plan_new_site(&PagesCtx { actor: "nobody@example.org", ..c }, &form(&network)).unwrap_err().key, "azworkspace-pages-not-allowed");
+    // somebody whom the workspace does not know, as everywhere
+    assert_eq!(workspace.plan_new_site(&PagesCtx { actor: "nobody@example.org", ..c }, &form(&network)).unwrap_err().key, "azworkspace-model-unknown");
 }
 
 #[test]
