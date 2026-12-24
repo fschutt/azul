@@ -213,7 +213,7 @@ fn pages(act: &PagesAct) -> Need {
 /// The dashboards are shared work; what decides whether somebody is warned needs the right for the servers.
 fn monitor(act: &MonitorAct) -> Need {
     match act {
-        MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
+        MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Tell(_) | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
         MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Go(_) => Need::Person,
         MonitorAct::ExportDashboard | MonitorAct::ImportCancel | MonitorAct::ExportCopy | MonitorAct::ExportSave | MonitorAct::ExportClose => Need::Person,
         MonitorAct::AutoRefresh(_) | MonitorAct::NewDashboard | MonitorAct::CopyDashboard | MonitorAct::DeleteDashboard | MonitorAct::RenameOpen | MonitorAct::RenameSave | MonitorAct::PanelNew | MonitorAct::PanelEdit(_) => Need::Right(Action::Write, ANY),

@@ -76,13 +76,15 @@ The Mail section on a desktop window (1280 x 800, flora): the people with their 
 
 ## workspace_desktop_updates_and_settings
 
-Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
+Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), and the six pages of the settings: General, Account, Notifications, Updates, Storage and Advanced.
 
 1. Updates: the installed apps and their versions
-2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, General: the language, light or dark, the design
-4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-5. Settings, Services: what the app talks to, and why
+2. Settings, General: the language, light or dark, the design, the size of the text
+3. Settings, Account: the name of the account, who one is, the recovery code
+4. Settings, Notifications: what the system tells
+5. Settings, Updates: the channel, automatic updates, the update source and the rollout group
+6. Settings, Storage: where the mail is kept safe, and the folder of the app
+7. Settings, Advanced: the keys, the shortcuts and the version
 
 ## workspace_desktop_sheets
 
@@ -456,13 +458,15 @@ The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people w
 
 ## workspace_phone_updates_and_settings
 
-Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
+Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), and the six pages of the settings: General, Account, Notifications, Updates, Storage and Advanced.
 
 1. Updates: the installed apps and their versions
-2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, General: the language, light or dark, the design
-4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-5. Settings, Services: what the app talks to, and why
+2. Settings, General: the language, light or dark, the design, the size of the text
+3. Settings, Account: the name of the account, who one is, the recovery code
+4. Settings, Notifications: what the system tells
+5. Settings, Updates: the channel, automatic updates, the update source and the rollout group
+6. Settings, Storage: where the mail is kept safe, and the folder of the app
+7. Settings, Advanced: the keys, the shortcuts and the version
 
 ## workspace_phone_sheets
 

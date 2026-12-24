@@ -35,8 +35,7 @@ pub(crate) fn act(a: MeshAct) -> Act {
     Act::Mesh(a)
 }
 
-/// The switch that says whether a request to join is told as a notification of the system. On the Runners tab and in the
-/// settings.
+/// The switch that says whether a request to join is told as a notification of the system. The settings have it too (`ws_settings`).
 pub(crate) fn notify_switch(model: &Workspace, app: &RefAny) -> Dom {
     let on = model.networks.notify_requests;
     switch(app, "workspace-mesh-notify", &t("azworkspace-mesh-notify-setting"), on, act(MeshAct::Notify(!on)), true)

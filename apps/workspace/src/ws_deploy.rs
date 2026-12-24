@@ -38,7 +38,7 @@ use crate::{
     screen::{self, Facts},
     ws_backends::Backends,
     ws_lines::{Line, Place},
-    ws_notify::Outgoing,
+    ws_notify::{About, Outgoing},
     ws_sign_out::{Kind, Left},
 };
 
@@ -1416,6 +1416,7 @@ pub(crate) fn update_silence(st: &mut DeployUi, model: &Workspace, reads: &[Netw
         st.notified.insert(proxy.clone());
         let name = model.proxy_label(&proxy);
         cmds.push(Cmd::Notify(Outgoing {
+            about: About::Trouble,
             id: format!("azworkspace-silent-{proxy}"),
             title: Words::new("azworkspace-pages-silent-title"),
             body: Words::new("azworkspace-pages-silent-body").arg("name", name).arg("minutes", SILENT_SECS / 60),

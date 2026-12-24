@@ -58,7 +58,7 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
         assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 1));
         assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 1));
         assert_eq!(start_place(Some("settings"), applying), (Section::Settings, 0));
-        assert_eq!(start_place(Some("channel"), applying), (Section::Updates, 2));
+        assert_eq!(start_place(Some("channel"), applying), (Section::Settings, 3));
         let (section, tab) = start_place(Some("requests"), applying);
         assert_eq!((section, section.view_at(tab)), (Section::Pages, crate::ws_nav::View::Requests));
     }

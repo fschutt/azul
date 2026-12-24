@@ -142,7 +142,7 @@ fn back_goes_to_where_the_key_was_opened() {
     assert!(ws.step_back());
     assert_eq!((ws.view(), ws.ssh_ui.open.is_none()), (View::Keys, true));
     assert!(ws.step_back());
-    assert_eq!((ws.section, ws.tab), (Section::Settings, 0));
+    assert_eq!((ws.section, ws.view()), (Section::Settings, View::Advanced));
     // a server that is gone in the meantime
     reduce(&mut ws, SshAct::OpenKey(OpenKey { id: "SHA256:a".to_string(), from: OpenedFrom::Server("gone".to_string()) }), &mut out);
     reduce(&mut ws, SshAct::CloseKey, &mut out);

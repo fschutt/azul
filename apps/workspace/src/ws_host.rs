@@ -74,7 +74,8 @@ pub(crate) fn carry<S, X>(
             Cmd::Save => out.push(Effect::Save),
             Cmd::Copy(text) => out.push(Effect::Copy(text)),
             Cmd::Log(at, words) => ws.log(at, words),
-            Cmd::Notify(notice) => ws.outbox.push(notice),
+            Cmd::Notify(notice) if crate::ws_notify::is_wanted(&ws.workspace, notice.about) => ws.outbox.push(notice),
+            Cmd::Notify(_) => {}
             Cmd::Unfocus => ws.field = Field::None,
             Cmd::Out(x) => out_x(ws, x, out),
         }

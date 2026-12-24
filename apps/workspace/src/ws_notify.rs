@@ -7,11 +7,30 @@
 //! is the id of what it is about, so that a second post of the same thing replaces the first.
 
 use azul::prelude::*;
-use azworkspace_core::words::Words;
+use azworkspace_core::{admin_model::Workspace, words::Words};
+
+/// What a notice is about: each kind has its switch in the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum About {
+    /// Something is wrong: an alert, or a server that does not answer.
+    Trouble,
+    /// A runner wants to join.
+    Joining,
+}
+
+/// Whether the person wants notices of this kind.
+#[must_use]
+pub(crate) const fn is_wanted(workspace: &Workspace, about: About) -> bool {
+    match about {
+        About::Trouble => workspace.monitor.settings.tell,
+        About::Joining => workspace.networks.notify_requests,
+    }
+}
 
 /// One notice for the system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Outgoing {
+    pub(crate) about: About,
     /// What the notice is about: a second post with this id replaces the first.
     pub(crate) id: String,
     pub(crate) title: Words,

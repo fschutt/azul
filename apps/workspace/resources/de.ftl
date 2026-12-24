@@ -523,10 +523,12 @@ azworkspace-view-names = DNS-Einträge
 azworkspace-view-mailboxes = Postfächer
 azworkspace-view-health = Zustand
 azworkspace-view-apps = Apps
-azworkspace-view-channel = Kanal
+azworkspace-view-channel = Updates
 azworkspace-view-general = Allgemein
-azworkspace-view-storage = Speicher
-azworkspace-view-services = Konto
+azworkspace-view-storage = Speicherort
+azworkspace-view-account = Konto
+azworkspace-view-notices = Mitteilungen
+azworkspace-view-advanced = Erweitert
 azworkspace-sheet = Blatt
 azworkspace-sheet-grip = Ziehen, um die Größe zu ändern
 azworkspace-waiting = Öffnet sich danach: { $what }
@@ -3791,7 +3793,9 @@ azworkspace-mesh-done-trusted = Der Host-Schlüssel von { $name } ist bestätigt
 azworkspace-mesh-line-request = Ein Runner möchte beitreten. Die Seite Runner zeigt die Anfrage.
 azworkspace-mesh-line-silent = Ein Runner antwortet seit { $minutes } Minuten nicht.
 azworkspace-mesh-notify-setting = Benachrichtigen, wenn ein Runner beitreten will
-azworkspace-notify-title = Benachrichtigungen
+azworkspace-notices-title = Mitteilen
+azworkspace-notices-trouble = Wenn etwas nicht in Ordnung ist
+azworkspace-notices-joining = Wenn ein Runner beitreten will
 
 ## Anmeldung
 azworkspace-login-account = Konto { $id }

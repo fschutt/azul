@@ -70,7 +70,7 @@ fn holds_view(ws: &Ws, view: View) -> bool {
         View::Storage => !ws.workspace.onboarding.storage.server.is_empty() || !ws.workspace.onboarding.storage.drive.is_empty(),
         View::Overview | View::Graphs | View::Alerts | View::Servers | View::Versions | View::Activity => false,
         View::Domains | View::Names | View::Mail | View::Mailboxes | View::Health | View::Sync | View::Sending | View::Reputation => false,
-        View::Updates | View::Apps | View::Channel | View::Fleet | View::General | View::Services | View::Keys | View::People | View::Permissions => false,
+        View::Updates | View::Apps | View::Fleet | View::General | View::Account | View::Notices | View::Channel | View::Advanced | View::Keys | View::People | View::Permissions => false,
         View::Runners | View::Runs | View::Agents | View::Times | View::CiJobs | View::Stores | View::Networks | View::Databases => false,
         View::Pages | View::PagesVms | View::Links | View::SiteVisitors | View::SiteLoad | View::SiteMonitor => false,
         View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => false,

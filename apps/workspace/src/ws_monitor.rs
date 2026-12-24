@@ -566,8 +566,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     next
 }
 
-/// The alerts that fired and may be told are kept for the window to post.
+/// The alerts that fired and may be told are kept for the window to post. What is not wanted as a notification stands on the pages all the same.
 fn tell(ws: &mut Ws, events: &[Event]) {
+    if !crate::ws_notify::is_wanted(&ws.workspace, crate::ws_notify::About::Trouble) {
+        return;
+    }
     let is_told = |event: &&Event| match event.kind {
         EventKind::Fired | EventKind::Returned => event.notify,
         EventKind::Resolved => false,
@@ -695,6 +698,8 @@ pub(crate) enum MonitorAct {
     Range(Range),
     /// The seconds between two redraws of the page (0: off).
     AutoRefresh(u32),
+    /// Whether an alert is a notification of the system too.
+    Tell(bool),
     Dashboard(String),
     NewDashboard,
     CopyDashboard,
@@ -825,6 +830,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         }
         MonitorAct::AutoRefresh(seconds) => {
             ws.workspace.monitor.settings.refresh_seconds = seconds;
+            out.push(Effect::Save);
+        }
+        MonitorAct::Tell(on) => {
+            ws.workspace.monitor.settings.tell = on;
             out.push(Effect::Save);
         }
         MonitorAct::Dashboard(id) => {

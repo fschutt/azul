@@ -1358,6 +1358,24 @@ pub fn general(kit_ref: &RefAny) -> Vec<Dom> {
     sections
 }
 
+/// Where the app keeps its files, as [`settings_page`] shows it. For an app whose settings are a page of its own.
+#[must_use]
+pub fn data_folder(kit_ref: &RefAny) -> Option<Dom> {
+    let mut kit = kit_ref.clone();
+    let k = kit.downcast_ref::<Kit>()?;
+    Some(section("kit-section-data", data_section(&k)))
+}
+
+/// The keys of the app's own table, as [`settings_page`] shows them. For an app whose settings are a page of its own: the kit's keys are about
+/// the page that such an app does not have.
+#[must_use]
+pub fn shortcuts(kit_ref: &RefAny) -> Option<Dom> {
+    let mut kit = kit_ref.clone();
+    let k = kit.downcast_ref::<Kit>()?;
+    let own: Vec<Shortcut> = k.shortcuts.iter().filter(|key| !KIT_SHORTCUTS.contains(key)).copied().collect();
+    Some(shortcuts_sections(&own, k.mac))
+}
+
 fn general_sections(k: &Kit, kit_ref: &RefAny) -> Vec<Dom> {
     let mut sections = vec![section("kit-section-appearance", appearance_section(k, kit_ref))];
     sections.extend(at_login::row_of(k, kit_ref).map(|row| section("kit-section-start", column("", vec![row]))));
@@ -1456,14 +1474,14 @@ fn data_section(k: &Kit) -> Dom {
 }
 
 /// The shortcuts: one section per group, a row per shortcut (the keys, what they do).
-fn shortcuts_sections(k: &Kit) -> Dom {
-    let sections = groups(&k.shortcuts)
+fn shortcuts_sections(list: &[Shortcut], mac: bool) -> Dom {
+    let sections = groups(list)
         .into_iter()
         .map(|(group, items)| {
             let rows = items
                 .iter()
                 .map(|s| {
-                    let keys = shown_keys(s.keys, k.mac);
+                    let keys = shown_keys(s.keys, mac);
                     // The keys are a row of words and icons: the Mac's symbols are icons of the
                     // icon font (no face an app bundles draws them).
                     row_with_label(
@@ -1644,7 +1662,7 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
         }
         Category::General => pane.extend(general_sections(&k, kit_ref)),
         Category::Data => pane.push(section("kit-section-data", data_section(&k))),
-        Category::Shortcuts => pane.push(shortcuts_sections(&k)),
+        Category::Shortcuts => pane.push(shortcuts_sections(&k.shortcuts, k.mac)),
         Category::About => pane.push(section(
             &t_args("kit-about-title", &[("app", k.about.name.into())]),
             about_section(&k, kit_ref),

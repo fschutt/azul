@@ -43,7 +43,7 @@ fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
-    for word in ["versions", "names", "mailboxes", "groups", "permissions", "secrets", "links", "apps", "channel", "general", "storage", "services"] {
+    for word in ["versions", "names", "mailboxes", "groups", "permissions", "secrets", "links", "apps", "general", "account", "notices", "channel", "storage", "advanced"] {
         assert!(labels.contains(&word), "{word} has a row");
     }
 }
@@ -52,7 +52,7 @@ fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
 fn a_first_view_of_another_name_has_a_row_of_its_own() {
     let rows = plan((Section::Settings, 0), false);
     let settings = rows.iter().position(|row| row.label == "settings").unwrap_or(usize::MAX);
-    assert_eq!(rows[settings + 1].label, "storage");
+    assert_eq!(rows[settings + 1].label, "general");
     assert!(rows[settings + 1].selected && !rows[settings].selected);
 }
 
@@ -85,8 +85,8 @@ fn a_row_says_which_section_and_view_it_opens() {
     assert_eq!(activity, Some(Some((Section::Servers, Some(2)))));
     let mail = rows.iter().find(|row| row.label == "mail").map(|row| of_tag(row.tag));
     assert_eq!(mail, Some(Some((Section::Mail, None))));
-    let services = rows.iter().find(|row| row.label == "services").map(|row| (of_tag(row.tag), row.dom_id.clone()));
-    assert_eq!(services, Some((Some((Section::Settings, Some(2))), "workspace-nav-settings-2".to_string())));
+    let updates = rows.iter().find(|row| row.label == "channel").map(|row| (of_tag(row.tag), row.dom_id.clone()));
+    assert_eq!(updates, Some((Some((Section::Settings, Some(3))), "workspace-nav-settings-3".to_string())));
 }
 
 #[test]
@@ -151,7 +151,8 @@ fn the_graphs_stand_once() {
     assert_eq!(Section::Servers.views(), &[View::Servers, View::Versions, View::Activity]);
     assert_eq!(Section::Domains.views(), &[View::Domains, View::Names]);
     assert_eq!(Section::Mail.views()[..4], [View::Mail, View::Mailboxes, View::Health, View::Sync]);
-    assert_eq!(Section::Updates.views(), &[View::Updates, View::Apps, View::Channel, View::Fleet]);
+    assert_eq!(Section::Updates.views(), &[View::Updates, View::Apps, View::Fleet]);
+    assert_eq!(Section::Settings.views(), &[View::General, View::Account, View::Notices, View::Channel, View::Storage, View::Advanced, View::Keys]);
 }
 
 /// A page is opened by many buttons, and the sidebar brings its row into sight: the row is named as the tree names it.
@@ -211,8 +212,8 @@ fn a_shop_and_a_team_see_no_view_of_an_administrator() {
         let of = |section: Section| section.views().iter().filter(|view| view.is_for().fits(who)).copied().collect::<Vec<_>>();
         Section::all().filter(|section| section.is_for().fits(who)).flat_map(of).collect::<Vec<View>>()
     };
-    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::Pages, View::SiteVisitors, View::People, View::General, View::Services]);
-    assert_eq!(views(Who::Team), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::People, View::Groups, View::Updates, View::Apps, View::General, View::Services]);
+    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::Pages, View::SiteVisitors, View::People, View::General, View::Account, View::Notices, View::Channel]);
+    assert_eq!(views(Who::Team), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::People, View::Groups, View::Updates, View::Apps, View::General, View::Account, View::Notices, View::Channel]);
 }
 
 #[test]

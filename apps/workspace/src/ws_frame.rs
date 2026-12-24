@@ -259,7 +259,7 @@ fn place(ws: &Ws) -> String {
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
         (_, View::Keys) => crate::ws_keys_ui::open_name(ws).unwrap_or_else(|| t(ws.view().name())),
-        (section, View::Mail | View::Servers | View::Domains | View::Updates | View::Storage) => t(section.def().name),
+        (section, View::Mail | View::Servers | View::Domains | View::Updates) => t(section.def().name),
         (_, view) => t(view.name()),
     }
 }
@@ -340,8 +340,8 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Fleet => crate::ws_host_fleet::page(m, app),
         View::Updates => crate::ws_area::updates(m, app, lines),
-        View::Apps | View::Channel => crate::ws_updates::page(m, app),
-        View::General | View::Storage | View::Services => crate::ws_settings::page(m, app),
+        View::Apps => crate::ws_updates::apps_page(m, app),
+        View::General | View::Account | View::Notices | View::Channel | View::Storage | View::Advanced => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),
         View::Alerts => crate::ws_alerts::page(m, app, lines),
         View::Networks => crate::ws_host_networks::page(m, app),

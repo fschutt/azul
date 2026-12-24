@@ -51,11 +51,13 @@ pub struct Settings {
     pub refresh_seconds: u32,
     /// The app looks at the servers this often while it runs, in seconds.
     pub look_seconds: u32,
+    /// An alert that fires, and a server that does not answer, are told as a notification of the system too.
+    pub tell: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { raw_keep: TIERS[0].keep, mid_keep: TIERS[1].keep, long_keep: TIERS[2].keep, refresh_seconds: 30, look_seconds: 60 }
+        Settings { raw_keep: TIERS[0].keep, mid_keep: TIERS[1].keep, long_keep: TIERS[2].keep, refresh_seconds: 30, look_seconds: 60, tell: true }
     }
 }
 

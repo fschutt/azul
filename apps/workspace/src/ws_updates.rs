@@ -1,5 +1,5 @@
 //! Updates: the installed Azlin apps, a card each, with Check for updates and Update all over them (the Apps view),
-//! and the update settings (the Channel view): auto-update and the channel for every app and per app, the install
+//! and the update settings (a page of Settings): auto-update and the channel for every app and per app, the install
 //! folder, the update source, the signature check, the rollout group and the background window. What the buttons do
 //! is `apps` and `settings`; this file draws them in the frame's look.
 
@@ -13,6 +13,7 @@ use azul::{
 use azul_appkit::{
     azlin_config::Channel,
     l10n::{date_text, t, t_args, Arg, DateStyle},
+    look::{row, section},
     pieces,
 };
 
@@ -20,22 +21,12 @@ use crate::{
     apps,
     model::{self, Installed, Owner, Status},
     settings,
-    ws_look::{card, controls, frame_page, heading, muted, plain},
-    ws_nav::View,
+    ws_look::{card, controls, frame_page, muted, plain},
     Manager,
 };
 
 fn s(text: &str) -> AzString {
     AzString::from(text)
-}
-
-/// The page of the open view.
-pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
-    if m.ws.view() == View::Channel {
-        settings_page(m, app)
-    } else {
-        apps_page(m, app)
-    }
 }
 
 /// A button of this page: its words (made), its id, its callback with `data`; held with `held` (made words) when
@@ -195,7 +186,7 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     card(&format!("workspace-row-{key}"), vec![head])
 }
 
-/// A setting: its name, and its control beside it.
+/// A fact and what it says beside it: its name, and its control.
 pub(crate) fn setting(label: &str, control: Dom) -> Dom {
     pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; min-width: 0px;",
@@ -203,26 +194,28 @@ pub(crate) fn setting(label: &str, control: Dom) -> Dom {
     )
 }
 
-/// The Channel view: the update settings.
+/// What a row of the update settings says: a path breaks where the page ends.
+fn said(text: &str) -> Dom {
+    pieces::block("flex-grow: 1; min-width: 0px; font-size: 13px; overflow-wrap: anywhere;", pieces::text(text))
+}
+
+/// The update settings: a page of Settings, in the look of the kit's settings page.
 pub(crate) fn settings_page(m: &Manager, app: &RefAny) -> Dom {
     let shared = m.updates.policy_for("");
-    let mut children = vec![
-        heading(&t("azworkspace-settings-every-app")),
-        card(
-            "workspace-settings-every-app",
-            vec![
-                setting(&t("azworkspace-autoupdate"), settings::autoupdate_control(app, None, shared.autoupdate, "workspace-autoupdate-all".into())),
-                setting(&t("azworkspace-settings-channel"), settings::channel_control(app, None, shared.channel, "workspace-channel-all".into())),
-            ],
-        ),
-    ];
+    let mut children = vec![section(
+        "azworkspace-settings-every-app",
+        pieces::column("", vec![
+            row("azworkspace-autoupdate", settings::autoupdate_control(app, None, shared.autoupdate, "workspace-autoupdate-all".into())),
+            row("azworkspace-settings-channel", settings::channel_control(app, None, shared.channel, "workspace-channel-all".into())),
+        ]),
+    )];
     let each: Vec<Dom> = m
         .apps
         .iter()
         .filter(|a| !a.entry.is_runtime() && !a.entry.is_retired())
         .map(|a| {
             let key = a.entry.key;
-            setting(
+            row(
                 a.entry.name,
                 controls(vec![
                     settings::channel_control(app, Some(key), a.channel, format!("workspace-channel-{key}")),
@@ -232,8 +225,7 @@ pub(crate) fn settings_page(m: &Manager, app: &RefAny) -> Dom {
         })
         .collect();
     if !each.is_empty() {
-        children.push(heading(&t("azworkspace-settings-each-app")));
-        children.push(card("workspace-settings-each-app", each));
+        children.push(section("azworkspace-settings-each-app", pieces::column("", each)).with_id("workspace-settings-each-app"));
     }
     let window = m
         .updates
@@ -241,16 +233,18 @@ pub(crate) fn settings_page(m: &Manager, app: &RefAny) -> Dom {
         .clone()
         .filter(|w| !w.trim().is_empty())
         .unwrap_or_else(|| t("azworkspace-settings-any-time"));
-    children.push(heading(&t("azworkspace-settings-this-computer")));
-    children.push(card(
-        "workspace-settings-this-computer",
-        vec![
-            setting(&t("azworkspace-settings-folder"), plain(&m.places.install_dir.display().to_string())),
-            settings::source_section(m, app),
-            setting(&t("azworkspace-settings-signatures"), plain(&t(model::Proof::of(m.keys, &m.updates).settings_key()))),
-            setting(&t("azworkspace-settings-window"), plain(&window)),
-        ],
-    ));
+    children.push(
+        section(
+            "azworkspace-settings-this-computer",
+            pieces::column("", vec![
+                row("azworkspace-settings-folder", said(&m.places.install_dir.display().to_string())),
+                settings::source_section(m, app),
+                row("azworkspace-settings-signatures", said(&t(model::Proof::of(m.keys, &m.updates).settings_key()))),
+                row("azworkspace-settings-window", said(&window)),
+            ]),
+        )
+        .with_id("workspace-settings-this-computer"),
+    );
     if !m.notice.is_empty() {
         children.push(plain(&m.notice).with_id(s("workspace-updates-notice")));
     }

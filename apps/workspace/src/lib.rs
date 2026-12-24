@@ -305,7 +305,8 @@ pub const ABOUT: AboutInfo = AboutInfo {
 };
 
 /// The keys the manager answers.
-pub const SHORTCUTS: [Shortcut; 3] = [
+pub const SHORTCUTS: [Shortcut; 4] = [
+    Shortcut::new("azworkspace-shortcuts", "Mod+,", "kit-shortcut-settings"),
     Shortcut::new("azworkspace-shortcuts", "F1", "azworkspace-shortcut-about"),
     Shortcut::new("azworkspace-shortcuts", "F5", "azworkspace-shortcut-check"),
     Shortcut::new("azworkspace-shortcuts", "Escape", "azworkspace-shortcut-escape"),
@@ -329,7 +330,7 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     let updates = |view| (Section::Updates, ws_monitor::tab_of(Section::Updates, view).unwrap_or(0));
     match name {
         Some("apps" | "updates") => updates(View::Apps),
-        Some("channel") => updates(View::Channel),
+        Some("channel") => ws_nav::place_of(View::Channel).unwrap_or((Section::Settings, 0)),
         Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
@@ -400,7 +401,7 @@ pub(crate) fn place_name(m: &Manager) -> &'static str {
         return "wizard";
     }
     match (m.ws.section, m.ws.view()) {
-        (ws_nav::Section::Updates, ws_nav::View::Channel) => "channel",
+        (ws_nav::Section::Settings, ws_nav::View::Channel) => "channel",
         (ws_nav::Section::Settings, ws_nav::View::General) => "settings",
         (ws_nav::Section::Updates, ws_nav::View::Apps) => "apps",
         _ => "workspace",

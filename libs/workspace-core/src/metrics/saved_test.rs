@@ -173,6 +173,7 @@ fn the_settings_are_brought_into_their_bounds_and_say_which() {
     assert_eq!(same, azlin_metrics::Retention::default());
     assert!(none.is_empty());
     assert_eq!(Settings::default().refresh_seconds, 30);
+    assert!(Settings::default().tell, "an alert is told until the person says no");
     let _ = NOW;
 }
 

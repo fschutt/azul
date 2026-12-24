@@ -44,21 +44,41 @@ pub(crate) fn ways(ws: &Ws, app: &RefAny, lines: &[Line], section: Section, fact
     if rows.is_empty() {
         return Vec::new();
     }
-    vec![pieces::column("flex-shrink: 0; border: 1px solid system:separator; border-radius: 8px; overflow: hidden;", rows).with_id(format!("workspace-area-{}", section.name()).as_str())]
+    vec![rows_box(&format!("workspace-area-{}", section.name()), rows)]
+}
+
+/// The box round rows that lead to pages.
+pub(crate) fn rows_box(id: &str, rows: Vec<Dom>) -> Dom {
+    pieces::column("flex-shrink: 0; border: 1px solid system:separator; border-radius: 8px; overflow: hidden;", rows).with_id(id)
+}
+
+/// Where a row stands in its box: the ones under the first have a line over them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    First,
+    Below,
 }
 
 fn way(app: &RefAny, section: Section, number: usize, view: View, fact: Fact) -> Dom {
-    let name = t(view.name());
-    let mut row = vec![pieces::block("flex: 1 1 0px; min-width: 0px; font-size: 14px;", pieces::text(name.as_str()))];
+    let edge = if number > 1 { Edge::Below } else { Edge::First };
+    row(app, &format!("workspace-area-{}-{number}", section.name()), &t(view.name()), fact, Act::OpenView(section, number), edge)
+}
+
+/// A row that leads to a page: its name, the fact about it and the arrow.
+pub(crate) fn row(app: &RefAny, id: &str, name: &str, fact: Fact, act: Act, edge: Edge) -> Dom {
+    let mut row = vec![pieces::block("flex: 1 1 0px; min-width: 0px; font-size: 14px;", pieces::text(name))];
     match fact {
         Fact::Nothing => {}
         Fact::Text(text) => row.push(pieces::block("font-size: 13px; color: system:secondary-text;", pieces::text(text))),
         Fact::Look(text) => row.extend([dot(Level::Warn), pieces::block("font-size: 13px;", pieces::text(text))]),
     }
     row.push(Dom::create_icon(AzString::from("chevron_right")).with_css("font-size: 20px; width: 20px; flex-shrink: 0; opacity: 0.5;"));
-    let line = if number > 1 { "border-top: 1px solid system:separator;" } else { "" };
+    let line = match edge {
+        Edge::First => "",
+        Edge::Below => "border-top: 1px solid system:separator;",
+    };
     let row = pieces::flex_row(&format!("gap: 10px; align-items: center; padding: 10px 14px; min-height: 44px; box-sizing: border-box; cursor: pointer; {line}"), row);
-    pressable(app, row, &name, Act::OpenView(section, number)).with_id(format!("workspace-area-{}-{number}", section.name()).as_str())
+    pressable(app, row, name, act).with_id(id)
 }
 
 /// Updates: how many there are, the button that makes them, and the pages of the apps and the servers.

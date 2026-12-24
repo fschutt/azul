@@ -41,14 +41,21 @@ pub(crate) enum View {
     /// The page of the area Updates.
     Updates,
     Apps,
-    Channel,
     /// The servers of every network with the versions they run: the last tab of the Updates section.
     Fleet,
     /// What every Azlin app's settings begin with (the kit's General): the language, light or dark, the design.
     General,
+    /// Who is signed in, who the person is, and the recovery code.
+    Account,
+    /// What the system tells the person while the window is not in sight.
+    Notices,
+    /// Which updates the apps take, and when.
+    Channel,
+    /// Where the files are.
     Storage,
-    Services,
-    /// The SSH keys: a page of the settings that is opened from there and from the page of a server, without a row of its own.
+    /// The keys, the shortcuts and the version: what one opens once a year.
+    Advanced,
+    /// The SSH keys: a page of the settings that is opened from Advanced and from the page of a server, without a row of its own.
     Keys,
     People,
     Groups,
@@ -171,14 +178,14 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
         id: "workspace-nav-updates",
-        views: &[View::Updates, View::Apps, View::Channel, View::Fleet],
+        views: &[View::Updates, View::Apps, View::Fleet],
     },
     SectionDef {
         section: Section::Settings,
         name: "azworkspace-section-settings",
         icon: "settings",
         id: "workspace-nav-settings",
-        views: &[View::General, View::Storage, View::Services, View::Keys],
+        views: &[View::General, View::Account, View::Notices, View::Channel, View::Storage, View::Advanced, View::Keys],
     },
 ];
 
@@ -317,11 +324,13 @@ impl View {
             View::Updates => For::Everybody,
             View::Fleet => BUILDER,
             View::Apps => For::Everybody,
-            View::Channel => EXPERIENCED,
             View::General => For::Everybody,
+            View::Account => For::Everybody,
+            View::Notices => For::Everybody,
+            View::Channel => For::Everybody,
             View::Storage => EXPERIENCED,
-            View::Services => For::Everybody,
-            // it has no row: it is opened from the account and from a server
+            View::Advanced => BUILDER,
+            // it has no row: it is opened from Advanced and from a server
             View::Keys => EXPERIENCED,
             // it is there from the second network of a kind on, and only then
             View::Networks => For::Everybody,
@@ -351,7 +360,9 @@ impl View {
             View::Fleet => "azworkspace-view-fleet",
             View::General => "azworkspace-view-general",
             View::Storage => "azworkspace-view-storage",
-            View::Services => "azworkspace-view-services",
+            View::Account => "azworkspace-view-account",
+            View::Notices => "azworkspace-view-notices",
+            View::Advanced => "azworkspace-view-advanced",
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
@@ -379,6 +390,11 @@ impl View {
             View::Networks => "azworkspace-view-networks",
         }
     }
+}
+
+/// Where `view` lies: its section and its place there. None for the networks, which come and go.
+pub(crate) fn place_of(view: View) -> Option<(Section, usize)> {
+    SECTIONS.iter().find_map(|def| def.views.iter().position(|one| *one == view).map(|number| (def.section, number)))
 }
 
 /// The glyph and the words key of a level: nothing for a row that is fine.

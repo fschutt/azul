@@ -108,13 +108,15 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-drive-bring-back",
     "drive-back",
     "updates-apps",
-    "updates-channel",
     "updates-installed",
     "install-card",
     "install-open",
     "settings-general",
+    "settings-account",
+    "settings-notices",
+    "settings-updates",
     "settings-storage",
-    "settings-services",
+    "settings-advanced",
     "sheet-key",
     "sheet-host-key",
     "sheet-host-key-changed",
@@ -616,12 +618,12 @@ fn account_scene(ws: &mut Ws, name: &str) {
     }
 }
 
-/// Settings > Services, signed in: the account goes from this computer, and the sheet asks the one question.
+/// Settings > Account, signed in: the account goes from this computer, and the sheet asks the one question.
 fn account_forget_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
     login_signed_in_scene(ws);
     ws.notice = None;
-    ws.open_view(Section::Settings, View::Services);
+    ws.open_view(Section::Settings, View::Account);
     if let Some(id) = ws.login.signed_in_id().map(str::to_string) {
         press(ws, Act::Login(LoginAct::Forget(id)));
     }
@@ -1223,9 +1225,9 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             crate::ws_host_fleet::open_view(ws, View::Apps);
         }
-        "updates-channel" => {
+        "settings-updates" => {
             reset(ws, admin_model::sample());
-            crate::ws_host_fleet::open_view(ws, View::Channel);
+            ws.open_view(Section::Settings, View::Channel);
         }
         // the installed apps and the install are the manager's: `manager_scene` puts them in after this
         "updates-installed" => {
@@ -1244,9 +1246,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             ws.open_view(Section::Settings, View::Storage);
         }
-        "settings-services" => {
+        "settings-account" => {
             reset(ws, admin_model::sample());
-            ws.open_view(Section::Settings, View::Services);
+            ws.open_view(Section::Settings, View::Account);
+        }
+        "settings-notices" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Notices);
+        }
+        "settings-advanced" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Advanced);
         }
         "sheet-key" => {
             reset(ws, admin_model::sample());

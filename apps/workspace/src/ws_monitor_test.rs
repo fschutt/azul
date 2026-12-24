@@ -479,6 +479,17 @@ fn an_alert_that_fires_is_told_once_and_a_line_of_the_list_that_belongs_to_its_p
     assert!(keys.contains(&"azworkspace-alert-disk-85") && keys.contains(&"azworkspace-alert-cert-14"));
     let again = ws.monitor.engine.judge(now());
     assert!(again.is_empty(), "{again:?}");
+
+    // the switch in the settings: the lines stay, the system says nothing
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Tell(false), &mut out);
+    assert!(out.iter().any(|effect| matches!(effect, Effect::Save)));
+    ws.monitor.engine.alerts = AlertState::default();
+    ws.monitor.to_notify.clear();
+    let events = ws.monitor.engine.judge(now());
+    assert!(!events.is_empty());
+    tell(&mut ws, &events);
+    assert!(ws.monitor.to_notify.is_empty());
 }
 
 #[test]
