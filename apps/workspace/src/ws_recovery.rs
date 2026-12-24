@@ -725,7 +725,7 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
 /// The way to a backup: the code first when there is none, then the sheet goes on to the backup.
 pub(crate) fn to_backup(ws: &mut Ws, out: &mut Vec<Effect>) {
     let act = if ws.recovery.is_made == Some(true) { RecoveryAct::OpenCopy } else { RecoveryAct::Open };
-    reduce(ws, act, out);
+    out.extend(crate::ws_actions::reduce(ws, Act::Recovery(act)));
 }
 
 /// The account `account` proved its key: what is kept from now on is copied for it, and the copies that are missing are made. Nothing for somebody

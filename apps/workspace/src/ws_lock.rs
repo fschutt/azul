@@ -160,6 +160,7 @@ impl Ws {
             crate::ws_accounts::closed(self);
         }
         self.close_password();
+        self.proof.forget();
         self.forget_secrets();
         self.opened = None;
         crate::ws_team::locked(self);

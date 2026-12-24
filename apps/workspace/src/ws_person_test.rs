@@ -27,7 +27,7 @@ fn ask_one(system: &Arc<SystemCheck>) -> Asked {
 fn the_work_waits_until_the_window_has_the_answer() {
     let system = Arc::new(SystemCheck::default());
     let asked = ask_one(&system);
-    let worker = std::thread::spawn(move || asked.confirm(&Words::new("azworkspace-kept-check-show")));
+    let worker = std::thread::spawn(move || asked.answer());
     system.answered(BiometricResult::Authenticated);
     assert_eq!(worker.join().expect("the worker"), Ok(()));
 }
@@ -36,7 +36,7 @@ fn the_work_waits_until_the_window_has_the_answer() {
 fn one_yes_shows_one_value_and_an_answer_nobody_asked_for_shows_none() {
     let system = Arc::new(SystemCheck::default());
     system.answered(BiometricResult::Authenticated);
-    assert_eq!(system.confirm(&Words::new("azworkspace-kept-check-show")), Err(CheckError::Cancelled), "nobody asked");
+    assert_eq!(system.wait(0, Duration::ZERO), Err(CheckError::Cancelled), "nobody asked");
     let first = ask_one(&system);
     system.answered(BiometricResult::Authenticated);
     system.answered(BiometricResult::Authenticated);
@@ -80,16 +80,6 @@ fn a_question_that_did_not_work_is_no_yes() {
     assert!(!ws_look::say(&Refusal::NotAsked.words()).contains("azworkspace-"));
 }
 
-#[test]
-fn a_computer_that_cannot_ask_is_known_after_its_first_answer() {
-    let system = Arc::new(SystemCheck::default());
-    assert!(system.can_ask());
-    let asked = ask_one(&system);
-    system.answered(BiometricResult::Unavailable);
-    assert_eq!(system.wait(asked.number, Duration::ZERO), Err(CheckError::Unavailable));
-    assert!(!system.can_ask() && !asked.can_ask());
-}
-
 // ---- the password of the local account ----
 
 /// A computer that checks passwords: "right" is the one.
@@ -130,7 +120,6 @@ fn a_computer_without_a_finger_asks_for_the_password() {
         types(&system, "right");
         assert_eq!(system.password_field(), None);
         assert_eq!(question.wait(), Said::Yes, "{says:?}");
-        assert!(system.can_ask());
     }
     let system = with_password(Checked::Wrong);
     let question = Question::InDialog(Arc::new(ask_one(&system)));
@@ -172,7 +161,7 @@ fn nothing_but_the_right_password_is_a_yes() {
     check_password(&job);
     assert_eq!(system.password_field(), Some(PasswordField::Waits));
     system.close_field();
-    assert_eq!(next.confirm(&Words::new("azworkspace-kept-check-show")), Err(CheckError::Cancelled));
+    assert_eq!(next.answer(), Err(CheckError::Cancelled));
 }
 
 #[test]

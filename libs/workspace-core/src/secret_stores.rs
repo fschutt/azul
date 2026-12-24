@@ -481,13 +481,6 @@ pub trait UserCheck: Send + Sync {
     ///
     /// [`CheckError`].
     fn confirm(&self, why: &Words) -> Result<(), CheckError>;
-
-    /// Whether this computer can ask at all. The window asks before it offers "Show": where this is
-    /// `false`, no value is ever shown and the page says so, and "Edit" replaces a value without
-    /// showing the old one. Cheap: no dialog.
-    fn can_ask(&self) -> bool {
-        true
-    }
 }
 
 /// The words of a refusal of the library, as the result a flow gives.

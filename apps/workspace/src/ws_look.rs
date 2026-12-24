@@ -463,7 +463,7 @@ fn secret_line(app: &RefAny, which: Field, value: &str, label: &str, placeholder
     let input = input_of(kind, app, which, value, label, placeholder, id);
     let input = match takes {
         Takes::OnPress => input,
-        Takes::AtOnce => input.with_attribute(AttributeType::Autofocus),
+        Takes::AtOnce => input.with_attribute(azul::dom::AttributeType::Autofocus),
     };
     labelled(label, pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![pieces::column("flex-grow: 1; min-width: 0px;", vec![input]), eye]), css)
 }

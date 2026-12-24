@@ -18,7 +18,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
-    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Step, Way},
+    ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Person, Step, Way},
     ws_person::{Guard, How, Question, SystemCheck},
 };
 
@@ -423,7 +423,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         return Next::nothing();
     }
     let code_next = ws.accounts_ui.code_next;
-    let mut proof = None;
+    let (mut proof, mut person) = (None, Person::NotSeen);
     let was_locked = ws.login.locked.take();
     if let Ok(signed) = &came {
         // the page and the texts behind a locked window are for him who left it
@@ -432,7 +432,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         if let Some(words) = stays_for(ws).filter(|_| goes) {
             return stays_here(ws, signed.accounts.clone(), was_locked, words);
         }
-        proof = signed.proof.clone();
+        (proof, person) = (signed.proof.clone(), signed.person);
         if goes {
             // a new account, or one that the code brought back, has a workspace of its own
             let login = ws.login.with_chosen(signed.account.file.clone(), signed.accounts.clone());
@@ -443,6 +443,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut out = Vec::new();
     if ws.login.signed_in() {
         ws.claim();
+        match person {
+            Person::Showed => ws.proof.given(),
+            Person::NotSeen => ws.proof.forget(),
+        }
         ws.drafts.recovery_code.clear();
         ws.accounts_ui.after_sign_in();
         ws.tell_left();
