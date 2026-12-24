@@ -10,6 +10,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -30,9 +31,10 @@ use azul_storage::{keyring::KeyringStore, transport::Transport};
 use crate::{
     ws::{DomainView, Field, Sheet, Ws},
     ws_actions::{current_domain, Act},
+    ws_commands::{again, page_bar, BUSY},
     ws_connect::pasted_fields,
     ws_move_dns::KeyDraft,
-    ws_look::{self, button, controls, dot, heading, idle_button, muted, plain, primary, secret_field},
+    ws_look::{self, button, controls, dot, heading, muted, plain, secret_field},
     ws_zone::{self, LoadEnd},
 };
 
@@ -413,7 +415,9 @@ fn key_part(ws: &Ws, app: &RefAny, owner: &KeyFor) -> Vec<Dom> {
 }
 
 /// The card of the names page for a domain whose company takes a key.
-pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, lines: usize) -> Vec<Dom> {
+///
+/// `list` is what else can be done with the domain: it is behind the same "...".
+pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, lines: usize, list: Commands<Act>) -> Vec<Dom> {
     let domain = view.name.clone();
     let company = Company::of(preset);
     let owner = KeyFor { domain: domain.clone(), company };
@@ -421,22 +425,16 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     out.extend(key_part(ws, app, &owner));
     let running = ws.running > 0;
     let ready = may_write(view);
-    let check = if running {
-        idle_button(app, "azworkspace-cf-check", "workspace-cf-check", Act::CfCheck(domain.clone()), "azworkspace-busy")
-    } else {
-        button(app, "azworkspace-cf-check", "workspace-cf-check", Act::CfCheck(domain.clone()))
-    };
-    let mut row = vec![check];
-    row.push(match (ready, running) {
-        (true, false) => primary(app, "azworkspace-cf-write", "workspace-cf-write", Act::CfWrite { domain: domain.clone(), replace: false }),
-        (true, true) => idle_button(app, "azworkspace-cf-write", "workspace-cf-write", Act::CfWrite { domain: domain.clone(), replace: false }, "azworkspace-busy"),
-        (false, _) => idle_button(app, "azworkspace-cf-write", "workspace-cf-write", Act::CfWrite { domain: domain.clone(), replace: false }, "azworkspace-cf-need-check"),
-    });
-    if !ws.drafts.cf_token.text_for(&owner).is_empty() {
-        row.push(button(app, "azworkspace-cf-forget", "workspace-cf-forget", Act::CfForget(domain.clone())));
-    }
-    row.push(button(app, "azworkspace-pick-show-lines", "workspace-adv-enter", Act::Advanced(domain.clone(), true)));
-    out.push(controls(row));
+    // the next step is the button: the key is tried first, then the lines are written
+    let check = again("workspace-cf-check", "azworkspace-cf-check", Act::CfCheck(domain.clone())).held_while(running, BUSY);
+    let write = Command::new("workspace-cf-write", "azworkspace-cf-write", "add", Act::CfWrite { domain: domain.clone(), replace: false })
+        .held_while(!ready, "azworkspace-cf-need-check")
+        .held_while(running, BUSY);
+    let list = if ready { list.main(write).with(check) } else { list.main(check).with(write) };
+    let is_kept = !ws.drafts.cf_token.text_for(&owner).is_empty();
+    // only the field is emptied
+    let list = list.with_some(is_kept.then(|| Command::new("workspace-cf-forget", "azworkspace-cf-forget", "backspace", Act::CfForget(domain.clone()))));
+    out.push(page_bar(app, &list));
     match &view.cf {
         Cf::Idle => {}
         Cf::ReadyAt { company } => out.push(line(

@@ -38,3 +38,26 @@ fn every_step_of_the_flow_has_its_words_and_a_row_in_every_state() {
         }
     }
 }
+
+#[test]
+fn every_button_of_a_server_is_a_command_and_removing_asks() {
+    use azul_appkit::commands::{offered, Weight};
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(());
+    let mut ws = window();
+    let closed = list(&ws, &app, &[]);
+    let id = ws.workspace.servers[0].id.clone();
+    ws.server_open = Some(id);
+    let open = list(&ws, &app, &[]);
+    for name in ["workspace-server-add", "workspace-servers-check", "workspace-server-check", "workspace-server-change", "workspace-server-remove"] {
+        for dom in [&closed, &open] {
+            assert_eq!(offered(dom).iter().filter(|offer| offer.as_str() == name).count(), 1, "{name}");
+        }
+    }
+    let commands = server_commands(&ws, &ws.workspace.servers[0]);
+    let dangers: Vec<_> = commands.all().filter(|(weight, _)| *weight == Weight::Danger).collect();
+    assert!(matches!(dangers.as_slice(), [(_, command)] if matches!(&command.act, Act::Ask(act) if matches!(**act, Act::RemoveServer(_)))));
+    for role in ["mail", "pages", "runner"] {
+        assert!(offered(&role_choice(&ws, &app)).contains(&format!("workspace-server-role-{role}")));
+    }
+}

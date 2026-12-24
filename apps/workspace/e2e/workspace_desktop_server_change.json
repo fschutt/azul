@@ -53,7 +53,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-server-change"
+        "selector": "#workspace-server-srv-1-commands"
       },
       {
         "op": "wait_frame"
@@ -69,8 +69,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": "#workspace-server-change"
+        "op": "azworkspace_command",
+        "place": "workspace-server-srv-1-commands",
+        "command": "workspace-server-change"
       },
       {
         "op": "wait_frame"
