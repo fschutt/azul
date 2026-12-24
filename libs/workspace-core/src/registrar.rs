@@ -19,14 +19,12 @@
 //!    A new try needs a new confirmation and a journal with no open intent for that name.
 //! 4. Just before the call the price is asked again. A different price buys nothing
 //!    ([`Buy::PriceChanged`]).
-//! 5. A cap per purchase and a cap per 24 hours ([`BuySettings`]) are checked first. A price in
-//!    another currency than the cap is refused, because it cannot be compared.
-//! 6. A premium name is not sold unless the premium switch is on. The switch stays off until the
-//!    field of the fee acknowledgement is checked against a live answer (the documentation names
-//!    no key: see [`PREMIUM_ACK_KEY`]).
-//! 7. The token is a [`Secret`](crate::stalwart_plan::Secret) of the client: it is in the
+//! 5. A premium name is not sold unless [`Premium::Allowed`] is given. The app gives
+//!    [`Premium::Refused`] until the field of the fee acknowledgement is checked against a live
+//!    answer (the documentation names no key: see [`PREMIUM_ACK_KEY`]).
+//! 6. The token is a [`Secret`](crate::stalwart_plan::Secret) of the client: it is in the
 //!    `Authorization` header only. The receipt and the journal hold no secret.
-//! 8. A receipt is saved: the name, the price, the date, the expiry. Cloudflare's API has no
+//! 7. A receipt is saved: the name, the price, the date, the expiry. Cloudflare's API has no
 //!    renewals, so [`expiry_line`] gives a yellow line 60 days before and a red one 14 days before.
 //!
 //! The journal and the receipts are one file under the header every record of the Workspace has
@@ -66,13 +64,11 @@ pub const EXPIRY_YELLOW_DAYS: i64 = 60;
 /// A red line this many days before a name expires.
 pub const EXPIRY_RED_DAYS: i64 = 14;
 /// The key of the fee acknowledgement of a premium name. NOT VERIFIED: the documentation says the
-/// keys come from the extension discovery call and names none. It is sent only when the premium
-/// switch is on.
+/// keys come from the extension discovery call and names none. It is sent only with
+/// [`Premium::Allowed`].
 pub static PREMIUM_ACK_KEY: &str = "premium_fee";
 /// The journal keeps at most this many intents; the oldest finished ones go first.
 pub const MAX_JOURNAL_INTENTS: usize = 500;
-/// The most a cap may be set to, in whole units: nobody buys a name for more through this window.
-pub const MAX_CAP_UNITS: u64 = 5000;
 /// The layout of the journal file.
 pub const JOURNAL_VERSION: u8 = 1;
 
@@ -158,53 +154,14 @@ impl TryFrom<String> for Money {
     }
 }
 
-/// The caps and the switch of a purchase. The app keeps them in its settings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BuySettings {
-    /// The currency the caps are in. A quote in another currency is refused.
-    pub currency: String,
-    /// The most one purchase may cost.
-    pub per_purchase: Money,
-    /// The most that may be spent (or be open) in 24 hours.
-    pub per_day: Money,
-    /// Premium names may be bought (the fee acknowledgement is sent). Off.
-    pub premium: bool,
-}
-
-impl Default for BuySettings {
-    fn default() -> BuySettings {
-        BuySettings { currency: "USD".to_string(), per_purchase: Money::from_units(50), per_day: Money::from_units(100), premium: false }
-    }
-}
-
-impl BuySettings {
-    /// The settings with every value inside its realistic range, and the words that say what was
-    /// changed. A cap of zero or above [`MAX_CAP_UNITS`] is cut, the day cap is never below the
-    /// purchase cap, the currency is three capital letters.
-    #[must_use]
-    pub fn clamped(mut self) -> (BuySettings, Vec<Words>) {
-        let mut said = Vec::new();
-        let low = Money::parse("1.00").unwrap_or(Money::from_units(1));
-        let high = Money::from_units(MAX_CAP_UNITS);
-        if self.per_purchase < low || self.per_purchase > high {
-            let fixed = self.per_purchase.clamp(low, high);
-            said.push(Words::new("azworkspace-reg-cap-changed").arg("was", self.per_purchase).arg("now", fixed));
-            self.per_purchase = fixed;
-        }
-        if self.per_day < self.per_purchase || self.per_day > high {
-            let fixed = self.per_day.clamp(self.per_purchase, high.max(self.per_purchase));
-            said.push(Words::new("azworkspace-reg-cap-changed").arg("was", self.per_day).arg("now", fixed));
-            self.per_day = fixed;
-        }
-        let currency = self.currency.trim().to_ascii_uppercase();
-        if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
-            said.push(Words::new("azworkspace-reg-cap-currency").arg("currency", &self.currency));
-            self.currency = "USD".to_string();
-        } else {
-            self.currency = currency;
-        }
-        (self, said)
-    }
+/// Whether names of the premium tier may be bought. The app never allows them: the field of the fee
+/// acknowledgement is not checked against a live answer yet (see [`PREMIUM_ACK_KEY`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Premium {
+    #[default]
+    Refused,
+    /// The fee acknowledgement is sent with the order.
+    Allowed,
 }
 
 /// What kind of price the name has.
@@ -313,14 +270,14 @@ impl Order {
     ///
     /// # Errors
     ///
-    /// The quote is not for sale (the words of its verdict), a premium name while the premium
-    /// switch is off (`azworkspace-reg-premium-off`), or it has no price.
-    pub fn from_quote(quote: &Quote, settings: &BuySettings) -> Outcome<Order> {
-        let premium = match quote.verdict {
-            Verdict::CanBuy => false,
-            Verdict::Premium if settings.premium => true,
-            Verdict::Premium => return Err(Words::new("azworkspace-reg-premium-off").arg("name", &quote.name)),
-            ref other => return Err(other.words().arg("name", &quote.name)),
+    /// The quote is not for sale (the words of its verdict), a premium name while they are
+    /// refused (`azworkspace-reg-premium-off`), or it has no price.
+    pub fn from_quote(quote: &Quote, allowed: Premium) -> Outcome<Order> {
+        let premium = match (&quote.verdict, allowed) {
+            (Verdict::CanBuy, _) => false,
+            (Verdict::Premium, Premium::Allowed) => true,
+            (Verdict::Premium, Premium::Refused) => return Err(Words::new("azworkspace-reg-premium-off").arg("name", &quote.name)),
+            (other, _) => return Err(other.words().arg("name", &quote.name)),
         };
         let price = quote.price.clone().ok_or_else(|| Words::new("azworkspace-reg-no-price").arg("name", &quote.name))?;
         Ok(Order { name: quote.name.clone(), price, premium })
@@ -415,12 +372,6 @@ impl IntentState {
     #[must_use]
     pub const fn open(self) -> bool {
         matches!(self, IntentState::Sent | IntentState::Pending | IntentState::Unknown)
-    }
-
-    /// A purchase whose price counts against the cap of the day.
-    #[must_use]
-    pub const fn counts_as_spent(self) -> bool {
-        matches!(self, IntentState::Sent | IntentState::Pending | IntentState::Unknown | IntentState::Done)
     }
 }
 
@@ -762,7 +713,7 @@ pub enum Buy {
     PriceChanged(Quote),
     /// The name cannot be bought any more. Nothing was bought.
     NotAvailable(Verdict),
-    /// Nothing was sent: a cap, an open intent, a journal that cannot be written, a check that
+    /// Nothing was sent: an open intent, a journal that cannot be written, a check that
     /// failed. The words say why.
     Refused(Words),
     /// Cloudflare said no to the call. Nothing was bought.
@@ -842,7 +793,7 @@ pub fn accounts(cf: &Cloudflare<'_>) -> Outcome<Vec<Account>> {
 pub struct Registrar<'a> {
     cf: &'a Cloudflare<'a>,
     account: String,
-    settings: BuySettings,
+    premium: Premium,
 }
 
 impl<'a> Registrar<'a> {
@@ -851,16 +802,15 @@ impl<'a> Registrar<'a> {
     /// # Errors
     ///
     /// `azworkspace-reg-account-invalid`.
-    pub fn new(cf: &'a Cloudflare<'a>, account_id: &str, settings: BuySettings) -> Outcome<Registrar<'a>> {
+    pub fn new(cf: &'a Cloudflare<'a>, account_id: &str, premium: Premium) -> Outcome<Registrar<'a>> {
         let account = safe_id(account_id).map_err(|_| Words::new("azworkspace-reg-account-invalid"))?.to_string();
-        let (settings, _) = settings.clamped();
-        Ok(Registrar { cf, account, settings })
+        Ok(Registrar { cf, account, premium })
     }
 
-    /// The settings in force, after their limits were applied.
+    /// Whether this registrar sells premium names.
     #[must_use]
-    pub fn settings(&self) -> &BuySettings {
-        &self.settings
+    pub const fn premium(&self) -> Premium {
+        self.premium
     }
 
     fn path(&self, tail: &str) -> String {
@@ -915,11 +865,6 @@ impl<'a> Registrar<'a> {
         Ok(quotes)
     }
 
-    /// The cap that stops this order, as words, or `None`.
-    fn over_cap(&self, order: &Order, file: &JournalFile, now: i64) -> Option<Words> {
-        cap_refusal(&self.settings, order, file, now)
-    }
-
     /// Buys the name of a confirmed order. See the rules at the top of this module.
     ///
     /// The call is made at most once. Whatever happens, no second call is made by this function.
@@ -935,9 +880,6 @@ impl<'a> Registrar<'a> {
         }
         if file.intents.iter().any(|i| i.name == order.name && i.state.open()) {
             return Buy::Refused(Words::new("azworkspace-reg-pending").arg("name", &order.name));
-        }
-        if let Some(words) = self.over_cap(order, &file, now) {
-            return Buy::Refused(words);
         }
         // the price, asked again just before the call
         let fresh = match self.check(std::slice::from_ref(&order.name)) {
@@ -1131,32 +1073,6 @@ impl<'a> Registrar<'a> {
     fn record_success(&self, journal: &Journal<'_>, intent: &Intent, registration: &Registration, now: i64) -> Looked {
         record_success_of(journal, intent, registration, now)
     }
-}
-
-/// The cap that stops this order, as words, or `None`: the cap of one purchase, the cap of 24 hours
-/// and the currency of the caps. Every registrar of the app answers to the same caps.
-#[must_use]
-pub(crate) fn cap_refusal(settings: &BuySettings, order: &Order, file: &JournalFile, now: i64) -> Option<Words> {
-    let price = order.price.registration;
-    if order.price.currency != settings.currency {
-        return Some(Words::new("azworkspace-reg-currency").arg("currency", &order.price.currency).arg("cap_currency", &settings.currency));
-    }
-    if price > settings.per_purchase {
-        return Some(Words::new("azworkspace-reg-over-cap").arg("price", price).arg("currency", &settings.currency).arg("cap", settings.per_purchase));
-    }
-    let spent: u64 = file
-        .intents
-        .iter()
-        .filter(|i| i.state.counts_as_spent() && i.currency == settings.currency && now.saturating_sub(i.at) < 86_400)
-        .map(|i| i.price.micros())
-        .sum();
-    let total = spent.saturating_add(price.micros());
-    let cap = settings.per_day.micros();
-    if total > cap {
-        let spent = Money { micros: spent };
-        return Some(Words::new("azworkspace-reg-over-day").arg("spent", spent).arg("price", price).arg("currency", &settings.currency).arg("cap", settings.per_day));
-    }
-    None
 }
 
 /// Writes what a state means into the journal; `Some` when the polling can stop.

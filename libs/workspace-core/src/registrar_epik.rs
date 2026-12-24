@@ -1,9 +1,9 @@
 //! Epik as a registrar: look for a name, and buy it with the user's own Epik account and key. This
 //! is the second place where the app can spend money, and it answers to the same rules as the
 //! Cloudflare Registrar ([`crate::registrar`]): one confirmation buys one name for one year, the
-//! call is made once and never again, the intent is in the journal before the call, a cap per
-//! purchase and per day, a receipt that is saved, and a look (never a second call) after a crash.
-//! The journal, the caps, the order and the receipt are the types of that module.
+//! call is made once and never again, the intent is in the journal before the call, the
+//! receipt is saved, and after a crash there is a look, never a second call. The journal, the
+//! order and the receipt are the types of that module.
 //!
 //! Written from the public OpenAPI text of the v2 API (`usersapiv2.epik.com/v2/openapi.json`,
 //! read 2026-12-09):
@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 use crate::{
     providers::{number_of, Link, ProviderId, SavedKey, Site},
-    registrar::{cap_refusal, record_success_of, registrable_name, settle_state, Buy, BuySettings, Confirmed, Followed, Intent, IntentState, Journal, Looked, Money, Price, Quote, RegState, Registration, Verdict, MAX_CHECK_NAMES, PERIOD_YEARS, POLL_EVERY_SECS, POLL_FOR_SECS},
+    registrar::{record_success_of, registrable_name, settle_state, Buy, Confirmed, Followed, Intent, IntentState, Journal, Looked, Money, Premium, Price, Quote, RegState, Registration, Verdict, MAX_CHECK_NAMES, PERIOD_YEARS, POLL_EVERY_SECS, POLL_FOR_SECS},
     stalwart_plan::Secret,
     timing::Pace,
     words::{Outcome, Words},
@@ -41,15 +41,6 @@ use crate::{
 
 /// The currency of Epik's prices. The answer names none.
 pub const EPIK_CURRENCY: &str = "USD";
-
-/// The Epik words for what the shared rules of the Registrar say in the words of Cloudflare.
-fn epik_words(words: Words) -> Words {
-    match words.key.as_str() {
-        "azworkspace-reg-currency" => Words::new("azworkspace-epik-currency").arg("currency", words.get("currency").unwrap_or_default()).arg("cap_currency", words.get("cap_currency").unwrap_or_default()),
-        "azworkspace-reg-pending" => Words::new("azworkspace-epik-pending").arg("name", words.get("name").unwrap_or_default()),
-        _ => words,
-    }
-}
 
 /// The words of a verdict that Epik shows (the ones that name Cloudflare are not used).
 #[must_use]
@@ -99,24 +90,23 @@ fn iso(text: &str) -> Option<String> {
 pub struct EpikRegistrar<'a> {
     link: Link<'a>,
     key: Secret,
-    settings: BuySettings,
+    premium: Premium,
 }
 
 impl<'a> EpikRegistrar<'a> {
-    /// The registrar behind `link` (a link to Epik) with the key in `saved` and the caps in `settings`.
+    /// The registrar behind `link` (a link to Epik) with the key in `saved`.
     ///
     /// # Errors
     ///
     /// The saved key has no `api_key`.
-    pub fn new(link: Link<'a>, saved: &SavedKey, settings: BuySettings) -> Outcome<EpikRegistrar<'a>> {
-        let (settings, _) = settings.clamped();
-        Ok(EpikRegistrar { link, key: saved.secret("api_key")?, settings })
+    pub fn new(link: Link<'a>, saved: &SavedKey, premium: Premium) -> Outcome<EpikRegistrar<'a>> {
+        Ok(EpikRegistrar { link, key: saved.secret("api_key")?, premium })
     }
 
-    /// The settings in force, after their limits were applied.
+    /// Whether this registrar sells premium names.
     #[must_use]
-    pub fn settings(&self) -> &BuySettings {
-        &self.settings
+    pub const fn premium(&self) -> Premium {
+        self.premium
     }
 
     fn headers(&self) -> [(&'static str, String); 1] {
@@ -205,9 +195,6 @@ impl<'a> EpikRegistrar<'a> {
         }
         if file.intents.iter().any(|i| i.name == name && i.state.open()) {
             return Buy::Refused(Words::new("azworkspace-epik-pending").arg("name", &name));
-        }
-        if let Some(words) = cap_refusal(&self.settings, order, &file, now) {
-            return Buy::Refused(epik_words(words));
         }
         // the price, asked again just before the call
         let fresh = match self.check(std::slice::from_ref(&name)) {
@@ -416,11 +403,11 @@ pub fn registrar<'a>(
     transport: &'a dyn azul_storage::transport::Transport,
     pace: &'a dyn Pace,
     limits: crate::limits::Limits,
-    settings: BuySettings,
+    premium: Premium,
 ) -> Outcome<EpikRegistrar<'a>> {
     let secret = saved.secret("api_key")?;
     let link = Link::new(ProviderId::Epik, site, transport, pace, limits, &[&secret]);
-    EpikRegistrar::new(link, saved, settings)
+    EpikRegistrar::new(link, saved, premium)
 }
 
 /// One name of the answer of a check.

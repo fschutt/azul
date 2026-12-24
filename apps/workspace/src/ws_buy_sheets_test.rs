@@ -38,7 +38,6 @@ fn a_premium_order_would_say_so_on_the_sheet() {
     let _words = crate::l10n::in_english();
     // the app never opens a confirmation for a premium name; the sheet is ready if the core ever does
     let mut ws = window("sheet-buy-confirm");
-    let settings = azworkspace_core::registrar::BuySettings { premium: true, ..azworkspace_core::registrar::BuySettings::default() };
     let quote = azworkspace_core::registrar::Quote {
         name: "grand-name.com".to_string(),
         verdict: azworkspace_core::registrar::Verdict::Premium,
@@ -48,7 +47,7 @@ fn a_premium_order_would_say_so_on_the_sheet() {
             renewal: None,
         }),
     };
-    let order = azworkspace_core::registrar::Order::from_quote(&quote, &settings).expect("a premium order when the switch is on");
+    let order = azworkspace_core::registrar::Order::from_quote(&quote, azworkspace_core::registrar::Premium::Allowed).expect("a premium order when they are allowed");
     ws.buy.confirm = Some((Seller::Cloudflare, order));
     let (_, dom) = sheet(&ws, &app(), &BuySheet::Confirm);
     assert!(has_id(&dom, "workspace-confirm-premium"));

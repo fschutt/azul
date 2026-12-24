@@ -85,12 +85,12 @@ fn working(name: &str) -> Value {
 }
 
 fn registrar<'a>(cf: &'a Cloudflare<'a>) -> Registrar<'a> {
-    Registrar::new(cf, ACCOUNT, BuySettings::default()).unwrap()
+    Registrar::new(cf, ACCOUNT, Premium::Refused).unwrap()
 }
 
 fn order_for(registrar: &Registrar<'_>, name: &str) -> Confirmed {
     let quotes = registrar.check(&[name.to_string()]).unwrap();
-    let order = Order::from_quote(&quotes[0], registrar.settings()).unwrap();
+    let order = Order::from_quote(&quotes[0], registrar.premium()).unwrap();
     let shown = order.shown();
     Confirmed::press(&order, &shown).unwrap()
 }
@@ -210,11 +210,10 @@ fn only_a_name_for_sale_becomes_an_order() {
     let cf = client(&stub);
     let registrar = registrar(&cf);
     let quotes = registrar.check(&["buyme.dev".to_string(), "pricey.dev".to_string(), "taken.dev".to_string()]).unwrap();
-    assert!(Order::from_quote(&quotes[0], registrar.settings()).is_ok());
-    assert_eq!(Order::from_quote(&quotes[1], registrar.settings()).unwrap_err().key, "azworkspace-reg-premium-off");
-    assert_eq!(Order::from_quote(&quotes[2], registrar.settings()).unwrap_err().key, "azworkspace-reg-verdict-taken");
-    let with_premium = BuySettings { premium: true, ..BuySettings::default() };
-    let order = Order::from_quote(&quotes[1], &with_premium).unwrap();
+    assert!(Order::from_quote(&quotes[0], registrar.premium()).is_ok());
+    assert_eq!(Order::from_quote(&quotes[1], registrar.premium()).unwrap_err().key, "azworkspace-reg-premium-off");
+    assert_eq!(Order::from_quote(&quotes[2], registrar.premium()).unwrap_err().key, "azworkspace-reg-verdict-taken");
+    let order = Order::from_quote(&quotes[1], Premium::Allowed).unwrap();
     assert!(order.is_premium());
     assert_eq!(order.confirm_words().key, "azworkspace-reg-confirm-premium");
 }
@@ -225,7 +224,7 @@ fn the_confirmation_must_show_the_exact_name_price_currency_and_period() {
     let cf = client(&stub);
     let registrar = registrar(&cf);
     let quote = registrar.check(&["example.org".to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
+    let order = Order::from_quote(&quote, registrar.premium()).unwrap();
     let shown = order.shown();
     assert_eq!((shown.name.as_str(), shown.price.as_str(), shown.currency.as_str(), shown.years), ("example.org", "10.46", "USD", 1));
     assert!(Confirmed::press(&order, &shown).is_ok());
@@ -320,51 +319,20 @@ fn a_name_that_is_taken_meanwhile_buys_nothing() {
 }
 
 #[test]
-fn a_cap_stops_the_purchase_before_any_call() {
-    let stub = selling_stub();
-    let cf = client(&stub);
-    let settings = BuySettings { per_purchase: Money::from_units(10), ..BuySettings::default() };
-    let registrar = Registrar::new(&cf, ACCOUNT, settings).unwrap();
-    let quote = registrar.check(&["example.org".to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
-    let confirmed = Confirmed::press(&order, &order.shown()).unwrap();
-    let before = stub.calls().len();
-    let store = MemoryJournal::new();
-    let Buy::Refused(words) = registrar.buy(&confirmed, &Journal::new(&store), NOW) else { panic!("expected a refusal") };
-    assert_eq!((words.key.as_str(), words.get("price"), words.get("cap")), ("azworkspace-reg-over-cap", Some("10.46"), Some("10.00")));
-    assert_eq!(stub.calls().len(), before, "not even a check is sent");
-}
-
-#[test]
-fn the_cap_of_a_day_counts_what_was_bought_and_what_is_open() {
-    let stub = selling_stub();
-    let cf = client(&stub);
-    let settings = BuySettings { per_purchase: Money::from_units(20), per_day: Money::from_units(20), ..BuySettings::default() };
-    let registrar = Registrar::new(&cf, ACCOUNT, settings).unwrap();
-    let confirmed = order_for(&registrar, "example.org");
-    let store = MemoryJournal::new();
-    let journal = Journal::new(&store);
-    // an open purchase of 10.00 an hour ago
-    journal.begin("other.org", Money::from_units(10), "USD", NOW - 3600).unwrap();
-    let Buy::Refused(words) = registrar.buy(&confirmed, &journal, NOW) else { panic!("expected a refusal") };
-    assert_eq!(words.key, "azworkspace-reg-over-day");
-    assert_eq!(words.get("spent"), Some("10.00"));
-    // a day later the old one no longer counts
-    assert!(matches!(registrar.buy(&confirmed, &journal, NOW + 90_000), Buy::Registered(_)));
-}
-
-#[test]
-fn a_price_in_another_currency_than_the_cap_is_refused() {
-    let stub = Stub::new(|_| domains(&[json!({ "name": "example.org", "registrable": true, "tier": "standard", "pricing": { "currency": "EUR", "registration_cost": "9.00", "renewal_cost": "9.00" } })]));
+fn nothing_but_the_press_decides_how_much_a_name_may_cost() {
+    let stub = Stub::new(|call| {
+        if call.url.ends_with("/domain-check") {
+            domains(&[standard("example.org", "7999.00")])
+        } else {
+            ok(201, &done("example.org"))
+        }
+    });
     let cf = client(&stub);
     let registrar = registrar(&cf);
-    let quote = registrar.check(&["example.org".to_string()]).unwrap().remove(0);
-    let order = Order::from_quote(&quote, registrar.settings()).unwrap();
-    let confirmed = Confirmed::press(&order, &order.shown()).unwrap();
+    let confirmed = order_for(&registrar, "example.org");
+    assert_eq!(confirmed.order().shown().price, "7999.00", "the press is on this price");
     let store = MemoryJournal::new();
-    let Buy::Refused(words) = registrar.buy(&confirmed, &Journal::new(&store), NOW) else { panic!("expected a refusal") };
-    assert_eq!(words.key, "azworkspace-reg-currency");
-    assert!(stub.to("/registrations").is_empty());
+    assert!(matches!(registrar.buy(&confirmed, &Journal::new(&store), NOW), Buy::Registered(_)));
 }
 
 #[test]
@@ -644,22 +612,6 @@ fn the_expiry_line_is_yellow_at_sixty_days_red_at_fourteen_and_red_after() {
 }
 
 #[test]
-fn the_caps_of_the_settings_stay_inside_their_range() {
-    let (settings, said) = BuySettings { currency: "usd".to_string(), per_purchase: Money::parse("0.10").unwrap(), per_day: Money::from_units(1), premium: false }.clamped();
-    assert_eq!(settings.currency, "USD");
-    assert_eq!(settings.per_purchase, Money::parse("1.00").unwrap());
-    assert!(settings.per_day >= settings.per_purchase);
-    assert!(!said.is_empty());
-    let (settings, said) = BuySettings { currency: "dollars".to_string(), per_purchase: Money::from_units(999_999), per_day: Money::from_units(1), premium: true }.clamped();
-    assert_eq!(settings.currency, "USD");
-    assert_eq!(settings.per_purchase, Money::from_units(MAX_CAP_UNITS));
-    assert!(said.iter().any(|w| w.key == "azworkspace-reg-cap-currency"));
-    let (same, none) = BuySettings::default().clamped();
-    assert_eq!(same, BuySettings::default());
-    assert!(none.is_empty());
-}
-
-#[test]
 fn the_journal_file_is_replaced_whole_and_only_the_owner_reads_it() {
     let dir = TempDir::new("registrar-journal");
     let path = dir.path().join("sub").join("buy-journal.json");
@@ -687,7 +639,7 @@ fn a_registrar_needs_an_account_id_cloudflare_made() {
     let stub = selling_stub();
     let cf = client(&stub);
     for bad in ["", "../x", "a b", &"a".repeat(65)] {
-        assert!(Registrar::new(&cf, bad, BuySettings::default()).is_err(), "{bad:?}");
+        assert!(Registrar::new(&cf, bad, Premium::Refused).is_err(), "{bad:?}");
     }
 }
 
