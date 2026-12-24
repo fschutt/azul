@@ -1126,7 +1126,7 @@ fn reason(ws: &Ws) -> Option<String> {
         Some(Stage::Runs(_) | Stage::NoAnswer(_) | Stage::Code | Stage::Sure(_)) => return None,
         None => {}
     }
-    ws.login.refusal().map(|refusal| format!("log in: {}", refusal.code()))
+    ws.login.refusal().filter(|refusal| refusal.has_details()).map(|refusal| format!("log in: {}", refusal.code()))
 }
 
 /// What went wrong, for whoever helps: the step and what the system said, the letters of the key, the file with the log.
