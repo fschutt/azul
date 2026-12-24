@@ -9053,13 +9053,13 @@
     },
     {
       "name": "node-tools",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": {
         "spdx": "BSD-2-Clause AND MIT",
         "files": "yarn/LICENSE and corepack/LICENSE.md in the tree",
         "sha256": {}
       },
-      "needed_by": "npx and corepack (243 of 7624 surveyed workflows) and yarn (131): yarn 1.22.22 and corepack 0.37.0 as published on registry.npmjs.org; npx is the one of the npm in the package node, which azci gives a job together with this row. A yarn that package.json names comes from corepack, over the door",
+      "needed_by": "npm, npx and corepack (243 of 7624 surveyed workflows) and yarn (131): yarn 1.22.22 and corepack 0.37.0 as published on registry.npmjs.org; npm and npx are those of the npm 11.8.0 that lies in the package node, whose own command npm is pnpm; azci gives a job both rows. A yarn that package.json names comes from corepack, over the door",
       "get": "build",
       "source": {
         "url": "https://registry.npmjs.org/yarn/-/yarn-1.22.22.tgz",
@@ -9082,14 +9082,15 @@
       "manifest": [
         "[package]",
         "name = \"azci/node-tools\"",
-        "version = \"1.0.0\"",
-        "description = \"yarn 1.22.22, corepack 0.37.0 and a npx for the node of the tool store, as published on registry.npmjs.org\"",
+        "version = \"1.1.0\"",
+        "description = \"yarn 1.22.22, corepack 0.37.0, and the npm and npx of the node of the tool store, as published on registry.npmjs.org\"",
         "",
         "[fs]",
         "\"/usr/local/bin\" = \"node-tools/bin\"",
         "\"/node-tools\" = \"node-tools/lib\""
       ],
       "commands": [
+        "npm",
         "npx",
         "corepack",
         "yarn",

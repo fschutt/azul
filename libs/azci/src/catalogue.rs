@@ -45,7 +45,8 @@ pub struct Catalogue {
 /// has them here (`catalogue_test.rs` compares the two).
 ///
 /// The names are the commands of the packages as the store has them (`testdata/tool-commands.json`): the package clang has no `cc` and no
-/// `c++`, and the one of node no `npx` (that is in node-tools).
+/// `c++`, and the one of node no `npx`. Its `npm` is pnpm, which knows no
+/// `npm ci` and reads no package-lock.json: npm and npx are those of node-tools.
 ///
 /// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
 /// coreutils of the store.
@@ -72,7 +73,7 @@ static PROVIDES: [(&str, &[&str]); 66] = [
     ("timeout", &["timeout"]),
     ("jaq", &["jaq"]),
     ("gettext", &["envsubst", "gettext", "ngettext"]),
-    ("node-tools", &["npx", "corepack", "yarn", "yarnpkg"]),
+    ("node-tools", &["npm", "npx", "corepack", "yarn", "yarnpkg"]),
     ("grep", &["grep", "egrep", "fgrep"]),
     ("sed", &["sed"]),
     ("tar", &["tar"]),
@@ -83,7 +84,7 @@ static PROVIDES: [(&str, &[&str]); 66] = [
     ("gzip", &["gzip", "gunzip", "zcat"]),
     ("python", &["python", "python3", "pip"]),
     ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
-    ("node", &["node", "npm", "pnpm"]),
+    ("node", &["node", "pnpm"]),
     ("php", &["php", "composer"]),
     // git: the programs of a tool, which run inside of the guest
     ("git", &["git", "git-remote-http", "git-remote-https"]),
@@ -251,13 +252,14 @@ impl Catalogue {
     }
 
     /// The tools that a tool cannot do without: cargo starts rustc, `gh pr create` asks git for its branch, `git submodule` is a script with sed,
-    /// flex and bison write their output through m4, and npx and yarn are scripts for node.
+    /// flex and bison write their output through m4, npm and yarn are scripts for node, and a script that node starts can call npm.
     pub fn brings(tool: &str) -> &'static [&'static str] {
         match tool {
             "cargo" => &["rustc"],
             // git: a tool that another one needs
             "gh" => &["git", "sed"],
             "git" => &["sed"],
+            "node" | "node-quickjs" => &["node-tools"],
             "node-tools" => &["node"],
             "wasix-bison" | "wasix-flex" => &["m4"],
             _ => &[],

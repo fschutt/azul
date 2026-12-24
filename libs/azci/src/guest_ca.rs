@@ -46,12 +46,14 @@ const LARGEST: u64 = 4 << 20;
 
 /// Loaded by node before the program: sets its authorities to those of the file, and to those of a `NODE_EXTRA_CA_CERTS` of the job.
 static NODE: &str = include_str!("../../azci-tools/ca-bundle/node.js");
+/// Loaded by [`NODE`]: chmod and the mode of a new file, which the node of the tool store takes and does not set.
+static NODE_MODES: &str = include_str!("../../azci-tools/ca-bundle/modes.js");
 static PHP: &str = include_str!("../../azci-tools/ca-bundle/php.ini");
 static PIP: &str = include_str!("../../azci-tools/ca-bundle/pip.conf");
 
 /// The names under which the folder holds the file.
 static NAMES: [&str; 4] = ["ssl/cert.pem", "ssl/cacert.pem", "ssl/certs/ca-certificates.crt", "ssl/certs/ca-bundle.crt"];
-static FILES: [(&str, &str); 3] = [("ssl/azci/node.js", NODE), ("ssl/azci/php.ini", PHP), ("pip/pip.conf", PIP)];
+static FILES: [(&str, &str); 4] = [("ssl/azci/node.js", NODE), ("ssl/azci/modes.js", NODE_MODES), ("ssl/azci/php.ini", PHP), ("pip/pip.conf", PIP)];
 /// The parts of the folder and where every guest sees them.
 static MOUNTS: [(&str, &str); 2] = [("ssl", "/etc/ssl"), ("ssl/certs", "/etc/ssl/certs")];
 /// Those of the guests that have a tool.
