@@ -283,6 +283,9 @@ fn a_dashboard_of_the_user_is_made_filled_moved_and_deleted_through_its_buttons(
     reduce(&mut ws, MonitorAct::PanelCopy(ids[0].clone()), &mut out);
     assert_eq!(open_dashboard(&ws).expect("the dashboard").rows.iter().map(|r| r.panels.len()).sum::<usize>(), 4);
     reduce(&mut ws, MonitorAct::PanelMove(ids[2].clone(), Move::Up), &mut out);
+    reduce(&mut ws, MonitorAct::PanelPlace(ids[2].clone(), Spot::Before(ids[0].clone())), &mut out);
+    let first = open_dashboard(&ws).expect("the dashboard").rows[0].panels[0].id.clone();
+    assert_eq!(first, ids[2], "a panel is dragged before another one");
     reduce(&mut ws, MonitorAct::PanelEdit(ids[1].clone()), &mut out);
     let editor = ws.monitor.editor.as_mut().expect("the form with the panel");
     assert_eq!(editor.title, "Second");
@@ -299,7 +302,7 @@ fn a_dashboard_of_the_user_is_made_filled_moved_and_deleted_through_its_buttons(
     assert!(ws.monitor.rename.is_none());
     reduce(&mut ws, MonitorAct::DeleteDashboard, &mut out);
     assert!(ws.workspace.monitor.dashboards.is_empty());
-    assert_eq!(ws.monitor.dashboard, "overview");
+    assert_eq!(open_id(&ws), "overview");
 }
 
 #[test]
@@ -310,6 +313,52 @@ fn a_shipped_dashboard_cannot_be_changed_and_says_so() {
     assert!(ws.workspace.monitor.dashboards.is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-shipped"));
     assert!(out.is_empty());
+}
+
+#[test]
+fn whoever_changes_a_built_in_dashboard_gets_one_of_his_own_and_finds_it_again() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    let mut out = Vec::new();
+    // looking and arranging change nothing
+    reduce(&mut ws, MonitorAct::Arrange(Arranging::On), &mut out);
+    assert!(ws.workspace.monitor.dashboards.is_empty() && out.is_empty());
+    let before = open_dashboard(&ws).expect("the overview");
+    let first = before.rows[0].panels[0].id.clone();
+    reduce(&mut ws, MonitorAct::PanelEdit(first.clone()), &mut out);
+    assert!(ws.workspace.monitor.dashboards.is_empty(), "a form that is only open keeps nothing");
+    reduce(&mut ws, MonitorAct::EditorCancel, &mut out);
+    reduce(&mut ws, MonitorAct::PanelDelete(first.clone()), &mut out);
+    let own = open_dashboard(&ws).expect("the copy");
+    assert!(!own.shipped && own.panel(&first).is_none());
+    assert_eq!(title_text(&own.title), "Overview (customized)");
+    assert!(ws.workspace.monitor.dashboard("overview").expect("it stays").panel(&first).is_some());
+    // the next change goes to the same one
+    let second = own.rows[0].panels[0].id.clone();
+    reduce(&mut ws, MonitorAct::PanelCopy(second), &mut out);
+    assert_eq!(ws.workspace.monitor.dashboards.len(), 1);
+    // it opens again when nothing was chosen yet, and only where the built-in one stands
+    ws.monitor.dashboard = String::new();
+    assert_eq!(open_id(&ws), own.id);
+    ws.section = Section::Mail;
+    assert!(!dashboard_ids(&ws).contains(&own.id));
+    reduce(&mut ws, MonitorAct::PanelNew, &mut out);
+    ws.monitor.editor.as_mut().expect("the form").title = "Queue".to_string();
+    reduce(&mut ws, MonitorAct::EditorSave, &mut out);
+    let mail = open_dashboard(&ws).expect("the copy of the mail dashboard");
+    assert_eq!(mail.from.as_deref(), Some("mail"));
+    assert_eq!(dashboard_ids(&ws), ["mail".to_string(), "drive".to_string(), mail.id]);
+}
+
+#[test]
+fn every_panel_of_a_dashboard_goes_into_one_csv_with_one_head() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    crate::ws_monitor_scenes::apply(&mut ws, "monitor-overview");
+    reduce(&mut ws, MonitorAct::CsvAll, &mut Vec::new());
+    let shown = ws.monitor.export.as_ref().expect("the file");
+    assert_eq!(shown.text.lines().filter(|line| line.starts_with("time,series")).count(), 1);
+    assert!(shown.text.contains("server.cpu.pct") && shown.text.contains("server.disk"), "more than one panel is in it");
 }
 
 #[test]

@@ -118,9 +118,12 @@ pub struct Dashboard {
     pub id: String,
     pub title: Title,
     pub rows: Vec<Row>,
-    /// A shipped dashboard cannot be changed (it can be duplicated).
+    /// A shipped dashboard cannot be changed: whoever changes one gets a copy ([`super::saved::Monitor::own_copy`]).
     #[serde(default)]
     pub shipped: bool,
+    /// The shipped dashboard that this one is made from: it stands where that one stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 impl Dashboard {
