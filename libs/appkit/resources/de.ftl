@@ -88,6 +88,14 @@ kit-general-theme = Design
 kit-general-stone = Farbe
 kit-general-mode = Erscheinungsbild
 kit-general-language = Sprache
+kit-section-start = Start
+kit-general-at-login = Mit dem Computer starten
+kit-general-text-size = Textgröße
+kit-text-size-system = System
+kit-text-size-100 = 100 %
+kit-text-size-115 = 115 %
+kit-text-size-130 = 130 %
+kit-text-size-150 = 150 %
 kit-general-switch-overrides = Ein Schalter --theme, --mode oder --language setzt diese Einstellungen bis zum Neustart der App außer Kraft.
 kit-general-az-theme = AZ_THEME={ $value } legt das Design jeder App fest, die damit gestartet wird.
 kit-mode-system = System

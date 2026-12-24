@@ -61,7 +61,8 @@ use azul_storage::LocalDrive;
 
 use crate::{
     about::{about_rows_with_fonts, look_changed_by, AboutInfo},
-    args::{AppArgs, AppSpec, Choice, LanguagePref, ModePref, Theme},
+    at_login::{self, AtLogin, Starts, Wanted},
+    args::{AppArgs, AppSpec, Choice, LanguagePref, ModePref, TextSize, Theme},
     azlin_config::{self, AzlinConfig, ConfigState},
     data::{self, app_key},
     files::{run_jobs, FileJob, FileOutcome},
@@ -130,6 +131,10 @@ pub struct Kit {
     pub(crate) shared: Option<Arc<SharedLook>>,
     /// The settings file on its way to the disk ([`save_settings`]).
     outbox: Arc<Outbox>,
+    /// "Start with the computer", when the app offers it ([`crate::at_login::offer`]).
+    pub(crate) at_login: Option<AtLogin>,
+    /// What that switch was when the settings page opened: what Cancel puts back.
+    at_login_found: Option<Starts>,
     /// The update kit, from `update::app::start` on (`None`: the app has none): the periodic
     /// check [`on_window_created`] arms and the banner's offer.
     pub updates: Option<crate::update::app::AppUpdates>,
@@ -414,6 +419,8 @@ pub fn create_kit_in(
         shared: config_path.clone().map(|path| Arc::new(SharedLook::new(path, look))),
         config_path,
         outbox: Arc::new(Outbox::default()),
+        at_login: None,
+        at_login_found: None,
         updates: None,
         font_credits: Vec::new(),
         look: String::new(),
@@ -898,12 +905,15 @@ enum FileWork {
     Jobs(Vec<FileJob>),
     /// [`save_settings`]: what was chosen into the shared config ([`crate::shared_look`]), then the settings file at `key`.
     Settings { key: String, outbox: Arc<Outbox>, chosen: Option<Arc<SharedLook>> },
+    /// The item that starts the app at login ([`crate::at_login`]).
+    LoginItem(AtLogin, Wanted),
 }
 
 impl FileWork {
     fn run(self, drive: &LocalDrive) -> Vec<FileOutcome> {
         match self {
             FileWork::Jobs(jobs) => run_jobs(drive, jobs),
+            FileWork::LoginItem(at_login, wanted) => at_login.work(wanted),
             FileWork::Settings { key, outbox, chosen } => {
                 let chosen = chosen.map(|shared| shared.write());
                 let mut outcomes = outbox.send(|bytes| run_jobs(drive, vec![FileJob::Put { key, bytes }])).unwrap_or_default();
@@ -1010,6 +1020,15 @@ fn spawn_work(
     );
 }
 
+/// `wanted` of the app's login item, on the file thread; `on_done` gets the kit and the outcome.
+pub(crate) fn spawn_login_item(info: &mut CallbackInfo, at_login: AtLogin, wanted: Wanted, kit_ref: &RefAny, on_done: WriteBackCallbackType) {
+    let mut kit = kit_ref.clone();
+    let Some(root) = kit.downcast_ref::<Kit>().map(|k| k.data_root.clone()) else {
+        return;
+    };
+    spawn_work(info, &root, true, FileWork::LoginItem(at_login, wanted), kit_ref.clone(), SETTINGS_TAG, on_done);
+}
+
 /// Saves the kit's settings file, on the file thread. The look it holds is this app's own: only
 /// what a person chooses ([`choose_theme`], [`choose_mode`], [`choose_language`]) goes into the
 /// shared config every Azlin app reads, or an app that saves something of its own would put the
@@ -1087,6 +1106,7 @@ pub fn open_settings(kit_ref: &RefAny, category: Option<&str>) {
         if !k.settings_open || k.snapshot.is_none() {
             let snapshot = Snapshot::take(&k.settings, &k.args);
             k.snapshot = Some(snapshot);
+            k.at_login_found = k.at_login.as_ref().map(|at_login| at_login.now);
         }
         k.settings_open = true;
         if let Some(name) = category {
@@ -1193,7 +1213,7 @@ pub fn close_settings(kit_ref: &RefAny) {
 /// (on every Cancel). `Some` = the kit's settings changed back.
 pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppSettings> {
     let mut kit = kit_ref.clone();
-    let (restored, back, settings, reload) = {
+    let (restored, back, settings, reload, at_login_found) = {
         let mut guard = kit.downcast_mut::<Kit>()?;
         let k: &mut Kit = &mut guard;
         let open = k.settings_open;
@@ -1208,8 +1228,11 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
         let restored = snapshot.restore_keeping(&mut k.settings, &mut k.args, &k.kept_on_cancel);
         let mut back = k.settings.choices_since(&chosen);
         back.retain(|choice| shared_look::takes(k, *choice));
-        (restored, back, k.settings.clone(), reload)
+        (restored, back, k.settings.clone(), reload, k.at_login_found.take())
     };
+    if let Some(found) = at_login_found {
+        at_login::put_back(kit_ref, info, found);
+    }
     for choice in &back {
         shared_look::show(info, *choice);
     }
@@ -1320,21 +1343,33 @@ use crate::pieces::{column, strs};
 pub use crate::look::{note, row};
 use crate::look::{row_with_label, section};
 
-/// The settings every Azlin app begins with (the kit's General): the language, light or dark, the design. For an app whose settings
-/// are a page of its own; [`settings_page`] shows the same.
+/// The settings every Azlin app begins with (the kit's General): the language, light or dark, the design, the start with the computer,
+/// and what could not be saved. For an app whose settings are a page of its own; [`settings_page`] shows the same.
 #[must_use]
-pub fn general(kit_ref: &RefAny) -> Dom {
+pub fn general(kit_ref: &RefAny) -> Vec<Dom> {
     let mut kit = kit_ref.clone();
-    let shown = kit.downcast_ref::<Kit>().map(|k| general_section(&k, kit_ref));
-    shown.unwrap_or_else(Dom::create_div)
+    let Some(k) = kit.downcast_ref::<Kit>() else {
+        return Vec::new();
+    };
+    let mut sections = general_sections(&k, kit_ref);
+    sections.extend(notice_line(&k));
+    sections
 }
 
-fn general_section(k: &Kit, kit_ref: &RefAny) -> Dom {
-    section("kit-section-appearance", appearance_section(k, kit_ref))
+fn general_sections(k: &Kit, kit_ref: &RefAny) -> Vec<Dom> {
+    let mut sections = vec![section("kit-section-appearance", appearance_section(k, kit_ref))];
+    sections.extend(at_login::row_of(k, kit_ref).map(|row| section("kit-section-start", column("", vec![row]))));
+    sections
+}
+
+/// The last problem of a save; nothing while there is none.
+fn notice_line(k: &Kit) -> Option<Dom> {
+    (!k.notice.is_empty()).then(|| Dom::create_div().with_id("appkit-settings-notice").with_child(text_dom(&k.notice)))
 }
 
 fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
     let mode_labels: Vec<&str> = ModePref::ALL.iter().map(|m| m.key()).collect();
+    let size_labels: Vec<&str> = TextSize::ALL.iter().map(|size| size.key()).collect();
     let mut rows = vec![
         row("kit-general-language", language_switch(kit_ref, k.language())),
         row(
@@ -1344,6 +1379,14 @@ fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
                 .with_on_change(kit_ref.clone(), on_mode as SegmentedOnChangeCallbackType)
                 .dom()
                 .with_id("appkit-mode"),
+        ),
+        row(
+            "kit-general-text-size",
+            Segmented::create(strs(&size_labels))
+                .with_selected_index(k.settings.text_size().index())
+                .with_on_change(kit_ref.clone(), on_text_size as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id("appkit-text-size"),
         ),
     ];
     // an app that is always set in one theme has nothing to choose there
@@ -1597,7 +1640,7 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
                 pane.push(section(&s.title, s.content));
             }
         }
-        Category::General => pane.push(general_section(&k, kit_ref)),
+        Category::General => pane.extend(general_sections(&k, kit_ref)),
         Category::Data => pane.push(section("kit-section-data", data_section(&k))),
         Category::Shortcuts => pane.push(shortcuts_sections(&k)),
         Category::About => pane.push(section(
@@ -1629,11 +1672,7 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
     let page_data = RefAny::new(PageRef {
         kit: kit_ref.clone(),
     });
-    let notice = (!k.notice.is_empty()).then(|| {
-        Dom::create_div()
-            .with_id("appkit-settings-notice")
-            .with_child(text_dom(&k.notice))
-    });
+    let notice = notice_line(&k);
     let buttons = look::dialog_buttons(
         "appkit-settings-buttons",
         notice,
@@ -1691,6 +1730,17 @@ pub fn choose_theme(kit_ref: &RefAny, info: &mut CallbackInfo, theme: Theme) {
 /// The user chose light, dark or the system's mode: [`choose_theme`]'s twin.
 pub fn choose_mode(kit_ref: &RefAny, info: &mut CallbackInfo, mode: ModePref) {
     shared_look::choose(kit_ref, info, Choice::Mode(mode));
+}
+
+/// The user chose the size of the text: [`choose_theme`]'s twin.
+pub fn choose_text_size(kit_ref: &RefAny, info: &mut CallbackInfo, size: TextSize) {
+    shared_look::choose(kit_ref, info, Choice::TextSize(size));
+}
+
+extern "C" fn on_text_size(kit: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
+    let size = TextSize::ALL[state.selected_index.min(TextSize::ALL.len() - 1)];
+    choose_text_size(&kit, &mut info, size);
+    Update::RefreshDom
 }
 
 /// Flat or flora: flora keeps the stone it had (blue, coming from flat).

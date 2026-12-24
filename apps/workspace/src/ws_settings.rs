@@ -18,7 +18,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match m.ws.view() {
         View::Services => services(m, app),
         View::Storage => page_of("workspace-page-storage", vec![storage::section(m, app)]),
-        _ => page_of("workspace-page-general", vec![general(&m.kit)]),
+        _ => page_of("workspace-page-general", general(&m.kit)),
     }
 }
 
