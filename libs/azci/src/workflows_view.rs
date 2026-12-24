@@ -23,7 +23,7 @@ use crate::{
     apt,
     catalogue::Catalogue,
     check, ci_files,
-    ci_run::{self, Fate, Waits},
+    ci_run::{self, Fate},
     dircache::Listing,
     door_guest,
     door_reach::Reach,
@@ -607,7 +607,7 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
     let verdict = |job: &Job| of_key.get(job.key.as_str()).copied();
     let alone: Vec<Fate> = workflow.jobs.iter().map(|job| ci_run::fate_of(workflow, job, verdict(job), &listing)).collect();
     // a run leaves out what waits for a job that it leaves out
-    let waits: Vec<Waits<'_>> = workflow.jobs.iter().map(|job| Waits { id: &job.id, needs: &job.needs, always: job.status_check }).collect();
+    let waits: Vec<ci_run::Waits<'_>> = workflow.jobs.iter().map(|job| ci_run::Waits { id: &job.id, needs: &job.needs, always: job.status_check }).collect();
     let together = ci_run::settled(&waits, alone.clone());
     let left_out: BTreeMap<&str, &Job> = workflow.jobs.iter().zip(&together).filter(|(_, fate)| **fate != Fate::Run).map(|(job, _)| (job.id.as_str(), job)).collect();
     let engine = engine_here();
