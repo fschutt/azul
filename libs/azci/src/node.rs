@@ -836,9 +836,27 @@ pub(crate) fn kvm_line(name: &str, facts: Option<&str>) -> String {
     }
 }
 
+/// The smoke job of an install and of an update, as a script for the node: it hands a file to the azci there and reads it back from the log.
+pub(crate) fn smoke_script() -> String {
+    format!(
+        "set -eu\n\
+         SMOKE=$(mktemp -d /tmp/azci-smoke.XXXXXX)\n\
+         trap 'rm -rf \"$SMOKE\"' EXIT\n\
+         printf 'hello from AzCI\\n' > \"$SMOKE/hello.txt\"\n\
+         JOB=$(tar -C \"$SMOKE\" -cf - hello.txt | {THERE} __receive --engine wasmer:cranelift --own-base -- 'cat hello.txt')\n\
+         {THERE} wait \"$JOB\" >&2\n\
+         LOG=$({THERE} logs \"$JOB\")\n\
+         printf '%s\\n' \"$LOG\"\n\
+         case \"$LOG\" in\n\
+           *'hello from AzCI'*) ;;\n\
+           *) echo 'AZ-ERROR=smoke' >&2; exit 44 ;;\n\
+         esac\n"
+    )
+}
+
 /// A job that prints a line, on the node: the program there starts, takes a job from its own bash and coreutils and answers.
 pub(crate) fn smoke(node: &Node) -> Result<(), String> {
-    let script = format!("sh -c {}", crate::shell::quote(&crate::install::smoke_script()));
+    let script = format!("sh -c {}", crate::shell::quote(&smoke_script()));
     let out = node.ssh(&script).stdin(Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
     let log = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || !log.contains("hello from AzCI") {

@@ -443,7 +443,7 @@ fn put_back(ssh: &dyn SshTransport, target: &Target, mut why: Failure) -> Failur
 
 /// The smoke job of an install: a job on the node prints the line that was sent.
 fn run_smoke(ssh: &dyn SshTransport, target: &Target) -> Result<(), Failure> {
-    let smoke = ssh.run(target, &smoke_script(), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
+    let smoke = ssh.run(target, &crate::node::smoke_script(), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
     if smoke.code != 0 {
         return Err(script_failure(&smoke, "the smoke job failed"));
     }
@@ -472,23 +472,6 @@ fn local_pinned_wasmer(store_root: &Path, os: &str, cpu: &str) -> Option<(PathBu
     } else {
         None
     }
-}
-
-pub(crate) fn smoke_script() -> String {
-    format!(
-        "set -eu\n\
-         SMOKE=$(mktemp -d /tmp/azci-smoke.XXXXXX)\n\
-         trap 'rm -rf \"$SMOKE\"' EXIT\n\
-         printf 'hello from AzCI\\n' > \"$SMOKE/hello.txt\"\n\
-         JOB=$(tar -C \"$SMOKE\" -cf - hello.txt | {THERE_BIN} __receive --engine wasmer:cranelift --own-base -- 'cat hello.txt')\n\
-         {THERE_BIN} wait \"$JOB\" >&2\n\
-         LOG=$({THERE_BIN} logs \"$JOB\")\n\
-         printf '%s\\n' \"$LOG\"\n\
-         case \"$LOG\" in\n\
-           *'hello from AzCI'*) ;;\n\
-           *) echo 'AZ-ERROR=smoke' >&2; exit 44 ;;\n\
-         esac\n"
-    )
 }
 
 fn ensure_wasmer(ssh: &dyn SshTransport, target: &Target, store_root: &Path, os: &str, cpu: &str) -> Result<(), Failure> {
@@ -830,7 +813,7 @@ impl update::Fleet for TransportFleet<'_> {
     }
 
     fn smoke(&self, name: &str) -> Result<(), String> {
-        let out = self.run_ok(name, &smoke_script(), "the smoke job failed")?;
+        let out = self.run_ok(name, &crate::node::smoke_script(), "the smoke job failed")?;
         if !out.stdout.contains("hello from AzCI") {
             return Err(format!("the smoke job failed; its log:\n{}", out.stdout));
         }
