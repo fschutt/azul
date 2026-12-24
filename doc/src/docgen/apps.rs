@@ -387,48 +387,34 @@ pub fn strip_html(name_html: &str, slug: &str, screens: &[Screen]) -> String {
     out
 }
 
-/// The app's own first mobile and desktop screenshots for the top band. Placeholders belong to
-/// missing feature pictures, not to this hero: with no real screenshot the usual empty hero panel
-/// keeps the band's layout. The desktop picture is the largest above-the-fold resource, so it loads
-/// eagerly at high priority; the phone is eager too, but without competing for that priority.
+/// The app's own first screenshot for the top band: the desktop one, or the one of the phone when the app has no other. Two pictures
+/// side by side are too small to be read there. Placeholders belong to missing feature pictures, not to this hero: with no real
+/// screenshot the usual empty hero panel keeps the band's layout. The picture is the largest above-the-fold resource, so it loads
+/// eagerly at high priority.
 fn app_hero_html(name: &str, slug: &str, screens: &[Screen]) -> String {
-    let mobile = screens
-        .iter()
-        .find(|s| s.platform == "mobile" && !is_placeholder(s));
-    let desktop = screens
-        .iter()
-        .find(|s| s.platform == "desktop" && !is_placeholder(s));
-    if mobile.is_none() && desktop.is_none() {
+    let first = |device: &'static str| {
+        screens.iter().find(|s| s.platform == device && !is_placeholder(s)).map(|s| (s, device))
+    };
+    let Some((screen, device)) = first("desktop").or_else(|| first("mobile")) else {
         return super::hero_devices::placeholder_html();
-    }
-
-    let mut images = String::new();
-    for (screen, device) in [(mobile, "mobile"), (desktop, "desktop")] {
-        let Some(screen) = screen else { continue };
-        let src = if screen.file.starts_with('/') {
-            screen.file.clone()
-        } else {
-            format!("/apps/{slug}/{}", screen.file)
-        };
-        let alt = if screen.alt.trim().is_empty() {
-            format!("{name} on {device}")
-        } else {
-            screen.alt.clone()
-        };
-        let priority = if device == "desktop" {
-            " loading=\"eager\" fetchpriority=\"high\" decoding=\"async\""
-        } else {
-            " loading=\"eager\" decoding=\"async\""
-        };
-        images.push_str(&format!(
-            "<img class=\"hero-devices-img hero-devices-img-{device}\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\"{priority}>\n",
-            esc(&src),
-            esc(&alt),
-            screen.width,
-            screen.height,
-        ));
-    }
-    format!("<figure class=\"hero-devices hero-devices-pair\">\n{images}</figure>\n")
+    };
+    let src = if screen.file.starts_with('/') {
+        screen.file.clone()
+    } else {
+        format!("/apps/{slug}/{}", screen.file)
+    };
+    let alt = if screen.alt.trim().is_empty() {
+        format!("{name} on {device}")
+    } else {
+        screen.alt.clone()
+    };
+    format!(
+        "<figure class=\"hero-devices hero-devices-pair\">\n<img class=\"hero-devices-img hero-devices-img-{device}\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"eager\" fetchpriority=\"high\" decoding=\"async\">\n</figure>\n",
+        esc(&src),
+        esc(&alt),
+        screen.width,
+        screen.height,
+    )
 }
 
 /// The buttons of an app at the end of its card: `Download` to its page, and the `Web` link to the web

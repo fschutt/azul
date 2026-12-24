@@ -18,7 +18,8 @@
 # The four keys of the beta banner and the Beta marker are listed too: a page shows them only when a product of
 # doc/site_map.toml has `beta = true`, and no product has. So are the two of the link to the web version of an app: a page shows
 # it only when the host of the app is in doc/site_hosts.toml.
-js_keys = ["shell-copy", "shell-copied", "shell-language", "shell-beta-notice", "shell-beta-text", "shell-dismiss", "apps-beta", "apps-web", "apps-web-open"]
+# The last five are of the pictures: the pass over them runs after this one (docgen/pictures.rs), and gallery.js.
+js_keys = ["shell-copy", "shell-copied", "shell-language", "shell-beta-notice", "shell-beta-text", "shell-dismiss", "apps-beta", "apps-web", "apps-web-open", "shell-enlarge", "shell-gallery", "shell-close", "shell-previous", "shell-next"]
 
 [[language]]
 code = "en"

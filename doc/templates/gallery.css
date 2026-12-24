@@ -1,0 +1,160 @@
+/* The pictures of the site and the row that shows them large (docgen/pictures.rs, gallery.js).
+
+   `a.pic` is a window on a picture: the picture lies under it, larger than the window, and what is outside is not seen. The numbers
+   are in the style of the link: --r the proportion of the window, --z the width of the whole picture in widths of the window,
+   --x and --y how far the picture is moved, in parts of its own size. A phone, a strip of small pictures and a pair of pictures side by side take
+   the closer cut (--r2, --z2, --x2, --y2) when there is one. A picture without a cut is a window on all of it. */
+:where(.pic) {
+    display: block;
+    width: min(100%, calc(var(--w) * 1px));
+}
+.pic {
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: var(--r);
+    cursor: zoom-in;
+}
+.pic.pic.pic > img {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--z);
+    max-width: none;
+    height: auto;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    filter: none;
+    transform: translate(var(--x), var(--y));
+    transition: none;
+}
+.shots .pic.pic.pic > img,
+.app-feature-shots-pair .pic.pic.pic > img {
+    width: var(--z2, var(--z));
+    transform: translate(var(--x2, var(--x)), var(--y2, var(--y)));
+}
+/* The windows of a strip, and of a pair side by side, are square: there is a square of the picture below the place of its closer cut
+   (`cuts_of` in site_screens.py). */
+.shots .pic.pic { aspect-ratio: 1; }
+@media (min-width: 701px) {
+    .app-feature-shots-pair .pic.pic { aspect-ratio: 1; }
+}
+@media (max-width: 700px) {
+    .pic { aspect-ratio: var(--r2, var(--r)); }
+    .pic.pic.pic > img {
+        width: var(--z2, var(--z));
+        transform: translate(var(--x2, var(--x)), var(--y2, var(--y)));
+    }
+}
+
+/* The mark that says the picture can be made larger. It is 44 px wide for a finger. */
+.pic-zoom {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--fl-r, 3px);
+    background: rgba(22, 24, 30, 0.74) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.4 15.4 21 21M10.5 7.8v5.4M7.8 10.5h5.4'/%3E%3C/svg%3E") center / 24px 24px no-repeat;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.4);
+    transition: background-color 0.12s;
+}
+.pic:hover .pic-zoom,
+.pic:focus-visible .pic-zoom { background-color: rgb(22, 24, 30); }
+
+/* The row. It is dark in both themes, so the pictures stand out and nothing beside them shines. */
+.gal {
+    box-sizing: border-box;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: #ECEEF4;
+    background: #14161B;
+    --gal-bar: 56px;
+}
+.gal[open] { display: flex; flex-direction: column; }
+.gal::backdrop { background: #14161B; }
+html:has(.gal[open]) { overflow: hidden; }
+.gal-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: var(--gal-bar);
+    padding: 0 8px 0 16px;
+}
+.gal-count { flex: none; margin-right: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gal-caption {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.25;
+    max-height: 2.5em;
+    overflow: hidden;
+}
+.gal-button {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: inherit;
+    background: transparent center / 24px 24px no-repeat;
+    cursor: pointer;
+}
+.gal-button:hover { background-color: rgba(255, 255, 255, 0.14); }
+.gal-button:focus-visible { outline: 2px solid #ECEEF4; outline-offset: -2px; }
+.gal-button:disabled { opacity: 0.35; cursor: default; background-color: transparent; }
+.gal-before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.5 5 7.5 12l7 7'/%3E%3C/svg%3E"); }
+.gal-after { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9.5 5 7 7-7 7'/%3E%3C/svg%3E"); }
+.gal-close { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E"); }
+.gal-row {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    align-items: safe center;
+    gap: 16px;
+    position: relative;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #4A4E59 transparent;
+}
+.gal-item { flex: none; margin: 0; }
+/* the first and the last picture can stand in the middle too */
+.gal-item:first-child { padding-left: 16px; }
+.gal-item:last-child { padding-right: 16px; }
+.gal-item img {
+    display: block;
+    width: auto;
+    max-width: none;
+    /* a low picture is shown at twice its size, not blown up to the height of the screen */
+    height: min(calc(100vh - var(--gal-bar) - 16px), calc(var(--h) * 2px));
+    height: min(calc(100dvh - var(--gal-bar) - 16px), calc(var(--h) * 2px));
+    border-radius: 4px;
+    background: #23262E;
+    cursor: zoom-in;
+}
+.gal-big .gal-item img { height: max(calc(var(--h) * 1.25px), calc(100vh - var(--gal-bar) - 16px)); cursor: zoom-out; }
+/* A phone: the words stand under the picture, and the picture has the rest of the height. A finger scrolls, so there are no arrows. */
+@media (max-width: 700px) {
+    .gal-bar { display: contents; }
+    .gal { --gal-bar: 108px; position: fixed; }
+    .gal-count { position: absolute; left: 16px; top: 13px; }
+    .gal-before,
+    .gal-after { display: none; }
+    .gal-close { position: absolute; right: 6px; top: 3px; }
+    .gal-row { margin-top: 50px; order: 1; }
+    .gal-caption { order: 2; flex: none; box-sizing: border-box; height: 52px; max-height: none; padding: 6px 16px; }
+    .gal-item img { height: min(calc(100dvh - var(--gal-bar)), calc(var(--h) * 2px)); }
+}

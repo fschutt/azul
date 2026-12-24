@@ -86,6 +86,12 @@ pub struct Screen {
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub bytes: u64,
+    /// The parts of the picture that the pages show (`docgen/pictures.rs`), in the px of `width` and `height`.
+    #[serde(default)]
+    pub cut: super::pictures::Cuts,
+    /// The size of the words in those parts, in the same px.
+    #[serde(default)]
+    pub text: Option<u32>,
 }
 
 /// The screens of one app.

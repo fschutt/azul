@@ -2501,6 +2501,14 @@ fn main() -> anyhow::Result<()> {
                 pictures.sized, pictures.had_size, pictures.fixed, pictures.pages_changed
             );
 
+            // Every picture that shows something becomes a window on its file, with a cutout that can be read, and a press opens all
+            // pictures of the page in a row (docgen/pictures.rs, gallery.js). It needs the sizes the pass above wrote.
+            let shown = docgen::pictures::dress_tree(&project_root, &root_dir, settings.require_site_screens)?;
+            if !shown.problems.is_empty() {
+                anyhow::bail!("{} picture(s) cannot be shown:\n  {}", shown.problems.len(), shown.problems.join("\n  "));
+            }
+            println!("  [OK] gallery: {} pictures on {} pages, {} with a cutout", shown.pictures, shown.pages, shown.cut);
+
             // The pages of the site map: the sitemap, robots.txt and the search
             // index are written from it, and the finished tree is held against
             // it. A public page with no file, or a planned page that already

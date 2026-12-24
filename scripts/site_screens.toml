@@ -41,6 +41,10 @@ crop_top = 0
 crop_bottom = 0
 quality = 75
 max_bytes = 100000
+# The part of a picture the pages show, below the status bar.
+cut_at = [0, 40]
+cut_wide = [412, 600]
+cut_phone = [412, 440]
 
 [platform.desktop]
 width = 1280
@@ -49,6 +53,10 @@ scale = 2
 preset = "off"
 quality = 72
 max_bytes = 200000
+# The part of a picture the pages show: a phone shows 400 points in about 340 px, so the words of 13 px are 11 px there. A wide
+# screen shows 720 points in about 680 px.
+cut_wide = [720, 450]
+cut_phone = [400, 400]
 
 # The bytes of all pictures of one app. The first three apps stay under 1.5 MB together.
 # An [[app]] with many scenes sets its own `app_bytes`.
@@ -64,6 +72,7 @@ mode = "light"
 [[app]]
 package = "AzWriter"
 slug = "docs"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "Azlin Docs"
 sample = true
 # 857462 bytes measured in run 48363947795 (the budget was 750000), before the two Table scenes.
@@ -74,6 +83,7 @@ platform = "mobile"
 name = "Document"
 key = "document"
 alt = "A trip plan on a phone: a title, an introduction, a table of the itinerary and lists."
+cut_phone_at = [0, 80]
 steps = [
   { op = "click", selector = ".__azul-tab-content-toggle" },
 ]
@@ -83,12 +93,14 @@ platform = "mobile"
 name = "Band"
 key = "band"
 alt = "The first tab of a document on a phone: where the person is, the title, four buttons and a search line."
+cut_phone_at = [0, 80]
 
 [[app.scene]]
 platform = "mobile"
 name = "Pages"
 key = "pages"
 alt = "The same plan as a preview of pages, two sheets scaled to the width of the phone."
+cut_phone_at = [0, 50]
 steps = [
   { op = "click", selector = ".__azul-tab-content-toggle" },
   { op = "click", selector = ".__azul-native-sidebar-quick-button:first-child" },
@@ -100,6 +112,7 @@ platform = "mobile"
 name = "Sidebar"
 key = "sidebar"
 alt = "The sidebar on a phone, with the open documents, the outline and the styles."
+cut_at = [0, 0]
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
 ]
@@ -109,6 +122,7 @@ platform = "mobile"
 name = "Table"
 key = "table"
 alt = "The itinerary table on a phone with its handles, its first column widened by a drag of its border, the grip of the second row under the finger."
+cut_phone_at = [0, 250]
 steps = [
   { op = "click", selector = ".__azul-tab-content-toggle" },
   { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
@@ -127,6 +141,8 @@ platform = "desktop"
 name = "Document"
 key = "document"
 alt = "A trip plan with the outline and the styles in the sidebar and the first tab above the page."
+cut_at = [".__azul-native-app-frame-body", 160, 14]
+cut_phone_at = [".__azul-native-app-frame-body", 160, 29]
 
 [[app.scene]]
 platform = "desktop"
@@ -134,6 +150,10 @@ name = "Home"
 key = "home"
 strip = false
 alt = "The Home tab of the ribbon above the trip plan."
+cut_at = [".__azul-native-app-frame-body", 360, -136]
+cut_wide = [680, 425]
+cut_phone_at = [".__azul-native-app-frame-body", 390, -126]
+cut_phone = [400, 250]
 steps = [
   { op = "click", text = "HOME", text_de = "START" },
 ]
@@ -143,6 +163,8 @@ platform = "desktop"
 name = "Pages"
 key = "pages"
 alt = "The trip plan laid out as pages."
+cut_at = [".__azul-native-app-frame-body", 130, 0]
+cut_phone_at = [".__azul-native-app-frame-body", 200, 4]
 steps = [
   # the view switch of the sidebar: the first of its tools
   { op = "click", selector = ".__azul-native-sidebar-tool-button" },
@@ -154,6 +176,7 @@ platform = "desktop"
 name = "Sidebar"
 key = "sidebar"
 alt = "Two documents in the sidebar, with the outline of the shown document below them."
+cut_at = [".__azul-native-app-frame-body", -240, -6]
 steps = [
   { op = "click", text = "Itinerary", text_de = "Ablauf" },
 ]
@@ -163,6 +186,9 @@ platform = "desktop"
 name = "Export"
 key = "export"
 alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
+cut_at = [".__azul-native-app-frame-body", 0, -136]
+cut_phone_at = [".__azul-native-app-frame-body", 10, -6]
+cut_phone = [400, 330]
 steps = [
   { op = "click", text = "FILE", text_de = "DATEI" },
   # FILE shows its pages inside the frame: the Export row of the list
@@ -178,6 +204,9 @@ platform = "desktop"
 name = "Table"
 key = "table"
 alt = "The itinerary table with its handles: its first column widened by a drag of its border, the grip of a row and the two plus buttons."
+cut_at = [".__azul-native-app-frame-body", 160, 34]
+cut_phone_at = [".__azul-native-app-frame-body", 160, 209]
+cut_phone = [400, 300]
 steps = [
   { op = "scroll_into_view", selector = "#__azwriter_doc-4-rowh-1" },
   { op = "wait", ms = 300, real = true },
@@ -194,6 +223,7 @@ steps = [
 [[app]]
 package = "AzSheets"
 slug = "sheets"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "Azlin Sheets"
 sample = true
 # 687572 bytes measured in run 48363947795 (the budget was 650000), before the Rules and Styles scenes (two desktop
@@ -205,6 +235,7 @@ platform = "mobile"
 name = "Workbook"
 key = "workbook"
 alt = "A budget workbook on a phone: a table of numbers with totals and the address of the selected cell at its corner."
+cut_phone_at = [0, 150]
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -222,6 +253,8 @@ platform = "mobile"
 name = "Chart"
 key = "chart"
 alt = "The chart pane on a phone, with the chart of the selected range above its options."
+cut_at = [0, 300]
+cut_phone_at = [0, 330]
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -250,6 +283,7 @@ platform = "mobile"
 name = "Sidebar"
 key = "sidebar"
 alt = "The sidebar on a phone, with the open workbooks, the sheets and the names."
+cut_at = [0, 0]
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
 ]
@@ -259,6 +293,9 @@ platform = "desktop"
 name = "Workbook"
 key = "workbook"
 alt = "A budget workbook with the sheets in the sidebar and the first tab above the grid."
+cut_at = [".__azul-native-app-frame-body", 0, -6]
+cut_wide = [640, 400]
+cut_phone_at = ".__azul-native-app-frame-body"
 
 [[app.scene]]
 platform = "desktop"
@@ -266,6 +303,9 @@ name = "Home"
 key = "home"
 strip = false
 alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
+cut_at = [".__azul-native-app-frame-body", 0, -136]
+cut_phone_at = [".__azul-native-app-frame-body", 390, -136]
+cut_phone = [400, 250]
 steps = [
   { op = "click", text = "HOME", text_de = "START" },
 ]
@@ -275,6 +315,10 @@ platform = "desktop"
 name = "Chart"
 key = "chart"
 alt = "The chart pane beside the workbook, with the chart types and a preview of the selected range."
+cut_at = [".__azul-native-app-frame-body", 562, -6]
+cut_wide = [700, 470]
+cut_phone_at = [".__azul-native-app-frame-body", 872, -6]
+cut_phone = [390, 400]
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
   { op = "click", selector = "#__azsheets_grid" },
@@ -305,6 +349,9 @@ platform = "desktop"
 name = "Styles"
 key = "styles"
 alt = "The Home tab with the cell styles as chips, and every style in the drawer at the right."
+cut_at = [".__azul-native-app-frame-body", 542, -6]
+cut_phone_at = [".__azul-native-app-frame-body", 872, -6]
+cut_phone = [390, 400]
 steps = [
   { op = "click", text = "HOME", text_de = "START" },
   # beside the open sidebar the group is one button: the chips need the width
@@ -318,6 +365,8 @@ platform = "desktop"
 name = "Sidebar"
 key = "sidebar"
 alt = "Two open workbooks in the sidebar, with the sheets and names of the shown one."
+cut_at = [".__azul-native-app-frame-body", -240, -136]
+cut_phone_at = [".__azul-native-app-frame-body", -240, -6]
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -345,6 +394,9 @@ platform = "desktop"
 name = "Rules"
 key = "rules"
 alt = "The conditional formatting panel beside a budget sheet, with the cells that match a rule colored."
+cut_at = [".__azul-native-app-frame-body", 320, -6]
+cut_phone_at = [".__azul-native-app-frame-body", 650, -6]
+cut_phone = [390, 400]
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -385,6 +437,7 @@ steps = [
 [[app]]
 package = "AzShow"
 slug = "present"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "Azlin Present"
 sample = true
 
@@ -393,6 +446,7 @@ platform = "mobile"
 name = "Slide"
 key = "slide"
 alt = "A slide deck on a phone: the title slide of a festival plan with the thumbnails of the other slides under it."
+cut_phone_at = [0, 150]
 args = ["--screen", "slides"]
 
 [[app.scene]]
@@ -400,6 +454,8 @@ platform = "mobile"
 name = "Notes"
 key = "notes"
 alt = "The speaker notes of a slide in a pane under the slide on a phone."
+cut_at = [0, 150]
+cut_phone_at = [0, 190]
 args = ["--screen", "slides"]
 steps = [
   { op = "key_down", key = "N", modifiers = { ctrl = true, shift = true } },
@@ -411,6 +467,8 @@ platform = "mobile"
 name = "Sorter"
 key = "sorter"
 alt = "The slides of a deck as a grid of thumbnails on a phone."
+cut_at = [0, 150]
+cut_phone_at = [0, 180]
 args = ["--screen", "sorter"]
 
 [[app.scene]]
@@ -418,6 +476,10 @@ platform = "desktop"
 name = "Title"
 key = "title"
 alt = "A slide deck with the slide list at the left and the title slide in the middle."
+cut_wide = [740, 462]
+cut_phone_at = [".__azul-native-app-frame-body", 225, 204]
+cut_phone = [430, 400]
+text = 16
 args = ["--screen", "slides"]
 
 [[app.scene]]
@@ -425,6 +487,11 @@ platform = "desktop"
 name = "Slide"
 key = "slide"
 alt = "A slide with bullets and a bar chart, with the slide list at the left."
+cut_at = [".__azul-native-app-frame-body", 215, 99]
+cut_wide = [810, 470]
+cut_phone_at = [".__azul-native-app-frame-body", 650, 204]
+cut_phone = [390, 340]
+text = 15
 args = ["--screen", "slides"]
 steps = [
   { op = "click", text = "Three days on the waterfront", text_de = "Drei Tage am Wasser" },
@@ -435,6 +502,9 @@ platform = "desktop"
 name = "Notes"
 key = "notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
+cut_at = [".__azul-native-app-frame-body", 320, -6]
+cut_phone_at = [".__azul-native-app-frame-body", 640, -6]
+cut_phone = [400, 250]
 args = ["--screen", "slides"]
 steps = [
   { op = "click", text = "Three days on the waterfront", text_de = "Drei Tage am Wasser" },
@@ -447,6 +517,10 @@ platform = "desktop"
 name = "Sorter"
 key = "sorter"
 alt = "The slides of the deck as a grid of thumbnails."
+cut_wide = [740, 462]
+cut_phone_at = [".__azul-native-app-frame-body", 60, 34]
+cut_phone = [430, 400]
+text = 14
 args = ["--screen", "sorter"]
 
 [[app.scene]]
@@ -454,6 +528,9 @@ platform = "desktop"
 name = "Insert"
 key = "insert"
 alt = "The Insert tab above a slide with a shape, a picture and a table."
+cut_at = [".__azul-native-app-frame-body", 0, -136]
+cut_phone_at = [".__azul-native-app-frame-body", 0, -126]
+cut_phone = [400, 300]
 args = ["--screen", "slides"]
 open = "scripts/site_screens/samples/show-insert.show"
 steps = [
@@ -466,6 +543,7 @@ steps = [
 [[app]]
 package = "AzNotes"
 slug = "notes"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "AzNotes"
 platforms = ["desktop", "mobile"]
 # Four desktop scenes and two phone scenes.
@@ -476,6 +554,7 @@ platform = "mobile"
 name = "Editor"
 key = "editor"
 alt = "An open note on a phone with a heading, a list and a check list."
+cut_phone_at = [0, 50]
 env = { AZNOTES_FORM = "phone" }
 
 [[app.scene]]
@@ -484,6 +563,7 @@ name = "Folders"
 key = "folders"
 strip = false
 alt = "The drawer on a phone, with notebooks, tags and pages."
+cut_at = [0, 0]
 env = { AZNOTES_FORM = "phone" }
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
@@ -494,6 +574,9 @@ platform = "desktop"
 name = "Editor"
 key = "editor"
 alt = "An open note with a heading, a list and a check list, and the formatting bar above it."
+cut_at = [".__azul-native-app-frame-body", 160, 14]
+cut_phone_at = [".__azul-native-app-frame-body", 175, 34]
+text = 15
 
 [[app.scene]]
 platform = "desktop"
@@ -501,6 +584,7 @@ name = "Folders"
 key = "folders"
 strip = false
 alt = "The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page."
+cut_at = [".__azul-native-app-frame-body", -240, -6]
 steps = [
   { op = "click", text = "Meetings", text_de = "Besprechungen" },
 ]
@@ -510,6 +594,10 @@ platform = "desktop"
 name = "History"
 key = "history"
 alt = "A note with its version history in a drawer at the right: the versions, and the changes since the chosen one."
+cut_at = [".__azul-native-app-frame-body", 320, -6]
+cut_wide = [720, 400]
+cut_phone_at = [".__azul-native-app-frame-body", 650, -6]
+cut_phone = [390, 260]
 data = "scripts/site_screens/samples/notes-history"
 steps = [
   { op = "key_down", key = "f", modifiers = { ctrl = true } },
@@ -526,6 +614,9 @@ name = "Search"
 key = "search"
 strip = false
 alt = "The pages narrowed by a word typed in the search line, listed at the left as results for the word."
+cut_at = [".__azul-native-app-frame-body", -240, -136]
+cut_phone_at = [".__azul-native-app-frame-body", -240, 234]
+cut_phone = [400, 360]
 steps = [
   { op = "click", selector = "#__azbar_input" },
   { op = "text_input", text = "ideas", text_de = "ideen" },
@@ -535,6 +626,7 @@ steps = [
 [[app]]
 package = "AzContacts"
 slug = "contacts"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "AzContacts"
 platforms = ["desktop", "mobile"]
 # Three desktop scenes and two phone scenes.
@@ -545,6 +637,7 @@ platform = "mobile"
 name = "Book"
 key = "book"
 alt = "Contacts on a phone with the A to Z strip and the card pane below."
+cut_phone_at = [0, 150]
 env = { AZCONTACTS_FORM = "phone" }
 
 [[app.scene]]
@@ -553,6 +646,7 @@ name = "Merge"
 key = "merge"
 strip = false
 alt = "The merge screen on a phone, comparing two possible duplicate contacts."
+cut_phone_at = [0, 60]
 env = { AZCONTACTS_FORM = "phone" }
 args = ["--screen", "duplicates"]
 
@@ -576,6 +670,8 @@ name = "Merge"
 key = "merge"
 strip = false
 alt = "The merge screen with two contacts side by side and a choice of value for each field."
+cut_wide = [720, 300]
+cut_phone = [400, 240]
 args = ["--screen", "duplicates"]
 
 # ---------------------------------------------------------------------------------------------------
@@ -587,6 +683,7 @@ args = ["--screen", "duplicates"]
 [[app]]
 package = "AzDrive"
 slug = "drive"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "AzDrive"
 platforms = ["desktop"]
 sample = false
@@ -598,6 +695,9 @@ name = "Connect"
 key = "connect"
 strip = false
 alt = "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
+cut_at = [".__azul-native-app-frame-body", 542, -26]
+cut_wide = [720, 520]
+cut_phone_at = [".__azul-native-app-frame-body", 772, -11]
 args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 app_state_file = "scripts/site_screens/states/drive-connect.json"
 
@@ -606,6 +706,8 @@ platform = "desktop"
 name = "Layouts"
 key = "layouts"
 alt = "A folder in the details layout with the preview of a picture docked at the right."
+cut_at = [".__azul-native-app-frame-body", 320, -6]
+cut_phone_at = [".__azul-native-app-frame-body", 0, -6]
 args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 app_state_file = "scripts/site_screens/states/drive-layouts.json"
 
@@ -615,6 +717,8 @@ name = "Search"
 key = "search"
 strip = false
 alt = "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
+cut_at = [".__azul-native-app-frame-body", -18, -116]
+cut_phone_at = [".__azul-native-app-frame-body", 2, -106]
 args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 # The results are a popover. On a desktop it is a window of its own, and the picture of the window holds it over the page.
 app_state_file = "scripts/site_screens/states/drive-search.json"
@@ -625,6 +729,8 @@ name = "Tabs"
 key = "tabs"
 strip = false
 alt = "A folder with two tabs open and the output of a command at the foot of the window."
+cut_at = [".__azul-native-app-frame-body", -18, 214]
+cut_phone_at = [".__azul-native-app-frame-body", -18, 264]
 args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 app_state_file = "scripts/site_screens/states/drive-tabs.json"
 
@@ -647,6 +753,7 @@ app_state_file = "scripts/site_screens/states/drive-hero-drives.json"
 [[app]]
 package = "AzMail"
 slug = "mail"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "Azlin Mail"
 # The sample inbox is apps/mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
@@ -659,12 +766,15 @@ platform = "mobile"
 name = "Inbox"
 key = "inbox"
 alt = "An inbox on a phone: the first message under the list, with the search line above."
+cut_phone_at = [0, 80]
 
 [[app.scene]]
 platform = "mobile"
 name = "Attachment"
 key = "attachment"
 alt = "A message with an attached invoice, open under the list."
+cut_at = [0, 315]
+cut_phone_at = [0, 500]
 steps = [
   { op = "click", text = "Invoice 2026-11", text_de = "Rechnung 2026-11" },
 ]
@@ -683,6 +793,10 @@ platform = "desktop"
 name = "Attachment"
 key = "attachment"
 alt = "A message with an attached invoice, open in the reading pane."
+cut_at = [".__azul-native-app-frame-body", 550, 0]
+cut_wide = [490, 306]
+cut_phone_at = [".__azul-native-app-frame-body", 555, 4]
+cut_phone = [400, 260]
 steps = [
   { op = "click", text = "Invoice 2026-11", text_de = "Rechnung 2026-11" },
 ]
@@ -692,6 +806,10 @@ platform = "desktop"
 name = "Thread"
 key = "thread"
 alt = "A reply with its quote, in dark mode."
+cut_at = [".__azul-native-app-frame-body", 400, 0]
+cut_wide = [640, 400]
+cut_phone_at = [".__azul-native-app-frame-body", 560, 4]
+cut_phone = [400, 260]
 mode = "dark"
 steps = [
   { op = "click", text = "Re: Spring catalogue: proof and paper", text_de = "Re: Frühjahrskatalog: Probedruck und Papier" },
@@ -702,6 +820,10 @@ platform = "desktop"
 name = "Mail with pictures"
 key = "html-mail"
 alt = "A mail with pictures that wait, and the bar above it that says how many are held back."
+cut_at = [".__azul-native-app-frame-body", 400, 0]
+cut_wide = [640, 400]
+cut_phone_at = [".__azul-native-app-frame-body", 590, 24]
+cut_phone = [400, 330]
 steps = [
   { op = "click", text = "bulbs, frost and a sale", text_de = "Zwiebeln, Frost und Rabatt" },
   # the reading pane dragged wide enough for the newsletter
@@ -718,6 +840,8 @@ platform = "desktop"
 name = "Outbox"
 key = "outbox"
 alt = "The Outbox folder with a waiting mail and the reason and time of the next try."
+cut_wide = [720, 300]
+cut_phone = [400, 260]
 data = "scripts/site_screens/samples/mail-outbox"
 steps = [
   { op = "click", text = "Outbox", text_de = "Postausgang" },
@@ -729,6 +853,9 @@ platform = "desktop"
 name = "To-Do bar"
 key = "todo"
 alt = "The mail window with the To-Do bar at the right, holding three tasks."
+cut_at = [".__azul-native-app-frame-body", 542, 0]
+cut_phone_at = [".__azul-native-app-frame-body", 872, 4]
+cut_phone = [390, 400]
 steps = [
   # the To-Do bar stands where the list keeps 360 px beside a 480 px reading pane: the sidebar folds to its rail first
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
@@ -773,6 +900,7 @@ name = "Start"
 key = "start"
 strip = false
 alt = "The start page on a phone with New meeting, a field for a code or a link, and the next meetings."
+cut_phone_at = [0, 20]
 env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
@@ -785,6 +913,8 @@ name = "Waiting room"
 key = "waiting"
 strip = false
 alt = "The waiting room on a phone with the switches for the microphone and the camera."
+cut_at = [0, 300]
+cut_phone_at = [0, 420]
 env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
@@ -793,6 +923,7 @@ platform = "mobile"
 name = "On-device AI"
 key = "ai"
 alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
+cut_phone_at = [0, 60]
 env = { AZMEET_FORM = "phone", AZLIN_AI_FREE_MB = "3072" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
 # The warning belongs to the writers further down the page. A phone's budget is 3,072 MB (AZLIN_AI_FREE_MB says it: the runner has
@@ -808,6 +939,8 @@ name = "Start"
 key = "start"
 strip = false
 alt = "The start page with New meeting, a field for a code or a link, the next meetings and the rooms."
+cut_at = [160, 80]
+cut_phone_at = [180, 100]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -819,6 +952,8 @@ name = "Room"
 key = "room"
 strip = false
 alt = "A room with its chat, the button Join call, and at the side its link, its members and their safety codes."
+cut_at = [560, 40]
+cut_phone_at = [0, 50]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -832,6 +967,9 @@ platform = "desktop"
 name = "Transcript question"
 key = "transcribe-ask"
 alt = "A video call on a dark stage with four people, in which the room asks once whether the others may transcribe your voice, with the buttons Allow and Not now."
+cut_at = [180, 50]
+cut_phone_at = [412, 55]
+cut_phone = [430, 300]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -845,6 +983,9 @@ platform = "desktop"
 name = "Transcript banner"
 key = "transcribe"
 alt = "A video call on a dark stage with four people and the banner that names the voices being transcribed: you, Anna and Bernd."
+cut_at = [230, 0]
+cut_phone_at = [370, 0]
+cut_phone = [430, 330]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -861,6 +1002,9 @@ platform = "desktop"
 name = "Notes"
 key = "notes"
 alt = "A room with the key sentences of the call written at its side, under the button Write notes."
+cut_at = [560, 60]
+cut_phone_at = [870, 70]
+cut_phone = [390, 400]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },
@@ -875,6 +1019,9 @@ name = "Waiting room"
 key = "waiting"
 strip = false
 alt = "The waiting room with the preview of the camera, the switches, the name and the button Start meeting."
+cut_at = [560, 190]
+cut_phone_at = [870, 290]
+cut_phone = [400, 300]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 [[app.scene]]
@@ -883,6 +1030,10 @@ name = "Settings"
 key = "settings"
 strip = false
 alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
+cut_at = [0, 40]
+cut_wide = [640, 400]
+cut_phone_at = [0, 60]
+cut_phone = [400, 320]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
 
 [[app.scene]]
@@ -890,6 +1041,8 @@ platform = "desktop"
 name = "On-device AI"
 key = "ai"
 alt = "The settings page On-device AI with the models in rows, each with its size and state, and the line that nothing leaves the device."
+cut_at = [0, 40]
+cut_phone_at = [0, 100]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
 
 [[app.scene]]
@@ -897,6 +1050,9 @@ platform = "desktop"
 name = "Download a model"
 key = "ai-download"
 alt = "The question before a model is downloaded, with its size, the sentence that nothing leaves the device, and the buttons Download and Cancel."
+cut_at = [0, 100]
+cut_phone_at = [20, 280]
+cut_phone = [400, 300]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
 steps = [
   { op = "click", selector = "#appkit-ai-qwen3-4b-ai-button-download" },
@@ -910,6 +1066,9 @@ platform = "desktop"
 name = "Other providers"
 key = "ai-providers"
 alt = "The end of the On-device AI page: the form for another provider with the model, a key field with bullets, Save key and Test connection, and two boxes to allow the use for mail and meetings."
+cut_at = [0, 350]
+cut_phone_at = [10, 390]
+cut_phone = [400, 330]
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
 # The text in the key field is made up. A scene sends nothing: a sample run starts no request.
 steps = [
@@ -945,6 +1104,7 @@ platform = "mobile"
 name = "Thread"
 key = "thread"
 alt = "A thread on a phone: the question, its answers and the field to answer in."
+cut_phone_at = [0, 60]
 env = { AZCHAT_FORM = "phone" }
 steps = [
   { op = "click", selector = "#__azchat_head-drawer" },
@@ -958,12 +1118,17 @@ platform = "desktop"
 name = "Conversation"
 key = "conversation"
 alt = "The teams at the edge, the channels of a team with its voice channels, the channel general with a voice message and a picture, and the people at the right."
+cut_at = [310, 50]
+cut_phone_at = [310, 390]
 
 [[app.scene]]
 platform = "desktop"
 name = "Thread"
 key = "thread"
 alt = "A thread beside the messages: the question at the top, its three answers under it and the field to answer in."
+cut_at = [560, 50]
+cut_phone_at = [900, 70]
+cut_phone = [380, 400]
 steps = [
   { op = "click", selector = "#__azchat_nested-0" },
   { op = "wait_settled" },
@@ -974,6 +1139,10 @@ platform = "desktop"
 name = "People"
 key = "people"
 alt = "The invite link of a team with the button Copy link."
+cut_at = [380, 80]
+cut_wide = [540, 340]
+cut_phone_at = [405, 100]
+cut_phone = [420, 260]
 steps = [
   { op = "click", selector = "#__azchat_team-menu" },
   { op = "wait_settled" },
@@ -986,6 +1155,9 @@ platform = "desktop"
 name = "Storage"
 key = "storage"
 alt = "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy key, Back up now and Restore from drive."
+cut_at = [310, 30]
+cut_wide = [560, 360]
+cut_phone_at = [315, 30]
 steps = [
   { op = "azchat_load_sample" },
   { op = "click", selector = "#__azchat_me-menu" },
@@ -1002,6 +1174,7 @@ steps = [
 [[app]]
 package = "AzCalendar"
 slug = "calendar"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "AzCalendar"
 platforms = ["desktop", "mobile"]
 app_bytes = 500000
@@ -1011,6 +1184,7 @@ platform = "mobile"
 name = "Day"
 key = "week"
 alt = "A day on a phone, with its events in colors."
+cut_phone_at = [0, 90]
 env = { AZCAL_FORM = "phone" }
 # The hours open an hour before now: they start at eight here (48 px an hour), so that a picture taken at night shows the day.
 steps = [
@@ -1023,6 +1197,7 @@ platform = "desktop"
 name = "Week"
 key = "week"
 alt = "The week view with the date navigator and the calendars at the left, and events in colors."
+cut_phone_at = [".__azul-native-app-frame-body", 142, 34]
 steps = [
   { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
   { op = "wait", ms = 300 },
@@ -1034,6 +1209,8 @@ name = "Month"
 key = "month"
 strip = false
 alt = "The month view with two calendars in two colors and their events on each day."
+cut_phone_at = [".__azul-native-app-frame-body", 92, 264]
+cut_phone = [400, 300]
 args = ["--screen", "month"]
 
 [[app.scene]]
@@ -1042,6 +1219,10 @@ name = "Print"
 key = "print"
 strip = false
 alt = "The Print page of the File tab with a preview of a weekly agenda."
+cut_at = [".__azul-native-app-frame-body", 132, -56]
+cut_wide = [640, 400]
+cut_phone_at = [".__azul-native-app-frame-body", 142, -41]
+cut_phone = [400, 330]
 args = ["--screen", "backstage-print"]
 
 [[app.scene]]
@@ -1050,6 +1231,9 @@ name = "New event"
 key = "meeting"
 strip = false
 alt = "The small form for a new event over the week view, with a title and the button Add AzMeet link."
+cut_at = [".__azul-native-app-frame-body", 292, 44]
+cut_phone_at = [".__azul-native-app-frame-body", 522, 254]
+cut_phone = [410, 260]
 # The form is a window of its own on a desktop and holds the keyboard. A scenario step goes to the first window only, so the
 # title stays empty here.
 steps = [
@@ -1064,6 +1248,7 @@ steps = [
 [[app]]
 package = "AzTasks"
 slug = "tasks"
+cut_at = { desktop = ".__azul-native-app-frame-body" }
 name = "AzTasks"
 platforms = ["desktop", "mobile"]
 # Four desktop scenes and two phone scenes.
@@ -1080,6 +1265,7 @@ platform = "mobile"
 name = "Lists"
 key = "lists"
 alt = "The tasks of Today on a phone, with the detail pane below."
+cut_phone_at = [0, 150]
 env = { AZTASKS_FORM = "phone" }
 
 [[app.scene]]
@@ -1088,6 +1274,7 @@ name = "Board"
 key = "board"
 strip = false
 alt = "A task list as a one-column board under a three-part switch on a phone."
+cut_phone_at = [0, 150]
 env = { AZTASKS_FORM = "phone" }
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
@@ -1104,6 +1291,7 @@ platform = "desktop"
 name = "Lists"
 key = "lists"
 alt = "The smart lists and the lists at the left, and the tasks of Today in sections."
+cut_phone_at = [".__azul-native-app-frame-body", 0, 34]
 
 [[app.scene]]
 platform = "desktop"
@@ -1111,6 +1299,7 @@ name = "Board"
 key = "board"
 strip = false
 alt = "A list as a board with three columns and cards in them."
+cut_phone_at = [".__azul-native-app-frame-body", 0, 34]
 steps = [
   { op = "click", text = "Work", text_de = "Arbeit" },
   { op = "click", text = "View", text_de = "Ansicht" },
@@ -1123,6 +1312,10 @@ name = "Task details"
 key = "details"
 strip = false
 alt = "A task selected: its title, due day, list and tag in the pane at the right, with small buttons for its schedule, steps, notes and files."
+cut_at = [".__azul-native-app-frame-body", 320, 0]
+cut_wide = [720, 300]
+cut_phone_at = [".__azul-native-app-frame-body", 640, 0]
+cut_phone = [400, 200]
 steps = [
   { op = "click", text = "Prepare offsite slides", text_de = "Folien für die Klausur" },
 ]
@@ -1133,6 +1326,7 @@ name = "Quick add"
 key = "sentence"
 strip = false
 alt = "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
+cut_phone = [400, 300]
 steps = [
   { op = "click", selector = "#__aztasks_quick-add" },
   { op = "text_input", text = "Pay rent tomorrow 9am #home !high", text_de = "Miete zahlen morgen 9 Uhr #zuhause !h" },
@@ -1142,6 +1336,7 @@ steps = [
 [[app]]
 package = "AzWorkspace"
 slug = "workspace"
+cut_at = { desktop = "#workspace-body" }
 name = "Azlin Workspace"
 platforms = ["desktop"]
 # 956748 bytes measured for twelve scenes (run 48400306480): the pages of the sections are 90 to 130 KB each, the sign-in page with its painting more.
@@ -1153,6 +1348,10 @@ name = "Install apps"
 key = "welcome"
 strip = false
 alt = "The first page of the wizard that installs the apps, with two fields for a storage server and a team drive ID of your own."
+cut_at = ["#workspace-body", 5, -11]
+cut_wide = [640, 400]
+cut_phone_at = ["#workspace-body", 5, 4]
+cut_phone = [400, 320]
 steps = [
   { op = "azworkspace_scene", name = "install-open" },
   { op = "wait_settled" },
@@ -1163,6 +1362,8 @@ platform = "desktop"
 name = "Apps"
 key = "apps"
 alt = "The step of the apps to install, in groups, with a box to tick for each app."
+cut_at = [240, 70]
+cut_phone_at = [240, 75]
 steps = [
   { op = "azworkspace_scene", name = "install-open" },
   { op = "click", selector = "#workspace-flow-main" },
@@ -1175,6 +1376,8 @@ platform = "desktop"
 name = "Updates"
 key = "updates"
 alt = "The installed apps in the Updates section, each with its versions and Update."
+cut_at = ["#workspace-body", 0, -71]
+cut_phone_at = ["#workspace-body", 0, 49]
 steps = [
   { op = "azworkspace_scene", name = "updates-installed" },
   { op = "wait_settled" },
@@ -1188,6 +1391,8 @@ platform = "desktop"
 name = "Overview"
 key = "overview"
 alt = "The overview with the status line, a tile for each of Servers, Domains, Mail and Updates, and the things to look at."
+cut_at = ["#workspace-body", 0, -11]
+cut_phone_at = ["#workspace-body", 0, 89]
 steps = [
   { op = "azworkspace_scene", name = "overview" },
   { op = "wait_settled" },
@@ -1198,6 +1403,9 @@ platform = "desktop"
 name = "Servers"
 key = "servers"
 alt = "The Servers page with the list of servers and the standing of each one."
+cut_at = ["#workspace-body", 0, -71]
+cut_wide = [560, 300]
+cut_phone = [400, 230]
 steps = [
   { op = "azworkspace_scene", name = "servers" },
   { op = "wait_settled" },
@@ -1208,6 +1416,7 @@ platform = "desktop"
 name = "Domains"
 key = "domains"
 alt = "The Domains page with each domain, who keeps its names and how many lines need a look."
+cut_at = ["#workspace-body", 0, -71]
 steps = [
   { op = "azworkspace_scene", name = "domains" },
   { op = "wait_settled" },
@@ -1218,6 +1427,8 @@ platform = "desktop"
 name = "Connect a domain"
 key = "connect"
 alt = "A domain at a provider that knows our lines, with the lines found and not yet found."
+cut_at = ["#workspace-body", 0, -71]
+cut_phone_at = ["#workspace-body", 0, -1]
 steps = [
   { op = "azworkspace_scene", name = "names-connect" },
   { op = "wait_settled" },
@@ -1228,6 +1439,7 @@ platform = "desktop"
 name = "Mail"
 key = "mail"
 alt = "The Mail page with the people of the workspace and their mailboxes."
+cut_phone_at = ["#workspace-body", 0, 4]
 steps = [
   { op = "azworkspace_scene", name = "mail-people" },
   { op = "wait_settled" },
@@ -1238,6 +1450,10 @@ platform = "desktop"
 name = "First setup"
 key = "first-setup"
 alt = "The first page of the setup of a workspace, titled Mail on your own address."
+cut_at = [200, 0]
+cut_wide = [560, 300]
+cut_phone_at = [215, 20]
+cut_phone = [400, 180]
 steps = [
   { op = "azworkspace_scene", name = "onboarding-1" },
   { op = "wait_settled" },
@@ -1248,6 +1464,10 @@ platform = "desktop"
 name = "People"
 key = "people"
 alt = "The People page with the people of the workspace, each with a role, their groups and the state of the mailbox, and the chosen person on the right."
+cut_at = ["#workspace-body", 0, 149]
+cut_wide = [720, 340]
+cut_phone_at = ["#workspace-body", 0, 154]
+cut_phone = [400, 350]
 steps = [
   { op = "azworkspace_scene", name = "people" },
   { op = "wait_settled" },
@@ -1258,6 +1478,8 @@ platform = "desktop"
 name = "Groups"
 key = "groups"
 alt = "The tree of groups with departments, teams and projects, the open group on the right with its members and rules."
+cut_at = ["#workspace-body", 0, 29]
+cut_phone_at = ["#workspace-body", 0, 39]
 steps = [
   { op = "azworkspace_scene", name = "groups" },
   { op = "wait_settled" },
@@ -1268,6 +1490,10 @@ platform = "desktop"
 name = "Sign in"
 key = "sign-in"
 alt = "The sign-in page with the two accounts of this computer beside a painting of the month."
+cut_at = [100, 220]
+cut_wide = [640, 400]
+cut_phone_at = [150, 290]
+cut_phone = [400, 260]
 steps = [
   { op = "azworkspace_scene", name = "login-several" },
   { op = "wait_settled" },
@@ -1278,6 +1504,8 @@ platform = "desktop"
 name = "Runners"
 key = "runners"
 alt = "The computers that build and test the programs, each with its state, and the open runner with its switches on the right."
+cut_at = ["#workspace-body", 0, -1]
+cut_phone_at = ["#workspace-body", 0, 239]
 steps = [
   { op = "azworkspace_scene", name = "runners" },
   { op = "wait_settled" },
@@ -1595,6 +1823,9 @@ platform = "desktop"
 name = "Canvas"
 key = "canvas"
 alt = "A card layout built in AzBuilder's live preview window."
+cut_wide = [720, 400]
+cut_phone_at = [20, 20]
+cut_phone = [400, 280]
 steps = [
   { op = "builder_load_document", document = { format = "azul-builder-document", version = 1, stylesheet = "body { font-family: sans-serif; padding: 32px; background-color: #f4f1ea; display: flex; flex-direction: column; gap: 16px; } .hdr { display: flex; flex-direction: row; justify-content: space-between; align-items: center; } h1 { font-size: 24px; color: #1f2a24; margin: 0; } .grid { display: flex; flex-direction: row; gap: 16px; } .card { background-color: #ffffff; border: 1px solid #d7d0c0; border-radius: 10px; padding: 20px; flex-grow: 1; display: flex; flex-direction: column; gap: 8px; } .k { font-size: 13px; color: #5b635a; } .v { font-size: 28px; font-weight: bold; color: #2d5a3c; } .btn { background-color: #2d5a3c; color: #ffffff; padding: 8px 16px; border-radius: 6px; }", root = { kind = "element", tag = "body", children = [ { kind = "element", tag = "div", attrs = { class = "hdr" }, children = [ { kind = "element", tag = "h1", children = [ { kind = "text", text = "Harbor overview" } ] }, { kind = "element", tag = "button", attrs = { class = "btn" }, children = [ { kind = "text", text = "Publish layout" } ] } ] }, { kind = "element", tag = "div", attrs = { class = "grid" }, children = [ { kind = "element", tag = "div", attrs = { class = "card" }, children = [ { kind = "element", tag = "p", attrs = { class = "k" }, children = [ { kind = "text", text = "Active docks" } ] }, { kind = "element", tag = "p", attrs = { class = "v" }, children = [ { kind = "text", text = "12" } ] } ] }, { kind = "element", tag = "div", attrs = { class = "card" }, children = [ { kind = "element", tag = "p", attrs = { class = "k" }, children = [ { kind = "text", text = "Open alerts" } ] }, { kind = "element", tag = "p", attrs = { class = "v" }, children = [ { kind = "text", text = "2" } ] } ] } ] } ] } } },
 ]
@@ -1612,6 +1843,8 @@ platform = "desktop"
 name = "Code"
 key = "code"
 alt = "Source files rendered as paper pages with ink tools and the file tree."
+cut_at = [380, 10]
+cut_phone_at = [390, 90]
 data = "scripts/site_screens/samples"
 args = ["{data}/review-code"]
 # The folder opens on Cargo.toml, a page of four lines. The scene opens the source file instead. The rows of the tree are in a
@@ -1640,6 +1873,7 @@ platform = "mobile"
 name = "Remote"
 key = "touchpad"
 alt = "The companion view with quick instruction buttons and review canvas."
+cut_phone_at = [0, 50]
 own_shot = "b2-remote-buttons"
 args = ["--device", "android-l"]
 
@@ -1648,6 +1882,7 @@ platform = "mobile"
 name = "Files"
 key = "files"
 alt = "The files of a folder on a phone, the open one marked, with signs for what is reviewed."
+cut_phone_at = [0, 50]
 own_shot = "c2-files-deep"
 args = ["--device", "android-l"]
 
@@ -1925,3 +2160,132 @@ name = "ci-runs"
 desktop = "workspace:runs"
 phone = "workspace:runs"
 alt = "The Runs page of AzWorkspace on a desktop and on a phone: the runs, the jobs of a run, the steps of a job and its log."
+
+# ---------------------------------------------------------------------------------------------------
+# The cutouts of the pictures that are no scenes of this file (docgen/pictures.rs): left, top, width and height in the pixels of the file, `wide` for a
+# wide screen and `phone` for a phone. `text` is the size of the words in the picture, 13 unless the entry says otherwise. An address
+# has no ending and no language. One that ends in `*` is every picture of a folder. `whole` is for pictures that show how something looks
+# as a whole; their words are read in the gallery.
+[[picture]]
+address = "/heroes/*"
+whole = true
+
+# the drawings of the documentation: a line of steps from left to right, of which a part says nothing
+[[picture]]
+address = "/docs-flow/*"
+whole = true
+
+# the same example as a window of three systems
+[[picture]]
+address = "/ui/images/*"
+whole = true
+
+[[picture]]
+address = "/ui/widgets/img/*"
+whole = true
+
+[[picture]]
+address = "/pages/img/workspace-pages-desktop"
+wide = [240, 80, 720, 450]
+phone = [240, 90, 400, 400]
+
+[[picture]]
+address = "/pages/img/workspace-pages-mobile"
+wide = [0, 40, 412, 600]
+phone = [0, 130, 412, 440]
+text = 14
+
+[[picture]]
+address = "/storage-pages/img/capacity"
+wide = [0, 0, 640, 355]
+phone = [0, 0, 400, 355]
+
+[[picture]]
+address = "/storage-pages/img/disks"
+wide = [0, 60, 640, 400]
+phone = [0, 40, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/drives"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 220]
+
+[[picture]]
+address = "/storage-pages/img/health"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/images"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/local"
+wide = [0, 0, 640, 246]
+phone = [0, 0, 400, 246]
+
+[[picture]]
+address = "/storage-pages/img/preview"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/prices"
+wide = [0, 0, 640, 335]
+phone = [0, 0, 400, 335]
+
+[[picture]]
+address = "/storage-pages/img/protection"
+wide = [0, 0, 640, 182]
+phone = [0, 0, 400, 182]
+
+[[picture]]
+address = "/storage-pages/img/releases"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/runbooks"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/wizard"
+wide = [0, 0, 640, 400]
+phone = [0, 0, 400, 400]
+
+[[picture]]
+address = "/storage-pages/img/overview"
+wide = [230, 0, 640, 400]
+phone = [230, 110, 400, 400]
+
+[[picture]]
+address = "/ui/guide/images/builder-project"
+wide = [0, 0, 1440, 900]
+phone = [100, 40, 800, 640]
+text = 26
+
+[[picture]]
+address = "/ui/guide/images/component-library"
+wide = [660, 0, 1440, 900]
+phone = [660, 0, 800, 700]
+text = 26
+
+[[picture]]
+address = "/ui/guide/images/debugger-e2e"
+wide = [530, 0, 1440, 760]
+phone = [1100, 20, 800, 480]
+text = 26
+
+[[picture]]
+address = "/ui/guide/images/debugger-initial"
+wide = [540, 0, 1440, 900]
+phone = [540, 20, 800, 800]
+text = 26
+
+[[picture]]
+address = "/ui/guide/images/slash-commands"
+wide = [0, 0, 1440, 474]
+phone = [0, 0, 800, 474]
+text = 26

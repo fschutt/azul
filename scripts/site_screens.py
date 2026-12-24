@@ -10,6 +10,8 @@
     site_screens.py run <bins> <dir> <shots>      every scenario of <dir> in its app (<bins>/<package>); the pictures land in <shots>
     site_screens.py pack <shots> <out>            the pictures of a run into <out>/<slug>/<platform>-<n>.webp and screens.json
     site_screens.py check <out>                   the packed tree: sizes, structure, bytes, manifest and files agree
+    site_screens.py cuts <out>                    the parts of the pictures that the pages show (`cut`), worked out again after a change of the data;
+                                                  the pictures stay
     site_screens.py contact <out> <dir>           one PNG per app in <dir>: its phone pictures, then its desktop pictures, side by side
     site_screens.py heroes <shots> <out>          the hero pictures of the products: one WebP per product in <out> (site-screens/heroes), a desktop window
                                                   and a phone composed from the pictures of the run, and heroes.json
@@ -34,6 +36,13 @@ the pages of the app do not change. It may be on a platform the app does not sho
 A `[[hero]]` names the product, the alt text and the two scenes (`desktop` and `phone`, each `<slug>:<key>`) or files of the
 repository (`desktop_file`, `phone_file`) that the picture of the product is composed from. `[heroes]` holds its size and budgets.
 A product with a top-band hero has one entry without a `name`. A picture for a block further down a page has a `name` that starts with the product and a dash.
+
+The pages show a cutout of a picture, because the words of a whole program window are too small on a page (docgen/pictures.rs). It is a place
+and two sizes in points: `cut_wide` for a wide screen, `cut_phone` for a phone. The platform has sizes for all its scenes, a scene can have its
+own. The place is `cut_at`, of the scene or of the app (`cut_at = { desktop = ... }`): the selector of an element, `[selector, x, y]` for a
+point counted from an element, or `[x, y]` in the window. `cut_phone_at` is a place of its own for the phone. The run writes the places of
+the elements into the log, so a new picture has its cutout by itself when the element is still there. `cut = false` shows the whole picture.
+A `[[picture]]` entry says the same for a picture that is no scene (`address`, `wide`, `phone`: left, top, width, height).
 
 Options of scenarios, run, pack and check:
     --only <scenes>    only these scenes. A comma separated list of <slug>, <slug>/<platform> or <slug>/<id>,
@@ -110,8 +119,8 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "documents", "own_shot", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
-APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "documents", "own_shot", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file", "cut_at", "cut_phone_at", "cut_wide", "cut_phone", "cut", "text"}
+APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene", "cut_at"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 # The products whose top band has a composed hero picture. Other named pictures may illustrate a
@@ -122,7 +131,7 @@ HERO_KEYS = {"product", "name", "alt", "desktop", "phone", "desktop_file", "phon
 HEROES_KEYS = {"width", "height", "max_bytes", "total_bytes"}
 # The most words of the alt text of a hero picture: one sentence.
 HERO_ALT_WORDS = 32
-PLATFORM_KEYS = {"width", "height", "scale", "preset", "under_bars", "crop_top", "crop_bottom", "quality", "max_bytes"}
+PLATFORM_KEYS = {"width", "height", "scale", "preset", "under_bars", "crop_top", "crop_bottom", "quality", "max_bytes", "cut_at", "cut_wide", "cut_phone"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
 
@@ -144,6 +153,84 @@ def read_app_state(name):
     if not isinstance(state, dict):
         return None, "app_state_file %s is not a JSON object" % name
     return state, None
+
+
+def is_place(value):
+    """The place where a cutout begins: a point `[x, y]` of the window, the selector of an element of the scene, or `[selector, x, y]`: a point
+    counted from the element."""
+    if isinstance(value, list) and len(value) == 3:
+        return isinstance(value[0], str) and is_place(value[0]) and all(isinstance(v, int) and not isinstance(v, bool) for v in value[1:])
+    return (isinstance(value, str) and value[:1] in ("#", ".")) or is_size(value, 0)
+
+
+def selector_of(place):
+    """The element a place is counted from. `None` for a point of the window."""
+    first = place if isinstance(place, str) else place[0]
+    return first if isinstance(first, str) else None
+
+
+def point_of(place, places):
+    """The point of the window a place names. `places` are the places of the elements."""
+    selector = selector_of(place)
+    if selector is None:
+        return place
+    x, y = places[selector]
+    dx, dy = place[1:] if isinstance(place, list) else (0, 0)
+    return [x + dx, y + dy]
+
+
+def is_size(value, least=1):
+    return isinstance(value, list) and len(value) == 2 and all(isinstance(v, int) and not isinstance(v, bool) and v >= least for v in value)
+
+
+def set_cut(scene, app, spec):
+    """The cutout of a scene, filled in: its own keys, else those of its app (the place, per platform), else those of the platform.
+    Returns what is wrong with it."""
+    errors = []
+    place = app.get("cut_at", {}).get(scene["platform"], spec.get("cut_at", [0, 0]))
+    scene["cut_at"] = scene.get("cut_at", place)
+    scene["cut_phone_at"] = scene.get("cut_phone_at", scene["cut_at"])
+    for key in ("cut_at", "cut_phone_at"):
+        if not is_place(scene[key]):
+            errors.append("%s is a point [x, y], the selector of an element or [selector, x, y]" % key)
+    for key in ("cut_wide", "cut_phone"):
+        scene[key] = scene.get(key, spec.get(key))
+        if scene[key] is not None and not is_size(scene[key]):
+            errors.append("%s is a size [width, height] in points" % key)
+    if not isinstance(scene.get("text", 13), int):
+        errors.append("text is the size of the words of the cutout, in points")
+    if not isinstance(scene.get("cut", True), bool):
+        errors.append("cut is true or false")
+    elif not scene.get("cut", True):
+        scene["cut_wide"] = scene["cut_phone"] = None
+    return errors
+
+
+def cut_selectors(scene):
+    """The elements whose places the cutouts of a scene ask for, each once."""
+    if not (scene["cut_wide"] or scene["cut_phone"]):
+        return []
+    return list(dict.fromkeys(s for s in map(selector_of, (scene["cut_at"], scene["cut_phone_at"])) if s))
+
+
+def cuts_of(scene, places):
+    """The parts of the picture the pages show: `{"wide": [x, y, width, height], "phone": [...]}` in points of the picture. `places` are the
+    places of the elements in the window. A cutout is moved so that it stays inside the picture, and made smaller when it is
+    larger than the picture."""
+    cuts = {}
+    for name, at in (("wide", "cut_at"), ("phone", "cut_phone_at")):
+        size = scene["cut_" + name]
+        if size is None:
+            continue
+        place = point_of(scene[at], places)
+        w, h = min(size[0], scene["width"]), min(size[1], scene["height"])
+        x = min(max(round(place[0]), 0), scene["width"] - w)
+        # a strip and a pair show the closer cutout in a square window, so there is a square of the picture below its place
+        tall = min(max(w, h), scene["height"]) if name == "phone" else h
+        y = min(max(round(place[1]) - scene["crop_top"], 0), scene["height"] - tall)
+        if (w, h) != (scene["width"], scene["height"]):
+            cuts[name] = [x, y, w, h]
+    return cuts
 
 
 def load(path=SCENES):
@@ -215,6 +302,8 @@ def load(path=SCENES):
             errors.append("%s needs a name" % where)
         if not isinstance(app.get("sample", True), bool):
             errors.append("%s: sample is true or false" % where)
+        if not (isinstance(app.get("cut_at", {}), dict) and all(p in PLATFORMS and is_place(v) for p, v in app.get("cut_at", {}).items())):
+            errors.append("%s: cut_at names a place for desktop, for mobile or for both" % where)
         if "app_bytes" in app and (not isinstance(app["app_bytes"], int) or app["app_bytes"] <= 0):
             errors.append("%s: app_bytes is a positive whole number" % where)
         for key in ("prelude_mobile", "prelude_desktop"):
@@ -342,6 +431,7 @@ def load(path=SCENES):
             scene["height"] = scene["window_height"] - scene["crop_top"] - scene["crop_bottom"]
             scene["pixel_width"] = scene["width"] * scene["scale"]
             scene["pixel_height"] = scene["height"] * scene["scale"]
+            errors += ["%s: %s" % (at, e) for e in set_cut(scene, app, spec)]
         for p in shown:
             if counts[p] == 0:
                 errors.append("%s has no %s scene" % (where, p))
@@ -693,6 +783,49 @@ DUMPS = ("end", "steps")
 ASKING_OPS = ("list_popups", "list_windows", "list_doms", "get_state", "get_app_state")
 
 
+# The words before the place of an element in the log of a scene. `places_in` finds the answers by them.
+PLACE = "SITE_PLACE "
+
+
+def place_steps(scene):
+    """The steps that write the places of the elements of the cutouts into the log of a scene. A hero picture has no cutout."""
+    if scene["hero_only"]:
+        return []
+    steps = []
+    for selector in cut_selectors(scene):
+        steps += [{"op": "print", "text": PLACE + selector}, {"op": "get_node_layout", "selector": selector}, {"op": "print_response"}]
+    return steps
+
+
+def places_in(log):
+    """The places the log of a scene names: selector to `[x, y]` in the window. The answer of the engine is the first JSON after the words."""
+    places = {}
+    for part in log.split(PLACE)[1:]:
+        selector, _, rest = part.partition("\n")
+        at = rest.find("{")
+        if at < 0:
+            continue
+        try:
+            answer, _ = json.JSONDecoder().raw_decode(rest[at:])
+        except ValueError:
+            continue
+        rect = rect_in(answer)
+        if rect:
+            places[selector.strip()] = [rect["x"], rect["y"]]
+    return places
+
+
+def rect_in(answer):
+    """The rectangle of the element in the window in an answer to `get_node_layout`, however deep it stands."""
+    if not isinstance(answer, dict):
+        return None
+    for key in ("screen_rect", "rect"):
+        rect = answer.get(key)
+        if isinstance(rect, dict) and "x" in rect and "y" in rect:
+            return rect
+    return next((r for r in map(rect_in, answer.values()) if r), None)
+
+
 def scenario(m, app, scene, dump=None):
     """The scenario of one scene: its fake app state or its window steps, then one picture. With dump "end" the HTML
     and the accessibility tree of the window are printed into the log before the picture, with "steps" the tree is also
@@ -709,6 +842,7 @@ def scenario(m, app, scene, dump=None):
         steps.append({"op": "wait", "ms": 1500, "real": True})
         if dump:
             steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
+        steps += place_steps(scene)
         steps.append({"op": "take_screenshot"})
         return [{
             "name": "site_%s_%s" % (app["slug"], scene["id"]),
@@ -756,6 +890,7 @@ def scenario(m, app, scene, dump=None):
             steps += [{"op": "print", "text": "AFTER STEP %d: %s" % (number, json.dumps(step, sort_keys=True))}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
     if dump:
         steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
+    steps += place_steps(scene)
     steps.append({"op": "take_screenshot"})
     return [{
         "name": "site_%s_%s" % (app["slug"], scene["id"]),
@@ -828,6 +963,10 @@ def cmd_explore(m, out, packages, platforms=PLATFORMS):
                 "window_width": spec["width"],
                 "window_height": spec["height"],
                 "scale": spec["scale"],
+                "hero_only": False,
+                # a picture for the one who writes the scenes, so there is no cutout to place
+                "cut_wide": None,
+                "cut_phone": None,
             }
             app = {"slug": slug, "name": package, "package": package}
             steps = scenario(m, app, dict(scene, steps=[]))[0]["steps"]
@@ -1206,14 +1345,62 @@ def manifest_entry(scene, size):
     return entry
 
 
+def with_cuts(entry, scene, places):
+    """The line of a scene with the places of its elements and the parts of the picture that the pages show. A selector that is in no
+    place is an error of the caller: `lost_places` names them."""
+    entry = dict(entry, cut=cuts_of(scene, places), text=scene.get("text", 13 if scene["platform"] == "desktop" else 14))
+    if places:
+        entry["places"] = places
+    return entry
+
+
+def lost_places(scene, places):
+    return [s for s in cut_selectors(scene) if s not in places]
+
+
+def cmd_cuts(m, folder):
+    """Works the cutouts of a folder of pictures out again, after a change of the scene data. The places of the elements are the ones of
+    the run that took the pictures (`places` in screens.json)."""
+    failures, changed = [], 0
+    for app in m["app"]:
+        path = pathlib.Path(folder) / app["slug"] / "screens.json"
+        if not path.is_file():
+            continue
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        scenes = {s["id"]: s for s in app["scene"]}
+        for at, entry in enumerate(manifest["screens"]):
+            scene, places = scenes.get(entry["id"]), entry.get("places", {})
+            if scene is None:
+                continue
+            lost = lost_places(scene, places)
+            if lost:
+                failures.append("%s %s: the run did not write the place of %s" % (app["slug"], entry["id"], ", ".join(lost)))
+                continue
+            new = with_cuts(entry, scene, places)
+            changed += new != entry
+            manifest["screens"][at] = new
+        path.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    print("cutouts: %d changed" % changed)
+    if failures:
+        print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
+        return 1
+    return 0
+
+
 def write_manifest(app, folder):
     """screens.json of an app from the data and the pictures in its folder. `False` when a picture is missing."""
     entries = []
+    known = folder / "screens.json"
+    before = {e["id"]: e for e in json.loads(known.read_text(encoding="utf-8"))["screens"]} if known.is_file() else {}
     for scene in app["scene"]:
         path = folder / scene["file"]
         if not path.is_file():
             return False
-        entries.append(manifest_entry(scene, path.stat().st_size))
+        # a scene that was not in this run keeps the places of the run that took its picture
+        places = scene.get("places", before.get(scene["id"], {}).get("places", {}))
+        if lost_places(scene, places):
+            return False
+        entries.append(with_cuts(manifest_entry(scene, path.stat().st_size), scene, places))
     manifest = {"schema": SCHEMA, "slug": app["slug"], "name": app["name"], "package": app["package"], "screens": entries}
     (folder / "screens.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     return True
@@ -1252,6 +1439,11 @@ def cmd_pack(m, shots, out, only=None):
             continue
         with Image.open(found[0]) as raw:
             img = flat_rgb(raw)
+        log = pathlib.Path(shots) / app["slug"] / (scene["id"] + ".log")
+        scene["places"] = places_in(log.read_text(encoding="utf-8", errors="replace")) if log.is_file() else {}
+        if lost_places(scene, scene["places"]) and not m.get("lang"):
+            failures.append("%s: the run did not write the place of %s" % (who, ", ".join(lost_places(scene, scene["places"]))))
+            continue
         cropped = crop_bands(img, scene)
         if cropped is None:
             failures.append("%s: the picture is %dx%d pixels, the window of the scene is %dx%d" % ((who,) + img.size + window_size(scene)))
@@ -1355,6 +1547,11 @@ def cmd_check(m, out, only=None):
                             errors.append("%s: screens.json says %s bytes, the file has %d" % (who, entry.get(key), size))
                     elif entry.get(key) != want:
                         errors.append("%s: screens.json says %s = %r, the data says %r" % (who, key, entry.get(key), want))
+                lost = lost_places(scene, entry.get("places", {}))
+                if lost:
+                    errors.append("%s: screens.json has no place of %s" % (who, ", ".join(lost)))
+                elif entry.get("cut") != cuts_of(scene, entry.get("places", {})):
+                    errors.append("%s: screens.json says cut = %r, the data says %r (site_screens.py cuts)" % (who, entry.get("cut"), cuts_of(scene, entry.get("places", {}))))
             spec = m["platform"][scene["platform"]]
             if size > spec["max_bytes"]:
                 errors.append("%s: %d bytes, the budget of a %s picture is %d" % (who, size, scene["platform"], spec["max_bytes"]))
@@ -1704,6 +1901,9 @@ def main(argv):
     if cmd == "check" and len(argv) == 3:
         m, _ = without_hidden_apps(m)
         return cmd_check(m, argv[2], only)
+    if cmd == "cuts" and len(argv) == 3:
+        m, _ = without_hidden_apps(m)
+        return cmd_cuts(m, argv[2])
     if cmd == "explore" and len(argv) == 4:
         return cmd_explore(m, argv[2], [p for p in argv[3].split(",") if p])
     if cmd == "contact" and len(argv) == 4:

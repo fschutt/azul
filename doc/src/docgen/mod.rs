@@ -24,6 +24,7 @@ pub mod imprint;
 pub mod markdown;
 pub mod markdown_lines;
 pub mod page_meta;
+pub mod pictures;
 pub mod product_docs;
 pub mod product_page;
 pub mod release_downloads;

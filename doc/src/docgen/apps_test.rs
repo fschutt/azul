@@ -285,7 +285,7 @@ fn without_screens_there_is_no_strip() {
 }
 
 #[test]
-fn the_app_hero_uses_the_first_real_mobile_and_desktop_screens_with_their_own_metadata() {
+fn the_app_hero_uses_the_first_real_desktop_screen_with_its_own_metadata() {
     let mut mobile = screen("mobile", "mobile-1.webp", "notes", false);
     mobile.alt = "Notes on a phone".to_string();
     let mut desktop = screen("desktop", "desktop-1.webp", "chart", false);
@@ -296,15 +296,18 @@ fn the_app_hero_uses_the_first_real_mobile_and_desktop_screens_with_their_own_me
 
     let html = app_hero_html("Review", "review", &screens);
     assert!(html.starts_with("<figure class=\"hero-devices hero-devices-pair\">\n"), "{html}");
-    assert_eq!(html.matches("<img class=\"hero-devices-img ").count(), 2, "{html}");
-    assert!(html.contains(
-        "<img class=\"hero-devices-img hero-devices-img-mobile\" src=\"/apps/review/mobile-1.webp\" alt=\"Notes on a phone\" width=\"412\" height=\"915\" loading=\"eager\" decoding=\"async\">"
-    ), "{html}");
+    assert_eq!(html.matches("<img class=\"hero-devices-img ").count(), 1, "{html}");
     assert!(html.contains(
         "<img class=\"hero-devices-img hero-devices-img-desktop\" src=\"/apps/review/desktop-1.webp\" alt=\"A chart on a desktop\" width=\"1280\" height=\"800\" loading=\"eager\" fetchpriority=\"high\" decoding=\"async\">"
     ), "{html}");
-    assert!(html.find("mobile-1.webp").unwrap() < html.find("desktop-1.webp").unwrap(), "the phone stands first: {html}");
-    assert!(!html.contains("placeholder-") && !html.contains("desktop-2.webp"), "{html}");
+    assert!(!html.contains("placeholder-") && !html.contains("mobile-1.webp") && !html.contains("desktop-2.webp"), "{html}");
+}
+
+#[test]
+fn the_hero_of_an_app_for_phones_is_its_first_phone_screen() {
+    let html = app_hero_html("Companion", "companion", &[screen("mobile", "mobile-1.webp", "touchpad", false)]);
+    assert!(html.contains("<img class=\"hero-devices-img hero-devices-img-mobile\" src=\"/apps/companion/mobile-1.webp\""), "{html}");
+    assert!(html.contains("loading=\"eager\" fetchpriority=\"high\""), "{html}");
 }
 
 #[test]
@@ -742,7 +745,7 @@ fn an_app_without_sections_keeps_its_strip_and_the_hero_adds_only_the_first_scre
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &job_screens(), Some(&c));
     assert!(html.contains("class=\"shots\"") && !html.contains("app-features"), "{html}");
     assert!(html.contains("<figure class=\"hero-devices hero-devices-pair\">"), "{html}");
-    assert!(html.contains("desktop-1.webp") && html.contains("mobile-1.webp"), "the first screens are the hero: {html}");
+    assert!(html.contains("desktop-1.webp"), "the first screen is the hero: {html}");
     assert!(html.contains("desktop-3.webp"), "the strip keeps its own picture: {html}");
     assert!(!html.contains("desktop-2.webp"), "the second desktop section picture is not added: {html}");
     let only = vec![screen("desktop", "desktop-1.webp", "chart", false)];

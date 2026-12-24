@@ -232,6 +232,10 @@ pub fn write_site(
         templates_dir.join("site-nav.js"),
         root_dir.join("site-nav.js"),
     )?;
+    // The row that shows the pictures of a page large (docgen/pictures.rs).
+    for name in ["gallery.js", "gallery.css"] {
+        fs::copy(templates_dir.join(name), root_dir.join(name))?;
+    }
     // The sign-up of the beta banner. Its files come from another
     // change. A page that has a banner links them, and they are copied
     // here when they exist.
