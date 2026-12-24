@@ -603,8 +603,6 @@ azworkspace-mail-state-not-set = Mail ist noch nicht eingerichtet.
 azworkspace-mail-state-setting-up = Mail wird eingerichtet
 azworkspace-mail-state-works = Mail funktioniert
 azworkspace-mail-state-trouble = Mail: Aktion erforderlich
-azworkspace-line-no-mail-server = Die DNS-Einträge haben noch keinen Mailserver, auf den sie zeigen.
-azworkspace-line-install-open = Der Mailserver ist noch nicht installiert.
 azworkspace-line-dns-missing = { $count ->
     [one] Ein DNS-Eintrag fehlt oder ist falsch.
    *[other] { $count } DNS-Einträge fehlen oder sind falsch.
@@ -617,7 +615,6 @@ azworkspace-line-dns-advised = { $count ->
     [one] Ein weiterer DNS-Eintrag wird empfohlen.
    *[other] { $count } weitere DNS-Einträge werden empfohlen.
 }
-azworkspace-line-mailbox-open = Das Postfach { $address } gibt es noch nicht.
 azworkspace-line-updates = { $count ->
     [one] Eine App hat ein Update.
    *[other] { $count } Apps haben ein Update.
@@ -643,7 +640,6 @@ azworkspace-domain-look = { $count ->
 }
 azworkspace-names-back = Zurück zu den Domains
 azworkspace-names-no-lines = Fügen Sie zuerst einen Mailserver hinzu. Dann stehen die DNS-Einträge hier.
-azworkspace-names-add-server = Server hinzufügen
 azworkspace-who-title = DNS bei { $provider }
 azworkspace-who-found = { $provider } kann die DNS-Einträge hinzufügen. Melden Sie sich dort an und genehmigen Sie sie.
 azworkspace-who-at = Das DNS wird bei { $provider } verwaltet.
@@ -809,16 +805,11 @@ azworkspace-step-running = Läuft
 azworkspace-step-pending = Wartet
 
 ## Mail
-azworkspace-people-none = Noch niemand. Unten die erste Person hinzufügen.
 azworkspace-person-add-title = Person hinzufügen
 azworkspace-person-then-share = Die Person wird Mitglied und bekommt ein Postfach. Geben Sie den Arbeitsbereich auf der Seite Personen frei, damit sie ihn öffnen kann.
 azworkspace-person-then-invite = Die Person wird Mitglied und bekommt ein Postfach. Laden Sie sie auf der Seite Personen ein, damit sie den Arbeitsbereich öffnen kann.
-azworkspace-person-needs-domain = Fügen Sie zuerst eine Domain hinzu.
 azworkspace-person-name = Name
 azworkspace-person-name-placeholder = Anna Meyer
-azworkspace-person-local = Adresse vor dem @
-azworkspace-person-local-placeholder = anna
-azworkspace-person-add = Hinzufügen
 azworkspace-person-whose = Wessen Adresse?
 azworkspace-person-whose-mine = Meine
 azworkspace-person-whose-other = Von jemand anderem
@@ -4420,7 +4411,6 @@ azworkspace-overview-empty = Noch nichts eingerichtet
 azworkspace-server-change = Ändern
 azworkspace-server-change-title = Server ändern
 azworkspace-model-server-programs = Auf { $name } läuft azproxy oder azci mit der jetzigen Adresse. Entfernen Sie den Server aus der Liste und fügen Sie ihn mit der neuen Adresse wieder hinzu.
-azworkspace-model-domain-people = { $count } Personen haben eine Adresse bei { $name }. Entfernen Sie diese zuerst.
 azworkspace-domain-remove = Aus der Liste entfernen
 azworkspace-ask-domain-title = Domain entfernen?
 azworkspace-ask-domain = { $name } verschwindet aus der Liste. Die Domain und ihre DNS-Einträge ändern sich nicht.
@@ -5537,3 +5527,30 @@ azworkspace-connect-cert-not-seen = { $server } hat ein Zertifikat, das dieser C
 azworkspace-connect-serves-unknown = { $servers } hat nicht gesagt, ob { $host } dort ist: { $why }
 azworkspace-pageconnect-updated-too = Werden auch aktualisiert: { $servers }
 azworkspace-pageconnect-replace-deletes = „Ersetzen“ löscht diese Einträge.
+
+## Halb Fertiges: was jedem noch fehlt, und die Liste dessen, was noch zu tun ist
+
+azworkspace-half-title = Nächste Schritte
+azworkspace-half-for = Für { $name }
+azworkspace-half-waits = Wartet auf { $name }
+azworkspace-half-unused = Noch nicht verwendet
+azworkspace-half-reads-dns = DNS wird geprüft
+azworkspace-half-sets-up = Wird eingerichtet
+azworkspace-half-needs-domain = Braucht eine Domain
+azworkspace-half-needs-this-domain = Braucht die Domain { $name }
+azworkspace-half-needs-mail-server = Braucht einen Mailserver
+azworkspace-half-needs-web-server = Braucht einen Webserver
+azworkspace-half-which-domain = Domain wählen
+azworkspace-half-get-this-domain = Domain { $name } hinzufügen
+azworkspace-half-get-mail-server = Mailserver hinzufügen
+azworkspace-half-do-key = Serverschlüssel hinzufügen
+azworkspace-half-do-mail = Mailserver einrichten
+azworkspace-half-do-web = Webserver einrichten
+azworkspace-half-do-runner = Runner einrichten
+azworkspace-half-do-address = Website-Adresse festlegen
+azworkspace-half-do-server = Webserver wählen
+azworkspace-half-do-link = Freigabelink einfügen
+azworkspace-address-add-title = Adresse hinzufügen
+azworkspace-address-add = Adresse hinzufügen
+azworkspace-address-label = E-Mail-Adresse
+azworkspace-address-placeholder = anna@example.com

@@ -2,6 +2,9 @@
 //! section shows its lines of the same list, the Overview shows all of them), the tiles of the
 //! Overview, the state of the mail setup. Plain functions of the saved workspace: nothing here
 //! asks a server or DNS, so every answer is the last one found.
+//!
+//! What is not done yet is no line: the list of what is left to do says it (`ws_half`). A line is something that was there and is wrong, or that
+//! failed.
 
 use azworkspace_core::{
     admin_model::{Domain, Mailbox, Server, ServerRole, StepStatus, Workspace},
@@ -102,28 +105,14 @@ pub(crate) fn oldest_look(workspace: &Workspace) -> Option<u64> {
 fn server_lines(server: &Server, out: &mut Vec<Line>) {
     let place = Place::Server(server.id.clone());
     let mail = server.roles.contains(&ServerRole::Mail);
-    if (!mail || server.install.finished()) && never_looked(server) {
-        out.push(Line {
-            id: format!("server:{}:not-looked", server.id),
-            level: Level::Warn,
-            source: server.name.clone(),
-            words: Words::new("azworkspace-server-not-looked"),
-            fix: None,
-            place: place.clone(),
-        });
-    }
-    if mail && !server.install.finished() {
-        let failed = server.install.steps.iter().find_map(|(_, status)| match status {
-            StepStatus::Failed(words) => Some(words.clone()),
-            _ => None,
-        });
-        let (level, words) = match failed {
-            Some(words) => (Level::Fail, words),
-            None => (Level::Warn, Words::new("azworkspace-line-install-open")),
-        };
+    let failed = server.install.steps.iter().find_map(|(_, status)| match status {
+        StepStatus::Failed(words) => Some(words.clone()),
+        StepStatus::Pending | StepStatus::Running | StepStatus::Done(_) => None,
+    });
+    if let Some(words) = failed.filter(|_| mail) {
         out.push(Line {
             id: format!("server:{}:install", server.id),
-            level,
+            level: Level::Fail,
             source: server.name.clone(),
             words,
             fix: Some(Fix::InstallAgain),
@@ -145,19 +134,9 @@ fn server_lines(server: &Server, out: &mut Vec<Line>) {
     }
 }
 
+/// The lines of a domain that mail is in use at.
 fn domain_lines(domain: &Domain, out: &mut Vec<Line>) {
     let place = Place::Domain(domain.name.clone());
-    if domain.mail_server.is_none() {
-        out.push(Line {
-            id: format!("domain:{}:server", domain.name),
-            level: Level::Warn,
-            source: domain.name.clone(),
-            words: Words::new("azworkspace-line-no-mail-server"),
-            fix: None,
-            place,
-        });
-        return;
-    }
     let required: Vec<_> = domain.records.iter().filter(|r| r.need == Need::Required && r.state != State::Found).collect();
     let broken = required.iter().filter(|r| matches!(r.state, State::Missing | State::Wrong(_))).count();
     if broken > 0 {
@@ -203,22 +182,14 @@ pub(crate) fn lines(workspace: &Workspace, updates_ready: usize) -> Vec<Line> {
     for server in &workspace.servers {
         server_lines(server, &mut out);
     }
-    for domain in &workspace.domains {
+    for domain in workspace.domains.iter().filter(|domain| workspace.has_mailboxes_at(&domain.name)) {
         domain_lines(domain, &mut out);
     }
     for person in &workspace.people {
-        let (Some(mail), Some(address)) = (&person.mail, person.address()) else { continue };
-        match &mail.mailbox {
-            Mailbox::Yes => {}
-            Mailbox::No => out.push(Line {
-                id: format!("person:{}", person.id),
-                level: Level::Warn,
-                source: person.name.clone(),
-                words: Words::new("azworkspace-line-mailbox-open").arg("address", address),
-                fix: None,
-                place: Place::Mail,
-            }),
-            Mailbox::Failed(words) => out.push(Line {
+        // a mailbox that is still to be made is an open point (`ws_half`) and no fault
+        match person.mail.as_ref().map(|mail| &mail.mailbox) {
+            None | Some(Mailbox::Yes | Mailbox::No) => {}
+            Some(Mailbox::Failed(words)) => out.push(Line {
                 id: format!("person:{}", person.id),
                 level: Level::Warn,
                 source: person.name.clone(),

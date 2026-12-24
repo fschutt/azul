@@ -18,6 +18,8 @@ use azul_appkit::{
 use azworkspace_core::{
     advanced::{AdvancedRow, AdvancedView, Dot},
     checks::Level,
+    dns_records,
+    half::{Need, Stand, Thing},
     zone_net::CheckSource,
 };
 
@@ -25,9 +27,9 @@ use crate::{
     ws::{Ask, DomainView, Lines, Ws},
     ws_actions::{current_domain, Act},
     ws_dns::{self, Row},
+    ws_half,
     ws_lines::{Line, Place},
     ws_look::{self, button, card, code, code_block, controls, dot, field, frame_page, grey_dot, heading, icon_button, idle_button, muted, plain, pressable, primary},
-    ws_nav::Section,
     ws::Field,
     Manager,
 };
@@ -57,30 +59,40 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         children.push(muted(&t("azworkspace-domains-none")));
     }
     for (index, domain) in ws.workspace.domains.iter().enumerate() {
+        let thing = Thing::Domain(domain.name.clone());
+        let Some(stand) = ws.workspace.stand(&thing) else { continue };
         let (level, open) = level_of(lines, &domain.name);
-        let tally = if open == 0 { t("azworkspace-domain-fine") } else { t_args("azworkspace-domain-look", &[("count", Arg::from(open))]) };
+        let missing = domain.records.iter().filter(|record| record.need == dns_records::Need::Required && record.state != dns_records::State::Found).count();
+        let tally = match &stand {
+            // what it waits for stands below it
+            Stand::Needs(_) | Stand::Behind(_) => None,
+            Stand::Unused => Some(t("azworkspace-half-unused")),
+            Stand::Settling => Some(t("azworkspace-half-reads-dns")),
+            Stand::Asks(_) | Stand::Failed(_) => Some(t_args("azworkspace-domain-look", &[("count", Arg::from(missing.max(open)))])),
+            Stand::Ready if open == 0 => Some(t("azworkspace-domain-fine")),
+            Stand::Ready => Some(t_args("azworkspace-domain-look", &[("count", Arg::from(open))])),
+        };
         let provider = domain.provider.as_deref().map_or_else(|| t("azworkspace-domain-no-provider"), |p| t_args("azworkspace-domain-at", &[("provider", Arg::from(p))]));
         let inside = pieces::flex_row(
-            "gap: 12px; padding: 10px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px;",
+            "gap: 12px;",
             vec![
-                dot(level),
+                if stand == Stand::Ready { dot(level) } else { ws_half::mark(&stand) },
                 pieces::column(
-                    "gap: 2px; flex-grow: 1; min-width: 0px;",
-                    vec![
-                        pieces::block("font-weight: bold; font-size: 15px;", pieces::text(domain.name.as_str())),
-                        muted(&tally),
-                        muted(&provider),
-                    ]
-                    .into_iter()
-                    .chain(crate::ws_buy_page::expiry_row(ws, &domain.name, index))
-                    .collect(),
+                    &format!("gap: 2px; flex-grow: 1; min-width: 0px; {}", ws_half::shade(&stand)),
+                    [pieces::block("font-weight: bold; font-size: 15px;", pieces::text(domain.name.as_str()))]
+                        .into_iter()
+                        .chain(tally.map(|words| muted(&words)))
+                        .chain([muted(&provider)])
+                        .chain(crate::ws_buy_page::expiry_row(ws, &domain.name, index))
+                        .collect(),
                 ),
             ],
         );
-        children.push(
-            pressable(app, inside, &domain.name, Act::OpenDomain(domain.name.clone()))
-                .with_id(format!("workspace-domain-{}", domain.name).as_str()),
-        );
+        let id = format!("workspace-domain-{}", domain.name);
+        let row = pressable(app, inside, &domain.name, Act::OpenDomain(domain.name.clone())).with_id(id.as_str());
+        // a press in a press would do both
+        let below = ws_half::way(ws, app, &thing, &format!("{id}-needs")).map(|way| pieces::block("padding-left: 22px;", way));
+        children.push(pieces::column("gap: 2px; padding: 10px 12px; border: 1px solid system:separator; border-radius: 8px; flex-shrink: 0;", [row].into_iter().chain(below).collect()));
     }
     children.push(add_card(ws, app));
     children.extend(crate::ws_buy_page::domains_card(m, app));
@@ -145,7 +157,7 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
             "workspace-names-empty",
             vec![
                 plain(&t("azworkspace-names-no-lines")),
-                controls(vec![button(app, "azworkspace-names-add-server", "workspace-names-add-server", Act::Open(Section::Servers))]),
+                controls(vec![button(app, "azworkspace-half-get-mail-server", "workspace-names-add-server", Act::Half(ws_half::HalfAct::Get { need: Need::MailServer, whom: vec![Thing::Domain(domain.to_string())] }))]),
             ],
         ));
     } else if view.advanced && view.lines == Lines::Zone {
