@@ -1,7 +1,7 @@
 [
   {
-    "name": "azmail_phone_the_rail_and_the_drawer_hold_the_folders",
-    "description": "AzMail in a phone's window (411 x 760), by day and at night: the rail beside the list, then the other state of its toggle (the drawer with the folders, which pushes the view aside). Four pictures. Started with --sample the folders are the sample account's (apps/mail/src/sample_showcase.rs); with no account the sidebar holds Local Folders and the modules.",
+    "name": "azmail_phone_the_bar_and_the_drawer_hold_the_folders",
+    "description": "AzMail in a phone's window (411 x 760), by day and at night: the bar at the foot, then the other state of its toggle (the drawer with the folders, which pushes the view aside). Four pictures. Started with --sample the folders are the sample account's (apps/mail/src/sample_showcase.rs); with no account the sidebar holds Local Folders and the modules.",
     "only_on": [
       "linux",
       "windows",

@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_phone_the_frame_keeps_its_places_at_the_system_text_size_1_0_1_3_and_2_0",
-    "description": "The phone's layout under the system text size: the rail stays 48 pt, the list's rows grow (a row is a minimum height), the tab row and the Preview's bar cap their text at 1.3.",
+    "description": "The phone's layout under the system text size: the bar at the foot stays, the list's rows grow (a row is a minimum height), the tab row and the Preview's bar cap their text at 1.3.",
     "only_on": [
       "linux",
       "windows",
@@ -94,7 +94,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -132,7 +132,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -170,7 +170,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {

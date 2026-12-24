@@ -1,7 +1,7 @@
 [
  {
   "name": "azcalendar_sizes_a_small_phone_360x640",
-  "description": "The phone's layout on the smallest phone (360 x 640 dp): the rail, the day, the event in the bottom pane.",
+  "description": "The phone's layout on the smallest phone (360 x 640 dp): the bar, the day, the event in the bottom pane.",
   "only_on": [
    "linux",
    "macos",
@@ -68,7 +68,7 @@
    },
    {
     "op": "print",
-    "text": "picture: small phone 360 x 640: the day and the rail"
+    "text": "picture: small phone 360 x 640: the day and the bar"
    },
    {
     "op": "take_screenshot"
@@ -121,7 +121,7 @@
  },
  {
   "name": "azcalendar_sizes_an_iphone_16_pro_402x874",
-  "description": "The phone's layout on an iPhone 16 Pro's display (402 x 874 pt, the Dynamic Island): the safe area over the tab row, the rail, the day, the sheet.",
+  "description": "The phone's layout on an iPhone 16 Pro's display (402 x 874 pt, the Dynamic Island): the safe area over the tab row, the bar at the foot, the day, the sheet.",
   "only_on": [
    "linux",
    "macos",
@@ -184,7 +184,7 @@
    },
    {
     "op": "print",
-    "text": "picture: iPhone 16 Pro: the day and the rail under the Island"
+    "text": "picture: iPhone 16 Pro: the day and the bar under the Island"
    },
    {
     "op": "take_screenshot"

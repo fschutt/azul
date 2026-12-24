@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_device_the_frame_keeps_its_places_at_the_system_text_size",
-    "description": "AzContacts on a phone under the SYSTEM text size, which the run sets before it starts the app (iOS Simulator: `xcrun simctl ui <udid> content_size <category>`; Android: `adb shell settings put system font_scale <1.0 | 1.3 | 2.0>`; a desktop run sets it with the op `set_system_accessibility`). The frame keeps its places at every size: the tab row starts at the left edge, the rail is 48 pt, the list and the status line start beside the rail, the drawer opens and pushes the view aside, a contact's sheet shows its rows. Three pictures are taken for the comparison.",
+    "description": "AzContacts on a phone under the SYSTEM text size, which the run sets before it starts the app (iOS Simulator: `xcrun simctl ui <udid> content_size <category>`; Android: `adb shell settings put system font_scale <1.0 | 1.3 | 2.0>`; a desktop run sets it with the op `set_system_accessibility`). The frame keeps its places at every size: the tab row starts at the left edge, the closed sidebar is the bar at the foot, the list and the status line are as wide as the window, the drawer opens and pushes the view aside, a contact's sheet shows its rows. Three pictures are taken for the comparison.",
     "only_on": [
       "android",
       "ios"
@@ -71,14 +71,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -91,7 +91,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The list, the rail and the pane at this text size"
+        "text": "SHOT The list, the bar and the pane at this text size"
       },
       {
         "op": "take_screenshot"

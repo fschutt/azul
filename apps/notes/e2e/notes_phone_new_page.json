@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_the_rail_holds_the_quick_access_and_new_page_opens_a_blank_page",
-    "description": "On a phone the rail's quick-access buttons are the page's formatting and New page, anchored at the bottom of the rail where the thumb reaches. New page opens a blank page and the drawer, if it was open, gives way. The state says there are fourteen pages and the open one is blank.",
+    "description": "On a phone the last quick-access buttons, New page among them, stand in the bar at the foot. New page opens a blank page and the drawer, if it was open, gives way. The state says there are fourteen pages and the open one is blank.",
     "only_on": [
       "linux",
       "windows",
@@ -108,7 +108,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT New page on a phone: a blank page, the rail unchanged"
+        "text": "SHOT New page on a phone: a blank page, the bar unchanged"
       },
       {
         "op": "take_screenshot"

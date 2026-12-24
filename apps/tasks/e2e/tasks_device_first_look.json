@@ -49,7 +49,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT First start, no data: the empty state of the list, the quick-add line, the rail"
+        "text": "SHOT First start, no data: the empty state of the list, the quick-add line, the bar"
       },
       {
         "op": "take_screenshot"

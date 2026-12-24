@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_first_setup",
-    "description": "The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.",
+    "description": "The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.",
     "only_on": [
       "linux",
       "windows",

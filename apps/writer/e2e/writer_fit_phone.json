@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8 opens a Markdown file with a seven-column table and a link that has no place to break: the table is as wide as its words need, up to the column, and never runs out of the window. Its seven columns fit in about 316 px without wrapping (SHOTS10: 315.8), less than the column: 364 px beside the 48 dp rail (a phone's scrollbar overlays the flow and keeps no room, R-098) less the two 10 px gutters and the 30 px an editable table keeps at its right for the + that adds a column. A table, like CSS's, is not stretched to the column (the 330 px floor of f2f958eb54 asked for that and was wrong); the floor of 280 px says the cells were not squeezed under their words. One picture too; the judgement of the link is the picture's.",
+  "description": "AzWriter on a Pixel 8 opens a Markdown file with a seven-column table and a link that has no place to break: the table is as wide as its words need, up to the column, and never runs out of the window. Its seven columns fit in about 316 px without wrapping (SHOTS10: 315.8), less than the column: 412 px (a phone's scrollbar overlays the flow and keeps no room, R-098) less the two 10 px gutters and the 30 px an editable table keeps at its right for the + that adds a column. A table, like CSS's, is not stretched to the column (the 330 px floor of f2f958eb54 asked for that and was wrong); the floor of 280 px says the cells were not squeezed under their words. One picture too; the judgement of the link is the picture's.",
   "steps": [
    {
     "op": "set_display_preset",

@@ -1,7 +1,7 @@
 [
   {
     "name": "azerp_the_register_on_a_phone_small_host",
-    "description": "AzERP with the phone's layout in a 360 x 640 window (small): the tab row over the full width with its icon squares, the 48 pt rail below it, the table (48 px rows, the first two columns and the last, no filter row) and the Preview as the bottom pane with the record at the row at the top edge. Picture: 1 the register.",
+    "description": "AzERP with the phone's layout in a 360 x 640 window (small): the tab row over the full width with its icon squares, the bar at the foot, the table (48 px rows, the first two columns and the last, no filter row) and the Preview as the bottom pane with the record at the row at the top edge. Picture: 1 the register.",
     "only_on": [
       "linux",
       "macos",
@@ -130,7 +130,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1.0
       },
       {

@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_phone_layout_at_the_system_text_sizes_1_1_3_and_2",
-    "description": "The phone's layout (AZNOTES_FORM=phone, 411 x 760) at the engine's system text sizes 1.0, 1.3 and 2.0 (the op set_system_accessibility): the frame keeps its places, the rail stays 18 px, the text and the rows grow.",
+    "description": "The phone's layout (AZNOTES_FORM=phone, 411 x 760) at the engine's system text sizes 1.0, 1.3 and 2.0 (the op set_system_accessibility): the frame keeps its places, the bar at the foot stays, the text and the rows grow.",
     "only_on": [
       "linux",
       "windows",
@@ -87,12 +87,12 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "print",
-        "text": "SHOT Phone layout at the system text size 1.0: the rail, the page, the status line"
+        "text": "SHOT Phone layout at the system text size 1.0: the bar, the page, the status line"
       },
       {
         "op": "take_screenshot"
@@ -129,12 +129,12 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "print",
-        "text": "SHOT Phone layout at the system text size 1.3: the rail, the page, the status line"
+        "text": "SHOT Phone layout at the system text size 1.3: the bar, the page, the status line"
       },
       {
         "op": "take_screenshot"
@@ -171,12 +171,12 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "print",
-        "text": "SHOT Phone layout at the system text size 2.0: the rail, the page, the status line"
+        "text": "SHOT Phone layout at the system text size 2.0: the bar, the page, the status line"
       },
       {
         "op": "take_screenshot"
@@ -204,7 +204,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The drawer at text size 2.0: the rows grow with the text, the rail stays 48 pt"
+        "text": "SHOT The drawer at text size 2.0: the rows grow with the text, the bar at the foot stays"
       },
       {
         "op": "take_screenshot"

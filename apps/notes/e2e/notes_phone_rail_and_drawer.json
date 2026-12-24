@@ -1,7 +1,7 @@
 [
   {
-    "name": "aznotes_phone_the_rail_stands_under_the_tab_row_and_the_drawer_pushes_the_page_aside",
-    "description": "AzNotes with the phone's layout (AZNOTES_FORM=phone, 411 x 760): the tab row is the full width with icon squares, the 48 pt rail stands below it beside the page, there is no Preview. The toggle opens the sidebar as a drawer that pushes the whole view aside; choosing a page closes it again.",
+    "name": "aznotes_phone_the_bar_stands_at_the_foot_and_the_drawer_pushes_the_page_aside",
+    "description": "AzNotes with the phone's layout (AZNOTES_FORM=phone, 411 x 760): the tab row is the full width with icon squares, the closed sidebar is the bar at the foot, there is no Preview. The toggle opens the sidebar as a drawer that pushes the whole view aside; choosing a page closes it again.",
     "only_on": [
       "linux",
       "windows",
@@ -85,14 +85,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -105,7 +105,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Built for a phone: the page with all the room, the 48 pt rail under the tab row, the tabs are icons, no Preview, no list"
+        "text": "SHOT Built for a phone: the page with all the room, the bar at the foot, the tabs are icons, no Preview, no list"
       },
       {
         "op": "take_screenshot"

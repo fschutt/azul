@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_phone_layout_at_the_system_text_sizes_1_1_3_and_2",
-    "description": "The phone's layout (AZCONTACTS_FORM=phone, 411 x 760) at the engine's system text sizes 1.0, 1.3 and 2.0 (the op set_system_accessibility): the frame keeps its places, the rail stays 48 pt, the text and the rows grow; the drawer and a contact's sheet at 2.0.",
+    "description": "The phone's layout (AZCONTACTS_FORM=phone, 411 x 760) at the engine's system text sizes 1.0, 1.3 and 2.0 (the op set_system_accessibility): the frame keeps its places, the bar at the foot stays, the text and the rows grow; the drawer and a contact's sheet at 2.0.",
     "only_on": [
       "linux",
       "windows",
@@ -94,14 +94,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -114,7 +114,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone layout at the system text size 1.0: the list, the rail, the pane, the status line"
+        "text": "SHOT Phone layout at the system text size 1.0: the list, the bar, the pane, the status line"
       },
       {
         "op": "take_screenshot"
@@ -158,14 +158,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -214,14 +214,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {

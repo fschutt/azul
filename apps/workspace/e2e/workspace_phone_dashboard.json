@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_dashboard",
-    "description": "The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. The rail holds the sections; the drawer pushes the page aside and lists every section with its sub pages and the account at its foot. Choosing a page closes the drawer. The Overview offers what is left to do and has a card per section.",
+    "description": "The Overview of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented company of the docs, signed in. The bar at the foot holds the first sections; the drawer pushes the page aside and lists every section with its sub pages and the account at its foot. Choosing a page closes the drawer. The Overview offers what is left to do and has a card per section.",
     "only_on": [
       "linux",
       "windows",
@@ -113,7 +113,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The Overview on a phone in the middle of the setup: the rail of the sections, the things that are left to do, a card per section"
+        "text": "SHOT The Overview on a phone in the middle of the setup: the bar of the first sections, the things that are left to do, a card per section"
       },
       {
         "op": "take_screenshot"
