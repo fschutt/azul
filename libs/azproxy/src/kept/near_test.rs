@@ -158,7 +158,7 @@ fn a_page_that_is_older_than_a_write_never_comes() {
     assert_eq!(bed.gets("/b", Class::default(), Haste::Visitor), "made here");
 }
 
-/// The other server's clock is 1,000 seconds ahead, or as much behind: the page is as old as it is, and right for the rest of its time.
+/// The other server's clock is 1,000 seconds ahead, or as much behind: the page is as old as it is, and right for the rest of the time that it has there.
 #[test]
 fn the_time_of_a_page_goes_by_the_clock_of_this_server() {
     for now in [T - 1_000, T + 1_000] {
@@ -166,9 +166,12 @@ fn the_time_of_a_page_goes_by_the_clock_of_this_server() {
         let bed = bed(&dir, |_, _| html("there"));
         let there = id(&bed.site, "/");
         assert!(matches!(page(&bed.far.there, &bed.far.app, &there, Class::default(), Haste::Visitor, at(T - 40)).end, End::Kept(_)));
+        // Up to a fifth of its time is taken off when it is made.
+        let rest = bed.far.there.copy_of(&there, &ask("/")).expect("it is kept there").made.due - T;
+        assert!((40..=60).contains(&rest), "{rest}");
         assert!(matches!(page(&bed.here, &Here(&bed), &there, Class::default(), Haste::Visitor, at(now)).end, End::Kept(_)));
         let made = bed.here.copy_of(&there, &ask("/")).expect("it is kept here").made;
-        assert_eq!((made.at, made.due, bed.app.count()), (now - 40, now + 60, 0));
+        assert_eq!((made.at, made.due, bed.app.count()), (now - 40, now + rest, 0));
     }
 }
 
