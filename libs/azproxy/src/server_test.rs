@@ -1165,7 +1165,8 @@ fn a_hashed_file_that_the_live_version_has_not_is_answered_from_the_version_befo
     running.finish();
 }
 
-/// An app whose page takes every address (the template `spa`): the page of the live version is no answer for a script of the version before.
+/// An app whose page takes every address (the template `spa`): the page of the live version is no answer for a script of the version before, and
+/// for no other file that is missing.
 #[test]
 fn the_page_of_an_app_does_not_stand_in_for_a_script_of_the_version_before() {
     use crate::kept::bed::{text, version};
@@ -1179,7 +1180,11 @@ fn the_page_of_an_app_does_not_stand_in_for_a_script_of_the_version_before() {
     assert!(old.starts_with("HTTP/1.1 200 ") && old.ends_with("old code") && old.contains("immutable"), "{old}");
     let part = talk(running.addr, b"GET /assets/index-DiwrgTda.js HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nRange: bytes=0-2\r\n\r\n");
     assert!(part.starts_with("HTTP/1.1 206 ") && part.ends_with("old"), "{part}");
-    for path in ["/assets/index-never0there.js", "/assets/photo.jpg", "/docs/", "/user/7"] {
+    for path in ["/assets/index-never0there.js", "/assets/photo.jpg"] {
+        let missing = get(&running, path);
+        assert!(missing.starts_with("HTTP/1.1 404 ") && !missing.contains("<h1>two</h1>") && !missing.contains("old photo"), "{path}: {missing}");
+    }
+    for path in ["/docs/", "/user/7"] {
         let page = get(&running, path);
         assert!(page.ends_with("<h1>two</h1>") && !page.contains("immutable"), "{path}: {page}");
     }

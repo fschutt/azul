@@ -113,6 +113,15 @@ fn a_page_that_says_a_hash_apart_from_its_tag_keeps_the_files_it_names() {
 }
 
 #[test]
+fn a_hash_counts_for_the_page_unless_it_stands_in_the_tag_of_its_file() {
+    let tag = "<link href=https://cdn.test/grid.min.css integrity='sha384-x'>";
+    assert!(!says_hash_apart(tag.as_bytes()));
+    for apart in ["<script type=importmap>{'integrity':{'/a.js':'sha384-x'}}</script>", "<script integrity='sha384-x' src=/run></script>", "<script>s.integrity = 'sha384-x'</script>"] {
+        assert!(says_hash_apart(format!("{tag}{apart}").as_bytes()), "{apart}");
+    }
+}
+
+#[test]
 fn pictures_wait_for_each_other_when_they_are_large() {
     let (at_once, now, most) = (AtOnce::new(), AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|scope| {

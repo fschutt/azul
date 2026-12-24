@@ -149,6 +149,36 @@ fn hashes_in(text: &[u8]) -> impl Iterator<Item = usize> + '_ {
 /// The shortest hash has so many signs before its `=`.
 const HASH_SIGNS: usize = 43;
 
+/// Each tag of a page, with its place, up to its `>`.
+fn tags(text: &[u8]) -> impl Iterator<Item = (usize, &[u8])> + '_ {
+    text.iter().enumerate().filter(|(_, &byte)| byte == b'<').map(|(at, _)| {
+        let rest = &text[at..];
+        (at, &rest[..rest.iter().take(4096).position(|&byte| byte == b'>').unwrap_or(0)])
+    })
+}
+
+/// Whether a tag has the word `integrity`.
+fn has_integrity(tag: &[u8]) -> bool {
+    tag.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity"))
+}
+
+/// Whether a page writes a hash anywhere but in a tag that names its file. The tag of a style from another host is no reason to keep the own ones.
+fn says_hash_apart(text: &[u8]) -> bool {
+    if !says_hash(text) {
+        return false;
+    }
+    let mut rest = text.to_vec();
+    for (at, tag) in tags(text).filter(|(_, tag)| has_integrity(tag)) {
+        let mut names = HashSet::new();
+        names_in(tag, &mut names);
+        if !names.is_empty() {
+            rest[at..at + tag.len()].fill(b' ');
+        }
+    }
+    let left = hashes_in(&rest).next().is_some();
+    left
+}
+
 /// Whether a text has more hashes than styles and scripts that it names: one of them is of a file whose name stands elsewhere. Only a hash that
 /// is written out counts, not the beginning of one that the program makes, and not a word with the same letters.
 fn hash_without_name(text: &[u8]) -> bool {
@@ -203,7 +233,9 @@ impl Named {
             names_in(&bytes, &mut named.shown);
             named.tags(&bytes);
             // An import map, a script in the page or a template says a hash apart from the tag of the file: any name of the page may be meant.
-            if says_hash(&bytes) {
+            // PHP writes its tags in parts, so there each hash counts.
+            let any = if ends(&file.path, &[".php"]) { says_hash(&bytes) } else { says_hash_apart(&bytes) };
+            if any {
                 names_in(&bytes, &mut named.with_hash);
                 // The PHP of a plugin or a theme may know a file by its handle, and another file gives the handle its name.
                 if let Some(folder) = own_folder(&file.path).filter(|_| ends(&file.path, &[".php"]) && hash_without_name(&bytes)) {
@@ -220,10 +252,8 @@ impl Named {
 
     /// The tags of a page that name a file whose bytes count.
     fn tags(&mut self, text: &[u8]) {
-        for (at, _) in text.iter().enumerate().filter(|(_, &byte)| byte == b'<') {
-            let rest = &text[at..];
-            let tag = &rest[..rest.iter().take(4096).position(|&byte| byte == b'>').unwrap_or(0)];
-            if tag.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity")) {
+        for (_, tag) in tags(text) {
+            if has_integrity(tag) {
                 names_in(tag, &mut self.with_hash);
             } else if tag.len() > 3 && tag[1].eq_ignore_ascii_case(&b'a') && tag[2].is_ascii_whitespace() {
                 names_in(tag, &mut self.opened);
