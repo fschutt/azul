@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use azworkspace_core::{
     admin_model::{Id, Workspace},
+    databases::split_password,
     networks::NetworkKind,
     new_site::{admin_of, DatabaseNote, DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, NewSite, NotedSite, OrderEnd, PasswordPlan, SiteData, SiteFiles, LANGUAGES},
     pages::PagesCtx,
@@ -149,7 +150,10 @@ impl NewUi {
             NewField::Address => self.address = text,
             NewField::Admin => self.admin = text,
             NewField::Email => self.email = text,
-            NewField::DbAddress => self.db_address = text,
+            NewField::DbAddress => match split_password(&text) {
+                Some((address, password)) => (self.db_address, self.db_password) = (address, Some(password).filter(|text| !text.expose().is_empty())),
+                None => self.db_address = text,
+            },
             NewField::DbPassword => self.db_password = Some(Secret::from_string(text)).filter(|text| !text.expose().is_empty()),
         }
     }

@@ -203,3 +203,14 @@ fn a_site_is_made_from_a_folder_and_the_next_form_knows_nothing_of_it() {
     press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", None));
     assert_eq!((st.folder.as_ref(), seen.said.as_deref()), (None, Some("azworkspace-busy")));
 }
+
+#[test]
+fn the_password_of_a_pasted_connection_string_goes_to_the_hidden_field() {
+    let mut st = NewUi::default();
+    st.set(NewField::DbAddress, "mysql://abc.root:geheim@gateway01.eu.example.com:4000/wp?sslaccept=strict");
+    assert_eq!(st.get(NewField::DbAddress), "mysql://abc.root@gateway01.eu.example.com:4000/wp?sslaccept=strict");
+    assert_eq!(st.get(NewField::DbPassword), "geheim");
+    // the line is left: its text has no password, and the one that was taken stays
+    st.set(NewField::DbAddress, "mysql://abc.root@gateway01.eu.example.com:4000/wp");
+    assert_eq!(st.get(NewField::DbPassword), "geheim");
+}

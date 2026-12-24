@@ -383,8 +383,7 @@ fn keep(data: &mut RefAny, text: &str) -> Update {
     let Some((mut app, field)) = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field.clone())) else {
         return Update::DoNothing;
     };
-    ws_actions::keep_draft(&mut app, &field, text);
-    Update::DoNothing
+    ws_actions::keep_draft(&mut app, &field, text)
 }
 
 extern "C" fn on_input(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {

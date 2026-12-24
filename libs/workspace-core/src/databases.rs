@@ -16,6 +16,7 @@ use crate::{
     admin_model::{Action, Added, Id, Workspace},
     limits::Limits,
     pages::PagesCtx,
+    stalwart_plan::Secret,
     words::{Outcome, Words},
 };
 
@@ -181,6 +182,17 @@ fn host_of(address: &str) -> &str {
 fn names_a_secret(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     ["password", "passwd", "token", "secret"].iter().any(|word| key.contains(word))
+}
+
+/// The connection string of a provider, as its page copies it: the address without the password, and the password with its `%`-escapes decoded.
+/// `None`: the text holds no `user:password@`. A field for an address asks this before it keeps the text, so a password never stands in it.
+#[must_use]
+pub fn split_password(text: &str) -> Option<(String, Secret)> {
+    let (scheme, rest) = text.trim().split_once("://")?;
+    let (user, password) = authority_of(text.trim()).rsplit_once('@')?.0.split_once(':')?;
+    let after = &rest[user.len() + 1 + password.len()..];
+    let decoded = crate::page_link::percent_decode(password).unwrap_or_else(|| password.to_string());
+    Some((format!("{scheme}://{user}{after}"), Secret::from_string(decoded)))
 }
 
 /// Reads a typed address: its engine, and the address as it is kept.

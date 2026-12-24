@@ -1470,12 +1470,18 @@ pub(crate) fn field_cap(ws: &Ws, field: &Field) -> usize {
 }
 
 /// Keeps what a field holds.
-pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
-    if let Some(mut m) = app.downcast_mut::<Manager>() {
-        let max = field_cap(&m.ws, field);
-        let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
-        m.ws.keep_draft(field, &capped);
-        m.ws.field = field.clone();
+/// The answer: a connection string gave its password to the hidden field, so the line on the screen has to be drawn again without it.
+pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) -> Update {
+    let Some(mut m) = app.downcast_mut::<Manager>() else { return Update::DoNothing };
+    let max = field_cap(&m.ws, field);
+    let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
+    m.ws.keep_draft(field, &capped);
+    m.ws.field = field.clone();
+    let is_address = matches!(field, Field::NewSite(crate::ws_newsite::NewField::DbAddress) | Field::Databases(crate::ws_databases::DatabaseField::Address));
+    if is_address && azworkspace_core::databases::split_password(&capped).is_some() {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
     }
 }
 

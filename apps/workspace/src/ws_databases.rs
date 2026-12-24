@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use azworkspace_core::{
     admin_model::Workspace,
-    databases::{read_secret_name, valid_site_host, Database, DbAccess},
+    databases::{read_secret_name, split_password, valid_site_host, Database, DbAccess},
     databases_backend::{
         AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow,
     },
@@ -154,7 +154,16 @@ impl DatabasesDrafts {
     pub(crate) fn set(&mut self, field: DatabaseField, text: &str) {
         match field {
             DatabaseField::Name => self.name = text.to_string(),
-            DatabaseField::Address => self.address = text.to_string(),
+            DatabaseField::Address => match split_password(text) {
+                Some((address, password)) => {
+                    (self.address, self.secret_value) = (address, password);
+                    // the servers keep a password under a name
+                    if self.secret_name.is_empty() {
+                        self.secret_name = "database".to_string();
+                    }
+                }
+                None => self.address = text.to_string(),
+            },
             DatabaseField::SecretName => self.secret_name = text.to_string(),
             DatabaseField::SecretValue => self.secret_value = Secret::new(text),
             DatabaseField::BindHost => self.bind_host = text.to_string(),

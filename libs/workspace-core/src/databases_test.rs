@@ -307,3 +307,18 @@ fn engine_and_access_cli_names_match_azproxy_contract() {
     assert_eq!(DbAccess::parse_cli("rw"), Some(DbAccess::ReadWrite));
     assert_eq!(DbAccess::parse_cli("admin"), None);
 }
+
+#[test]
+fn a_connection_string_gives_its_address_and_its_password_apart() {
+    let split = |text: &str| split_password(text).map(|(address, password)| (address, password.expose().to_string()));
+    let made = |address: &str, password: &str| Some((address.to_string(), password.to_string()));
+    assert_eq!(
+        split(" mysql://abc123.root:Ge%40heim@gateway01.eu.example.com:4000/wp?sslaccept=strict "),
+        made("mysql://abc123.root@gateway01.eu.example.com:4000/wp?sslaccept=strict", "Ge@heim")
+    );
+    assert_eq!(split("mysql://wp:a@b@db.example.org/wp"), made("mysql://wp@db.example.org/wp", "a@b"));
+    assert_eq!(split("mysql://wp:100%@db.example.org/wp"), made("mysql://wp@db.example.org/wp", "100%"));
+    for whole in ["mysql://wp@db.example.org:3306/wp", "mysql://db.example.org/wp?a=b:c@d", "db.example.org", "mysql://wp:half"] {
+        assert_eq!(split(whole), None, "{whole}");
+    }
+}
