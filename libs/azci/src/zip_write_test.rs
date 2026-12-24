@@ -40,7 +40,7 @@ fn a_folder_comes_back_out_of_its_zip() {
     let length = folder(&root.join("in"), &mut file).unwrap();
     let bytes = fs::read(root.join("out.zip")).unwrap();
     assert_eq!(bytes.len() as u64, length);
-    assert!(length < 5_000, "it is packed");
+    assert!(length < long.len() as u64 / 10, "it is not packed: {length} bytes");
     let found = read(&bytes);
     assert_eq!(found.iter().map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), ["a.txt", "b/c/empty", "b/\u{e4}.bin"]);
     assert_eq!((&found[0].1[..], found[1].1.len(), &found[2].1), (&b"hello"[..], 0, &long));
