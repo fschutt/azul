@@ -8,7 +8,7 @@ use azul_storage::testing::TempDir;
 
 use crate::{
     admin_model::{
-        load, path_in, sample, save, Action, ConnectPath, Goal, Install, Mailbox, NewServer, Onboarding, Page, Role, ServerRole, StepStatus,
+        load, path_in, sample, save, Action, ConnectPath, Install, Mailbox, NewServer, Onboarding, Page, Role, ServerRole, Stage, StepStatus, StorageAnswer,
         Workspace, FILE, FORMAT, PERMISSIONS,
     },
     dns_records::{DkimAlgorithm, DkimKey, State},
@@ -32,7 +32,7 @@ fn a_new_workspace_is_empty_and_has_the_current_format() {
     let workspace = Workspace::default();
     assert!(workspace.is_empty());
     assert_eq!(workspace.format, FORMAT);
-    assert_eq!(workspace.onboarding.page, Page::Welcome);
+    assert_eq!(workspace.onboarding.stage, Stage::NotBegun);
 }
 
 #[test]
@@ -282,93 +282,58 @@ fn the_install_goes_on_at_the_first_step_that_is_not_done() {
 }
 
 #[test]
-fn the_pages_are_thirteen_numbered_from_one_and_the_chapters_cover_them_in_order() {
-    assert_eq!(Page::ALL.len(), 13);
-    for (i, page) in Page::ALL.iter().enumerate() {
-        assert_eq!(page.number(), i + 1);
-        assert_eq!(Page::from_number(i + 1), *page);
+fn the_pages_of_the_mail_setup_follow_each_other_both_ways() {
+    let walk: Vec<Page> = std::iter::successors(Some(Page::Domain), |page| page.after()).collect();
+    assert_eq!(walk, Page::ALL);
+    let back: Vec<Page> = std::iter::successors(Some(Page::Done), |page| page.before()).collect();
+    assert_eq!(back, Page::ALL.iter().rev().copied().collect::<Vec<_>>());
+    for (at, page) in Page::ALL.iter().enumerate() {
+        assert_eq!(page.index(), at);
     }
-    assert_eq!(Page::from_number(0), Page::Welcome);
-    assert_eq!(Page::from_number(99), Page::Done);
-    let chapters: Vec<_> = Page::ALL.iter().map(|p| p.chapter()).collect();
-    for pair in chapters.windows(2) {
-        let index = |c| crate::admin_model::Chapter::ALL.iter().position(|&x| x == c).unwrap();
-        assert!(index(pair[0]) <= index(pair[1]), "the chapters of the rail run in order");
-    }
-    assert_eq!(chapters.first(), crate::admin_model::Chapter::ALL.first());
-    assert_eq!(chapters.last(), crate::admin_model::Chapter::ALL.last());
 }
 
 #[test]
-fn only_the_storage_the_address_and_the_key_page_ask_a_quick_question() {
-    let asking: Vec<Page> = Page::ALL.iter().copied().filter(|p| p.has_quick_check()).collect();
-    assert_eq!(asking, vec![Page::Storage, Page::WebAddress, Page::Key]);
-}
-
-#[test]
-fn next_and_back_walk_the_pages_and_the_furthest_page_is_kept() {
+fn next_and_back_walk_the_pages_and_the_last_one_finishes_the_setup() {
     let mut setup = Onboarding::default();
-    assert_eq!(setup.resume_page(), None, "nothing begun: no welcome back");
+    assert_eq!(setup.page(), None, "nothing begun: nothing to go on with");
     setup.next();
+    setup.back();
+    assert_eq!(setup.stage, Stage::NotBegun, "only begin() begins it");
+    setup.begin();
     setup.next();
-    assert_eq!(setup.page, Page::Storage);
+    assert!(setup.is_at(Page::Server));
+    setup.begin();
+    assert!(setup.is_at(Page::Server), "one that is under way stays where it is");
     setup.back();
     setup.back();
-    setup.back();
-    assert_eq!(setup.page, Page::Welcome, "back stays on the first page");
-    assert_eq!(setup.furthest, Page::Storage);
-    setup.go_to(Page::Storage);
-    assert_eq!(setup.page, Page::Storage);
-    setup.go_to(Page::Install);
-    assert_eq!(setup.page, Page::Storage, "a page not reached yet cannot be jumped to");
-}
-
-#[test]
-fn stop_for_now_keeps_every_answer_and_welcome_back_offers_the_page() {
-    let mut setup = Onboarding { goal: Some(Goal::Mail), domain: "example.org".to_string(), ..Onboarding::default() };
-    setup.storage.skipped = true;
-    for _ in 0..6 {
+    assert!(setup.is_at(Page::Domain), "back stays on the first page");
+    for _ in Page::ALL {
+        assert!(!setup.is_finished());
         setup.next();
     }
-    setup.stop();
-    assert!(setup.stopped);
-    assert_eq!(setup.resume_page(), Some(Page::Fingerprint));
-    // the answers survive a save and a read
-    let dir = TempDir::new("model-stop");
-    let mut workspace = Workspace { onboarding: setup.clone(), ..Workspace::default() };
-    workspace.name = "x".to_string();
-    save(dir.path(), &workspace, &Limits::default()).unwrap();
-    let back = load(dir.path(), &Limits::default()).unwrap().workspace;
-    assert_eq!(back.onboarding, setup);
-    // going on clears the stop
-    let mut resumed = back.onboarding;
-    resumed.next();
-    assert!(!resumed.stopped);
+    assert!(setup.is_finished());
+    assert_eq!(setup.page(), None);
 }
 
 #[test]
-fn start_again_clears_the_answers_and_not_the_servers() {
+fn the_answers_of_the_mail_setup_survive_a_save_and_a_read() {
+    let mut setup = Onboarding { domain: "example.org".to_string(), first_address: "anna".to_string(), ..Onboarding::default() };
+    setup.stage = Stage::At(Page::Install);
+    let dir = TempDir::new("model-stop");
+    let workspace = Workspace { onboarding: setup.clone(), name: "x".to_string(), ..Workspace::default() };
+    save(dir.path(), &workspace, &Limits::default()).unwrap();
+    assert_eq!(load(dir.path(), &Limits::default()).unwrap().workspace.onboarding, setup);
+}
+
+#[test]
+fn the_setup_of_another_domain_begins_empty_and_keeps_what_was_made() {
     let mut workspace = workspace_with_domain();
     workspace.add_server(new_server("203.0.113.7"), &Limits::default()).unwrap();
-    workspace.onboarding.domain = "example.org".to_string();
-    workspace.onboarding.next();
-    workspace.onboarding.restart();
-    assert_eq!(workspace.onboarding, Onboarding::default());
-    assert_eq!(workspace.servers.len(), 1);
-    assert_eq!(workspace.domains.len(), 1);
-}
-
-#[test]
-fn the_last_page_finishes_the_setup_and_there_is_no_welcome_back_after() {
-    let mut setup = Onboarding::default();
-    for _ in 0..12 {
-        setup.next();
-    }
-    assert_eq!(setup.page, Page::Done);
-    assert!(!setup.finished);
-    setup.next();
-    assert!(setup.finished);
-    assert_eq!(setup.resume_page(), None);
+    let storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
+    workspace.onboarding = Onboarding { stage: Stage::Finished, storage: storage.clone(), domain: "example.org".to_string(), ..Onboarding::default() };
+    workspace.onboarding.begin();
+    assert_eq!(workspace.onboarding, Onboarding { stage: Stage::At(Page::Domain), storage, ..Onboarding::default() }, "the copy of the mail goes on to its drive");
+    assert_eq!((workspace.servers.len(), workspace.domains.len()), (1, 1));
 }
 
 #[test]
@@ -490,7 +455,7 @@ fn nothing_secret_is_in_the_saved_text() {
 fn the_sample_is_a_finished_company_on_documentation_addresses() {
     let workspace = sample();
     assert_eq!(workspace.name, "example.org");
-    assert!(workspace.onboarding.finished);
+    assert!(workspace.onboarding.is_finished());
     assert_eq!(workspace.servers.len(), 1);
     let server = &workspace.servers[0];
     assert!(server.install.finished());
