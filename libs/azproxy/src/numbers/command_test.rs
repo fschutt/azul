@@ -36,7 +36,7 @@ fn the_table_says_not_counted_for_a_day_without_a_server() {
     assert_eq!(lines[32], "servers    web0, web1");
     let mut view = sample(1);
     view.missed.push("web7".to_string());
-    assert!(table(&view).contains("\nno answer  web7\n"));
+    assert!(table(&view).contains("\nnot in it  web7\n"));
 }
 
 #[test]

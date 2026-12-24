@@ -269,12 +269,13 @@ mod commands {
         }
     }
 
-    /// a missed that the site goes on. It is ready at the first look, and the second one asks only b.
+    /// a missed that the site goes on. It is ready at the first look, and the second one asks only b. The command names its version: servers that do
+    /// not agree are not asked for one.
     #[test]
     fn a_site_that_is_paused_on_one_server_is_not_said_to_be_open_when_another_one_is_ready_later() {
         let good = || row(Some(live(4)), 5, &[4]);
         let paused = SiteInfo { paused: Some(1_800_000_000), ..good() };
-        let (status, text, _) = go(BACK, vec![("a", Mood::Takes, paused), ("b", Mood::Slow, good())]);
+        let (status, text, _) = go("deploy --percent 100 --version 4 --site a.test --network main", vec![("a", Mood::Takes, paused), ("b", Mood::Slow, good())]);
         assert_eq!(status, 0, "{text}");
         assert!(text.contains("a.test: the site is paused; when it goes on"), "{text}");
     }
