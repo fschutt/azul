@@ -4378,6 +4378,7 @@ azworkspace-server-change = Change
 azworkspace-server-change-title = Change server
 azworkspace-model-server-programs = azproxy or azci runs on { $name } with its present address. Remove the server from the list and add it again with the new one.
 azworkspace-model-domain-people = { $count } people have an address at { $name }. Remove them first.
+azworkspace-domain-open = Open
 azworkspace-domain-remove = Remove from list
 azworkspace-ask-domain-title = Remove domain?
 azworkspace-ask-domain = { $name } leaves the list. The domain and its DNS records do not change.
