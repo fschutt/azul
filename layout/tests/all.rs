@@ -1290,6 +1290,8 @@ mod a_picture_scaled_down_by_max_width_and_max_height_keeps_its_proportions;
 mod a_padded_full_width_button_fills_its_column_and_no_more;
 #[path = "a_material_is_lit_per_device_pixel.rs"]
 mod a_material_is_lit_per_device_pixel;
+#[path = "a_material_the_gpu_draws_is_never_black.rs"]
+mod a_material_the_gpu_draws_is_never_black;
 #[path = "a_window_is_lit_by_the_app_light.rs"]
 mod a_window_is_lit_by_the_app_light;
 #[path = "a_metal_reflects_the_desktop_and_a_bevel_follows_its_shape.rs"]

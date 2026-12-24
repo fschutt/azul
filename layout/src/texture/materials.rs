@@ -1392,7 +1392,37 @@ fn render_pixels_into(
     if width > 16_384 || height > 16_384 {
         return None;
     }
-    let u = prepare(material, [width, height], dpr, params, scene);
+    let pixels = with_shader(
+        grain,
+        material,
+        [width, height],
+        dpr,
+        params,
+        scene,
+        |shader| shader.render(),
+    );
+    Some(RawImage {
+        pixels: RawImageData::U8(pixels.into()),
+        width: width as usize,
+        height: height as usize,
+        premultiplied_alpha: true,
+        data_format: RawImageFormat::RGBA8,
+        tag: Vec::new().into(),
+    })
+}
+
+/// `f` of the CPU's shader for a surface: every constant one render reads,
+/// from the params and the scene.
+fn with_shader<R>(
+    grain: &shade::GrainCache,
+    material: Material,
+    size: [u32; 2],
+    dpr: f32,
+    params: &MaterialParams,
+    scene: &SurfaceScene,
+    f: impl FnOnce(&shade::Shader<'_>) -> R,
+) -> R {
+    let u = prepare(material, size, dpr, params, scene);
     let tile = match params.source {
         MaterialSource::Tile => colourless_tile(material),
         _ => None,
@@ -1447,14 +1477,7 @@ fn render_pixels_into(
         glow: u.glow,
         rays: (scene.rays.strength > 0.0).then_some((scene.rays, scene.window_offset)),
     };
-    Some(RawImage {
-        pixels: RawImageData::U8(shader.render().into()),
-        width: u.size[0],
-        height: u.size[1],
-        premultiplied_alpha: true,
-        data_format: RawImageFormat::RGBA8,
-        tag: Vec::new().into(),
-    })
+    f(&shader)
 }
 
 /// A hash of everything a render depends on.
@@ -1705,22 +1728,16 @@ impl MaterialRenderer {
         self.inner.gpu.shader_compiles(gl_ptr)
     }
 
-    /// `material` drawn by the GPU of `gl_ptr` for a `width` x `height`
-    /// device-px rect, as a GL texture image; `None` when this context cannot
-    /// (the caller draws on the CPU).
-    fn render_gl(
-        &self,
-        gl_ptr: &GlContextPtr,
-        material: Material,
-        width: u32,
-        height: u32,
-        dpr: f32,
-        params: &MaterialParams,
-        scene: &SurfaceScene,
-    ) -> Option<ImageRef> {
-        let frame = self.inner.gpu.render(gl_ptr, material, width, height, dpr, params, scene)?;
-        self.inner.shared.count_render();
-        Some(frame)
+    /// `surface` drawn by the GPU of `gl_ptr`, as a GL texture image - or why
+    /// it is not: then the CPU draws it.
+    fn render_gl(&self, gl_ptr: &GlContextPtr, surface: gpu::Surface<'_>) -> gpu::MaterialDraw {
+        let shared = &self.inner.shared;
+        let answer = self.inner.gpu.render(gl_ptr, &shared.grain, surface);
+        match &answer {
+            gpu::MaterialDraw::Frame(_) => shared.count_render(),
+            gpu::MaterialDraw::NotHere(_) | gpu::MaterialDraw::Failed(_) => {}
+        }
+        answer
     }
 }
 
@@ -2057,10 +2074,17 @@ extern "C" fn render_material_callback(mut data: RefAny, info: RenderImageCallba
     let scene = scene_from_extras(renderer.desktop(), material, extras, &params, logical, dpr);
     if scene.rays.strength <= 0.0 {
         if let Some(gl) = info.get_gl_context().as_ref() {
-            if let Some(frame) =
-                renderer.render_gl(gl, material, size.width, size.height, dpr, &params, &scene)
-            {
-                return frame;
+            let surface = gpu::Surface {
+                material,
+                size: [size.width, size.height],
+                dpr,
+                params: &params,
+                scene: &scene,
+            };
+            match renderer.render_gl(gl, surface) {
+                gpu::MaterialDraw::Frame(frame) => return frame,
+                // The same surface, drawn by the CPU below.
+                gpu::MaterialDraw::NotHere(_) | gpu::MaterialDraw::Failed(_) => {}
             }
         }
     }

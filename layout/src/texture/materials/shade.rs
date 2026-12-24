@@ -317,7 +317,9 @@ pub(crate) fn smith_g(nl: f32, nv: f32, a: f32) -> f32 {
 
 /// Schlick's Fresnel: `f0` at normal incidence, white at grazing.
 pub(crate) fn schlick(f0: [f32; 3], c: f32) -> [f32; 3] {
-    let k = (1.0 - c).powf(5.0);
+    // (The dot of two unit vectors may come out a hair over 1. The GPU's `pow`
+    // of a negative number is no number, and draws black.)
+    let k = (1.0 - c).max(0.0).powf(5.0);
     f0.map(|f| f + (1.0 - f) * k)
 }
 
@@ -364,6 +366,44 @@ pub(crate) fn sd_round(p: [f32; 2], half: [f32; 2], r: [f32; 4]) -> f32 {
 pub(crate) fn smin(a: f32, b: f32, k: f32) -> f32 {
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * k * 0.25
+}
+
+/// The grain under some pixels of a frame ([`Shader::grain_under`]).
+enum GrainUnder {
+    /// A smooth surface has none.
+    Smooth,
+    /// The tiles the pixels touch, row by row.
+    Tiles {
+        tiles: Vec<Arc<Vec<Grain>>>,
+        /// The first column and row, tile units in window device px.
+        first: [i32; 2],
+        columns: usize,
+        /// The frame's top-left in the window, device px.
+        origin_px: [i32; 2],
+    },
+}
+
+impl GrainUnder {
+    /// The grain of pixel (`x`, `y`) of the frame.
+    fn at(&self, x: usize, y: usize) -> Grain {
+        match self {
+            Self::Smooth => Grain::SMOOTH,
+            Self::Tiles {
+                tiles,
+                first,
+                columns,
+                origin_px,
+            } => {
+                let t = TILE as i32;
+                let wx = origin_px[0] + x as i32;
+                let wy = origin_px[1] + y as i32;
+                let cx = (wx.div_euclid(t) - first[0]) as usize;
+                let cy = (wy.div_euclid(t) - first[1]) as usize;
+                let (ix, iy) = (wx.rem_euclid(t) as usize, wy.rem_euclid(t) as usize);
+                tiles[cy * columns + cx][iy * TILE + ix]
+            }
+        }
+    }
 }
 
 /// A material lit for one surface: every per-render constant the shader
@@ -606,6 +646,39 @@ impl Shader<'_> {
         out
     }
 
+    /// The grain of every tile the pixels `at` .. `at + size` of the frame
+    /// touch, in window device px.
+    fn grain_under(&self, at: [usize; 2], size: [usize; 2]) -> GrainUnder {
+        if self.spec.source == MaterialSource::Smooth || size.contains(&0) {
+            return GrainUnder::Smooth;
+        }
+        let t = TILE as i32;
+        let tiles = |axis: usize| {
+            let first = self.origin_px[axis] + at[axis] as i32;
+            (
+                first.div_euclid(t),
+                (first + size[axis] as i32 - 1).div_euclid(t) + 1,
+            )
+        };
+        let (tx, ty) = (tiles(0), tiles(1));
+        GrainUnder::Tiles {
+            tiles: grain_tiles(self.grain, &self.spec, tx, ty),
+            first: [tx.0, ty.0],
+            columns: (tx.1 - tx.0) as usize,
+            origin_px: self.origin_px,
+        }
+    }
+
+    /// The pixels `at` .. `at + size` of the frame, row by row, RGBA8
+    /// premultiplied: the ones [`Self::render`] draws there.
+    pub(crate) fn block(&self, at: [usize; 2], size: [usize; 2]) -> Vec<u8> {
+        let grain = self.grain_under(at, size);
+        (at[1]..at[1] + size[1])
+            .flat_map(|y| (at[0]..at[0] + size[0]).map(move |x| (x, y)))
+            .flat_map(|(x, y)| self.pixel(x, y, grain.at(x, y)))
+            .collect()
+    }
+
     /// Every pixel of the frame, RGBA8 premultiplied, on several cores for a
     /// large frame.
     pub(crate) fn render(&self) -> Vec<u8> {
@@ -614,32 +687,12 @@ impl Shader<'_> {
         if out.is_empty() {
             return out;
         }
-        // The grain of every tile the frame touches, in window device px.
-        let smooth = self.spec.source == MaterialSource::Smooth;
-        let t = TILE as i32;
-        let tx = (self.origin_px[0].div_euclid(t), (self.origin_px[0] + w as i32 - 1).div_euclid(t) + 1);
-        let ty = (self.origin_px[1].div_euclid(t), (self.origin_px[1] + h as i32 - 1).div_euclid(t) + 1);
-        let tiles = if smooth {
-            Vec::new()
-        } else {
-            grain_tiles(self.grain, &self.spec, tx, ty)
-        };
-        let columns = (tx.1 - tx.0) as usize;
-        let grain_at = |x: usize, y: usize| -> Grain {
-            if smooth {
-                return Grain::SMOOTH;
-            }
-            let wx = self.origin_px[0] + x as i32;
-            let wy = self.origin_px[1] + y as i32;
-            let (cx, cy) = ((wx.div_euclid(t) - tx.0) as usize, (wy.div_euclid(t) - ty.0) as usize);
-            let (ix, iy) = (wx.rem_euclid(t) as usize, wy.rem_euclid(t) as usize);
-            tiles[cy * columns + cx][iy * TILE + ix]
-        };
+        let grain = self.grain_under([0, 0], self.size);
         let rows = |first: usize, chunk: &mut [u8]| {
             for (row, line) in chunk.chunks_exact_mut(w * 4).enumerate() {
                 let y = first + row;
                 for x in 0..w {
-                    let px = self.pixel(x, y, grain_at(x, y));
+                    let px = self.pixel(x, y, grain.at(x, y));
                     line[x * 4..x * 4 + 4].copy_from_slice(&px);
                 }
             }
