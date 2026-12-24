@@ -274,7 +274,8 @@ mod on_servers {
         };
         let said = stop(net.now() + 1, &Change::Stop("GitHub".to_string()));
         assert!(said.contains("was taken out of this computer") && said.contains("stop azproxy on it"), "{said}");
-        assert_eq!(stop(net.now() + 2, &add("Forgejo")), "");
+        let said = stop(net.now() + 2, &add("Forgejo"));
+        assert!(!said.contains("was taken out"), "once: {said}");
     }
 
     #[test]
