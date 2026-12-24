@@ -32,32 +32,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::own_sources::Mount;
+
 /// The hidden words: the program that builds the walls, and the one that asks for a step.
 pub const WORD: &str = "__box";
 pub const STEP: &str = "__box-step";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum How {
-    Write,
-    Read,
-    /// It is read, and what is written over it goes to `upper`.
-    Over,
-}
-
-/// One mount of the box.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Mount {
-    /// A path of the machine that no job has a hand in, without a link.
-    pub from: PathBuf,
-    /// What lies below it, where a job may have been: no part of it may be a link.
-    #[serde(default)]
-    pub below: PathBuf,
-    pub to: String,
-    pub how: How,
-    /// For [`How::Over`]: a folder with `up` and `work`.
-    #[serde(default)]
-    pub upper: PathBuf,
-}
 
 /// What the box is made of.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -100,7 +79,7 @@ pub struct Step {
 #[path = "own_jail_linux.rs"]
 mod walls;
 #[cfg(target_os = "linux")]
-pub use walls::{end_all, enter, has_no_namespaces, is_bound, serve, step, try_it};
+pub use walls::{end_all, enter, folder_below, has_no_namespaces, home_of_the_system, is_bound, opened, second_name, serve, step, try_it};
 
 /// No other system has these walls, and [`crate::own_box::possible`] refuses native jobs there.
 #[cfg(not(target_os = "linux"))]
@@ -122,6 +101,21 @@ mod nowhere {
     pub fn end_all(_: &std::path::Path) -> Result<Left, String> {
         Err(NO.to_string())
     }
+    pub fn opened(path: &std::path::Path) -> Result<std::fs::File, String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_symlink() => Err(format!("{}: a link", path.display())),
+            _ => std::fs::File::open(path).map_err(|e| crate::fsio::io_error(path, &e)),
+        }
+    }
+    pub fn second_name(_: &std::fs::File, _: &std::path::Path) -> Result<(), String> {
+        Err(NO.to_string())
+    }
+    pub fn folder_below(_: &std::path::Path, _: &std::path::Path) -> Result<(), String> {
+        Err(NO.to_string())
+    }
+    pub fn home_of_the_system() -> Option<std::path::PathBuf> {
+        None
+    }
     pub fn is_bound(_: u64) -> bool {
         false
     }
@@ -130,4 +124,4 @@ mod nowhere {
     }
 }
 #[cfg(not(target_os = "linux"))]
-pub use nowhere::{end_all, enter, has_no_namespaces, is_bound, serve, step, try_it};
+pub use nowhere::{end_all, enter, folder_below, has_no_namespaces, home_of_the_system, is_bound, opened, second_name, serve, step, try_it};

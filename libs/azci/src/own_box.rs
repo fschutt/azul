@@ -5,7 +5,7 @@
 //! root, no program gets new ones, the filter of system calls is a list of what is open (`own_filter.rs`), and memory, processes, time, disk and log
 //! have limits in a cgroup of the user's systemd. In it are the checkout (always at the same path, the one GitHub has, so that a fresh copy of a
 //! commit takes its compiles from the cache), the compile cache, a cargo folder of the repository and the toolchains of rustup, which it may write
-//! over and never into. It has no network: one address inside leads through a socket to the door of azci (`door.rs`). `sudo` inside runs
+//! over and never into; `own_sources.rs` has all kinds of folders that a box shows, and what none shows. It has no network: one address inside leads through a socket to the door of azci (`door.rs`). `sudo` inside runs
 //! what follows it, so `sudo apt-get install` installs into the box and changes nothing outside.
 //!
 //! The image is the base system that Ubuntu signs (pinned here by its digest) with the programs that GitHub's image has too, made anew each
@@ -16,7 +16,7 @@
 //! A machine that cannot make such a box runs no native job: [`possible`] says why.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -27,8 +27,9 @@ use std::{
 use crate::{
     apt_index, fsio,
     own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
-    own_jail::{self, How, Mount, Plan, Request},
+    own_jail::{self, Plan, Request},
     own_limits::{self, Limits},
+    own_sources::{self, How, Mount, Private, Rustup, Shared, Source, Sources, Whose},
     private,
     system::{self, Ended},
 };
@@ -153,6 +154,8 @@ pub struct Sealed {
     node: bool,
     limits: Limits,
     began: Instant,
+    /// The repositories in the checkout of the person that git does not know, as they were before the job.
+    repositories: BTreeMap<PathBuf, crate::own_lane::Settings>,
     watch: std::cell::RefCell<own_limits::Watch>,
     _room: own_limits::Room,
 }
@@ -203,7 +206,7 @@ impl Step {
 
 impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
-    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, door: Option<(&Path, &str)>) -> Result<Raised, String> {
+    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
         let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
         let upper = made(own.join("box"))?;
         for part in ["up", "work", "root", "up/etc"] {
@@ -215,11 +218,18 @@ impl Raised {
             fs::write(&path, text).map_err(|e| fsio::io_error(&path, &e))?;
         }
         open_to_read(&[upper.join("up"), upper.join("up/etc")])?;
-        mounts.push(Mount { from: own.join("programs"), below: PathBuf::new(), to: PROGRAMS.to_string(), how: How::Read, upper: PathBuf::new() });
-        for (number, one) in mounts.iter_mut().filter(|one| one.how == How::Over).enumerate() {
-            one.upper = made(own.join(format!("over-{number}")))?;
-            for part in ["up", "work"] {
-                made(one.upper.join(part))?;
+        mounts.push(Mount::own(own, "programs", PROGRAMS, How::Read)?);
+        for (at, one) in mounts.iter_mut().enumerate() {
+            match one.how() {
+                How::Write | How::Read => {}
+                How::Over => {
+                    let layer = made(own.join(format!("over-{at}")))?;
+                    for part in ["up", "work"] {
+                        made(layer.join(part))?;
+                    }
+                    one.set_layer(layer);
+                }
+                How::Covered(number) => one.set_layer(own.join(own_sources::cover_folder(number))),
             }
         }
         let sockets = made(run_folder().join("azci-box"))?;
@@ -436,12 +446,13 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
         let _held = fsio::lock_file(&own.with_extension("lock"))?.ok_or("the layer is being made")?;
         let made = (|| {
             private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
-            own_programs(&own.join("programs"), None)?;
+            own_programs(&own.join("programs"), None).map_err(|why| why.to_string())?;
             let seen = own.join("seen");
             private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
             let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
-            let mounts = vec![Mount { from: canonical(&seen)?, below: PathBuf::new(), to: SEEN.to_string(), how: How::Write, upper: PathBuf::new() }];
-            let mut raised = Raised::up(&name, &canonical(&own)?, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string())))?;
+            let own = canonical(&own)?;
+            let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
+            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
             let log = own.join("made.txt");
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
@@ -698,17 +709,25 @@ fi
 exec "$@"
 "#;
 
+/// Makes `to` a copy of the open file.
+fn copied(mut from: &fs::File, to: &Path) -> Result<(), String> {
+    let mut file = private::create_new(to).map_err(|e| fsio::io_error(to, &e))?;
+    std::io::copy(&mut from, &mut file).and_then(|_| file.set_permissions(from.metadata()?.permissions())).map_err(|e| fsio::io_error(to, &e))
+}
+
 /// Puts this program, its libraries, the script that starts it (`rustc`: the wrapper of the compile cache), `sudo`, and in `rust` the programs
-/// of rustup into `folder`, which the box only reads.
-fn own_programs(folder: &Path, rustup: Option<&Path>) -> Result<(), String> {
+/// of rustup into `folder`, which the box only reads. Each file is opened once, without following a link, and what was opened is what the box gets.
+fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
+    // a second name of the running program can be left there: a copy over it would empty the program itself
+    crate::own_lane::remove_tree(folder)?;
     private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let libraries = libraries_in(&fs::read_to_string("/proc/self/maps").unwrap_or_default());
     let loader = libraries.iter().filter_map(|path| path.file_name()?.to_str()).find(|name| name.starts_with("ld-linux")).map(str::to_string);
     for (from, name) in libraries.iter().filter_map(|path| Some((path.clone(), path.file_name()?.to_owned()))).chain([(exe, "azci".into())]) {
-        let to = folder.join(&name);
-        if fs::hard_link(&from, &to).is_err() {
-            fs::copy(&from, &to).map_err(|e| fsio::io_error(&from, &e))?;
+        let (to, from) = (folder.join(&name), own_sources::program_of(&from)?);
+        if fs::symlink_metadata(&to).is_err() && own_jail::second_name(&from, &to).is_err() {
+            copied(&from, &to)?;
         }
     }
     // in Perl, which each Ubuntu has: cargo hands rustc variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen
@@ -716,9 +735,7 @@ fn own_programs(folder: &Path, rustup: Option<&Path>) -> Result<(), String> {
     if let Some(rustup) = rustup {
         let bin = folder.join("rust");
         private::make_folder(&bin).map_err(|e| fsio::io_error(&bin, &e))?;
-        if fs::hard_link(rustup, bin.join("rustup")).is_err() {
-            fs::copy(rustup, bin.join("rustup")).map_err(|e| fsio::io_error(rustup, &e))?;
-        }
+        copied(rustup, &bin.join("rustup"))?;
         #[cfg(unix)]
         for name in ["cargo", "rustc", "rustdoc", "rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver"] {
             let _ = std::os::unix::fs::symlink("rustup", bin.join(name));
@@ -740,6 +757,21 @@ impl Sealed {
     /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
+        // what the job may not see is said before anything is made for it
+        let guarded = Private::of(outside.store);
+        for part in [outside.store.to_path_buf(), outside.store.join(FOLDER)].iter().filter(|part| fs::symlink_metadata(part).is_ok()) {
+            guarded.store(part)?;
+        }
+        let (files, whose) = match outside.persons {
+            Some(_) => (outside.files.to_path_buf(), Whose::Persons),
+            None => (canonical(outside.files)?, Whose::Azci),
+        };
+        guarded.checkout(&files, whose)?;
+        let home = |name: &str, below: &str| std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::home_folder().map(|home| home.join(below)));
+        let theirs = match (home("RUSTUP_HOME", ".rustup"), home("CARGO_HOME", ".cargo")) {
+            (Some(rustup), Some(cargo)) => guarded.rustup(&rustup, &cargo)?,
+            _ => None,
+        };
         let folder = outside.store.join(FOLDER);
         let runs = folder.join("run");
         private::make_folder(&runs).map_err(|e| fsio::io_error(&runs, &e))?;
@@ -756,48 +788,50 @@ impl Sealed {
         let seen = outside.job.join("seen");
         private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
         let checkout = checkout_of(outside.repo);
-        let home = |name: &str, below: &str| std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::home_folder().map(|home| home.join(below)));
-        let theirs = home("RUSTUP_HOME", ".rustup").filter(|folder| folder.is_dir()).zip(home("CARGO_HOME", ".cargo").map(|folder| folder.join("bin/rustup")).filter(|file| file.is_file()));
-        let (rustup, proxy) = theirs.map_or((None, None), |(folder, file)| (Some(folder), Some(file)));
-        // a machine without Rust: the box gets a rustup, and what it fetches stays with the cargo folder of the repository
-        let brings = proxy.is_none();
-        let proxy = match proxy {
-            Some(file) => file,
-            None => bring_rustup(&folder)?,
-        };
         private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
         let own = canonical(&own)?;
-        own_programs(&own.join("programs"), Some(&proxy))?;
+        // a machine without Rust: the box gets a rustup, and what it fetches stays with the cargo folder of the repository
+        let brought = if theirs.is_none() { Some(own_sources::program_of(&canonical(&bring_rustup(&folder)?)?)?) } else { None };
+        own_programs(&own.join("programs"), theirs.as_ref().map(|theirs| &theirs.program).or(brought.as_ref()))?;
         // what cargo of this repository fetched, from job to job: jobs write there, azci never does. Its settings and programs go with the box
         let cargo = folder.join("cargo").join(outside.repo.replace('/', "--"));
         let most_cache = crate::own_lane::most_cache_mb(outside.store).saturating_mul(2);
         in_bounds(outside.store, &name, &[(cargo.clone(), MOST_CARGO_MB), (outside.cache.clone(), most_cache)], say)?;
         // git: a folder of cargo
-        for name in ["registry", "git"] {
-            private::make_folder(&cargo.join(name)).map_err(|e| fsio::io_error(&cargo, &e))?;
+        for shared in [Shared::Registry, Shared::Git] {
+            private::make_folder(&cargo.join(shared.folder())).map_err(|e| fsio::io_error(&cargo, &e))?;
         }
-        if brings {
-            let toolchains = cargo.join("rustup");
-            private::make_folder(&toolchains).map_err(|e| fsio::io_error(&toolchains, &e))?;
-            // jobs write in this folder: a name that is taken stays as it is, also when a job put a link there that leads out of the folder
-            let settings = toolchains.join("settings.toml");
-            match private::create_new(&settings).and_then(|mut file| file.write_all(b"version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"minimal\"\n")) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(fsio::io_error(&settings, &e).into()),
-                _ => {}
+        match &theirs {
+            Some(Rustup { settings, .. }) => {
+                let rustup = own.join("rustup");
+                private::make_folder(&rustup).and_then(|()| private::write(&rustup.join("settings.toml"), settings)).map_err(|e| fsio::io_error(&rustup, &e))?;
+            }
+            None => {
+                let toolchains = cargo.join(Shared::Rustup.folder());
+                private::make_folder(&toolchains).map_err(|e| fsio::io_error(&toolchains, &e))?;
+                // jobs write in this folder: a name that is taken stays as it is, also when a job put a link there that leads out of the folder
+                let settings = toolchains.join("settings.toml");
+                match private::create_new(&settings).and_then(|mut file| file.write_all(b"version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"minimal\"\n")) {
+                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(fsio::io_error(&settings, &e).into()),
+                    _ => {}
+                }
             }
         }
-        let mut mounts: Vec<(PathBuf, String, &str)> = vec![
-            (outside.files.to_path_buf(), checkout.clone(), "rw"),
-            (outside.temporary.to_path_buf(), TEMPORARY.to_string(), "rw"),
-            (seen.clone(), SEEN.to_string(), "rw"),
-            (own.join("programs/sudo"), "/usr/bin/sudo".to_string(), "ro"),
-            (own.join("programs/sudo"), "/usr/local/bin/sudo".to_string(), "ro"),
-            (cargo.join("registry"), format!("{HOME}/.cargo/registry"), if outside.keeps { "rw" } else { "O" }),
-            (cargo.join("git"), format!("{HOME}/.cargo/git"), if outside.keeps { "rw" } else { "O" }),
+        // what the jobs of the default branch leave for the next ones, and the others only read
+        let kept = if outside.keeps { How::Write } else { How::Over };
+        let mut mounts: Vec<(Source, String, How)> = vec![
+            (Source::Checkout(PathBuf::new()), checkout.clone(), How::Write),
+            (Source::Temporary, TEMPORARY.to_string(), How::Write),
+            (Source::Seen, SEEN.to_string(), How::Write),
+            (Source::Own("programs/sudo"), "/usr/bin/sudo".to_string(), How::Read),
+            (Source::Own("programs/sudo"), "/usr/local/bin/sudo".to_string(), How::Read),
+            (Source::Cargo(Shared::Registry), format!("{HOME}/.cargo/registry"), kept),
+            (Source::Cargo(Shared::Git), format!("{HOME}/.cargo/git"), kept),
         ];
-        // a place reads the objects of the clone, and a worktree the repository it belongs to: by their full paths, and never written
+        // a place reads the objects of the clone: by their full path, and never written
         let own_repository = outside.files.join(".git");
-        mounts.extend(repository_of(outside.files, outside.persons.unwrap_or(&own_repository)).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
+        mounts.extend(objects_of(outside.persons.unwrap_or(&own_repository)).into_iter().map(|path| (Source::Objects(path.clone()), path.display().to_string(), How::Read)));
+        let mut repositories = BTreeMap::new();
         if let Some(repository) = outside.persons {
             let submodules = crate::own_lane::submodules(outside.files).map_err(|why| NoBox::Made(format!("{}: its submodules are not known: {why}", outside.files.display())))?;
             let worktrees = crate::own_lane::worktrees(repository, outside.files);
@@ -810,42 +844,41 @@ impl Sealed {
                 if fs::symlink_metadata(&folder).is_ok_and(|meta| !meta.is_dir()) {
                     return Err(NoBox::Made(format!("{}: a submodule belongs there, and it is no folder", folder.display())));
                 }
-                fs::create_dir_all(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
-                mounts.push((folder, format!("{checkout}/{}", at.display()), if absent { "ro" } else { "rw" }));
+                own_jail::folder_below(outside.files, &at)?;
+                mounts.push((Source::Checkout(at.clone()), format!("{checkout}/{}", at.display()), if absent { How::Read } else { How::Write }));
             }
-            mounts.push((own_repository, format!("{checkout}/.git"), "ro"));
-            mounts.extend(worktrees.iter().map(|at| (outside.files.join(at).join(".git"), format!("{checkout}/{}/.git", at.display()), "ro")));
-            // the settings of the repository can hold a login: the box gets some that say how it is stored and nothing else
-            for (number, at) in std::iter::once(PathBuf::new()).chain(submodules.into_iter().filter(|(_, there)| *there).map(|(path, _)| path)).enumerate() {
-                let files = outside.files.join(&at);
-                let config = own.join(format!("{number}.gitconfig"));
-                private::write(&config, crate::own_lane::plain_settings(&files)).map_err(|e| fsio::io_error(&config, &e))?;
-                let common = if number == 0 { Some(repository.to_path_buf()) } else { crate::own_lane::common_folder(&files) }.ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
-                let inside = common.strip_prefix(outside.files).map_or_else(|_| common.display().to_string(), |below| format!("{checkout}/{}", below.display()));
-                if number > 0 {
-                    mounts.push((files.join(".git"), format!("{checkout}/{}/.git", at.display()), "ro"));
+            // looked at now, after the job has waited: the settings of a repository can hold a login, and in the box they say how it is stored and nothing else
+            repositories = crate::own_lane::strangers(outside.files).map_err(String::from)?;
+            let mut there = BTreeSet::new();
+            for (number, one) in crate::own_lane::shown(outside.files, repository, &submodules, &repositories, say)?.into_iter().enumerate() {
+                let cover = own.join(own_sources::cover_folder(number));
+                private::make_folder(&cover).map_err(|e| fsio::io_error(&cover, &e))?;
+                for (path, text) in &one.covers {
+                    let file = cover.join(path);
+                    file.parent().map_or(Ok(()), private::make_folder).and_then(|()| private::write(&file, text)).map_err(|e| fsio::io_error(&file, &e))?;
                 }
-                mounts.push((config, format!("{inside}/config"), "ro"));
+                if let Ok(below) = one.folder.strip_prefix(outside.files) {
+                    mounts.push((Source::Checkout(below.to_path_buf()), format!("{checkout}/{}", below.display()), How::Covered(number)));
+                    there.insert(below.to_path_buf());
+                }
+                // a worktree, or files whose repository lies elsewhere: git looks for it by its full path
+                if one.folder == *repository && !own_repository.is_dir() {
+                    mounts.push((Source::Repository(repository.to_path_buf()), repository.display().to_string(), How::Covered(number)));
+                }
             }
+            // the `.git` of each checkout stays what it is: a file that says where the repository lies, or a folder that is not among those above
+            let checkouts = std::iter::once(PathBuf::new()).chain(submodules.into_iter().filter(|(_, there)| *there).map(|(at, _)| at)).chain(worktrees);
+            mounts.extend(checkouts.map(|at| at.join(".git")).filter(|at| !there.contains(at)).map(|at| (Source::Checkout(at.clone()), format!("{checkout}/{}", at.display()), How::Read)));
         }
-        mounts.extend(rustup.map(|folder| (folder, format!("{HOME}/.rustup"), "O")));
-        if brings {
-            mounts.push((cargo.join("rustup"), format!("{HOME}/.rustup"), if outside.keeps { "rw" } else { "O" }));
+        match &theirs {
+            Some(Rustup { toolchains, .. }) => mounts.extend([(Source::Own("rustup"), format!("{HOME}/.rustup"), How::Over), (Source::Toolchains(toolchains.clone()), format!("{HOME}/.rustup/toolchains"), How::Over)]),
+            None => mounts.push((Source::Cargo(Shared::Rustup), format!("{HOME}/.rustup"), kept)),
         }
-        mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
-        mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
+        mounts.extend(needs.node.clone().map(|folder| (Source::Node(folder), NODE.to_string(), How::Read)));
+        mounts.push((Source::Cache, CACHE.to_string(), kept));
         let limits = outside.limits;
-        // the folder of a person was looked at without a link in its path: one that is there now has come since, and opening it fails
-        let files = if outside.persons.is_some() { outside.files.to_path_buf() } else { canonical(outside.files)? };
-        let mounts = mounts.into_iter().map(|(from, to, how)| {
-            let how = match how { "rw" => How::Write, "ro" => How::Read, _ => How::Over };
-            // below the checkout an earlier job can have left links: that part of the path is not followed here
-            let (from, below) = match from.strip_prefix(outside.files) {
-                Ok(below) => (files.clone(), below.to_path_buf()),
-                Err(_) => (canonical(&from)?, PathBuf::new()),
-            };
-            Ok(Mount { from, below, to, how, upper: PathBuf::new() })
-        }).collect::<Result<Vec<Mount>, String>>()?;
+        let sources = Sources { private: &guarded, files: &files, whose, own: &own, seen: &seen, temporary: outside.temporary, cargo: &cargo, cache: &outside.cache };
+        let mounts = mounts.iter().map(|(source, to, how)| sources.mount(source, to, *how)).collect::<Result<Vec<Mount>, NoBox>>()?;
         // what is there before the job writes
         let shared = if outside.keeps { vec![cargo, outside.cache.clone()] } else { Vec::new() };
         let begun = own_limits::taken(&shared, u64::MAX)?;
@@ -858,13 +891,18 @@ impl Sealed {
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
-        let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), watch, _room: room };
+        let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), repositories, watch, _room: room };
         made.raised.rest().map_err(NoBox::Lost)?;
         say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
         let writes = own_limits::Writes { own, ..writes };
         Ok(made.with(writes, names, Path::new(&checkout).join(outside.below).display().to_string()))
+    }
+
+    /// The repositories in the checkout of the person that git does not know, as they were before the job.
+    pub fn repositories(&self) -> &BTreeMap<PathBuf, crate::own_lane::Settings> {
+        &self.repositories
     }
 
     fn with(mut self, writes: own_limits::Writes, names: Vec<(String, String)>, begin: String) -> Sealed {
@@ -942,14 +980,11 @@ impl Drop for Sealed {
     }
 }
 
-/// What git needs besides the files of the job: the objects that a place takes from the clone, or the repository of a linked worktree.
-/// `common`: the folder of the repository, as it was found when the checkout was let in.
-fn repository_of(files: &Path, common: &Path) -> Vec<PathBuf> {
+/// The objects that the repository `common` takes from another one, as a place does from the clone.
+fn objects_of(common: &Path) -> Vec<PathBuf> {
     let list = fsio::read_text_capped(&common.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
     // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
-    let objects = list.lines().map(PathBuf::from).filter(|path| path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file());
-    let beside = (!files.join(".git").is_dir()).then(|| common.to_path_buf());
-    beside.into_iter().chain(objects).filter(|path| path.is_absolute() && path.is_dir()).collect()
+    list.lines().map(PathBuf::from).filter(|path| path.is_absolute() && path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file()).collect()
 }
 
 /// The variables of this machine that say nothing in a box.
@@ -977,6 +1012,8 @@ fn translated(variables: &[(String, String)], names: &[(String, String)], node: 
         ("PATH", format!("{node}{PROGRAMS}/rust:{HOME}/.local/bin:{HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")),
         ("CARGO_HOME", format!("{HOME}/.cargo")),
         ("RUSTUP_HOME", format!("{HOME}/.rustup")),
+        // its toolchains are a mount of their own, and rustup moves what it has fetched there
+        ("RUSTUP_PERMIT_COPY_RENAME", "1".to_string()),
         ("AZCI_HOME", format!("{SEEN}/home")),
         ("AZCI_CACHE_DIR", CACHE.to_string()),
     ];

@@ -457,6 +457,51 @@ fn a_folder_of_any_depth_goes_and_a_link_in_it_is_not_followed() {
 }
 
 #[test]
+fn a_command_reads_the_folders_of_repositories_and_no_login_in_them() {
+    let base = folder("shown");
+    let repo = repository(&base);
+    let common = repo.join(".git");
+    let look = || {
+        let mut said = Vec::new();
+        let all = shown(&repo, &common, &submodules(&repo).unwrap(), &strangers(&repo).unwrap(), &mut |text| said.push(text.to_string())).unwrap();
+        (all.into_iter().map(|one| (one.folder, one.covers.into_iter().collect::<Vec<_>>())).collect::<Vec<_>>(), said)
+    };
+    let names = |covers: &[(PathBuf, String)]| covers.iter().map(|(path, _)| path.display().to_string()).collect::<Vec<_>>();
+    let header = "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==\n";
+    let write = |path: PathBuf, text: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+    };
+    // its own settings are plain in every case, and a repository without a login stays as it is
+    in_git(&repo, &["remote", "set-url", "origin", "https://word@github.com/a/b"]);
+    fs::create_dir_all(repo.join("plain")).unwrap();
+    in_git(&repo.join("plain"), &["init", "-q"]);
+    write(common.join("modules/kept/config"), "[core]\n\tbare = false\n");
+    let (all, said) = look();
+    assert_eq!((all.len(), &all[0].0, names(&all[0].1), said.len()), (1, &common, vec!["config".to_string()], 0));
+    assert!(!all[0].1[0].1.contains("word"), "{}", all[0].1[0].1);
+    // an older submodule, one with the name of a folder of a repository, one of a worktree, and a file that the settings read
+    for name in ["config.worktree", "modules/a/old/config", "modules/logs/config", "worktrees/x/config.worktree", "worktrees/x/modules/s/config"] {
+        write(common.join(name), header);
+    }
+    write(common.join("worktrees/x/HEAD"), "ref: refs/heads/x\n");
+    write(common.join("token.inc"), header);
+    in_git(&repo, &["config", "include.path", "token.inc"]);
+    fs::create_dir_all(repo.join("with")).unwrap();
+    in_git(&repo.join("with"), &["init", "-q"]);
+    in_git(&repo.join("with"), &["remote", "add", "origin", "https://me:word@github.com/a/b"]);
+    in_git(&repo, &["init", "-q", "--bare", "elsewhere"]);
+    write(repo.join("elsewhere/config"), header);
+    let (all, said) = look();
+    assert_eq!(all.iter().map(|(folder, _)| folder.clone()).collect::<Vec<_>>(), [common.clone(), repo.join("elsewhere"), repo.join("with/.git")]);
+    assert_eq!(names(&all[0].1), ["config", "config.worktree", "modules/a/old/config", "modules/logs/config", "token.inc", "worktrees/x/config.worktree", "worktrees/x/modules/s/config"]);
+    assert_eq!((names(&all[1].1), names(&all[2].1), said.len()), (vec!["config".to_string()], vec!["config".to_string()], 7));
+    for (path, text) in all.iter().flat_map(|(_, covers)| covers) {
+        assert!(!crate::own_sources::holds_a_login(text) && crate::own_sources::included(text).is_empty(), "{path:?}: {text}");
+    }
+}
+
+#[test]
 fn a_repository_that_a_job_can_have_made_runs_nothing() {
     let base = folder("planted");
     let repo = repository(&base);

@@ -21,6 +21,8 @@ fn ends() -> Vec<BoxEnd> {
         BoxEnd::Cancelled,
         BoxEnd::NotStarted(NotStarted::Refused(Refused::Root)),
         BoxEnd::NotStarted(NotStarted::NoBox(NoBox::Cgroups)),
+        BoxEnd::NotStarted(NotStarted::NoBox(NoBox::StoreInCheckout { store: "/p/store".into(), top: "/p".into() })),
+        BoxEnd::NotStarted(NotStarted::NoBox(NoBox::NotShown { path: "/home/me".into(), why: Hidden::Home })),
         BoxEnd::NotStarted(NotStarted::NoProgram { program: "bash".to_string(), why: "none".to_string() }),
         BoxEnd::NotStarted(NotStarted::NotAsked("x".to_string())),
         BoxEnd::NotStarted(NotStarted::NotReady("the programs are not there".to_string())),

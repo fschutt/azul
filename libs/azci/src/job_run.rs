@@ -1095,10 +1095,15 @@ static STEP_PREFIXES: [&str; 5] = ["LC_", "GITHUB_", "RUNNER_", "AZCI_", "XDG_"]
 /// The variable of this machine that lists more names (separated by commas) that reach the steps, also a name that looks like a secret.
 pub static KEEP_VARIABLE: &str = "AZCI_STEP_KEEP";
 
+/// Whether this machine says by its name that a variable reaches the steps ([`KEEP_VARIABLE`], in `keep`).
+fn is_kept(name: &str, keep: Option<&str>) -> bool {
+    keep.is_some_and(|list| list.split(',').map(str::trim).any(|kept| !kept.is_empty() && kept.eq_ignore_ascii_case(name)))
+}
+
 /// Whether a variable reaches a step of the native lane: a name of the list or one that this machine keeps ([`KEEP_VARIABLE`], in `keep`),
 /// and a name of the list only when it looks like no secret ([`withheld`]).
 pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
-    if keep.is_some_and(|list| list.split(',').map(str::trim).any(|kept| !kept.is_empty() && kept.eq_ignore_ascii_case(name))) {
+    if is_kept(name, keep) {
         return true;
     }
     let upper = name.to_ascii_uppercase();
@@ -1123,7 +1128,8 @@ fn names_this_program(value: &str, own: Option<&Path>) -> bool {
 /// machine keeps, and RUSTC_WRAPPER when it names `own`), and the names that were left out.
 pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, own: Option<&Path>) -> (Vec<(String, String)>, Vec<String>) {
     let (kept, left): (Vec<_>, Vec<_>) =
-        vars.into_iter().partition(|(name, value)| step_gets(name, keep) || (name == WRAPPER_VARIABLE && names_this_program(value, own)));
+        // an address can have a login in it, whatever the name of its variable
+        vars.into_iter().partition(|(name, value)| (step_gets(name, keep) && (is_kept(name, keep) || !crate::own_sources::names_a_login(value))) || (name == WRAPPER_VARIABLE && names_this_program(value, own)));
     let mut left: Vec<String> = left.into_iter().map(|(name, _)| name).collect();
     left.sort();
     (kept, left)

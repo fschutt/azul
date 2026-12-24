@@ -1,0 +1,194 @@
+#![cfg(unix)]
+
+use std::os::unix::fs::symlink;
+
+use super::*;
+use crate::scratch::Scratch;
+
+/// A home with keys, a checkout, a rustup and the folder of azci, below the real path of a new folder.
+fn machine(name: &str) -> (Scratch, PathBuf, Private) {
+    let scratch = Scratch::new(std::env::temp_dir().join(format!("azci-sources-{name}-{}", std::process::id())));
+    fs::create_dir_all(&*scratch).unwrap();
+    let base = fs::canonicalize(&*scratch).unwrap();
+    for folder in ["home/.ssh/deep", "home/.config/gh", "home/p/.git/objects", "home/p/tools", "home/.rustup/toolchains/stable", "home/.cargo/bin", "home/secret/toolchains", "home/secret/bin", "azci/jobs/x", "azci/toolchains", "azci/bin", "disk/rustup/toolchains", "keys"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    for file in ["home/.cargo/bin/rustup", "home/secret/bin/rustup", "azci/bin/rustup", "home/.ssh/key"] {
+        fs::write(base.join(file), file).unwrap();
+    }
+    let private = Private::with(Some(&base.join("home")), &[base.join("home")], &[base.join("keys")], &[base.join("azci")]);
+    (scratch, base, private)
+}
+
+fn why(end: Result<impl Sized, NoBox>) -> Hidden {
+    match end.map(|_| ()) {
+        Err(NoBox::NotShown { why, .. }) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn no_box_shows_a_home_keys_azci_or_the_system_and_no_folder_that_holds_them() {
+    let (_scratch, base, private) = machine("look");
+    let look = |path: &str| why(private.checkout(&base.join(path), Whose::Persons));
+    // the last two hold all of it
+    for path in ["home", "", "/"] {
+        assert_eq!(look(path), Hidden::Home, "{path}");
+    }
+    for (path, keys) in [("home/.ssh", "home/.ssh"), ("home/.ssh/deep", "home/.ssh"), ("home/.config", "home/.config/gh"), ("home/.config/gh/x", "home/.config/gh"), ("keys/x", "keys")] {
+        assert_eq!(look(path), Hidden::Keys(base.join(keys)), "{path}");
+    }
+    for path in ["azci", "azci/jobs", "azci/jobs/x"] {
+        assert_eq!(look(path), Hidden::Azci(base.join("azci")), "{path}");
+    }
+    for path in ["/etc", "/etc/ssl/private", "/proc/self", "/run/user/1000", "/dev/shm/x", "/usr", "/var"] {
+        assert_eq!(look(path), Hidden::System, "{path}");
+    }
+    for path in ["home/p", "home/p/tools", "home/.sshd", "disk/rustup", "/run/media/me/disk/p", "/srv/p"] {
+        assert_eq!(private.checkout(&base.join(path), Whose::Persons), Ok(base.join(path)), "{path}");
+    }
+    // a place of azci lies in its folder, and its home is still nobody's
+    assert_eq!(private.checkout(&base.join("azci/jobs/x"), Whose::Azci), Ok(base.join("azci/jobs/x")));
+    assert_eq!(why(private.checkout(&base.join("home"), Whose::Azci)), Hidden::Home);
+}
+
+#[test]
+fn a_rustup_gives_its_toolchains_and_its_program_and_no_variable_makes_it_give_more() {
+    let (_scratch, base, private) = machine("rustup");
+    fs::write(base.join("home/.rustup/settings.toml"), "version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"a b\"\n[overrides]\n\"/home/me/customer\" = \"nightly\"\n").unwrap();
+    let of = |rustup: &str, cargo: &str| private.rustup(&base.join(rustup), &base.join(cargo));
+    let theirs = of("home/.rustup", "home/.cargo").unwrap().unwrap();
+    assert_eq!((theirs.toolchains, theirs.settings.as_str()), (base.join("home/.rustup/toolchains"), "version = \"12\"\ndefault_toolchain = \"stable\"\n"));
+    let (mut text, mut program) = (String::new(), theirs.program);
+    program.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "home/.cargo/bin/rustup");
+    fs::write(base.join("home/.rustup/settings.toml"), "version = ").unwrap();
+    assert!(matches!(of("home/.rustup", "home/.cargo"), Err(NoBox::Made(why)) if why.contains("settings.toml")));
+    fs::remove_file(base.join("home/.rustup/settings.toml")).unwrap();
+    // no toolchains there: the box gets the rustup of azci
+    for (rustup, cargo) in [("home", "home/.cargo"), ("home/p", "home/.cargo"), ("home/.ssh", "home/.cargo"), ("home/.rustup", "home"), ("nothing", "home/.cargo")] {
+        assert!(of(rustup, cargo).unwrap().is_none(), "{rustup} {cargo}");
+    }
+    assert_eq!(why(of("azci", "home/.cargo")), Hidden::Azci(base.join("azci")));
+    assert_eq!(why(of("home/.rustup", "azci")), Hidden::Azci(base.join("azci")));
+    // links of the person are followed, and what they lead to is looked at
+    symlink(base.join("disk/rustup"), base.join("home/moved")).unwrap();
+    assert_eq!(of("home/moved", "home/.cargo").unwrap().unwrap().toolchains, base.join("disk/rustup/toolchains"));
+    fs::create_dir_all(base.join("home/odd/bin")).unwrap();
+    symlink("../.ssh", base.join("home/odd/toolchains")).unwrap();
+    symlink("../../.ssh/key", base.join("home/odd/bin/rustup")).unwrap();
+    assert_eq!(why(of("home/odd", "home/.cargo")), Hidden::Keys(base.join("home/.ssh")));
+    assert_eq!(why(of("home/.rustup", "home/odd")), Hidden::Keys(base.join("home/.ssh")));
+}
+
+#[test]
+fn a_link_that_a_job_put_into_a_checkout_leads_nowhere_by_whatever_name_it_is_reached() {
+    let (_scratch, base, private) = machine("links");
+    symlink("../secret", base.join("home/p/planted")).unwrap();
+    symlink("../../secret/toolchains", base.join("home/p/tools/toolchains")).unwrap();
+    // the person's own links lead into the checkout, and there a job has put another one
+    symlink("p/planted", base.join("home/out")).unwrap();
+    symlink(base.join("home"), base.join("other")).unwrap();
+    // another checkout than the one of this job, and the folder of azci
+    symlink(base.join("home/secret"), base.join("azci/jobs/x/planted")).unwrap();
+    let planted = base.join("home/p/planted");
+    for (path, link) in [("home/p/planted", &planted), ("other/p/planted", &planted), ("home/out", &planted), ("home/p/tools", &base.join("home/p/tools/toolchains")), ("azci/jobs/x/planted", &base.join("azci/jobs/x/planted"))] {
+        assert!(base.join(path).join("toolchains").is_dir(), "{path}");
+        assert_eq!(why(private.rustup(&base.join(path), &base.join("home/.cargo"))), Hidden::Link(link.clone()), "{path}");
+        if path != "home/p/tools" {
+            assert_eq!(why(private.rustup(&base.join("home/.rustup"), &base.join(path))), Hidden::Link(link.clone()), "{path}");
+        }
+    }
+    // a home that a variable names can be a folder that a job made, and opens no checkout
+    fs::create_dir_all(base.join("home/p/made/.rustup")).unwrap();
+    symlink("../../../secret/toolchains", base.join("home/p/made/.rustup/toolchains")).unwrap();
+    let named = Private::with(Some(&base.join("home")), &[base.join("home/p/made"), base.join("home")], &[], &[base.join("azci")]);
+    assert_eq!(why(named.rustup(&base.join("home/p/made/.rustup"), &base.join("home/.cargo"))), Hidden::Link(base.join("home/p/made/.rustup/toolchains")));
+    // another repository of the person, also over a link of their own
+    fs::create_dir_all(base.join("disk/project/.git")).unwrap();
+    fs::create_dir_all(base.join("home/wrong")).unwrap();
+    symlink(base.join("disk/project"), base.join("home/wrong/toolchains")).unwrap();
+    assert_eq!(why(private.rustup(&base.join("home/wrong"), &base.join("home/.cargo"))), Hidden::Repository);
+    // a home that is a repository itself is no checkout of a job
+    fs::create_dir_all(base.join("home/.git")).unwrap();
+    symlink(base.join("disk/rustup"), base.join("home/moved")).unwrap();
+    assert!(private.rustup(&base.join("home/moved"), &base.join("home/.cargo")).unwrap().is_some());
+    symlink("round", base.join("disk/round")).unwrap();
+    assert!(matches!(private.real(&base.join("disk/round/x")), Err(NoBox::Made(why)) if why.contains("too many links")));
+}
+
+#[test]
+fn the_folder_of_azci_lies_in_no_checkout() {
+    let (_scratch, base, private) = machine("store");
+    fs::create_dir_all(base.join("home/p/.azci/box")).unwrap();
+    symlink(base.join("disk"), base.join("azci/box")).unwrap();
+    symlink("../../azci", base.join("home/p/to-azci")).unwrap();
+    for good in ["azci", "azci/box", "home/.azlin"] {
+        fs::create_dir_all(base.join(good)).unwrap();
+        assert_eq!(private.store(&base.join(good)), Ok(()), "{good}");
+    }
+    for bad in ["home/p", "home/p/.azci", "home/p/.azci/box"] {
+        assert_eq!(private.store(&base.join(bad)), Err(NoBox::StoreInCheckout { store: base.join(bad), top: base.join("home/p") }), "{bad}");
+    }
+    assert_eq!(why(private.store(&base.join("home/p/to-azci"))), Hidden::Link(base.join("home/p/to-azci")));
+}
+
+#[test]
+fn a_mount_has_the_real_path_of_its_source_and_no_way_out_of_it() {
+    let (_scratch, base, private) = machine("mounts");
+    for folder in ["azci/run/programs", "azci/run/rustup", "azci/seen", "azci/tmp", "azci/cargo/registry", "azci/cache", "azci/node"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    fs::write(base.join("azci/run/programs/sudo"), "").unwrap();
+    let (files, own, seen, temporary, cargo, cache) = (base.join("home/p"), base.join("azci/run"), base.join("azci/seen"), base.join("azci/tmp"), base.join("azci/cargo"), base.join("azci/cache"));
+    let sources = Sources { private: &private, files: &files, whose: Whose::Persons, own: &own, seen: &seen, temporary: &temporary, cargo: &cargo, cache: &cache };
+    let from = |source: Source| sources.mount(&source, "/x", How::Read).map(|mount| mount.from().to_path_buf());
+    for (source, path) in [
+        (Source::Checkout(PathBuf::new()), "home/p"),
+        (Source::Checkout(".git".into()), "home/p/.git"),
+        (Source::Own("programs/sudo"), "azci/run/programs/sudo"),
+        (Source::Own("rustup"), "azci/run/rustup"),
+        (Source::Seen, "azci/seen"),
+        (Source::Temporary, "azci/tmp"),
+        (Source::Cargo(Shared::Registry), "azci/cargo/registry"),
+        (Source::Cache, "azci/cache"),
+        (Source::Node(base.join("azci/node")), "azci/node"),
+        (Source::Objects(base.join("home/p/.git/objects")), "home/p/.git/objects"),
+        (Source::Repository(base.join("home/p/.git")), "home/p/.git"),
+        (Source::Toolchains(base.join("home/.rustup/toolchains")), "home/.rustup/toolchains"),
+    ] {
+        assert_eq!(from(source.clone()), Ok(base.join(path)), "{source:?}");
+        assert!(!from(source).unwrap().as_os_str().to_string_lossy().ends_with('/'));
+    }
+    for source in [Source::Checkout("..".into()), Source::Checkout("a/../../x".into()), Source::Checkout("/etc".into()), Source::Objects(base.join("home/p/.git")), Source::Toolchains(base.join("home/.rustup")), Source::Toolchains(base.join("home/p/toolchains")), Source::Own("nothing")] {
+        assert!(matches!(from(source.clone()), Err(NoBox::Made(_))), "{source:?}");
+    }
+    assert_eq!(why(from(Source::Repository(base.join("azci/jobs")))), Hidden::Azci(base.join("azci")));
+    let home = Sources { files: &base.join("home"), ..sources };
+    assert_eq!(why(home.mount(&Source::Checkout(".git".into()), "/x", How::Read)), Hidden::Home);
+}
+
+#[test]
+fn a_program_for_the_box_is_a_regular_file_that_no_link_leads_to() {
+    let (_scratch, base, _) = machine("program");
+    assert!(program_of(&base.join("home/.cargo/bin/rustup")).is_ok());
+    symlink("rustup", base.join("home/.cargo/bin/link")).unwrap();
+    assert!(matches!(program_of(&base.join("home/.cargo/bin/link")), Err(NoBox::Made(_))));
+    assert_eq!(why(program_of(&base.join("home/.cargo/bin"))), Hidden::Strange);
+}
+
+#[test]
+fn the_files_that_settings_read_besides_themselves_are_found() {
+    let text = "[core]\n\tpath = no\n[include]\n\tpath = more\n\tPath = \"with space\"\n[includeIf \"gitdir:/x\"] path = /full/way\n[user]\n\tpath = no\n";
+    assert_eq!(included(text), ["more", "with space", "/full/way"]);
+}
+
+#[test]
+fn settings_with_a_login_are_told_from_those_without() {
+    for text in ["[remote \"o\"]\n\turl = https://me:word@github.com/a/b", "url = HTTPS://word@github.com/a/b", "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==", "[credential]\n\thelper = store", "\tpushurl = http://a@b/", "url = ssh://me:word@example.org/a"] {
+        assert!(holds_a_login(text), "{text}");
+    }
+    for text in ["", "[remote \"o\"]\n\turl = https://github.com/a/b@c", "\turl = git@github.com:a/b", "\turl = ssh://git@github.com/a/b", "[user]\n\temail = me@example.org"] {
+        assert!(!holds_a_login(text), "{text}");
+    }
+}

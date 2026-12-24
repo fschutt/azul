@@ -18,7 +18,7 @@
 //! real ones.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -644,9 +644,10 @@ fn remove_closed(path: &Path) -> std::io::Result<()> {
 
 /// What a repository tells git to start or to read stands in some files of it. For each that is there: which one it is and when it was changed last, as the
 /// kernel says.
-type Settings = BTreeMap<PathBuf, (u64, i64, i64)>;
+pub type Settings = BTreeMap<PathBuf, (u64, i64, i64)>;
 
-/// The settings and the hooks of a repository, and those of its submodules, which lie in `modules/NAME`; a name can have a slash.
+/// The settings and the hooks of a repository, and those of its submodules and worktrees, which lie in `modules/NAME` and `worktrees/NAME`; the name of a
+/// submodule can have a slash.
 fn settings_of(repository: &Path) -> Settings {
     let below = |at: &Path| fs::read_dir(at).into_iter().flatten().flatten().collect::<Vec<_>>();
     let (mut found, mut todo) = (Settings::new(), vec![repository.to_path_buf()]);
@@ -657,9 +658,12 @@ fn settings_of(repository: &Path) -> Settings {
         let files = ["config", "config.worktree", "commondir"].map(|name| at.join(name)).into_iter().chain(below(&hooks).into_iter().map(|entry| entry.path())).chain([hooks]);
         found.extend(files.filter_map(|path| changed_at(&path).map(|when| (path, when))));
         if at == repository {
-            todo.push(at.join("modules"));
+            todo.extend(["modules", "worktrees"].map(|name| at.join(name)));
         } else {
-            todo.extend(below(&at).iter().filter(|entry| !["objects", "refs", "logs", "info", "hooks"].iter().any(|name| entry.file_name() == *name) && entry.file_type().is_ok_and(|kind| kind.is_dir())).map(fs::DirEntry::path));
+            // these names are folders of a repository, or parts of the name of a submodule
+            let is_one = fs::symlink_metadata(at.join("HEAD")).is_ok();
+            let known = |entry: &fs::DirEntry| ["objects", "refs", "logs", "info", "hooks"].iter().any(|name| entry.file_name() == *name);
+            todo.extend(below(&at).iter().filter(|entry| !(is_one && known(entry)) && entry.file_type().is_ok_and(|kind| kind.is_dir())).map(fs::DirEntry::path));
         }
     }
     found
@@ -667,7 +671,7 @@ fn settings_of(repository: &Path) -> Settings {
 
 /// The repositories below a checkout that git does not know as its submodules, by the folder that each is in, also those without files (`git init
 /// --bare`) and those that say where the rest of them lies: git takes a folder with these names for one. Links are not followed.
-fn strangers(top: &Path) -> Result<BTreeMap<PathBuf, Settings>, git::Trouble> {
+pub fn strangers(top: &Path) -> Result<BTreeMap<PathBuf, Settings>, git::Trouble> {
     let (known, mut found, mut todo) = (submodules(top)?, BTreeMap::new(), vec![top.to_path_buf()]);
     while let Some(at) = todo.pop() {
         let own = at.join(".git");
@@ -681,6 +685,61 @@ fn strangers(top: &Path) -> Result<BTreeMap<PathBuf, Settings>, git::Trouble> {
         todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_name() != ".git" && entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
     }
     Ok(found)
+}
+
+/// A folder of a repository that a command sees and only reads.
+pub struct Shown {
+    pub folder: PathBuf,
+    /// Files of it, by their way from there, and what the command reads in their place.
+    pub covers: BTreeMap<PathBuf, String>,
+}
+
+/// The folders of repositories that a command in the checkout `top` reads and does not write: the one of its own repository (`common`), those of its
+/// submodules, and of `strangers`, the ones that git does not know there, each that can hold a login. The settings in them are plain: they say how the
+/// repository is stored. `say` hears of those that are not the repository's own.
+pub fn shown(top: &Path, common: &Path, submodules: &[(PathBuf, bool)], strangers: &BTreeMap<PathBuf, Settings>, say: &mut dyn FnMut(&str)) -> Result<Vec<Shown>, String> {
+    let mut covers = BTreeMap::from([(common.join("config"), plain_settings(top))]);
+    let mut folders = BTreeSet::from([common.to_path_buf()]);
+    for files in submodules.iter().filter(|(_, there)| *there).map(|(at, _)| top.join(at)) {
+        let own = common_folder(&files).and_then(|own| fs::canonicalize(own).ok()).ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
+        covers.insert(own.join("config"), plain_settings(&files));
+        folders.insert(own);
+    }
+    let own = settings_of(common);
+    let of = |at: &PathBuf| if at.join(".git").is_dir() { at.join(".git") } else { at.clone() };
+    for (folder, settings) in strangers.iter().map(|(at, settings)| (of(at), settings)).chain([(common.to_path_buf(), &own)]) {
+        // a pipe in the place of one would keep azci waiting
+        for path in settings.keys().filter(|path| path.file_name().is_some_and(|name| name == "config" || name == "config.worktree") && path.is_file()) {
+            // one that cannot be read here can still be read by the command
+            let text = crate::fsio::read_text_capped(path, 1 << 20);
+            if !covers.contains_key(path) && text.as_ref().map_or(true, |text| crate::own_sources::holds_a_login(text)) {
+                say(&format!("{} can hold a login: the job sees settings without one", path.display()));
+                let files = path.parent().filter(|_| path.ends_with("config")).map(|at| if at.ends_with(".git") { at.parent().unwrap_or(at) } else { at });
+                covers.insert(path.clone(), files.map(plain_settings).unwrap_or_default());
+                folders.insert(folder.clone());
+            }
+            let beside = text.iter().flat_map(|text| crate::own_sources::included(text)).filter_map(|name| fs::canonicalize(path.parent()?.join(name)).ok());
+            for file in beside.filter(|file| file.starts_with(&folder) && file.is_file()) {
+                covers.entry(file).or_default();
+                folders.insert(folder.clone());
+            }
+        }
+    }
+    // a folder in another one comes with it
+    let mut all: Vec<Shown> = Vec::new();
+    for folder in folders {
+        if !all.iter().any(|one| folder.starts_with(&one.folder)) {
+            all.push(Shown { folder, covers: BTreeMap::new() });
+        }
+    }
+    for (path, text) in covers {
+        for one in &mut all {
+            if let Ok(below) = path.strip_prefix(&one.folder) {
+                one.covers.insert(below.to_path_buf(), text.clone());
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Which file it is, and when it was changed last. No program can set that time.
@@ -1327,7 +1386,6 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
-        let before = strangers(top).map_err(String::from)?;
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
         let vars = crate::environment::variables();
@@ -1353,7 +1411,7 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
         // the next git of the person that looks into such a folder starts the programs that its settings name
         match strangers(top) {
             Ok(after) => {
-                for (made, _) in after.into_iter().filter(|(made, settings)| before.get(made) != Some(settings)) {
+                for (made, _) in after.into_iter().filter(|(made, settings)| sealed.repositories().get(made) != Some(settings)) {
                     crate::ci_log::line(job, &format!("the command made or changed the repository in {}: look at its settings before you use git there", made.display()));
                 }
             }
