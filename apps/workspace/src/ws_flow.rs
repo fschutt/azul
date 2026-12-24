@@ -53,6 +53,8 @@ pub(crate) enum Flow {
     Apps,
     /// The mail of a domain on a server of one's own.
     Email,
+    /// The DNS of a domain moves to Cloudflare.
+    MoveDns,
 }
 
 impl Flow {
@@ -61,6 +63,7 @@ impl Flow {
         match self {
             Flow::Apps => "apps",
             Flow::Email => "email",
+            Flow::MoveDns => "move-dns",
         }
     }
 
@@ -69,6 +72,7 @@ impl Flow {
         match self {
             Flow::Apps => "azworkspace-install-title",
             Flow::Email => "azworkspace-guide-email",
+            Flow::MoveDns => "azworkspace-move-title",
         }
     }
 }
@@ -182,7 +186,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             if ws.flows.is_begun(flow) {
                 ws.close_sheet();
                 match flow {
-                    Flow::Apps => ws.flows.open(flow),
+                    Flow::Apps | Flow::MoveDns => ws.flows.open(flow),
                     Flow::Email => crate::ws_email::open(ws, out),
                 }
             }
@@ -191,6 +195,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             match flow {
                 Flow::Apps => {}
                 Flow::Email => crate::ws_email::discard(ws, out),
+                Flow::MoveDns => crate::ws_move_dns::leave(ws),
             }
             ws.flows.end(flow);
         }
@@ -209,6 +214,7 @@ pub(crate) fn page_of(m: &Manager, app: &RefAny, flow: Flow) -> FlowPage {
     match flow {
         Flow::Apps => wizard::flow_page(m, app),
         Flow::Email => crate::ws_email::flow_page(m, app),
+        Flow::MoveDns => crate::ws_move_dns_ui::flow_page(&m.ws, app),
     }
 }
 

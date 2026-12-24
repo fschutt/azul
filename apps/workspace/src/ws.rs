@@ -669,8 +669,6 @@ pub(crate) enum Sheet {
     Drive(crate::ws_drive::DriveSheet),
     /// The upgrade of the mail server: the look, the list, what changes, the steps, the end.
     Upgrade(crate::ws_upgrade_sheets::UpSheet),
-    /// The move of the DNS of a domain to Cloudflare: every page of it.
-    Move(crate::ws_move_dns_sheets::MoveSheet),
     /// The confirmation of a purchase ("Get a domain").
     Buy(crate::ws_buy::BuySheet),
     /// A form or a question of the stores of secrets (the Stores tab of the Runners section).

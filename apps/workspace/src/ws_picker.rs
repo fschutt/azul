@@ -196,6 +196,8 @@ fn list(m: &Manager, app: &RefAny) -> Vec<Dom> {
             button(app, "azworkspace-email-look-up", "workspace-email-look-up", Act::QuickAddress),
         ],
     )];
+    // what is wrong with it stands at the field
+    out.extend(crate::ws_group_sheets::said_words(ws.notice.as_ref()));
     out.extend(crate::ws_email::quick_line(ws));
     out.push(controls(vec![button(app, "azworkspace-choice-no-domain", "workspace-pick-no-domain", Act::NoDomain)]));
     out.extend(ws_look::unfolds(ws, app, Part::Companies, "workspace-pick-advanced", || {

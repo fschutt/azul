@@ -98,7 +98,7 @@ fn names(list: &[&str]) -> Vec<String> {
 fn the_sheet_opens_on_what_happens_and_nothing_is_made_before_start() {
     let (mut ws, world) = window();
     open(&mut ws);
-    assert_eq!(ws.sheet, Sheet::Move(MoveSheet::Run));
+    assert_eq!(ws.flows.shown(), Some(Flow::MoveDns));
     assert_eq!(ws.mover.phase, Phase::Intro);
     assert!(!ws.mover.key_kept);
     assert_eq!(world.account().desk.creates(), 0, "no zone is made by opening");
@@ -587,7 +587,7 @@ fn opening_a_move_that_is_open_shows_it_and_reads_nothing_again() {
     let (mut ws, _world) = waiting();
     press(&mut ws, act(MoveAct::Close));
     assert!(jobs_of(&mut ws, MoveAct::Open(SHOP.to_string())).is_empty());
-    assert_eq!(ws.sheet, Sheet::Move(MoveSheet::Run));
+    assert_eq!(ws.flows.shown(), Some(Flow::MoveDns));
     assert_eq!(ws.mover.phase, Phase::Waiting);
 }
 
@@ -595,7 +595,7 @@ fn opening_a_move_that_is_open_shows_it_and_reads_nothing_again() {
 fn a_domain_that_is_not_in_the_workspace_cannot_be_moved() {
     let (mut ws, _world) = window();
     assert!(jobs_of(&mut ws, MoveAct::Open("nowhere.example".to_string())).is_empty());
-    assert_eq!(ws.sheet, Sheet::None);
+    assert_eq!(ws.flows.shown(), None);
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-move-no-domain"));
 }
 
@@ -680,10 +680,10 @@ fn what_went_wrong_after_the_sheet_was_closed_is_told() {
     // the sheet of this domain: closed, the window says it; open, the sheet does
     ws.mover.domain = SHOP.to_string();
     let failed = |phase| Answer::Failed { domain: SHOP.to_string(), why: why.clone(), phase };
-    ws.sheet = Sheet::None;
+    ws.flows.hide();
     apply(&mut ws, failed(None));
     assert_eq!((ws.notice.take().as_ref(), ws.mover.problem.take().as_ref()), (Some(&why), Some(&why)));
-    ws.sheet = Sheet::Move(MoveSheet::Run);
+    ws.flows.open(Flow::MoveDns);
     apply(&mut ws, failed(None));
     assert_eq!((ws.notice.as_ref(), ws.mover.problem.as_ref()), (None, Some(&why)));
 }

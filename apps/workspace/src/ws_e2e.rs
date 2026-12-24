@@ -442,7 +442,6 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Vm(sheet) => crate::ws_vm_sheets::name(sheet),
         Sheet::Drive(sheet) => crate::ws_drive::name(*sheet),
         Sheet::Upgrade(sheet) => crate::ws_upgrade_sheets::name(sheet),
-        Sheet::Move(sheet) => crate::ws_move_dns_sheets::name(sheet),
         Sheet::Buy(sheet) => crate::ws_buy::name(sheet),
         Sheet::Secrets(sheet) => crate::ws_secrets::name(sheet),
         Sheet::Ssh(sheet) => crate::ws_sshkeys::name(sheet),

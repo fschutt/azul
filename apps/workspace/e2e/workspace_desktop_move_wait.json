@@ -53,10 +53,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-stepline"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-servers-lead"
       },
       {
@@ -85,15 +81,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-switched"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-to-lines"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
+        "selector": "#workspace-flow-back"
       },
       {
         "op": "assert_not_exists",
@@ -105,7 +97,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 2 of 4: Change name servers"
+        "text": "Change name servers"
       },
       {
         "op": "assert_response",
@@ -156,8 +148,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -217,10 +209,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-stepline"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-wait"
       },
       {
@@ -237,27 +225,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-look"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
         "selector": "#workspace-move-back"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
-      },
-      {
         "op": "assert_not_exists",
         "selector": "#workspace-move-wait-looking"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-switched"
-      },
-      {
         "op": "find_node_by_text",
-        "text": "Step 3 of 4: Wait for DNS"
+        "text": "Wait for DNS"
       },
       {
         "op": "assert_response",
@@ -300,8 +280,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -369,7 +349,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-look"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
@@ -378,10 +358,6 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-move-wait-looking"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-switched"
       },
       {
         "op": "find_node_by_text",
@@ -404,8 +380,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -457,10 +433,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-stepline"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-verify-lead"
       },
       {
@@ -477,15 +449,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-verify"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
         "selector": "#workspace-move-back"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
       },
       {
         "op": "assert_not_exists",
@@ -501,7 +469,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Step 4 of 4: Check DNS records"
+        "text": "Check DNS records"
       },
       {
         "op": "assert_response",
@@ -520,8 +488,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -600,20 +568,8 @@
         "selector": "#workspace-move-back"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-verify"
-      },
-      {
         "op": "assert_not_exists",
         "selector": "#workspace-move-checks"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-stepline"
       },
       {
         "op": "find_node_by_text",
@@ -644,8 +600,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -725,19 +681,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-back-go"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-cancel"
+        "selector": "#workspace-flow-back"
       },
       {
         "op": "assert_not_exists",
         "selector": "#workspace-move-wait"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-look"
       },
       {
         "op": "find_node_by_text",
@@ -768,8 +720,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -832,16 +784,8 @@
         "selector": "#workspace-move-again"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
-      },
-      {
         "op": "assert_not_exists",
         "selector": "#workspace-move-gone-none"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-back-go"
       },
       {
         "op": "assert_not_exists",
@@ -884,8 +828,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"
@@ -929,35 +873,23 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-stepline"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-wait-note"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-look"
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
         "selector": "#workspace-move-back"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-move-close"
-      },
-      {
         "op": "assert_not_exists",
         "selector": "#workspace-move-key"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-move-start"
-      },
-      {
         "op": "find_node_by_text",
-        "text": "Step 3 of 4: Wait for DNS"
+        "text": "Wait for DNS"
       },
       {
         "op": "assert_response",
@@ -976,8 +908,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "move"
+        "path": "result.flow",
+        "equals": "move-dns"
       },
       {
         "op": "azworkspace_state"

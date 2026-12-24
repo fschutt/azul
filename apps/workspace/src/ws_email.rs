@@ -216,7 +216,10 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 field(app, Field::FirstAddress, &ws.drafts.first_address, "azworkspace-email-address", "azworkspace-email-address-placeholder", "workspace-email-address", "gap: 3px; flex: 1 1 200px; min-width: 0px;"),
                 pieces::block("padding-bottom: 6px;", pieces::text(format!("@{}", ws.workspace.onboarding.domain))),
             ],
-        )],
+        )]
+        .into_iter()
+        .chain(crate::ws_group_sheets::said_words(ws.notice.as_ref()))
+        .collect(),
         Page::Done => {
             let domain = ws.workspace.onboarding.domain.as_str();
             let mut rows = vec![plain(&t_args("azworkspace-email-done", &[("domain", Arg::from(domain))]))];

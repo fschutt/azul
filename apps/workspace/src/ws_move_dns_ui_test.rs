@@ -23,11 +23,28 @@ fn window() -> Ws {
     Ws::with(PathBuf::from(NOWHERE), sample(), Limits::default(), Services::sample(), None)
 }
 
-/// The sheet of the scene `name`.
+/// The open page of the move, in the frame.
+fn drawn(ws: &Ws) -> Dom {
+    let app = RefAny::new(());
+    ws_flow::frame(&app, false, flow_page(ws, &app))
+}
+
+/// What the main button does (`None`: it waits).
+fn main_of(ws: &Ws) -> Option<MoveAct> {
+    match main(ws) {
+        Main::Go { press: Press::Act(pressed), .. } => match *pressed {
+            Act::Move(pressed) => Some(pressed),
+            other => panic!("the main button of the move does {other:?}"),
+        },
+        Main::Go { press: Press::Apps(_), .. } | Main::Held { .. } => None,
+    }
+}
+
+/// The page of the scene `name`.
 fn page_of(name: &str) -> (Ws, Dom) {
     let mut ws = window();
     scene(&mut ws, name).expect("the scene is made");
-    let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+    let dom = drawn(&ws);
     (ws, dom)
 }
 
@@ -55,10 +72,11 @@ fn manager(ws: Ws) -> Manager {
 #[test]
 fn the_first_page_says_what_happens_and_has_the_field_for_the_key() {
     let _words = crate::l10n::in_english();
-    let (_ws, dom) = page_of("sheet-move-intro");
-    has(&dom, &["workspace-move-sheet", "workspace-move-domain", "workspace-move-lead", "workspace-move-does-0", "workspace-move-does-1", "workspace-move-does-2"]);
-    has(&dom, &["workspace-move-key", "workspace-move-start", "workspace-move-close"]);
-    has_not(&dom, &["workspace-move-key-kept", "workspace-move-table", "workspace-move-problem", "workspace-move-stepline"]);
+    let (ws, dom) = page_of("sheet-move-intro");
+    assert_eq!(main_of(&ws), Some(MoveAct::Start));
+    has(&dom, &["workspace-flow-move-dns", "workspace-move-domain", "workspace-move-lead", "workspace-move-does-0", "workspace-move-does-1", "workspace-move-does-2"]);
+    has(&dom, &["workspace-move-key", "workspace-flow-main", "workspace-flow-cancel"]);
+    has_not(&dom, &["workspace-move-key-kept", "workspace-move-table", "workspace-move-problem", "workspace-flow-back"]);
 }
 
 #[test]
@@ -66,16 +84,18 @@ fn a_key_that_was_refused_shows_why_on_the_first_page() {
     let _words = crate::l10n::in_english();
     let (ws, dom) = page_of("sheet-move-failed");
     assert_eq!(ws.mover.phase, Phase::Intro);
-    has(&dom, &["workspace-move-problem", "workspace-move-key", "workspace-move-start"]);
+    has(&dom, &["workspace-move-problem", "workspace-move-key"]);
+    assert_eq!(main_of(&ws), Some(MoveAct::Start));
 }
 
 #[test]
 fn the_table_has_the_rows_the_paste_box_and_the_buttons_of_the_first_step() {
     let _words = crate::l10n::in_english();
-    let (_ws, dom) = page_of("sheet-move-review");
-    has(&dom, &["workspace-move-stepline", "workspace-move-scan", "workspace-move-counts", "workspace-move-table", "workspace-move-row-0", "workspace-move-row-9"]);
-    has(&dom, &["workspace-move-dnssec", "workspace-move-paste", "workspace-move-paste-read", "workspace-move-check", "workspace-move-copy", "workspace-move-next", "workspace-move-not-ready", "workspace-move-close"]);
-    has_not(&dom, &["workspace-move-row-10", "workspace-move-copy-go", "workspace-move-start", "workspace-move-switched"]);
+    let (ws, dom) = page_of("sheet-move-review");
+    assert_eq!(main_of(&ws), Some(MoveAct::AskCopy));
+    has(&dom, &["workspace-move-scan", "workspace-move-counts", "workspace-move-table", "workspace-move-row-0", "workspace-move-row-9"]);
+    has(&dom, &["workspace-move-dnssec", "workspace-move-paste", "workspace-move-paste-read", "workspace-move-check"]);
+    has_not(&dom, &["workspace-move-row-10", "workspace-flow-back"]);
 }
 
 #[test]
@@ -87,7 +107,7 @@ fn a_table_longer_than_the_page_shows_a_part_and_says_how_many_more() {
         let row = review.rows[0].clone();
         review.rows = vec![row; ROWS_SHOWN + 5];
     }
-    let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+    let dom = drawn(&ws);
     has(&dom, &[&format!("workspace-move-row-{}", ROWS_SHOWN - 1), "workspace-move-rows-more"]);
     has_not(&dom, &[&format!("workspace-move-row-{ROWS_SHOWN}")]);
 }
@@ -102,9 +122,10 @@ fn a_pasted_file_says_how_many_lines_it_held() {
 #[test]
 fn the_page_that_says_what_is_added_has_one_button_that_adds_and_one_that_goes_back() {
     let _words = crate::l10n::in_english();
-    let (_ws, dom) = page_of("sheet-move-confirm-copy");
-    has(&dom, &["workspace-move-confirm-0", "workspace-move-confirm-1", "workspace-move-confirm-2", "workspace-move-confirm-3", "workspace-move-copy-go", "workspace-move-cancel"]);
-    has_not(&dom, &["workspace-move-paste", "workspace-move-table", "workspace-move-next"]);
+    let (ws, dom) = page_of("sheet-move-confirm-copy");
+    assert_eq!(main_of(&ws), Some(MoveAct::Copy));
+    has(&dom, &["workspace-move-confirm-0", "workspace-move-confirm-1", "workspace-move-confirm-2", "workspace-move-confirm-3", "workspace-flow-back"]);
+    has_not(&dom, &["workspace-move-paste", "workspace-move-table"]);
 }
 
 #[test]
@@ -112,8 +133,8 @@ fn after_the_lines_are_added_the_way_on_is_open_and_the_button_that_adds_is_gone
     let _words = crate::l10n::in_english();
     let (ws, dom) = page_of("sheet-move-copied");
     assert!(ws.mover.ready().is_ok());
-    has(&dom, &["workspace-move-copied", "workspace-move-next"]);
-    has_not(&dom, &["workspace-move-copy", "workspace-move-not-ready"]);
+    has(&dom, &["workspace-move-copied"]);
+    assert_eq!(main_of(&ws), Some(MoveAct::ToServers));
 }
 
 #[test]
@@ -121,25 +142,30 @@ fn dnssec_shows_red_on_the_table_and_says_why_the_way_on_is_shut() {
     let _words = crate::l10n::in_english();
     let (ws, dom) = page_of("sheet-move-dnssec");
     assert_eq!(ws.mover.phase, Phase::Review);
-    has(&dom, &["workspace-move-dnssec", "workspace-move-problem", "workspace-move-next", "workspace-move-not-ready"]);
+    has(&dom, &["workspace-move-dnssec", "workspace-move-problem"]);
+    let Main::Held { why, .. } = main(&ws) else { panic!("the way on is shut") };
+    assert_eq!(Some(why), ws.mover.ready().err().map(|why| say(&why)));
 }
 
 #[test]
 fn the_page_of_the_name_servers_has_the_two_servers_with_copy_buttons_and_the_button_that_says_i_changed_them() {
     let _words = crate::l10n::in_english();
-    let (_ws, dom) = page_of("sheet-move-servers");
+    let (ws, dom) = page_of("sheet-move-servers");
+    assert_eq!(main_of(&ws), Some(MoveAct::Switched));
     has(&dom, &["workspace-move-servers-lead", "workspace-move-new-0", "workspace-move-new-1", "workspace-move-new-copy-0", "workspace-move-new-copy-1", "workspace-move-old-0", "workspace-move-old-1"]);
-    has(&dom, &["workspace-move-switched", "workspace-move-dnssec", "workspace-move-to-lines"]);
-    has_not(&dom, &["workspace-move-look", "workspace-move-paste"]);
+    has(&dom, &["workspace-move-dnssec", "workspace-flow-back"]);
+    has_not(&dom, &["workspace-move-paste"]);
 }
 
 #[test]
 fn the_wait_has_the_look_and_the_way_back_and_not_the_button_that_says_i_changed_them() {
     let _words = crate::l10n::in_english();
     for name in ["sheet-move-wait-old", "sheet-move-wait-new", "sheet-move-reopened"] {
-        let (_ws, dom) = page_of(name);
-        has(&dom, &["workspace-move-stepline", "workspace-move-wait-note", "workspace-move-new-0", "workspace-move-look", "workspace-move-back", "workspace-move-close"]);
-        has_not(&dom, &["workspace-move-switched", "workspace-move-to-lines"]);
+        let (ws, dom) = page_of(name);
+        assert_eq!(main_of(&ws), Some(MoveAct::Look));
+        has(&dom, &["workspace-move-wait-note", "workspace-move-new-0", "workspace-move-back"]);
+        // the name servers are changed: no button of the window stops that
+        has_not(&dom, &["workspace-flow-cancel", "workspace-flow-back"]);
     }
     let (_ws, dom) = page_of("sheet-move-wait-old");
     has(&dom, &["workspace-move-wait"]);
@@ -150,7 +176,8 @@ fn the_check_lists_every_line_and_the_one_that_is_not_right_is_there() {
     let _words = crate::l10n::in_english();
     let (ws, dom) = page_of("sheet-move-verify");
     assert_eq!(ws.mover.phase, Phase::Verify);
-    has(&dom, &["workspace-move-verify-lead", "workspace-move-checks", "workspace-move-check-0", "workspace-move-check-7", "workspace-move-verify", "workspace-move-back"]);
+    has(&dom, &["workspace-move-verify-lead", "workspace-move-checks", "workspace-move-check-0", "workspace-move-check-7", "workspace-move-back"]);
+    assert_eq!(main_of(&ws), Some(MoveAct::Verify));
     has_not(&dom, &["workspace-move-done", "workspace-move-check-8"]);
 }
 
@@ -159,18 +186,20 @@ fn the_end_says_what_stays_and_still_offers_the_way_back() {
     let _words = crate::l10n::in_english();
     let (ws, dom) = page_of("sheet-move-done");
     assert_eq!(ws.mover.phase, Phase::Done);
-    has(&dom, &["workspace-move-done", "workspace-move-done-0", "workspace-move-done-1", "workspace-move-done-2", "workspace-move-back", "workspace-move-close"]);
+    has(&dom, &["workspace-move-done", "workspace-move-done-0", "workspace-move-done-1", "workspace-move-done-2", "workspace-move-back"]);
+    assert_eq!(main_of(&ws), Some(MoveAct::Close));
 }
 
 #[test]
 fn go_back_has_a_page_that_says_what_it_does_and_a_page_with_the_old_servers() {
     let _words = crate::l10n::in_english();
-    let (_ws, dom) = page_of("sheet-move-back-confirm");
-    has(&dom, &["workspace-move-back-0", "workspace-move-back-1", "workspace-move-back-2", "workspace-move-back-go", "workspace-move-cancel"]);
+    let (ws, dom) = page_of("sheet-move-back-confirm");
+    assert_eq!(main_of(&ws), Some(MoveAct::Back));
+    has(&dom, &["workspace-move-back-0", "workspace-move-back-1", "workspace-move-back-2", "workspace-flow-back"]);
     let (ws, dom) = page_of("sheet-move-back-done");
     assert_eq!(ws.mover.phase, Phase::Back);
-    has(&dom, &["workspace-move-gone-lead", "workspace-move-old-0", "workspace-move-old-copy-0", "workspace-move-again", "workspace-move-close"]);
-    has_not(&dom, &["workspace-move-back-go"]);
+    has(&dom, &["workspace-move-gone-lead", "workspace-move-old-0", "workspace-move-old-copy-0", "workspace-move-again"]);
+    assert_eq!(main_of(&ws), Some(MoveAct::Close));
 }
 
 #[test]
@@ -179,9 +208,9 @@ fn the_pages_that_wait_for_work_say_so_and_have_no_button_that_does_something() 
     let mut ws = window();
     for (phase, id) in [(Phase::Opening, "workspace-move-opening"), (Phase::Starting, "workspace-move-starting"), (Phase::Copying, "workspace-move-copying")] {
         ws.mover = MoveUi { domain: CASE_NO_TEMPLATE.to_string(), phase, ..MoveUi::default() };
-        let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
-        has(&dom, &["workspace-move-sheet", id]);
-        has_not(&dom, &["workspace-move-start", "workspace-move-copy-go", "workspace-move-switched"]);
+        let dom = drawn(&ws);
+        has(&dom, &["workspace-flow-move-dns", id]);
+        assert_eq!(main_of(&ws), None, "{phase:?}");
     }
 }
 
@@ -195,7 +224,7 @@ fn the_page_of_the_accounts_has_one_button_for_each_account() {
         accounts: vec![azworkspace_core::registrar::Account { id: "a".repeat(32), name: "First".to_string() }, azworkspace_core::registrar::Account { id: "b".repeat(32), name: "Second".to_string() }],
         ..MoveUi::default()
     };
-    let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+    let dom = drawn(&ws);
     has(&dom, &["workspace-move-accounts", "workspace-move-account-0", "workspace-move-account-1"]);
     has_not(&dom, &["workspace-move-account-2"]);
 }
@@ -206,25 +235,26 @@ fn a_run_without_a_key_in_the_key_store_shows_the_field_on_the_wait_and_a_run_wi
     let (mut ws, dom) = page_of("sheet-move-wait-old");
     has_not(&dom, &["workspace-move-key", "workspace-move-key-save"]);
     ws.mover.key_kept = false;
-    let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+    let dom = drawn(&ws);
     has(&dom, &["workspace-move-key-lost", "workspace-move-key", "workspace-move-key-save"]);
     // a key is there, but Cloudflare refuses it: what it needs, and the field
     ws.mover.key_kept = true;
     ws.mover.token = TokenSaid::Refused;
     for phase in [Phase::Review, Phase::Servers, Phase::Waiting, Phase::Verify] {
         ws.mover.phase = phase;
-        let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+        let dom = drawn(&ws);
         has(&dom, &["workspace-move-key-where", "workspace-move-key", "workspace-move-key-save"]);
         has_not(&dom, &["workspace-move-key-lost"]);
     }
 }
 
 #[test]
-fn every_sheet_of_the_move_has_a_name_and_a_title() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(name(&MoveSheet::Run), "move");
-    let ws = window();
-    assert_eq!(sheet(&ws, &RefAny::new(()), &MoveSheet::Run).0, "azworkspace-move-title");
+fn cancel_asks_only_when_a_pasted_file_would_be_lost() {
+    let (mut ws, _dom) = page_of("sheet-move-review");
+    let asks = |ws: &Ws| matches!(flow_page(ws, &RefAny::new(())).cancel, Some(Press::Act(pressed)) if matches!(*pressed, Act::Ask(_)));
+    assert!(!asks(&ws));
+    ws.drafts.move_file = "shop.example. IN A 203.0.113.80".to_string();
+    assert!(asks(&ws));
 }
 
 // ---- the card ----
@@ -237,7 +267,7 @@ fn the_names_page_of_a_domain_at_another_company_has_the_card_and_one_at_cloudfl
     let m = manager(ws);
     let dom = crate::ws_domains::page(&m, &RefAny::new(()), &[]);
     has(&dom, &["workspace-page-names", "workspace-move-card", "workspace-move-card-start"]);
-    has_not(&dom, &["workspace-move-card-open", "workspace-move-card-state", "workspace-move-sheet"]);
+    has_not(&dom, &["workspace-move-card-open", "workspace-move-card-state"]);
     let mut ws = window();
     scene(&mut ws, "names-move").expect("the scene is made");
     ws.domain_open = Some(crate::ws_fakes::CASE_CONNECT.to_string());
@@ -287,8 +317,8 @@ fn section_of<'a>(file: &'a str, heading: &str) -> Vec<&'a str> {
     lines.take_while(|line| !line.starts_with("## ")).filter(|line| !line.trim().is_empty()).collect()
 }
 
-const EN_HEADING: &str = "## The move of the DNS to Cloudflare (the card on the names page and the sheet over it)";
-const DE_HEADING: &str = "## Der Umzug des DNS zu Cloudflare (die Karte auf der Seite der Namen und das Blatt darüber)";
+const EN_HEADING: &str = "## The move of the DNS to Cloudflare (the card on the names page and the flow)";
+const DE_HEADING: &str = "## Der Umzug des DNS zu Cloudflare (die Karte auf der Seite der Namen und der Ablauf)";
 
 /// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
 /// third person ("ihre Formeln") is not in the list.
