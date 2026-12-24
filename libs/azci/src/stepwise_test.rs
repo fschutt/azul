@@ -20,7 +20,7 @@ fn a_run_that_passed_loses_its_work_folder_and_keeps_its_state_and_log() {
     assert_eq!(run.job.state().status, Status::Passed);
     assert!(run.job.log_path().is_file());
     let why = run.job.work_removed().expect("a reason");
-    assert!(why.starts_with("the run passed"), "{why}");
+    assert!(why.starts_with("the run is over"), "{why}");
 }
 
 #[test]

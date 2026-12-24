@@ -45,6 +45,11 @@ jobs:
       - run: xcodebuild -scheme Shop
 ";
 
+/// The file judged by the list of the tools in this program: the one that this computer keeps can be older.
+fn judge_kept(path: &Path) -> Judged {
+    judge_by(path, Sources::Kept, &Stop::default(), || Catalogue::from_manifest(crate::runtime::MANIFEST, "tools.json"))
+}
+
 fn flow(file: &FileRow) -> &Flow {
     match &file.read {
         Read::Flow(flow) => flow,
@@ -78,7 +83,7 @@ fn the_jobs_stand_in_the_order_in_which_they_run_with_their_steps() {
     let keys: Vec<&str> = jobs.iter().map(|job| job.key.as_str()).collect();
     assert_eq!(keys, ["lint", "test", "publish", "mac"]);
     assert_eq!((jobs[1].times, jobs[1].after.as_slice()), (2, ["lint".to_string()].as_slice()));
-    assert_eq!(jobs[1].steps, ["actions/checkout@v4", "Sort the orders"]);
+    assert_eq!(jobs[1].steps, ["uses actions/checkout", "Sort the orders"]);
     assert_eq!((jobs[1].name.as_str(), jobs[2].after.as_slice()), ("Test", ["lint".to_string(), "Test".to_string()].as_slice()));
 }
 
@@ -95,7 +100,7 @@ fn what_is_no_workflow_says_why() {
 fn a_check_says_of_each_job_where_it_runs_and_asks_nobody() {
     let root = repository("check", &[(".github/workflows/ci.yml", CI)]);
     let path = root.join(".github/workflows/ci.yml");
-    let judged = judge(&path, Sources::Kept, &Stop::default());
+    let judged = judge_kept(&path);
     assert_eq!(flow(&judged.row).jobs.len(), 4);
     let Jobs::Placed(places) = judged.jobs else { panic!("{:?}", judged.jobs) };
     assert_eq!(places["lint"], Place::Here);
@@ -103,7 +108,7 @@ fn a_check_says_of_each_job_where_it_runs_and_asks_nobody() {
     assert_eq!(places["publish"], Place::Part(vec!["step 1".to_string()]));
 
     fs::write(&path, "jobs: \"half").expect("the file");
-    let judged = judge(&path, Sources::Kept, &Stop::default());
+    let judged = judge_kept(&path);
     assert_eq!(judged.jobs, Jobs::Broken);
     assert!(matches!(judged.row.read, Read::Broken(_)));
 }
@@ -111,7 +116,7 @@ fn a_check_says_of_each_job_where_it_runs_and_asks_nobody() {
 /// The places of the jobs of this workflow in a repository.
 fn places(name: &str, text: &str) -> BTreeMap<String, Place> {
     let root = repository(name, &[(".github/workflows/ci.yml", text)]);
-    match judge(&root.join(".github/workflows/ci.yml"), Sources::Kept, &Stop::default()).jobs {
+    match judge_kept(&root.join(".github/workflows/ci.yml")).jobs {
         Jobs::Placed(places) => places,
         other => panic!("{name}: {other:?}"),
     }
@@ -141,7 +146,7 @@ fn a_file_that_would_fill_the_memory_is_refused_or_cut() {
     let path = root.join(".github/workflows/ci.yml");
     let Opened::File(file) = open(&path) else { panic!("a workflow file") };
     assert_eq!((flow(&file).jobs.len(), flow(&file).more_jobs), (MOST_ROWS, 100));
-    let Jobs::Placed(places) = judge(&path, Sources::Kept, &Stop::default()).jobs else { panic!("the jobs are placed") };
+    let Jobs::Placed(places) = judge_kept(&path).jobs else { panic!("the jobs are placed") };
     assert!(format!("{:?}", places["job0"]).len() < 2 * LONGEST, "{:?}", places["job0"]);
 }
 

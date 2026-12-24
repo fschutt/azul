@@ -23,7 +23,7 @@ fn ends() -> Vec<BoxEnd> {
         BoxEnd::NotStarted(NotStarted::NoBox(NoBox::Cgroups)),
         BoxEnd::NotStarted(NotStarted::NoProgram { program: "bash".to_string(), why: "none".to_string() }),
         BoxEnd::NotStarted(NotStarted::NotAsked("x".to_string())),
-        BoxEnd::NotStarted(NotStarted::NotReady("x".to_string())),
+        BoxEnd::NotStarted(NotStarted::NotReady("the programs are not there".to_string())),
         BoxEnd::NoAnswer(NoAnswer::Box(Lost::Gone)),
         BoxEnd::NoAnswer(NoAnswer::Asker(9)),
         BoxEnd::NoAnswer(NoAnswer::NotKnown),

@@ -780,17 +780,17 @@ fn a_step_whose_memory_was_used_up_fails_with_that_reason_whatever_its_exit_code
         ("oom 0\noom_kill 1\n", "oom 0\n", Full::MemoryOfMachine),
     ] {
         let mut scene = scene("cgroup-full");
-        scene.allow("sh");
+        scene.allow("cp");
         let source = cgroups_of(scene.work.parent().unwrap());
         let all = source.mount.join("own.service/azci-steps");
         let step = all.join("azci-step-abc-defg-hij");
         fs::create_dir_all(&step).unwrap();
-        // the script writes what the kernel would: the files count from the moment on that the step runs
-        fs::write(scene.work.join("events"), events).unwrap();
-        fs::write(scene.work.join("together"), together).unwrap();
-        fs::write(scene.work.join("full.sh"), format!("cp events {}/memory.events.local; cp together {}/memory.events.local; exit 0\n", step.display(), all.display())).unwrap();
+        // the step writes what the kernel would: the files count from the moment on that it runs
+        fs::create_dir_all(scene.work.join("kernel/azci-step-abc-defg-hij")).unwrap();
+        fs::write(scene.work.join("kernel/azci-step-abc-defg-hij/memory.events.local"), events).unwrap();
+        fs::write(scene.work.join("kernel/memory.events.local"), together).unwrap();
         scene.place.cgroup = Some(source);
-        let done = scene.go("@linux sh full.sh");
+        let done = scene.go(&format!("@linux cp -r kernel/. {}", all.display()));
         assert_eq!((done.status, done.exit, done.signal, done.full), (Status::Failed, None, None, Some(full)), "{}", scene.log());
         assert!(scene.log().contains(&full.text()), "{}", scene.log());
     }
