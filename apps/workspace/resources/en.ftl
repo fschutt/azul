@@ -623,8 +623,8 @@ azworkspace-open-updates = Show updates
 azworkspace-open-versions = Show versions
 azworkspace-open-alerts = Show alerts
 azworkspace-foot-bell = { $count ->
-    [one] Show open point
-   *[other] Show { $count } open points
+    [one] Show alert
+   *[other] Show { $count } alerts
 }
 azworkspace-fix-restart = Restart mail server
 azworkspace-fix-open-ports = Open ports
