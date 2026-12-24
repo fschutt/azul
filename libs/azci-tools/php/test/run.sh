@@ -39,14 +39,17 @@ head -c 150000000 /dev/zero | openssl enc -aes-128-ctr -K 00112233445566778899aa
 { echo "upload of 150 MB: $(curl -s -F "f=@$J/up" "$U/" | sed 's/ peak .*//')"
   W2=(); for _ in $(seq 40); do curl -s -b "$C" -o "$J/get/$_" "$U/?count=1" & W2+=($!); done; for q in "${W2[@]}"; do wait "$q"; done
   echo "session after 40 at once: $(curl -s -b "$C" "$U/?count=1")"; curl -s -o "$J/limit" "$U/?limit=1"; echo "above the memory limit: $(grep -c 'Allowed memory size of 67108864 bytes exhausted' "$J/php.log" "$J/limit" | cut -d: -f2 | sort -n | tail -1)"
-  # Ten times a thousand fibers alive at once, each request leaves one behind. A stack is 1 MiB, the server may hold 200 MiB more in the end
-  M=$(rss); F=$(for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s "$U/fibers.php"; done | sort | uniq -c | tr -s ' '); N=$(rss); echo "10 requests with 1000 fibers:$F, $([ $((N - M)) -lt 204800 ] && echo "little memory" || echo "$((N - M)) KiB more")"
-  # Requests that ask for far more memory than they may have: each gets an error, the process lives and answers the next one right
-  curl -s "$U/hard.php" > "$J/hard"; while read -r w; do e=$(curl -s -G --data-urlencode "what=$w" "$U/hard.php" | tr '\n' ' '); echo "far too much memory, $w: $(grep -o 'Allowed memory size of 134217728 bytes exhausted' <<< "$e" | head -1), then $(curl -s "$U/hard.php?what=right")"; done < "$J/hard"
   # Recursions without an end, then the pictures one after the other: a site has 1152 MiB, and PHP with many plugins takes 600 of them before the first picture
-  A=$(curl -s "$U/limits.php" | md5sum); [ "$A" = "$(curl -s "$U/limits.php" | md5sum)" ] && echo "too deep and too large, twice in the server: the same answers"
+  A=$(curl -s "$U/limits.php?fibers=no" | md5sum); [ "$A" = "$(curl -s "$U/limits.php?fibers=no" | md5sum)" ] && echo "too deep and too large, twice in the server: $(curl -s "$U/limits.php?fibers=no" | grep -c 'deep enough') recursions end with an error"
   M=$(rss); for f in $(ls "$J/pictures"); do curl -s -D "$J/head" "$U/big.php?f=$f"; echo; echo "$f: $(tr -d '\r' < "$J/head" | grep -E '^X-(Why|Ms)' | tr '\n' ' ') $(rss) KiB" >> "$J/pictures.txt"; done
   N=$(sed -n 's/^VmHWM:[^0-9]*\([0-9]*\).*/\1/p' "/proc/${P[2]}/status"); echo "memory for pictures: $([ $((N - M)) -lt 532480 ] && echo "under 520 MiB" || echo "$((N - M)) KiB")"
+  # Requests that ask for far more memory than they may have: each gets an error, the process lives and answers the next one right
+  curl -s "$U/hard.php" > "$J/hard"; far() { local w e; while read -r w; do e=$(curl -s -G --data-urlencode "what=$w" "$U/hard.php" | tr '\n' ' '); echo "far too much memory, $w: $(grep -o 'Allowed memory size of 134217728 bytes exhausted' <<< "$e" | head -1), then $(curl -s "$U/hard.php?what=right")"; done; }
+  grep -v fiber "$J/hard" | far
+  # Fibers come last: after a fiber the engine no longer says how much of its stack is left, and a recursion without an end in a later request ends the process (ledger N493, the engine after 24)
+  # Ten times a thousand fibers alive at once, each request leaves one behind. A stack is 1 MiB, the server may hold 200 MiB more in the end
+  B=$(rss); F=$(for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s "$U/fibers.php"; done | sort | uniq -c | tr -s ' '); Z=$(rss); echo "10 requests with 1000 fibers:$F, $([ $((Z - B)) -lt 204800 ] && echo "little memory" || echo "$((Z - B)) KiB more")"
+  grep fiber "$J/hard" | far
   echo "the server lives: $(curl -s "$U/" | sed 's/ peak .*//')"; } >> "$O"
 cat "$J/pictures.txt"; echo "at most $((N - M)) KiB for pictures"
 [ -z "${3:-}" ] || { cp "$O" "$3"; exit 0; }

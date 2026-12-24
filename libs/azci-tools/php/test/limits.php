@@ -17,8 +17,10 @@ $sort = function ($a, $b) use (&$sort, &$depth) { $depth++; $l = [1, 2]; usort($
 $end = function (callable $f) use (&$depth) { $depth = 0; $r = may($f); return [$r, $depth > 500 ? 'deep enough' : $depth]; };
 say('array_map in itself', $end(fn() => $deep(1))); say('usort in itself', $end(fn() => $sort(1, 2)));
 class S { public $n; function __serialize(): array { global $depth; $depth++; return [serialize(new S)]; } } say('serialize in itself', $end(fn() => serialize(new S)));
-say('in a fiber', $end(function () use ($deep) { (new Fiber(fn() => $deep(1)))->start(); }));
-say('in a fiber, caught there', $end(function () use ($deep) { $f = new Fiber(fn() => may(fn() => $deep(1))); $f->start(); return $f->getReturn(); }));
-say('fibers after it', may(function () { $s = 0; for ($i = 0; $i < 50; $i++) { $f = new Fiber(function ($x) { $y = Fiber::suspend($x + 1); return $y * 2; }); $s += $f->start($i); $f->resume($i); $s += $f->getReturn(); } return $s; }));
+if (!isset($_GET['fibers'])) {   // ?fibers=no: without them
+  say('in a fiber', $end(function () use ($deep) { (new Fiber(fn() => $deep(1)))->start(); }));
+  say('in a fiber, caught there', $end(function () use ($deep) { $f = new Fiber(fn() => may(fn() => $deep(1))); $f->start(); return $f->getReturn(); }));
+  say('fibers after it', may(function () { $s = 0; for ($i = 0; $i < 50; $i++) { $f = new Fiber(function ($x) { $y = Fiber::suspend($x + 1); return $y * 2; }); $s += $f->start($i); $f->resume($i); $s += $f->getReturn(); } return $s; }));
+}
 $plain = function (int $n) use (&$plain) { return $n ? 1 + $plain($n - 1) : 0; }; say('100000 calls of PHP alone', $plain(100000)); say('1000 deep through array_map', may(function () { $f = function ($n) use (&$f) { return $n ? array_map($f, [$n - 1]) : 'end'; }; $r = $f(1000); $d = 0; while (is_array($r)) { $r = $r[0]; $d++; } return [$d, $r]; }));
 say('a pattern that backtracks', [preg_match('/^(a+)+$/', str_repeat('a', 60) . 'b'), preg_last_error_msg()]); say('json 600 deep', [json_decode(str_repeat('[', 600) . str_repeat(']', 600)), json_last_error_msg()]);
