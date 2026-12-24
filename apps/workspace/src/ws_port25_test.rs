@@ -615,7 +615,7 @@ fn a_shut_port_offers_the_list_of_providers_and_then_the_ticket_of_the_one_picke
     // Linode asks for a name: the page says so instead of showing a ticket
     pick(&mut m.ws, "linode");
     let dom = card_dom(&m);
-    has(&dom, &["workspace-port25-provider", "workspace-port25-change", "workspace-port25-purpose", "workspace-port25-contact", "workspace-port25-volume", "workspace-port25-ticket-missing", "workspace-port25-filed"]);
+    has(&dom, &["workspace-port25-provider", "workspace-port25-pick-hetzner", "workspace-port25-purpose", "workspace-port25-contact", "workspace-port25-volume", "workspace-port25-ticket-missing", "workspace-port25-filed"]);
     has_not(&dom, &["workspace-port25-send", "workspace-port25-copy"]);
     m.ws.drafts.mail.set(MailField::ContactName, "Ada Lovelace");
     let dom = card_dom(&m);

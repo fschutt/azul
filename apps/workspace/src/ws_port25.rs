@@ -20,6 +20,7 @@ use std::{
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::{Choice, Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -38,9 +39,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ws::{Field, Services, Sheet, Ws},
     ws_actions::{work, Act, Effect},
+    ws_commands::{card_bar, choice, copy},
     ws_jobs::{self, Next, WsJob},
     ws_lines::{self, Line, Place},
-    ws_look::{self, button, button_text, card, code, code_block, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
+    ws_look::{self, button, card, code, code_block, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
     ws_mail_work::{MailAct, MailField, MailSheet},
     Manager,
 };
@@ -731,21 +733,15 @@ fn ago_of(at: i64) -> String {
 /// What to do when the port is shut: the provider, what it asks, the text, the buttons.
 fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
     let mut out = Vec::new();
-    let Some(entry) = provider(ws) else {
-        out.push(plain(&t("azworkspace-port25-which")));
-        let buttons = unblock::TABLE.iter().map(|row| button_text(app, row.name, &format!("workspace-port25-pick-{}", row.id), act(Port25Act::Provider(Some(row.id.to_string()))))).collect();
-        out.push(controls(buttons));
-        out.extend(crate::ws_mail_relay::instead_button(ws, app).map(|button| controls(vec![button])));
+    let entry = provider(ws);
+    let providers: Vec<Choice<Act>> = unblock::TABLE.iter().map(|row| Choice::new(format!("workspace-port25-pick-{}", row.id), row.name, act(Port25Act::Provider(Some(row.id.to_string()))))).collect();
+    let chosen = entry.and_then(|entry| unblock::TABLE.iter().position(|row| row.id == entry.id));
+    out.push(controls(vec![choice(app, "workspace-port25-provider", "azworkspace-port25-which", &providers, chosen)]));
+    let Some(entry) = entry else {
+        out.push(card_bar(app, &Commands::of("workspace-port25", "").with_some(crate::ws_mail_relay::instead(ws))));
         return out;
     };
     let card = entry.card();
-    out.push(pieces::flex_row(
-        "gap: 10px; align-items: center; flex-wrap: wrap;",
-        vec![
-            pieces::block("font-weight: bold; font-size: 14px;", pieces::text(entry.name)).with_id("workspace-port25-provider"),
-            button(app, "azworkspace-port25-change", "workspace-port25-change", act(Port25Act::Provider(None))),
-        ],
-    ));
     out.push(plain(&ws_look::say(&card.way)));
     out.push(muted(&ws_look::say(&card.wait)));
     if !card.asks.is_empty() {
@@ -757,10 +753,11 @@ fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
     if !(card.way_verified && card.wait_verified && card.asks_verified && card.url_verified) {
         out.push(muted(&t("azworkspace-port25-unconfirmed")));
     }
-    let mut buttons = Vec::new();
-    if card.url.starts_with("https://") {
-        buttons.push(button_text(app, &t_args("azworkspace-port25-open-support", &[("provider", Arg::from(entry.name))]), "workspace-port25-support", act(Port25Act::OpenSupport)));
-    }
+    let support = card.url.starts_with("https://").then(|| {
+        let words = t_args("azworkspace-port25-open-support", &[("provider", Arg::from(entry.name))]);
+        Command::new("workspace-port25-support", words, "open_in_new", act(Port25Act::OpenSupport))
+    });
+    let mut send = None;
     if card.ticket_text {
         out.extend(ticket_fields(ws, app));
         match compose(ws, entry) {
@@ -768,17 +765,21 @@ fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
                 out.push(heading(&t("azworkspace-port25-ticket-title")));
                 out.push(muted(&t("azworkspace-port25-ticket-english")));
                 out.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(ticket.subject.as_str())).with_id("workspace-port25-subject"));
-                out.push(code_block("workspace-port25-ticket", &ticket.body));
-                buttons.insert(0, button(app, "azworkspace-port25-copy", "workspace-port25-copy", act(Port25Act::CopyTicket)));
-                if Way::of(entry).is_some() {
-                    buttons.push(button(app, "azworkspace-port25-send-for-me", "workspace-port25-send", act(Port25Act::OpenTicket)));
-                }
+                let text = pieces::block("flex-grow: 1; min-width: 0px;", code_block("workspace-port25-ticket", &ticket.body));
+                out.push(pieces::flex_row("gap: 6px; align-items: flex-start; min-width: 0px;", vec![text, copy(app, "workspace-port25-copy", act(Port25Act::CopyTicket))]));
+                send = Way::of(entry).map(|_| Command::new("workspace-port25-send", "azworkspace-port25-send-for-me", "send", act(Port25Act::OpenTicket)));
             }
             Err(words) => out.push(pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(Level::Warn), plain(&ws_look::say(&words))]).with_id("workspace-port25-ticket-missing")),
         }
     }
-    buttons.extend(crate::ws_mail_relay::instead_button(ws, app));
-    out.push(controls(buttons));
+    // what gets the ticket to the provider is the button: the app sends it, or the page of the provider takes it
+    let list = Commands::of("workspace-port25", entry.name);
+    let list = match (send, support) {
+        (Some(send), support) => list.main(send).with_some(support),
+        (None, Some(support)) => list.main(support),
+        (None, None) => list,
+    };
+    out.push(card_bar(app, &list.with_some(crate::ws_mail_relay::instead(ws))));
     out.extend(filed_row(ws, app, saved));
     out
 }

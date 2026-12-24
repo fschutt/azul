@@ -71,6 +71,12 @@ pub(crate) fn again(id: &str, label: &str, act: Act) -> Command<Act> {
     Command::new(id, label, "refresh", act)
 }
 
+/// On or off, with its words before it.
+#[must_use]
+pub(crate) fn switch(app: &RefAny, id: &str, words: &str, is_on: bool, act: Act) -> Dom {
+    commands::switch::<Manager>(app, id, words, is_on, act)
+}
+
 /// "Copy" as its sign alone, at the end of the text that it copies.
 #[must_use]
 pub(crate) fn copy(app: &RefAny, id: &str, act: Act) -> Dom {

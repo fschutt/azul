@@ -173,15 +173,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-sync-0-off"
+        "selector": ".offers-workspace-sync-0-wait-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-sync-0-wait-86400"
+        "selector": ".offers-workspace-sync-0-wait-86400"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-sync-0-stop"
+        "selector": ".offers-workspace-sync-0-stop"
       },
       {
         "op": "assert_exists",
