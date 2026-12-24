@@ -25,6 +25,7 @@ use crate::{
     ws_nav::Section,
     ws_people::Whose,
     ws_picker::{self, Mode, Pick},
+    ws_servers::KeyWork,
     Manager,
 };
 
@@ -35,8 +36,12 @@ pub(crate) enum Act {
     Open(Section),
     /// Opens a sub page of the sidebar: the view of a section, by its number.
     OpenView(Section, usize),
-    /// Starts a flow of the Overview's guide ("Set up your first runner").
+    /// Starts one of the things that the Overview offers ("Publish website").
     Start(crate::ws_guide::Step),
+    /// The answer to the question of a new account, or another one in the settings.
+    IAm(azworkspace_core::who::Who),
+    /// "Advanced" of the key of a new server.
+    KeyMore,
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     /// Goes on with a flow, or leaves it for good ([`crate::ws_flow`]).
@@ -461,6 +466,9 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
         _ => {}
     }
     ws.workspace.onboarding.next();
+    if ws.workspace.onboarding.page == Page::Key {
+        make_key(ws, out);
+    }
     out.push(Effect::Save);
 }
 
@@ -581,6 +589,19 @@ pub(crate) fn open_server_form(ws: &mut Ws) {
     ws.mesh_ui.taken_name = None;
     ws.notice = None;
     ws.sheet = Sheet::AddServer;
+}
+
+/// A new server needs a key. The app makes it without a question, when the person may have one made and nothing has to be proven for it first.
+pub(crate) fn make_key(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if ws.pending_key.is_none() && ws.key_work == KeyWork::Idle && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
+        start_key(ws, out);
+    }
+}
+
+fn start_key(ws: &mut Ws, out: &mut Vec<Effect>) {
+    ws.key_work = KeyWork::Making;
+    let job = WsJob::MakeKey { label: key_label(ws), keyring: ws.services.keyring_for_jobs() };
+    work(ws, "azworkspace-busy-key", job, out);
 }
 
 /// The form is full: the server is added, with its key, and the key it shows is read.
@@ -763,7 +784,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             ws.open_section(Section::Overview);
             ws.tab = crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0);
         }
-        crate::ws_lines::Place::Runners => ws.open_section(Section::Runners),
+        crate::ws_lines::Place::Runners => ws.open_view(Section::Runners, crate::ws_nav::View::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
@@ -814,6 +835,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     match act {
         Act::Open(section) => {
             ws.open_section(section);
+            // the first view may be one that is not listed for this person
+            ws.tab = crate::ws_shown::first_view(ws, section);
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", section.name())));
         }
         Act::OpenView(section, index) => {
@@ -831,21 +854,34 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             let index = ws.views().iter().position(|v| *v == view).unwrap_or(0);
             show_view(ws, index);
             match step {
-                // the form has both: a key that is made here and one of the person's own
-                crate::ws_guide::Step::Key => open_server_form(ws),
-                // a runner is a server: the form of a server, with the builds as its use
-                crate::ws_guide::Step::Runner => {
-                    ws.drafts.server_role = Some(ServerRole::Runner);
+                crate::ws_guide::Step::Website | crate::ws_guide::Step::Files | crate::ws_guide::Step::People | crate::ws_guide::Step::Ci | crate::ws_guide::Step::Domain => {}
+                crate::ws_guide::Step::Email => {
+                    // whoever chose the email is not asked again what he wants
+                    let setup = &mut ws.workspace.onboarding;
+                    if setup.page < Page::WebAddress {
+                        (setup.goal, setup.page, setup.furthest) = (Some(Goal::Mail), Page::WebAddress, setup.furthest.max(Page::WebAddress));
+                    }
+                    out.extend(reduce(ws, Act::Resume));
+                }
+                crate::ws_guide::Step::Join => out.extend(reduce(ws, Act::Team(crate::ws_team::TeamAct::OpenJoin))),
+                crate::ws_guide::Step::Server => {
                     open_server_form(ws);
+                    make_key(ws, &mut out);
                 }
                 crate::ws_guide::Step::Database => {
                     let form = crate::ws_databases::DatabasesAct::Sheet(crate::ws_databases::DatabaseSheet::Add);
                     crate::ws_host_databases::reduce(ws, form, &mut out);
                 }
-                _ => {}
             }
             out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
         }
+        Act::IAm(who) => {
+            ws.workspace.who = who;
+            ws.listed = crate::ws_shown::Listed::default();
+            out.push(Effect::Save);
+            out.push(Effect::Say(format!("AZWORKSPACE_WHO {}", who.name())));
+        }
+        Act::KeyMore => ws.key_more = ws.key_more.other(),
         Act::CheckNow => {
             let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
             for name in names {
@@ -1003,7 +1039,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
         Act::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
-        Act::AddServerSheet => open_server_form(ws),
+        Act::AddServerSheet => {
+            open_server_form(ws);
+            make_key(ws, &mut out);
+        }
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
             // the typed text moves into the job and is wiped when the job lets it go
@@ -1015,10 +1054,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 work(ws, "azworkspace-busy-key", job, &mut out);
             }
         }
-        Act::MakeKey => {
-            let job = WsJob::MakeKey { label: key_label(ws), keyring: ws.services.keyring_for_jobs() };
-            work(ws, "azworkspace-busy-key", job, &mut out);
-        }
+        Act::MakeKey => start_key(ws, &mut out),
         Act::SubmitServer => submit_server(ws, &mut out),
         Act::ConfirmHostKey => {
             if let Sheet::HostKey { host, port, key, changed: false } = ws.sheet.clone() {
@@ -1056,6 +1092,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::DropKey => {
             ws.pending_key = None;
             ws.workspace.onboarding.typed.key = None;
+            make_key(ws, &mut out);
         }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),

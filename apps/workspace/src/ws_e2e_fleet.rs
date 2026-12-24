@@ -92,7 +92,10 @@ fn connect_world(ws: &mut Ws) {
 /// Puts the scene `name` into the window.
 pub(crate) fn scene(ws: &mut Ws, name: &str) {
     match name {
-        "first-start" => reset(ws, Workspace::default()),
+        "first-start" => {
+            reset(ws, Workspace::default());
+            ws.workspace.who = azworkspace_core::who::Who::NotSaid;
+        }
         "fleet-empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
@@ -173,8 +176,9 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
             scene(ws, "first-start");
             // a folder of its own: a server that another scene confirmed is known there
             ws.dir = ws.dir.join(format!("{name}-{:x}", azul_storage::ids::random_seed()));
-            press(ws, Act::Start(crate::ws_guide::Step::Runner));
-            press(ws, Act::MakeKey);
+            ws.workspace.who = azworkspace_core::who::Who::Builder;
+            // the app makes the key of the server by itself
+            press(ws, Act::Start(crate::ws_guide::Step::Server));
             if name != "first-key" {
                 ws.keep_draft(&Field::ServerName, "vps1");
                 ws.keep_draft(&Field::ServerHost, "203.0.113.7");

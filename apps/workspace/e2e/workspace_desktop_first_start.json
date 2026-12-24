@@ -1,0 +1,685 @@
+[
+  {
+    "name": "azworkspace_desktop_first_start",
+    "description": "The first start of AzWorkspace on a desktop window (1280 x 800, flora): a new account is asked one question, who are you, with four answers. Each answer leads to the Overview with the things to do that fit it, and the sidebar lists the areas that fit it. Show all at the foot of the sidebar lists every area.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.who",
+        "equals": "not-said"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": ""
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains settings"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-who"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-who-title"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-start-join"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-who-business"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-who-team"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-who-experienced"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-guide"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-tiles"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-overview-status"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A new account: one question, who are you"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-who-business",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-who-business"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.who",
+        "equals": "business"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail pages people settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "website email files people"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-who"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of a shop"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-all"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-nav-servers"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-nav-all",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-all"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail pages people databases servers runners updates settings"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-servers"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-nav-all"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Show all: every area is in the sidebar"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-nav-all",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-all"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail pages people settings"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-who-business",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-who-business"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-website",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-website"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "pages"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-who-team",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-who-team"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.who",
+        "equals": "team"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail people updates settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "people files email join"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-who"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of a team"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-who-builder",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.who",
+        "equals": "builder"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains pages databases servers runners updates settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "website database server ci"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-who"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of somebody who builds websites and software"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-who-experienced",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-who-experienced"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.who",
+        "equals": "experienced"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "overview domains mail pages people databases servers runners updates settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.guide",
+        "equals": "domain email website files people database server ci"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-who"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of an experienced user, with every area in the sidebar"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-nav-all"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "first-start"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-who"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The question in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-who-business",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-who-business"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Overview of a shop in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

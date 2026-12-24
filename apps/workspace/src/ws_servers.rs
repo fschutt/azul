@@ -249,39 +249,57 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     }
 }
 
-/// The part of the form about the key: made and ready (with its public half to copy), or the two
-/// ways to get one.
-pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
-    match &ws.pending_key {
-        Some(key) => {
-            let mut rows = vec![heading(&t("azworkspace-server-key-ready")), controls(vec![button(app, "azworkspace-key-other", "workspace-key-other", Act::DropKey)])];
-            match &key.public_line {
-                Some(line) if key.generated => {
-                    rows.push(muted(&t("azworkspace-server-key-share")));
-                    rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, ""));
-                    rows.push(muted(&t("azworkspace-server-key-put")));
-                    rows.push(crate::ws_sshkeys_ui::paste_help(ws, app, line));
-                }
-                _ => {
-                    rows.push(muted(&t_args(
-                        "azworkspace-server-key-kept",
-                        &[("fingerprint", Arg::from(key.fingerprint.as_deref().unwrap_or("")))],
-                    )));
-                }
-            }
-            pieces::column("gap: 6px;", rows)
+/// Whether the app makes the key of a new server now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyWork {
+    #[default]
+    Idle,
+    Making,
+}
+
+/// "Advanced" of the key of a new server: a key of one's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyMore {
+    #[default]
+    Shut,
+    Open,
+}
+
+impl KeyMore {
+    pub(crate) const fn other(self) -> KeyMore {
+        match self {
+            KeyMore::Shut => KeyMore::Open,
+            KeyMore::Open => KeyMore::Shut,
         }
-        None => pieces::column(
-            "gap: 6px;",
-            vec![
-                heading(&t("azworkspace-server-key-title")),
-                controls(vec![
-                    primary(app, "azworkspace-key-make", "workspace-key-make", Act::MakeKey),
-                    button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet),
-                ]),
-            ],
-        ),
     }
+}
+
+/// The part of the form about the key. The app made one already: here stands what the provider's page wants to have pasted. A key of one's own
+/// is under "Advanced".
+pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
+    let mut rows = Vec::new();
+    match (&ws.pending_key, ws.key_work) {
+        (Some(key), _) => match &key.public_line {
+            Some(line) if key.generated => {
+                rows.push(ws_look::heading_help(&t("azworkspace-server-key-share"), &t("azworkspace-server-key-info")));
+                rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, ""));
+                rows.push(crate::ws_sshkeys_ui::paste_help(ws, app, line));
+            }
+            _ => rows.push(plain(&t_args("azworkspace-server-key-kept", &[("fingerprint", Arg::from(key.fingerprint.as_deref().unwrap_or("")))]))),
+        },
+        (None, KeyWork::Making) => rows.push(muted(&t("azworkspace-busy-key")).with_id("workspace-key-making")),
+        // the keyring did not keep it, or nobody has shown yet that he may have one made
+        (None, KeyWork::Idle) => rows.push(controls(vec![button(app, "azworkspace-key-make", "workspace-key-make", Act::MakeKey)])),
+    }
+    let is_open = ws.key_more == KeyMore::Open;
+    rows.push(crate::ws_groups_ui::advanced_toggle(app, "workspace-key-advanced", is_open, 0, Act::KeyMore));
+    if is_open {
+        let own = button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet);
+        // one that was pasted gives way to one that the app makes
+        let made = ws.pending_key.as_ref().filter(|key| !key.generated).map(|_| button(app, "azworkspace-key-make", "workspace-key-other", Act::DropKey));
+        rows.push(controls(made.into_iter().chain([own]).collect()));
+    }
+    pieces::column("gap: 6px;", rows)
 }
 
 /// The id of a role in the id of its button.

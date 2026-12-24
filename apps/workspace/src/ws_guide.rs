@@ -1,98 +1,136 @@
-//! The Overview's guide: "Set up your first ...". One entry per thing a workspace begins with (a key, a runner, a
-//! domain, a mailbox, a team, a page, a database). An entry starts its flow. What is there already has no entry, so
-//! the list is what is left to do, in the order it is done in, and it is gone when nothing is left
+//! What the Overview offers to do ("What do you want to do?"): the few things that fit the person (`azworkspace_core::who`), each a row that
+//! starts it. What is there already has no row, so the list is what is left, and it is gone when nothing is left
 //! (`apps/workspace/DASHBOARD.md`).
 //!
-//! The nouns of hosting are three: a runner (a server, dedicated or a VPS), a page (a site; many pages share the
-//! runners) and a database (plugged in from a provider). The guide has no entry for a server: a server is a runner,
-//! and a workspace that has a server of any use has its first runner.
+//! No row asks for something that another one needs first: the thing itself asks for its server or its domain at the moment it needs one, and
+//! the app makes the keys by itself.
 //!
 //! Plain data: no widgets, nothing to open a window for.
 
-use azworkspace_core::admin_model::Workspace;
+use azworkspace_core::{admin_model::Mailbox, who::Who};
 
-use crate::ws_nav::{Section, View};
+use crate::{
+    ws::Ws,
+    ws_nav::{Section, View},
+    ws_shown::{has_groups, has_others},
+};
 
-/// One thing to set up.
+/// One thing to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Step {
-    Key,
-    Runner,
+    Website,
+    Email,
+    Files,
+    People,
+    /// Into the workspace of somebody else, with the code of an invitation.
+    Join,
+    Ci,
+    Server,
     Domain,
-    Mailbox,
-    Team,
-    Page,
     Database,
 }
 
-/// The steps in the order they are done in: a runner needs a key, a domain points at a runner, a mailbox needs a
-/// domain, a team has people, a page is published, and a database is plugged in for what the pages keep.
-pub(crate) static STEPS: [Step; 7] = [Step::Key, Step::Runner, Step::Domain, Step::Mailbox, Step::Team, Step::Page, Step::Database];
+/// Every thing to do, in the order of the sidebar.
+pub(crate) static STEPS: [Step; 9] = [Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Join, Step::Database, Step::Server, Step::Ci];
 
-/// What the workspace has, as far as the guide asks.
+/// What `who` is offered, the most wanted first.
+pub(crate) const fn offered(who: Who) -> &'static [Step] {
+    match who {
+        // the question stands in the place of the offers
+        Who::NotSaid => &[],
+        Who::Business => &[Step::Website, Step::Email, Step::Files, Step::People],
+        Who::Team => &[Step::People, Step::Files, Step::Email, Step::Join],
+        Who::Builder => &[Step::Website, Step::Database, Step::Server, Step::Ci],
+        Who::Experienced => &[Step::Domain, Step::Email, Step::Website, Step::Files, Step::People, Step::Database, Step::Server, Step::Ci],
+    }
+}
+
+/// What the workspace has, as far as the offers ask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Has {
-    pub(crate) key: bool,
+    pub(crate) website: bool,
+    pub(crate) email: bool,
+    pub(crate) files: bool,
+    pub(crate) people: bool,
+    pub(crate) anything: bool,
     pub(crate) runner: bool,
+    pub(crate) server: bool,
     pub(crate) domain: bool,
-    pub(crate) mailbox: bool,
-    pub(crate) team: bool,
-    pub(crate) page: bool,
     pub(crate) database: bool,
 }
 
 impl Has {
-    /// What `workspace` has. `key_chosen` says a key was made or pasted for the runner that is being added. A runner
-    /// is added with its key, so a workspace with a server has had one. Every server counts as a runner.
-    pub(crate) fn of(workspace: &Workspace, key_chosen: bool) -> Has {
+    pub(crate) fn of(ws: &Ws) -> Has {
+        let workspace = &ws.workspace;
         Has {
-            key: key_chosen || !workspace.servers.is_empty(),
-            runner: !workspace.servers.is_empty(),
+            website: !workspace.pages.list.is_empty(),
+            email: workspace.onboarding.finished || workspace.people.iter().any(|person| person.mailbox == Mailbox::Yes),
+            files: has_groups(ws),
+            people: has_others(ws),
+            anything: !workspace.is_empty() || ws.team.file.is_some(),
+            runner: !workspace.runner_servers().is_empty(),
+            server: !workspace.servers.is_empty(),
             domain: !workspace.domains.is_empty(),
-            mailbox: !workspace.people.is_empty(),
-            team: workspace.groups.groups.len() > 1, // "Everyone" is always there
-            page: !workspace.pages.list.is_empty(),
             database: !workspace.databases.list.is_empty(),
         }
     }
 }
 
 impl Step {
-    /// The key of its words ("Set up your first runner").
+    /// The key of its words ("Publish website").
     pub(crate) const fn title(self) -> &'static str {
         match self {
-            Step::Key => "azworkspace-guide-key",
-            Step::Runner => "azworkspace-guide-runner",
+            Step::Website => "azworkspace-guide-website",
+            Step::Email => "azworkspace-guide-email",
+            Step::Files => "azworkspace-guide-files",
+            Step::People => "azworkspace-guide-people",
+            Step::Join => "azworkspace-guide-join",
+            Step::Ci => "azworkspace-guide-ci",
+            Step::Server => "azworkspace-guide-server",
             Step::Domain => "azworkspace-guide-domain",
-            Step::Mailbox => "azworkspace-guide-mailbox",
-            Step::Team => "azworkspace-guide-team",
-            Step::Page => "azworkspace-guide-page",
             Step::Database => "azworkspace-guide-database",
+        }
+    }
+
+    pub(crate) const fn icon(self) -> &'static str {
+        match self {
+            Step::Website => "public",
+            Step::Email => "mail",
+            Step::Files => "folder_shared",
+            Step::People => "person_add",
+            Step::Join => "login",
+            Step::Ci => "play_circle",
+            Step::Server => "dns",
+            Step::Domain => "language",
+            Step::Database => "storage",
         }
     }
 
     /// The name scripts and ids know it by.
     pub(crate) const fn name(self) -> &'static str {
         match self {
-            Step::Key => "key",
-            Step::Runner => "runner",
+            Step::Website => "website",
+            Step::Email => "email",
+            Step::Files => "files",
+            Step::People => "people",
+            Step::Join => "join",
+            Step::Ci => "ci",
+            Step::Server => "server",
             Step::Domain => "domain",
-            Step::Mailbox => "mailbox",
-            Step::Team => "team",
-            Step::Page => "page",
             Step::Database => "database",
         }
     }
 
-    /// Where its flow starts: the section and the view.
+    /// Where it starts: the section and the view.
     pub(crate) const fn place(self) -> (Section, View) {
         match self {
-            Step::Key => (Section::Servers, View::Servers),
-            Step::Runner => (Section::Runners, View::Runners),
+            Step::Website => (Section::Pages, View::Pages),
+            Step::Email => (Section::Mail, View::Mail),
+            Step::Files => (Section::People, View::Groups),
+            Step::People | Step::Join => (Section::People, View::People),
+            Step::Ci => (Section::Runners, View::CiJobs),
+            Step::Server => (Section::Servers, View::Servers),
             Step::Domain => (Section::Domains, View::Domains),
-            Step::Mailbox => (Section::Mail, View::Mailboxes),
-            Step::Team => (Section::People, View::Groups),
-            Step::Page => (Section::Pages, View::Pages),
             Step::Database => (Section::Databases, View::Databases),
         }
     }
@@ -100,20 +138,23 @@ impl Step {
     /// Whether the workspace has it already.
     pub(crate) const fn done(self, has: &Has) -> bool {
         match self {
-            Step::Key => has.key,
-            Step::Runner => has.runner,
+            Step::Website => has.website,
+            Step::Email => has.email,
+            Step::Files => has.files,
+            Step::People => has.people,
+            // a workspace with something in it is not given up for another one
+            Step::Join => has.anything,
+            Step::Ci => has.runner,
+            Step::Server => has.server,
             Step::Domain => has.domain,
-            Step::Mailbox => has.mailbox,
-            Step::Team => has.team,
-            Step::Page => has.page,
             Step::Database => has.database,
         }
     }
 }
 
-/// What is left to set up, in the order of [`STEPS`]. Empty: the guide is gone.
-pub(crate) fn left(has: &Has) -> Vec<Step> {
-    STEPS.iter().copied().filter(|step| !step.done(has)).collect()
+/// What is left of the offers for the person, in their order. Empty: the list is gone.
+pub(crate) fn left(who: Who, has: &Has) -> Vec<Step> {
+    offered(who).iter().copied().filter(|step| !step.done(has)).collect()
 }
 
 #[cfg(test)]

@@ -2,46 +2,68 @@
 
 The Overview answers two questions: what do I do next, and how does it all stand.
 
+## The one question of a new account
+
+A new account is asked one question in the place of the Overview: "What describes you best?" Four big rows
+answer it: "I have a shop or a business", "I work with a team", "I build websites and software",
+"I'm an experienced user". Below them stands "Join team", for whoever was invited. The answer is
+saved in the workspace (`azworkspace_core::who::Who`) and changed at any time in Settings >
+Account. There is no second question.
+
+The answer decides two things, and forbids nothing:
+
+- what the Overview offers to do first (the table below),
+- which areas the sidebar lists from the start (`Section::is_for` and `View::is_for` in
+  `ws_nav.rs`: one line for each, checked by the compiler and by a test).
+
+An area that something is in is always listed, and so is one that needs a look and the one that
+is open: a button or a link into it lists it. "Show all" at the foot of the sidebar lists
+everything until it is pressed again (`ws_shown.rs`).
+
 ## The page, top to bottom
 
 1. **Status line.** A dot, one sentence ("Everything is fine." or "3 things to look at"),
-   and Check now.
-2. **Guide.** "Set up your first ..." One card per thing the workspace does not have yet.
-   A card is a title and Start. Start opens the page where the flow begins, and the sheet
-   when the flow begins with one (a key, a runner, a database).
-3. **Cards.** One per section that holds things to count: Servers, Domains, Mail, Updates,
-   People, Pages. A card is a title, one status or number with its dot, and Open.
-4. **Things to look at.** The lines that need a look, each with the button that deals with
+   and Check now. A workspace with nothing in it has none.
+2. **Begun.** A card per flow that was left in the middle, with Continue.
+3. **What do you want to do?** One big row per thing the workspace does not have yet. The row
+   starts it.
+4. **Cards.** One per section with something in it. A card is a title, one status or number
+   with its dot, and Open.
+5. **Things to look at.** The lines that need a look, each with the button that deals with
    it. No lines, no heading.
 
 No subtitles, no explanations. A string is a label.
 
-## The guide
+## What it offers to do
 
-| Step | Done when | Start opens |
+| Row | Gone when | It starts |
 | --- | --- | --- |
-| Key | a key is chosen for the runner being added, or a server exists | Servers > Keys, the key sheet |
-| Runner | a server exists | Runners, the Add a server sheet with the builds as its use |
+| Website | a website exists | Pages |
+| Email | the setup of the email is finished, or somebody has a mailbox | the setup of the email, at the domain |
+| Files | a group exists | People > Groups |
+| People | somebody else is in the workspace | People |
+| Join team | anything is in the workspace | the code of the invitation |
+| CI jobs | a server for CI jobs exists | CI > CI jobs |
+| Server | a server exists | Servers, the Add server sheet |
 | Domain | a domain exists | Domains |
-| Mailbox | a person with an address exists | Mail > Mailboxes |
-| Team | a group exists | People > Groups |
-| Page | a page exists | Pages |
 | Database | a database is in the list | Databases, the Add database sheet |
 
-- Hosting has three nouns: a runner (a server, dedicated or a VPS), a page (a site; many
-  pages share the runners) and a database (plugged in from a provider; Azlin hosts none).
-  The guide has no step for a server: a server is a runner, so any server ends the Runner
-  step. The Servers section (the mail server) is as it was.
-- The order is the order things are done in: a runner needs a key, a domain points at a
-  runner, a mailbox needs a domain, a team has people, a page is published, a database is
-  plugged in last.
-- A step that is done has no card. The list is what is left.
-- The first card's Start is the page's main button. Check now is the main button once the
-  guide is gone.
-- Nothing left: no heading, no guide.
+| Answer | It is offered |
+| --- | --- |
+| A shop or a business | Website, Email, People, Files |
+| A team | People, Files, Email, Join team |
+| Websites and software | Website, Database, Server, CI jobs |
+| Experienced | all but Join team, in the order of the sidebar |
 
-Code: `ws_guide.rs` (the steps, plain data), `ws_overview.rs` (the page), `Act::Start` in
-`ws_actions.rs`.
+- No row asks for something that another one needs first. The website asks for its server when
+  it needs one.
+- Nobody is asked for a key. The app makes the key of a new server when the form opens and
+  keeps it in the keyring of the computer. "Use my own key" stands under Advanced.
+- What this person may not do is not offered.
+- Nothing left: no heading, no list. Check now is the main button then.
+
+Code: `ws_who.rs` (the question), `ws_guide.rs` (the offers, plain data), `ws_overview.rs`
+(the page), `Act::IAm` and `Act::Start` in `ws_actions.rs`.
 
 ## Databases
 
@@ -50,7 +72,7 @@ and an address (`postgres://`, `mysql://`, `libsql://`). The engine is read from
 No password is kept: an address with a password or a token in it is refused. The list is
 capped at 32, a name at 40 characters, an address at 2048.
 
-- No database: the page is the guide's card, "Set up your first database" and Start.
+- No database: the page is one button, Add database.
 - Databases: Add database, then one row per database (name, engine and host, Remove
   database). Remove asks first; the database stays at its provider.
 - Who may look after the servers may change the list.
@@ -60,15 +82,24 @@ Code: `libs/workspace-core/src/databases.rs` (the model), `ws_databases.rs` (the
 
 ## Navigation
 
-AzWorkspace has no tab ribbon. The sidebar lists every section with its views under it, and
-the account at its foot (`libs/appkit/src/sidebar.rs`).
+AzWorkspace has no tab ribbon. The sidebar lists the sections that fit the person with their
+views under them, "Show all" below them, and the account at its foot
+(`libs/appkit/src/sidebar.rs`).
+
+The order is the one in which things are set up: Overview, Domains, Mail, Websites, People,
+Databases, Servers, CI, Updates, Settings (`SECTIONS` in `ws_nav.rs`). A press on a section
+opens the page of the area: how it stands in one line, the next step, the main button. Mail
+and Updates have such a page of their own (`ws_mail.rs`, `ws_area.rs`); the list of the
+others is that page. The graphs stand once, under the Overview.
 
 ## Scenes
 
-`e2e/workspace_{desktop,phone}_dashboard.json`: `dashboard-start` (the first server is added,
-five steps left), `dashboard` (the middle of the setup: the team is there, the first page
-and the first database are left), `dashboard-drawer` (a phone's drawer open), each in light
+`e2e/workspace_{desktop,phone}_first_start.json`: `first-start`, the question, each of the four
+answers with its offers and its sidebar, and "Show all".
+
+`e2e/workspace_{desktop,phone}_dashboard.json`: `dashboard-start` (the first server is there),
+`dashboard` (the team is there; a website, CI jobs and a database are left), `dashboard-drawer` (a phone's drawer open), each in light
 and dark.
 
-`e2e/workspace_{desktop,phone}_databases.json`: `databases-empty` (the guide's card),
+`e2e/workspace_{desktop,phone}_databases.json`: `databases-empty` (one button),
 `databases-add` (the form, filled in), `databases` (three databases).

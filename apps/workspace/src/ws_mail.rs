@@ -17,6 +17,7 @@ use azworkspace_core::{
 use crate::{
     ws::Field,
     ws_actions::Act,
+    ws_area::{ways, Fact},
     ws_lines::{self, mail_state, setup_steps, Line, MailState, StepState},
     ws_look::{self, button, card, controls, dot, field, grey_dot, heading, line_row, muted, frame_page, plain, primary},
     ws_nav::{Section, View},
@@ -27,7 +28,7 @@ use crate::{
 /// The page of the open view.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     match m.ws.view() {
-        View::Setup => setup(m, app, lines),
+        View::Mail => area(m, app, lines),
         View::Health => health(m, app, lines),
         _ => mailboxes(m, app, lines),
     }
@@ -52,15 +53,19 @@ fn state_level(state: MailState) -> Level {
     }
 }
 
-/// The card on top: does the mail work, and when it does not, the one thing that explains it with
-/// its fix. The rest is in Health.
-fn status_card(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
+/// The card on top: does the mail work, and when it does not, the one thing that explains it with its fix. The rest is in Health.
+/// `next`: the main button of the page, when the state asks for one.
+fn status_card(m: &Manager, app: &RefAny, lines: &[Line], next: Option<Dom>) -> Dom {
     let state = mail_state(&m.ws.workspace);
     let mut rows = vec![pieces::flex_row(
         "gap: 10px;",
-        vec![dot(state_level(state)), pieces::block("font-weight: bold; font-size: 16px;", pieces::text(t(state.words())))],
+        vec![
+            // nothing is wrong with what nobody has set up
+            if state == MailState::NotSet { grey_dot() } else { dot(state_level(state)) },
+            pieces::block("font-weight: bold; font-size: 16px;", pieces::text(t(state.words()))),
+        ],
     )];
-    if state != MailState::Works {
+    if matches!(state, MailState::SettingUp | MailState::Trouble) {
         if let Some(line) = ws_lines::worst_for_mail(lines) {
             let words = ws_look::say(&line.words);
             let text = if line.source.is_empty() { words } else { format!("{}: {words}", line.source) };
@@ -71,13 +76,42 @@ fn status_card(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
             rows.push(pieces::flex_row("gap: 10px; flex-wrap: wrap;", reason));
         }
     }
+    rows.extend(next.map(|button| controls(vec![button])));
     card("workspace-mail-state", rows)
+}
+
+/// The page of the area: how the mail stands, what is left of its setup, and the pages under it. Without a mail server there is one sentence
+/// and one button.
+fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
+    let ws = &m.ws;
+    let state = mail_state(&ws.workspace);
+    let next = match state {
+        MailState::NotSet => Some(primary(app, "azworkspace-area-mail-start", "workspace-mail-start", Act::Start(crate::ws_guide::Step::Email))),
+        // the step that is next has its button in the list
+        MailState::SettingUp => None,
+        MailState::Works | MailState::Trouble => Some(primary(app, "azworkspace-area-mail-add", "workspace-mail-add", Act::OpenView(Section::Mail, 1))),
+    };
+    let mut children = vec![status_card(m, app, lines, next)];
+    match state {
+        MailState::NotSet => return frame_page("workspace-page-mail", children),
+        MailState::SettingUp => children.push(steps(m, app)),
+        MailState::Works | MailState::Trouble => {}
+    }
+    let boxes = ws.workspace.people.iter().filter(|person| person.mailbox == Mailbox::Yes).count();
+    let to_look_at = lines.iter().filter(|line| line.place.is_of_mail() && line.level != Level::Ok).count();
+    children.extend(ways(ws, app, lines, Section::Mail, |view| match view {
+        View::Mailboxes => Fact::Text(boxes.to_string()),
+        View::Health if to_look_at > 0 => Fact::Look(to_look_at.to_string()),
+        View::Sync => Fact::Text(t(if crate::ws_sync::linked(ws) { "azworkspace-area-on" } else { "azworkspace-area-off" })),
+        _ => Fact::Nothing,
+    }));
+    frame_page("workspace-page-mail", children)
 }
 
 /// The people and their mailboxes, and the card that adds one.
 fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![status_card(m, app, lines)];
+    let mut children = vec![status_card(m, app, lines, None)];
     if ws.workspace.people.is_empty() {
         children.push(muted(&t("azworkspace-people-none")));
     }
@@ -129,17 +163,16 @@ fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 }
 
 /// Where a step is done.
-fn step_section(name: &str) -> Section {
+fn step_act(name: &str) -> Act {
     match name {
-        "azworkspace-setup-install" => Section::Servers,
-        "azworkspace-setup-names" | "azworkspace-setup-certificate" => Section::Domains,
-        _ => Section::Mail,
+        "azworkspace-setup-install" => Act::Open(Section::Servers),
+        "azworkspace-setup-names" | "azworkspace-setup-certificate" => Act::Open(Section::Domains),
+        _ => Act::OpenView(Section::Mail, 1),
     }
 }
 
 /// The steps to mail that works, in the order they are done.
-fn setup(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
-    let mut children = vec![status_card(m, app, lines)];
+fn steps(m: &Manager, app: &RefAny) -> Dom {
     let mut rows = Vec::new();
     for (i, step) in setup_steps(&m.ws.workspace).iter().enumerate() {
         let mark = match step.state {
@@ -159,16 +192,14 @@ fn setup(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
             })),
         ];
         if matches!(step.state, StepState::Next | StepState::Failed) {
-            let act = Act::Open(step_section(step.name));
-            row.push(primary(app, "azworkspace-step-go", &format!("workspace-setup-go-{i}"), act));
+            row.push(primary(app, "azworkspace-step-go", &format!("workspace-setup-go-{i}"), step_act(step.name)));
         }
         rows.push(
             pieces::flex_row("gap: 10px; padding: 8px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px;", row)
                 .with_id(format!("workspace-setup-{i}").as_str()),
         );
     }
-    children.push(pieces::column("gap: 8px;", rows));
-    frame_page("workspace-page-setup", children)
+    pieces::column("gap: 8px;", rows).with_id("workspace-mail-steps")
 }
 
 /// Every line of the mail server and of the names.

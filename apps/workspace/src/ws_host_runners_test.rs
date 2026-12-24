@@ -20,20 +20,19 @@ use crate::{
     ws_actions::Act,
     ws_e2e::press,
     ws_mesh::{Draft, MeshAct},
-    ws_nav::Section,
+    ws_nav::{Section, View},
 };
 
 const NOW: u64 = 1_800_000_000;
 const BUILD: &str = "build-server";
 
-/// A window on tab `tab` of the Runners section, on the sample with runners, after a look at `mesh`.
-fn manager(tab: usize, mesh: FakeMesh) -> Manager {
+/// A window on `view` of the Runners section, on the sample with runners, after a look at `mesh`.
+fn manager(view: View, mesh: FakeMesh) -> Manager {
     let (config, _) = AzlinConfig::parse("{}");
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
     ws.groups_ui.today = Some(day_of(NOW));
-    ws.open_section(Section::Runners);
-    ws.tab = tab;
+    ws.open_view(Section::Runners, view);
     ws.services.backends.mesh = std::sync::Arc::new(mesh);
     press(&mut ws, Act::Mesh(MeshAct::Check));
     m.ws = ws;
@@ -50,7 +49,7 @@ fn mesh_with(to: impl FnOnce(&mut RunnerList)) -> FakeMesh {
 
 /// The same with the card of the build server open, and "Advanced" too.
 fn advanced(mesh: FakeMesh) -> Manager {
-    let mut m = manager(0, mesh);
+    let mut m = manager(View::Runners, mesh);
     go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
     go(&mut m, RunnersAct::Advanced);
     m
@@ -108,7 +107,7 @@ fn assert_ids(dom: &Dom, there: &[&str], not_there: &[&str]) {
 #[test]
 fn a_runner_opens_with_its_state_and_everything_else_under_advanced() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(0, FakeMesh::sample(NOW));
+    let mut m = manager(View::Runners, FakeMesh::sample(NOW));
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-page-runners", "workspace-runner-add", "workspace-mesh-open-1", "workspace-runner-row-2"], &["workspace-runner-detail", "workspace-mesh-open-0", "workspace-runners-empty"]);
     go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
@@ -127,7 +126,7 @@ fn a_runner_opens_with_its_state_and_everything_else_under_advanced() {
 #[test]
 fn a_runner_with_the_defaults_says_nothing_of_changes() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(0, mesh_with(|list| list.list.iter_mut().for_each(|r| r.rules = Rules::default())));
+    let mut m = manager(View::Runners, mesh_with(|list| list.list.iter_mut().for_each(|r| r.rules = Rules::default())));
     go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
     assert_ids(&page(&m, &app()), &["workspace-runner-advanced"], &["workspace-runner-advanced-changed"]);
 }
@@ -159,7 +158,7 @@ fn a_machine_that_is_not_reached_is_older_or_takes_nothing_says_so() {
         (Follows::Stopped(Stop::Damaged), "Takes no runs: its settings are damaged"),
         (Follows::Version { version: 4, since: 0 }, "Follows version 4"),
     ] {
-        let mut m = manager(0, mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.follows = follows.clone())));
+        let mut m = manager(View::Runners, mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.follows = follows.clone())));
         go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
         let said = said_on(&page(&m, &app()));
         assert!(said.contains(words), "{words}: {said}");
@@ -210,7 +209,7 @@ fn compute_is_off_where_the_hardware_has_none_and_the_card_says_why() {
 #[test]
 fn a_runner_that_left_is_said_to_be_gone_on_a_phone() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(0, FakeMesh::sample(NOW));
+    let mut m = manager(View::Runners, FakeMesh::sample(NOW));
     m.ws.phone = true;
     go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
     let Sheet::Runners(open) = m.ws.sheet.clone() else { panic!("a phone opens the runner as a sheet") };
@@ -225,7 +224,7 @@ fn a_runner_that_left_is_said_to_be_gone_on_a_phone() {
 #[test]
 fn a_member_is_made_an_agent_and_a_member_again() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(3, FakeMesh::sample(NOW));
+    let mut m = manager(View::Agents, FakeMesh::sample(NOW));
     assert_ids(&page(&m, &app()), &["workspace-page-agents", "workspace-agent-row-0", "workspace-agent-row-1"], &["workspace-agent-row-2"]);
     press(&mut m.ws, Act::Mesh(MeshAct::SetAgent(BUILD.to_string(), true)));
     assert_eq!(notice(&m.ws), Some("azworkspace-runner-agent-on"));
@@ -239,7 +238,7 @@ fn a_member_is_made_an_agent_and_a_member_again() {
 #[test]
 fn a_computer_in_no_network_says_so() {
     let _words = crate::l10n::in_english();
-    let m = manager(3, FakeMesh::new());
+    let m = manager(View::Agents, FakeMesh::new());
     assert_ids(&page(&m, &app()), &["workspace-agents-empty"], &["workspace-agent-row-0"]);
 }
 
@@ -249,7 +248,7 @@ fn a_computer_in_no_network_says_so() {
 fn the_secrets_page_has_a_row_for_each_name_and_who_gets_it() {
     let _words = crate::l10n::in_english();
     let mesh = mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.rules.names = Some(["PAGES_DEPLOY_KEY".to_string()].into())));
-    let mut m = manager(2, mesh);
+    let mut m = manager(View::Secrets, mesh);
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-secret-row-3", "workspace-secret-rename-0", "workspace-secret-remove-0"], &["workspace-secret-row-4"]);
     assert_eq!(said_on(&dom).matches("Seen by: build-server").count(), 1);
@@ -262,7 +261,7 @@ fn the_secrets_page_has_a_row_for_each_name_and_who_gets_it() {
 #[test]
 fn every_sheet_has_a_title_that_is_a_key_and_what_the_model_said() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(2, FakeMesh::sample(NOW));
+    let mut m = manager(View::Secrets, FakeMesh::sample(NOW));
     let id = m.ws.workspace.runners.secrets[0].id.clone();
     for open in [RunnerSheet::Runner { id: BUILD.to_string() }, RunnerSheet::Secret { rename: None }, RunnerSheet::Secret { rename: Some(id.clone()) }, RunnerSheet::RemoveSecret { id }] {
         m.ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-runners-secret-name-empty"));
@@ -278,7 +277,7 @@ fn every_sheet_has_a_title_that_is_a_key_and_what_the_model_said() {
 
 #[test]
 fn adding_a_runner_opens_the_form_of_a_server_for_a_runner() {
-    let mut m = manager(0, FakeMesh::sample(NOW));
+    let mut m = manager(View::Runners, FakeMesh::sample(NOW));
     go(&mut m, RunnersAct::AddRunner);
     assert_eq!(m.ws.sheet, Sheet::AddServer);
     assert_eq!(m.ws.drafts.server_role, Some(azworkspace_core::admin_model::ServerRole::Runner));

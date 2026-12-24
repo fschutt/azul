@@ -116,7 +116,6 @@ azworkspace-app-azerp = Anlagen und Akten eines Unternehmens
 
 ## Die installierten Apps
 azworkspace-install-title = Apps installieren
-azworkspace-install-none = Noch keine Apps installiert
 azworkspace-install-start = Apps installieren
 azworkspace-app-checking = { $installed }, wird geprüft
 azworkspace-app-working = { $installed }, in Arbeit
@@ -523,13 +522,12 @@ azworkspace-view-activity = Verlauf
 azworkspace-view-domains = Domains
 azworkspace-view-names = DNS-Einträge
 azworkspace-view-mailboxes = Postfächer
-azworkspace-view-setup = Einrichten
 azworkspace-view-health = Zustand
 azworkspace-view-apps = Apps
 azworkspace-view-channel = Kanal
 azworkspace-view-general = Allgemein
 azworkspace-view-storage = Speicher
-azworkspace-view-services = Dienste
+azworkspace-view-services = Konto
 azworkspace-sheet = Blatt
 azworkspace-sheet-grip = Ziehen, um die Größe zu ändern
 azworkspace-waiting = Öffnet sich danach: { $what }
@@ -731,10 +729,7 @@ azworkspace-server-look = { $count ->
 azworkspace-server-trouble = Aktion erforderlich
 azworkspace-server-not-looked = Noch nicht geprüft
 azworkspace-server-needs-key = Erstellen Sie zuerst einen Schlüssel oder fügen Sie einen ein.
-azworkspace-server-key-title = SSH-Schlüssel
-azworkspace-server-key-ready = Schlüssel bereit
-azworkspace-server-key-share = Öffentlicher Schlüssel
-azworkspace-server-key-put = Fügen Sie ihn dort ein, wo Ihr Hoster nach einem SSH-Schlüssel fragt.
+azworkspace-server-key-share = Schlüssel für Ihren Hoster
 azworkspace-server-key-kept = Schlüssel gespeichert (Fingerabdruck: { $fingerprint }).
 azworkspace-server-key-empty = Zuerst den Schlüssel einfügen.
 azworkspace-key-make = Schlüssel erstellen
@@ -835,8 +830,6 @@ azworkspace-setup-certificate = Zertifikat holen
 azworkspace-setup-address = Erstes Postfach erstellen
 
 ## Settings
-azworkspace-services-servers = Server
-azworkspace-services-domains = Domains
 
 ## Graphs and alerts (the metrics of the administration core)
 azworkspace-part-servers = Server
@@ -1908,8 +1901,7 @@ azworkspace-runners-settings-too-new = Diese Einstellungsdatei hat das Format { 
 azworkspace-runners-settings-unverified = Die Signatur der Einstellungen konnte nicht bestätigt werden. Grund: { $why }.
 
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
-azworkspace-section-runners = Runner
-azworkspace-view-runners = Runner
+azworkspace-section-runners = CI
 azworkspace-view-runs = Ausführungen
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
@@ -4206,14 +4198,29 @@ azworkspace-busy-pageconnect-find = Anbieter wird gesucht
 azworkspace-busy-pageconnect-step = Wird verbunden
 ## The Overview's guide and its cards
 
-azworkspace-guide-title = Einrichten
-azworkspace-guide-key = Ersten Schlüssel einrichten
-azworkspace-guide-server = Ersten Server einrichten
-azworkspace-guide-domain = Erste Domain einrichten
-azworkspace-guide-mailbox = Erstes Postfach einrichten
-azworkspace-guide-team = Erstes Team einrichten
-azworkspace-guide-page = Erste Website einrichten
-azworkspace-guide-start = Starten
+azworkspace-you-title = Was trifft auf Sie zu?
+azworkspace-you-business = Ich habe einen Laden oder eine Firma
+azworkspace-you-team = Ich arbeite in einem Team
+azworkspace-you-builder = Ich entwickle Websites und Software
+azworkspace-you-experienced = Ich kenne mich gut aus
+azworkspace-area-mail-start = E-Mail einrichten
+azworkspace-area-mail-add = Postfach hinzufügen
+azworkspace-area-see-updates = Updates anzeigen
+azworkspace-area-on = An
+azworkspace-area-off = Aus
+azworkspace-nav-all = Alle anzeigen
+azworkspace-nav-fewer = Weniger anzeigen
+azworkspace-guide-website = Website veröffentlichen
+azworkspace-guide-email = E-Mail mit eigener Domain
+azworkspace-guide-files = Dateien mit dem Team teilen
+azworkspace-guide-people = Personen hinzufügen
+azworkspace-guide-join = Team beitreten
+azworkspace-guide-ci = CI-Jobs ausführen
+azworkspace-server-key-info = Mit diesem Schlüssel lässt der Server diese App herein. Ihr Hoster nennt ihn SSH-Schlüssel.
+
+azworkspace-guide-title = Was möchten Sie tun?
+azworkspace-guide-server = Server hinzufügen
+azworkspace-guide-domain = Domain hinzufügen
 azworkspace-tile-open = Öffnen
 azworkspace-tile-people = { $count ->
     [0] Noch kein Team
@@ -4228,8 +4235,7 @@ azworkspace-tile-pages = { $count ->
 
 ## Die Begriffe des Hostings: Runner, Seiten, Datenbanken
 
-azworkspace-guide-runner = Ersten Runner einrichten
-azworkspace-guide-database = Erste Datenbank einrichten
+azworkspace-guide-database = Datenbank hinzufügen
 azworkspace-section-databases = Datenbanken
 azworkspace-view-databases = Datenbanken
 azworkspace-databases-add = Datenbank hinzufügen
@@ -4798,7 +4804,6 @@ azworkspace-ask-is-me = Ihr Konto wird zu { $name }, Inhaber dieses Arbeitsberei
 azworkspace-ask-not-me-title = Nicht Ihr Eintrag?
 azworkspace-ask-not-me = { $name } wird Mitglied, ohne Konto. Die Schlüssel auf Servern, die bei { $name } vermerkt sind, werden entfernt. Der Arbeitsbereich gehört weiter Ihnen.
 azworkspace-server-confirm = Server bestätigen
-azworkspace-key-other = Anderer Schlüssel
 azworkspace-ob-again-scan = Erneut versuchen
 azworkspace-hostkey-set-up-again = Wurde der Server neu aufgesetzt? Entfernen Sie den Server und fügen Sie ihn neu hinzu.
 azworkspace-mesh-host-key-changed = Der Hostschlüssel von { $host } ist nicht der bestätigte. Es wurde nichts gesendet.

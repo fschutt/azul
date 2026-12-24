@@ -1,11 +1,11 @@
 //! The sections of the window, the views of each (its sub pages), and what the sidebar shows for them.
 //! Plain data: no widgets, nothing to open a window for.
 //!
-//! The sidebar is the navigation: it lists every section with its views under it, all of them shown and none folded
-//! (`azul_appkit::sidebar`). The window has no tabs.
+//! The sidebar is the navigation: it lists the sections with their views under them, none folded (`azul_appkit::sidebar`). The window has
+//! no tabs. Which of them are for whom says one table ([`Section::is_for`], [`View::is_for`]); what is listed now says `ws_shown`.
 
 use azul_appkit::sidebar_rules::{self, Glyph, Page, Row, Sub};
-use azworkspace_core::checks::Level;
+use azworkspace_core::{checks::Level, who::Who};
 
 /// A section of the window: one row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,12 +33,15 @@ pub(crate) enum View {
     Order,
     Domains,
     Names,
+    /// The page of the area Mail: how it stands, and what is left of its setup.
+    Mail,
     Mailboxes,
-    Setup,
     Health,
     Sync,
     Sending,
     Reputation,
+    /// The page of the area Updates.
+    Updates,
     Apps,
     Channel,
     /// The servers of every network with the versions they run: the last tab of the Updates section.
@@ -61,7 +64,7 @@ pub(crate) enum View {
     Times,
     /// The workflows of a repository that a person opened, and where their jobs run.
     CiJobs,
-    /// The stores of secrets and what is kept in them: the last tab of the Runners section, so that the others keep their places.
+    /// The stores of secrets and what is kept in them.
     Stores,
     Pages,
     PagesVms,
@@ -107,7 +110,7 @@ pub(crate) struct SectionDef {
 /// How many sections the sidebar has.
 pub(crate) const SECTION_COUNT: usize = 10;
 
-/// The sections, in the order of the sidebar.
+/// The sections, in the order of the sidebar: the order in which one sets things up. A domain comes first, then the mail, then the rest.
 pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
     SectionDef {
         section: Section::Overview,
@@ -117,39 +120,18 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Overview, View::Graphs, View::Alerts],
     },
     SectionDef {
-        section: Section::Servers,
-        name: "azworkspace-section-servers",
-        icon: "dns",
-        id: "workspace-nav-servers",
-        views: &[View::Servers, View::Versions, View::Activity, View::Order, View::Graphs],
-    },
-    SectionDef {
         section: Section::Domains,
         name: "azworkspace-section-domains",
         icon: "language",
         id: "workspace-nav-domains",
-        views: &[View::Domains, View::Names, View::Graphs],
+        views: &[View::Domains, View::Names],
     },
     SectionDef {
         section: Section::Mail,
         name: "azworkspace-section-mail",
         icon: "mail",
         id: "workspace-nav-mail",
-        views: &[View::Mailboxes, View::Setup, View::Health, View::Sync, View::Sending, View::Reputation, View::Graphs],
-    },
-    SectionDef {
-        section: Section::People,
-        name: "azworkspace-section-people",
-        icon: "group",
-        id: "workspace-nav-people",
-        views: &[View::People, View::Groups, View::Permissions],
-    },
-    SectionDef {
-        section: Section::Runners,
-        name: "azworkspace-section-runners",
-        icon: "memory",
-        id: "workspace-nav-runners",
-        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Stores, View::Times, View::CiJobs],
+        views: &[View::Mail, View::Mailboxes, View::Health, View::Sync, View::Sending, View::Reputation],
     },
     SectionDef {
         section: Section::Pages,
@@ -159,6 +141,13 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys],
     },
     SectionDef {
+        section: Section::People,
+        name: "azworkspace-section-people",
+        icon: "group",
+        id: "workspace-nav-people",
+        views: &[View::People, View::Groups, View::Permissions],
+    },
+    SectionDef {
         section: Section::Databases,
         name: "azworkspace-section-databases",
         icon: "storage",
@@ -166,11 +155,25 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         views: &[View::Databases],
     },
     SectionDef {
+        section: Section::Servers,
+        name: "azworkspace-section-servers",
+        icon: "dns",
+        id: "workspace-nav-servers",
+        views: &[View::Servers, View::Versions, View::Activity, View::Order],
+    },
+    SectionDef {
+        section: Section::Runners,
+        name: "azworkspace-section-runners",
+        icon: "memory",
+        id: "workspace-nav-runners",
+        views: &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Stores, View::Times],
+    },
+    SectionDef {
         section: Section::Updates,
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
         id: "workspace-nav-updates",
-        views: &[View::Fleet, View::Apps, View::Channel],
+        views: &[View::Updates, View::Apps, View::Channel, View::Fleet],
     },
     SectionDef {
         section: Section::Settings,
@@ -181,7 +184,49 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
     },
 ];
 
+/// Whom an area is for. It is about what the sidebar lists from the start: nobody is kept out of anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum For {
+    /// Everybody, also whoever has not said yet who they are.
+    Everybody,
+    /// These, and the experienced ones, who see everything.
+    These(&'static [Who]),
+}
+
+impl For {
+    /// Whether `who` finds it in the sidebar from the start.
+    pub(crate) fn fits(self, who: Who) -> bool {
+        match self {
+            For::Everybody => true,
+            For::These(these) => who == Who::Experienced || these.contains(&who),
+        }
+    }
+}
+
+const EXPERIENCED: For = For::These(&[]);
+const BUILDER: For = For::These(&[Who::Builder]);
+const TEAM: For = For::These(&[Who::Team]);
+const BUSINESS_OR_TEAM: For = For::These(&[Who::Business, Who::Team]);
+const TEAM_OR_BUILDER: For = For::These(&[Who::Team, Who::Builder]);
+const BUSINESS_OR_BUILDER: For = For::These(&[Who::Business, Who::Builder]);
+
 impl Section {
+    /// Whom the section is for: the table, one line for each.
+    pub(crate) const fn is_for(self) -> For {
+        match self {
+            Section::Overview => For::Everybody,
+            Section::Servers => BUILDER,
+            Section::Domains => For::Everybody,
+            Section::Mail => BUSINESS_OR_TEAM,
+            Section::People => BUSINESS_OR_TEAM,
+            Section::Runners => BUILDER,
+            Section::Pages => BUSINESS_OR_BUILDER,
+            Section::Databases => BUILDER,
+            Section::Updates => TEAM_OR_BUILDER,
+            Section::Settings => For::Everybody,
+        }
+    }
+
     /// Every section, in the order of the sidebar.
     pub(crate) fn all() -> impl Iterator<Item = Section> {
         SECTIONS.iter().map(|d| d.section)
@@ -232,6 +277,60 @@ impl View {
         !matches!(self, View::Keys)
     }
 
+    /// Whom the view is for, in a section that is listed: the table, one line for each.
+    pub(crate) const fn is_for(self) -> For {
+        match self {
+            View::Overview => For::Everybody,
+            View::Graphs => BUILDER,
+            View::Alerts => BUILDER,
+            View::Servers => For::Everybody,
+            View::Order => For::Everybody,
+            View::Versions => BUILDER,
+            View::Activity => BUILDER,
+            View::Domains => For::Everybody,
+            View::Names => BUILDER,
+            View::Mail => For::Everybody,
+            View::Mailboxes => For::Everybody,
+            View::Health => BUILDER,
+            View::Sync => BUSINESS_OR_BUILDER,
+            View::Sending => BUILDER,
+            View::Reputation => BUILDER,
+            View::People => For::Everybody,
+            View::Groups => TEAM,
+            View::Permissions => EXPERIENCED,
+            View::Runners => For::Everybody,
+            View::Runs => BUILDER,
+            View::CiJobs => For::Everybody,
+            View::Secrets => BUILDER,
+            View::Stores => EXPERIENCED,
+            View::Agents => EXPERIENCED,
+            View::Times => EXPERIENCED,
+            View::Pages => For::Everybody,
+            View::PagesVms => BUILDER,
+            View::Links => BUILDER,
+            View::Requests => EXPERIENCED,
+            View::SiteVisitors => BUSINESS_OR_BUILDER,
+            View::SiteLoad => BUILDER,
+            View::SiteMonitor => BUILDER,
+            View::SiteVersions => BUILDER,
+            View::SiteHealth => BUILDER,
+            View::SiteChanges => EXPERIENCED,
+            View::SiteKeys => BUILDER,
+            View::Databases => For::Everybody,
+            View::Updates => For::Everybody,
+            View::Fleet => BUILDER,
+            View::Apps => For::Everybody,
+            View::Channel => EXPERIENCED,
+            View::General => For::Everybody,
+            View::Storage => EXPERIENCED,
+            View::Services => For::Everybody,
+            // it has no row: it is opened from the account and from a server
+            View::Keys => EXPERIENCED,
+            // it is there from the second network of a kind on, and only then
+            View::Networks => For::Everybody,
+        }
+    }
+
     /// The key of its name.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -243,8 +342,10 @@ impl View {
             View::Order => "azworkspace-vmp-tab",
             View::Domains => "azworkspace-view-domains",
             View::Names => "azworkspace-view-names",
+            // the page of an area has the name of the area: the row of the area stands for it
+            View::Mail => "azworkspace-section-mail",
+            View::Updates => "azworkspace-section-updates",
             View::Mailboxes => "azworkspace-view-mailboxes",
-            View::Setup => "azworkspace-view-setup",
             View::Health => "azworkspace-view-health",
             View::Sync => "azworkspace-view-sync",
             View::Sending => "azworkspace-view-sending",
@@ -258,7 +359,7 @@ impl View {
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
-            View::Runners => "azworkspace-view-runners",
+            View::Runners => "azworkspace-section-runners",
             View::Runs => "azworkspace-view-runs",
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",
@@ -298,7 +399,7 @@ pub(crate) fn level_glyph(level: Level) -> Option<(&'static str, &'static str)> 
 /// `say` the words of a key.
 ///
 /// A section's first view under the section's own name ("Servers" in Servers) has no row: the section's row stands for it.
-/// A first view of another name ("Mailboxes" in Mail) has one, so that every name a person looks for is in the list.
+/// A first view of another name ("Storage" in Settings) has one, so that every name a person looks for is in the list.
 pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> Vec<View>, say: impl Fn(&str) -> String) -> Vec<Page> {
     SECTIONS
         .iter()
@@ -327,6 +428,9 @@ pub(crate) fn row_ids(section: Section, tab: usize, say: impl Fn(&str) -> String
     ids.push(def.id.to_string());
     ids
 }
+
+/// The tag of the row at the foot of the sidebar that lists every area: it is no page.
+pub(crate) const ALL_TAG: usize = sidebar_rules::page_tag(SECTION_COUNT, None);
 
 /// The section a row's tag stands for, and the number of the view when the row is a sub page's.
 pub(crate) fn of_tag(tag: usize) -> Option<(Section, Option<usize>)> {

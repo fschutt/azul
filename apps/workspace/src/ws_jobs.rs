@@ -944,15 +944,19 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::KeyReady(result) => {
             // the pasted text is let go whatever came of it
             ws.drafts.key_text.clear();
+            ws.key_work = crate::ws_servers::KeyWork::Idle;
             match result {
                 Ok(key) => {
                     if key.generated {
                         ws.workspace.ssh.note_made(&key, now());
                     }
                     ws.pending_key = Some(key);
-                    ws.notice = None;
-                    // the first setup shows the key on its own page
-                    ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
+                    ws.key_more = crate::ws_servers::KeyMore::Shut;
+                    // a pasted key goes back to its form; the first setup shows the key on its own page; and a form that was closed stays closed
+                    if ws.sheet == Sheet::Key {
+                        ws.notice = None;
+                        ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
+                    }
                     // its public half may be at the provider before the server is in the list
                     return if ws.onboarding_open { Next::save() } else { Next::nothing() };
                 }

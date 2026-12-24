@@ -173,7 +173,7 @@ pub(crate) fn user(ws: &Ws) -> User {
     }
 }
 
-/// What the sidebar holds: every section with its views under it, a mark on a section when something in it needs a
+/// What the sidebar holds: the sections that are listed (`ws_shown`) with their views under them, a mark on a section when something in it needs a
 /// look, the count of what there is to look at in the status slot, and the account at the foot.
 pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     let levels = ws_lines::section_levels(lines);
@@ -193,7 +193,7 @@ pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     Plan {
         label: "azworkspace-sections".to_string(),
         dom_id: "workspace-sidebar".to_string(),
-        sections: vec![plan::Section::fixed(t("azworkspace-title"), plan::tree(&pages, open, rail))],
+        sections: vec![plan::Section::fixed(t("azworkspace-title"), crate::ws_shown::listed(ws, lines, plan::tree(&pages, open, rail)))],
         tools: Vec::new(),
         statuses,
         // the one line at the foot: it goes when a code was written down
@@ -211,6 +211,16 @@ fn sidebar(ws: &Ws, app: &RefAny, lines: &[Line]) -> Sidebar {
 /// What the sidebar reports: a section or a view chosen, the settings or Sign out of the user area, the sidebar
 /// folded or opened. A choice closes a phone's drawer.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
+    if event.kind == SidebarEventKind::RowClicked && event.tag == ws_nav::ALL_TAG {
+        // no page is chosen: a phone's drawer stays open
+        return match data.downcast_mut::<Manager>() {
+            Some(mut m) => {
+                m.ws.listed = m.ws.listed.other();
+                Update::RefreshDom
+            }
+            None => Update::DoNothing,
+        };
+    }
     let act = match event.kind {
         SidebarEventKind::RowClicked => match ws_nav::of_tag(event.tag) {
             Some((section, Some(view))) => Some(Act::OpenView(section, view)),
@@ -249,7 +259,7 @@ fn place(ws: &Ws) -> String {
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
         (_, View::Keys) => crate::ws_keys_ui::open_name(ws).unwrap_or_else(|| t(ws.view().name())),
-        (section, View::Mailboxes | View::Servers | View::Domains | View::Fleet | View::Storage) => t(section.def().name),
+        (section, View::Mail | View::Servers | View::Domains | View::Updates | View::Storage) => t(section.def().name),
         (_, view) => t(view.name()),
     }
 }
@@ -314,7 +324,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Keys => crate::ws_keys_ui::page(ws, app),
         View::Versions => crate::ws_versions::page(m, app),
         View::Domains | View::Names => crate::ws_domains::page(m, app, lines),
-        View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),
+        View::Mail | View::Mailboxes | View::Health => crate::ws_mail::page(m, app, lines),
         View::Sync => crate::ws_sync::page(m, app),
         View::Sending => crate::ws_mail_sending::page(m, app),
         View::Order => crate::ws_vm_page::page(m, app),
@@ -330,6 +340,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Requests => crate::ws_host_requests::page(&m.ws, app),
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Fleet => crate::ws_host_fleet::page(m, app),
+        View::Updates => crate::ws_area::updates(m, app, lines),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::General | View::Storage | View::Services => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),

@@ -337,17 +337,18 @@ fn whoever_changes_a_built_in_dashboard_gets_one_of_his_own_and_finds_it_again()
     let second = own.rows[0].panels[0].id.clone();
     reduce(&mut ws, MonitorAct::PanelCopy(second), &mut out);
     assert_eq!(ws.workspace.monitor.dashboards.len(), 1);
-    // it opens again when nothing was chosen yet, and only where the built-in one stands
+    // it opens again when nothing was chosen yet
     ws.monitor.dashboard = String::new();
     assert_eq!(open_id(&ws), own.id);
-    ws.section = Section::Mail;
-    assert!(!dashboard_ids(&ws).contains(&own.id));
+    // another built-in one gets a copy of its own
+    ws.monitor.dashboard = "mail".to_string();
     reduce(&mut ws, MonitorAct::PanelNew, &mut out);
     ws.monitor.editor.as_mut().expect("the form").title = "Queue".to_string();
     reduce(&mut ws, MonitorAct::EditorSave, &mut out);
     let mail = open_dashboard(&ws).expect("the copy of the mail dashboard");
     assert_eq!(mail.from.as_deref(), Some("mail"));
-    assert_eq!(dashboard_ids(&ws), ["mail".to_string(), "drive".to_string(), mail.id]);
+    let ids = dashboard_ids(&ws);
+    assert!(["overview", "mail"].into_iter().chain([own.id.as_str(), mail.id.as_str()]).all(|id| ids.iter().any(|one| one == id)));
 }
 
 #[test]

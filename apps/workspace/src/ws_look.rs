@@ -286,6 +286,22 @@ pub(crate) fn pressable(app: &RefAny, dom: Dom, name: &str, act: Act) -> Dom {
     pieces::clickable(dom, name, act_ref(app, act), on_act as azul::callbacks::CallbackType)
 }
 
+/// A big row to press: an icon, a few words and the arrow that says it leads somewhere. For the few things a page asks or offers first.
+#[must_use]
+pub(crate) fn choice(app: &RefAny, icon: &str, text: &str, id: &str, act: Act) -> Dom {
+    pressable(app, choice_box(icon, text), text, act).with_id(s(id))
+}
+
+/// What a big row looks like ([`choice`]).
+#[must_use]
+pub(crate) fn choice_box(icon: &str, text: &str) -> Dom {
+    let glyph = |name: &str, size: u32, opacity: &str| Dom::create_icon(s(name)).with_css(format!("font-size: {size}px; width: {size}px; flex-shrink: 0; opacity: {opacity};"));
+    pieces::flex_row(
+        "gap: 14px; align-items: center; padding: 14px 16px; min-height: 56px; min-width: 0px; box-sizing: border-box; border: 1px solid system:separator; border-radius: 10px; cursor: pointer;",
+        vec![glyph(icon, 24, "0.85"), pieces::block("font-size: 15px; font-weight: bold; flex: 1 1 0px; min-width: 0px;", pieces::text(text)), glyph("chevron_right", 20, "0.5")],
+    )
+}
+
 /// Puts `text` on the clipboard.
 pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
     info.set_clipboard_content(ClipboardContent {

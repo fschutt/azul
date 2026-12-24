@@ -66,23 +66,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-guide-runner"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-setup-card"
-      },
-      {
-        "op": "print",
-        "text": "SHOT A new account: nothing is set up, and the guide has every first step"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-runner-start",
+        "selector": "#workspace-who-builder",
         "block": "center",
         "behavior": "instant"
       },
@@ -91,7 +76,41 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-runner-start"
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-guide-server"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-setup-card"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-server",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-server"
       },
       {
         "op": "wait_frame"
@@ -115,36 +134,6 @@
         "equals": "add-server"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-key-other"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-key-make",
-        "block": "center",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-key-make"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "wait_settled",
         "timeout_ms": 5000
       },
@@ -162,12 +151,28 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
+        "selector": "#workspace-key-make"
+      },
+      {
+        "op": "assert_not_exists",
         "selector": "#workspace-key-other"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-key-paste"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-advanced"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-connect"
+      },
+      {
         "op": "print",
-        "text": "SHOT Add a server: a key was made"
+        "text": "SHOT Add a server: the app made its key without a question"
       },
       {
         "op": "take_screenshot"
@@ -367,7 +372,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-page-start",
+        "selector": "#workspace-who-builder",
         "block": "center",
         "behavior": "instant"
       },
@@ -376,7 +381,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-page-start"
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-website",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-website"
       },
       {
         "op": "wait_frame"
@@ -451,7 +482,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-guide-database-start",
+        "selector": "#workspace-who-builder",
         "block": "center",
         "behavior": "instant"
       },
@@ -460,7 +491,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-guide-database-start"
+        "selector": "#workspace-who-builder"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-guide-database",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-guide-database"
       },
       {
         "op": "wait_frame"

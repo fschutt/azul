@@ -60,17 +60,16 @@ pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
 }
 
-/// The window on the sample with runners, on the tab `tab` of the Runners section.
-fn start(ws: &mut Ws, tab: usize) {
+/// The window on the sample with runners, on `view` of the Runners section.
+fn start(ws: &mut Ws, view: View) {
     reset(ws, sample_with_runners());
     ws.groups_ui.today = Some(day_of(NOW));
-    ws.open_section(Section::Runners);
-    ws.tab = tab;
+    ws.open_view(Section::Runners, view);
 }
 
 /// The window on the Runners tab with the machines asked, and the card of the build server open.
 fn start_with(ws: &mut Ws, mesh: FakeMesh) {
-    start(ws, 0);
+    start(ws, View::Runners);
     ws.services.backends.mesh = Arc::new(mesh);
     press(ws, Act::Mesh(MeshAct::Check));
     // the minutes a request has left are counted from the moment of the sample
@@ -116,15 +115,10 @@ fn times(ws: &mut Ws, act: TimesAct) {
     let _none = ws.recount(&[]);
 }
 
-/// The place of the CI jobs tab.
-fn ci_tab() -> usize {
-    Section::Runners.views().iter().position(|view| *view == View::CiJobs).unwrap_or(0)
-}
-
 /// A small repository in the folder of the scene, with the CI jobs tab open: a workflow whose jobs run in every kind of place, one that starts by
 /// the clock, and one that cannot be read.
 fn ci_repository(ws: &mut Ws) -> Result<PathBuf, String> {
-    start(ws, ci_tab());
+    start(ws, View::CiJobs);
     // a folder of its own: the list of a scene before has nothing to do with this one
     ws.dir = scratch().join(format!("ci-{}", std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_nanos())));
     let root = ws.dir.join("web-shop");
@@ -207,7 +201,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "runners-empty" => {
             reset(ws, Workspace::default());
             ws.workspace.onboarding.finished = true;
-            ws.open_section(Section::Runners);
+            ws.open_view(Section::Runners, View::Runners);
         }
         "runners-limited" => {
             // a member of the workspace: every switch is there and off, and one line says why
@@ -240,13 +234,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Runners(RunnersAct::Advanced));
         }
         "times" | "times-quarter" => {
-            start(ws, 5);
+            start(ws, View::Times);
             ws.services.backends.times = std::sync::Arc::new(crate::ws_times::SampleTimes(azul_appkit::update::unix_now()));
             ws.times_ui = crate::ws_times::TimesUi::default();
             times(ws, if name == "times" { TimesAct::Look } else { TimesAct::Range(90) });
         }
         "runs" => {
-            start(ws, 1);
+            start(ws, View::Runs);
             crate::ws_runs::look_now(ws);
         }
         "ci-jobs" => {
@@ -274,31 +268,31 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Ci(CiAct::Open(repository.join(".github/workflows/nightly.yml"))));
             press(ws, Act::Ci(CiAct::Close));
         }
-        "secrets" => start(ws, 2),
+        "secrets" => start(ws, View::Secrets),
         "agents" => {
             start_with(ws, FakeMesh::sample(NOW));
-            ws.tab = 3;
+            ws.open_view(Section::Runners, View::Agents);
             ws.sheet = Sheet::None;
         }
         "sheet-secret-new" => {
-            start(ws, 2);
+            start(ws, View::Secrets);
             open(ws, RunnerSheet::Secret { rename: None });
             ws.runners_ui.drafts.secret = "RELEASE_SIGNING_KEY".to_string();
         }
         "sheet-secret-refused" => {
-            start(ws, 2);
+            start(ws, View::Secrets);
             open(ws, RunnerSheet::Secret { rename: None });
             // a made-up token: the model refuses it and the draft is cleared at once
             ws.runners_ui.drafts.secret = "ghp_ExampleOnlyNotARealToken0123456789".to_string();
             press(ws, Act::Runners(RunnersAct::SaveSecret));
         }
         "sheet-secret-remove" => {
-            start(ws, 2);
+            start(ws, View::Secrets);
             let id = secret(ws, "REGISTRY_TOKEN");
             open(ws, RunnerSheet::RemoveSecret { id });
         }
         "sheet-add-runner" => {
-            start(ws, 0);
+            start(ws, View::Runners);
             press(ws, Act::Runners(RunnersAct::AddRunner));
             ws.drafts.server_name = "Build runner 4".to_string();
             ws.drafts.server_host = "198.51.100.24".to_string();

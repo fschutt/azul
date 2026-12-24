@@ -280,9 +280,10 @@ pub(crate) fn apply(ws: &mut Ws, name: &str) {
         seed(ws);
     }
     match name {
-        "monitor-servers" => open(ws, Section::Servers, View::Graphs),
-        "monitor-mail" => open(ws, Section::Mail, View::Graphs),
-        "monitor-domains" => open(ws, Section::Domains, View::Graphs),
+        "monitor-servers" | "monitor-mail" | "monitor-domains" => {
+            open(ws, Section::Overview, View::Graphs);
+            ws.monitor.dashboard = name.trim_start_matches("monitor-").to_string();
+        }
         "monitor-alerts" => open(ws, Section::Overview, View::Alerts),
         "monitor-editor" => {
             open(ws, Section::Overview, View::Graphs);

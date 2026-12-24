@@ -603,20 +603,13 @@ pub(crate) enum MonitorAct {
     InstallTimer(String),
 }
 
-/// The dashboards the open section offers: the Overview all of them, the others their own and what the user made of them.
+/// Every dashboard there is: the graphs stand in one place, the Overview.
 pub(crate) fn dashboard_ids(ws: &Ws) -> Vec<String> {
-    let only: &[&str] = match ws.section {
-        Section::Servers => &["servers"],
-        Section::Mail => &["mail", "drive"],
-        Section::Domains => &["domains"],
-        _ => return ws.workspace.monitor.all_dashboards().into_iter().map(|d| d.id).collect(),
-    };
-    let is_of = |dashboard: &&Dashboard| dashboard.from.as_deref().is_some_and(|from| only.contains(&from));
-    only.iter().map(|id| (*id).to_string()).chain(ws.workspace.monitor.dashboards.iter().filter(is_of).map(|dashboard| dashboard.id.clone())).collect()
+    ws.workspace.monitor.all_dashboards().into_iter().map(|d| d.id).collect()
 }
 
-/// The id of the dashboard that is open: the one that was chosen when the section offers it, else the first it offers, or what the user
-/// made of that one.
+/// The id of the dashboard that is open: the one that was chosen while there is one of that id, else
+/// the first.
 pub(crate) fn open_id(ws: &Ws) -> String {
     let ids = dashboard_ids(ws);
     if ids.contains(&ws.monitor.dashboard) {
