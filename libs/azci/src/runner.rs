@@ -751,6 +751,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 continue;
             }
             if used.name == "node" && !engine.has("napi")? {
+                if engine.cache_dir().is_some() {
+                    return Err("node needs N-API, and the Wasmer inside AzCI has none: without AZCI_ENGINE=embedded this job runs on the Wasmer of the tool store".to_string());
+                }
                 return Err("node needs a Wasmer with N-API, and the one of this machine is built without it: run the job on x86-64 Linux, or name node-quickjs as its tool".to_string());
             }
             // the base is given to Wasmer in its folder, and not asked for a second time with --use

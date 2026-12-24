@@ -188,8 +188,12 @@ impl Runtime for WasmerEmbedded {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// It is asked like the one of the store. It has no N-API: V8 is a download at build time (`engine::select_for`).
+    /// It is asked like the one of the store, but not for N-API: it has none (V8 is a download at build time, `engine::select_for`), and its help
+    /// names the flag all the same.
     fn has(&self, feature: &str) -> Result<bool, String> {
+        if feature == "napi" {
+            return Ok(false);
+        }
         crate::engine::knows(self.start(), feature)
     }
 
