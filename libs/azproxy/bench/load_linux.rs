@@ -541,6 +541,14 @@ fn about(pid: u32, file: &str) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap_or_else(|error| panic!("the server {pid} cannot be read: {error}"))
 }
 
+/// The server itself, when `pid` is the process above it that starts it again after a crash (libs/service-parent): the child with the same name.
+fn service_of(pid: u32) -> u32 {
+    let name = about(pid, "comm");
+    // drop: a kernel without this file names no children, and the process is measured itself
+    let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    children.split_whitespace().filter_map(|child| child.parse().ok()).find(|child| about(*child, "comm") == name).unwrap_or(pid)
+}
+
 /// The CPU time of a process so far: its own, and the one of the system for it, in seconds.
 fn cpu(pid: u32) -> (f64, f64) {
     let text = about(pid, "stat");
@@ -795,7 +803,7 @@ pub fn main() {
                     "h2" => plan.streams = number(value),
                     "group" => plan.group = match value { "768" => rustls::NamedGroup::X25519MLKEM768, "1024" => rustls::NamedGroup::Unknown(4589), _ => panic!("group is 768 (X25519) or 1024 (P-384)") },
                     "rate" => plan.rate = number(value),
-                    "pid" => plan.pid = value.parse().ok(),
+                    "pid" => plan.pid = value.parse().ok().map(service_of),
                     _ => panic!("{name} is no setting"),
                 }
             }

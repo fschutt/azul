@@ -24,7 +24,7 @@
 //! | cannot be reached, 5xx, 429 | down: the wait doubles up to `backoff-seconds` |
 //!
 //! New settings are read when the proxy starts. A bundle that changes them ends the running proxy with status 75, so that
-//! the service manager starts it again (the unit has `Restart=on-failure`, after 5 seconds). A page that is served is
+//! the service manager starts it again (the unit has `Restart=on-failure`, after a second). A page that is served is
 //! never touched by a refused bundle.
 //!
 //! What is not here yet: records sealed to the key of the proxy (a bundle at a public link shows its settings), and a

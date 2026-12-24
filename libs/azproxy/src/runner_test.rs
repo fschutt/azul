@@ -357,3 +357,28 @@ fn a_site_that_was_evicted_comes_back_when_visitors_ask_and_there_is_room() {
     assert!(look(&roomy, 10_001));
     assert_eq!(shared.memory_usage().1, 5000);
 }
+
+#[test]
+fn a_site_whose_version_cannot_be_loaded_gets_the_next_one() {
+    let mut setup = setup();
+    setup.connect();
+    let keys = keyset();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    put(&setup.drive_root(), "site.sdt", &bytes, 1_700_000_010);
+    let _ = setup.runner().step(1);
+    let (bytes, _) = container(&keys, SITE, 2, &small_site());
+    put(&setup.drive_root(), "site.sdt", &bytes, 1_700_000_020);
+    // The proxy starts anew.
+    setup.shared = Shared::new(None);
+    let (stop, clock): (AtomicBool, Clock) = (AtomicBool::new(false), Arc::new(|| 2));
+    let mut lines: Vec<String> = Vec::new();
+    setup.runner().run(&clock, &stop, &mut |line| {
+        lines.push(line.to_string());
+        if line.starts_with("serving: version 2: ") || lines.len() > 20 {
+            stop.store(true, Ordering::SeqCst);
+        }
+        assert!(!line.starts_with("live at the start: version 1 "), "a fault for the test");
+    });
+    assert!(lines[1].contains("runner_test.rs:") && lines.last().unwrap().starts_with("serving: version 2: "), "{lines:?}");
+    assert_eq!(setup.shared.get().unwrap().version, 2);
+}

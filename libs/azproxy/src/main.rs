@@ -41,6 +41,10 @@ fn main() {
         let _ = writeln!(io::stderr(), "azproxy: the arguments must be UTF-8 text");
         std::process::exit(64);
     };
+    #[cfg(feature = "server")]
+    if let Some(code) = azproxy::serve_command::first(&args) {
+        std::process::exit(code);
+    }
     let config_home = variable("XDG_CONFIG_HOME");
     #[cfg(windows)]
     let config_home = config_home.or_else(|| variable("LOCALAPPDATA"));

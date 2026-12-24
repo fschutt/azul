@@ -275,7 +275,7 @@ pub fn pass(inside: &UnixStream, host: &TcpStream) {
     let quiet_since = Mutex::new(None::<Instant>);
     thread::scope(|scope| {
         let _ = thread::Builder::new().spawn_scoped(scope, || {
-            copy(inside, host, &|| false);
+            crate::fault::hold(&azlin_contain::Wall::new(), "one connection to a host", || copy(inside, host, &|| false));
             // The program has said all it wants to say, or it is gone. The host may still answer, for a while.
             let _ = host.shutdown(Shutdown::Write);
             *quiet_since.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());

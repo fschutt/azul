@@ -58,3 +58,23 @@ fn jobs_at_the_same_moment_each_get_a_thread_and_none_is_lost() {
     }
     assert_eq!(count, 2000);
 }
+
+#[test]
+fn a_job_that_panics_is_lost_and_its_thread_takes_the_next_one() {
+    let pool = Pool::new("pool-test", Duration::from_secs(20));
+    let (tell, heard) = mpsc::channel();
+    let first = tell.clone();
+    pool.run(Box::new(move || {
+        first.send(thread::current().id()).unwrap();
+        panic!("a fault for the test")
+    }))
+    .unwrap();
+    let one = heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    let started = Instant::now();
+    while pool.counts() != (1, 1) {
+        assert!(started.elapsed() < Duration::from_secs(5), "the thread waits again: {:?}", pool.counts());
+        thread::sleep(Duration::from_millis(5));
+    }
+    pool.run(Box::new(move || tell.send(thread::current().id()).unwrap())).unwrap();
+    assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), one);
+}

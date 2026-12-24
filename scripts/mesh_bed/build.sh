@@ -35,6 +35,7 @@ if [ "$WHAT" = test ]; then # the tests of the two crates that the bed changes
 fi
 put() { cp -f "$1" "$OUT/$2.part" && mv -f "$OUT/$2.part" "$OUT/$2"; }
 if [ "$WHAT" != azci ]; then
+  export CARGO_PROFILE_RELEASE_PANIC=unwind # as the programs for servers are built (libs/azproxy/build-servers.sh)
   C build --release -p azlin-azproxy --bin azproxy
   put "$CARGO_TARGET_DIR/release/azproxy" azproxy-owner
   C build --release --target $T -p azlin-azproxy --no-default-features --features server --bin azproxy

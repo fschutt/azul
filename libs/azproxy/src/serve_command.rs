@@ -25,6 +25,24 @@ use crate::{
     store::pick_site,
 };
 
+/// What `main` does before anything else. `azproxy serve` that no service manager started gets a process above it, which starts it again after a
+/// crash; in that process this returns the exit code when the service has ended for good. In the service itself a panic ends the program, but
+/// for the work of one visitor or one site, which has a wall of its own (`azlin_contain::on_this_thread`).
+#[must_use]
+pub fn first(args: &[String]) -> Option<i32> {
+    if args.first().map(String::as_str) != Some("serve") {
+        return None;
+    }
+    // TRY_LATER: a changed setting is read by a new start.
+    match azlin_service_parent::begin("azproxy", &[exit::TRY_LATER]) {
+        azlin_service_parent::Part::Over(code) => Some(code),
+        azlin_service_parent::Part::Service => {
+            azrun::fault::others_end("azproxy");
+            None
+        }
+    }
+}
+
 /// `azproxy sync`: one look at the place of a site, now.
 ///
 /// # Errors

@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_contain::Wall;
+
 /// The work of one connection.
 pub type Job = Box<dyn FnOnce() + Send + 'static>;
 
@@ -75,8 +77,11 @@ impl Pool {
         (state.threads, state.waiting)
     }
 
+    /// A job that panics is lost, and its thread does the next one.
     fn work(&self, first: Job) {
-        first();
+        let wall = Wall::new();
+        let hold = |job: Job| crate::fault::hold(&wall, format_args!("one work of {}", self.name), job);
+        hold(first);
         loop {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.waiting += 1;
@@ -95,7 +100,7 @@ impl Pool {
             }
             drop(state);
             match job {
-                Some(job) => job(),
+                Some(job) => hold(job),
                 None => return,
             }
         }

@@ -200,12 +200,15 @@ fn load_all(fleet: &Fleet, patience: Duration, log: &mut dyn FnMut(&str)) {
         open.insert(run.host.clone());
         let host = run.host.clone();
         let started = thread::Builder::new().name("azproxy-load".to_string()).spawn(move || {
-            load_first(&run.store, &limits, &run.shared, Some(memory.as_ref()), &mut |line| {
-                // Nobody listens any more once the ports are open: the line of a late site goes to the log by itself.
-                if tx.send((run.host.clone(), Loading::Line(line.to_string()))).is_err() {
-                    // drop: not `eprintln!`, which panics when nobody reads the standard error any more
-                    let _ = writeln!(std::io::stderr(), "{}: {line}", run.host);
-                }
+            // A file that this program has a fault with costs its own site: it answers 503 until its look ([`super::follow`]) finds a newer one.
+            crate::fault::hold(&azlin_contain::Wall::new(), format_args!("the loading of {}", run.host), || {
+                load_first(&run.store, &limits, &run.shared, Some(memory.as_ref()), &mut |line| {
+                    // Nobody listens any more once the ports are open: the line of a late site goes to the log by itself.
+                    if tx.send((run.host.clone(), Loading::Line(line.to_string()))).is_err() {
+                        // drop: not `eprintln!`, which panics when nobody reads the standard error any more
+                        let _ = writeln!(std::io::stderr(), "{}: {line}", run.host);
+                    }
+                });
             });
             memory.refresh_from_shared();
             // drop: once the ports are open nobody waits for the end of a late site

@@ -84,6 +84,13 @@ fn the_unit_lets_the_service_open_enough_files_for_the_connections_the_settings_
     assert!(most + crate::limits::FILE_HEADROOM <= crate::limits::UNIT_OPEN_FILES, "the most that connections can be fits the files of the unit");
     let service = text.find("[Service]").unwrap();
     assert!(text.find("LimitNOFILE").unwrap() > service, "the line is in the section of the service");
+    for mode in [Mode::System, Mode::User] {
+        let text = unit_text("/var/lib/azproxy", &Instance::default().in_mode(mode)).unwrap();
+        // systemd reads the limit in the first section only, and without it a proxy that ends five times in ten seconds stays down.
+        let limit = text.find("\nStartLimitIntervalSec=0\n").unwrap();
+        assert!(limit < text.find("[Service]").unwrap(), "{text}");
+        assert!(text.contains(&format!("\nRestart=on-failure\n{}", azrun::unit::RESTART_LINES)), "{text}");
+    }
 }
 
 #[test]

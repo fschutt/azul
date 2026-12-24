@@ -162,7 +162,7 @@ impl Hand {
         let poll = Poll::new()?;
         let inbox = Arc::new(Inbox { notes: Mutex::default(), waker: Waker::new(poll.registry(), WAKE)? });
         let count = Arc::new(AtomicUsize::new(0));
-        let work = Work { poll, inbox: Arc::clone(&inbox), core: Arc::clone(core), count: Arc::clone(&count), sockets: HashMap::new(), far: HashMap::new(), last: WAKE.0, again: Vec::new(), buffer: vec![0; PIECE], connections: AtomicU32::new(0) };
+        let work = Work { poll, inbox: Arc::clone(&inbox), core: Arc::clone(core), count: Arc::clone(&count), sockets: HashMap::new(), far: HashMap::new(), last: WAKE.0, again: Vec::new(), buffer: vec![0; PIECE], connections: AtomicU32::new(0), wall: azlin_contain::Wall::new() };
         thread::Builder::new().name(format!("azl-line-{number}")).spawn(move || work.run())?;
         Ok(Hand { inbox, count })
     }
@@ -317,6 +317,7 @@ struct Work {
     again: Vec<usize>,
     buffer: Vec<u8>,
     connections: AtomicU32,
+    wall: azlin_contain::Wall,
 }
 
 fn both() -> Interest {
@@ -434,10 +435,18 @@ impl Work {
         }
     }
 
-    /// Does something with a socket and puts it back, or takes it out for good.
+    /// Does something with a socket and puts it back, or takes it out for good. A panic over the bytes of one visitor ends his socket, and the others of
+    /// this thread stay.
     fn with(&mut self, id: usize, what: fn(&mut Work, usize, &mut Socket) -> Stay) {
         let Some(mut socket) = self.sockets.remove(&id) else { return };
-        if what(self, id, &mut socket) == Stay::Gone {
+        let wall = self.wall.clone();
+        let stay = wall.hold(|| what(self, id, &mut socket)).unwrap_or_else(|fault| {
+            crate::fault::say(&"one WebSocket", &fault);
+            // It may have been taken out while the panic came.
+            self.buffer = vec![0; PIECE];
+            Stay::Gone
+        });
+        if stay == Stay::Gone {
             self.gone(id, socket);
             return;
         }

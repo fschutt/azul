@@ -20,7 +20,7 @@ publish = false
 [features]
 default = ["install", "server"]
 # Serving sites and running their apps: `serve`, `sync` and all that they need. It is for Linux and macOS; without it these commands say so.
-server = ["azlin-azrun/runner", "dep:azlin-webauthn", "dep:mio", "dep:rustix"]
+server = ["azlin-azrun/runner", "dep:azlin-webauthn", "dep:mio", "dep:rustix", "dep:azlin-service-parent", "dep:azlin-contain"]
 # Reaching servers over ssh: `install`, `connect`, `package`, `deploy` and the others that run on the computer of the owner.
 install = ["dep:azlin-workspace-core", "smaller"]
 # The pictures of a site in smaller forms when it is packed. The program of a server gives them and never makes them.
@@ -74,6 +74,10 @@ azlin-keyfind = { path = "../keyfind" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "link-static"], optional = true }
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+# The process above `azproxy serve`, which starts it again after a crash (nothing under systemd: the unit does that).
+azlin-service-parent = { path = "../service-parent", optional = true }
+# A panic in the work for one visitor or one site is an error of that work and not the end of the proxy with all its sites.
+azlin-contain = { path = "../contain", optional = true }
 # Who may visit a site (src/visitor/): the check of a passkey's answer and of the ID token of the owner's identity provider.
 azlin-webauthn = { path = "../webauthn", optional = true }
 azlin-idtoken = { path = "../idtoken" }

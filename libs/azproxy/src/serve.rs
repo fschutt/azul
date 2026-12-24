@@ -20,7 +20,7 @@ use std::{
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::{
@@ -447,6 +447,24 @@ fn open_ports(ready: Ready, store: &Store, config: &Config, limits: &Limits, clo
     Ok(Started { addr, https_addr, redirect_addr, fleet, stops, watches, threads })
 }
 
+/// Follows one site until `stop` is set. A file, an app or a database of the site can have what this program has a fault with: the version that is
+/// loaded answers on, the other sites notice nothing, and the look at this one begins anew after a pause that grows.
+fn follow(stop: &AtomicBool, looks: &mut dyn FnMut(&mut dyn FnMut(&str)), log: &mut dyn FnMut(&str)) {
+    let wall = azlin_contain::Wall::new();
+    let mut faults = 0usize;
+    while !stop.load(Ordering::SeqCst) {
+        let began = Instant::now();
+        let Err(fault) = wall.hold(|| looks(log)) else { return };
+        faults = if began.elapsed() >= azlin_service_parent::QUIET { 0 } else { faults + 1 };
+        let pause = azlin_service_parent::PAUSES[faults.min(azlin_service_parent::PAUSES.len() - 1)];
+        log(&format!("a fault of this program at {} ended the look at this site; the next one is in {} s", crate::fault::place(&fault), pause.as_secs()));
+        let until = Instant::now() + pause;
+        while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// Serves until `stop` is set: the listeners in threads, one thread for each site that follows its place, and this
 /// one, which looks at the folders of the sites when one comes or goes, and once a second, and says what the sites say.
 ///
@@ -572,9 +590,10 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 let memory_pool = Arc::clone(&memory_pool);
                 scope.spawn(move || {
                     let runner = Runner { store: &run.store, limits, opener, transport, shared: &run.shared, keeper: run.keeper.as_ref(), memory: Some(memory_pool.as_ref()) };
-                    runner.run(clock, &flag, &mut |line| {
+                    let mut say = |line: &str| {
                         let _ = tx.send(format!("{}: {line}", run.host));
-                    });
+                    };
+                    follow(&flag, &mut |say| runner.run(clock, &flag, say), &mut say);
                 });
             }
             while let Ok(line) = rx.try_recv() {
@@ -627,7 +646,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
     }
     started.stop();
     if restarting {
-        return Err(Failure::new(exit::TRY_LATER, "restart", "the settings of a signed record are to be read: the proxy ends so that the service manager starts it again"));
+        return Err(Failure::new(exit::TRY_LATER, "restart", "the settings of a signed record are to be read: the proxy ends and is started again"));
     }
     Ok(())
 }

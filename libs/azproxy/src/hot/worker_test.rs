@@ -29,6 +29,9 @@ use crate::{
 
 const NOW: u64 = 1_800_000_000;
 
+/// Bytes of a visitor over which the worker panics, in the middle of his turn.
+pub(super) const FAULT: &[u8] = b"a fault for the test";
+
 struct Bed {
     addr: SocketAddr,
     stop: Stop,
@@ -680,5 +683,29 @@ fn an_upload_in_bursts_does_not_look_like_a_client_that_says_nothing() {
         }
     };
     assert_eq!(end, "WouldBlock", "the connection is there still");
+    bed.finish();
+}
+
+#[test]
+fn a_fault_over_one_visitor_closes_his_connection_and_the_others_of_the_thread_stay() {
+    let bed = bed(Limits::default());
+    // More than there are threads, so that some are on the thread that has the fault, and fewer than one address may have.
+    let mut others: Vec<TcpStream> = (0..24).map(|_| bed.connect()).collect();
+    for stream in &mut others {
+        stream.write_all(&request("/a")).unwrap();
+        assert_eq!(answer(stream).1, 5);
+    }
+    let mut one = bed.connect();
+    one.write_all(FAULT).unwrap();
+    let (mut rest, asked) = (Vec::new(), Instant::now());
+    // A connection that is reset is closed too.
+    let _ = one.read_to_end(&mut rest);
+    assert!(rest.is_empty() && asked.elapsed() < Duration::from_secs(5), "it is closed at once: {rest:?}, {:?}", asked.elapsed());
+    for (at, stream) in others.iter_mut().enumerate() {
+        stream.write_all(&request("/a")).unwrap();
+        assert_eq!(stream.peek(&mut [0]).ok(), Some(1), "connection {at} is open");
+        assert_eq!(answer(stream).1, 5);
+    }
+    drop(others);
     bed.finish();
 }

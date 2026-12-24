@@ -72,7 +72,8 @@ export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_TER
 CARGO_TARGET_DIR="$(mktemp -d "$WORK/target.XXXXXXXX")"
 export CARGO_TARGET_DIR
 trap 'rm -rf -- "${CARGO_TARGET_DIR:?}"' EXIT
-export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
+# a panic unwinds: it costs one request, and not the program with every site (libs/azrun/src/fault.rs)
+export CARGO_PROFILE_RELEASE_PANIC=unwind CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
 # C code that says when it was compiled (mimalloc does) says the time of the commit, on every host and whenever it is built
 SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"
 export SOURCE_DATE_EPOCH
@@ -107,6 +108,7 @@ for arch in x86_64 aarch64; do
     # read whole first: a readelf that fails, or that grep does not wait for, must not count as a program without a loader
     parts="$(readelf -lW "$file")" || die "$file cannot be read"
     case "$parts" in *INTERP*) die "$file is not static" ;; *LOAD*) ;; *) die "$file has no parts to load" ;; esac
+    if grep -aqF 'this build ends as a whole at a fault in one request' "$file"; then die "$file was built with panic = abort"; fi
     for path in "$CARGO_FILES" "$WORK"; do
       if grep -aqF -- "$path" "$file"; then die "$file names a folder of this host: $path"; fi
     done
