@@ -77,6 +77,17 @@ pub enum Move {
     Right,
 }
 
+/// Where a panel is put down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Spot {
+    /// Before the panel with this id, in its row.
+    Before(String),
+    /// After the panel with this id, in its row.
+    After(String),
+    /// In a row of its own, before the row with this number; behind the last row when there is none.
+    Row(usize),
+}
+
 /// The saved part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -222,7 +233,7 @@ impl Monitor {
         self.room_for_dashboard()?;
         let text = title_ok(title)?;
         let id = self.next_id("user");
-        self.dashboards.push(Dashboard { id: id.clone(), title: Title::Text(text), rows: Vec::new(), shipped: false });
+        self.dashboards.push(Dashboard { id: id.clone(), title: Title::Text(text), rows: Vec::new(), shipped: false, from: None });
         Ok(id)
     }
 
@@ -256,11 +267,27 @@ impl Monitor {
         self.room_for_dashboard()?;
         let mut copy = self.dashboard(id).ok_or_else(|| no_such("azworkspace-monitor-no-dashboard"))?;
         let new_id = self.next_id("user");
+        copy.from = if copy.shipped { Some(copy.id) } else { copy.from };
         copy.id = new_id.clone();
         copy.shipped = false;
         copy.title = Title::Text(title_ok(copy_title)?);
         self.dashboards.push(copy);
         Ok(new_id)
+    }
+
+    /// The dashboard that a change of `id` goes to: itself when it is the user's, else a copy that the user owns, called `title` (with a
+    /// number when there is one of that name). The panels keep their ids.
+    ///
+    /// # Errors
+    ///
+    /// No such dashboard, or too many.
+    pub fn own_copy(&mut self, id: &str, title: &str) -> Outcome<String> {
+        if self.dashboards.iter().any(|d| d.id == id) {
+            return Ok(id.to_string());
+        }
+        let is_taken = |text: &str| self.dashboards.iter().any(|d| d.title == Title::Text(text.to_string()));
+        let name = std::iter::once(title.to_string()).chain((2..=LIMITS.dashboards + 1).map(|n| format!("{title} {n}"))).find(|text| !is_taken(text)).unwrap_or_else(|| title.to_string());
+        self.duplicate(id, &name)
     }
 
     /// Changes the title of a dashboard of the user's.
@@ -360,6 +387,41 @@ impl Monitor {
         if d.rows[r].panels.is_empty() {
             d.rows.remove(r);
         }
+        Ok(())
+    }
+
+    /// Puts a panel down somewhere else, as one drags it. A row that is empty then goes.
+    ///
+    /// # Errors
+    ///
+    /// The dashboard is shipped or not there, a panel is not there, or the row or the dashboard is full.
+    pub fn place_panel(&mut self, dashboard: &str, panel: &str, spot: &Spot) -> Outcome<()> {
+        let d = self.user_mut(dashboard)?;
+        let missing = || no_such("azworkspace-monitor-no-panel");
+        let (r, c) = find(d, panel).ok_or_else(missing)?;
+        match spot {
+            Spot::Before(onto) | Spot::After(onto) if onto == panel => return Ok(()),
+            Spot::Before(onto) | Spot::After(onto) => {
+                let (to, _) = find(d, onto).ok_or_else(missing)?;
+                if to != r && d.rows[to].panels.len() >= LIMITS.panels_per_row {
+                    return Err(limit("azworkspace-monitor-limit-panels-row", LIMITS.panels_per_row));
+                }
+                let moved = d.rows[r].panels.remove(c);
+                let (to, at) = find(d, onto).ok_or_else(missing)?;
+                let at = if matches!(spot, Spot::After(_)) { at + 1 } else { at };
+                d.rows[to].panels.insert(at, moved);
+            }
+            Spot::Row(at) => {
+                let is_alone = d.rows[r].panels.len() == 1;
+                if !is_alone && d.rows.len() >= LIMITS.rows {
+                    return Err(limit("azworkspace-monitor-limit-rows", LIMITS.rows));
+                }
+                let moved = d.rows[r].panels.remove(c);
+                let at = (*at).min(d.rows.len());
+                d.rows.insert(at, Row { panels: vec![moved] });
+            }
+        }
+        d.rows.retain(|row| !row.panels.is_empty());
         Ok(())
     }
 
