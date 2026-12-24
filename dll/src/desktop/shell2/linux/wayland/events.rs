@@ -53,6 +53,8 @@ pub(super) struct PointerState {
     pub(super) pointer: *mut super::defines::wl_pointer,
     /// The serial of the last pointer event, used for requests like popups or moves.
     pub(super) serial: u32,
+    /// The serial of the last press: a compositor moves a window and opens its menu for a press, not for a release.
+    pub(super) press_serial: u32,
     /// Tracks which button was pressed down to distinguish clicks from drags.
     pub(super) button_down: Option<MouseButton>,
     /// Current cursor theme (loaded once)
@@ -140,6 +142,7 @@ impl PointerState {
         Self {
             pointer: std::ptr::null_mut(),
             serial: 0,
+            press_serial: 0,
             button_down: None,
             cursor_theme: std::ptr::null_mut(),
             cursor_surface: std::ptr::null_mut(),

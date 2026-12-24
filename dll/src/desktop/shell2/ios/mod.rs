@@ -2749,6 +2749,11 @@ impl PlatformWindow for IOSWindow {
         WindowMove::Refused(MoveRefusal::FixedWindow)
     }
 
+    /// The window of a phone fills the screen, so a double tap is the page's.
+    fn titlebar_double_click(&self) -> azul_layout::window_top::TitlebarDoubleClick {
+        azul_layout::window_top::TitlebarDoubleClick::Nothing
+    }
+
     /// `WKWebView`s in the render view (`webview::IosWebViews`), made at the
     /// first call.
     fn webview_backend(

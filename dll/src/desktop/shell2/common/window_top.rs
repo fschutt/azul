@@ -11,6 +11,7 @@ pub enum WindowMove {
 }
 
 /// Why a window is not moved.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveRefusal {
     /// It is none a user moves: a popup, or the one window of a phone.
@@ -19,6 +20,29 @@ pub enum MoveRefusal {
     NoSystemMove,
     /// The system wants the press the move began with, and there is none.
     NoPress,
+}
+
+/// Who has the pointer whose button is down.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerHeldBy {
+    /// The page.
+    #[default]
+    ThePage,
+    /// The system, which moves the window with it and keeps the release of the button to itself.
+    TheSystem,
+}
+
+/// What a drag of a box with `-azul-app-region: drag` moves.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionMoves {
+    /// The window.
+    TheWindow,
+    /// The panel it is the grip of, which is torn off or is on its way already.
+    APanel,
+    /// Nothing: a popup stays where it is.
+    Nothing,
 }
 
 /// Whether the system's menu of the window opened.

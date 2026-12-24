@@ -5511,7 +5511,10 @@ impl PlatformWindow for MacOSWindow {
         // Delegate interactive window drag to AppKit's `performWindowDragWithEvent:` using `currentEvent`.
         let event = MainThreadMarker::new()
             .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent());
-        let Some(event) = event else {
+        // AppKit moves a window with the button that is down, so a key, a timer or a script starts nothing.
+        let Some(event) = event.filter(|event| {
+            matches!(event.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged)
+        }) else {
             return WindowMove::Refused(MoveRefusal::NoPress);
         };
         self.window.performWindowDragWithEvent(&event);

@@ -618,6 +618,11 @@ impl PlatformWindow for AndroidWindow {
         WindowMove::Refused(MoveRefusal::FixedWindow)
     }
 
+    /// The window of a phone fills the screen, so a double tap is the page's.
+    fn titlebar_double_click(&self) -> azul_layout::window_top::TitlebarDoubleClick {
+        azul_layout::window_top::TitlebarDoubleClick::Nothing
+    }
+
     /// `android.webkit.WebView`s (`webview::AndroidWebViews`), made at the
     /// first call.
     #[cfg(feature = "jni")]

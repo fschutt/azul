@@ -1625,10 +1625,10 @@ impl PlatformWindow for WaylandWindow {
 
     fn handle_begin_interactive_move(&mut self) -> WindowMove {
         // Wayland: use xdg_toplevel_move to let the compositor manage the window move.
-        // This requires the toplevel handle, seat, and the serial from the last pointer event.
+        // This requires the toplevel handle, seat, and the serial of the press.
         let toplevel = self.xdg_toplevel;
         let seat = self.seat;
-        let serial = self.pointer_state.serial;
+        let serial = self.pointer_state.press_serial;
         if toplevel.is_null() || seat.is_null() || serial == 0 {
             wl_trace!(
                 self.resources.linux().wl_trace,
@@ -1649,7 +1649,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn show_window_menu(&mut self, at: LogicalPosition) -> WindowMenu {
-        let serial = self.pointer_state.serial;
+        let serial = self.pointer_state.press_serial;
         if self.xdg_toplevel.is_null() || self.seat.is_null() || serial == 0 {
             return WindowMenu::None;
         }
@@ -4187,6 +4187,9 @@ impl WaylandWindow {
     /// Handle pointer button event
     pub fn handle_pointer_button(&mut self, serial: u32, button: u32, state: u32) {
         self.pointer_state.serial = serial;
+        if state == 1 {
+            self.pointer_state.press_serial = serial;
+        }
         self.last_input_serial = serial; // Valid serial for set_selection
 
         // Route clicks to the active menu popup when hovered (delivered via `xdg_popup` grab);

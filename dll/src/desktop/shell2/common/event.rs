@@ -38,11 +38,11 @@ use azul_layout::{
     hit_test::FullHitTest,
     window::{LayoutWindow, RecordedText, ScrollbarDragState},
     window_state::{self, FullWindowState},
-    window_top::{press_owner, PressOwner, PressUse, TitlebarDoubleClick, WindowPart},
+    window_top::{press_owner, LastPresses, PressOwner, PressUse, TitlebarDoubleClick, WindowPart},
 };
 use rust_fontconfig::FcFontCache;
 
-use super::window_top::{EventGoes, TitleBarAct, WindowMenu, WindowMove};
+use super::window_top::{EventGoes, PointerHeldBy, RegionMoves, TitleBarAct, WindowMenu, WindowMove};
 use crate::{
     desktop::wr_translate2::{self, AsyncHitTester, WrRenderApi},
     log_debug, log_error, log_trace, log_warn,
@@ -2142,6 +2142,10 @@ pub struct CommonWindowState {
     pub scripted_clock_ms: u64,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
     menu_release_owed: bool,
+    /// Whether the system moves the window with the pointer that is down ([`PlatformWindow::hand_drag_to_window_manager`]).
+    pointer_held_by: PointerHeldBy,
+    /// Whose the last presses were ([`LastPresses`]).
+    last_presses: LastPresses,
     /// Menu items picked in child window-drawn menus, executed on this owner window via
     /// [`PlatformWindow::run_menu_picks`].
     pub menu_picks: crate::desktop::menu::MenuPicks,
@@ -2430,6 +2434,8 @@ impl CommonWindowState {
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             scripted_clock_ms: azul_core::task::test_clock_offset_ms(),
             menu_release_owed: false,
+            pointer_held_by: PointerHeldBy::ThePage,
+            last_presses: LastPresses::ThePages,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
             owner_window_id: 0,
             tab_fold: azul_layout::tab_fold::TabFold::new(),
@@ -4904,26 +4910,43 @@ pub trait PlatformWindow {
     }
 
     /// Lets the system move the window with the pointer that holds it. The system swallows the release of the button, so
-    /// the gesture, the held button and the press end here: a release that never comes would leave the button down, and the
-    /// next press would be none.
+    /// the gesture ends here and the page gets its release at the end of the pass
+    /// ([`Self::release_what_the_system_took`]).
     fn hand_drag_to_window_manager(&mut self) -> WindowMove {
         let moved = self.handle_begin_interactive_move();
         match moved {
             WindowMove::BySystem => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    lw.gesture_drag_manager.end_current_session();
-                    lw.hover_manager.clear_press_targets();
-                    lw.text_selection_drag_anchor = None;
+                    lw.give_the_pointer_to_the_system();
                 }
-                self.get_common_mut().update_unsynced_state(|ws| {
-                    ws.mouse_state.left_down = false;
-                    ws.mouse_state.right_down = false;
-                    ws.mouse_state.middle_down = false;
-                });
+                self.get_common_mut().pointer_held_by = PointerHeldBy::TheSystem;
             }
             WindowMove::Refused(_) => {}
         }
         moved
+    }
+
+    /// The release of a button that the system keeps to itself ([`Self::hand_drag_to_window_manager`]): what was pressed
+    /// hears it, so that a pan, a capture or a pressed look ends. Without it the button would stay down, and the next
+    /// press would be none.
+    fn release_what_the_system_took(&mut self) -> ProcessEventResult {
+        match core::mem::take(&mut self.get_common_mut().pointer_held_by) {
+            PointerHeldBy::ThePage => return ProcessEventResult::DoNothing,
+            PointerHeldBy::TheSystem => {}
+        }
+        let mut held = self.get_current_window_state().clone();
+        held.mouse_state.right_down = false;
+        held.mouse_state.middle_down = false;
+        self.set_previous_window_state(held);
+        self.get_common_mut().update_unsynced_state(|ws| {
+            ws.mouse_state.left_down = false;
+            ws.mouse_state.right_down = false;
+            ws.mouse_state.middle_down = false;
+        });
+        let result = self.process_window_events_inner(1);
+        let spent = self.get_current_window_state().clone();
+        self.set_previous_window_state(spent);
+        result
     }
 
     /// Starts the system's own move of the window.
@@ -8128,9 +8151,13 @@ pub trait PlatformWindow {
         match act {
             TitleBarAct::Move => {
                 let target = azul_layout::managers::hover::deepest_node_across_doms(&hit).unwrap_or(ev.target);
-                match part {
-                    WindowPart::Declared if self.tears_off(target, at) => return EventGoes::ToThePage,
-                    WindowPart::Declared | WindowPart::Strip => {}
+                let moves = match part {
+                    WindowPart::Declared => self.what_the_region_moves(target, at),
+                    WindowPart::Strip => RegionMoves::TheWindow,
+                };
+                match moves {
+                    RegionMoves::TheWindow => {}
+                    RegionMoves::APanel | RegionMoves::Nothing => return EventGoes::ToThePage,
                 }
                 match self.hand_drag_to_window_manager() {
                     WindowMove::BySystem => EventGoes::NoFurther,
@@ -8144,9 +8171,21 @@ pub trait PlatformWindow {
                 }
             }
             TitleBarAct::DoubleClick => {
-                let next = self
-                    .titlebar_double_click()
-                    .frame_after(&self.get_current_window_state().flags);
+                // One that the system recognised by itself comes without its presses.
+                let recognised = self
+                    .get_layout_window()
+                    .is_some_and(|lw| lw.gesture_drag_manager.has_injected_double_click());
+                match self.get_common_mut().last_presses {
+                    LastPresses::TwoOfTheWindow => {}
+                    LastPresses::ThePages | LastPresses::OneOfTheWindow if recognised => {}
+                    LastPresses::ThePages | LastPresses::OneOfTheWindow => return EventGoes::ToThePage,
+                }
+                let does = self.titlebar_double_click();
+                match does {
+                    TitlebarDoubleClick::Nothing => return EventGoes::ToThePage,
+                    TitlebarDoubleClick::Zoom | TitlebarDoubleClick::Minimize => {}
+                }
+                let next = does.frame_after(&self.get_current_window_state().flags);
                 if let Some(next) = next {
                     // `flags` is OS-synced (see `os_synced_fields`), so update via `update_window_state`.
                     self.get_common_mut()
@@ -8161,18 +8200,30 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Whether a drag of the declared region under `target` moves a panel and not the window: the grip of a torn-off
-    /// window, a popup (which stays), or the grip of a panel docked in this window, which tears off.
-    fn tears_off(&mut self, target: azul_core::dom::DomNodeId, press: LogicalPosition) -> bool {
+    /// Counts a press of the primary button for the double click ([`LastPresses`]).
+    fn note_the_press(&mut self, at: LogicalPosition) {
+        let hit = self.get_common_mut().perform_hit_test(at);
+        let owner = self
+            .get_layout_window()
+            .map(|lw| press_owner(lw, self.get_current_window_state(), &hit, at, PressUse::Move));
+        if let Some(owner) = owner {
+            let common = self.get_common_mut();
+            common.last_presses = common.last_presses.and(owner);
+        }
+    }
+
+    /// What a drag of the declared region under `target` moves: the grip of a torn-off window and the grip of a panel
+    /// docked in this window move the panel, a popup stays.
+    fn what_the_region_moves(&mut self, target: azul_core::dom::DomNodeId, press: LogicalPosition) -> RegionMoves {
         if super::transient::tear_drag_begin(self.get_current_window_state(), Some(press)) {
             log_debug!(
                 super::debug_server::LogCategory::Window,
                 "[transient] tear-off drag begins"
             );
-            return true;
+            return RegionMoves::APanel;
         }
         if super::transient::mailbox_of(self.get_current_window_state()).is_some() {
-            return true; // popups without tearoff ignore the drag strip
+            return RegionMoves::Nothing;
         }
         // Inline-docked panel grip: tear off the panel rather than the host window.
         let panel = target
@@ -8184,7 +8235,7 @@ pub trait PlatformWindow {
                     .and_then(|lw| lw.inline_docked_panel_of(n))
             });
         let Some(panel) = panel else {
-            return false;
+            return RegionMoves::TheWindow;
         };
         let began = self
             .get_layout_window_mut()
@@ -8198,8 +8249,10 @@ pub trait PlatformWindow {
             // proxy window now so it follows the cursor from the
             // first move, not only once the pointer leaves us.
             self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+            RegionMoves::APanel
+        } else {
+            RegionMoves::TheWindow
         }
-        began
     }
 
     fn dispatch_events_propagated(
@@ -8309,15 +8362,32 @@ pub trait PlatformWindow {
                 }
                 _ => {}
             }
+            // A second pointer has gestures of its own, and none of them is the window's.
+            if azul_layout::managers::hover::seat_of_event(ev) != azul_core::window::PRIMARY_POINTER_SEAT {
+                continue;
+            }
             let act = match ev.event_type {
+                EventType::MouseDown => {
+                    match &ev.data {
+                        azul_core::events::EventData::Mouse(mouse) if mouse.button == azul_core::events::MouseButton::Left => {
+                            self.note_the_press(mouse.position);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 EventType::DragStart => TitleBarAct::Move,
                 EventType::DoubleClick => TitleBarAct::DoubleClick,
                 EventType::ContextMenu => TitleBarAct::Menu,
                 _ => continue,
             };
             let at = match act {
-                // The point that was pressed, not the one the pointer has reached.
-                TitleBarAct::Move => self.drag_press_position(),
+                // The point that was pressed, not the one the pointer has reached. The other buttons move no window.
+                TitleBarAct::Move => self
+                    .get_layout_window()
+                    .and_then(|lw| lw.gesture_drag_manager.get_current_session())
+                    .filter(|session| session.is_of_the_primary_button())
+                    .and_then(|_| self.drag_press_position()),
                 TitleBarAct::DoubleClick => self.get_current_window_state().mouse_state.cursor_position.get_position(),
                 // The menu key asks for the menu of the focused node.
                 TitleBarAct::Menu => match &ev.data {
@@ -9924,6 +9994,9 @@ pub trait PlatformWindow {
         if depth < MAX_EVENT_RECURSION_DEPTH {
             let consumed = self.get_current_window_state().clone();
             self.set_previous_window_state(consumed);
+        }
+        if depth == 0 {
+            result = result.max(self.release_what_the_system_took());
         }
 
         if let Some(lw) = self.get_layout_window_mut() {

@@ -424,6 +424,12 @@ impl InputSession {
         }
     }
 
+    /// Whether the primary button (a finger and the tip of a pen count as it) began this session.
+    #[must_use]
+    pub fn is_of_the_primary_button(&self) -> bool {
+        self.first_sample().is_some_and(|sample| sample.button_state & TOUCH_CONTACT_BUTTON_STATE != 0)
+    }
+
     /// Get the first sample in this session
     #[must_use]
     pub fn first_sample(&self) -> Option<&InputSample> {
@@ -1614,6 +1620,12 @@ impl GestureAndDragManager {
             .retain(|id| valid_session_ids.contains(id));
     }
 
+    /// Forgets every session of the primary pointer: the system took the pointer, and what it does with it is no part of a
+    /// gesture. The click before is forgotten too, or the next one would make a double click with it.
+    pub fn forget_primary_sessions(&mut self) {
+        self.input_sessions.retain(|session| session.seat_id != azul_core::window::PRIMARY_POINTER_SEAT);
+    }
+
     /// Clear all input sessions
     ///
     /// Call this when you want to reset all gesture detection state.
@@ -2170,6 +2182,10 @@ impl GestureAndDragManager {
 
         // Both sessions must have ended (button released)
         if !prev_session.ended || !last_session.ended {
+            return false;
+        }
+        // Two right clicks, or a left one and a right one, are no double click.
+        if !prev_session.is_of_the_primary_button() || !last_session.is_of_the_primary_button() {
             return false;
         }
 

@@ -13,25 +13,26 @@
 
 use azul_core::{
     dom::{AttributeType, DomId, DomNodeId, NodeData, NodeId, NodeType, TabIndex},
-    events::{EventFilter, HoverEventFilter},
+    events::{EventFilter, HoverEventFilter, MouseButton},
     geom::{LogicalPosition, LogicalSize},
     hit_test::FullHitTest,
     styled_dom::{NodeHierarchyItemId, StyledDom},
-    window::{WindowDecorations, WindowFlags, WindowFrame, WindowType},
+    window::{WindowDecorations, WindowFlags, WindowFrame, WindowType, PRIMARY_POINTER_SEAT},
 };
 use azul_css::props::style::transform::StyleAppRegion;
 
 use crate::{
     headless::CpuHitTester,
-    managers::hover::deepest_node_across_doms,
+    managers::hover::{deepest_node_across_doms, PointerCapture},
     solver3::getters::{get_app_region, is_node_contenteditable, is_text_selectable, MultiValue},
     window::LayoutWindow,
     window_state::FullWindowState,
 };
 
-/// The highest box that is a control when it hears presses. A higher one is a surface - a page that closes a menu, a map, a
-/// list, a card - and its part in the strip is the window's: a click there is still the surface's.
-const HIGHEST_CONTROL: f32 = 96.0;
+/// The largest box that is a control when it hears presses. One that is larger both ways is a surface - a page that closes a
+/// menu, a map, a list, a card - and its part in the strip is the window's: a click there is still the surface's. A box that
+/// is high and narrow is a handle: the divider between two panes, the edge of a sidebar.
+const LARGEST_CONTROL: f32 = 96.0;
 /// How many text nodes of a box are looked at for text one can select.
 const MOST_SIBLINGS: usize = 64;
 /// How far the points of [`LayoutWindow::window_top`] lie apart.
@@ -82,7 +83,33 @@ pub enum ContentPart {
     OwnMenu,
 }
 
+/// Whose the last presses of the primary button were. A double click is the window's only when both of its presses were: the
+/// first one may close the tab that stood there, and the second then falls into the empty strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LastPresses {
+    /// The last one was the page's.
+    #[default]
+    ThePages,
+    /// The last one was the window's, the one before the page's.
+    OneOfTheWindow,
+    /// The last two were the window's.
+    TwoOfTheWindow,
+}
+
+impl LastPresses {
+    /// After one more press, which was `owner`'s.
+    #[must_use]
+    pub const fn and(self, owner: PressOwner) -> Self {
+        match (owner, self) {
+            (PressOwner::Content(_) | PressOwner::Page, _) => Self::ThePages,
+            (PressOwner::Window(_), Self::ThePages) => Self::OneOfTheWindow,
+            (PressOwner::Window(_), Self::OneOfTheWindow | Self::TwoOfTheWindow) => Self::TwoOfTheWindow,
+        }
+    }
+}
+
 /// What the system does with a double click on a title bar.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TitlebarDoubleClick {
     /// The window fills the screen, and goes back.
@@ -152,7 +179,9 @@ pub fn press_owner(
         return PressOwner::Page;
     }
     match front {
-        Some(front) if holds_selectable_text(lw, front) => PressOwner::Content(ContentPart::Text),
+        Some(front) if holds_selectable_text(lw, front) && lw.letters_lie_at(hit, front) => {
+            PressOwner::Content(ContentPart::Text)
+        }
         Some(_) | None => PressOwner::Window(WindowPart::Strip),
     }
 }
@@ -265,9 +294,9 @@ impl<'a> NodeOf<'a> {
     }
 }
 
-/// Whether a box is too high for a control ([`HIGHEST_CONTROL`]).
+/// Whether a box is too large for a control ([`LARGEST_CONTROL`]).
 const fn is_a_surface(size: LogicalSize) -> bool {
-    size.height > HIGHEST_CONTROL
+    size.height > LARGEST_CONTROL && size.width > LARGEST_CONTROL
 }
 
 /// The events of the primary button, a finger or a pen that something which answers presses listens to.
@@ -439,14 +468,35 @@ impl LayoutWindow {
             }
             Some(_) | None => {}
         }
-        let id = node.node.into_crate_internal()?;
-        let at = hit.hovered_nodes.get(&node.dom)?.regular_hit_test_nodes.get(&id)?.point_relative_to_item.get();
-        let letters = self.get_inline_layout_for_node(node.dom, id)?.bounds();
-        let inside = at.x >= letters.x
-            && at.x < letters.x + letters.width
-            && at.y >= letters.y
-            && at.y < letters.y + letters.height;
-        inside.then_some(Covered { node, what: CoveredPart::Letters })
+        self.letters_lie_at(hit, node).then_some(Covered { node, what: CoveredPart::Letters })
+    }
+
+    /// Whether the text that `node` holds lies at the point of `hit`, and not only the empty rest of its box.
+    fn letters_lie_at(&self, hit: &FullHitTest, node: DomNodeId) -> bool {
+        let Some(id) = node.node.into_crate_internal() else {
+            return false;
+        };
+        let hits = hit.hovered_nodes.get(&node.dom).map(|hit| &hit.regular_hit_test_nodes);
+        let (Some(item), Some(text)) = (hits.and_then(|hits| hits.get(&id)), self.get_inline_layout_for_node(node.dom, id))
+        else {
+            return false;
+        };
+        let (at, letters) = (item.point_relative_to_item.get(), text.bounds());
+        at.x >= letters.x && at.x < letters.x + letters.width && at.y >= letters.y && at.y < letters.y + letters.height
+    }
+
+    /// The system takes the pointer that is down, to move the window with it. The gesture and the selection that the press
+    /// began end here. What was pressed gets the release alone, and so no click: it holds the pointer until then.
+    pub fn give_the_pointer_to_the_system(&mut self) {
+        self.gesture_drag_manager.forget_primary_sessions();
+        self.text_selection_drag_anchor = None;
+        if self.pointer_capture.is_none() {
+            self.pointer_capture = self
+                .hover_manager
+                .press_target(MouseButton::Left)
+                .map(|node| PointerCapture { seat_id: PRIMARY_POINTER_SEAT, node });
+        }
+        self.hover_manager.clear_press_targets();
     }
 
     fn boxes_under(&self, boxes: &CpuHitTester, at: LogicalPosition) -> FullHitTest {
