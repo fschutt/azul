@@ -51,7 +51,7 @@ impl SshTransport for LocalSh {
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), truncated: false, kex: None })
+        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), truncated: false, ..Output::default() })
     }
 }
 
@@ -148,7 +148,7 @@ fn half_a_list_proves_nothing() {
             Err(Words::new("azworkspace-ssh-no-key"))
         }
         fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
-            Ok(Output { code: 0, stdout: format!("AZ-SCOPE=own\nAZ-USER=u\nAZ-LINE={KEEP}\n"), stderr: String::new(), truncated: false, kex: None })
+            Ok(Output { code: 0, stdout: format!("AZ-SCOPE=own\nAZ-USER=u\nAZ-LINE={KEEP}\n"), stderr: String::new(), truncated: false, ..Output::default() })
         }
     }
     let bed = Bed::new("shell-half", "");

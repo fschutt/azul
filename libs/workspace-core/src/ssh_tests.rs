@@ -14,8 +14,8 @@ use azul_storage::testing::TempDir;
 use crate::{
     limits::Limits,
     ssh::{
-        check_host_key, classify_ssh_failure, known_host_name, option_value, pin, pinned_fingerprints, plain_lines, valid_host, valid_user, validate,
-        HostKey, HostKeyRecord, HostTrust, OpenSsh, Output, PolicySsh, SshTransport, Target,
+        check_host_key, classify_ssh_failure, known_host_name, let_in, option_value, pin, pinned_fingerprints, plain_lines, valid_host, valid_user, validate,
+        HostKey, HostKeyRecord, HostTrust, LetIn, OpenSsh, Output, PolicySsh, SshTransport, Target,
     },
     ssh_keys::{fingerprint_of_line, generate},
     words::{Outcome, Words},
@@ -206,6 +206,9 @@ fn the_arguments_of_a_connection_pin_the_host_and_never_carry_the_script_or_a_pa
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
         "HostKeyAlias=mail.example.org",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "FingerprintHash=sha256",
     ] {
         assert!(joined.contains(wanted), "{wanted} missing from {joined}");
     }
@@ -505,4 +508,21 @@ fn a_confirmed_key_counts_although_the_server_has_a_better_one() {
     assert_eq!(check_host_key(&TwoKeys, &known, "box", 22), Ok(HostTrust::Pinned { fingerprint: keys[1].fingerprint.clone() }));
     fs::write(&known, "box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").unwrap();
     assert!(matches!(check_host_key(&TwoKeys, &known, "box", 22), Ok(HostTrust::Changed { .. })), "none of its keys was confirmed");
+}
+
+#[test]
+fn the_log_says_which_key_the_server_let_in() {
+    let (new, old) = (generate("new").unwrap(), generate("old").unwrap());
+    let accepts = |key: &crate::ssh_keys::KeyPair| format!("debug1: Offering public key: /h/.ssh/k ED25519 {0} explicit\r\ndebug1: Server accepts key: /h/.ssh/k ED25519 {0} explicit\r\n", key.fingerprint);
+    let signed_in = "Authenticated to web ([203.0.113.7]:22) using \"publickey\".\r\n";
+    let said = let_in(&format!("OpenSSH_9.9p2\r\n{}{signed_in}", accepts(&new)));
+    assert_eq!(said, LetIn::Key(new.fingerprint.clone()));
+    assert!(said.is_of(&new.public_line) && !said.is_of(&old.public_line));
+    // the config names the old key too, and that one opened the server
+    let other = let_in(&format!("{}{}{signed_in}", accepts(&new), accepts(&old)));
+    assert!(other.is_of(&old.public_line) && !other.is_of(&new.public_line));
+    // what the server writes after the sign-in proves nothing, and neither does a log without one
+    assert!(!let_in(&format!("{}{signed_in}{}", accepts(&old), accepts(&new))).is_of(&new.public_line));
+    assert_eq!((let_in(&accepts(&new)), let_in(signed_in), let_in("")), (LetIn::NotSaid, LetIn::NotSaid, LetIn::NotSaid));
+    assert!(LetIn::OnlyKey.is_of(&new.public_line) && !LetIn::NotSaid.is_of(&new.public_line));
 }

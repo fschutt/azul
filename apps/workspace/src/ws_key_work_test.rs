@@ -8,7 +8,6 @@ use azworkspace_core::{
     ssh_audit::{AuditReport, AuditedKey},
     ssh_keys::generate_in_store,
     ssh_move::Progress,
-    ssh_rotate::SpotResult,
     ssh_vault::MovedKey,
 };
 
@@ -67,14 +66,14 @@ fn a_key_is_replaced_after_the_question_and_once_at_a_time() {
     reduce(&mut ws, KeyAct::Replace(id.clone()), &mut out);
     let Some(KeyJob::Replace { key: about, old, spots, .. }) = job(&mut out) else { panic!("no work") };
     assert_eq!((about.as_str(), spots), (id.as_str(), vec![Spot::Host("build".to_string()), Spot::Host("vps".to_string())]));
-    assert!(matches!(*old, Old::File { path, public_line } if path == "/nowhere/.ssh/k" && Some(&public_line) == key.public_line.as_ref()));
+    assert!(matches!(*old, Old::File { path, public_line, .. } if path == "/nowhere/.ssh/k" && Some(&public_line) == key.public_line.as_ref()));
     assert_eq!(ws.sheet, Sheet::None);
     reduce(&mut ws, KeyAct::Replace(id.clone()), &mut out);
     assert!(job(&mut out).is_none(), "it is being replaced already");
 
     // one host refused: the key stays, and the page looks again
     let done = Replaced { spots: vec![SpotResult { spot: Spot::Host("vps".to_string()), state: SpotState::Refused("exit 255".to_string()) }], end: End::AsBefore };
-    let next = apply(&mut ws, KeyAnswer::Replaced { key: id, name: "k".to_string(), result: Ok(done), records: Ok(()) });
+    let next = apply(&mut ws, KeyAnswer::Replaced { key: id, name: "k".to_string(), result: Ok(done) });
     assert!(ws.ssh_ui.replacing.is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| (w.key.as_str(), w.get("hosts"))), Some(("azworkspace-rotate-kept", Some("vps"))));
     assert_eq!(next.jobs.len(), 1);
@@ -96,9 +95,9 @@ fn a_file_that_a_server_of_the_workspace_uses_too_is_replaced_there_as_well() {
     // the file has the new key now, and the server did not let the old line go
     let new_line = made().public_line.unwrap();
     let results = vec![SpotResult { spot: server, state: SpotState::OldLineKept("exit 1".to_string()) }, SpotResult { spot: Spot::Host("build".to_string()), state: SpotState::Done }];
-    let done = Replaced { spots: results, end: End::File { public_line: new_line.clone(), old: PathBuf::from("/nowhere/.ssh/k.old") } };
-    let next = apply(&mut ws, KeyAnswer::Replaced { key: id, name: "k".to_string(), result: Ok(done), records: Ok(()) });
-    assert!(next.save);
+    let done = Replaced { spots: results, end: End::File { public_line: new_line.clone(), file: PathBuf::from("/nowhere/.ssh/k"), old: PathBuf::from("/nowhere/.ssh/k.old") } };
+    let next = apply(&mut ws, KeyAnswer::Replaced { key: id, name: "k".to_string(), result: Ok(done) });
+    assert!(next.save && ws.ssh_ui.old_lines.is_empty() && ws.ssh_ui.replacing.is_empty());
     let server = &ws.workspace.servers[0];
     let (now, before) = (server.key.as_ref().unwrap(), server.classical_key.as_ref().unwrap());
     assert_eq!((now.path.as_str(), now.fingerprint.clone()), ("/nowhere/.ssh/k", ssh_keys::fingerprint_of_line(&new_line).ok()));
@@ -249,4 +248,152 @@ fn a_new_key_needs_a_name() {
     ws.ssh_ui.drafts.set(SshField::Name, " Laptop ");
     reduce(&mut ws, KeyAct::New, &mut out);
     assert!(matches!(job(&mut out), Some(KeyJob::Make { name, .. }) if name == "Laptop") && ws.sheet == Sheet::None);
+}
+
+/// A key of the keychain that signs in to the first server and was put on the second.
+fn with_two_servers(ws: &mut Ws) -> (KeyRef, Vec<Spot>) {
+    let key = made();
+    ws.workspace.servers.truncate(1);
+    let mut second = ws.workspace.servers[0].clone();
+    (second.id, second.name, second.host) = ("srv-second".to_string(), "second".to_string(), "198.51.100.9".to_string());
+    second.key = Some(made());
+    ws.workspace.servers.push(second);
+    ws.workspace.servers[0].key = Some(key.clone());
+    ws.workspace.servers[0].classical_key = None;
+    assert_ne!(ws.workspace.ssh.keep(&key, Name::Fixed("k".to_string()), Some(1)), Listed::NoRoom);
+    ws.workspace.ssh.note_put(&id_of(&key), "srv-second");
+    let spots = ws.workspace.servers.iter().map(|server| Spot::Server { id: server.id.clone(), name: server.name.clone() }).collect();
+    (key, spots)
+}
+
+fn all(spots: &[Spot], state: &SpotState) -> Vec<SpotResult> {
+    spots.iter().map(|spot| SpotResult { spot: spot.clone(), state: state.clone() }).collect()
+}
+
+/// The new key is in the list, and that is written down, before the old one goes off a server: whatever ends the work in between, the app
+/// knows a key that opens every server.
+#[test]
+fn the_old_key_goes_off_the_servers_when_the_new_one_is_written_down() {
+    let mut ws = real_window();
+    let (old, spots) = with_two_servers(&mut ws);
+    let (id, new) = (id_of(&old), made());
+    let mut out = Vec::new();
+    reduce(&mut ws, KeyAct::Replace(id.clone()), &mut out);
+    assert!(matches!(job(&mut out), Some(KeyJob::Replace { spots: at, .. }) if at.len() == 2));
+
+    let done = Replaced { spots: all(&spots, &SpotState::Done), end: End::Kept(new.clone()) };
+    let next = apply(&mut ws, KeyAnswer::Replaced { key: id.clone(), name: "k".to_string(), result: Ok(done) });
+    let takes_off = |jobs: &[WsJob]| jobs.iter().any(|job| matches!(job, WsJob::Ssh(job) if matches!(&**job, SshJob::Key(job) if matches!(**job, KeyJob::TakeOldOff { .. }))));
+    assert!(next.save && !takes_off(&next.jobs), "nothing goes before it is written down");
+    assert_eq!((ws.workspace.servers[0].key.as_ref(), ws.workspace.servers[0].classical_key.as_ref()), (Some(&new), Some(&old)), "if it ended here");
+    assert!(listed_key(&ws, &id_of(&new)).is_some_and(|line| line.opens("srv-second")) && listed_key(&ws, &id).is_some_and(|line| line.opens("srv-second")));
+
+    // not written down: it waits
+    let next = crate::ws_jobs::apply(&mut ws, crate::ws_jobs::WsResult::Saved(Err(Words::new("azworkspace-save-failed"))));
+    assert!(!takes_off(&next.jobs) && ws.ssh_ui.old_lines.len() == 1);
+    let next = crate::ws_jobs::apply(&mut ws, crate::ws_jobs::WsResult::Saved(Ok(())));
+    assert!(takes_off(&next.jobs) && ws.ssh_ui.old_lines.is_empty());
+
+    // the second server did not give it up
+    let mut off = all(&spots, &SpotState::Done);
+    off[1].state = SpotState::OldLineKept("exit 1".to_string());
+    let lines = OldLines { id: id.clone(), name: "k".to_string(), old, new: new.clone(), spots };
+    let next = apply(&mut ws, KeyAnswer::OldOff { lines, result: Ok(off) });
+    assert!(next.save && ws.workspace.servers[0].classical_key.is_none() && ws.ssh_ui.replacing.is_empty());
+    assert_eq!(ws.notice.as_ref().map(|w| (w.key.as_str(), w.get("hosts"))), Some(("azworkspace-rotate-done-except", Some("second"))));
+    assert!(listed_key(&ws, &id).is_some_and(|line| line.opens("srv-second") && !line.opens(&ws.workspace.servers[0].id)));
+}
+
+/// Somebody signed out while the old key was to go: every server says that it is still there, with the button that takes it off.
+#[test]
+fn a_sign_out_before_the_old_key_is_off_leaves_it_as_the_old_key() {
+    let mut ws = real_window();
+    let (old, spots) = with_two_servers(&mut ws);
+    ws.ssh_ui.replacing.push(id_of(&old));
+    let done = Replaced { spots: all(&spots, &SpotState::Done), end: End::Kept(made()) };
+    let _next = apply(&mut ws, KeyAnswer::Replaced { key: id_of(&old), name: "k".to_string(), result: Ok(done) });
+    ws.ssh_ui.signed_out();
+    let mut next = crate::ws_jobs::apply(&mut ws, crate::ws_jobs::WsResult::Saved(Ok(())));
+    crate::ws_sign_out::hold_back(&mut ws, &mut next);
+    assert!(next.jobs.is_empty() && ws.ssh_ui.replacing.is_empty());
+    assert_eq!(ws.left_off, [crate::ws_sign_out::Left::Keys]);
+    assert_eq!(ws.workspace.servers[0].classical_key.as_ref(), Some(&old));
+}
+
+#[test]
+fn a_new_key_that_could_not_be_taken_back_is_in_the_list() {
+    let mut ws = real_window();
+    let (old, spots) = with_two_servers(&mut ws);
+    let new = made();
+    let done = Replaced { spots: all(&spots, &SpotState::Refused("exit 255".to_string())), end: End::Left { new: new.clone(), on: vec![spots[1].clone()] } };
+    let next = apply(&mut ws, KeyAnswer::Replaced { key: id_of(&old), name: "k".to_string(), result: Ok(done) });
+    assert!(next.save && ws.ssh_ui.old_lines.is_empty());
+    assert!(listed_key(&ws, &id_of(&new)).is_some_and(|line| line.opens("srv-second")));
+    assert_eq!(ws.workspace.servers[0].key.as_ref(), Some(&old), "the app signs in as before");
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-rotate-kept"));
+}
+
+#[test]
+fn a_key_is_not_replaced_while_an_older_one_is_still_on_its_server() {
+    let mut ws = real_window();
+    let (key, _) = with_two_servers(&mut ws);
+    ws.workspace.servers[0].classical_key = Some(made());
+    let mut out = Vec::new();
+    reduce(&mut ws, KeyAct::Replace(id_of(&key)), &mut out);
+    assert!(job(&mut out).is_none());
+    assert_eq!(ws.notice.as_ref().map(|w| (w.key.as_str(), w.get("server"))), Some(("azworkspace-rotate-older-first", Some(ws.workspace.servers[0].name.as_str()))));
+}
+
+/// One key opens two servers, and one of them moves on: the record of the other one names the key that it knows.
+#[test]
+fn the_records_of_azproxy_follow_the_server_and_not_the_key() {
+    let dir = azul_storage::testing::TempDir::new("workspace-key-records");
+    let (old, new) = (made(), made());
+    let proxies = dir.path().join("proxies");
+    std::fs::create_dir_all(&proxies).unwrap();
+    let store = |key: &KeyRef| format!("store:{}", key.store_name().unwrap());
+    let write = |name: &str, login: &str, key: &str| {
+        let text = format!("azproxy-record 1\nlogin {login}\nssh-port 22\nkey {key}\nbind 127.0.0.1\nport 8080\nbridge-public {}\nversion azproxy_0.2.0\nlink {}\n", "04".repeat(32), "04".repeat(48));
+        std::fs::write(proxies.join(name), text).unwrap();
+    };
+    // read first, and it can not be: the others follow all the same
+    std::fs::write(proxies.join("a-damaged"), "azproxy-record 1\nlogin\n").unwrap();
+    write("first", "root@203.0.113.7", &store(&old));
+    write("second", "root@198.51.100.9", &store(&old));
+    write("third", "root@192.0.2.5", "/home/me/.ssh/key");
+    let stays = [Login { who: "root@198.51.100.9".to_string(), port: 22 }];
+    let words = records_follow(Some(dir.path()), &old, &new, &stays).unwrap_err();
+    assert_eq!(words.key, "azworkspace-key-records-failed");
+    assert!(words.get("reason").is_some_and(|why| why.starts_with("a-damaged: ")), "{words:?}");
+    let home = azproxy::home::Home::new(dir.path());
+    let key_of = |name: &str| home.record(name).unwrap().key.display().to_string();
+    assert_eq!((key_of("first"), key_of("second"), key_of("third")), (store(&new), store(&old), "/home/me/.ssh/key".to_string()));
+    // the second one moves later
+    let _damaged = records_follow(Some(dir.path()), &old, &new, &[]);
+    assert_eq!(key_of("second"), store(&new));
+}
+
+#[test]
+fn a_server_with_the_same_login_as_one_that_moves_moves_too() {
+    let mut ws = real_window();
+    let _key = with_two_servers(&mut ws);
+    let first = ws.workspace.servers[0].id.clone();
+    let there = Login { who: format!("{}@198.51.100.9", ws.workspace.servers[1].user), port: ws.workspace.servers[1].port };
+    assert_eq!(logins_without(&ws, &[first.as_str()]), [there]);
+    ws.workspace.servers[1].host = ws.workspace.servers[0].host.clone();
+    assert!(logins_without(&ws, &[first.as_str()]).is_empty(), "it is one machine");
+}
+
+/// A server names its key by a path that the list does not know for the same file. It is found out before the file is touched.
+#[cfg(unix)]
+#[test]
+fn a_file_that_a_server_needs_is_not_deleted_under_another_name() {
+    let dir = azul_storage::testing::TempDir::new("workspace-key-needed");
+    let (real, link) = (dir.path().join("k"), dir.path().join("link"));
+    std::fs::write(&real, "a key").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let needed = [KeyFile { server: "web".to_string(), path: link.display().to_string() }];
+    let words = delete(None, None, &[real.display().to_string()], &needed, None).unwrap_err();
+    assert_eq!((words.key.as_str(), words.get("servers")), ("azworkspace-key-delete-signs-in", Some("web")));
+    assert!(real.exists());
 }

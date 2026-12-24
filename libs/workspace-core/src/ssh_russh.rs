@@ -59,7 +59,7 @@ use zeroize::Zeroizing;
 use crate::{
     limits::Limits,
     policy::{choose_kex, KexList, PeerRule},
-    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, HostKey, Output, SshTransport, Target},
+    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, HostKey, LetIn, Output, SshTransport, Target},
     ssh_keys::fingerprint_of_line,
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -450,6 +450,7 @@ impl SshTransport for RusshSsh {
             stderr: plain_lines(&String::from_utf8_lossy(&finished.stderr)),
             truncated: finished.truncated,
             kex,
+            let_in: if self.password.is_some() { LetIn::NotSaid } else { LetIn::OnlyKey },
         })
     }
 

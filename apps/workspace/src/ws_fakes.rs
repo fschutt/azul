@@ -547,7 +547,7 @@ impl SshTransport for SampleSsh {
         }
         if script.contains("AZ-SIGNED-IN=1") {
             // the sign-in test of a new key
-            return said("AZ-SIGNED-IN=1\n".to_string());
+            return Ok(azworkspace_core::ssh::Output { stdout: "AZ-SIGNED-IN=1\n".to_string(), let_in: azworkspace_core::ssh::LetIn::OnlyKey, ..azworkspace_core::ssh::Output::default() });
         }
         if script.contains("AZ-KEY=keep-missing") {
             return said("AZ-KEY=removed\n".to_string());

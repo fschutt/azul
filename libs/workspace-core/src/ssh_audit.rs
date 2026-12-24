@@ -500,8 +500,8 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
         }
         let Some(mut key) = look_at(fs, &path, limits) else { continue };
         key.hosts = hosts_of.get(&path).cloned().unwrap_or_default();
-        if name.starts_with("id_") && name_hint(&name).is_some() && key.hosts.is_empty() {
-            // ssh tries the default names for every host
+        if name.starts_with("id_") && name_hint(&name).is_some() && !key.hosts.iter().any(|host| host == "*") {
+            // ssh tries the default names for every host, also when the config names one of them for a single host
             key.hosts.push("*".to_string());
         }
         report.keys.push(key);

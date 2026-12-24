@@ -812,7 +812,11 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             ws.saving = false;
             let again = std::mem::take(&mut ws.save_again);
             // what was decided about access is carried out once the newest state is on the disk
-            let next = crate::ws_access::saved(ws, result, again);
+            let is_newest = result.is_ok() && !again;
+            let mut next = crate::ws_access::saved(ws, result, again);
+            if is_newest {
+                next.jobs.extend(crate::ws_key_work::after_save(ws));
+            }
             Next { save: next.save || again, ..next }
         }
         WsResult::Identified { typed, result } => {

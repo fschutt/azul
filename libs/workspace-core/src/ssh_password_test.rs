@@ -9,7 +9,7 @@ use std::{
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::ssh::{HostKey, Output};
+use crate::ssh::{HostKey, LetIn, Output};
 
 /// Runs scripts in `sh` with HOME in a temporary folder; `answer` replaces the run of a script that
 /// holds the given text (the sshd parts cannot run here).
@@ -37,7 +37,7 @@ impl SshTransport for LocalSh {
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), ..Output::default() })
+        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), let_in: LetIn::OnlyKey, ..Output::default() })
     }
 
     fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {

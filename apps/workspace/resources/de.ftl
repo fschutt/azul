@@ -4199,6 +4199,7 @@ azworkspace-rotate-loses = Andere Server kennen nur den alten Schlüssel. Er ble
 azworkspace-rotate-yes = Ersetzen
 azworkspace-rotate-done = { $key } ersetzt
 azworkspace-rotate-kept = { $key } unverändert: von { $hosts } abgelehnt
+azworkspace-rotate-older-first = Auf { $server } ist noch ein alter Schlüssel. Entfernen Sie zuerst diesen.
 azworkspace-rotate-no-hosts = Für diesen Schlüssel ist kein Server bekannt.
 azworkspace-rotate-too-many = Azlin ersetzt einen Schlüssel auf höchstens { $max } Servern auf einmal. Dieser liegt auf mehr Servern.
 azworkspace-rotate-write-failed = { $path } nicht geschrieben: { $reason }

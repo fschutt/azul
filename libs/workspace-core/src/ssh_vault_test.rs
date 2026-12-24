@@ -106,6 +106,10 @@ fn a_replaced_key_and_a_server_that_is_gone_open_nothing_more() {
     vault.note_put(&id, "srv-2");
     vault.forget_server("srv-1");
     assert_eq!(vault.put_on[&id].iter().collect::<Vec<_>>(), ["srv-2"]);
+    // a server that did not give up the line is still named
     vault.note_replaced(&id);
-    assert_eq!((vault.kept[0].standing, vault.put_on.is_empty()), (Standing::Replaced, true));
+    assert_eq!((vault.kept[0].standing, vault.put_on.len()), (Standing::Replaced, 1));
+    vault.note_off(&id, "srv-2");
+    vault.note_off(&id, "srv-2");
+    assert!(vault.put_on.is_empty());
 }

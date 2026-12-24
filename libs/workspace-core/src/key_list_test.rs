@@ -167,3 +167,27 @@ fn a_key_is_put_only_where_the_app_signs_in() {
     // the person's own way in: the app does not need it, so it can be deleted
     assert_eq!((there.used_on.clone(), there.may_be_deleted()), (vec![UsedOn::Server { id: server, name: "web".to_string(), role: Role::Opens }], Ok(())));
 }
+
+/// A server that came from azproxy names the file of its key and nothing else. The look at the disk knows the key in it: that is one line,
+/// and it can not be deleted, or replaced without the server.
+#[test]
+fn a_file_that_a_server_signs_in_with_is_one_line_with_the_server() {
+    let store = MemoryKeyStore::new();
+    let (key, before) = (generate_in_store(&store, "k").unwrap(), generate_in_store(&store, "k").unwrap());
+    let by_file = |path: &str| KeyRef { path: path.to_string(), algorithm: String::new(), public_line: None, fingerprint: None, key_id: None, generated: false, ..key.clone() };
+    let there = AuditReport { keys: vec![seen("/home/a/.ssh/k", &key, &["build"], &[])], ..AuditReport::default() };
+    // the server knows the file only, writes it with `~`, or knows the key that lay there before
+    for named in [by_file("/home/a/.ssh/k"), by_file("~/.ssh/k"), KeyRef { path: "/home/a/.ssh/k".to_string(), ..before }] {
+        let mut ws = no_keys();
+        ws.servers[0].key = Some(named.clone());
+        let list = keys(&ws, Some(&there));
+        assert_eq!(list.len(), 1, "{list:?}");
+        let line = &list[0];
+        assert_eq!((&line.id, &line.fingerprint, &line.public_line), (&id_of(&named), &key.fingerprint, &key.public_line), "what lies in the file now");
+        assert_eq!(line.algorithm, key.algorithm);
+        assert_eq!(line.may_be_deleted(), Err(NotDeleted::SignsIn(vec!["web".to_string()])));
+        let spots = line.replaced_on().unwrap();
+        assert!(spots.contains(&Spot::Host("build".to_string())) && spots.contains(&Spot::Server { id: ws.servers[0].id.clone(), name: "web".to_string() }), "{spots:?}");
+    }
+    assert!(!same_file("/home/a/.ssh/k", "/home/a/.ssh/k2") && !same_file("", "") && !same_file("~", "/home/a"));
+}

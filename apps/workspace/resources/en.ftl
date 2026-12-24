@@ -4199,6 +4199,7 @@ azworkspace-rotate-loses = Other servers know only the old key. It stays in the 
 azworkspace-rotate-yes = Replace
 azworkspace-rotate-done = { $key } replaced
 azworkspace-rotate-kept = { $key } unchanged: { $hosts } refused
+azworkspace-rotate-older-first = An old key is still on { $server }. Remove that one first.
 azworkspace-rotate-no-hosts = No server is known for this key.
 azworkspace-rotate-too-many = Azlin replaces a key on at most { $max } servers at once. This key is on more.
 azworkspace-rotate-write-failed = { $path } could not be written: { $reason }

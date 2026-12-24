@@ -153,12 +153,21 @@ impl SshVault {
         if let Some(kept) = self.kept.iter_mut().find(|kept| id_of(&kept.key) == id) {
             kept.standing = Standing::Replaced;
         }
-        self.put_on.remove(id);
     }
 
     /// The key opens this server now.
     pub fn note_put(&mut self, id: &str, server: &str) {
         self.put_on.entry(id.to_string()).or_default().insert(server.to_string());
+    }
+
+    /// The server gave up the line of the key.
+    pub fn note_off(&mut self, id: &str, server: &str) {
+        if let Some(servers) = self.put_on.get_mut(id) {
+            servers.remove(server);
+            if servers.is_empty() {
+                self.put_on.remove(id);
+            }
+        }
     }
 
     /// The key is gone from this computer: nothing is known of it any more.

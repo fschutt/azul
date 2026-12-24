@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::{
     limits::Limits,
     ssh::{SshTransport, Target},
-    ssh_upgrade::{add_line_script, test_sign_in},
+    ssh_upgrade::{add_line_script, test_key, test_sign_in},
     words::{Outcome, Words},
 };
 
@@ -60,7 +60,7 @@ pub fn first_login(password_ssh: &dyn SshTransport, key_ssh: &dyn SshTransport, 
     if !matches!(marker(&out.stdout, "AZ-KEY="), Some("added" | "there")) {
         return Err(Words::new("azworkspace-ssh-key-add-failed").arg("host", target.host.as_str()).arg("code", out.code));
     }
-    test_sign_in(key_ssh, target, limits)
+    test_key(key_ssh, target, public_line, limits)
 }
 
 /// Turns password sign-in off on the server, after a sign-in with the key worked in the same go.

@@ -18,7 +18,7 @@ use crate::{
     checks::{Check, Level},
     key_store::KeyStore,
     limits::Limits,
-    ssh::{SshTransport, Target},
+    ssh::{Output, SshTransport, Target},
     ssh_keys::{blob_of_line, generate_in_store_as, is_post_quantum, openssh_takes_hybrid, openssh_version, KeyRef},
     words::{Outcome, Words},
 };
@@ -55,7 +55,8 @@ fn bare_line(line: &str) -> Outcome<String> {
 }
 
 /// The script that adds `line` to the `authorized_keys` of the user it runs as, once: a line that
-/// holds the same key already is left as it is. It prints `AZ-KEY=added` or `AZ-KEY=there`.
+/// holds the same key already is left as it is. It prints `AZ-KEY=added` or `AZ-KEY=there`. A file whose last line has no end gets one
+/// first: without it the new key would become a part of the line of another one.
 ///
 /// # Errors
 ///
@@ -66,13 +67,15 @@ pub fn add_line_script(line: &str) -> Outcome<String> {
     Ok(format!(
         "set -eu\numask 077\nF=\"$HOME/.ssh/authorized_keys\"\nmkdir -p \"$HOME/.ssh\"\ntouch \"$F\"\n\
          if awk -v k='{key}' '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' \"$F\"; then echo 'AZ-KEY=there'; exit 0; fi\n\
+         if [ -s \"$F\" ] && [ -n \"$(tail -c 1 \"$F\")\" ]; then echo >> \"$F\"; fi\n\
          printf '%s\\n' '{bare}' >> \"$F\"\necho 'AZ-KEY=added'\n"
     ))
 }
 
 /// The script that removes every line that holds the key of `old` from `authorized_keys`, only when
 /// a line with the key of `keep` is there (so the server never ends without the key that signed
-/// in). It prints `AZ-KEY=removed`, or `AZ-KEY=keep-missing` and exits 3.
+/// in). It prints `AZ-KEY=removed`, or changes nothing and prints `AZ-KEY=keep-missing` (exit 3), `AZ-KEY=one-line` (exit 4: one line holds
+/// both keys, and only one of them can be the key of that line) or `AZ-KEY=not-written` (exit 5: the new file has not all of it).
 ///
 /// # Errors
 ///
@@ -86,8 +89,11 @@ pub fn remove_line_script(old: &str, keep: &str) -> Outcome<String> {
     Ok(format!(
         "set -eu\numask 077\nF=\"$HOME/.ssh/authorized_keys\"\n\
          awk -v k='{keep}' '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' \"$F\" || {{ echo 'AZ-KEY=keep-missing'; exit 3; }}\n\
-         T=\"$F.azlin-new\"\nawk -v k='{old}' '{{ for (i = 1; i <= NF; i++) if ($i == k) next; print }}' \"$F\" > \"$T\"\n\
-         cat \"$T\" > \"$F\"\nrm -f \"$T\"\necho 'AZ-KEY=removed'\n"
+         if awk -v k='{keep}' -v o='{old}' '{{ a = 0; b = 0; for (i = 1; i <= NF; i++) {{ if ($i == k) a = 1; if ($i == o) b = 1 }}; if (a && b) both = 1 }} END {{ exit !both }}' \"$F\"; then echo 'AZ-KEY=one-line'; exit 4; fi\n\
+         T=\"$F.azlin-$$\"\ntrap 'rm -f \"$T\"' 0\n\
+         awk -v k='{old}' '{{ for (i = 1; i <= NF; i++) if ($i == k) next; print }}' \"$F\" > \"$T\" || {{ echo 'AZ-KEY=not-written'; exit 5; }}\n\
+         awk -v k='{keep}' '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' \"$T\" || {{ echo 'AZ-KEY=not-written'; exit 5; }}\n\
+         if [ -L \"$F\" ]; then cat \"$T\" > \"$F\"; else mv -f \"$T\" \"$F\"; fi\necho 'AZ-KEY=removed'\n"
     ))
 }
 
@@ -98,19 +104,43 @@ fn timeout(limits: &Limits) -> Duration {
     Duration::from_secs(SCRIPT_SECONDS.min(limits.command_seconds.max(1)))
 }
 
-/// Signs in with the transport of a key and runs [`SIGNED_IN_SCRIPT`].
+/// Signs in with the transport of a key and runs [`SIGNED_IN_SCRIPT`]. The config of ssh may have let another key in: when this very key must
+/// work, it is [`test_key`].
 ///
 /// # Errors
 ///
 /// The words of the transport, or `azworkspace-ssh-key-test-failed` when the server answered
 /// something else.
 pub fn test_sign_in(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<()> {
-    let output = ssh.run(target, SIGNED_IN_SCRIPT, timeout(limits))?;
-    if output.code == 0 && output.stdout.lines().any(|l| l.trim() == "AZ-SIGNED-IN=1") {
+    signed_in(ssh, target, limits).map(|_| ())
+}
+
+/// Signs in, and the key that the server let in is the one of the public line `line`.
+///
+/// # Errors
+///
+/// As [`test_sign_in`], and `azworkspace-ssh-key-test-failed` when another key was let in or the transport cannot say which.
+pub fn test_key(ssh: &dyn SshTransport, target: &Target, line: &str, limits: &Limits) -> Outcome<()> {
+    let output = signed_in(ssh, target, limits)?;
+    if output.let_in.is_of(line) {
         Ok(())
     } else {
         Err(Words::new("azworkspace-ssh-key-test-failed").arg("host", &target.host).arg("code", output.code))
     }
+}
+
+fn signed_in(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<Output> {
+    let output = ssh.run(target, SIGNED_IN_SCRIPT, timeout(limits))?;
+    if is_signed_in(&output) {
+        Ok(output)
+    } else {
+        Err(Words::new("azworkspace-ssh-key-test-failed").arg("host", &target.host).arg("code", output.code))
+    }
+}
+
+/// Whether [`SIGNED_IN_SCRIPT`] ran.
+pub(crate) fn is_signed_in(output: &Output) -> bool {
+    output.code == 0 && output.stdout.lines().any(|line| line.trim() == "AZ-SIGNED-IN=1")
 }
 
 /// Puts the public line of a key into the `authorized_keys` of the user that `ssh` signs in as. A line that is there already stays as it is.
@@ -152,7 +182,7 @@ pub fn upgrade_to_hybrid(
     };
     let line = new.public_line.clone().ok_or_else(|| undo_store(Words::new("azworkspace-ssh-key-invalid")))?;
     put_line(old, target, &line, limits).map_err(undo_store)?;
-    let tested = connect(&new).and_then(|ssh| test_sign_in(ssh.as_ref(), target, limits));
+    let tested = connect(&new).and_then(|ssh| test_key(ssh.as_ref(), target, &line, limits));
     match tested {
         Ok(()) => Ok(new),
         Err(words) => {

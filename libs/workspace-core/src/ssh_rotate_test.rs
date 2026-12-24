@@ -8,6 +8,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     key_store::MemoryKeyStore,
+    ssh::LetIn,
     ssh_keys::{generate, generate_in_store},
     ssh_move::RealFs,
 };
@@ -19,6 +20,8 @@ enum New {
     Refused,
     /// It is let in, and then the server does not answer when the old line is to go.
     LineStays,
+    /// The server does not take it, and the config names the old key too: that one is let in.
+    OldIsLetIn,
 }
 
 /// Servers as folders: one lets a key in when its line is in `.ssh/authorized_keys`, then runs the script in `sh` with HOME set to its
@@ -47,13 +50,14 @@ impl Reach for Servers {
         if is_new && *new == New::LineStays && script != SIGNED_IN_SCRIPT {
             return Err("Connection reset".to_string());
         }
+        let fingerprint = if is_new && *new == New::OldIsLetIn { "SHA256:the old key".to_string() } else { crate::ssh_keys::fingerprint_of_line(line.trim()).unwrap() };
         if script == VERSION_SCRIPT {
             return Ok(Output { code: 0, stdout: format!("OPENSSH={version}\n"), ..Output::default() });
         }
         let mut child = Command::new("sh").arg("-s").env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), ..Output::default() })
+        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), let_in: LetIn::Key(fingerprint), ..Output::default() })
     }
 }
 
@@ -94,7 +98,7 @@ fn the_key_is_replaced_everywhere_with_the_type_that_all_take_and_the_old_file_s
     let reach = servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::LetIn));
     let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
     assert!(done.spots.iter().all(|one| one.state == SpotState::Done), "{done:?}");
-    let End::File { public_line, old } = done.end else { panic!("not replaced") };
+    let End::File { public_line, old, .. } = done.end else { panic!("not replaced") };
     // web runs 9.6: the new key is Ed25519, not the hybrid
     assert!(public_line.starts_with("ssh-ed25519 ") && blob(&public_line) != blob(&old_line));
     for name in ["build", "web"] {
@@ -122,20 +126,23 @@ fn servers_that_all_have_10_6_get_the_hybrid() {
     assert!(matches!(done.end, End::File { public_line, .. } if public_line.starts_with("ssh-mldsa44-ed25519 ")));
 }
 
+/// Also when somebody was signed in, but with the old key: the config of ssh names it for the same host.
 #[test]
 fn one_server_that_refuses_leaves_everything_as_it_was() {
-    let dir = TempDir::new("rotate-back");
-    let (file, old_line) = old_file(dir.path());
-    let before = std::fs::read(&file).unwrap();
-    let reach = servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::Refused));
-    let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
-    assert_eq!((done.refused(), &done.end), (vec!["web"], &End::AsBefore));
-    assert!(matches!(&done.spots[1].state, SpotState::Refused(why) if why.contains("Permission denied")));
-    assert_eq!(std::fs::read(&file).unwrap(), before);
-    for name in ["build", "web"] {
-        assert_eq!(authorized(&dir.path().join(name)).trim(), old_line, "{name}");
+    for (new, said) in [(New::Refused, "Permission denied"), (New::OldIsLetIn, "another key")] {
+        let dir = TempDir::new("rotate-back");
+        let (file, old_line) = old_file(dir.path());
+        let before = std::fs::read(&file).unwrap();
+        let reach = servers(dir.path(), &old_line, ("OpenSSH_9.6p1", new));
+        let done = replace_file(&reach, &RealFs, &file, &old_line, &spots()).unwrap();
+        assert_eq!((done.refused(), &done.end), (vec!["web"], &End::AsBefore));
+        assert!(matches!(&done.spots[1].state, SpotState::Refused(why) if why.contains(said)), "{done:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        for name in ["build", "web"] {
+            assert_eq!(authorized(&dir.path().join(name)).trim(), old_line, "{name}");
+        }
+        assert!(!dir.path().join("id_ed25519.azlin-new").exists() && !dir.path().join("id_ed25519.old").exists());
     }
-    assert!(!dir.path().join("id_ed25519.azlin-new").exists() && !dir.path().join("id_ed25519.old").exists());
 }
 
 #[test]
@@ -154,15 +161,53 @@ fn a_key_of_the_key_store_stays_beside_the_new_one() {
     let store = MemoryKeyStore::new();
     let old = generate_in_store(&store, "web").unwrap();
     let old_line = old.public_line.clone().unwrap();
-    let refused = replace_kept(&servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::Refused)), &store, &old, &spots()).unwrap();
+    let refused = put_new_kept(&servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::Refused)), &store, &old, &spots()).unwrap();
     assert_eq!((refused.end, store.names()), (End::AsBefore, vec![old.store_name().unwrap()]), "the new key is gone again");
 
-    let done = replace_kept(&servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::LetIn)), &store, &old, &spots()).unwrap();
+    let reach = servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::LetIn));
+    let done = put_new_kept(&reach, &store, &old, &spots()).unwrap();
     let End::Kept(new) = done.end else { panic!("not replaced") };
+    let new_blob = blob(new.public_line.as_deref().unwrap());
+    // whatever happens now, the app gets in: with the key that its list names, and with the new one
+    for name in ["build", "web"] {
+        let lines = authorized(&dir.path().join(name));
+        assert!(lines.contains(&new_blob) && lines.contains(&blob(&old_line)), "{name}: {lines}");
+    }
+    let off = take_old_off(&reach, &old, &new, &spots()).unwrap();
+    assert!(off.len() == 2 && off.iter().all(|one| one.state == SpotState::Done), "{off:?}");
     let names = store.names();
     assert!(names.len() == 2 && names.contains(&old.store_name().unwrap()) && names.contains(&new.store_name().unwrap()), "{names:?}");
     let lines = authorized(&dir.path().join("web"));
-    assert!(lines.contains(&blob(new.public_line.as_deref().unwrap())) && !lines.contains(&blob(&old_line)));
+    assert!(lines.contains(&new_blob) && !lines.contains(&blob(&old_line)));
+}
+
+/// A key store that takes keys and gives none back, as after a sign-out.
+struct Closed(MemoryKeyStore);
+
+impl KeyStore for Closed {
+    fn put(&self, name: &str, key: &crate::stalwart_plan::Secret) -> Outcome<()> {
+        self.0.put(name, key)
+    }
+
+    fn get(&self, name: &str) -> Outcome<Option<crate::stalwart_plan::Secret>> {
+        self.0.get(name)
+    }
+
+    fn remove(&self, _name: &str) -> Outcome<()> {
+        Err(Words::new("azworkspace-key-store-failed"))
+    }
+}
+
+#[test]
+fn a_new_key_that_the_key_store_does_not_let_go_is_handed_over() {
+    let dir = TempDir::new("rotate-left");
+    let store = Closed(MemoryKeyStore::new());
+    let old = generate_in_store(&store, "web").unwrap();
+    let old_line = old.public_line.clone().unwrap();
+    let done = put_new_kept(&servers(dir.path(), &old_line, ("OpenSSH_9.6p1", New::Refused)), &store, &old, &spots()).unwrap();
+    let End::Left { new, on } = done.end else { panic!("the new key is in no list") };
+    assert!(on.is_empty() && store.0.names().contains(&new.store_name().unwrap()));
+    assert_eq!(authorized(&dir.path().join("build")).trim(), old_line);
 }
 
 #[test]

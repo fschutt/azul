@@ -16,7 +16,7 @@ impl SshTransport for Three {
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         assert!(script.contains("__facts") && script.contains("__running"));
         assert!(timeout <= Duration::from_secs(60), "a machine that hangs does not hold the list");
-        let out = |code: i32, stdout: &str| Ok(Output { code, stdout: stdout.to_string(), stderr: String::new(), truncated: false, kex: None });
+        let out = |code: i32, stdout: &str| Ok(Output { code, stdout: stdout.to_string(), stderr: String::new(), truncated: false, ..Output::default() });
         match target.host.as_str() {
             "busy" => out(0, "azci=0.2.0\ntarget=x86_64-unknown-linux-musl\nproto=3\nAZ-RUNNING=2\n"),
             "old" => out(0, "azci=0.1.0\nproto=1\n"),

@@ -2,11 +2,15 @@
 //!
 //! 1. each server says its OpenSSH version, reached with the old key; the new key is of the strongest type that all of them take;
 //! 2. the new key is made: in a file beside the old one (`<file>.azlin-new`), or in the key store;
-//! 3. on each server its public line is added with the old key, then a sign-in with the new key alone is tried;
+//! 3. on each server its public line is added with the old key, then a sign-in with the new key is tried, and the server must have let in
+//!    this very key: the config of ssh may name the old one for the same host;
 //! 4. when one server does not take it, the new line is taken out again where it got in, the new key is removed, and nothing else
 //!    has changed;
 //! 5. when all took it, the new key takes the place of the old file, and the line of the old key is taken off each server, signed in
 //!    with the new one.
+//!
+//! A key of the key store is replaced in two halves, since nothing but the list of the keys says that the new one is there:
+//! [`put_new_kept`] ends after step 4. Once the new key is in the list and that is written down, [`take_old_off`] does the rest.
 //!
 //! The old key is not deleted here: a server that nobody thought of may know no other one. A file stays beside the new one as
 //! `<file>.old`, a key of the key store stays there. It is deleted by a press of its own, behind a question.
@@ -22,10 +26,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     key_store::KeyStore,
-    ssh::Output,
+    ssh::{let_in, Output},
     ssh_keys::{generate_as, generate_in_store_as, openssh_version, strongest_for, KeyRef},
     ssh_move::{MoveFs, MAX_KEY_FILE},
-    ssh_upgrade::{add_line_script, remove_line_script, SIGNED_IN_SCRIPT},
+    ssh_upgrade::{add_line_script, is_signed_in, remove_line_script, SIGNED_IN_SCRIPT},
     words::{Outcome, Words},
 };
 
@@ -69,7 +73,8 @@ pub trait Reach {
     fn run(&self, spot: &Spot, with: SignIn<'_>, script: &str) -> Result<Output, String>;
 }
 
-/// Runs a script on a host of the config of ssh with the person's own `ssh`: batch mode, only the given key file, no agent.
+/// Runs a script on a host of the config of ssh with the person's own `ssh`: batch mode, no agent, no connection that is open already. The
+/// config may name more key files for the host, and [`Output::let_in`] says which key it was.
 ///
 /// # Errors
 ///
@@ -79,7 +84,9 @@ pub fn own_ssh(host: &str, identity: &Path, script: &str) -> Result<Output, Stri
         return Err("host".to_string());
     }
     let mut child = azlin_start_mode::no_console_window(&mut Command::new("ssh"))
-        .args(["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=10", "-i"])
+        .args(["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=10"])
+        .args(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ControlMaster=no", "-o", "ControlPath=none"])
+        .args(["-o", "LogLevel=DEBUG1", "-o", "FingerprintHash=sha256", "-i"])
         .arg(identity)
         .args(["--", host, "sh", "-s"])
         .stdin(Stdio::piped())
@@ -93,11 +100,12 @@ pub fn own_ssh(host: &str, identity: &Path, script: &str) -> Result<Output, Stri
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&out.stdout).chars().take(64 * 1024).collect();
-    let stderr: String = String::from_utf8_lossy(&out.stderr).chars().take(64 * 1024).collect();
+    let log = String::from_utf8_lossy(&out.stderr);
+    let stderr: String = log.lines().filter(|line| !line.starts_with("debug")).flat_map(|line| line.chars().chain(['\n'])).take(64 * 1024).collect();
     if out.status.code() == Some(255) {
         return Err(stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").chars().take(200).collect());
     }
-    Ok(Output { code: out.status.code().unwrap_or(-1), stdout, stderr, ..Output::default() })
+    Ok(Output { code: out.status.code().unwrap_or(-1), stdout, stderr, let_in: let_in(&log), ..Output::default() })
 }
 
 /// The script that names the OpenSSH version of a host.
@@ -126,9 +134,11 @@ pub struct SpotResult {
 pub enum End {
     /// A server did not take the new key: everything is as it was.
     AsBefore,
-    /// The new key lies in the file, the old one in the file `old` beside it.
-    File { public_line: String, old: PathBuf },
-    /// The new key is in the key store, beside the old one.
+    /// The same, but the key store did not let the new key go. The servers `on` did not say that they gave up its line.
+    Left { new: KeyRef, on: Vec<Spot> },
+    /// The new key lies in `file`, the old one in the file `old` beside it.
+    File { public_line: String, file: PathBuf, old: PathBuf },
+    /// The new key is in the key store, beside the old one, and every server lets both in.
     Kept(KeyRef),
 }
 
@@ -182,51 +192,57 @@ impl<'a> Round<'a> {
         strongest_for(&versions.min_by_key(|version| openssh_version(version).unwrap_or((0, 0))).unwrap_or_default())
     }
 
-    fn add_and_try(&self, spot: &Spot, old: SignIn<'_>, new: SignIn<'_>, add: &str) -> SpotState {
+    fn add_and_try(&self, spot: &Spot, old: SignIn<'_>, new: SignIn<'_>, new_line: &str, add: &str) -> SpotState {
         match self.reach.run(spot, old, add) {
             Err(why) => return SpotState::Refused(why),
             Ok(out) if !matches!(marker(&out, "AZ-KEY="), Some("added" | "there")) => return SpotState::Refused(format!("exit {}", out.code)),
             Ok(_) => {}
         }
         match self.reach.run(spot, new, SIGNED_IN_SCRIPT) {
-            Ok(out) if out.stdout.lines().any(|l| l.trim() == "AZ-SIGNED-IN=1") => SpotState::Done,
+            Ok(out) if is_signed_in(&out) && out.let_in.is_of(new_line) => SpotState::Done,
+            Ok(out) if is_signed_in(&out) => SpotState::Refused("another key was let in".to_string()),
             Ok(out) => SpotState::Refused(format!("exit {}", out.code)),
             Err(why) => SpotState::Refused(why),
         }
     }
 
-    /// The new line on every server, each tried with the new key alone. When one does not take it, the line is off again everywhere.
-    fn put(&self, old: SignIn<'_>, new: SignIn<'_>, new_line: &str) -> Outcome<Vec<SpotResult>> {
-        let add = add_line_script(new_line)?;
-        let results: Vec<SpotResult> = self.spots.iter().map(|spot| SpotResult { spot: spot.clone(), state: self.add_and_try(spot, old, new, &add) }).collect();
-        if results.iter().any(|one| one.state != SpotState::Done) {
-            self.take_back(old, new_line)?;
+    /// The new line on every server, each tried with the new key. When one does not take it, the line goes off again everywhere.
+    ///
+    /// # Errors
+    ///
+    /// One of the two lines is no public key. No server was asked then.
+    fn put(&self, old: SignIn<'_>, new: SignIn<'_>, new_line: &str) -> Outcome<Put> {
+        let (add, take_out) = (add_line_script(new_line)?, remove_line_script(new_line, self.old_line)?);
+        let spots: Vec<SpotResult> = self.spots.iter().map(|spot| SpotResult { spot: spot.clone(), state: self.add_and_try(spot, old, new, new_line, &add) }).collect();
+        if spots.iter().all(|one| one.state == SpotState::Done) {
+            return Ok(Put::Everywhere(spots));
         }
-        Ok(results)
+        Ok(Put::Refused { spots, still_on: self.take_back(old, &take_out) })
     }
 
-    /// The new line off every server again, signed in with the old key.
-    fn take_back(&self, old: SignIn<'_>, new_line: &str) -> Outcome<()> {
-        let take_out = remove_line_script(new_line, self.old_line)?;
-        for spot in self.spots {
-            // drop: a server that does not answer now keeps the line of a key that is deleted here at once: it opens nothing
-            let _ = self.reach.run(spot, old, &take_out);
-        }
-        Ok(())
+    /// The new line off every server again, signed in with the old key. Answers the servers that did not say that it is off.
+    fn take_back(&self, old: SignIn<'_>, take_out: &str) -> Vec<Spot> {
+        let is_off = |spot: &Spot| self.reach.run(spot, old, take_out).is_ok_and(|out| marker(&out, "AZ-KEY=") == Some("removed"));
+        self.spots.iter().filter(|spot| !is_off(spot)).cloned().collect()
     }
 
     /// The old line off every server, signed in with the new key.
-    fn take_old_off(&self, new: SignIn<'_>, new_line: &str, results: &mut [SpotResult]) -> Outcome<()> {
+    fn take_old_off(&self, new: SignIn<'_>, new_line: &str) -> Outcome<Vec<SpotResult>> {
         let take_out = remove_line_script(self.old_line, new_line)?;
-        for one in results {
-            one.state = match self.reach.run(&one.spot, new, &take_out) {
-                Ok(out) if marker(&out, "AZ-KEY=") == Some("removed") => SpotState::Done,
-                Ok(out) => SpotState::OldLineKept(format!("exit {}", out.code)),
-                Err(why) => SpotState::OldLineKept(why),
-            };
-        }
-        Ok(())
+        let state = |spot: &Spot| match self.reach.run(spot, new, &take_out) {
+            Ok(out) if marker(&out, "AZ-KEY=") == Some("removed") => SpotState::Done,
+            Ok(out) => SpotState::OldLineKept(format!("exit {}", out.code)),
+            Err(why) => SpotState::OldLineKept(why),
+        };
+        Ok(self.spots.iter().map(|spot| SpotResult { spot: spot.clone(), state: state(spot) }).collect())
     }
+}
+
+/// What came of putting the new line on the servers.
+enum Put {
+    Everywhere(Vec<SpotResult>),
+    /// A server did not take the new key, and `still_on` did not say that they gave up its line.
+    Refused { spots: Vec<SpotResult>, still_on: Vec<Spot> },
 }
 
 /// Copies of an old key beside a file at most (`<file>.old`, `<file>.old2` ..).
@@ -267,16 +283,17 @@ pub fn replace_file(reach: &dyn Reach, fs: &dyn MoveFs, file: &Path, old_line: &
         sweep();
         return Err(write_failed(e));
     }
-    let mut results = match round.put(old, SignIn::File(&new_file), &pair.public_line) {
-        Ok(results) => results,
+    match round.put(old, SignIn::File(&new_file), &pair.public_line) {
+        Ok(Put::Everywhere(_)) => {}
+        // a server that keeps the line lets in a key that is nowhere any more
+        Ok(Put::Refused { spots, still_on: _ }) => {
+            sweep();
+            return Ok(Replaced { spots, end: End::AsBefore });
+        }
         Err(words) => {
             sweep();
             return Err(words);
         }
-    };
-    if results.iter().any(|one| one.state != SpotState::Done) {
-        sweep();
-        return Ok(Replaced { spots: results, end: End::AsBefore });
     }
     // the file before the servers: from here on both keys open every server, and both are on the disk
     let aside_pub = with_suffix(&aside, ".pub");
@@ -291,7 +308,8 @@ pub fn replace_file(reach: &dyn Reach, fs: &dyn MoveFs, file: &Path, old_line: &
         done
     });
     if let Err(e) = swapped {
-        round.take_back(old, &pair.public_line)?;
+        // drop: as for a server that refused, the key of a line that stays is nowhere any more
+        let _ = round.take_back(old, &remove_line_script(&pair.public_line, old_line)?);
         sweep();
         return Err(write_failed(e));
     }
@@ -300,36 +318,45 @@ pub fn replace_file(reach: &dyn Reach, fs: &dyn MoveFs, file: &Path, old_line: &
         // drop: ssh reads the public half from the key when there is no such file, and a wrong one would mislead it
         let _ = fs.wipe(&pub_file);
     }
-    round.take_old_off(SignIn::File(file), &pair.public_line, &mut results)?;
+    let spots = round.take_old_off(SignIn::File(file), &pair.public_line)?;
     sweep();
-    Ok(Replaced { spots: results, end: End::File { public_line: pair.public_line, old: aside } })
+    Ok(Replaced { spots, end: End::File { public_line: pair.public_line, file: file.to_path_buf(), old: aside } })
 }
 
-/// Replaces the key `old` of the key store on `spots` (see the module).
+/// The first half of replacing the key `old` of the key store (see the module): the new key is in the store and opens every one of `spots`,
+/// and the old one opens them too.
 ///
 /// # Errors
 ///
 /// `azworkspace-ssh-key-invalid` for a key without its public half, `azworkspace-rotate-no-hosts`, `azworkspace-rotate-too-many`, or the
-/// key store refuses. A server that does not take the new key is no error, as in [`replace_file`].
-pub fn replace_kept(reach: &dyn Reach, store: &dyn KeyStore, old: &KeyRef, spots: &[Spot]) -> Outcome<Replaced> {
+/// key store refuses to take the new key. A server that does not take it is no error, as in [`replace_file`].
+pub fn put_new_kept(reach: &dyn Reach, store: &dyn KeyStore, old: &KeyRef, spots: &[Spot]) -> Outcome<Replaced> {
     let old_line = old.public_line.as_deref().ok_or_else(|| Words::new("azworkspace-ssh-key-invalid"))?;
     let round = Round::new(reach, spots, old_line)?;
     let new = generate_in_store_as(store, &old.label, round.strongest(SignIn::Kept(old)))?;
     let new_line = new.public_line.clone().unwrap_or_default();
-    let not_kept = || new.store_name().map_or(Ok(()), |name| store.remove(&name));
-    let mut results = match round.put(SignIn::Kept(old), SignIn::Kept(&new), &new_line) {
-        Ok(results) => results,
-        Err(words) => {
-            not_kept()?;
-            return Err(words);
+    let is_gone = || new.store_name().is_none_or(|name| store.remove(&name).is_ok());
+    match round.put(SignIn::Kept(old), SignIn::Kept(&new), &new_line) {
+        Ok(Put::Everywhere(spots)) => Ok(Replaced { spots, end: End::Kept(new) }),
+        Ok(Put::Refused { spots, still_on }) => {
+            let end = if is_gone() { End::AsBefore } else { End::Left { new, on: still_on } };
+            Ok(Replaced { spots, end })
         }
-    };
-    if results.iter().any(|one| one.state != SpotState::Done) {
-        not_kept()?;
-        return Ok(Replaced { spots: results, end: End::AsBefore });
+        Err(words) if is_gone() => Err(words),
+        Err(_) => Ok(Replaced { spots: Vec::new(), end: End::Left { new, on: Vec::new() } }),
     }
-    round.take_old_off(SignIn::Kept(&new), &new_line, &mut results)?;
-    Ok(Replaced { spots: results, end: End::Kept(new) })
+}
+
+/// The second half: the line of `old` goes off every one of `spots`, signed in with `new`. [`SpotState::Done`] is a server that no longer
+/// lets the old key in.
+///
+/// # Errors
+///
+/// As [`put_new_kept`], before a server was asked.
+pub fn take_old_off(reach: &dyn Reach, old: &KeyRef, new: &KeyRef, spots: &[Spot]) -> Outcome<Vec<SpotResult>> {
+    let invalid = || Words::new("azworkspace-ssh-key-invalid");
+    let (old_line, new_line) = (old.public_line.as_deref().ok_or_else(invalid)?, new.public_line.as_deref().ok_or_else(invalid)?);
+    Round::new(reach, spots, old_line)?.take_old_off(SignIn::Kept(new), new_line)
 }
 
 #[cfg(test)]

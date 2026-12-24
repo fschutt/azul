@@ -16,9 +16,9 @@ use crate::{
     checks::Level,
     key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
-    ssh::{HostKey, Output, SshTransport, Target},
+    ssh::{HostKey, LetIn, Output, SshTransport, Target},
     ssh_keys::{generate_in_store, KeyRef},
-    ssh_upgrade::{add_line_script, auth_check, remove_line, remove_line_script, test_sign_in, upgrade_to_hybrid},
+    ssh_upgrade::{add_line_script, auth_check, remove_line, remove_line_script, test_key, test_sign_in, upgrade_to_hybrid},
     words::{Outcome, Words},
 };
 
@@ -27,11 +27,12 @@ struct LocalSh {
     home: PathBuf,
     scripts: Mutex<Vec<String>>,
     signs_in: bool,
+    let_in: LetIn,
 }
 
 impl LocalSh {
     fn new(home: &Path, signs_in: bool) -> LocalSh {
-        LocalSh { home: home.to_path_buf(), scripts: Mutex::new(Vec::new()), signs_in }
+        LocalSh { home: home.to_path_buf(), scripts: Mutex::new(Vec::new()), signs_in, let_in: LetIn::OnlyKey }
     }
 }
 
@@ -48,7 +49,7 @@ impl SshTransport for LocalSh {
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), ..Output::default() })
+        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), let_in: self.let_in.clone(), ..Output::default() })
     }
 
     fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
@@ -164,4 +165,56 @@ fn the_check_names_the_key_type_and_the_exception() {
     let can = auth_check(&classical, "OpenSSH_10.6p2");
     assert_eq!((can.level, can.words.key.as_str()), (Level::Warn, "azworkspace-check-auth-can-upgrade"));
     assert_eq!(auth_check(&classical, "").level, Level::Ok);
+}
+
+/// The file ended without a new line: the new key became a part of the line before it, and taking it back took the old key with it.
+#[test]
+fn a_file_whose_last_line_has_no_end_keeps_that_line() {
+    let store = MemoryKeyStore::new();
+    let (old, new) = (ed25519(&store).public_line.unwrap(), ed25519(&store).public_line.unwrap());
+    let blob = |line: &str| line.split_whitespace().nth(1).unwrap().to_string();
+    let bare = old.rsplit_once(' ').unwrap().0.to_string();
+    for last in [old.clone(), bare] {
+        let home = TempDir::new("auth-no-end");
+        let ssh = LocalSh::new(home.path(), true);
+        fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        fs::write(home.path().join(".ssh/authorized_keys"), &last).unwrap();
+        let run = |script: String| ssh.run(&target(), &script, Duration::from_secs(5)).unwrap().stdout.trim().to_string();
+        assert_eq!(run(add_line_script(&new).unwrap()), "AZ-KEY=added");
+        let text = authorized(home.path());
+        assert!(text.lines().count() == 2 && text.lines().next() == Some(last.as_str()) && text.lines().nth(1).unwrap().contains(&blob(&new)), "{text}");
+        assert_eq!(run(remove_line_script(&new, &old).unwrap()), "AZ-KEY=removed");
+        assert_eq!(authorized(home.path()).trim_end(), last);
+        assert_eq!(fs::read_dir(home.path().join(".ssh")).unwrap().count(), 1, "nothing is left beside the file");
+    }
+}
+
+#[test]
+fn a_line_that_holds_both_keys_is_not_touched() {
+    let store = MemoryKeyStore::new();
+    let (old, new) = (ed25519(&store).public_line.unwrap(), ed25519(&store).public_line.unwrap());
+    let home = TempDir::new("auth-glued");
+    let ssh = LocalSh::new(home.path(), true);
+    fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    let glued = format!("{old}{new}\n");
+    fs::write(home.path().join(".ssh/authorized_keys"), &glued).unwrap();
+    let refused = ssh.run(&target(), &remove_line_script(&new, &old).unwrap(), Duration::from_secs(5)).unwrap();
+    assert_eq!((refused.code, refused.stdout.trim()), (4, "AZ-KEY=one-line"));
+    assert_eq!(authorized(home.path()), glued);
+}
+
+/// The config of ssh may name a second key for the host: somebody was signed in, but not with the key that is tested.
+#[test]
+fn the_test_of_a_key_passes_with_that_key_only() {
+    let home = TempDir::new("auth-which");
+    let store = MemoryKeyStore::new();
+    let (tested, other) = (ed25519(&store), ed25519(&store));
+    let line = tested.public_line.unwrap();
+    let passes = |let_in: LetIn| {
+        let ssh = LocalSh { let_in, ..LocalSh::new(home.path(), true) };
+        assert!(test_sign_in(&ssh, &target(), &Limits::default()).is_ok());
+        test_key(&ssh, &target(), &line, &Limits::default()).is_ok()
+    };
+    assert!(passes(LetIn::Key(tested.fingerprint.unwrap())) && passes(LetIn::OnlyKey));
+    assert!(!passes(LetIn::Key(other.fingerprint.unwrap())) && !passes(LetIn::NotSaid));
 }

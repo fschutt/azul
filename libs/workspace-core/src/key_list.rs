@@ -226,6 +226,13 @@ pub fn can_be_put(key: &ListedKey, server: &Server) -> Result<(), NotPut> {
     }
 }
 
+/// Whether two paths name one file, as far as the text says it: the home folder is written as `~` or in full.
+#[must_use]
+pub fn same_file(a: &str, b: &str) -> bool {
+    let ends_like = |short: &str, long: &str| short.strip_prefix('~').is_some_and(|rest| rest.starts_with(['/', '\\']) && !long.starts_with('~') && long.ends_with(rest));
+    !a.is_empty() && (a == b || ends_like(a, b) || ends_like(b, a))
+}
+
 /// The last part of a path, whatever system it is of.
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path)
@@ -260,13 +267,25 @@ impl List<'_> {
         &mut self.keys[index]
     }
 
+    /// The id of the line that has this file as its place. A file holds one key: whoever names the file means that one, also when he knows no
+    /// fingerprint, or the one of a key that lay there before.
+    fn id_at(&self, file: &str) -> Option<String> {
+        self.keys.iter().find(|key| key.files().any(|there| same_file(there, file))).map(|key| key.id.clone())
+    }
+
     /// The line of a key of the workspace, with its place.
     fn kept(&mut self, key: &KeyRef) -> &mut ListedKey {
-        let id = id_of(key);
+        let there = if key.store_name().is_some() { None } else { self.id_at(&key.path) };
+        let id = there.unwrap_or_else(|| id_of(key));
         let name = self.ws.ssh.kept_key(&id).map_or(key.label.as_str(), |kept| kept.name.text());
         let line = self.at(id, name);
-        line.algorithm.clone_from(&key.algorithm);
-        line.fingerprint.clone_from(&key.fingerprint);
+        // a server that came from azproxy names a file, and nothing of the key in it
+        if !key.algorithm.is_empty() {
+            line.algorithm.clone_from(&key.algorithm);
+        }
+        if key.fingerprint.is_some() {
+            line.fingerprint.clone_from(&key.fingerprint);
+        }
         if key.public_line.is_some() {
             line.public_line.clone_from(&key.public_line);
         }
@@ -317,18 +336,23 @@ pub fn keys(ws: &Workspace, report: Option<&AuditReport>) -> Vec<ListedKey> {
             ("", comment) => comment,
             (file, _) => file,
         };
-        let line = list.at(seen.fingerprint.clone().unwrap_or_else(|| seen.path.clone()), name);
-        if line.algorithm.is_empty() {
+        let there = list.id_at(&seen.path);
+        let is_its_file = there.is_some();
+        let line = list.at(there.or_else(|| seen.fingerprint.clone()).unwrap_or_else(|| seen.path.clone()), name);
+        // the file itself says what lies in it now
+        if line.algorithm.is_empty() || (is_its_file && seen.fingerprint.is_some()) {
             line.algorithm.clone_from(&seen.algorithm);
         }
         line.bits = line.bits.or(seen.bits);
-        line.fingerprint.clone_from(&seen.fingerprint);
-        if line.public_line.is_none() {
+        if seen.fingerprint.is_some() {
+            line.fingerprint.clone_from(&seen.fingerprint);
+        }
+        if line.public_line.is_none() || (is_its_file && seen.public_line.is_some()) {
             line.public_line.clone_from(&seen.public_line);
         }
         if seen.path.is_empty() {
             add(&mut line.places, Place::OtherProgram);
-        } else {
+        } else if !line.files().any(|there| same_file(there, &seen.path)) {
             add(&mut line.places, Place::File(seen.path.clone()));
         }
         if line.made == Made::NotKnown && seen.modified > 0 {

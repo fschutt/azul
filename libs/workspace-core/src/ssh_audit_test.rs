@@ -245,3 +245,15 @@ fn the_file_of_a_security_key_needs_no_password() {
     assert_eq!(report.keys[0].algorithm, "sk-ssh-ed25519@openssh.com");
     assert_eq!(report.keys[0].issues, vec![]);
 }
+
+/// ssh tries the default names at every host. A config that names one of them for a single host does not change that.
+#[test]
+fn a_key_with_a_default_name_is_for_every_host_also_when_the_config_names_it() {
+    let fs = MemFs::default();
+    fs.dir("/h/.ssh", 0o700);
+    let ed = generate("me@laptop").unwrap();
+    fs.file("/h/.ssh/id_ed25519", &ed.private_pem, 0o600, NOW);
+    fs.file("/h/.ssh/config", "Host vps\n  IdentityFile ~/.ssh/id_ed25519\n", 0o600, NOW);
+    let report = audit(&fs, &input(), &AuditLimits::default());
+    assert_eq!(report.keys[0].hosts, vec!["vps".to_string(), "*".to_string()]);
+}

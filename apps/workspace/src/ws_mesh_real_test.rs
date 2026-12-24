@@ -85,7 +85,7 @@ impl SshTransport for ScriptedSsh {
 }
 
 fn ok(stdout: &str) -> Output {
-    Output { code: 0, stdout: stdout.to_string(), stderr: String::new(), truncated: false, kex: None }
+    Output { code: 0, stdout: stdout.to_string(), stderr: String::new(), truncated: false, ..Output::default() }
 }
 
 fn unhex(hex: &str) -> Vec<u8> {

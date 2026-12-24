@@ -195,3 +195,44 @@ fn a_long_key_is_shown_short_until_asked_and_copied_whole() {
     assert!(out.is_empty(), "the toggle starts no work");
 }
 
+/// The old key of a server is on the form of the next one, and its public half may be at a company already: "Remove old key" takes it off
+/// this server only.
+#[test]
+fn an_old_key_that_waits_for_a_new_server_stays_in_the_keychain() {
+    let mut ws = window();
+    let id = first(&ws);
+    let old = kept_key();
+    ws.workspace.servers[0].key = Some(kept_key());
+    ws.workspace.servers[0].classical_key = Some(old.clone());
+    let then = |ws: &mut Ws| {
+        let mut out = Vec::new();
+        reduce(ws, SshAct::RemoveClassical(id.clone()), &mut out);
+        out.into_iter().find_map(|effect| match effect {
+            Effect::Job(job) => match *job {
+                WsJob::Ssh(job) => match *job {
+                    SshJob::RemoveClassical { then, .. } => Some(then),
+                    SshJob::Audit { .. } | SshJob::Upgrade { .. } | SshJob::Key(_) => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    assert_eq!(then(&mut ws), Some(OldKey::Deleted));
+    ws.pending_key = Some(old.clone());
+    assert_eq!(then(&mut ws), Some(OldKey::Stays));
+    let _next = apply(&mut ws, SshAnswer::Removed { server: id.clone(), result: Ok(OldKey::Stays) });
+    assert!(ws.workspace.servers[0].classical_key.is_none());
+}
+
+/// A server has a place for one old key. The move to the hybrid key waits until the one that is still on it is gone.
+#[test]
+fn a_server_with_an_old_key_on_it_gets_no_third_one() {
+    let mut ws = window();
+    let id = first(&ws);
+    ws.workspace.servers[0].key = Some(kept_key());
+    ws.workspace.servers[0].classical_key = Some(kept_key());
+    assert!(after_look(&mut ws, &id, "OpenSSH_10.6p1").is_none());
+    ws.workspace.servers[0].classical_key = None;
+    assert!(after_look(&mut ws, &id, "OpenSSH_10.6p1").is_some());
+}

@@ -68,11 +68,11 @@ fn host_key(fp: &str) -> HostKey {
 }
 
 fn ok(stdout: impl Into<String>) -> Output {
-    Output { code: 0, stdout: stdout.into(), stderr: String::new(), truncated: false, kex: None }
+    Output { code: 0, stdout: stdout.into(), stderr: String::new(), truncated: false, ..Output::default() }
 }
 
 fn fail(code: i32, stderr: impl Into<String>) -> Output {
-    Output { code, stdout: String::new(), stderr: stderr.into(), truncated: false, kex: None }
+    Output { code, stdout: String::new(), stderr: stderr.into(), truncated: false, ..Output::default() }
 }
 
 #[derive(Default)]

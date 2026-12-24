@@ -48,7 +48,7 @@ fn what_a_sign_out_ends_is_in_the_activity_and_told_with_the_next_sign_in() {
     let services = ws.services.clone();
     let target = azworkspace_core::ssh::Target { host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("k"), known_hosts: std::path::PathBuf::from("h") };
     let key = crate::ws_e2e::made_key();
-    let mut next = Next { jobs: vec![WsJob::Ssh(Box::new(SshJob::Upgrade { server, target, current: key, services, keyring: None }))], ..Next::nothing() };
+    let mut next = Next { jobs: vec![WsJob::Ssh(Box::new(SshJob::Upgrade { server, target, current: key, stays: Vec::new(), services, keyring: None }))], ..Next::nothing() };
     hold_back(&mut ws, &mut next);
     assert!(next.jobs.is_empty() && ws.ssh_ui.upgrading.is_empty());
 }

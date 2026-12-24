@@ -92,6 +92,47 @@ impl HostKeyRecord {
     }
 }
 
+/// The key that a server let in, as far as the transport knows it. A sign-in alone does not say it: the config of ssh may name a second key
+/// for the host, and that one may be the key that opened it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum LetIn {
+    /// Not said: a password, a server that asks for nothing, or a client that keeps no log.
+    #[default]
+    NotSaid,
+    /// The transport has one key and knows of no other.
+    OnlyKey,
+    /// The key with this fingerprint (`SHA256:...`).
+    Key(String),
+}
+
+impl LetIn {
+    /// Whether it was the key of this public line. What is not said is no yes.
+    #[must_use]
+    pub fn is_of(&self, line: &str) -> bool {
+        match self {
+            LetIn::NotSaid => false,
+            LetIn::OnlyKey => true,
+            LetIn::Key(fingerprint) => fingerprint_of_line(line).is_ok_and(|own| own == *fingerprint),
+        }
+    }
+}
+
+/// The key that the server let in, from ssh's own log (`debug1: Server accepts key: FILE TYPE SHA256:...`): the last one that it accepted
+/// before the sign-in. What the log says after it may come from the server.
+#[must_use]
+pub fn let_in(log: &str) -> LetIn {
+    let mut accepted = LetIn::NotSaid;
+    for line in log.lines() {
+        if line.contains("Authenticated to ") || line.contains("Authentication succeeded") {
+            return accepted;
+        }
+        if let Some((_, key)) = line.split_once("Server accepts key:") {
+            accepted = key.split_whitespace().rev().find(|word| word.starts_with("SHA256:")).map_or(LetIn::NotSaid, |fingerprint| LetIn::Key(fingerprint.to_string()));
+        }
+    }
+    LetIn::NotSaid
+}
+
 /// What a command printed. Both texts are cut at the cap of [`Limits::command_output_bytes`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Output {
@@ -104,6 +145,7 @@ pub struct Output {
     /// The key exchange the connection used, when the transport could tell (OpenSSH says it in
     /// its own log). `None`: not known.
     pub kex: Option<String>,
+    pub let_in: LetIn,
 }
 
 /// A value of an option of `ssh` (`-o NAME=VALUE`) that names a file, such as `UserKnownHostsFile`. `ssh` reads such a value as words that are split at white space, so
@@ -384,6 +426,11 @@ impl OpenSsh {
             "ConnectTimeout=15".to_string(),
             "ServerAliveInterval=15".to_string(),
             "ServerAliveCountMax=4".to_string(),
+            // a connection that is open already was opened by some key of the person, not by this one
+            "ControlMaster=no".to_string(),
+            "ControlPath=none".to_string(),
+            // how the log names the key ([`let_in`])
+            "FingerprintHash=sha256".to_string(),
             if log.is_some() { "LogLevel=DEBUG1".to_string() } else { "LogLevel=ERROR".to_string() },
         ];
         options.extend(kex.and_then(KexList::option));
@@ -457,6 +504,7 @@ impl OpenSsh {
         let raw = run_program_env(&self.ssh, &args, env, script.as_bytes(), timeout, max);
         let log_text = log.as_deref().and_then(|path| fs::read_to_string(path).ok());
         let negotiated = log_text.as_deref().and_then(negotiated_kex);
+        let let_in = log_text.as_deref().map(let_in).unwrap_or_default();
         if let Some(path) = log.as_deref() {
             // the log is ours alone; it held nothing secret, and it is not kept
             let _ = fs::remove_file(path);
@@ -470,7 +518,7 @@ impl OpenSsh {
         if raw.code == 255 {
             return Err(classify_ssh_failure(&with_log_errors(&stderr, log_text.as_deref()), target));
         }
-        Ok(Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated })
+        Ok(Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated, let_in })
     }
 }
 

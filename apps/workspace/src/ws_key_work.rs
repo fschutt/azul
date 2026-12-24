@@ -3,27 +3,32 @@
 //! puts the key there, and passwords are turned off or on.
 //!
 //! Every one of them starts with a press and runs on a worker. The keychain is read only for the key that the press is about. A key is
-//! deleted in one place only ([`KeyAct::Delete`]), behind the question that names the servers it opens.
+//! deleted by [`KeyAct::Delete`], behind the question that names the servers it opens, and with "Remove old key" on the page of a server
+//! ([`crate::ws_sshkeys::SshAct::RemoveClassical`]) when nothing else is known to use it.
+//!
+//! A key of the keychain is replaced in two pieces of work. The first makes the new key, and every server lets both in. The new key is put
+//! into the list, and when that is written down ([`after_save`]) the second takes the old key off the servers. So the app never depends on
+//! a key that is in no list, wherever the work is cut off.
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     key_files,
-    key_list::can_be_put,
+    key_list::{can_be_put, same_file, ListedKey, Role, UsedOn},
     key_store::{load, KeyStore, MemoryKeyStore},
     limits::Limits,
-    ssh::{Output, Target},
+    ssh::{Output, SshTransport, Target},
     ssh_audit,
     ssh_keys::{self, KeyRef},
     ssh_move::{self, RealFs},
     ssh_password,
-    ssh_rotate::{self, End, Reach, Replaced, SignIn, Spot, SpotState},
+    ssh_rotate::{self, End, Reach, Replaced, SignIn, Spot, SpotResult, SpotState},
     ssh_upgrade,
     ssh_vault::{id_of, Listed, Name},
     stalwart_plan::Secret,
@@ -157,6 +162,24 @@ pub(crate) enum Closed {
 pub(crate) struct Ways {
     services: Services,
     targets: BTreeMap<String, Target>,
+    /// What holds the keys of the keychain that were used, by their names there. A key is read once and stays in memory until the work is over: a
+    /// sign-out in the middle does not close the way back.
+    held: Arc<Mutex<BTreeMap<String, Arc<dyn SshTransport>>>>,
+}
+
+impl Ways {
+    fn to(ws: &Ws, spots: &[Spot]) -> Ways {
+        let target = |spot: &Spot| match spot {
+            Spot::Server { id, .. } => target_of(ws, id).map(|target| (id.clone(), target)),
+            Spot::Host(_) => None,
+        };
+        Ways { services: ws.services.clone(), targets: spots.iter().filter_map(target).collect(), held: Arc::default() }
+    }
+
+    fn kept(&self, key: &KeyRef) -> Arc<dyn SshTransport> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.entry(key.store_name().unwrap_or_else(|| key.path.clone())).or_insert_with(|| self.services.for_key(Some(key)).ssh).clone()
+    }
 }
 
 /// How long one of the small scripts of a replace may take.
@@ -172,7 +195,7 @@ impl Reach for Ways {
                 let target = self.targets.get(id).ok_or_else(|| id.clone())?;
                 let (ssh, key_path) = match with {
                     SignIn::File(file) => (self.services.ssh.clone(), file.to_path_buf()),
-                    SignIn::Kept(key) => (self.services.for_key(Some(key)).ssh, PathBuf::from(&key.path)),
+                    SignIn::Kept(key) => (self.kept(key), PathBuf::from(&key.path)),
                 };
                 ssh.run(&Target { key_path, ..target.clone() }, script, SCRIPT_TIME).map_err(|words| words.key)
             }
@@ -183,8 +206,61 @@ impl Reach for Ways {
 /// Where the key that is replaced lies.
 #[derive(Clone)]
 pub(crate) enum Old {
-    File { path: String, public_line: String },
+    /// `others`: the key files of the servers that this replace does not go to.
+    File { path: String, public_line: String, others: Vec<KeyFile> },
     Kept { key: KeyRef, keyring: Option<Arc<dyn KeyringStore>> },
+}
+
+/// The file that the app signs in to a server with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KeyFile {
+    server: String,
+    path: String,
+}
+
+impl KeyFile {
+    /// Whether `file` is this one, also under another name (a link, a path from another folder).
+    fn is(&self, file: &str) -> bool {
+        let real = |path: &str| std::fs::canonicalize(path).ok();
+        same_file(&self.path, file) || real(&self.path).is_some_and(|own| real(file) == Some(own))
+    }
+}
+
+/// The key files of the servers of the workspace, without those of `except`.
+fn key_files_of(ws: &Ws, except: &[Spot]) -> Vec<KeyFile> {
+    let is_meant = |id: &str| except.iter().any(|spot| matches!(spot, Spot::Server { id: there, .. } if there == id));
+    let of = |key: &KeyRef| key.store_name().is_none().then(|| key.path.clone());
+    let others = ws.workspace.servers.iter().filter(|server| !is_meant(&server.id));
+    others.filter_map(|server| Some(KeyFile { server: server.name.clone(), path: server.key.as_ref().and_then(of)? })).collect()
+}
+
+/// Where a server is signed in to: what a record of azproxy knows it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Login {
+    /// `user@host`.
+    pub(crate) who: String,
+    pub(crate) port: u16,
+}
+
+/// The logins of the servers of the workspace that do not get the new key, when the servers `with_new` (their ids) get it.
+pub(crate) fn logins_without(ws: &Ws, with_new: &[&str]) -> Vec<Login> {
+    let of = |is_new: bool| {
+        let servers = ws.workspace.servers.iter().filter(move |server| with_new.contains(&server.id.as_str()) == is_new);
+        servers.map(|server| Login { who: format!("{}@{}", server.user, server.host), port: server.port }).collect::<Vec<Login>>()
+    };
+    let new = of(true);
+    of(false).into_iter().filter(|login| !new.contains(login)).collect()
+}
+
+/// The second half of a replace in the keychain: what is left to do once the new key is written down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OldLines {
+    /// The old key, by its id in the list.
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) old: KeyRef,
+    pub(crate) new: KeyRef,
+    pub(crate) spots: Vec<Spot>,
 }
 
 /// The work.
@@ -192,11 +268,13 @@ pub(crate) enum Old {
 pub(crate) enum KeyJob {
     Make { name: String, keyring: Option<Arc<dyn KeyringStore>> },
     Put { key: String, public_line: String, server: String, target: Target, services: Services },
-    /// `kept`: it is in the keychain. `files`: it lies there.
-    Delete { key: String, fingerprint: Option<String>, kept: Option<KeyRef>, files: Vec<String>, keyring: Option<Arc<dyn KeyringStore>> },
+    /// `kept`: it is in the keychain. `files`: it lies there. `needed`: the files that the app signs in with.
+    Delete { key: String, fingerprint: Option<String>, kept: Option<KeyRef>, files: Vec<String>, needed: Vec<KeyFile>, keyring: Option<Arc<dyn KeyringStore>> },
     Protect { what: Closed, paths: Vec<String> },
     WriteBack { key: KeyRef, path: String, keyring: Option<Arc<dyn KeyringStore>> },
     Replace { key: String, name: String, old: Box<Old>, spots: Vec<Spot>, ways: Box<Ways> },
+    /// `stays`: the logins that do not get the new key.
+    TakeOldOff { lines: Box<OldLines>, stays: Vec<Login>, ways: Box<Ways> },
     FirstLogin { server: String, target: Target, key: KeyRef, password: Secret, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     Passwords { server: String, target: Target, to: Passwords, services: Services },
 }
@@ -209,8 +287,8 @@ pub(crate) enum KeyAnswer {
     Deleted { key: String, result: Result<(), Words> },
     Protected { result: Result<(), Words> },
     WrittenBack { fingerprint: String, result: Result<(), Words> },
-    /// `records`: whether azproxy's records of the servers name the new key.
-    Replaced { key: String, name: String, result: Result<Replaced, Words>, records: Result<(), Words> },
+    Replaced { key: String, name: String, result: Result<Replaced, Words> },
+    OldOff { lines: OldLines, result: Result<Vec<SpotResult>, Words> },
     FirstLogin { server: String, result: Result<(), Words> },
     Passwords { server: String, to: Passwords, result: Result<(), Words> },
 }
@@ -265,9 +343,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
             ws.sheet = Sheet::None;
             // the sheet does not open for a key that must stay; between the question and the answer a server may have got it
             let Some(key) = listed_key(ws, &id).filter(|key| key.may_be_deleted().is_ok()) else { return };
-            let files = key.files().map(str::to_string).collect();
+            let files: Vec<String> = key.files().map(str::to_string).collect();
+            // the files of a sample are not there
+            if !files.is_empty() && ws.services.sample_dns.is_some() {
+                return;
+            }
             let kept = key.is_kept().then(|| kept_ref(ws, &id)).flatten();
-            work(ws, "azworkspace-busy-key-delete", job_of(KeyJob::Delete { key: id, fingerprint: key.fingerprint, kept, files, keyring }), out);
+            let needed = key_files_of(ws, &[]);
+            work(ws, "azworkspace-busy-key-delete", job_of(KeyJob::Delete { key: id, fingerprint: key.fingerprint, kept, files, needed, keyring }), out);
         }
         KeyAct::Protect(id) => {
             if let Some(key) = listed_key(ws, &id) {
@@ -298,9 +381,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
                 return;
             }
             let Some(key) = listed_key(ws, &id) else { return };
+            if let Some(server) = has_older(ws, &key) {
+                ws.notice = Some(Words::new("azworkspace-rotate-older-first").arg("server", server));
+                return;
+            }
             let (Ok(spots), Some(public_line)) = (key.replaced_on(), key.public_line.clone()) else { return };
             let old = match (key.file(), kept_ref(ws, &id)) {
-                (Some(path), _) => Old::File { path: path.to_string(), public_line },
+                (Some(path), _) => Old::File { path: path.to_string(), public_line, others: key_files_of(ws, &spots) },
                 (None, Some(key)) => Old::Kept { key, keyring },
                 (None, None) => return,
             };
@@ -309,8 +396,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
             if leaves || ws.ssh_ui.replacing.contains(&id) {
                 return;
             }
-            let targets = spots.iter().filter_map(|spot| if let Spot::Server { id, .. } = spot { target_of(ws, id).map(|target| (id.clone(), target)) } else { None }).collect();
-            let ways = Box::new(Ways { services: ws.services.clone(), targets });
+            let ways = Box::new(Ways::to(ws, &spots));
             ws.ssh_ui.replacing.push(id.clone());
             work(ws, "azworkspace-busy-rotate", job_of(KeyJob::Replace { key: id, name: key.name, old: Box::new(old), spots, ways }), out);
         }
@@ -330,6 +416,24 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
 
 pub(crate) fn too_many() -> Words {
     Words::new("azworkspace-keys-full").arg("max", azworkspace_core::ssh_vault::MAX_KEPT)
+}
+
+/// The server that signs in with this key and lets an older one in too. A server has a place for one old key: with a third one, nobody could
+/// say any more that the first is still on it.
+pub(crate) fn has_older(ws: &Ws, key: &ListedKey) -> Option<String> {
+    let signs_in = |server: &str| key.used_on.iter().any(|used| matches!(used, UsedOn::Server { id, role: Role::SignsIn, .. } if id == server));
+    ws.workspace.servers.iter().find(|server| server.classical_key.is_some() && signs_in(&server.id)).map(|server| server.name.clone())
+}
+
+/// The workspace is written down as it is now: what waited for that begins.
+pub(crate) fn after_save(ws: &mut Ws) -> Vec<WsJob> {
+    let waiting = std::mem::take(&mut ws.ssh_ui.old_lines);
+    let job = |lines: OldLines| {
+        let servers: Vec<&str> = lines.spots.iter().filter_map(|spot| if let Spot::Server { id, .. } = spot { Some(id.as_str()) } else { None }).collect();
+        let (stays, ways) = (logins_without(ws, &servers), Box::new(Ways::to(ws, &lines.spots)));
+        job_of(KeyJob::TakeOldOff { lines: Box::new(lines), stays, ways })
+    };
+    waiting.into_iter().map(job).collect()
 }
 
 /// What the workspace knows of a key of the keychain, by its id in the list.
@@ -365,7 +469,7 @@ pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
             let result = ssh_upgrade::put_line(services.ssh.as_ref(), &target, &public_line, limits);
             KeyAnswer::Put { key, server, result }
         }
-        KeyJob::Delete { key, fingerprint, kept, files, keyring } => KeyAnswer::Deleted { result: delete(fingerprint.as_deref(), kept.as_ref(), &files, keyring), key },
+        KeyJob::Delete { key, fingerprint, kept, files, needed, keyring } => KeyAnswer::Deleted { result: delete(fingerprint.as_deref(), kept.as_ref(), &files, &needed, keyring), key },
         KeyJob::Protect { what, paths } => {
             let close = |path: &String| match what {
                 Closed::File => key_files::protect_file(Path::new(path)),
@@ -375,19 +479,18 @@ pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
         }
         KeyJob::WriteBack { key, path, keyring } => KeyAnswer::WrittenBack { result: write_back(&key, &path, keyring), fingerprint: key.fingerprint.unwrap_or_default() },
         KeyJob::Replace { key, name, old, spots, ways } => {
-            let old_ref = match old.as_ref() {
-                Old::File { .. } => None,
-                Old::Kept { key, .. } => Some(key.clone()),
-            };
             let result = match *old {
-                Old::File { path, public_line } => ssh_rotate::replace_file(&*ways, &RealFs, Path::new(&path), &public_line, &spots),
-                Old::Kept { key, keyring } => ssh_rotate::replace_kept(&*ways, store(keyring).as_ref(), &key, &spots),
+                // a server would be left with a file that holds a key it does not know
+                Old::File { path, others, .. } if others.iter().any(|other| other.is(&path)) => Err(Words::new("azworkspace-key-replace-two-places")),
+                Old::File { path, public_line, .. } => ssh_rotate::replace_file(&*ways, &RealFs, Path::new(&path), &public_line, &spots),
+                Old::Kept { key, keyring } => ssh_rotate::put_new_kept(&*ways, store(keyring).as_ref(), &key, &spots),
             };
-            let records = match (&old_ref, &result) {
-                (Some(old), Ok(Replaced { end: End::Kept(new), .. })) => records_follow(ways.services.proxy_home.as_deref(), old, new),
-                (_, Ok(_) | Err(_)) => Ok(()),
-            };
-            KeyAnswer::Replaced { key, name, result, records }
+            KeyAnswer::Replaced { key, name, result }
+        }
+        KeyJob::TakeOldOff { lines, stays, ways } => {
+            // the records first: with the old key off its server, azproxy would have no way in
+            let result = records_follow(ways.services.proxy_home.as_deref(), &lines.old, &lines.new, &stays).and_then(|()| ssh_rotate::take_old_off(&*ways, &lines.old, &lines.new, &lines.spots));
+            KeyAnswer::OldOff { lines: *lines, result }
         }
         KeyJob::FirstLogin { server, target, key, password, services, keyring } => KeyAnswer::FirstLogin { server, result: first_login(&target, &key, password, &services, keyring, limits) },
         KeyJob::Passwords { server, target, to, services } => {
@@ -407,28 +510,42 @@ fn kept(key: &KeyRef, keyring: Option<Arc<dyn KeyringStore>>) -> Outcome<Secret>
 }
 
 /// azproxy has a list of its own, and it names the key that each server is reached with: the servers that were reached with `old` are
-/// reached with `new` from now on. Without this the websites of a server could not be changed any more once the old key is off it.
+/// reached with `new` from now on. Without this the websites of a server could not be changed any more once the old key is off it. One key
+/// may open several servers: those at `stays` do not know the new one, and their records stay as they are.
 ///
 /// # Errors
 ///
-/// `azworkspace-key-records-failed`, with the reason.
-pub(crate) fn records_follow(home: Option<&Path>, old: &KeyRef, new: &KeyRef) -> Outcome<()> {
+/// `azworkspace-key-records-failed`, with the records that could not be read or written. All the others were changed.
+pub(crate) fn records_follow(home: Option<&Path>, old: &KeyRef, new: &KeyRef, stays: &[Login]) -> Outcome<()> {
+    /// Records that are named at most.
+    const NAMED: usize = 3;
     let (Some(home), Some(old), Some(new)) = (home, old.store_name(), new.store_name()) else { return Ok(()) };
-    let failed = |failure: azproxy::Failure| Words::new("azworkspace-key-records-failed").arg("reason", failure.message);
     let home = azproxy::home::Home::new(home);
-    let old = PathBuf::from(format!("store:{old}"));
-    for name in home.names() {
-        let mut record = home.record(&name).map_err(failed)?;
-        if record.key == old {
-            record.key = PathBuf::from(format!("store:{new}"));
-            home.save_record(&record).map_err(failed)?;
+    let (old, new) = (PathBuf::from(format!("store:{old}")), PathBuf::from(format!("store:{new}")));
+    let follow = |name: &str| -> Result<(), azproxy::Failure> {
+        let mut record = home.record(name)?;
+        if record.key != old || stays.iter().any(|login| login.port == record.ssh_port && login.who.eq_ignore_ascii_case(&record.login)) {
+            return Ok(());
         }
+        record.key.clone_from(&new);
+        home.save_record(&record)
+    };
+    let mut failed: Vec<String> = home.names().iter().filter_map(|name| follow(name).err().map(|failure| format!("{name}: {}", failure.message))).collect();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        failed.truncate(NAMED);
+        Err(Words::new("azworkspace-key-records-failed").arg("reason", failed.join("; ")))
     }
-    Ok(())
 }
 
-/// The key off this computer: its files first, since a file may hold another key by now, and then nothing more is deleted.
-fn delete(fingerprint: Option<&str>, kept: Option<&KeyRef>, files: &[String], keyring: Option<Arc<dyn KeyringStore>>) -> Outcome<()> {
+/// The key off this computer: its files first, since a file may hold another key by now, and then nothing more is deleted. A file that the
+/// app signs in with stays, whatever name it has there.
+fn delete(fingerprint: Option<&str>, kept: Option<&KeyRef>, files: &[String], needed: &[KeyFile], keyring: Option<Arc<dyn KeyringStore>>) -> Outcome<()> {
+    let signs_in: Vec<&str> = needed.iter().filter(|needed| files.iter().any(|file| needed.is(file))).map(|needed| needed.server.as_str()).collect();
+    if !signs_in.is_empty() {
+        return Err(Words::new("azworkspace-key-delete-signs-in").arg("servers", signs_in.join(", ")));
+    }
     for file in files {
         key_files::delete_file(&ssh_audit::RealFs, &RealFs, Path::new(file), fingerprint)?;
     }
@@ -470,17 +587,30 @@ fn for_no_server(ws: &mut Ws, id: &str) -> Vec<WsJob> {
 }
 
 /// The new key is in its place: the servers that the app signs in to with the old one take the new one from now on, and the servers that
-/// did not let the old line go have it as their old key.
+/// still let the old one in have it as their old key.
 fn note_new(ws: &mut Ws, id: &str, name: &str, done: &Replaced) {
+    if let End::Left { new, on } = &done.end {
+        note_left(ws, name, new, on);
+        return;
+    }
     let now = azul_appkit::update::unix_now();
     let before = kept_ref(ws, id);
-    let line_kept = |server: &str| done.spots.iter().any(|one| matches!((&one.spot, &one.state), (Spot::Server { id, .. }, SpotState::OldLineKept(_)) if id == server));
+    let has_old = |server: &str| match &done.end {
+        // the old lines go later ([`after_save`])
+        End::AsBefore | End::Left { .. } | End::Kept(_) => true,
+        End::File { .. } => done.spots.iter().any(|one| matches!((&one.spot, &one.state), (Spot::Server { id, .. }, SpotState::OldLineKept(_)) if id == server)),
+    };
+    let is_it = |key: &KeyRef| match &done.end {
+        // whatever the server knew of the key, it is the one in this file
+        End::File { file, .. } if key.store_name().is_none() => id_of(key) == id || same_file(&key.path, &file.to_string_lossy()),
+        End::AsBefore | End::Left { .. } | End::File { .. } | End::Kept(_) => id_of(key) == id,
+    };
     let mut new_id = None;
     for server in &mut ws.workspace.servers {
-        let Some(old) = server.key.clone().filter(|key| id_of(key) == id) else { continue };
+        let Some(old) = server.key.clone().filter(|key| is_it(key)) else { continue };
         let (new, old) = match &done.end {
-            End::AsBefore => return,
-            End::File { public_line, old: aside } => match old.with_line(public_line) {
+            End::AsBefore | End::Left { .. } => return,
+            End::File { public_line, old: aside, .. } => match old.with_line(public_line) {
                 Ok(new) => (new, KeyRef { path: aside.to_string_lossy().into_owned(), ..old }),
                 Err(_) => continue,
             },
@@ -490,14 +620,14 @@ fn note_new(ws: &mut Ws, id: &str, name: &str, done: &Replaced) {
         server.checks.retain(|check| !check.id.starts_with("auth-key"));
         server.checks.push(ssh_upgrade::auth_check(&new, &server.openssh));
         server.key = Some(new);
-        if line_kept(&server.id) && server.classical_key.is_none() {
+        if has_old(&server.id) && server.classical_key.is_none() {
             server.classical_key = Some(old);
         }
     }
     let vault = &mut ws.workspace.ssh;
     let put_on = vault.put_on.get(id).cloned().unwrap_or_default();
     match &done.end {
-        End::AsBefore => return,
+        End::AsBefore | End::Left { .. } => return,
         End::File { public_line, .. } => new_id = new_id.or_else(|| ssh_keys::fingerprint_of_line(public_line).ok()),
         End::Kept(new) => {
             new_id = Some(id_of(new));
@@ -510,6 +640,42 @@ fn note_new(ws: &mut Ws, id: &str, name: &str, done: &Replaced) {
     vault.note_replaced(id);
     for server in put_on {
         vault.note_put(new_id.as_deref().unwrap_or_default(), &server);
+        if !has_old(&server) {
+            vault.note_off(id, &server);
+        }
+    }
+}
+
+/// The new key opens nothing that the app needs, and the keychain did not let it go: it stands in the list, with the servers that may still
+/// let it in.
+fn note_left(ws: &mut Ws, name: &str, new: &KeyRef, on: &[Spot]) {
+    note_key(ws, new, Name::Fixed(name.to_string()));
+    for spot in on {
+        match spot {
+            Spot::Server { id, .. } => ws.workspace.ssh.note_put(&id_of(new), id),
+            // a key of the keychain goes to no host
+            Spot::Host(_) => {}
+        }
+    }
+}
+
+/// The server no longer lets the key in.
+fn gave_up(ws: &mut Ws, server: &str, id: &str) {
+    ws.workspace.ssh.note_off(id, server);
+    if let Some(server) = ws.workspace.server_mut(server) {
+        if server.classical_key.as_ref().is_some_and(|old| id_of(old) == id) {
+            server.classical_key = None;
+        }
+    }
+}
+
+/// What is said when the new key is in its place: the servers in `spots` that still let the old one in are named.
+fn replaced_words(name: &str, spots: &[SpotResult]) -> Words {
+    let left: Vec<&str> = spots.iter().filter(|one| matches!(one.state, SpotState::OldLineKept(_))).map(|one| one.spot.name()).collect();
+    if left.is_empty() {
+        Words::new("azworkspace-rotate-done").arg("key", name)
+    } else {
+        Words::new("azworkspace-rotate-done-except").arg("key", name).arg("hosts", left.join(", "))
     }
 }
 
@@ -575,25 +741,45 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
             }
             Next { jobs: look_job(ws).into_iter().collect(), ..Next::save() }
         }
-        KeyAnswer::Replaced { key, name, result, records } => {
-            ws.ssh_ui.replacing.retain(|id| *id != key);
+        KeyAnswer::Replaced { key, name, result } => {
             let done = match result {
                 Ok(done) => done,
                 Err(words) => {
+                    ws.ssh_ui.replacing.retain(|id| *id != key);
                     ws.notice = Some(words);
                     return Next { jobs: look_job(ws).into_iter().collect(), ..Next::nothing() };
                 }
             };
-            let left: Vec<&str> = done.spots.iter().filter(|one| matches!(one.state, SpotState::OldLineKept(_))).map(|one| one.spot.name()).collect();
-            ws.notice = Some(match &done.end {
-                End::AsBefore => Words::new("azworkspace-rotate-kept").arg("key", &name).arg("hosts", done.refused().join(", ")),
-                End::File { .. } | End::Kept(_) if left.is_empty() => Words::new("azworkspace-rotate-done").arg("key", &name),
-                End::File { .. } | End::Kept(_) => Words::new("azworkspace-rotate-done-except").arg("key", &name).arg("hosts", left.join(", ")),
-            });
+            let before = kept_ref(ws, &key);
+            ws.notice = match &done.end {
+                End::AsBefore | End::Left { .. } => Some(Words::new("azworkspace-rotate-kept").arg("key", &name).arg("hosts", done.refused().join(", "))),
+                End::File { .. } => Some(replaced_words(&name, &done.spots)),
+                // half of it: the rest is said when it is done
+                End::Kept(_) => None,
+            };
             note_new(ws, &key, &name, &done);
-            if let Err(words) = records {
-                ws.notice = Some(words);
+            if let (End::Kept(new), Some(old)) = (done.end, before) {
+                let spots = done.spots.into_iter().map(|one| one.spot).collect();
+                ws.ssh_ui.old_lines.push(OldLines { id: key, name, old, new, spots });
+            } else {
+                ws.ssh_ui.replacing.retain(|id| *id != key);
             }
+            Next { jobs: look_job(ws).into_iter().collect(), ..Next::save() }
+        }
+        KeyAnswer::OldOff { lines, result } => {
+            ws.ssh_ui.replacing.retain(|id| *id != lines.id);
+            ws.notice = Some(match result {
+                Ok(spots) => {
+                    for one in &spots {
+                        if let (Spot::Server { id, .. }, SpotState::Done) = (&one.spot, &one.state) {
+                            gave_up(ws, id, &lines.id);
+                        }
+                    }
+                    replaced_words(&lines.name, &spots)
+                }
+                // the new key is in its place, and every server still lets the old one in
+                Err(words) => words,
+            });
             Next { jobs: look_job(ws).into_iter().collect(), ..Next::save() }
         }
         KeyAnswer::FirstLogin { server, result } => {

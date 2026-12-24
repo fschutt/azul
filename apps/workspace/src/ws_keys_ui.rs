@@ -170,10 +170,10 @@ fn put_held(ws: &Ws, key: &ListedKey) -> Option<&'static str> {
 }
 
 /// Why the key cannot be replaced from here.
-fn replace_held(key: &ListedKey) -> Option<String> {
+fn replace_held(ws: &Ws, key: &ListedKey) -> Option<String> {
     match key.replaced_on() {
         Ok(_) if key.public_line.is_none() => Some(t("azworkspace-key-no-public")),
-        Ok(_) => None,
+        Ok(_) => crate::ws_key_work::has_older(ws, key).map(|server| t_args("azworkspace-rotate-older-first", &[("server", Arg::from(server))])),
         Err(NotReplaced::NoServer) => Some(t("azworkspace-key-replace-no-server")),
         Err(NotReplaced::TwoPlaces) => Some(t("azworkspace-key-replace-two-places")),
         Err(NotReplaced::NotForTerminal) => Some(t("azworkspace-keys-todo-no-terminal")),
@@ -199,7 +199,7 @@ fn held(ws: &Ws, command: Command<Act>, reason: Option<&str>) -> Command<Act> {
 }
 
 fn replace_command(ws: &Ws, key: &ListedKey) -> Command<Act> {
-    held(ws, Command::new("workspace-key-replace", "azworkspace-rotate-button", "autorenew", act(KeyAct::ReplaceAsk(key.id.clone()))), replace_held(key).as_deref())
+    held(ws, Command::new("workspace-key-replace", "azworkspace-rotate-button", "autorenew", act(KeyAct::ReplaceAsk(key.id.clone()))), replace_held(ws, key).as_deref())
 }
 
 /// What can be done with a key.
@@ -340,13 +340,13 @@ fn config_button(app: &RefAny, issue: &ConfigIssue) -> Vec<Dom> {
 // ---- one key ----
 
 /// What can be done about a line, where the app can do it.
-fn todo_button(app: &RefAny, key: &ListedKey, todo: &Todo, index: usize) -> Vec<Dom> {
+fn todo_button(ws: &Ws, app: &RefAny, key: &ListedKey, todo: &Todo, index: usize) -> Vec<Dom> {
     let id = format!("workspace-key-todo-button-{index}");
     match todo {
         Todo::StillOn { server, .. } => vec![button(app, "azworkspace-ssh-classical-remove", &id, Act::Ssh(SshAct::AskRemoveClassical(server.clone())))],
         Todo::NotForTerminal => key.fingerprint.iter().map(|fingerprint| button(app, "azworkspace-moved-write-back", &id, act(KeyAct::WriteBack(fingerprint.clone())))).collect(),
         Todo::Replaced if key.may_be_deleted().is_ok() => vec![button(app, "azworkspace-key-delete", &id, act(KeyAct::DeleteAsk(key.id.clone())))],
-        Todo::Issue(KeyIssue::Broken | KeyIssue::TooShort { .. } | KeyIssue::Short { .. }) if replace_held(key).is_none() => {
+        Todo::Issue(KeyIssue::Broken | KeyIssue::TooShort { .. } | KeyIssue::Short { .. }) if replace_held(ws, key).is_none() => {
             vec![button(app, "azworkspace-rotate-button", &id, act(KeyAct::ReplaceAsk(key.id.clone())))]
         }
         Todo::Issue(KeyIssue::Readable { .. }) => vec![button(app, "azworkspace-key-protect", &id, act(KeyAct::Protect(key.id.clone())))],
@@ -386,7 +386,7 @@ fn detail(ws: &Ws, app: &RefAny, key: &ListedKey) -> Dom {
             .enumerate()
             .map(|(i, todo)| {
                 let (level, words) = todo_words(todo);
-                line_row(&format!("workspace-key-todo-{i}"), level, "", &words, todo_button(app, key, todo, i))
+                line_row(&format!("workspace-key-todo-{i}"), level, "", &words, todo_button(ws, app, key, todo, i))
             })
             .collect();
         children.push(card("workspace-key-todo", lines));

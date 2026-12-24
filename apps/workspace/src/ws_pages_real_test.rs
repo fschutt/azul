@@ -56,7 +56,7 @@ impl SshTransport for Lists {
         // the login of a server is its name
         let Some((name, sites)) = self.0.iter().find(|(name, _)| *name == target.user) else { return UnreachableSsh.run(target, script, timeout) };
         let listing = Listing { proxies: vec![ProxySites { proxy: (*name).to_string(), address: "a".to_string(), sites: Ok(sites.clone()), memory: None, peers: None, disk: None }] };
-        Ok(Output { code: 0, stdout: format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), stderr: String::new(), truncated: false, kex: None })
+        Ok(Output { code: 0, stdout: format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), stderr: String::new(), truncated: false, ..Output::default() })
     }
 }
 
