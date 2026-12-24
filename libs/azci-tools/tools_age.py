@@ -157,7 +157,8 @@ def newer(project):
 def advisories(project, least):
     """[(score, id)] of the advisories that NVD names for this version, the worst first; None is one without a score yet. No list: NVD does not know the program."""
     vendor, product = project["cpe"].split(":")
-    version, _, update = project["version"].partition("-")
+    # NVD has 9.9p1 as 9.9 and p1, but 7.1.2-37 of ImageMagick is one number there: asked for as 7.1.2, it has the holes of every release before
+    version, _, update = (project["version"], "", "") if project.get("cpe_whole") else project["version"].partition("-")
     asked = f"cpe:2.3:a:{vendor}:{product}:{project.get('cpe_version', version)}:{update or '*'}:*:*:*:*:*:*"
     rows = json.loads(ask(NVD + "cves/2.0?" + urllib.parse.urlencode({"cpeName": asked, "resultsPerPage": 500}) + "&isVulnerable"))["vulnerabilities"]
     if not rows:
@@ -175,7 +176,7 @@ def advisories(project, least):
 def mended(tools, table):
     """{(tool, advisory)} whose patch is in the row today: an entry whose patch is gone counts for nothing. And {(project, version, advisory)} of
     those that NVD names for a version that has the mend already."""
-    patches = {t["name"]: {p["file"].rsplit("/", 1)[-1] for p in t.get("patches", [])} for t in tools}
+    patches = {t["name"]: {p["file"].rsplit("/", 1)[-1] for p in t.get("patches", []) + t.get("build_patches", [])} for t in tools}
     in_release = {(e["project"], e["version"], e["id"]) for e in table["in_release"]}
     return {(e["tool"], e["id"]) for e in table["mended"] if e["patch"] in patches.get(e["tool"], ())} | in_release
 
