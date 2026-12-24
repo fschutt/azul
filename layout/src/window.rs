@@ -20316,8 +20316,8 @@ impl LayoutWindow {
     /// through the blocks of its editing host: at the edge of the caret's
     /// block - Right at its end, Left at its start, Down on its last line, Up
     /// on its first - into the neighbouring block of the host
-    /// ([`Self::step_document_focus`] over [`Self::selection_extent`], the
-    /// blocks a Shift+arrow extends over); Ctrl+Home / End to the host's
+    /// ([`Self::step_document_focus`] over [`Self::caret_blocks`], past what
+    /// cannot be edited); Ctrl+Home / End to the host's
     /// first / last block. Up / Down keep a goal column inside the block as
     /// well as across: a run of them aims at the x the first one started at
     /// ([`TextEditManager::vertical_goal`]).
@@ -20366,7 +20366,7 @@ impl LayoutWindow {
         } else {
             (None, None)
         };
-        let blocks = self.text_blocks(block.dom(), self.selection_extent(block));
+        let blocks = self.caret_blocks(block);
         let mut focus = (block, caret);
         for _ in 0..op.repeat.max(1) {
             match self.step_document_focus(focus, op, &blocks, column) {
@@ -35687,10 +35687,12 @@ impl LayoutWindow {
         let rich_host = self
             .build_editing_query_state(self.focus_manager.focused_node)
             .is_some_and(|e| e.is_contenteditable && !e.host_preserves_newlines);
+        // A password goes in as typed text does, which hides it.
+        let is_password = self.focus_manager.focused_node.is_some_and(|node| self.is_password_field(node));
         let fragment = content
             .html
             .as_ref()
-            .filter(|_| rich_host)
+            .filter(|_| rich_host && !is_password)
             .and_then(|html| crate::paste_html::sanitize_html(html.as_str()));
         if let Some(fragment) = fragment {
             if fragment.is_empty() {
@@ -35722,7 +35724,7 @@ impl LayoutWindow {
         // As many lines as there are carets: each caret gets one.
         let carets = self.text_edit_manager.multi_cursor.as_ref().map_or(0, |mc| mc.selections.len());
         let lines: Vec<TextEdit> = text.lines().map(|line| TextEdit::Insert(line.to_string())).collect();
-        if carets > 1 && lines.len() == carets && self.paste_at_the_carets(&lines) {
+        if carets > 1 && lines.len() == carets && !is_password && self.paste_at_the_carets(&lines) {
             return PasteOutcome::Text;
         }
         // Default: the text at every caret.

@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_phone_the_edit_form_fits_the_window_and_saves_a_contact",
-    "description": "New contact from the rail's last quick-access button (nearest the thumb): the form is one column as wide as the view beside the rail; a name and a phone number, Save: the list has 301 contacts and the new one is selected.",
+    "description": "New contact from the last button of the bar at the foot: the form is one column as wide as the window; a name and a phone number, Save: the list has 301 contacts and the new one is selected.",
     "only_on": [
       "linux",
       "windows",
@@ -96,12 +96,12 @@
         "op": "assert_layout",
         "selector": "#__azcontacts_contact-edit",
         "property": "width",
-        "expected": 363,
+        "expected": 411,
         "tolerance": 2
       },
       {
         "op": "print",
-        "text": "SHOT New contact on a phone: the form in one column beside the rail"
+        "text": "SHOT New contact on a phone: the form in one column"
       },
       {
         "op": "take_screenshot"

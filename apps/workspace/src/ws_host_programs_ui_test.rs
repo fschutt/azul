@@ -143,7 +143,7 @@ fn the_sheet_shows_the_four_counted_steps_the_end_and_the_line_for_a_terminal() 
     }
     let run = ws.programs_ui.run.as_ref().expect("the run");
     assert!(said.contains(&run.plan.command()), "the command of the plan is shown");
-    assert!(said.contains("is now on"));
+    assert!(said.contains("is now installed on"));
 }
 
 #[test]

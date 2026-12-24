@@ -28,12 +28,9 @@ fn a_server_with_azproxy_keeps_its_address() {
 }
 
 #[test]
-fn a_domain_leaves_the_list_when_nobody_has_an_address_there() {
+fn a_domain_leaves_the_list_also_when_people_have_an_address_there() {
     let mut ws = sample();
     let name = ws.domains[0].name.clone();
-    let refused = ws.remove_domain(&name).expect_err("people have addresses there");
-    assert_eq!(refused.key, "azworkspace-model-domain-people");
-    ws.people.clear();
     assert_eq!(ws.remove_domain(&name.to_uppercase()), Ok(()));
     assert!(ws.domain(&name).is_none());
     assert_eq!(ws.remove_domain(&name).map_err(|w| w.key), Err("azworkspace-model-unknown".to_string()));

@@ -49,7 +49,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT First start, no data: the empty state of the page, the rail"
+        "text": "SHOT First start, no data: the empty state of the page, the bar"
       },
       {
         "op": "take_screenshot"

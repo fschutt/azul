@@ -85,14 +85,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
@@ -104,7 +104,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT 360 x 640: the same frame, the list, the rail; the A-Z strip is short here and writes every third letter"
+        "text": "SHOT 360 x 640: the same frame, the list, the bar; the A-Z strip is short here and writes every third letter"
       },
       {
         "op": "take_screenshot"

@@ -169,7 +169,7 @@ fn a_copy_that_ends_says_how_many_it_moved_and_what_it_could_not() {
 fn a_copy_that_was_stopped_says_it_goes_on_where_it_ended() {
     let _words = crate::l10n::in_english();
     let (text, _) = text_of(ended(&Ok((report(25, 0, &[], &[]), true)), "Old", "New"));
-    assert_eq!(text, "Stopped. Moved 25 messages. Start moving goes on where this ended.");
+    assert_eq!(text, "Stopped. Moved 25 messages. To continue, press Start moving.");
 }
 
 #[test]

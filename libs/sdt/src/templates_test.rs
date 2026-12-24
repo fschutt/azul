@@ -92,6 +92,16 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
     assert!(mu.text.contains("License: GPL-2.0-or-later"));
 }
 
+#[test]
+fn a_template_says_which_databases_its_sites_can_use() {
+    for template in &TEMPLATES {
+        let php = template.files.iter().any(|file| file.path.ends_with(".php"));
+        let kinds = databases(template).unwrap();
+        assert_eq!(kinds.contains(&DatabaseKind::MySql), php, "{}: {kinds:?}", template.name);
+    }
+    assert_eq!(databases(find("wordpress").unwrap()).unwrap(), [DatabaseKind::MySql]);
+}
+
 /// The app runner knows no app. What only a WordPress needs of it is the first file that its PHP reads.
 #[test]
 fn the_wordpress_template_brings_the_file_that_joins_it_to_the_app_runner() {

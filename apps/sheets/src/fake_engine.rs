@@ -618,7 +618,7 @@ impl SheetEngine for FakeEngine {
     fn delete_sheet(&mut self, sheet: u32) -> Result<(), EngineError> {
         self.check_sheet(sheet)?;
         if self.book.sheets.len() == 1 {
-            return Err(String::from("A workbook keeps at least one sheet."));
+            return Err(String::from("A workbook needs at least one sheet."));
         }
         self.checkpoint();
         self.book.sheets.remove(sheet as usize);

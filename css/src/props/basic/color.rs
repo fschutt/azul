@@ -2761,6 +2761,7 @@ mod tests {
             control_background: OptionColorU::None,
             placeholder_text: OptionColorU::None,
             text_selection_background: OptionColorU::None,
+            text_selection_background_inactive: OptionColorU::None,
             icon: OptionColorU::None,
             danger: OptionColorU::None,
             danger_text: OptionColorU::None,

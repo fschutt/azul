@@ -2427,7 +2427,7 @@ mod tests {
             ),
             "the same banner as AzDrive's: {why}"
         );
-        assert!(why.contains("Sending is disabled"), "{why}");
+        assert!(why.contains("This account cannot send."), "{why}");
         let closed = azul_appkit::l10n::t_text(&sending_refused(Some(&ban), until + 1).expect("closed"));
         assert!(closed.starts_with("This drive was closed on 2026-10-12"), "{closed}");
         assert_eq!(sending_refused(None, until), None, "a drive in good standing sends");
@@ -2856,8 +2856,8 @@ mod tests {
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
-            said[0].contains("only the header is here")
-                && !said[0].contains("goes back into the drive"),
+            said[0].contains("this computer has only its header")
+                && !said[0].contains("is put back from this computer"),
             "{said:?}"
         );
         let lines = index(&f.store, "inbox");
@@ -3168,7 +3168,7 @@ mod tests {
         let said = drive_sentences(&report);
         assert_eq!(said.len(), 1, "one sentence: {said:?}");
         assert!(
-            said[0].contains("could not be asked whether the drive was restored")
+            said[0].contains("could not find out whether the drive was restored")
                 && said[0].contains("2 messages")
                 && said[0].contains("did not answer"),
             "{said:?}"
@@ -3781,7 +3781,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
-            said[0].contains("blieb in ihrem Ordner") && said[0].contains("90 Tage"),
+            said[0].contains("bleibt vorerst in ihrem Ordner") && said[0].contains("90 Tage"),
             "{said:?}"
         );
     }

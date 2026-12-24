@@ -16,8 +16,8 @@ fn window() -> Ws {
     ws
 }
 
-fn address(ws: &Ws, local: &str) -> String {
-    ws.workspace.people.iter().find(|p| p.local_part == local).map(azworkspace_core::admin_model::Person::address).expect("a person")
+fn person_id(ws: &Ws, local: &str) -> String {
+    ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local)).map(|p| p.id.clone()).expect("a person")
 }
 
 fn group(ws: &Ws, name: &str) -> Group {
@@ -33,14 +33,14 @@ fn every_sheet(ws: &Ws) -> Vec<GroupSheet> {
     let docs = group(ws, "Docs team").id;
     vec![
         GroupSheet::Detail { group: docs.clone() },
-        GroupSheet::Person { address: address(ws, "ben") },
+        GroupSheet::Person { person: person_id(ws, "ben") },
         GroupSheet::Add { group: docs.clone() },
         GroupSheet::New { parent: Some(docs.clone()), rename: None },
         GroupSheet::New { parent: None, rename: Some(docs.clone()) },
         GroupSheet::Move { group: docs.clone() },
         GroupSheet::Rules { group: docs.clone(), edit: false },
         GroupSheet::Rules { group: docs, edit: true },
-        GroupSheet::Offboard { address: address(ws, "dora") },
+        GroupSheet::Offboard { person: person_id(ws, "dora") },
     ]
 }
 
@@ -88,7 +88,7 @@ fn a_sheet_of_a_group_that_is_gone_says_so_and_has_no_form() {
 #[test]
 fn what_was_typed_finds_a_person_by_name_or_by_address() {
     let ws = window();
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     assert!(matches(&ws, &ben, ""));
     assert!(matches(&ws, &ben, "ben"));
     assert!(matches(&ws, &ben, "ben example"));
@@ -117,9 +117,8 @@ fn a_long_list_shows_a_dozen_people_and_says_how_many_more_there_are() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
     let docs = group(&ws, "Docs team").id;
-    let domain = ws.workspace.people[0].domain.clone();
     for i in 0..20 {
-        ws.workspace.add_person(&format!("Person {i}"), &format!("p{i}"), &domain, Role::Member, &Limits::default()).expect("a person");
+        ws.workspace.add_person(&format!("Person {i}"), Role::Member, &Limits::default()).expect("a person");
     }
     let (_title, dom) = sheet(&ws, &app(), &GroupSheet::Add { group: docs });
     assert!(has_id(&dom, &format!("workspace-group-pick-{}", SHOWN - 1)));
@@ -266,7 +265,7 @@ fn a_rule_that_is_looser_than_the_group_above_is_marked_and_a_stricter_one_is_no
 fn a_removal_of_somebody_who_is_not_there_shows_the_reason_and_only_a_close_button() {
     let _words = crate::l10n::in_english();
     let ws = window();
-    let (_title, dom) = sheet(&ws, &app(), &GroupSheet::Offboard { address: "gone@nowhere.example".to_string() });
+    let (_title, dom) = sheet(&ws, &app(), &GroupSheet::Offboard { person: "gone@nowhere.example".to_string() });
     assert!(has_id(&dom, "workspace-sheet-close"));
     assert!(!has_id(&dom, "workspace-offboard-go"));
 }

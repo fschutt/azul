@@ -9,10 +9,9 @@ use std::path::PathBuf;
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, ToDoBarOnEventCallbackType},
-    css::DarkLightMode,
     dialog::{FileDialog, FileOpenResult},
     dom::{DomNodeId, FocusTarget},
-    option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
+    option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
     vec::StringVec,
@@ -23,6 +22,7 @@ use azul_appkit::{
     form::after_choice,
     l10n::{label, t, t_args, Arg},
     ribbon::RibbonCommand,
+    ui as kit,
 };
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 
@@ -504,34 +504,12 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             s.settings.sort = mode;
             s.save_settings();
         }
-        Command::ThemeFlat => keep_theme(info, s, Theme::Flat),
-        Command::ThemeFlora => keep_theme(info, s, Theme::Flora),
-        Command::ModeLight => {
-            info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light));
-            keep_mode(s, ModePref::Light);
-        }
-        Command::ModeDark => {
-            info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark));
-            keep_mode(s, ModePref::Dark);
-        }
-        Command::ModeSystem => {
-            info.set_mode(OptionDarkLightMode::None);
-            keep_mode(s, ModePref::System);
-        }
+        Command::ThemeFlat => kit::choose_theme(&s.kit, info, Theme::Flat),
+        Command::ThemeFlora => kit::choose_theme(&s.kit, info, Theme::Flora),
+        Command::ModeLight => kit::choose_mode(&s.kit, info, ModePref::Light),
+        Command::ModeDark => kit::choose_mode(&s.kit, info, ModePref::Dark),
+        Command::ModeSystem => kit::choose_mode(&s.kit, info, ModePref::System),
     }
-}
-
-/// The theme now and for the next start, as the settings page does it.
-fn keep_theme(info: &mut CallbackInfo, s: &mut Tasks, theme: Theme) {
-    info.set_theme(theme.name());
-    s.appearance.theme = theme;
-    s.save_appearance();
-}
-
-/// The mode for the next start.
-fn keep_mode(s: &mut Tasks, mode: ModePref) {
-    s.appearance.mode = mode;
-    s.save_appearance();
 }
 
 /// What a ribbon button or a menu row carries.

@@ -34,7 +34,7 @@ fn without_a_meetings_service_the_start_screen_says_so_at_once() {
     s.room = Some(room_at_start(String::new(), rooms::Relay::Default, ""));
     assert!(server_retry(&mut s).is_none(), "nothing to ask");
     let lobby = snapshot(&s).lobby.expect("the start screen");
-    assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meetings service is set."));
+    assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meeting server is set."));
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn an_emptied_field_takes_the_service_out_for_good() {
     assert!(server_retry(&mut s).is_none(), "nothing is asked any more");
     assert!(service_out(&s), "the rooms of before ask theirs no more either");
     let lobby = snapshot(&s).lobby.expect("the start screen");
-    assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meetings service is set."));
+    assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meeting server is set."));
     let saved = kit_prefs(&s.kit).server;
     assert_eq!(rooms::server_prefill(saved.as_deref(), Some("https://meet.azlin.io"), "").1, rooms::ServerSource::Unset, "{saved:?}");
     assert!(!without_server(&mut s), "nothing left to take out");

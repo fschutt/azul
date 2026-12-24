@@ -357,3 +357,73 @@ fn one_value_can_break_more_than_one_rule() {
         [PHRASE, LABEL_STOP, BUTTON_LENGTH]
     );
 }
+
+/// The owner's word about the first two, 24 December: "absolutely horrible garbage fluff AI wording". Every text here was in the tree,
+/// and passed: short, polite, no article, no full stop.
+#[test]
+fn a_text_that_fits_every_program_is_found() {
+    for value in [
+        "One thing needs a look",
+        "{ $count ->\n    [one] 1 item needs attention\n   *[other] { $count } items need attention\n}",
+        "Action required",
+        "Action items",
+        "Everything looks good",
+        "Everything is fine",
+        "Something went wrong while this was being read.",
+        "Mail needs attention",
+        "The drive's credentials need attention: { $what }.",
+        "Let's start",
+    ] {
+        assert!(vague_phrase(value, Lang::En).is_some(), "{value}");
+        assert!(broken("azworkspace-status-look", value, Lang::En, false).contains(&VAGUE), "{value}");
+    }
+    for value in [
+        "Eine Sache braucht einen Blick",
+        "{ $count ->\n    [one] Eine Sache braucht einen Blick\n   *[other] { $count } Sachen brauchen einen Blick\n}",
+        "Zum Ansehen",
+        "Handlungsbedarf",
+        "Aktion erforderlich",
+        "Alles in Ordnung",
+        "Mail: Aktion erforderlich",
+        "Los geht's",
+    ] {
+        assert!(vague_phrase(value, Lang::De).is_some(), "{value}");
+        assert!(broken("azworkspace-status-look", value, Lang::De, false).contains(&VAGUE), "{value}");
+    }
+    // the thing itself
+    for (value, lang) in [
+        ("No recovery code", Lang::En),
+        ("{ $count } DNS records are missing or wrong.", Lang::En),
+        ("The mail server is stopped", Lang::En),
+        ("Look inside archives", Lang::En),
+        ("Kein Wiederherstellungscode", Lang::De),
+        ("Der Mailserver hat einen Fehler", Lang::De),
+        ("Tatsache", Lang::De),
+    ] {
+        assert_eq!(vague_phrase(value, lang), None, "{value}");
+    }
+}
+
+#[test]
+fn a_button_names_what_it_does() {
+    for (value, lang) in [("Look", Lang::En), ("Do it", Lang::En), ("Ansehen", Lang::De), ("Los", Lang::De)] {
+        assert_eq!(broken("azworkspace-look", value, lang, true), [VAGUE], "{value}");
+        // the same word elsewhere is judged by a person
+        assert_eq!(broken("azworkspace-look", value, lang, false), NONE, "{value}");
+    }
+    for (value, lang) in [("Open server", Lang::En), ("Save", Lang::En), ("Server öffnen", Lang::De), ("Löschen", Lang::De)] {
+        assert_eq!(broken("azworkspace-open-server", value, lang, true), NONE, "{value}");
+    }
+}
+
+/// "Noch kein Wiederherstellun...": a state in the Help row of the sidebar, cut off.
+#[test]
+fn a_state_in_the_help_row_of_a_sidebar_is_seen() {
+    let plan = |help: &str| format!("use azul_appkit::sidebar_rules::Plan;\nPlan {{\n    statuses,\n    help: {help},\n    user,\n}}\n");
+    assert_eq!(sidebar_help(&plan("ws.recovery_line().unwrap_or_default().to_string()")), [HelpRow::Computed("ws.recovery_line().unwrap_or_default().to_string()".to_string())]);
+    assert_eq!(sidebar_help(&plan("\"azmail-file-help\".to_string()")), [HelpRow::Key("azmail-file-help".to_string())]);
+    assert_eq!(sidebar_help(&plan("if s.phone { String::new() } else { \"aznotes-help\".to_string() }")), [HelpRow::Key("aznotes-help".to_string())]);
+    assert_eq!(sidebar_help(&plan("String::new()")), []);
+    // another `help:` of a file without a sidebar
+    assert_eq!(sidebar_help("    help: &str,\n"), []);
+}

@@ -20,9 +20,6 @@ apps/erp/resources/de.ftl | azerp-label-fields-asset-number-label | label-stop |
 apps/erp/resources/en.ftl | azerp-problem-required | short-stop | one problem of a form in a list of problems, which are all sentences
 apps/maps/resources/en.ftl | azmaps-voice-arrived | short-stop | spoken by the voice of the navigation: the stop ends the sentence for the speech engine
 apps/maps/resources/en.ftl | azmaps-voice-rerouting | short-stop | spoken by the voice of the navigation: the stop ends the sentence for the speech engine
-apps/workspace/resources/en.ftl | azworkspace-alerts-since | short-stop | joined to the other sentences of an alert's line (ws_alerts.rs)
-apps/workspace/resources/en.ftl | azworkspace-alerts-silenced | short-stop | joined to the other sentences of an alert's line (ws_alerts.rs)
 apps/workspace/resources/en.ftl | azworkspace-upgrade-program | short-stop | one line of the upgrade's report, next to "{ $name } is not installed."
-apps/writer/resources/en.ftl | azwriter-import-gone | short-stop | the message of an import whose file is gone, next to the import's other messages
 libs/appkit/resources/en.ftl | kit-job-cancelled | short-stop | why a job stopped, shown where the other reasons are sentences
 libs/forge-ui/resources/en.ftl | azforge-error-cancelled | short-stop | one of the forge's errors, which are all sentences

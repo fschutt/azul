@@ -25,7 +25,7 @@ use azul_core::{
     icon::{IconProviderHandle, SharedIconProvider},
     refany::{OptionRefAny, RefAny},
     resources::AppConfig,
-    window::{AzStringPair, StringPairVec},
+    window::{AzStringPair, DarkLightMode, OptionDarkLightMode, StringPairVec},
 };
 use azul_css::{corety::AzString, system::SystemLanguage};
 use azul_layout::{
@@ -658,4 +658,29 @@ fn the_language_and_the_text_size_that_a_person_chose_in_one_window_reach_the_ot
         assert!(has(&laid_out_texts(window), "Hello"), "got {:?}", laid_out_texts(window));
         assert!((text_scale(window) - 1.0).abs() < 0.001);
     }
+}
+
+/// The window that was told of a new mode kept its large text as the word of the system: "System" did not bring the size back.
+#[test]
+fn a_change_of_the_mode_does_not_make_the_chosen_text_size_the_systems_own() {
+    let app = Arc::new(AppShared::new(&AppConfig::default()));
+    let mut settings = make_window_of(&app, RefAny::new(Model::new(1)), layout_cb);
+    let mut other = make_window_of(&app, RefAny::new(Model::new(1)), layout_cb);
+    for window in [&mut settings, &mut other] {
+        window.regenerate_layout().expect("first layout");
+    }
+    let mut larger = AccessibilityPreferences::default();
+    larger.set_from_text("text_scale", "1.3").expect("a text scale");
+    let _ = settings.apply_user_change(&CallbackChange::SetAccessibilityOverride { preferences: larger, reset: true });
+    assert!(other.adopt_app_mode());
+    // both modes: one of them is another one than the window shows
+    for mode in [DarkLightMode::Dark, DarkLightMode::Light] {
+        let _ = settings.apply_user_change(&CallbackChange::SetMode { mode: OptionDarkLightMode::Some(mode) });
+        let _ = other.adopt_app_mode();
+        assert_eq!(other.common.current_window_state().mode, mode);
+        assert!((text_scale(&other) - 1.3).abs() < 0.001);
+    }
+    let _ = settings.apply_user_change(&CallbackChange::SetAccessibilityOverride { preferences: AccessibilityPreferences::default(), reset: true });
+    assert!(other.adopt_app_mode());
+    assert!((text_scale(&other) - 1.0).abs() < 0.001, "the size of the system: {}", text_scale(&other));
 }

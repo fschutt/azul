@@ -171,11 +171,11 @@ fn the_look_button_is_dim_while_a_job_runs() {
 fn the_notification_switch_turns_the_setting_and_shows_it() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
-    assert!(has_id(&notify_switch(&ws, &app()), "workspace-mesh-notify"));
+    assert!(has_id(&crate::ws_mesh_ui::notify_switch(&ws.workspace, &app()), "workspace-mesh-notify"));
     press(&mut ws, act(MeshAct::Notify(false)));
     assert!(!ws.workspace.networks.notify_requests);
-    assert!(has_id(&notify_switch(&ws, &app()), "workspace-mesh-notify"));
-    assert!(said_on(&notify_switch(&ws, &app())).contains("wants to join"), "{}", said_on(&notify_switch(&ws, &app())));
+    assert!(has_id(&crate::ws_mesh_ui::notify_switch(&ws.workspace, &app()), "workspace-mesh-notify"));
+    assert!(said_on(&crate::ws_mesh_ui::notify_switch(&ws.workspace, &app())).contains("wants to join"), "{}", said_on(&crate::ws_mesh_ui::notify_switch(&ws.workspace, &app())));
 }
 
 #[test]

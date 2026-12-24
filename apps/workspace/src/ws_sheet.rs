@@ -64,6 +64,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Recovery => Some(crate::ws_recovery::sheet(ws, app)),
         Sheet::ForgetAccount => Some(crate::ws_accounts::sheet(ws, app)),
         Sheet::Team(sheet) => Some(crate::ws_team_ui::sheet(ws, app, *sheet)),
+        Sheet::Rule => Some(crate::ws_rule_editor::sheet(ws, app)),
     }
 }
 

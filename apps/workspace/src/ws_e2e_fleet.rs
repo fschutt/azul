@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use azworkspace_core::{admin_model::Workspace, connect::CertKind, connect_fake::FakeConnect, dns::Kind, fleet::Step, fleet_fake::FakeFleet, page_file::OnDisk, pages_backend_fake::FakePages, words::Words};
+use azworkspace_core::{admin_model::Workspace, connect::CertKind, connect_fake::FakeConnect, dns::Kind, fleet::Step, fleet_fake::FakeFleet, page_file::OnDisk, pages_backend_fake::FakePages, wants::{Want, Wants}, words::Words};
 
 use crate::{
     ws::{Field, Sheet, Ws},
@@ -95,7 +95,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
     match name {
         "first-start" => {
             reset(ws, Workspace::default());
-            ws.workspace.who = azworkspace_core::who::Who::NotSaid;
+            ws.workspace.wants = Wants::default();
         }
         "fleet-empty" => {
             reset(ws, Workspace::default());
@@ -177,7 +177,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
             scene(ws, "first-start");
             // a folder of its own: a server that another scene confirmed is known there
             ws.dir = ws.dir.join(format!("{name}-{:x}", azul_storage::ids::random_seed()));
-            ws.workspace.who = azworkspace_core::who::Who::Builder;
+            ws.workspace.wants = Wants::of(&[Want::Software]);
             press(ws, Act::Start(crate::ws_guide::Step::Server));
             // the app makes the key of the server by itself
             press(ws, Act::Vm(VmAct::Own));

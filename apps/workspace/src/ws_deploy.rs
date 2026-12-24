@@ -27,7 +27,7 @@ use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
     networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
-    pages::{PageMode, PagesCtx},
+    pages::{Page, PageMode, PagesCtx},
     pages_backend::{Delivery, NetworkRead, PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
@@ -38,7 +38,7 @@ use crate::{
     screen::{self, Facts},
     ws_backends::Backends,
     ws_lines::{Line, Place},
-    ws_notify::Outgoing,
+    ws_notify::{About, Outgoing},
     ws_sign_out::{Kind, Left},
 };
 
@@ -943,20 +943,33 @@ pub(crate) fn pages_that_take(model: &Workspace, f: &Facts<'_>) -> Vec<Id> {
     model.pages.list.iter().filter(|page| why_not(model, f, &page.id).is_none()).map(|page| page.id.clone()).collect()
 }
 
-/// Why no folder can be taken from another program now; `None` when one can.
-pub(crate) fn takes_no_folder(model: &Workspace, f: &Facts<'_>) -> Option<Words> {
+/// Whether a folder can be taken from another program now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakesFolder {
+    Yes,
+    NotAllowed,
+    /// It waits until there is one (`ws_waiting`).
+    NoWebServer,
+}
+
+pub(crate) fn takes_folder(model: &Workspace, f: &Facts<'_>) -> TakesFolder {
     if !f.may_manage_servers(model) {
-        return Some(Words::new("azworkspace-pages-not-allowed"));
+        return TakesFolder::NotAllowed;
     }
     let has_servers = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().any(|network| !network.members.is_empty());
-    (!has_servers).then(|| Words::new("azworkspace-file-no-servers"))
+    if has_servers { TakesFolder::Yes } else { TakesFolder::NoWebServer }
 }
 
 /// A folder came from another program. The one page that was deployed from it last gets the next version; else the person says which
 /// page, and where there is none yet, the folder gets one of its own.
 fn take_folder(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, folder: String, cmds: &mut Vec<Cmd>) {
-    if let Some(words) = takes_no_folder(model, f) {
-        cmds.push(Cmd::Notice(Some(words)));
+    let refusal = match takes_folder(model, f) {
+        TakesFolder::Yes => None,
+        TakesFolder::NotAllowed => Some("azworkspace-pages-not-allowed"),
+        TakesFolder::NoWebServer => Some("azworkspace-file-no-servers"),
+    };
+    if let Some(words) = refusal {
+        cmds.push(Cmd::Notice(Some(Words::new(words))));
         return;
     }
     let pages = pages_that_take(model, f);
@@ -1039,6 +1052,12 @@ fn folder_not_ready(st: &DeployUi) -> Option<Words> {
     }
 }
 
+/// Puts the choices of the form into a plan: whether the new version waits, and what is made smaller.
+fn as_chosen(st: &DeployUi, page: &Page, source: &DeploySource, plan: &mut DeployPlan) {
+    plan.staged = st.staged && page.live.is_some();
+    plan.smaller = smaller_in(st, source);
+}
+
 fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
     let path = st.path();
     if path.is_empty() {
@@ -1055,7 +1074,7 @@ fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> P
     let waiting_now = !found.follow_newest;
     let modes = if st.staged == waiting_now { Vec::new() } else { model.plan_page_mode(&c, page, st.staged)? };
     let source = source_of(st, path);
-    deploys.iter_mut().for_each(|plan| plan.smaller = smaller_in(st, &source));
+    deploys.iter_mut().for_each(|plan| as_chosen(st, found, &source, plan));
     let (before, after) = if first { (Vec::new(), modes) } else { (modes, Vec::new()) };
     Ok((Call::Deploy { page: page.to_string(), source, before, deploys, after }, page_networks(model, page)))
 }
@@ -1195,7 +1214,9 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
                 SourceKind::Sdt => "FILE",
             };
             let source = source_of(st, if typed.is_empty() { empty } else { typed });
-            model.plan_page_deploy(&c, page).map(|plans| plans.into_iter().map(|p| DeployPlan { smaller: smaller_in(st, &source), ..p }.command(&source)).collect()).unwrap_or_default()
+            let (Some(found), Ok(mut plans)) = (model.page(page), model.plan_page_deploy(&c, page)) else { return Vec::new() };
+            plans.iter_mut().for_each(|plan| as_chosen(st, found, &source, plan));
+            plans.iter().map(|plan| plan.command(&source)).collect()
         }
         DeploySheet::Rollout { .. } => version()
             .and_then(|label| model.plan_page_rollout(&c, page, &label, st.percent).ok())
@@ -1416,6 +1437,7 @@ pub(crate) fn update_silence(st: &mut DeployUi, model: &Workspace, reads: &[Netw
         st.notified.insert(proxy.clone());
         let name = model.proxy_label(&proxy);
         cmds.push(Cmd::Notify(Outgoing {
+            about: About::Trouble,
             id: format!("azworkspace-silent-{proxy}"),
             title: Words::new("azworkspace-pages-silent-title"),
             body: Words::new("azworkspace-pages-silent-body").arg("name", name).arg("minutes", SILENT_SECS / 60),

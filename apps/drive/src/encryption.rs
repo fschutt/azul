@@ -1075,7 +1075,7 @@ pub(crate) enum Dialog {
         typed: Zeroizing<String>,
         error: String,
     },
-    /// "Get my drive back" on a computer without the drive's device key: the recovery code
+    /// "Get drive back" on a computer without the drive's device key: the recovery code
     /// typed, signing the token server's challenge for the locked drive.
     GetDriveBack {
         drive_id: String,
@@ -5095,7 +5095,7 @@ extern "C" fn on_cancel_lockdown_signed(mut data: RefAny, mut info: CallbackInfo
     })
 }
 
-/// "Get my drive back" on a computer without the locked drive's device key: the recovery code
+/// "Get drive back" on a computer without the locked drive's device key: the recovery code
 /// is asked for.
 pub(crate) fn ask_get_back(s: &mut DriveState, drive_id: &str, checkout: Option<String>) {
     if s.popup.is_none() {
@@ -9487,8 +9487,8 @@ pub(crate) mod tests {
     fn x_delta_keys5_1_the_red_sentence_is_in_both_languages_and_does_not_blame_the_paper() {
         let _words = crate::l10n::in_english();
         for (locale, key_words, advice) in [
-            ("en-US", "a different drive key", "Rejoin from a computer"),
-            ("de-DE", "anderen Laufwerksschlüssel", "erneut beitreten"),
+            ("en-US", "a different drive key", "Get a join code from a computer"),
+            ("de-DE", "anderen Laufwerksschlüssel", "Holen Sie einen Beitrittscode"),
         ] {
             let _language = azul_appkit::l10n::set_locale(locale);
             let said = t("azdrive-drill-wrap-of-another-key");

@@ -107,7 +107,7 @@ fn the_window_names_who_did_not_get_it_and_why() {
     );
     assert_eq!(
         refused_text(&refused, &waiting, 2),
-        "Not delivered to ben@example.org (550 no such user). AzMail is still trying dan@example.org."
+        "Not delivered to ben@example.org (550 no such user). AzMail still tries to deliver to dan@example.org."
     );
     assert_eq!(refused_text(&refused, &[], 0), "Not delivered to ben@example.org (550 no such user).");
 }

@@ -13,7 +13,7 @@ use azul_css::system::{TitlebarGeometry, TitlebarReport};
 use rust_fontconfig::FcFontCache;
 
 use super::{
-    press_owner, strip_height, ContentPart, CoveredPart, PressOwner, PressUse, TitlebarDoubleClick, WindowPart, WindowTop,
+    press_owner, strip_height, ContentPart, CoveredPart, LastPresses, PressOwner, PressUse, TitlebarDoubleClick, WindowPart, WindowTop,
 };
 use crate::{
     callbacks::{CallbackInfo, ExternalSystemCallbacks},
@@ -110,6 +110,25 @@ fn a_surface_below_the_strip_does_not_take_it() {
     let high = "width: 800px; height: 500px;";
     assert_eq!(at(vec![hears(a_box(high), HoverEventFilter::Click)], 400.0, 10.0), STRIP);
     assert_eq!(at(vec![a_box(high).with_tab_index(TabIndex::Auto)], 400.0, 10.0), STRIP);
+}
+
+/// The divider between two panes and the edge of a sidebar are high, and narrow.
+#[test]
+fn a_handle_as_high_as_the_window_keeps_its_presses() {
+    let handle = || vec![a_box("width: 6px; height: 500px;").with_tab_index(TabIndex::Auto)];
+    assert_eq!(at(handle(), 3.0, 10.0), PressOwner::Content(ContentPart::Control));
+    assert_eq!(at(handle(), 60.0, 10.0), STRIP);
+}
+
+/// The first click closes the last tab, the second one falls into the strip where the tab was.
+#[test]
+fn a_double_click_is_the_windows_when_both_presses_are() {
+    let tab = PressOwner::Content(ContentPart::Control);
+    let after = |presses: &[PressOwner]| presses.iter().fold(LastPresses::default(), |last, owner| last.and(*owner));
+    assert_eq!(after(&[STRIP, STRIP]), LastPresses::TwoOfTheWindow);
+    assert_eq!(after(&[tab, STRIP]), LastPresses::OneOfTheWindow);
+    assert_eq!(after(&[STRIP, STRIP, PressOwner::Page]), LastPresses::ThePages);
+    assert_eq!(after(&[STRIP, tab, STRIP, STRIP, STRIP]), LastPresses::TwoOfTheWindow);
 }
 
 /// A listener for the pointer alone (a tooltip, a hover colour) is no reason to keep a press.

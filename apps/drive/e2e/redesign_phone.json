@@ -1,7 +1,7 @@
 [
   {
     "name": "azdrive_on_a_phone_the_sidebar_is_a_drawer_and_the_preview_a_pane_at_the_foot",
-    "description": "Built for a phone (--form phone): the sidebar starts as the 18 px rail under the tab row, the toggle opens the drawer that pushes the main view aside, the preview is the bottom pane.",
+    "description": "Built for a phone (--form phone): the closed sidebar is the bar at the foot, the toggle opens the drawer that pushes the main view aside, the preview is the bottom pane.",
     "only_on": [
       "linux",
       "windows",
@@ -50,7 +50,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Built for a phone: the sidebar is the 18 px rail under the tab row (the tabs are icons), the preview a pane at the foot"
+        "text": "SHOT Built for a phone: the closed sidebar is the bar at the foot (the tabs are icons), the preview a pane at the foot"
       },
       {
         "op": "take_screenshot"
@@ -135,7 +135,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Dark mode: the rail under the tab row, the preview at the foot"
+        "text": "SHOT Dark mode: the preview, the bar at the foot"
       },
       {
         "op": "take_screenshot"

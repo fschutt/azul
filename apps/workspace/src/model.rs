@@ -1779,10 +1779,14 @@ where
                     _ => Wish::Deploy(folder),
                 }
             }
-            _ => {
-                rest.push(word);
-                continue;
-            }
+            // the system starts the app with the link that was pressed
+            _ => match crate::wish::join_link(std::slice::from_ref(&word)) {
+                Some(link) => Wish::Join(link),
+                None => {
+                    rest.push(word);
+                    continue;
+                }
+            },
         };
         if wish != Wish::Window {
             return Err("--apply, --deploy, --rollout and --ci: one of them at a time".to_string());

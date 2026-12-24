@@ -34,6 +34,7 @@ use azul::{
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azul_appkit::{
+    commands::{Command, Commands},
     l10n::{t, t_args, t_label, Arg, Phrase, Text},
     share::{save_as, CopyAnswer},
 };
@@ -50,6 +51,7 @@ use azul_storage::{keyring::Asking, crypto::{
     }, time::now_unix};
 
 use crate::{
+    drive_commands::{card_bar, Act},
     encryption::{Dialog, EncryptionJob},
     ids,
     jobs::Job,
@@ -1582,37 +1584,55 @@ pub(crate) fn held_section(s: &DriveState, app: &RefAny) -> Dom {
     if rows.is_empty() {
         rows.push(small("azdrive-contacts-held-none"));
     }
-    rows.push(
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: row; flex-wrap: wrap; margin-top: 8px;")
-            .with_child(
-                button("azdrive-contacts-be-contact", app, on_be_contact)
-                    .with_id(ids::CONTACT_BE),
-            )
-            .with_child(
-                button("azdrive-contacts-take", app, on_take).with_id(ids::CONTACT_TAKE),
-            )
-            .with_child(
-                button("azdrive-contacts-help", app, on_help).with_id(ids::CONTACT_HELP),
-            ),
-    );
+    let bar = card_bar(app, &contact_commands(&s.settings.recovery.held));
+    rows.push(Dom::create_div().with_css("display: flex; flex-direction: row; margin-top: 8px;").with_child(bar));
     Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_children(DomVec::from(rows))
 }
 
-extern "C" fn on_be_contact(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| {
-        ask_be_contact(info, app, s)
+/// What a trusted contact does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContactAct {
+    /// Makes a key for the person who asks.
+    Become,
+    /// Takes the share this person sent.
+    Take,
+    /// Answers somebody who lost the code.
+    Help,
+}
+
+/// The three doors; the button is the next one: a key first, then its share, then helping.
+pub(crate) fn contact_commands(held: &[HeldShare]) -> Commands<Act> {
+    let next = if held.is_empty() {
+        ContactAct::Become
+    } else if held.iter().any(|share| share.sealed.is_empty()) {
+        ContactAct::Take
+    } else {
+        ContactAct::Help
+    };
+    [ContactAct::Become, ContactAct::Take, ContactAct::Help].into_iter().fold(Commands::of("__azdrive_contact", t("azdrive-recovery-held-section")), |list, act| {
+        let (id, words, icon) = match act {
+            ContactAct::Become => (ids::CONTACT_BE, "azdrive-contacts-be-contact", "key"),
+            ContactAct::Take => (ids::CONTACT_TAKE, "azdrive-contacts-take", "download"),
+            ContactAct::Help => (ids::CONTACT_HELP, "azdrive-contacts-help", "group"),
+        };
+        let command = Command::new(id.as_str(), words, icon, Act::Contact(act));
+        if act == next {
+            list.main(command)
+        } else {
+            list.with(command)
+        }
     })
 }
 
-extern "C" fn on_take(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |_info, _app, s| ask_paste(s, false))
-}
-
-extern "C" fn on_help(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |_info, _app, s| ask_paste(s, true))
+/// Opens the door that was chosen.
+pub(crate) fn chosen(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, act: ContactAct) {
+    match act {
+        ContactAct::Become => ask_be_contact(info, app, s),
+        ContactAct::Take => ask_paste(s, false),
+        ContactAct::Help => ask_paste(s, true),
+    }
 }
 
 #[cfg(test)]

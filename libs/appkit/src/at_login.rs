@@ -174,7 +174,7 @@ extern "C" fn on_done(mut kit: RefAny, mut msg: RefAny, _info: CallbackInfo) -> 
         turned_back = now != at_login.now;
         at_login.now = now;
     }
-    let said = notice_after_save(&mut k.notice, error.as_deref());
+    let said = notice_after_save(&mut k.notices.at_login, error.as_deref());
     if turned_back || said {
         Update::RefreshDom
     } else {

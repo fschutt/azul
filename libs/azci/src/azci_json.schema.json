@@ -128,6 +128,7 @@
         }
       }
     },
+    "commit_status": { "type": "boolean", "description": "true: the service of azci (azci run ci:push --on-push) writes the result of each workflow beside its commit, on GitHub, GitLab or Forgejo. Counts after azci config approve." },
     "hooks": {
       "type": "object",
       "additionalProperties": false,

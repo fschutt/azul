@@ -105,7 +105,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Guests count for the groups above their project"
+        "text": "Guests also belong to parent groups"
       },
       {
         "op": "assert_response",
@@ -113,7 +113,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "A guest of a project is also in the team and the department that hold it, as every other person is."
+        "text": "A guest of a project is also in its team and its department."
       },
       {
         "op": "assert_response",
@@ -209,7 +209,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "A guest is only in the groups it was put into, and in none above them."
+        "text": "A guest is only in the groups they were added to."
       },
       {
         "op": "assert_response",

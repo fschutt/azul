@@ -144,7 +144,7 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
         // a phone has room for the icon or the word: no icon tells a day, a week and a work week apart (the kit's
         // `dress_ribbon_in_words` for the ribbons it dresses)
         .with_button_face(if phone { RibbonButtonFace::Text } else { RibbonButtonFace::Both })
-        // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
+        // what the frame keeps free beside the band
         .with_content_inset(strip.content_inset)
         // the window's ONE chevron folds the band away
         .with_content_toggle(true)

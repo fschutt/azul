@@ -117,7 +117,7 @@
         "entrypoint": "edge-npm-internal"
       },
       "why": "Its \"npm\" is pnpm, and pnpm install hangs: its worker threads never start. edge-npm-internal is npm 11.8.0; it installed a package from the registry.",
-      "warning": "azci uses the npm inside the node package instead of its npm command."
+      "warning": "npm and npx in a job are the real ones that lie inside the node package: the tool node-tools starts them."
     },
     {
       "id": "wasmer-arm64-far-call",

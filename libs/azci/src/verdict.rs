@@ -396,7 +396,7 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                     Lane::GitHubOnly,
                     Cause::Secret(demand.what.clone()),
                     format!("reads the secret {} of the repository, which a node does not have", demand.what),
-                    "hand it over with `azci secret` on the machine that starts the run, or leave this job to GitHub".to_string(),
+                    format!("name it when you start the run (--secret {}), or leave this job to GitHub", demand.what),
                 )),
                 Ask::Context => Some((
                     Lane::GitHubOnly,

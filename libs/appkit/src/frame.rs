@@ -22,10 +22,10 @@
 //! as the rail: that is the widget's own default and needs no line here.
 //!
 //! The rules the wireframe fixes and the widgets already follow, so an app does not repeat them:
-//! the collapsed rail is 18 px on a desktop and 36 pt on a phone (the wireframe's proportion, a little enlarged, a
-//! phone's chrome is 1.635 times the drawing's), its navigation icons at the top and
-//! the app's quick-access buttons at the bottom (the most used LAST, nearest to the thumb), then
-//! the status slot and the toggle; on a phone the rail starts below the tab row and the open
+//! the collapsed rail of a desktop is 18 px wide, its navigation icons at the top and
+//! the app's quick-access buttons at the bottom (the most used LAST), then
+//! the status slot and the toggle; a phone's closed sidebar is a bar at the foot of the window, "Menu", the
+//! first pages and the last tools as icons over words, and the open
 //! drawer pushes the whole view aside; the Preview shows the item itself and nothing else
 //! (properties, history and comments are behind (?) buttons, a warning in a banner); the first tab
 //! (File) shows the location and every tab's band is as tall as the others'.

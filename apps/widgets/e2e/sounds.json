@@ -13,7 +13,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_no_sound"
+        "op": "assert_no_sound",
+        "asked_by": "app"
       },
       {
         "op": "scroll_into_view",

@@ -49,6 +49,18 @@ fn a_folder_without_workflows_says_so_and_the_last_ones_are_offered() {
 }
 
 #[test]
+fn a_repository_on_a_server_has_the_switch_for_its_results() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("ci-jobs");
+    let ids = ["workspace-ci-results", "workspace-ci-results-not-read"];
+    assert!(!ids.iter().any(|id| has(&m, id)), "the repository of the scene is on no server");
+    m.ws.ci_ui.results = Results::At { host: "github.com".to_string(), switch: azci::workflows_view::Switch::Off };
+    assert!(has(&m, ids[0]));
+    m.ws.ci_ui.results = Results::NotRead("no permission".to_string());
+    assert!(!has(&m, ids[0]) && has(&m, ids[1]));
+}
+
+#[test]
 fn every_reason_has_words() {
     let _words = crate::l10n::in_english();
     let name = || "xcodebuild".to_string();

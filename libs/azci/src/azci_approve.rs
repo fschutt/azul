@@ -9,7 +9,7 @@ use std::{
 };
 
 use azul_crypto::{hash::sha256_parts, vectors::encode_hex as hex};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::{
     azci_json::{self, Ask, File, Rules},
@@ -21,6 +21,74 @@ use crate::{
 const LARGEST: u64 = 4 << 20;
 const USAGE: &str = "usage: azci config [show | approve [CODE] | forget | check | generate [--check | --yes] | schema]";
 
+/// What a person switched in AzWorkspace for one repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    On,
+    Off,
+}
+
+impl Switch {
+    pub const fn word(self) -> &'static str {
+        match self {
+            Switch::On => "on",
+            Switch::Off => "off",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Switch> {
+        [Switch::On, Switch::Off].into_iter().find(|switch| switch.word() == word)
+    }
+
+    pub const fn is_on(self) -> bool {
+        match self {
+            Switch::On => true,
+            Switch::Off => false,
+        }
+    }
+
+    pub const fn other(self) -> Switch {
+        match self {
+            Switch::On => Switch::Off,
+            Switch::Off => Switch::On,
+        }
+    }
+}
+
+/// Whether the results of the runs are written beside the commits, on the server of the repository. Nobody asked for it: they are not, whatever token
+/// or sign-in there is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub enum CommitStatus {
+    #[default]
+    NotAsked,
+    /// azci.json asks for it, and the owner of this machine has not approved the line.
+    Waits,
+    /// azci.json asks for it, and the line is approved.
+    InFile,
+    /// What a person switched here goes before the file.
+    Switched(Switch),
+}
+
+impl CommitStatus {
+    fn of(switched: Option<Switch>, rules: &Rules) -> CommitStatus {
+        match switched {
+            Some(switch) => CommitStatus::Switched(switch),
+            None if rules.tells_commits() => CommitStatus::InFile,
+            None if rules.waiting.contains(&Ask::CommitStatus) => CommitStatus::Waits,
+            None => CommitStatus::NotAsked,
+        }
+    }
+
+    pub const fn is_on(self) -> bool {
+        match self {
+            CommitStatus::NotAsked | CommitStatus::Waits => false,
+            CommitStatus::InFile => true,
+            CommitStatus::Switched(switch) => switch.is_on(),
+        }
+    }
+}
+
 /// What was approved for one repository, on this machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Approvals {
@@ -28,6 +96,8 @@ pub struct Approvals {
     /// `github.com/owner/name`, or the folder of a repository that was cloned from nowhere.
     pub repository: String,
     pub lines: BTreeSet<String>,
+    /// The results beside the commits, when a person switched them.
+    pub commit_status: Option<Switch>,
 }
 
 /// What a repository is called here. The answer comes from git on this machine; nothing that a job says is asked.
@@ -53,7 +123,7 @@ impl Approvals {
         let repository = name_of(root)?;
         let file = store.join("approved").join(format!("{}.json", hex(&sha256_parts(&[repository.as_bytes()])[..16])));
         if std::fs::symlink_metadata(&file).is_err() {
-            return Ok(Approvals { file, repository, lines: BTreeSet::new() });
+            return Ok(Approvals { file, repository, ..Approvals::default() });
         }
         let bad = || format!("{}: that is no list of approvals", file.display());
         crate::private::check_file(&file)?;
@@ -62,24 +132,51 @@ impl Approvals {
             return Err(bad());
         }
         let lines = value["lines"].as_array().ok_or_else(bad)?.iter().map(|one| one["line"].as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
-        Ok(Approvals { file, repository, lines })
+        let commit_status = match &value["commit_status"] {
+            Value::Null => None,
+            word => Some(word.as_str().and_then(Switch::parse).ok_or_else(bad)?),
+        };
+        Ok(Approvals { file, repository, lines, commit_status })
+    }
+
+    /// Changes the file. What another azci wrote into it meanwhile stays.
+    fn change(&self, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+        let folder = self.file.parent().ok_or("the approvals have no folder")?;
+        crate::private::make_folder(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
+        crate::fsio::locked(&folder.join("lock"), || {
+            let mut kept = if std::fs::symlink_metadata(&self.file).is_err() {
+                Map::from_iter([("repository".to_string(), json!(self.repository)), ("lines".to_string(), json!([]))])
+            } else {
+                match serde_json::from_str(&crate::fsio::read_text_capped(&self.file, LARGEST)?) {
+                    Ok(Value::Object(kept)) if kept.get("lines").is_some_and(Value::is_array) => kept,
+                    Ok(_) | Err(_) => return Err(format!("{}: that is no list of approvals", self.file.display())),
+                }
+            };
+            edit(&mut kept);
+            let text = serde_json::to_string_pretty(&kept).map_err(|e| e.to_string())?;
+            crate::fsio::write_private(&self.file, format!("{text}\n"))
+        })
     }
 
     /// Keeps more lines.
     pub fn add(&mut self, new: &[String]) -> Result<(), String> {
-        let folder = self.file.parent().ok_or("the approvals have no folder")?;
-        crate::private::make_folder(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
-        crate::fsio::locked(&folder.join("lock"), || {
-            let mut list: Vec<Value> = match crate::fsio::read_text_capped(&self.file, LARGEST) {
-                Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|value| value["lines"].as_array().cloned()).ok_or_else(|| format!("{}: that is no list of approvals", self.file.display()))?,
-                Err(_) => Vec::new(),
-            };
-            let at = crate::clock::iso_time(crate::clock::now_ms());
-            list.extend(new.iter().filter(|line| !self.lines.contains(*line)).map(|line| json!({"line": line, "at": at})));
-            let text = serde_json::to_string_pretty(&json!({"repository": self.repository, "lines": list})).map_err(|e| e.to_string())?;
-            crate::fsio::write_private(&self.file, format!("{text}\n"))
+        let at = crate::clock::iso_time(crate::clock::now_ms());
+        let more: Vec<Value> = new.iter().filter(|line| !self.lines.contains(*line)).map(|line| json!({"line": line, "at": at})).collect();
+        self.change(|kept| {
+            if let Some(Value::Array(lines)) = kept.get_mut("lines") {
+                lines.extend(more);
+            }
         })?;
         self.lines.extend(new.iter().cloned());
+        Ok(())
+    }
+
+    /// Keeps what a person switched about the results beside the commits.
+    pub fn switch_commit_status(&mut self, to: Switch) -> Result<(), String> {
+        self.change(|kept| {
+            kept.insert("commit_status".to_string(), json!(to.word()));
+        })?;
+        self.commit_status = Some(to);
         Ok(())
     }
 }
@@ -101,6 +198,7 @@ pub struct Loaded {
     pub repository: String,
     /// Something was approved for the repository, now or before.
     pub known: bool,
+    pub commit_status: CommitStatus,
     /// What a report says about the file, one line each.
     pub notes: Vec<String>,
 }
@@ -146,7 +244,8 @@ pub fn load_of(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&Run
         let lines: Vec<String> = rules.waiting.iter().map(Ask::to_string).collect();
         notes.push(format!("not approved, so it does nothing: {} (azci config approve)", lines.join("; ")));
     }
-    Ok(Loaded { file, rules, known: !approvals.lines.is_empty(), repository: approvals.repository, notes })
+    let commit_status = CommitStatus::of(approvals.commit_status, &rules);
+    Ok(Loaded { file, rules, known: !approvals.lines.is_empty(), commit_status, repository: approvals.repository, notes })
 }
 
 /// The sheet: what is new, what was approved.
@@ -192,6 +291,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     match words[..] {
         [] | ["show"] => {
             crate::say(&if loaded.file.is_some() { sheet(&loaded) } else { format!("{} has no azci.json", loaded.repository) });
+            match loaded.commit_status {
+                CommitStatus::Switched(switch) => crate::say(&switched_line(switch)),
+                CommitStatus::NotAsked | CommitStatus::Waits | CommitStatus::InFile => {}
+            }
             if !new.is_empty() {
                 crate::say(&format!("azci config approve {code}"));
             }
@@ -209,20 +312,25 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
 }
 
-/// Forgets every approval of the repository: its secrets go into a job again as they did before it had an azci.json.
+fn switched_line(switch: Switch) -> String {
+    format!("the results beside the commits are {} (switched in AzWorkspace)", switch.word())
+}
+
+/// Forgets every approval of the repository, and what was switched for it: its secrets go into a job again as they did before it had an azci.json.
 fn forget(store: &Path, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bool>) -> Result<u8, String> {
     let approvals = Approvals::of(store, root)?;
-    if approvals.lines.is_empty() {
+    let switched = approvals.commit_status.map(switched_line);
+    let list: Vec<String> = approvals.lines.iter().chain(&switched).map(|line| format!("  {line}")).collect();
+    if list.is_empty() {
         crate::say("nothing is approved");
         return Ok(0);
     }
-    let list: Vec<String> = approvals.lines.iter().map(|line| format!("  {line}")).collect();
     match confirm(&format!("approved for {}:\n{}\nForget all of it? Type yes:", approvals.repository, list.join("\n"))) {
         Some(true) => std::fs::remove_file(&approvals.file).map_err(|e| crate::fsio::io_error(&approvals.file, &e))?,
         Some(false) => return Err("nothing was changed".to_string()),
         None => return Err("nothing was changed: a person says yes at a terminal".to_string()),
     }
-    crate::say(&format!("forgotten: {}", approvals.lines.len()));
+    crate::say(&format!("forgotten: {}", list.len()));
     Ok(0)
 }
 

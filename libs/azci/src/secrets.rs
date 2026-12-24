@@ -4,6 +4,9 @@
 //! A job gets only the secrets it names with `--secret`, as environment variables. They go
 //! to it over stdin, never on a command line, and their values are replaced by `***` in
 //! its log. A node gets them from this machine over ssh, so it needs no key.
+//!
+//! Where azci reaches no keyring and there is no AzWorkspace, it keeps nothing. A run takes a secret that it names from the environment then
+//! ([`Given`]), for itself only.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -93,8 +96,9 @@ fn words(error: SecretsError) -> String {
             "there is no system keyring here, and AzCI keeps no keys in files"
         }
         SecretsError::NoKeyring => {
-            "this AzCI has no system keyring: manage the secrets in AzWorkspace (Runners, Stores). \
-             `azci run --secret NAME` gets them from there"
+            "azci reaches no keyring on this computer, so it keeps no secret. AzWorkspace does \
+             (Runners, Stores), and without it a run takes the secrets that it names from the \
+             environment"
         }
         SecretsError::KeyringDenied => {
             "the keyring did not hand over the key. A new build of AzCI has to be allowed once: \
@@ -207,6 +211,57 @@ fn print_value(value: &str) -> Result<(), String> {
     writeln!(io::stdout(), "{value}").map_err(|e| e.to_string())
 }
 
+/// The secrets that the caller put into the environment for this one run.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Given(Values);
+
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+impl Given {
+    /// Takes the secrets that this command names out of the environment of this process, where no keyring gives them: nothing that azci starts later,
+    /// for this run or for another job, finds them in its own. The first thing of a command, while there is one thread.
+    pub fn take(args: &[String]) -> Given {
+        let may_give = |source: &Source| match source.giver(HERE) {
+            Giver::Environment => true,
+            // whether a keyring runs on this Linux is known only when it is asked
+            Giver::Keyring => cfg!(target_os = "linux"),
+            Giver::AzWorkspace => false,
+        };
+        if named_in(args).next().is_none() || !with_source(|source| Ok(may_give(source))).unwrap_or(false) {
+            return Given::default();
+        }
+        Given::of(args, &mut |name| {
+            let value = std::env::var(name).ok();
+            std::env::remove_var(name);
+            value
+        })
+    }
+
+    fn of(args: &[String], take: &mut dyn FnMut(&str) -> Option<String>) -> Given {
+        let values = named_in(args).filter_map(|name| Some((name.clone(), Zeroizing::new(take(name).filter(|value| !value.is_empty())?)))).collect();
+        Given(values)
+    }
+}
+
+/// The names behind `--secret` in the words of a command: those of azci, not the ones of the command that a job runs.
+fn named_in(args: &[String]) -> impl Iterator<Item = &String> {
+    let own = args.iter().position(|word| word == "--").unwrap_or(args.len());
+    args[..own].windows(2).filter(|pair| pair[0] == "--secret" && check_name(&pair[1]).is_ok()).map(|pair| &pair[1])
+}
+
+/// The line that gives a secret to one run. The value is typed: it is in no list of commands, and only this azci gets it.
+fn line_for_one_run(name: &str) -> String {
+    if cfg!(windows) {
+        format!("set the variable {name} for one run, and name it: azci run --secret {name} -- 'COMMAND'")
+    } else {
+        format!("read -rs {name}; {name}=\"${name}\" azci run --secret {name} -- 'COMMAND'")
+    }
+}
+
 /// What a run asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -221,6 +276,8 @@ pub struct Wanted {
     /// The variables the run's tools read, each with its tool. The run gets those that the
     /// store of `--store` has. Without `--store` it gets none of them.
     pub read_by_tools: Vec<(String, String)>,
+    /// What the environment had of `names`. It counts only where there is no keyring.
+    pub given: Given,
 }
 
 impl Wanted {
@@ -244,6 +301,65 @@ impl Wanted {
             _ => self.store = Some(value),
         }
         Ok(true)
+    }
+
+    /// The secrets out of the environment: all that are named, or none.
+    fn from_environment(&self) -> Result<Values, String> {
+        if self.store.is_some() {
+            return Err(words(SecretsError::NoKeyring));
+        }
+        if self.names.len() > SECRETS_PER_JOB {
+            return Err(words(SecretsError::TooMany { max: SECRETS_PER_JOB }));
+        }
+        let mut values = Values::new();
+        for name in &self.names {
+            check_name(name).map_err(words)?;
+            let value = self.given.0.get(name).ok_or_else(|| {
+                format!("azci reaches no keyring on this computer, and the environment of this run has no {name}\nNext: {}", line_for_one_run(name))
+            })?;
+            values.insert(name.clone(), value.clone());
+        }
+        if !values.is_empty() {
+            eprintln!("secrets: this run gets {} from the environment", self.names.join(", "));
+        }
+        Ok(values)
+    }
+}
+
+/// Who gives a run its secrets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Giver {
+    Keyring,
+    AzWorkspace,
+    /// This computer keeps none: the caller has put them into the environment of the run.
+    Environment,
+}
+
+/// Why the stores of this computer gave nothing.
+#[derive(Debug)]
+enum NotRead {
+    NoKeyring,
+    Said(String),
+}
+
+impl NotRead {
+    fn text(self) -> String {
+        match self {
+            NotRead::NoKeyring => words(SecretsError::NoKeyring),
+            NotRead::Said(why) => why,
+        }
+    }
+}
+
+impl From<SecretsError> for NotRead {
+    fn from(error: SecretsError) -> NotRead {
+        if matches!(error, SecretsError::NoKeyring) { NotRead::NoKeyring } else { NotRead::Said(words(error)) }
+    }
+}
+
+impl From<String> for NotRead {
+    fn from(why: String) -> NotRead {
+        NotRead::Said(why)
     }
 }
 
@@ -269,10 +385,15 @@ pub struct Got {
 }
 
 impl Source<'_> {
-    /// Whether AzWorkspace hands out the secrets of a job on `runner`: always when this build has no keyring, and for every other
-    /// machine when this computer has a workspace.
-    fn is_azworkspace(&self, runner: &str) -> bool {
-        !self.has_keyring || (runner != HERE && crate::keeper::has_a_workspace(self.root))
+    /// Who gives out the secrets of a job on `runner`. A computer with a workspace has them from AzWorkspace: always when this build has no keyring, and
+    /// for every other machine.
+    fn giver(&self, runner: &str) -> Giver {
+        match self.has_keyring {
+            true if runner != HERE && crate::keeper::has_a_workspace(self.root) => Giver::AzWorkspace,
+            true => Giver::Keyring,
+            false if crate::keeper::gives_secrets(self.root) => Giver::AzWorkspace,
+            false => Giver::Environment,
+        }
     }
 
     /// The secrets of a job on `runner`. Every way to a job asks here, and nothing else of azci reads a value for one, so no way goes
@@ -281,10 +402,15 @@ impl Source<'_> {
     fn read(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
         let rule = (self.rule)(runner)?;
         wanted.names.iter().try_for_each(|name| rule.may_see(name))?;
-        let mut values = if self.is_azworkspace(runner) {
-            crate::keeper::ask(self.root, wanted, runner)?
-        } else {
-            for_job_in(self.root, (self.keyring)(), wanted, runner)?
+        let mut values = match self.giver(runner) {
+            Giver::AzWorkspace => crate::keeper::ask(self.root, wanted, runner)?,
+            Giver::Environment => wanted.from_environment()?,
+            Giver::Keyring => match from_stores(self.root, (self.keyring)(), wanted, runner) {
+                Ok(values) => values,
+                // a window on a Linux without a keyring
+                Err(NotRead::NoKeyring) if !crate::keeper::gives_secrets(self.root) => wanted.from_environment()?,
+                Err(why) => return Err(why.text()),
+            },
         };
         // what the tools read is named by nobody: the job goes without the ones that are kept from it
         values.retain(|name, _| rule.may_see(name).is_ok());
@@ -301,7 +427,7 @@ impl Source<'_> {
 
     /// [`Source::read`] after the check of who asks. AzWorkspace makes that check itself.
     fn read_checked(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
-        if !self.is_azworkspace(runner) {
+        if self.giver(runner) != Giver::AzWorkspace {
             person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
         }
         self.read(wanted, runner)
@@ -330,7 +456,7 @@ impl Source<'_> {
         if names_none(wanted) {
             return Ok((0..=machines.len()).map(|_| Ok(Got::default())).collect());
         }
-        if self.has_keyring {
+        if self.giver(HERE) != Giver::AzWorkspace {
             person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
         }
         let others = machines.iter().map(|machine| not_here(machine).and_then(|()| self.read_open(wanted, machine)));
@@ -467,6 +593,10 @@ pub fn for_job_in(
     wanted: &Wanted,
     runner: &str,
 ) -> Result<Values, String> {
+    from_stores(root, keyring, wanted, runner).map_err(NotRead::text)
+}
+
+fn from_stores(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, NotRead> {
     if wanted.names.is_empty() && wanted.store.is_none() {
         return Ok(Values::new());
     }
@@ -475,7 +605,7 @@ pub fn for_job_in(
         check_name(name).map_err(words)?;
     }
     if wanted.names.len() > SECRETS_PER_JOB {
-        return Err(words(SecretsError::TooMany { max: SECRETS_PER_JOB }));
+        return Err(NotRead::from(SecretsError::TooMany { max: SECRETS_PER_JOB }));
     }
     let secrets = open_in(root, keyring)?;
     let store = wanted.store.clone().unwrap_or_else(|| secrets.active());
@@ -490,8 +620,8 @@ pub fn for_job_in(
         let one = secrets
             .for_job(&store, std::slice::from_ref(name), &job)
             .map_err(|e| match e {
-                SecretsError::NotFound => format!("there is no secret {name} for this job"),
-                e => words(e),
+                SecretsError::NotFound => NotRead::Said(format!("there is no secret {name} for this job")),
+                e => NotRead::from(e),
             })?;
         values.extend(one);
     }
@@ -513,7 +643,7 @@ pub fn for_job_in(
                 read_by.insert(name, tool);
             }
             Err(SecretsError::NotFound) => {}
-            Err(e) => return Err(words(e)),
+            Err(e) => return Err(e.into()),
         }
     }
     if values.is_empty() {
@@ -843,9 +973,20 @@ fn one_secret<'a>(name: &'a str, rest: &[&str]) -> Result<(&'a str, Scope), Stri
     Ok((name, scope_of(rest)?.unwrap_or(Scope::Org)))
 }
 
+/// The answer to `azci secret set` where nothing can be kept: said before a value is typed.
+fn keeps_nothing(root: &Path, name: &str) -> String {
+    if crate::keeper::gives_secrets(root) {
+        return format!("azci reaches no keyring on this computer, so it keeps no secret: save {name} in AzWorkspace (Runners, Stores), and azci run --secret {name} gets it from there");
+    }
+    format!("azci reaches no keyring on this computer, so it keeps no secret. For one run, type:\n  {}", line_for_one_run(name))
+}
+
 fn set(name: &str, rest: &[&str]) -> Result<(), String> {
     let (name, scope) = one_secret(name, rest)?;
     let secrets = open(Dialogs::Allowed)?;
+    if matches!(secrets.keyring_status(), Err(SecretsError::NoKeyring)) {
+        return Err(keeps_nothing(&root()?, name));
+    }
     // said before anything is written
     let store = active(&secrets)?;
     let value = read_input(&format!("the value of {name}"))?;

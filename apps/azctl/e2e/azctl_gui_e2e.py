@@ -58,7 +58,7 @@ job ever spawns and only under the E2E - and checks that
        report, shows the configuration check and confirms its disks into burn-in; the disks'
        life (a burn-in's progress, SMART, "safe to remove: Slot 07, serial ZL2ABC07"), a Burn in
        refused without the typed serial, then planned, declined, and run after Confirm;
-    7e. Health: "Is everything OK?" runs `check` (only then), the verdict and its rows, the
+    7e. Health: "Health check" runs `check` (only then), the verdict and its rows, the
        placement groups, the suspect disks first (the compacting one "42 % - temporarily read
        via parity", the one with scrub findings), Compact planned and declined, Abort and Deep
        scrub at once, Repair now / Pause / Resume;
@@ -853,20 +853,20 @@ def servers(app, fake_log, out):
 
 def health(app, fake_log, out):
     """Step 7e, Health: the page fetches `repair status` and the SMART snapshots, never `check`
-    on its own; "Is everything OK?" runs `check` and shows the verdict with its rows. The
+    on its own; "Health check" runs `check` and shows the verdict with its rows. The
     placement groups, the suspect disks first (compacting, scrub findings), Compact is planned
     and Cancel runs nothing, Abort and Deep scrub run at once, and so do Repair now, Pause and
     Resume."""
     page(app, "health", "LOADED repair-status", "LOADED health-smart")
     if commands(fake_log, "check"):
         raise Failure("the Health page ran `check` before it was asked")
-    must_show(app, "Is everything OK?", "Data safety", "16,381 of 16,384 groups have all 6 pieces",
+    must_show(app, "Health check", "Data safety", "16,381 of 16,384 groups have all 6 pieces",
               "Being cleaned up: 42 %, its data is read from the other disks meanwhile",
               "2 bad pieces found, 3 groups being rebuilt onto it",
               "Repairs and data moves", "degraded")
     app.click(selector=P + "health-run")
     app.until("check", lambda: commands(fake_log, "check"))
-    must_show(app, "Working, with something to watch", "3 placement groups at 5 of 6",
+    must_show(app, "Working, with warnings", "3 placement groups at 5 of 6",
               "The off-site copy reports nothing", "Chunks checked", "Map version")
     app.screenshot(os.path.join(out, "16k-health.png"))
     window = next_plan_window(app, "disk compact",
@@ -961,7 +961,7 @@ def fake_body(args, logs, out):
         app.click(selector=P + "net-run")
         app.until("the network check", lambda: count(app, "FINDINGS net", "network") > 0)
         app.frame(2)
-        must_show(app, "some checks need your attention", "connection refused")
+        must_show(app, "problems found", "connection refused")
         app.screenshot(os.path.join(out, "06-network.png"))
         page(app, "selftest")
         app.click(selector=P + "selftest-run")

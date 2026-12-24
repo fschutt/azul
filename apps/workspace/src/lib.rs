@@ -100,6 +100,7 @@ mod ws_fleet;
 mod ws_fleet_real;
 mod ws_fleet_ui;
 mod ws_flow;
+mod ws_foot;
 mod ws_frame;
 mod ws_group_sheets;
 mod ws_access;
@@ -111,6 +112,8 @@ mod ws_groups;
 mod ws_groups_file;
 mod ws_groups_ui;
 mod ws_guide;
+mod ws_half;
+mod ws_invite;
 mod ws_graphs;
 mod ws_host;
 mod ws_host_connect;
@@ -148,7 +151,9 @@ mod ws_mail_sending;
 mod ws_mail_work;
 mod ws_mesh;
 mod ws_mesh_ui;
+mod ws_alert_words;
 mod ws_monitor;
+mod ws_rule_editor;
 mod ws_monitor_sources;
 mod ws_monitor_scenes;
 mod ws_move_dns;
@@ -194,6 +199,7 @@ mod ws_pages;
 mod ws_pages_ui;
 mod ws_people;
 mod ws_picker;
+mod ws_plain;
 mod ws_port25;
 mod ws_programs;
 mod ws_question;
@@ -234,7 +240,7 @@ mod ws_upgrade_fakes;
 mod ws_upgrade_sheets;
 mod ws_versions;
 mod ws_waiting;
-mod ws_who;
+mod ws_want;
 mod ws_zone;
 mod ws_zone_ui;
 mod ws_vm_fakes;
@@ -304,7 +310,8 @@ pub const ABOUT: AboutInfo = AboutInfo {
 };
 
 /// The keys the manager answers.
-pub const SHORTCUTS: [Shortcut; 3] = [
+pub const SHORTCUTS: [Shortcut; 4] = [
+    Shortcut::new("azworkspace-shortcuts", "Mod+,", "kit-shortcut-settings"),
     Shortcut::new("azworkspace-shortcuts", "F1", "azworkspace-shortcut-about"),
     Shortcut::new("azworkspace-shortcuts", "F5", "azworkspace-shortcut-check"),
     Shortcut::new("azworkspace-shortcuts", "Escape", "azworkspace-shortcut-escape"),
@@ -328,7 +335,7 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     let updates = |view| (Section::Updates, ws_monitor::tab_of(Section::Updates, view).unwrap_or(0));
     match name {
         Some("apps" | "updates") => updates(View::Apps),
-        Some("channel") => updates(View::Channel),
+        Some("channel") => ws_nav::place_of(View::Channel).unwrap_or((Section::Settings, 0)),
         Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
@@ -354,7 +361,7 @@ fn take_wish(m: &mut Manager, wish: Wish) {
         Wish::Window => begin(m, None, false),
         Wish::Screen(name) => begin(m, Some(&name), false),
         Wish::Update(_) => begin(m, None, true),
-        Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) => {
+        Wish::Deploy(_) | Wish::RollOut(_) | Wish::Jobs(_) | Wish::Join(_) => {
             begin(m, None, false);
             ws_waiting::add(&mut m.ws, wish);
         }
@@ -372,6 +379,21 @@ fn on_wish(app: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update {
         None => return Update::DoNothing,
     }
     let _update = ws_waiting::go_on(app, info, ws_waiting::When::Asked); // drop: the line of what waits is drawn too
+    Update::RefreshDom
+}
+
+/// A link was opened for this app (`azlin://join/...`), also the one that started it: it waits like every order until nothing is open that would be
+/// lost, and then its page says what it is. Nobody joins by a click on a link.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(link) = wish::join_link(&azul_appkit::arrive::opened(&info).links) else {
+        eprintln!("[azworkspace] not opened: no link of an invitation");
+        return Update::DoNothing;
+    };
+    match data.downcast_mut::<Manager>() {
+        Some(mut m) => ws_waiting::add(&mut m.ws, Wish::Join(link)),
+        None => return Update::DoNothing,
+    }
+    let _update = ws_waiting::go_on(&mut data, &mut info, ws_waiting::When::Asked); // drop: the line of what waits is drawn too
     Update::RefreshDom
 }
 
@@ -399,7 +421,7 @@ pub(crate) fn place_name(m: &Manager) -> &'static str {
         return "wizard";
     }
     match (m.ws.section, m.ws.view()) {
-        (ws_nav::Section::Updates, ws_nav::View::Channel) => "channel",
+        (ws_nav::Section::Settings, ws_nav::View::Channel) => "channel",
         (ws_nav::Section::Settings, ws_nav::View::General) => "settings",
         (ws_nav::Section::Updates, ws_nav::View::Apps) => "apps",
         _ => "workspace",
@@ -950,8 +972,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let kit_ref = m.kit.clone();
     let place = place_name(&m);
     let holder = m.holder.take();
+    m.ws.can_share = azul_appkit::handover::can_share(&info);
     drop(m);
     kit::on_window_created(&kit_ref, &mut info);
+    info.set_open_handler(app.clone(), on_open);
     at_login::offer(&kit_ref, &mut info, LOGIN_ITEM);
     if let Some(holder) = holder {
         one_program::watch_wishes(holder, &mut info, app.clone(), on_wish);

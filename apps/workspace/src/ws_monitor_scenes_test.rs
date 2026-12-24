@@ -44,6 +44,7 @@ fn each_scene_opens_the_tab_it_is_named_for() {
         ("monitor-mail", Section::Overview, View::Graphs),
         ("monitor-domains", Section::Overview, View::Graphs),
         ("monitor-alerts", Section::Overview, View::Alerts),
+        ("monitor-server-down", Section::Overview, View::Alerts),
         ("monitor-editor", Section::Overview, View::Graphs),
         ("monitor-export", Section::Overview, View::Graphs),
         ("monitor-arrange", Section::Overview, View::Graphs),
@@ -82,6 +83,7 @@ fn the_state_op_tells_what_the_monitor_holds() {
     let monitor = &state["monitor"];
     assert_eq!(monitor["dashboard"], "overview");
     assert_eq!(monitor["firing"], 2);
+    assert_eq!((&monitor["incidents"], &monitor["pane"]), (&serde_json::json!(2), &serde_json::json!("active")));
     assert!(monitor["series"].as_u64().unwrap_or(0) > 30);
     assert!(monitor["panels"].as_u64().unwrap_or(0) >= 6);
     assert_eq!(monitor["editor"], false);

@@ -258,7 +258,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Clipboard"
+        "text": "Margins"
       },
       {
         "op": "assert_response",

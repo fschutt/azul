@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use azworkspace_core::{
     access::{fake::FakeSystems, Place, Ref, RefKind},
-    admin_model::{Mailbox, Role, Workspace},
+    admin_model::{Mailbox, Person, Role, Workspace},
     groups::{day_of, GroupKind},
     groups_ops::sample_with_groups,
     groups_settings::{GroupsDoc, GroupsFile, GROUPS_FMT},
@@ -60,9 +60,9 @@ pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
 }
 
-/// The address of a person of the sample, from the part before the `@`.
-fn address(ws: &Ws, local: &str) -> String {
-    ws.workspace.people.iter().find(|p| p.local_part == local).map(azworkspace_core::admin_model::Person::address).unwrap_or_default()
+/// The id of a person of the sample, from the part before the `@`.
+fn person(ws: &Ws, local: &str) -> String {
+    ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local)).map(|p| p.id.clone()).unwrap_or_default()
 }
 
 /// The id of the group with this name.
@@ -103,11 +103,11 @@ pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
         world.place(&place);
         match &place {
             Place::Mail { .. } => {
-                for person in &ws.workspace.people {
-                    let who = person.address();
+                // a mail server knows nobody but by the address
+                for who in ws.workspace.people.iter().filter_map(Person::address) {
                     world.door(&place, Ref::new(RefKind::Mailbox, who.as_str(), "first"), Some(&who), "password");
                 }
-                let clara = address(ws, "clara");
+                let clara = ws.workspace.person(&person(ws, "clara")).and_then(Person::address).unwrap_or_default();
                 world.door(&place, Ref::new(RefKind::AppPassword, "c/2", format!("Scanner ({clara})")), Some(&clara), "app password");
             }
             Place::Shell { .. } => {
@@ -119,7 +119,7 @@ pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
             Place::DeployKeys { .. } if !asked => {
                 asked = true;
                 for item in bens_keys() {
-                    world.door(&place, item, Some(&address(ws, "ben")), "a deploy key");
+                    world.door(&place, item, Some(&person(ws, "ben")), "a deploy key");
                 }
             }
             _ => {}
@@ -130,11 +130,13 @@ pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
 
 /// Gives the sample its systems, and Ben what an admin has.
 fn access(ws: &mut Ws) {
-    let ben = address(ws, "ben");
+    let ben = person(ws, "ben");
     let _ = ws.workspace.set_role(&ben, Role::Admin);
     for person in &mut ws.workspace.people {
-        person.mailbox = Mailbox::Yes;
-        if person.address() == ben {
+        if let Some(mail) = &mut person.mail {
+            mail.mailbox = Mailbox::Yes;
+        }
+        if person.id == ben {
             person.account = Some("ac-ben".to_string());
         }
     }
@@ -198,15 +200,15 @@ fn act_now(ws: &mut Ws, act: Act) {
 }
 
 /// Opens the sheet of a removal with the answers of every place in it.
-fn ask_removal(ws: &mut Ws, address: &str) {
-    act_now(ws, Act::People(PeopleAct::Sheet(GroupSheet::Offboard { address: address.to_string() })));
-    let anna = self::address(ws, "anna");
+fn ask_removal(ws: &mut Ws, who: &str) {
+    act_now(ws, Act::People(PeopleAct::Sheet(GroupSheet::Offboard { person: who.to_string() })));
+    let anna = person(ws, "anna");
     act_now(ws, Act::Access(AccessAct::Successor(anna)));
 }
 
 /// A person leaves while the last server is off.
 fn leave(ws: &mut Ws, local: &str) {
-    let who = address(ws, local);
+    let who = person(ws, local);
     ask_removal(ws, &who);
     let last = crate::ws_access::all_places(ws).into_iter().rfind(|p| matches!(p, Place::Shell { .. }));
     if let (Some(place), Some(world)) = (last, &ws.access_ui.stand_in) {
@@ -224,16 +226,16 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
     match name {
         "people" => {
             start(ws, 0);
-            ws.groups_ui.person = Some(address(ws, "ben"));
+            ws.groups_ui.person = Some(person(ws, "ben"));
         }
         "people-role-ask" => {
             start(ws, 0);
-            let ben = address(ws, "ben");
+            let ben = person(ws, "ben");
             ws.groups_ui.person = Some(ben.clone());
             if ws.phone {
-                ws.sheet = Sheet::Groups(GroupSheet::Person { address: ben });
+                ws.sheet = Sheet::Groups(GroupSheet::Person { person: ben });
             }
-            let ask = PeopleAct::AskRole { person: address(ws, "ben"), role: Role::Admin };
+            let ask = PeopleAct::AskRole { person: person(ws, "ben"), role: Role::Admin };
             press(ws, Act::People(ask));
         }
         "people-empty" => {
@@ -258,7 +260,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "groups-limited" => {
             // a member of the workspace who is admin of one project: on the team above, every button is off
             start(ws, 1);
-            ws.groups_ui.actor = Some(address(ws, "clara"));
+            ws.groups_ui.actor = Some(person(ws, "clara"));
             let docs = group(ws, "Docs team");
             show_group(ws, docs);
         }
@@ -278,7 +280,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "groups-guests-limited" => {
             // a member of the workspace: the switch is there and off, and one line says why
             start(ws, 1);
-            ws.groups_ui.actor = Some(address(ws, "clara"));
+            ws.groups_ui.actor = Some(person(ws, "clara"));
             let docs = group(ws, "Docs team");
             show_group(ws, docs);
         }
@@ -312,9 +314,9 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "person-detail" => {
             start(ws, 0);
-            let ben = address(ws, "ben");
+            let ben = person(ws, "ben");
             ws.groups_ui.person = Some(ben.clone());
-            ws.sheet = Sheet::Groups(GroupSheet::Person { address: ben });
+            ws.sheet = Sheet::Groups(GroupSheet::Person { person: ben });
         }
         "sheet-group-add" => {
             start(ws, 1);
@@ -322,7 +324,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.groups_ui.group = Some(docs.clone());
             open(ws, GroupSheet::Add { group: docs });
             ws.drafts.group_query = "dora".to_string();
-            let dora = address(ws, "dora");
+            let dora = person(ws, "dora");
             press(ws, Act::People(PeopleAct::PickPerson(dora)));
         }
         "sheet-group-new" => {
@@ -355,7 +357,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-offboard" => {
             start(ws, 0);
             access(ws);
-            let ben = address(ws, "ben");
+            let ben = person(ws, "ben");
             ws.groups_ui.person = Some(ben.clone());
             ask_removal(ws, &ben);
         }
@@ -374,22 +376,22 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             if let Some((place, item)) = crate::ws_access::unassigned(ws).into_iter().next() {
                 press(ws, Act::Access(AccessAct::AskOwner { place, item }));
             }
-            let clara = address(ws, "clara");
+            let clara = person(ws, "clara");
             press(ws, Act::Access(AccessAct::PickOwner(clara)));
         }
         "sheet-access-lost" => {
             start(ws, 0);
             access(ws);
-            let ben = address(ws, "ben");
+            let ben = person(ws, "ben");
             ws.groups_ui.person = Some(ben.clone());
             act_now(ws, Act::Access(AccessAct::Look));
-            open(ws, GroupSheet::Lost { address: ben, device: "Laptop".to_string() });
+            open(ws, GroupSheet::Lost { person: ben, device: "Laptop".to_string() });
         }
         "sheet-access-change" => {
             start(ws, 0);
             access(ws);
             act_now(ws, Act::Access(AccessAct::Look));
-            let ben = address(ws, "ben");
+            let ben = person(ws, "ben");
             ws.groups_ui.person = Some(ben.clone());
             press(ws, Act::People(PeopleAct::AskRole { person: ben, role: Role::Member }));
             press(ws, Act::People(PeopleAct::ConfirmRole));

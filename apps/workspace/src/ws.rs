@@ -31,6 +31,7 @@ use azworkspace_core::{
     upgrade::{ReleaseCache, RefreshState, ServerFacts},
     words::Words,
     zone_net::{MicroNet, ZoneNet},
+    wants::{Want, Wants},
 };
 
 use crate::{
@@ -335,6 +336,9 @@ pub(crate) enum Field {
     TeamFolder,
     /// The code of somebody else's workspace. In memory only.
     TeamCode,
+    /// The name of the person who is invited, and the one of whoever invites and stands in no list yet.
+    InviteName,
+    OwnName,
     /// The folder or the file of a copy of the workspace.
     RecoveryPath,
     /// A text of the form of a new site.
@@ -381,6 +385,8 @@ pub(crate) enum Field {
     Zone(crate::ws_zone::ZoneField),
     /// A text of the requests (the folder, the name of the admin, the reason of a refusal).
     Requests(crate::ws_requests::RequestField),
+    /// A text of the form of an alert rule.
+    Rule(crate::ws_rule_editor::RuleField),
 }
 
 /// The drafts, one per field.
@@ -407,6 +413,8 @@ pub(crate) struct Drafts {
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
     pub(crate) team_code: String,
+    pub(crate) invite_name: String,
+    pub(crate) own_name: String,
     /// The folder a copy of the workspace goes to, or the file one comes from.
     pub(crate) recovery_path: String,
     pub(crate) person_local: String,
@@ -452,6 +460,8 @@ impl Drafts {
             Field::AccountName => &self.account_name,
             Field::TeamFolder => &self.team_folder,
             Field::TeamCode => &self.team_code,
+            Field::InviteName => &self.invite_name,
+            Field::OwnName => &self.own_name,
             Field::RecoveryPath => &self.recovery_path,
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
@@ -466,8 +476,8 @@ impl Drafts {
             Field::Deploy(_) | Field::SiteKeys(_) => "",
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
             Field::PageConnect(_) | Field::Zone(_) => "",
-            // the texts of the requests are kept by their screen (`Ws::draft`)
-            Field::Requests(_) => "",
+            // the texts of the requests and of a rule are kept by their screens (`Ws::draft`)
+            Field::Requests(_) | Field::Rule(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
@@ -501,6 +511,8 @@ impl Drafts {
             Field::AccountName => &mut self.account_name,
             Field::TeamFolder => &mut self.team_folder,
             Field::TeamCode => &mut self.team_code,
+            Field::InviteName => &mut self.invite_name,
+            Field::OwnName => &mut self.own_name,
             Field::RecoveryPath => &mut self.recovery_path,
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
@@ -527,8 +539,8 @@ impl Drafts {
             Field::Deploy(_) | Field::SiteKeys(_) => return,
             // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
             Field::PageConnect(_) | Field::Zone(_) => return,
-            // the texts of the requests are kept by their screen (`Ws::keep_draft`)
-            Field::Requests(_) => return,
+            // the texts of the requests and of a rule are kept by their screens (`Ws::keep_draft`)
+            Field::Requests(_) | Field::Rule(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
@@ -692,6 +704,8 @@ pub(crate) enum Sheet {
     Zone(crate::ws_zone::ZoneSheet),
     /// "What this page asks for": the request that is open.
     Requests(crate::ws_requests::RequestSheet),
+    /// The form of an alert rule.
+    Rule,
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -742,9 +756,9 @@ pub(crate) fn sample_maker(workspace: &mut Workspace) {
 }
 
 /// The samples and the pictures show every area. A scene of a first start puts the question back.
-pub(crate) fn sample_who(workspace: &mut Workspace) {
-    if workspace.who.is_open() {
-        workspace.who = azworkspace_core::who::Who::Experienced;
+pub(crate) fn sample_wants(workspace: &mut Workspace) {
+    if workspace.wants.is_open() {
+        workspace.wants = Wants::of(&[Want::Everything]);
     }
 }
 
@@ -865,10 +879,21 @@ pub(crate) struct Ws {
     pub(crate) key_work: crate::ws_servers::KeyWork,
     /// "Advanced" of that key.
     pub(crate) key_more: crate::ws_servers::KeyMore,
+    /// The parts of the pages that are open ("Show details").
+    pub(crate) unfolded: std::collections::BTreeSet<crate::ws_look::Part>,
     /// Which areas the sidebar lists.
     pub(crate) listed: crate::ws_shown::Listed,
+    /// What is ticked in the question of a new account, until "Next" is pressed.
+    pub(crate) wanting: Wants,
     /// The flows that were begun, and the one in the content area.
     pub(crate) flows: crate::ws_flow::Flows,
+    /// The way to something that a half done thing needs.
+    pub(crate) errand: Option<crate::ws_half::Errand>,
+    /// "Add person" and "Join team", as long as each is begun.
+    pub(crate) invite: crate::ws_invite::InviteUi,
+    pub(crate) join: crate::ws_invite::JoinUi,
+    /// Whether the system has a share sheet for this window.
+    pub(crate) can_share: bool,
     pub(crate) onboard: crate::ws_onboard::Transient,
     /// What the people sections have open and what their forms hold.
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
@@ -975,6 +1000,7 @@ impl Ws {
             Sheet::Recovery => crate::ws_recovery::closed(self),
             Sheet::ForgetAccount => crate::ws_accounts::closed(self),
             Sheet::Team(_) => crate::ws_team::closed(self),
+            Sheet::Rule => self.monitor.alerts.editor = None,
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
@@ -1021,6 +1047,7 @@ impl Ws {
         }
         self.saving = true;
         self.save_again = false;
+        crate::ws_half::settle(self);
         self.keep_typed_server();
         let team = match (&self.team.file, self.team.on_disk) {
             (Some(file), _) => TeamSave::Write(Box::new(file.clone())),
@@ -1176,7 +1203,7 @@ impl Ws {
     /// made by [`Ws::open`], which asks for the sign-in.
     pub(crate) fn with(dir: PathBuf, mut workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
         sample_maker(&mut workspace);
-        sample_who(&mut workspace);
+        sample_wants(&mut workspace);
         Ws::on(dir, workspace, limits, services, unreadable)
     }
 
@@ -1191,8 +1218,14 @@ impl Ws {
             onboarding_open: false,
             key_work: crate::ws_servers::KeyWork::default(),
             key_more: crate::ws_servers::KeyMore::default(),
+            unfolded: std::collections::BTreeSet::new(),
             listed: crate::ws_shown::Listed::default(),
+            wanting: Wants::default(),
             flows: crate::ws_flow::Flows::default(),
+            errand: None,
+            invite: crate::ws_invite::InviteUi::default(),
+            join: crate::ws_invite::JoinUi::default(),
+            can_share: false,
             workspace,
             limits,
             services,
@@ -1292,13 +1325,17 @@ impl Ws {
         views[self.tab.min(views.len() - 1)]
     }
 
-    /// One step back on a phone: the open server or the open workflow closes, then the overview shows. False on the overview: the phone leaves the app. An
-    /// open drawer closes itself (`AppFrame`).
+    /// One step back on a phone: the open server or the open workflow closes, the way to a missing thing ends where it began, then the overview
+    /// shows. False on the overview: the phone leaves the app. An open drawer closes itself (`AppFrame`).
     pub(crate) fn step_back(&mut self) -> bool {
         if self.phone && self.sidebar == azul::widgets::SidebarState::Expanded {
             return false;
         }
         if self.view() == View::Servers && self.server_open.take().is_some() {
+            return true;
+        }
+        if self.errand.is_some() {
+            crate::ws_half::back(self);
             return true;
         }
         if self.phone && self.view() == View::CiJobs && self.ci_ui.flow.take().is_some() {
@@ -1333,6 +1370,8 @@ impl Ws {
         self.flows.hide();
         // the next person is somebody else again until it is said
         self.drafts.whose = None;
+        // whoever goes somewhere else is no longer on the way for something
+        self.errand = None;
     }
 
     /// Opens `section` at `view`; at its first one while it does not have that one.
@@ -1372,14 +1411,21 @@ impl Ws {
         self.services.for_key(self.workspace.server(server).and_then(|s| s.key.as_ref()))
     }
 
-    /// The lines to look at now.
+    /// The lines to look at now, the worst first: what is wrong by the rules and what the looks found, each thing once.
     pub(crate) fn lines(&self) -> Vec<Line> {
+        let mut lines = crate::ws_monitor::with_alerts(self, self.found_lines());
+        lines.sort_by_key(|line| std::cmp::Reverse(line.rank()));
+        lines
+    }
+
+    /// The lines of the looks alone, also what an alert says too or what is silenced.
+    pub(crate) fn found_lines(&self) -> Vec<Line> {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        lines.extend(self.recovery_line());
         lines.extend(crate::ws_versions::lines(self));
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_host_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));
-        lines.extend(crate::ws_monitor::lines(self));
         lines.extend(crate::ws_buy::lines(self));
         lines.extend(crate::ws_host_deploy::lines(self));
         lines.extend(crate::ws_host_mesh::lines(self));

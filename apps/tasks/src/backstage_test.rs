@@ -25,10 +25,10 @@ fn state() -> (Tasks, TempDir) {
 }
 
 #[test]
-fn the_settings_have_four_categories_and_three_week_starts() {
+fn the_settings_have_three_categories_and_three_week_starts() {
     assert_eq!(
         CATEGORIES,
-        ["aztasks-settings-general", "aztasks-settings-reminders", "aztasks-group-appearance", "aztasks-settings-data"]
+        ["aztasks-settings-general", "aztasks-settings-reminders", "aztasks-settings-data"]
     );
     assert_eq!(WEEK_STARTS[0].0, Weekday::Mon);
     assert_eq!(Page::ALL.len(), 3);
@@ -47,7 +47,7 @@ fn a_desktop_lists_settings_shortcuts_and_about_in_order() {
     let _words = crate::l10n::in_english();
     let (s, _dir) = state();
     let mut all = Vec::new();
-    texts(&backstage(&s, &RefAny::new(()), Page::About, "flat", false), &mut all);
+    texts(&backstage(&s, &RefAny::new(()), Page::About), &mut all);
     let mut at = 0;
     for name in ["Settings", "Keyboard shortcuts", "About"] {
         let found = all[at..].iter().position(|t| t == name).unwrap_or_else(|| panic!("{name} missing or out of order: {all:?}"));

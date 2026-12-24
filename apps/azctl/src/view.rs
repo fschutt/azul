@@ -86,7 +86,7 @@ fn fetched_words(s: &AzCtl, key: Option<&str>) -> Option<String> {
 }
 
 /// "checked 15:00:03 UTC": when the result of the check in slot `key` arrived. A check the
-/// operator starts (Is everything OK?, the network checks, the speed and self-test) is never
+/// operator starts (the health check, the network checks, the speed and self-test) is never
 /// fetched by a refresh, so the page header's time says nothing about it: a green verdict from
 /// the morning stood under a header that read "3 s ago" (A1-7). None before any result came.
 #[must_use]

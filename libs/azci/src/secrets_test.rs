@@ -59,7 +59,7 @@ fn the_options_of_a_run() {
             repository: Some("azul".to_string()),
             environment: Some("prod".to_string()),
             store: Some("work".to_string()),
-            read_by_tools: Vec::new(),
+            ..Wanted::default()
         }
     );
     let nothing: [String; 0] = [];
@@ -76,6 +76,36 @@ fn a_job_that_names_no_secret_gets_none() {
         ..Wanted::default()
     };
     assert_eq!(for_here(&wanted), Ok(Values::new()));
+}
+
+#[test]
+fn only_the_secrets_that_azci_is_asked_for_leave_the_environment_and_no_text_shows_their_values() {
+    let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+    let mut asked = Vec::new();
+    let mut take = |name: &str| {
+        asked.push(name.to_string());
+        (name != "GONE").then(|| if name == "EMPTY" { String::new() } else { format!("value of {name}") })
+    };
+    let given = Given::of(&words("run --secret A --repo me/ci --secret EMPTY --secret GONE --secret not-a-name --secret B -- tool --secret C"), &mut take);
+    assert_eq!(asked, ["A", "EMPTY", "GONE", "B"], "the words behind -- are the command of the job");
+    assert_eq!(given.0, values(&[("A", "value of A"), ("B", "value of B")]));
+    assert_eq!(format!("{:?}", Wanted { given, ..Wanted::default() }.given), r#"{"A", "B"}"#);
+    assert_eq!(Given::of(&words("run --secret"), &mut |_| panic!("no name")), Given::default());
+}
+
+#[test]
+fn where_nothing_can_be_kept_the_answer_has_the_line_to_type() {
+    let place = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests");
+    let home = crate::scratch::Scratch::new(place.join(format!("keeps-nothing-{}-{}", std::process::id(), crate::clock::now_ns())));
+    let root = home.join("ci");
+    fs::create_dir_all(&root).unwrap();
+    let said = keeps_nothing(&root, "GH_TOKEN");
+    if cfg!(unix) {
+        assert!(said.ends_with("\n  read -rs GH_TOKEN; GH_TOKEN=\"$GH_TOKEN\" azci run --secret GH_TOKEN -- 'COMMAND'"), "{said}");
+    }
+    assert!(!said.contains("AzWorkspace"), "there is none here: {said}");
+    fs::write(home.join(crate::keeper::WORKSPACE_FILES[0]), "{}").unwrap();
+    assert!(keeps_nothing(&root, "GH_TOKEN").contains("save GH_TOKEN in AzWorkspace"));
 }
 
 #[test]
@@ -262,7 +292,7 @@ fn no_way_to_a_job_goes_past_the_list() {
 mod the_list {
     use std::{cell::Cell, os::unix::fs::PermissionsExt, sync::Arc};
 
-    use azlin_secrets::{MemoryKeyring, LOCAL_STORE};
+    use azlin_secrets::{KeyringError, MemoryKeyring, LOCAL_STORE};
 
     use super::*;
     use crate::{keeper, rights::Applied, scratch::Scratch};
@@ -343,13 +373,59 @@ mod the_list {
     }
 
     #[test]
-    fn without_a_list_the_window_reads_its_own_keyring_and_the_other_build_has_nobody_to_ask() {
+    fn without_a_list_the_window_reads_its_own_keyring_and_the_other_build_the_environment_of_the_run() {
         if an_agent_runs_this() {
             return;
         }
         let world = World::new("none");
-        assert_eq!(world.ask(true, |s| s.for_machine(&token(), "box")).unwrap()["GH_TOKEN"].as_str(), VALUE);
-        assert!(world.ask(false, |s| s.for_machine(&token(), "box")).unwrap_err().contains("AzWorkspace"));
+        let given = || Wanted { given: Given(values(&[("GH_TOKEN", "typed for this run")])), ..token() };
+        for wanted in [token(), given()] {
+            assert_eq!(world.ask(true, |s| s.for_machine(&wanted, "box")).unwrap()["GH_TOKEN"].as_str(), VALUE, "a keyring goes before the environment");
+        }
+        let why = world.ask(false, |s| s.for_machine(&token(), "box")).unwrap_err();
+        assert!(is_named(&why) && why.contains("--secret GH_TOKEN"), "{why}");
+        assert_eq!(world.ask(false, |s| s.for_machine(&given(), "box")).unwrap(), values(&[("GH_TOKEN", "typed for this run")]));
+        let run = world.ask(false, |s| s.for_run(&given(), &["box".to_string()])).unwrap();
+        assert!(run.iter().all(|got| got.as_ref().is_ok_and(|got| got.values.len() == 1)), "{}", run.len());
+        // all of them, or none; and no store is opened
+        let two = Wanted { names: vec!["GH_TOKEN".to_string(), "OTHER".to_string()], ..given() };
+        assert!(world.ask(false, |s| s.for_here(&two)).unwrap_err().contains("OTHER"));
+        assert!(world.ask(false, |s| s.for_here(&Wanted { store: Some("team".to_string()), ..given() })).is_err());
+        // the settings of the machine count here too
+        let kept = settings(&[("box", &["OTHER"])]);
+        assert!(world.ask_by(false, &kept, |s| s.for_machine(&given(), "box")).is_err());
+    }
+
+    /// A Linux on which no keyring runs.
+    struct NoneRuns;
+
+    impl Keyring for NoneRuns {
+        fn put(&self, _: &str, _: &[u8]) -> Result<(), KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+
+        fn get(&self, _: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+
+        fn remove(&self, _: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+    }
+
+    #[test]
+    fn a_window_whose_system_has_no_keyring_takes_the_environment_of_the_run_and_a_workspace_goes_before_it() {
+        if an_agent_runs_this() {
+            return;
+        }
+        let world = World::new("none-runs");
+        let root = world.root();
+        let source = Source { root: &root, has_keyring: true, keyring: &|| -> Box<dyn Keyring> { Box::new(NoneRuns) }, rule: &|_| Ok(Standing::NoNetwork) };
+        let given = Wanted { given: Given(values(&[("GH_TOKEN", "typed for this run")])), ..token() };
+        assert_eq!(source.for_here(&given).unwrap()["GH_TOKEN"].as_str(), "typed for this run");
+        assert!(is_named(&source.for_here(&token()).unwrap_err()));
+        fs::write(world.home.join(keeper::WORKSPACE_FILES[0]), "{}").unwrap();
+        assert!(source.for_here(&given).is_err());
     }
 
     #[test]

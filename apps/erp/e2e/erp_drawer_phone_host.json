@@ -1,7 +1,7 @@
 [
   {
     "name": "azerp_the_drawer_pushes_the_view_aside_and_a_choice_closes_it_phone_host",
-    "description": "AzERP with the phone's layout: the toggle at the foot of the rail opens the sidebar as a drawer that PUSHES the whole view aside (the tab row with it), it lists the module's pages with their counts; choosing a page shows it and closes the drawer. Pictures: 1 the rail, 2 the drawer open, 3 the page chosen (Categories).",
+    "description": "AzERP with the phone's layout: the Menu button of the bar at the foot opens the sidebar as a drawer that PUSHES the whole view aside (the tab row with it), it lists the module's pages with their counts; choosing a page shows it and closes the drawer. Pictures: 1 the bar, 2 the drawer open, 3 the page chosen (Categories).",
     "only_on": [
       "linux",
       "macos",

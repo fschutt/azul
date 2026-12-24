@@ -334,6 +334,8 @@ mod recovery;
 /// Trusted contacts: the owner's shares, a contact's side, the recovery with two shares.
 #[cfg(feature = "encryption")]
 mod recovery_contacts;
+/// What can be done with one thing of a page or a dialog, as a list of commands.
+mod drive_commands;
 /// The window's one dialog: what opens, waits and closes it.
 mod popup_slot;
 #[cfg(all(test, feature = "encryption"))]
@@ -1497,6 +1499,8 @@ pub(crate) struct DriveState {
     /// The window's one dialog and the dialogs waiting for it (a new drive's recovery sheet
     /// made while another dialog was open waits there too).
     pub(crate) popup: popup_slot::PopupSlot,
+    /// The list of commands a phone's sheet is open for.
+    pub(crate) opened: Option<azul_appkit::commands::Opened<drive_commands::Act>>,
     pub popups_opened: u64,
     pub keyring_waiting: Option<KeyringOp>,
     pub keyring_queue: VecDeque<(KeyringOp, KeyringCall)>,
@@ -4408,12 +4412,15 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         let (title, panel) = ui_dialogs::popup_parts(popup, s, &app);
         if s.inline_dialogs {
             body.add_child(ui_dialogs::inline_sheet(title, panel, s.phone));
+            if let Some(sheet) = drive_commands::sheet(s, &app) {
+                body.add_child(sheet);
+            }
         } else {
             let (closed_by, close_box) = ui_dialogs::window_close(popup);
             // Its fixed id keeps its window while it turns into another (a busy setup into its
             // recovery sheet), whatever else this rebuild changed above it.
             body.add_child(
-                Dialog::create(panel)
+                Dialog::create(drive_commands::with_sheet(panel, s, &app))
                     .with_title(AzString::from(title))
                     .with_open(true)
                     .with_modal(true)
@@ -4424,6 +4431,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .with_id(ids::POPUP),
             );
         }
+    } else if let Some(sheet) = drive_commands::sheet(s, &app) {
+        body.add_child(sheet);
     }
     body
 }
@@ -4713,6 +4722,7 @@ impl DriveState {
             toasts: Notices::default(),
             picker,
             popup: popup_slot::PopupSlot::default(),
+            opened: None,
             popups_opened: 0,
             keyring_waiting: None,
             keyring_queue: VecDeque::new(),

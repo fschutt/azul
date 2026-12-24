@@ -305,7 +305,7 @@
    "android",
    "ios"
   ],
-  "description": "AzShow on a phone, as the device is: the rail holds the view switch and the notes toggle (not the band's new slide, next layout, show and undo), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and its state is its description. Two pictures.",
+  "description": "AzShow on a phone, as the device is: the bar at the foot holds the view switch, the notes toggle and Undo (not the band's new slide, next layout and show), and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and its state is its description. Two pictures.",
   "steps": [
    {
     "op": "set_mode",

@@ -72,6 +72,7 @@ azci run ci:push
 - `network.github`: `local`, where azci answers the calls to GitHub, or `github`, where GitHub does with your token. An object names the kinds: `{ "releases": "local", "comments": "local" }`.
 - `native`: more of the machine for the jobs that run as programs of Linux, `{ "cpus": 6, "memory": 7, "disk": 25, "minutes": 240 }` with memory and disk in GB. A job gets 2 processors, 4 GB, 10 GB and 60 minutes without it.
 - `pass_without`: the steps that a job passes without, `[{ "file": "release.yml", "job": "publish", "step": "Publish to npm" }]`. It counts for a step that only sends something out, by its name; `job` and `file` can be left away. The run says `passed without` with the names, and ends with 0.
+- `commit_status`: `true` writes the result of each run beside its commit, see [Run and watch](/ci/docs/run-and-watch). Nothing is written without it.
 - `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
 - `hooks`: scripts of the repository that run when a job ends: `on_finish`, `on_fail`, `on_cancel`, `on_timeout`, `on_lost`, and `on_check` at each look of azci at a job that runs. One runs once you trust it (`azci hooks trust SCRIPT`).
 - `azci config`: what the file opens, and what of it is approved. `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes every approval back, `schema` prints the schema.

@@ -11,6 +11,7 @@ fn every_wish_comes_out_of_its_text_as_it_went_in() {
         Wish::Deploy("/home/ada/one\ntwo".to_string()),
         Wish::RollOut("/home/ada/blog".to_string()),
         Wish::Jobs("/home/ada/work".to_string()),
+        Wish::Join("azlin://join/abc~".to_string()),
     ] {
         assert_eq!(Wish::of_text(&wish.text()), Some(wish));
     }
@@ -19,7 +20,7 @@ fn every_wish_comes_out_of_its_text_as_it_went_in() {
 
 #[test]
 fn a_text_that_says_nothing_known_is_no_wish() {
-    for text in ["deploy", "deploy\n", "remove\n/home/ada", "\n", "screen\n"] {
+    for text in ["deploy", "deploy\n", "remove\n/home/ada", "\n", "screen\n", "join\nhttps://example.org"] {
         assert_eq!(Wish::of_text(text), None, "{text:?}");
     }
 }

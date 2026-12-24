@@ -76,13 +76,15 @@ The Mail section on a desktop window (1280 x 800, flora): the people with their 
 
 ## workspace_desktop_updates_and_settings
 
-Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
+Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), and the six pages of the settings: General, Account, Notifications, Updates, Storage and Advanced.
 
 1. Updates: the installed apps and their versions
-2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, General: the language, light or dark, the design
-4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-5. Settings, Services: what the app talks to, and why
+2. Settings, General: the language, light or dark, the design, the size of the text
+3. Settings, Account: the name of the account, who one is, the recovery code
+4. Settings, Notifications: what the system tells
+5. Settings, Updates: the channel, automatic updates, the update source and the rollout group
+6. Settings, Storage: where the mail is kept safe, and the folder of the app
+7. Settings, Advanced: the keys, the shortcuts and the version
 
 ## workspace_desktop_sheets
 
@@ -253,7 +255,7 @@ What lies over the People section on a desktop window (1280 x 800, flora), as di
 The Runners tab of the Runners section on a desktop window (1280 x 800, flora): the machines of the network and the servers that are runners. The machine that is pressed is beside the list: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.
 
 1. The build server is open: its state, the version it follows, and Advanced with two changed settings
-2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save
+2. Advanced is open: the runs it takes, the secrets, who may send runs, Restore defaults and Save
 3. One more change, not saved yet: only one machine may send runs
 4. The change is saved and the runner follows the new version
 5. A runner that did not answer
@@ -456,13 +458,15 @@ The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people w
 
 ## workspace_phone_updates_and_settings
 
-Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), the update settings, the language with light and dark, the storage question, and what the app talks to.
+Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the installed apps (none on a fresh computer), and the six pages of the settings: General, Account, Notifications, Updates, Storage and Advanced.
 
 1. Updates: the installed apps and their versions
-2. Updates, Channel: the channel, automatic updates, the update source and the rollout group
-3. Settings, General: the language, light or dark, the design
-4. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
-5. Settings, Services: what the app talks to, and why
+2. Settings, General: the language, light or dark, the design, the size of the text
+3. Settings, Account: the name of the account, who one is, the recovery code
+4. Settings, Notifications: what the system tells
+5. Settings, Updates: the channel, automatic updates, the update source and the rollout group
+6. Settings, Storage: where the mail is kept safe, and the folder of the app
+7. Settings, Advanced: the keys, the shortcuts and the version
 
 ## workspace_phone_sheets
 
@@ -633,7 +637,7 @@ What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flo
 The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the machines of the network and the servers that are runners. The machine that is pressed opens as a sheet: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.
 
 1. The build server is open: its state, the version it follows, and Advanced with two changed settings
-2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save
+2. Advanced is open: the runs it takes, the secrets, who may send runs, Restore defaults and Save
 3. One more change, not saved yet: only one machine may send runs
 4. The change is saved and the runner follows the new version
 5. A runner that did not answer
@@ -808,7 +812,7 @@ The rest of the move of the DNS on a desktop window (1280 x 800, flora): the two
 
 Add server on a desktop window (1280 x 800, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.
 
-1. Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page
+1. Add server: an existing server at the top, then the providers, who lets mail out first at the top, each with its price, size, countries, two lights and a button that opens its page
 2. The same list for a web server: the lights look at the web ports
 3. What to do on the page of Hetzner, in four steps, and the public key with its copy button
 4. The steps at netcup, which sends the address and a password by e-mail
@@ -892,7 +896,7 @@ The rest of the move of the DNS on the phone's layout (Pixel 8, 412 x 915, flora
 
 Add server on the phone's layout (Pixel 8, 412 x 915, flora): an existing server or one of the providers, what to choose on the page of the provider with the public key to paste, the address, the fingerprint, the first look, the servers that an earlier version ordered, and the sheets. The app orders nothing and opens no page in a scene; everything runs against the simulators of the testbeds.
 
-1. Add server: an existing server at the top, then the providers by price, each with its price, size, countries, two lights and a button that opens its page
+1. Add server: an existing server at the top, then the providers, who lets mail out first at the top, each with its price, size, countries, two lights and a button that opens its page
 2. The same list for a web server: the lights look at the web ports
 3. What to do on the page of Hetzner, in four steps, and the public key with its copy button
 4. The steps at netcup, which sends the address and a password by e-mail
@@ -911,49 +915,87 @@ Add server on the phone's layout (Pixel 8, 412 x 915, flora): an existing server
 
 ## workspace_desktop_monitor
 
-AzWorkspace on a desktop window (1280 x 800, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, the Alerts tab with what fires and what was seen or silenced, a workspace with no history yet, the form of a panel, and the CSV of a panel.
+AzWorkspace on a desktop window (1280 x 800, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, a workspace with no history yet, the form of a panel, and the CSV of a panel.
 
 1. The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing
 2. The same dashboard over 7 days
 3. The Servers dashboard: load, memory, disks as dials, the network in and out
 4. Graphs under Servers: the server without a history timer says so and offers to install it
 5. Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read
-6. The Alerts tab: the disk and the certificate fire, each with Seen, a silence for an hour or a day and its fix; then the rules and what happened
-7. The disk alert was marked as seen and the certificate alert is silenced for an hour: both stay in the list, the silence has its own card
-8. A workspace that was not looked at yet: every panel says No data yet and draws no zero
-9. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
-10. The values of one panel as CSV, to copy or to save as a file
+6. A workspace that was not looked at yet: every panel says No data yet and draws no zero
+7. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
+8. The values of one panel as CSV, to copy or to save as a file
 
 ## workspace_phone_monitor
 
-AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, the Alerts tab with what fires and what was seen or silenced, a workspace with no history yet, the form of a panel, and the CSV of a panel.
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, a workspace with no history yet, the form of a panel, and the CSV of a panel.
 
 1. The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing
 2. The same dashboard over 7 days
 3. The Servers dashboard: load, memory, disks as dials, the network in and out
 4. Graphs under Servers: the server without a history timer says so and offers to install it
 5. Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read
-6. The Alerts tab: the disk and the certificate fire, each with Seen, a silence for an hour or a day and its fix; then the rules and what happened
-7. The disk alert was marked as seen and the certificate alert is silenced for an hour: both stay in the list, the silence has its own card
-8. A workspace that was not looked at yet: every panel says No data yet and draws no zero
-9. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
-10. The values of one panel as CSV, to copy or to save as a file
+6. A workspace that was not looked at yet: every panel says No data yet and draws no zero
+7. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
+8. The values of one panel as CSV, to copy or to save as a file
 
 ## workspace_desktop_monitor_dark
 
-AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, the Alerts tab, and Graphs under Servers.
+AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, and Graphs under Servers.
 
 1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
-2. The Alerts tab in the dark mode: what fires, the rules and the history
-3. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+2. Graphs under Servers in the dark mode: the server without a history timer and its Install button
 
 ## workspace_phone_monitor_dark
 
-AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, the Alerts tab, and Graphs under Servers.
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, and Graphs under Servers.
 
 1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
-2. The Alerts tab in the dark mode: what fires, the rules and the history
-3. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+2. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+
+## workspace_desktop_alerts
+
+AzWorkspace on a desktop window (1280 x 800, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a rule whose limit is changed and put back, the form of a new rule, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end
+3. The hour is over and the disk is still full: the line is back
+4. The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed
+5. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
+6. The form of a rule: the limit, for how long, how bad and who is told, and below them the sentence and how often it would have fired
+7. A new rule: the area and the metric come first, and only what the workspace has is offered
+8. A server does not answer: one line, and what hangs on it is folded open below it
+9. Nothing is wrong: the page says so and nothing else
+
+## workspace_phone_alerts
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the alerts, with invented history (a mail server whose disk is 88 percent full and whose certificate has 12 days left): what is wrong now, a line that is silenced for an hour, comes back, is fixed and stands in the history, the rules as sentences with their switches, a rule whose limit is changed and put back, the form of a new rule, a server that does not answer with all that hangs on it as one line, and a workspace in which nothing is wrong.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. The disk is silenced for an hour: its line is gone from the list, and stands folded below with its end
+3. The hour is over and the disk is still full: the line is back
+4. The disk was emptied: the line is gone, and the history says when it started, when it was silenced, when the silence ended and when it was fixed
+5. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
+6. The form of a rule: the limit, for how long, how bad and who is told, and below them the sentence and how often it would have fired
+7. A new rule: the area and the metric come first, and only what the workspace has is offered
+8. A server does not answer: one line, and what hangs on it is folded open below it
+9. Nothing is wrong: the page says so and nothing else
+
+## workspace_desktop_alerts_dark
+
+AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora): the alerts, with invented history: what is wrong now, a server that does not answer with all that hangs on it as one line, and the rules.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. A server does not answer: one line, and what hangs on it is folded open below it
+3. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
+
+## workspace_phone_alerts_dark
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora): the alerts, with invented history: what is wrong now, a server that does not answer with all that hangs on it as one line, and the rules.
+
+1. What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it
+2. A server does not answer: one line, and what hangs on it is folded open below it
+3. The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch
 
 ## workspace_desktop_drive
 

@@ -2023,7 +2023,7 @@ mod tests {
         };
         let said = one.say().expect("one copy is left");
         assert!(said.starts_with("One copy of a recovery code"), "{said}");
-        assert!(said.contains("A key change removes them"), "{said}");
+        assert!(said.contains("A key change removes these copies"), "{said}");
 
         let both = Left {
             first_code: true,

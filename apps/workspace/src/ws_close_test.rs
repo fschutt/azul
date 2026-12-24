@@ -188,7 +188,7 @@ fn a_change_that_is_not_on_the_disk_is_named_beside_the_work() {
     assert_eq!(held(&m), Held::Unsaved(why));
 }
 
-/// A save takes a moment: nobody is asked "Work is still running", and the window goes when it is done.
+/// A save takes a moment: nobody is asked "AzWorkspace is still working", and the window goes when it is done.
 #[test]
 fn a_close_in_the_middle_of_a_save_waits_for_it_and_asks_nothing() {
     let _words = crate::l10n::in_english();

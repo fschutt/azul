@@ -109,7 +109,7 @@ fn a_sheet_that_shows_another_server_and_a_member_who_may_not_send_nothing() {
     press(&mut ws, act(VmAct::End(shown_of(&intent))));
     assert_eq!((notice(&ws), deletes(&ws, provider)), ("azworkspace-vmp-end-none", 0));
     ws.workspace = azworkspace_core::runners_sample::sample_with_runners();
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "clara")).map(|p| p.id.clone());
     press(&mut ws, act(VmAct::AskEnd(intent.seq)));
     assert_eq!((notice(&ws), deletes(&ws, provider)), ("azworkspace-vmp-end-not-allowed", 0));
     // also not past the sheet that she is not shown

@@ -1,7 +1,7 @@
 //! The search view (the design's search behaviour B): from the first key typed into the search
 //! box until Escape on an empty box, the leaf shows the search instead of the folder.
 //!
-//! - Its bar: the scope chips (This folder, This drive, All drives), the refine chips (Kind,
+//! - Its bar: where it searches (This folder, This drive, All drives: one choice), the refine chips (Kind,
 //!   Date modified, Size: each a menu, a chosen one shows its choice) and File contents, then
 //!   how many were found and Save search (only with text in the box).
 //! - With an empty box: "Type to search" and the recent and saved searches as chips.
@@ -17,11 +17,15 @@
 //! A cloud drive's results carry a note: where its names and contents come from.
 
 use azul::{dom::TabIndex, prelude::*, str::String as AzString};
-use azul_appkit::l10n::{label, t, t_args, t_label, t_phrase, Arg};
+use azul_appkit::{
+    commands::{self, Choice},
+    l10n::{label, t, t_args, t_label, t_phrase, Arg},
+};
 
 use crate::{
     actions::{action_ref, on_action, Action, Toggle},
     browse::{self, Column, Entry},
+    drive_commands::Act,
     find::{self, SearchScope},
     ids, look,
     model::ViewLayout,
@@ -88,12 +92,9 @@ pub(crate) fn marked(text: &str, marks: &[(usize, usize)], css: &str) -> Dom {
 
 // ==== The bar ====
 
-/// A chip of the bar: its icon and words; `on` (a scope chosen) in the accent, `set` (a filter
-/// that narrows) outlined in it; `menu` adds the drop-down arrow.
-fn chip(app: &RefAny, icon: &str, text: &str, on: bool, set: bool, menu: bool, action: Action) -> Dom {
-    let css = if on {
-        look::CHIP_ON
-    } else if set {
+/// A chip of the bar: its icon and words; `set` (a filter that narrows) outlined in the accent; `menu` adds the drop-down arrow.
+fn chip(app: &RefAny, icon: &str, text: &str, set: bool, menu: bool, action: Action) -> Dom {
+    let css = if set {
         look::CHIP_SET
     } else {
         ""
@@ -114,23 +115,30 @@ fn chip(app: &RefAny, icon: &str, text: &str, on: bool, set: bool, menu: bool, a
     )
 }
 
+/// Where the search looks, one of three.
+pub(crate) fn scope_choice(app: &RefAny, chosen: SearchScope) -> Dom {
+    let all = [
+        ("__azdrive_find_scope_folder", "azdrive-scope-folder", SearchScope::Folder),
+        ("__azdrive_find_scope_drive", "azdrive-scope-drive", SearchScope::Drive),
+        ("__azdrive_find_scope_all", "azdrive-scope-all", SearchScope::AllDrives),
+    ];
+    let at = all.iter().position(|(_, _, scope)| *scope == chosen);
+    let options = all.map(|(id, words, scope)| Choice::new(id, words, Act::Window(Action::SearchScope(scope))));
+    commands::choice::<DriveState>(app, "__azdrive_find_scope", "azdrive-find-scope", &options, at)
+}
+
 /// The search's bar over the view: the scope, the refine, File contents, the count, Save search.
 pub(crate) fn bar(s: &DriveState, app: &RefAny) -> Dom {
     let scope = s.settings.search_scope;
     let refines = &s.refines;
-    let scope_chip = |which: SearchScope, icon: &str, text: &str| {
-        chip(app, icon, &t(text), scope == which, false, false, Action::SearchScope(which))
-    };
     let refine_chip = |icon: &str, name: &str, chosen: Option<&str>, action: Action| {
         let text = chosen.map_or_else(|| t(name), t_label);
-        chip(app, icon, &text, false, chosen.is_some(), true, action)
+        chip(app, icon, &text, chosen.is_some(), true, action)
     };
     let mut bar = Dom::create_div()
         .with_id(ids::FIND_BAR)
         .with_css(look::FIND_BAR)
-        .with_child(scope_chip(SearchScope::Folder, "folder", "azdrive-scope-folder"))
-        .with_child(scope_chip(SearchScope::Drive, "storage", "azdrive-scope-drive"))
-        .with_child(scope_chip(SearchScope::AllDrives, "travel_explore", "azdrive-scope-all"))
+        .with_child(scope_choice(app, scope))
         .with_child(Dom::create_div().with_css(look::FIND_BAR_SEPARATOR))
         .with_child(refine_chip(
             "category",
@@ -154,7 +162,6 @@ pub(crate) fn bar(s: &DriveState, app: &RefAny) -> Dom {
             app,
             "find_in_page",
             &t("azdrive-ribbon-file-contents"),
-            false,
             s.settings.search_contents,
             false,
             Action::Toggle(Toggle::SearchContents),
@@ -211,7 +218,7 @@ pub(crate) fn start(s: &DriveState, app: &RefAny) -> Dom {
         .settings
         .recent_searches
         .iter()
-        .map(|text| chip(app, "history", text, false, false, false, Action::SearchFor(text.clone())))
+        .map(|text| chip(app, "history", text, false, false, Action::SearchFor(text.clone())))
         .collect();
     let saved: Vec<Dom> = s
         .settings
@@ -219,7 +226,7 @@ pub(crate) fn start(s: &DriveState, app: &RefAny) -> Dom {
         .iter()
         .enumerate()
         .map(|(at, saved)| {
-            chip(app, "bookmark_border", &saved.name, false, false, false, Action::RunSavedSearch(at))
+            chip(app, "bookmark_border", &saved.name, false, false, Action::RunSavedSearch(at))
         })
         .collect();
     Dom::create_div()
@@ -261,14 +268,13 @@ pub(crate) fn nothing(s: &DriveState, app: &RefAny, find: &find::FindState) -> D
     if let Some(word) = rank::did_you_mean(&find.query, words.iter().map(String::as_str)) {
         let text = t_args("azdrive-find-did-you-mean", &[("word", Arg::from(word.as_str()))]);
         let query = suggestion_query(&find.query, &word);
-        suggestions.push(chip(app, "auto_awesome", &text, false, false, false, Action::SearchFor(query)));
+        suggestions.push(chip(app, "auto_awesome", &text, false, false, Action::SearchFor(query)));
     }
     if s.settings.search_scope != SearchScope::AllDrives {
         suggestions.push(chip(
             app,
             "travel_explore",
             &t("azdrive-find-search-everywhere"),
-            false,
             false,
             false,
             Action::SearchScope(SearchScope::AllDrives),
@@ -281,7 +287,6 @@ pub(crate) fn nothing(s: &DriveState, app: &RefAny, find: &find::FindState) -> D
             &t("azdrive-find-search-contents"),
             false,
             false,
-            false,
             Action::SearchContentsToo,
         ));
     }
@@ -290,7 +295,6 @@ pub(crate) fn nothing(s: &DriveState, app: &RefAny, find: &find::FindState) -> D
             app,
             "filter_list",
             &t("azdrive-find-clear-filters"),
-            false,
             false,
             false,
             Action::ClearRefines,

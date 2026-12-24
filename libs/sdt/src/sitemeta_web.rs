@@ -285,6 +285,33 @@ impl Line {
     }
 }
 
+/// A kind of database that a server can give to a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatabaseKind {
+    /// MySQL, and MariaDB, which speaks the same.
+    MySql,
+    /// libSQL, the database of Turso.
+    LibSql,
+}
+
+impl DatabaseKind {
+    pub const ALL: [DatabaseKind; 2] = [DatabaseKind::MySql, DatabaseKind::LibSql];
+
+    /// The word in the file, and of `azproxy relay bind --engine`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            DatabaseKind::MySql => "mysql",
+            DatabaseKind::LibSql => "libsql",
+        }
+    }
+
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<DatabaseKind> {
+        DatabaseKind::ALL.into_iter().find(|kind| kind.word() == word)
+    }
+}
+
 /// Everything of this file: `SiteMeta::web`. The default is a site that says nothing of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Web {
@@ -298,6 +325,8 @@ pub struct Web {
     pub icon: Option<String>,
     /// The languages of the site (`en`, `de-AT`), the first one is the one to start with.
     pub languages: Vec<String>,
+    /// The kinds of database that the site can use, as the file says it; none when it does not. [`SiteMeta::databases`] answers for both.
+    pub databases: Vec<DatabaseKind>,
     /// How many controls of a packed desktop app do nothing in the browser yet.
     pub idle_controls: u64,
     pub prerender: Prerender,
@@ -311,7 +340,7 @@ pub struct Web {
 
 impl Default for Web {
     fn default() -> Web {
-        Web { app: false, php: None, title: None, icon: None, languages: Vec::new(), idle_controls: 0, prerender: Prerender::default(), prerender_max: PRERENDER_USUAL, pages: Vec::new(), functions: Vec::new(), line: Line::default() }
+        Web { app: false, php: None, title: None, icon: None, languages: Vec::new(), databases: Vec::new(), idle_controls: 0, prerender: Prerender::default(), prerender_max: PRERENDER_USUAL, pages: Vec::new(), functions: Vec::new(), line: Line::default() }
     }
 }
 
@@ -475,11 +504,12 @@ impl PagePlans {
 const KB: u64 = 1024;
 const MB: u64 = 1024 * 1024;
 
-pub(crate) static WEB_KEYS: [(&str, &str); 10] = [
+pub(crate) static WEB_KEYS: [(&str, &str); 11] = [
     ("php", "php = { runs = \"browser\" }"),
     ("title", "title = \"Example\""),
     ("icon", "icon = \"/icon.png\""),
     ("languages", "languages = [\"en\", \"de\"]"),
+    ("databases", "databases = [\"mysql\"]"),
     ("idle_controls", "idle_controls = 12"),
     ("prerender", "prerender = \"auto\""),
     ("prerender_max", "prerender_max = 200"),
@@ -1038,6 +1068,39 @@ fn language_tag(text: &str) -> bool {
     parts.next().is_some_and(|first| (2..=3).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_alphabetic())) && parts.all(|part| (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+fn parse_databases(rd: &Rd<'_>) -> Result<Vec<DatabaseKind>> {
+    let Some(words) = rd.strs_opt("databases", DatabaseKind::ALL.len(), 16)? else { return Ok(Vec::new()) };
+    if words.is_empty() {
+        return Err(rd.fail("sdt-toml-value", "databases", "databases names at least one kind of database (example: databases = [\"mysql\"]); a site without a database leaves it out"));
+    }
+    let mut kinds = Vec::with_capacity(words.len());
+    for word in &words {
+        let kind = DatabaseKind::of_word(word).ok_or_else(|| rd.fail("sdt-toml-value", "databases", format!("{word:?} in databases is mysql (also MariaDB) or libsql (Turso)")))?;
+        if kinds.contains(&kind) {
+            return Err(rd.fail("sdt-toml-value", "databases", format!("{word} is written twice in databases")));
+        }
+        kinds.push(kind);
+    }
+    Ok(kinds)
+}
+
+impl SiteMeta {
+    /// The kinds of database that the site can use. A file that does not say it: an app and a server function get their database as MySQL, the
+    /// pages of a site with `relay` send their statements to either kind, and any other site uses none.
+    #[must_use]
+    pub fn databases(&self) -> Vec<DatabaseKind> {
+        if !self.web.databases.is_empty() {
+            self.web.databases.clone()
+        } else if self.run.is_some() || !self.web.functions.is_empty() {
+            vec![DatabaseKind::MySql]
+        } else if self.relay.is_some() {
+            DatabaseKind::ALL.to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// Reads `[site.web]` of the file whose root is `root`.
 ///
 /// # Errors
@@ -1112,8 +1175,9 @@ pub(crate) fn parse(root: &Rd<'_>) -> Result<Web> {
             return Err(rd.fail("sdt-toml-value", "languages", format!("{language} is written twice in languages")));
         }
     }
+    let databases = parse_databases(&rd)?;
     let idle_controls = rd.int_opt("idle_controls", 0, 1_000_000)?.unwrap_or(0);
-    Ok(Web { app, php, title, icon, languages, idle_controls, prerender, prerender_max, pages, functions, line })
+    Ok(Web { app, php, title, icon, languages, databases, idle_controls, prerender, prerender_max, pages, functions, line })
 }
 
 /// What the keys of this file ask of the rest: rendered pages need a program, and PHP keys need a PHP site.

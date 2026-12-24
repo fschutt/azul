@@ -195,7 +195,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Runs it takes"
+        "text": "Accepted runs"
       },
       {
         "op": "assert_response",
@@ -203,7 +203,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Secrets its runs get"
+        "text": "Secrets for its runs"
       },
       {
         "op": "assert_response",
@@ -219,7 +219,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save"
+        "text": "SHOT Advanced is open: the runs it takes, the secrets, who may send runs, Restore defaults and Save"
       },
       {
         "op": "take_screenshot"

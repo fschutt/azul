@@ -368,6 +368,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if let Some(way) = own_box_setup::asked(args) {
         return own_box_setup::command(way);
     }
+    let given = &secrets::Given::take(args);
     let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
@@ -380,7 +381,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if let Some(asked) = &network {
         mesh::check_selected(asked)?;
     }
-    if let Some(done) = on_nodes(&store, &nodes, via, &args)? {
+    if let Some(done) = on_nodes(&store, &nodes, via, &args, given)? {
         return Ok(done);
     }
     let Some((name, rest)) = args.split_first() else {
@@ -395,7 +396,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
         "gui" => return gui_command(store.clone(), rest),
-        "run" => return run_form(&store, rest),
+        "run" => return run_form(&store, rest, given),
         "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => node::command(&store, rest)?,
@@ -553,7 +554,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             }
         }
         "get" => get(&store, rest)?,
-        "split" => return split_steps(&store, rest),
+        "split" => return split_steps(&store, rest, given),
         "trace" => return trace_cmd::command(&store, rest),
         "job" => return job_run::command(&store, rest),
         "regress" => return regress::command(&store, rest),
@@ -707,7 +708,7 @@ const RUN_FORMS: &str = "azci run takes a command after `--` (azci run -- 'cargo
 
 /// `azci run`: a command after `--`, or the CI files of an event (`ci:push`) or of a workflow file; with `--on-push` every new
 /// commit of the remote runs the files of the event as it arrives.
-fn run_form(store: &Store, args: &[String]) -> Result<u8, String> {
+fn run_form(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         // a hook of git names its repository to every git below it: a native run finds the one of its folder instead
         _ if args.iter().take_while(|a| *a != "--").any(|a| a == "--native") && own_lane::names_a_repository() => own_lane::again_without_a_named_repository(),
@@ -715,15 +716,16 @@ fn run_form(store: &Store, args: &[String]) -> Result<u8, String> {
             let rest: Vec<String> = args.iter().filter(|a| *a != "--on-push").cloned().collect();
             ci_watch::command(store, &rest)
         }
-        Some(first) if is_ci_form(first) => ci_run::run_command(store, args),
+        Some(first) if is_ci_form(first) => ci_run::run_command(store, args, given),
         Some(first) if !first.starts_with('-') => Err(RUN_FORMS.to_string()),
-        _ => run(store, args, None),
+        _ => run(store, args, None, given),
     }
 }
 
 /// `azci run`, here or (with `node`) on a member of the mesh, where the job is a job of this machine that follows the job there.
-fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String> {
+fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Given) -> Result<u8, String> {
     let mut run = parse_run(args)?;
+    run.wanted.given = given.clone();
     let caller = agent::caller();
     // what is wished for the end of the job is checked before anything starts
     if run.and_wait && (!run.hooks.is_empty() || !run.timers.is_empty()) {
@@ -906,7 +908,7 @@ fn take_nodes(args: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
 }
 
 /// The verb on the node that `--node` names, whatever kind of node it is. `None` when no node is named or the node is this machine.
-fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[String]) -> Result<Option<u8>, String> {
+fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[String], given: &secrets::Given) -> Result<Option<u8>, String> {
     if names.is_empty() {
         return match via {
             Some(_) => Err("--via goes with --node".to_string()),
@@ -914,7 +916,7 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
         };
     }
     if args.first().is_some_and(|a| a == "split") {
-        return split_over_nodes(store, names, &args[1..]).map(Some);
+        return split_over_nodes(store, names, &args[1..], given).map(Some);
     }
     let [name] = names else {
         return Err("only split takes several --node".to_string());
@@ -929,19 +931,20 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
         };
         let mut args = args[1..].to_vec();
         args.extend(["--node".to_string(), node]);
-        return run_form(store, &args).map(Some);
+        return run_form(store, &args, given).map(Some);
     }
     match picked {
         nodes::Resolved::Here => Ok(None),
-        nodes::Resolved::Ssh(node) => on_node(store, &node, args).map(Some),
-        other => nodes::on_other(store, &other, args),
+        nodes::Resolved::Ssh(node) => on_node(store, &node, args, given).map(Some),
+        other => nodes::on_other(store, &other, args, given),
     }
 }
 
-fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, String> {
+fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::Given) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("run") => {
             let mut run = parse_run(&args[1..])?;
+            run.wanted.given = given.clone();
             if run.json || run.and_wait || run.attach || run.out.is_some() {
                 return Err("--json, --and-wait, --attach and --out are for a job on this machine or on a member of the mesh: on an ssh node `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
@@ -1086,11 +1089,11 @@ fn ending(state: &State) -> String {
 /// `split <steps.txt> --node A --node B ...`, and a split with native steps. With zero nodes
 /// the WASM steps run on this machine. What the steps write comes into one job here, and
 /// the native steps run in its folder afterwards.
-fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<u8, String> {
+fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &secrets::Given) -> Result<u8, String> {
     const USAGE: &str = "usage: azci split <steps.txt> --node A [--node B]... | --node all \
                          [-j N] [--use PKG] [--engine E] [--secret NAME]... [--repo R] \
                          [--env ENV] [--store NAME] [--metrics-to PLACES]";
-    let mut wanted = secrets::Wanted::default();
+    let mut wanted = secrets::Wanted { given: given.clone(), ..secrets::Wanted::default() };
     let mut file = None;
     let mut metrics_to: Option<String> = None;
     let mut each = 1;
@@ -1364,11 +1367,11 @@ impl split::Jobs for Detached<'_> {
     }
 }
 
-fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
+fn split_steps(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8, String> {
     const USAGE: &str = "usage: azci split [--speculate] <steps.txt> [-j N] [--use PKG] \
                          [--engine E] [--secret NAME]... [--repo R] [--env ENV] [--store NAME] \
                          [--metrics-to PLACES]";
-    let mut wanted = secrets::Wanted::default();
+    let mut wanted = secrets::Wanted { given: given.clone(), ..secrets::Wanted::default() };
     let mut file = None;
     let mut metrics_to: Option<String> = None;
     let mut speculative = false;
@@ -1408,7 +1411,7 @@ fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
             return Err("--speculate does not take lines that start with @".to_string());
         }
         // the native steps need what the others wrote, in one folder
-        return split_over_nodes(store, &[], all);
+        return split_over_nodes(store, &[], all, given);
     }
     // a speculative step is traced, so it gets no secrets
     if speculative && wanted != secrets::Wanted::default() {

@@ -181,7 +181,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "held back"
+        "text": "no effect"
       },
       {
         "op": "assert_response",

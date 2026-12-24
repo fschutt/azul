@@ -187,7 +187,7 @@ pub(crate) struct RoomPage {
     pub not_accepted: Vec<(String, String)>,
     /// What is told of the messages this device cannot read.
     pub unopened: Vec<String>,
-    /// "Room key 3, held by the 2 members now."
+    /// "Room key 3, on the devices of 2 members"
     pub key_line: String,
     /// The notes of the room: whether they are being written, how it went, and their first lines.
     pub notes: crate::write_notes::View,
@@ -232,7 +232,7 @@ pub(crate) struct LobbyView {
     /// This device's identity is loaded: rooms can be made and joined.
     pub identity_ready: bool,
     /// The identity is not loaded and the keyring was not asked: the start reads nothing, and the
-    /// person's "Unlock this device's key" does.
+    /// person's "Unlock key" does.
     pub key_waiting: bool,
 }
 
@@ -567,7 +567,7 @@ pub(crate) struct Actions {
     pub test_mic: ButtonOnClickCallbackType,
     /// The start screen's "Connection settings": Settings > Meetings.
     pub connection_settings: ButtonOnClickCallbackType,
-    /// The start screen's "Unlock this device's key": the keyring is asked for it.
+    /// The start screen's "Unlock key": the keyring is asked for it.
     pub unlock_key: ButtonOnClickCallbackType,
     /// Settings > Meetings: the relay's choice, and the custom relay's field.
     pub relay_choice: DropDownOnChoiceChangeCallbackType,
@@ -1857,7 +1857,7 @@ mod tests {
         assert_eq!(waiting_button_label(false, None), "Join now");
         assert_eq!(waiting_button_label(true, None), "Start meeting");
         assert_eq!(waiting_button_label(false, Some(false)), "Ask to join");
-        assert_eq!(waiting_button_label(false, Some(true)), "Waiting for admission...");
+        assert_eq!(waiting_button_label(false, Some(true)), "Waiting to be let in...");
     }
 
     /// The sound check's buttons say what runs now; the line under them how the last one ended.
@@ -1871,10 +1871,10 @@ mod tests {
         assert_eq!(speakers_label(SoundCheckState::Idle), "Test speakers");
         assert_eq!(speakers_label(SoundCheckState::PlayingChime), "Playing a sound...");
         assert_eq!(sound_check_note(Outcome::None), "");
-        assert_eq!(sound_check_note(Outcome::PlayedClip), "That is how the others hear you.");
-        assert!(sound_check_note(Outcome::Quiet).starts_with("The microphone gave only silence"));
-        assert!(sound_check_note(Outcome::NoMicrophone).starts_with("No sound came from the microphone"));
-        assert!(sound_check_note(Outcome::PlayedChime).starts_with("Did you hear the sound?"));
+        assert_eq!(sound_check_note(Outcome::PlayedClip), "This is how the others hear you.");
+        assert!(sound_check_note(Outcome::Quiet).starts_with("The microphone is silent."));
+        assert!(sound_check_note(Outcome::NoMicrophone).starts_with("No sound from the microphone."));
+        assert!(sound_check_note(Outcome::PlayedChime).starts_with("Nothing heard?"));
     }
 
     fn lobby(server_ok: bool, server_unset: bool) -> LobbyView {
@@ -1899,9 +1899,9 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(server_problem(&lobby(true, false)), None);
         let silent = server_problem(&lobby(false, false)).expect("a silent service is said");
-        assert_eq!(silent, "The meetings service is not responding.");
+        assert_eq!(silent, "The meeting server does not answer.");
         let unset = server_problem(&lobby(false, true)).expect("a missing service is said");
-        assert_eq!(unset, "No meetings service is set.");
+        assert_eq!(unset, "No meeting server is set.");
         assert!(!silent.contains("://") && !unset.contains("://"));
     }
 

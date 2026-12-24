@@ -83,7 +83,7 @@ cd "$CLONE"
 if [ -f ~/.config/systemd/user/azci-watch-"$NAME"-origin-ci-push.service ]; then "$AZCI" uninstall --watcher ci:push; fi
 # the service keeps the settings that it is installed with. A file of .github/workflows that a push to a branch starts and that stands in no such
 # line would never run (scripts/test_own_ci.py looks)
-"$AZCI" run ci:push --on-push --native --let-finish --only "$BRANCHES" --no-status --file push.yml --every 60
+"$AZCI" run ci:push --on-push --native --let-finish --only "$BRANCHES" --file push.yml --every 60
 
 mark="# own-ci-nightly $REPOSITORY"
 said=$(mktemp)

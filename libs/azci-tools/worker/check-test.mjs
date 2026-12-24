@@ -61,6 +61,7 @@ const store = storeOf(
     ["rustc", "1.100.1"],
     ["python", "3.13.1"],
     ["node", "22.1"],
+    ["node-tools", "1.1.0"],
     ["jq", "1.7"],
   ]),
 );

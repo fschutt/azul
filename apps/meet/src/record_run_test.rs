@@ -136,7 +136,7 @@ fn a_room_lists_its_recordings_the_newest_first_and_nothing_else_of_the_folder()
     let names: Vec<_> = kept.iter().map(|k| k.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["10.wav", "9.wav", "1.wav"]);
     assert!(kept[0].title.starts_with("2026-") && kept[1].title == "9", "{kept:?}");
-    assert_eq!(kept[1].note, "Who is in it is not known.", "it has no file beside it");
+    assert_eq!(kept[1].note, "It is not known who can be heard.", "it has no file beside it");
     assert!(kept_in(&dir).is_empty(), "no folder, no recordings");
 }
 

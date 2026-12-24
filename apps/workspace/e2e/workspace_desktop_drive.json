@@ -389,7 +389,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Run again"
+        "text": "Run steps again"
       },
       {
         "op": "assert_response",

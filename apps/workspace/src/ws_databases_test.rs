@@ -8,13 +8,13 @@ use crate::screen::Stage;
 /// The sample workspace, and its owner as the person who acts.
 fn world() -> (Workspace, Stage) {
     let model = sample();
-    let owner = model.people.first().map(|p| p.address()).unwrap_or_default();
+    let owner = model.people.first().map(|p| p.id.clone()).unwrap_or_default();
     (model, Stage::new(&owner))
 }
 
 /// A person of the sample who may not look after the servers.
 fn member(model: &Workspace) -> String {
-    model.people.get(1).map(|p| p.address()).unwrap_or_default()
+    model.people.get(1).map(|p| p.id.clone()).unwrap_or_default()
 }
 
 /// What the commands are, in the order they came.

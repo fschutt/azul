@@ -28,7 +28,7 @@ use crate::{
     ws_actions::{work, work_quietly, Act, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
-    ws_nav::{Section, View},
+    ws_nav::{self, Section, View},
     ws_sign_out::Kind,
 };
 
@@ -206,7 +206,7 @@ pub(crate) fn listed_key(ws: &Ws, id: &str) -> Option<ListedKey> {
 
 /// The place of the page of the keys among the views of its section.
 pub(crate) fn tab() -> usize {
-    PLACE.views().iter().position(|view| *view == View::Keys).unwrap_or(0)
+    ws_nav::place_of(View::Keys).map_or(0, |(_, number)| number)
 }
 
 /// The section that the page of the keys is in.
@@ -227,7 +227,7 @@ pub(crate) fn opened(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// One step back on a phone: from a key to where it was opened, from the list to the settings.
+/// One step back on a phone: from a key to where it was opened, from the list to the page of the settings that opens it.
 pub(crate) fn step_back(ws: &mut Ws) {
     match ws.ssh_ui.open.take().map(|key| key.from) {
         Some(OpenedFrom::Server(server)) => {
@@ -235,7 +235,10 @@ pub(crate) fn step_back(ws: &mut Ws) {
             ws.server_open = ws.workspace.server(&server).map(|server| server.id.clone());
         }
         Some(OpenedFrom::List) => {}
-        None => ws.open_section(PLACE),
+        None => {
+            ws.open_section(PLACE);
+            ws.tab = ws_nav::place_of(View::Advanced).map_or(0, |(_, number)| number);
+        }
     }
 }
 

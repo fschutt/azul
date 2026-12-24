@@ -34,7 +34,7 @@ pub const CONTENT_MAX_PX: u32 = 640;
 pub const SEARCH_SCOPE: &str = "kit-settings-search";
 /// The names of the settings on the kit's settings page, for [`Page::with_terms`] of the page that holds it.
 pub const SETTINGS_TERMS: &[&str] =
-    &["kit-general-language", "kit-general-mode", "kit-general-theme", "kit-general-stone", "kit-data-folder"];
+    &["kit-general-language", "kit-general-mode", "kit-general-text-size", "kit-general-theme", "kit-general-stone", "kit-data-folder"];
 
 /// One page: its name (a key of the resources), its glyph, its content and who hears a click on its row.
 pub struct Page {

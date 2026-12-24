@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use azlin_sdt::framework::Framework;
+use azlin_sdt::{framework::Framework, network::Network};
 use azproxy::{
     home::{Home, ProxyRecord},
     outcome::{Answer, Cause, Left, Net, Reason, Sent},
@@ -42,7 +42,7 @@ use crate::{
 const CLOSED_PORT: u16 = 9;
 
 /// Servers that name their sites and do nothing else.
-struct Lists(Vec<SiteInfo>);
+struct Lists(Vec<(&'static str, Vec<SiteInfo>)>);
 
 impl SshTransport for Lists {
     fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
@@ -53,7 +53,9 @@ impl SshTransport for Lists {
         if !script.contains("AZ-JSON=") {
             return UnreachableSsh.run(target, script, timeout);
         }
-        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(self.0.clone()), memory: None, peers: None, disk: None }] };
+        // the login of a server is its name
+        let Some((name, sites)) = self.0.iter().find(|(name, _)| *name == target.user) else { return UnreachableSsh.run(target, script, timeout) };
+        let listing = Listing { proxies: vec![ProxySites { proxy: (*name).to_string(), address: "a".to_string(), sites: Ok(sites.clone()), memory: None, peers: None, disk: None }] };
         Ok(Output { code: 0, stdout: format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), stderr: String::new(), truncated: false, kex: None })
     }
 }
@@ -70,7 +72,7 @@ fn bench_with(name: &str, proxies: &[&str], servers: Option<Lists>) -> (TempDir,
         Home::new(home.clone())
             .save_record(&ProxyRecord {
                 name: (*proxy).to_string(),
-                login: "deploy@127.0.0.1".to_string(),
+                login: format!("{proxy}@127.0.0.1"),
                 ssh_port: CLOSED_PORT,
                 key: dir.path().join("no-key"),
                 bind: "127.0.0.1".to_string(),
@@ -156,7 +158,7 @@ fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
 /// A new customer never typed a command, so no key was there: "New website" ended with "No owner key on this computer."
 #[test]
 fn the_first_website_of_a_network_makes_the_owner_key() {
-    let (dir, _home, _keyring, pages) = bench_with("pages-real-first", &["web1"], Some(Lists(Vec::new())));
+    let (dir, _home, _keyring, pages) = bench_with("pages-real-first", &["web1"], Some(Lists(vec![("web1", Vec::new())])));
     // the servers answer and take nothing, so what comes after the package fails
     drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
     let folder = dir.path().join("site");
@@ -172,7 +174,7 @@ fn the_first_website_of_a_network_makes_the_owner_key() {
 
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
-    let (dir, _home, keyring, pages) = bench_with("pages-real-no-key", &["web1"], Some(Lists(vec![site("blog.example.org", 1, &[])])));
+    let (dir, _home, keyring, pages) = bench_with("pages-real-no-key", &["web1"], Some(Lists(vec![("web1", vec![site("blog.example.org", 1, &[])])])));
     drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
     let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
@@ -182,6 +184,23 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
         other => panic!("{other:?}"),
     }
     assert_eq!(keyring.names(), before, "no other key in the keyring");
+}
+
+/// The owner key is one for all networks of a person: the key of the websites in one of them is not doubled for the first one of another.
+#[test]
+fn no_key_is_made_while_a_server_of_another_network_has_a_website_or_does_not_answer() {
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "blog".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
+    let has_one = vec![("web1", vec![site("shop.example.org", 1, &[])]), ("web2", Vec::new())];
+    for (name, servers) in [("pages-real-other-site", has_one), ("pages-real-other-silent", vec![("web2", Vec::new())])] {
+        let (dir, home, keyring, pages) = bench_with(name, &["web1", "web2"], Some(Lists(servers)));
+        for (network, server) in [("main", "web1"), ("blog", "web2")] {
+            Home::new(home.clone()).save_network(&Network { name: network.to_string(), epoch: 1, members: vec![server.to_string()] }).unwrap();
+        }
+        let before = keyring.names();
+        let said = pages.deploy(&plan, &DeploySource::Folder(dir.path().join("site").display().to_string()));
+        assert!(matches!(&said, Err(PagesError::Refused(words)) if words.key == NO_OWNER_KEY) || matches!(&said, Err(PagesError::Unreachable)), "{name}: {said:?}");
+        assert_eq!(keyring.names(), before, "{name}");
+    }
 }
 
 #[test]
@@ -343,6 +362,15 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let one = &shop.proxies[0];
     assert_eq!((one.live, one.staged.clone(), one.rollout, one.previews.clone(), one.bytes), (Some(3), vec![4], Some((4, 25)), vec![(4, 1_800_003_600)], 2048));
     assert_eq!(sites[0].proxies[1].live, None, "web2 answered and has no blog");
+    let share = |live: u64, percent: u8| {
+        let mut shop = site("shop.example.org", live, &[]);
+        shop.rollout = Some(RolloutInfo { percent, new_version: Some(4), new_root: "04".repeat(32), old_version: Some(3), old_root: Some("03".repeat(32)) });
+        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop]), memory: None, peers: None, disk: None }] };
+        sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap()[0].proxies[0].rollout
+    };
+    assert_eq!(share(3, 0), None, "nobody gets it: it waits");
+    assert_eq!(share(4, 100), None, "it is the live version, and a rollback goes to the one before");
+    assert_eq!(share(3, 100), Some((4, 100)), "the server has not taken it yet");
     let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None }] };
     assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));

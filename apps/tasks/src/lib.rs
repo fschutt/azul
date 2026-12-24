@@ -35,7 +35,6 @@
 //! `--size`). On stdout, for scripts: see `state.rs` and `jobs.rs`, plus `AZTASKS_REMINDER
 //! <task>` and `AZTASKS_NOTIFICATION <kind> <task>`.
 
-pub mod appearance;
 pub mod args;
 mod bar_commands;
 pub mod backstage;
@@ -85,12 +84,17 @@ use azul::{
     dom::{DomNodeId, ScrollIntoViewOptions, VirtualKeyCode},
     file::FilePath,
     notification::{Notification, NotificationEventType, NotificationSound},
-    option::OptionDarkLightMode,
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     time::SystemTimeDiff,
-    window::{PlatformCapability, WindowDecorations},
+    window::PlatformCapability,
+};
+use azul_appkit::{
+    args::AppSpec,
+    at_login,
+    login_item::Names,
+    ui as kit, AboutInfo,
 };
 use azul_storage::{Drive, LocalDrive};
 
@@ -100,6 +104,21 @@ use crate::{
     state::{Page, Tasks},
     views::{Smart, View},
 };
+
+/// The app's facts, for the kit (azlin-appkit).
+const SPEC: AppSpec = AppSpec { name: "AzTasks", binary: "aztasks", summary: "to-dos and reminders", screens: &[], files_help: "" };
+pub(crate) const ABOUT: AboutInfo = AboutInfo {
+    name: "AzTasks",
+    version: env!("CARGO_PKG_VERSION"),
+    summary: "To-dos and reminders",
+    license: "MIT",
+    // the kit's file and the exports; the tasks themselves lie in `tasks`, which is shared
+    app_folder: "aztasks",
+};
+/// What the item is called that starts AzTasks at login.
+const LOGIN_ITEM: Names = Names { label: "io.azlin.tasks", entry: "io.azlin.tasks", script: "AzTasks" };
+/// The smallest main window.
+const MIN_WINDOW: (f32, f32) = (360.0, 480.0);
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's (`desktop`)
 /// whatever the window is: what the scenarios and the pictures of a desktop window use for the phone
@@ -503,10 +522,10 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         .filter(|&ms| ms >= 100)
         .unwrap_or(TICK_MS);
     with_tasks(&mut data, &mut info, |info, app, s| {
-        // The system's language needs nothing.
-        if s.language != azul_appkit::args::LanguagePref::System {
-            info.set_locale(s.language.tag());
-        }
+        // The language and the size of the text, and what is chosen in another Azlin app from now on.
+        let kit = s.kit.clone();
+        kit::on_window_created(&kit, info);
+        at_login::offer(&kit, info, LOGIN_ITEM);
         jobs::look(info, app, s);
         let get_time = info.get_system_time_fn();
         info.add_timer(
@@ -596,43 +615,21 @@ pub fn start() {
         s.os_notifications.1
     );
 
-    // The appearance kept from the last run (read before the window: the first frame needs
-    // it); `--theme` / `--mode` win for this run.
-    if let Ok(bytes) = s.drive.get(&appearance::settings_key()) {
-        let (saved, problem) = azul_appkit::settings::AppSettings::parse(&String::from_utf8_lossy(&bytes));
-        if let Some(problem) = problem {
-            eprintln!("[aztasks] {}: {problem}", appearance::settings_key());
-        }
-        s.appearance = saved;
-    }
-    let (theme, mode) = appearance::effective(&args, &s.appearance);
-    let mut config = AppConfig::create()
-        .with_theme(theme.name())
-        .with_mode(match mode {
-            azul_appkit::args::ModePref::Light => OptionDarkLightMode::Some(DarkLightMode::Light),
-            azul_appkit::args::ModePref::Dark => OptionDarkLightMode::Some(DarkLightMode::Dark),
-            azul_appkit::args::ModePref::System => OptionDarkLightMode::None,
-        });
-    // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
-    azul_appkit::ui::add_kit_icons(&mut config);
-    // Calmet UI, the typeface of every Azlin app.
-    azul_appkit::typeface::use_calmet(&mut config);
-    // AzTasks' words after appkit's; the run's language (`--language`, else the file's).
+    // The look that was chosen in any Azlin app, the kit's icons and the typeface; the switches win for this run.
+    let kit = kit::create_kit(SPEC, ABOUT, &[], &[], args.for_kit(&root));
+    s.kit = kit.clone();
+    let mut config = kit::app_config(&kit);
+    // AzTasks' words after appkit's.
     let _words = crate::l10n::register(&mut config);
     // The debug server's op that loads the sample (a phone has no command line).
     e2e_ops::register_ops(&mut config);
-    s.language = appearance::language(&args, &s.appearance);
     // Desktop or phone: `AZTASKS_FORM`, else the window decides; a phone starts with the drawer shut (the
     // rail), a desktop with the sidebar open.
     s.form = azul_appkit::form::form_from_env(FORM_VAR);
     s.sidebar = azul_appkit::form::initial_sidebar(s.form, azul_appkit::form::touch_platform(), false);
     let app = azlin_app_identity::this_app!().create_app(RefAny::new(s), config);
-    let mut window = WindowCreateOptions::create(layout);
-    let (w, h) = args.size.unwrap_or((1280.0, 800.0));
-    window.window_state.size.dimensions = LogicalSize::create(w, h);
-    window.window_state.title = AzString::from("AzTasks");
-    window.window_state.flags.decorations = WindowDecorations::NoTitle;
-    window.create_callback = Some(Callback::create(startup)).into();
+    // where and as big as the person left it
+    let window = kit::window_options(&kit, layout, (1280.0, 800.0), MIN_WINDOW, startup);
     // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`)
     app.run(azul_appkit::shell::for_the_phone(window));
 }

@@ -1,7 +1,7 @@
 [
   {
-    "name": "azmail_phone_the_rail_stands_under_the_tab_row_and_the_drawer_pushes_the_view",
-    "description": "AzMail with the phone's layout (AZMAIL_FORM=phone, 411 x 760): the tab row is the full width with icon squares, the 18 px rail stands below it, the Preview is a bottom pane. The toggle opens the sidebar as a drawer that pushes the whole view aside; choosing a folder closes it.",
+    "name": "azmail_phone_the_bar_stands_at_the_foot_and_the_drawer_pushes_the_view",
+    "description": "AzMail with the phone's layout (AZMAIL_FORM=phone, 411 x 760): the tab row is the full width with icon squares, the closed sidebar is the bar at the foot, the Preview is a bottom pane. The toggle opens the sidebar as a drawer that pushes the whole view aside; choosing a folder closes it.",
     "only_on": [
       "linux",
       "macos",
@@ -212,7 +212,7 @@
   },
   {
     "name": "azmail_phone_nothing_leaves_a_360_x_640_window",
-    "description": "AzMail's phone layout at 360 x 640 with the sample account (AZMAIL_FORM=phone on a desktop window): the tab row keeps the window's width, the list, the bottom pane and the status bar the width beside the rail (342), the rail 18 px and the drawer 76 % of the window; a tap beside the drawer closes it.",
+    "description": "AzMail's phone layout at 360 x 640 with the sample account (AZMAIL_FORM=phone on a desktop window): the tab row keeps the window's width, the list, the bottom pane, the status bar and the bar at the foot too, and the drawer 76 % of the window; a tap beside the drawer closes it.",
     "steps": [
       {
         "op": "resize",
@@ -266,28 +266,28 @@
         "op": "assert_layout",
         "selector": "#__azmail_message_list",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": "#__azmail_message_list",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -315,14 +315,14 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -379,7 +379,7 @@
         "op": "assert_layout",
         "selector": "#__azmail_message_list",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       }
     ],
@@ -391,7 +391,7 @@
   },
   {
     "name": "azmail_phone_escape_closes_the_open_drawer",
-    "description": "The system's BACK reaches the app as Escape: with the drawer open it closes the drawer (the sidebar family's AppFrame does it as a tap on the scrim does: the view comes back, the rail stays), and with nothing open it does nothing.",
+    "description": "The system's BACK reaches the app as Escape: with the drawer open it closes the drawer (the sidebar family's AppFrame does it as a tap on the scrim does: the view comes back, the bar stays), and with nothing open it does nothing.",
     "only_on": [
       "linux",
       "macos",

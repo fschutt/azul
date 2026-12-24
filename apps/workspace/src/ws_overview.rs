@@ -14,15 +14,15 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::checks::Level;
+use azworkspace_core::{checks::Level, wants::Depth};
 
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_guide::{self, Has, Step},
-    ws_lines::{self, fix_label, Line, Tile},
-    ws_look::{self, button, choice, choice_box, controls, dot, frame_page, heading, idle_button, line_row, muted, primary},
-    Manager,
+    ws_guide::{self, Step},
+    ws_lines::{self, Kind, Line, Tile},
+    ws_look::{self, button, choice, choice_box, controls, dot, frame_page, heading, idle_button, muted, primary, Part},
+    ws_plain, Manager,
 };
 
 /// The box of a card: as wide as its row lets it be, never narrower than its words.
@@ -37,23 +37,33 @@ pub(crate) fn cards(id: &str, children: Vec<Dom>) -> Dom {
         .with_id(id)
 }
 
-/// The Overview page. Until the person has said who they are, the one question of a new account stands in its place.
+/// The Overview page. Until the person has said what they want, the one question of a new account stands in its place, or above it when the
+/// workspace has something in it.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    if ws.workspace.who.is_open() {
-        return crate::ws_who::question(app);
+    let begun = ws.flows.begun();
+    let asks = ws.workspace.wants.is_open();
+    if asks && ws.workspace.has_nothing() && begun.is_empty() {
+        return crate::ws_want::question(ws, app);
+    }
+    match (asks, ws.workspace.wants.depth()) {
+        (false, Depth::Plain) => return plain_page(m, app, lines),
+        (true, Depth::Plain | Depth::Full) | (false, Depth::Full) => {}
     }
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
-    // without a server and a domain there is nothing to look at, and nothing is fine yet
-    let empty = count == 0 && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
+    let open = crate::ws_half::on_overview(m, app);
+    // as long as something is left to do nothing is fine yet
+    let is_quiet = has_nothing_to_look_at(ws, lines) || (is_sound(lines) && open.is_some());
     // what this person may not do is not offered
-    let left: Vec<Step> = ws_guide::left(ws.workspace.who, &Has::of(ws)).into_iter().filter(|step| crate::ws_rights::refused(ws, &Act::Start(*step)).is_none()).collect();
+    let left = ws_guide::left_for(ws);
     let mut children = Vec::new();
-    if !empty {
-        children.extend(status(ws, app, level, count, left.is_empty()));
+    if asks {
+        children.push(crate::ws_want::above(ws, app));
     }
-    let begun = ws.flows.begun();
+    if !is_quiet {
+        children.extend(status(ws, app, level, count, left.is_empty() && !asks));
+    }
     if !begun.is_empty() {
         children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }
@@ -61,29 +71,82 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if let Some(page) = setup {
         children.push(cards("workspace-setup", vec![setup_card(app, page)]));
     }
+    children.extend(open);
     let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || setup.is_none()).collect();
-    // a computer with no Azlin app can have them installed (a phone installs none)
-    let installs = crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !begun.contains(&crate::ws_flow::Flow::Apps);
-    if !left.is_empty() || installs {
-        children.push(heading(&t("azworkspace-guide-title")));
-        let mut rows: Vec<Dom> = left.iter().map(|step| offer(app, *step, ws.phone)).collect();
-        if installs {
-            rows.push(install_row(app, ws.phone));
-        }
-        children.push(cards("workspace-guide", rows));
+    children.extend(offers(m, app, &left));
+    children.extend(counts(ws, app, lines));
+    children.extend(things(app, "workspace-things", lines));
+    frame_page("workspace-page-overview", children)
+}
+
+/// The Overview for whoever runs no servers: the large cards, what is open beside them, and the rest behind "Show details".
+fn plain_page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
+    let ws = &m.ws;
+    let shown = ws_plain::shown(ws, lines);
+    let (alone, behind) = ws_plain::others(ws, lines, &shown);
+    let mut children = Vec::new();
+    let begun = ws.flows.begun();
+    if !begun.is_empty() {
+        children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }
-    let tiles = ws_lines::tiles(&ws.workspace, lines, ws.updates_ready, crate::ws_fleet::outdated_servers(&ws.fleet_ui, &ws.workspace));
-    // what is not there yet is offered above, and is no card with a nought
-    let tiles: Vec<Dom> = tiles.iter().filter(|tile| !empty && !tile.empty()).map(|tile| tile_card(app, tile)).collect();
-    if !tiles.is_empty() {
-        children.push(cards("workspace-tiles", tiles));
+    if !shown.is_empty() {
+        children.push(ws_plain::draw(app, &shown));
     }
-    if !lines.is_empty() {
-        children.push(heading(&t("azworkspace-overview-things")));
-        let rows: Vec<Dom> = lines.iter().map(|line| look_row(app, line)).collect();
-        children.push(pieces::column("gap: 8px;", rows).with_id("workspace-things"));
+    children.extend(things(app, "workspace-things", alone));
+    children.extend(crate::ws_half::on_overview(m, app));
+    // a card has the button of its own step
+    let left: Vec<Step> = ws_guide::left_for(ws).into_iter().filter(|step| ws_plain::TOPICS.iter().all(|topic| topic.step() != *step)).collect();
+    children.extend(offers(m, app, &left));
+    let counts = counts(ws, app, lines);
+    if !counts.is_empty() || !behind.is_empty() {
+        let beside = (!behind.is_empty()).then(|| muted(&t_args("azworkspace-overview-look", &[("count", Arg::from(behind.len()))])));
+        children.extend(ws_look::unfolds(ws, app, Part::Overview, "workspace-plain-more", beside, || {
+            let mut rows = status(ws, app, ws_lines::overall(lines), ws_lines::to_look_at(lines), false);
+            rows.extend(counts);
+            rows.extend(things(app, "workspace-things-more", behind));
+            rows
+        }));
     }
     frame_page("workspace-page-overview", children)
+}
+
+/// "Next steps": a row for each of `left`, and the one that installs the apps on a computer with no Azlin app (a phone installs none).
+fn offers(m: &Manager, app: &RefAny, left: &[Step]) -> Vec<Dom> {
+    let phone = m.ws.phone;
+    let installs = crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !m.ws.flows.begun().contains(&crate::ws_flow::Flow::Apps);
+    let rows: Vec<Dom> = left.iter().map(|step| offer(app, *step, phone)).chain(installs.then(|| install_row(app, phone))).collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    vec![heading(&t("azworkspace-guide-title")), cards("workspace-guide", rows)]
+}
+
+fn is_sound(lines: &[Line]) -> bool {
+    lines.iter().all(|line| line.kind() != Kind::Fault)
+}
+
+/// Without a server and a domain there is nothing to look at.
+fn has_nothing_to_look_at(ws: &Ws, lines: &[Line]) -> bool {
+    is_sound(lines) && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty()
+}
+
+/// A card for each area with something in it. What is not there yet is offered, and is no card with a nought.
+fn counts(ws: &Ws, app: &RefAny, lines: &[Line]) -> Vec<Dom> {
+    if has_nothing_to_look_at(ws, lines) {
+        return Vec::new();
+    }
+    let tiles = ws_lines::tiles(&ws.workspace, lines, ws.updates_ready, crate::ws_fleet::outdated_servers(&ws.fleet_ui, &ws.workspace));
+    let tiles: Vec<Dom> = tiles.iter().filter(|tile| !tile.empty()).map(|tile| tile_card(app, tile)).collect();
+    if tiles.is_empty() { Vec::new() } else { vec![cards("workspace-tiles", tiles)] }
+}
+
+/// "Open points": what is wrong, each with the button that settles it.
+fn things<'a>(app: &RefAny, id: &str, lines: impl IntoIterator<Item = &'a Line>) -> Vec<Dom> {
+    let rows: Vec<Dom> = lines.into_iter().map(|line| look_row(app, line)).collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    vec![heading(&t("azworkspace-overview-things")), pieces::column("gap: 8px;", rows).with_id(id)]
 }
 
 /// How the whole stands, in one line with Check now, and when it was looked at last.
@@ -182,11 +245,11 @@ fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
 fn look_row(app: &RefAny, line: &Line) -> Dom {
     let text = ws_look::say(&line.words);
     let id = format!("workspace-line-{}", line.id.replace(':', "-"));
-    let label = line.fix.and_then(fix_label).unwrap_or("azworkspace-look");
+    let label = line.button();
     let main = if line.level == Level::Fail && line.fix.is_some() {
         primary(app, label, &format!("{id}-fix"), Act::Fix(line.id.clone()))
     } else {
         button(app, label, &format!("{id}-fix"), Act::Fix(line.id.clone()))
     };
-    line_row(&id, line.level, &line.source, &text, vec![controls(vec![main])])
+    ws_look::marked_row(&id, ws_look::line_dot(line), &line.source, &text, vec![controls(vec![main])])
 }

@@ -283,6 +283,12 @@ impl SitePlan {
     pub fn list_json_args(network: &str) -> Vec<String> {
         Line::new("azproxy").word("site").word("list").flag("--network", network).word("--json").args()
     }
+
+    /// The same for every server that this computer has a login for, of whatever network.
+    #[must_use]
+    pub fn list_all_json_args() -> Vec<String> {
+        Line::new("azproxy").word("site").word("list").word("--json").args()
+    }
 }
 
 /// Where the files of a new version come from.
@@ -423,14 +429,15 @@ impl Smaller {
     }
 }
 
-/// A deploy the machines are to take. Whether the new version waits or goes live is the mode of the site on the machines.
+/// A deploy the machines are to take. azproxy gives a new version to everybody unless a share is said, whatever the mode of the site is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeployPlan {
     pub site: SitePlan,
-    /// The number the new version gets when a folder is packed (the page's next number). A `.sdt` brings its own.
+    /// The number the page expects next. azproxy counts by itself when it packs a folder: a build that reached no server used its number up, and
+    /// the next try gets another one. A `.sdt` brings its own.
     pub version: u64,
     /// The new version waits on the machines until a rollout gives it to the visitors: the page holds new versions back,
-    /// or a rollout is running.
+    /// or a rollout is running. The first version of a page never waits: there is none that the visitors could keep.
     pub staged: bool,
     /// What is made smaller from now on, written into the folder's `azproxy.json`. `None`: what the file says.
     pub smaller: Option<Vec<Smaller>>,
@@ -451,21 +458,18 @@ impl DeployPlan {
 
     fn line(&self, source: &DeploySource) -> Line {
         let line = Line::new("azproxy").word("deploy").arg(source.path()).flag("--network", &self.site.network).flag("--site", &self.site.host);
+        let line = if self.staged { line.flag("--percent", "0") } else { line };
         match source {
-            DeploySource::Folder(_) => {
-                let line = line.number("--version", self.version);
-                match &self.smaller {
-                    Some(on) => line.flag("--optimize", &Smaller::list(on)),
-                    None => line,
-                }
-            }
+            DeploySource::Folder(_) => match &self.smaller {
+                Some(on) => line.flag("--optimize", &Smaller::list(on)),
+                None => line,
+            },
             DeploySource::Project { framework, output, .. } => {
                 let line = line.flag("--framework", framework.id());
-                let line = match output {
+                match output {
                     OutputFolder::Named(output) => line.flag("--output", output),
                     OutputFolder::NotSaid => line,
-                };
-                line.number("--version", self.version)
+                }
             }
             DeploySource::Sdt(_) => line,
         }
@@ -725,7 +729,7 @@ impl Workspace {
     /// As [`Workspace::plan_page_sites`].
     pub fn plan_page_deploy(&self, c: &PagesCtx<'_>, id: &str) -> Outcome<Vec<DeployPlan>> {
         let page = self.page_of(c, id)?;
-        let staged = !page.follow_newest || page.rollout.is_some();
+        let staged = page.live.is_some() && (!page.follow_newest || page.rollout.is_some());
         Ok(self.sites_of(page)?.into_iter().map(|site| DeployPlan { site, version: u64::from(page.next_version), staged, smaller: None }).collect())
     }
 

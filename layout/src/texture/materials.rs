@@ -788,7 +788,7 @@ impl MaterialParams {
     /// - `--azul-material-glow: <colour> <strength> <reach px>`;
     /// - `--azul-material-shine: <strength> [<x> <y> [<reach x> <reach y>]]` (the light that hangs
     ///   over the surface: its strength, its place and its reach as shares of the width and height;
-    ///   `0` takes the shine away).
+    ///   `0` takes the shine away, and a window that is drawn without a GPU has none).
     pub fn from_custom_properties(
         material: Material,
         get: impl Fn(&str) -> Option<String>,
@@ -2070,10 +2070,16 @@ extern "C" fn render_material_callback(mut data: RefAny, info: RenderImageCallba
     let size = bounds.get_physical_size();
     let logical = [bounds.logical_size.width, bounds.logical_size.height];
     let extras = info.get_extras();
-    let params = params_from_extras(material, extras);
+    let gl_context = info.get_gl_context();
+    let mut params = params_from_extras(material, extras);
+    if gl_context.as_ref().is_none() {
+        // The CPU renderer has no light that follows the pointer: no surface
+        // of its windows has a light of its own either, they are lit evenly.
+        params.shine = Shine::NONE;
+    }
     let scene = scene_from_extras(renderer.desktop(), material, extras, &params, logical, dpr);
     if scene.rays.strength <= 0.0 {
-        if let Some(gl) = info.get_gl_context().as_ref() {
+        if let Some(gl) = gl_context.as_ref() {
             let surface = gpu::Surface {
                 material,
                 size: [size.width, size.height],

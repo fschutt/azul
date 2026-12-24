@@ -1,5 +1,5 @@
 // The authorities of node in a guest of azci: those of the one CA file, in place of the list inside the program. NODE_EXTRA_CA_CERTS adds to them,
-// as node documents it. Loaded by NODE_OPTIONS=--require, so child processes have it too. It prints nothing.
+// as node documents it. The modes of files are in modes.js. Loaded by NODE_OPTIONS=--require, so child processes have it too. It prints nothing.
 "use strict";
 {
   const tls = require("tls");
@@ -16,3 +16,4 @@
     tls.setDefaultCACertificates(extra && extra !== file ? [...read(file), ...read(extra)] : read(file));
   }
 }
+require("./modes.js");

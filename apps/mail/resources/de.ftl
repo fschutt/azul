@@ -66,7 +66,7 @@ azmail-menu-right = Rechts
 azmail-menu-off = Aus
 azmail-find-contact = Kontakt suchen
 azmail-notice-read-only = Dieser Befehl ist in AzMail noch nicht enthalten.
-azmail-nothing-running = Aktuell läuft kein Senden oder Empfangen.
+azmail-nothing-running = Es wird nichts gesendet oder empfangen.
 
 ## Das Hauptfenster: die Liste, der Lesebereich, die Statusleiste, die Aufgabenleiste
 
@@ -123,23 +123,23 @@ azmail-notice-moved = { $count ->
     [one] 1 Nachricht nach „{ $folder }“ verschoben.
    *[other] { $count } Nachrichten nach „{ $folder }“ verschoben.
  }
-azmail-notice-not-moved = Konnte nicht nach „{ $folder }“ verschieben: { $why }
+azmail-notice-not-moved = Verschieben nach „{ $folder }“ fehlgeschlagen: { $why }
 azmail-notice-deleted = { $count ->
     [one] 1 Nachricht endgültig gelöscht.
    *[other] { $count } Nachrichten endgültig gelöscht.
  }
-azmail-notice-not-deleted = Konnte nicht löschen: { $why }
+azmail-notice-not-deleted = Löschen fehlgeschlagen: { $why }
 azmail-progress = Senden/Empfangen: { $status } ({ $percent } %).
 azmail-progress-last = Letztes Senden/Empfangen: { $text }
 azmail-no-folder = Kein Ordner
 azmail-folder-facts = { $folder }: { $items } Elemente, { $unread } ungelesen.
 azmail-status-unread = Ungelesen: { $count }
 azmail-status-syncing = { $status } ({ $percent } %)
-azmail-status-keys-waiting = Passwörter noch nicht abgerufen. Drücken Sie Senden/Empfangen.
+azmail-status-keys-waiting = Nicht verbunden. Drücken Sie Senden/Empfangen.
 azmail-no-account = Kein Konto
 azmail-up-to-date-azlin = Alle Ordner sind aktuell · Verbunden mit Azlin-Laufwerk { $drive }
-azmail-up-to-date-server = Alle Ordner sind auf dem neuesten Stand.   Verbunden mit { $server }
-azmail-up-to-date = Alle Ordner sind auf dem neuesten Stand.
+azmail-up-to-date-server = Alle Ordner sind aktuell · Verbunden mit { $server }
+azmail-up-to-date = Alle Ordner sind aktuell.
 azmail-todo-no-appointments = Keine bevorstehenden Termine
 azmail-todo-new-task = Neue Aufgabe eingeben
 azmail-task-not-saved = Die Aufgabe konnte nicht gespeichert werden: { $why }
@@ -199,14 +199,14 @@ azmail-held-missing = { $count ->
    *[other] { $count } wurden nie vollständig heruntergeladen.
 }
 azmail-held-failed = Die entfernten E-Mails konnten nicht gelesen oder wiederhergestellt werden: { $why }
-azmail-select-item = Ein Element zum Lesen auswählen
+azmail-select-item = Nachricht auswählen
 azmail-field-from = Von
 azmail-field-sent = Gesendet
 azmail-field-to = An
 azmail-field-cc = Cc
 azmail-see-more-about = Mehr über: { $name }.
 azmail-some-pictures = einige Bilder
-azmail-pictures-held = Bilder herunterladen. Zum Schutz Ihrer Privatsphäre hat AzMail { $held } in dieser Nachricht nicht geladen.
+azmail-pictures-held = Nicht geladen, damit der Absender nicht sieht, dass Sie diese Nachricht lesen: { $held }
 azmail-download-pictures = Bilder herunterladen
 azmail-more-lines = ({ $count } weitere Zeilen)
 azmail-html-not-shown = Der HTML-Teil konnte nicht angezeigt werden: { $why }
@@ -259,33 +259,33 @@ azmail-new-messages = { $count ->
  }
 azmail-sign-in-failed = Anmeldung fehlgeschlagen: { $why }
 azmail-restore-kept = { $count ->
-    [one] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt und hat 1 Nachricht nicht, die hier vorhanden ist; sie bleibt hier und kommt wieder ins Laufwerk.
-   *[other] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt und hat { $count } Nachrichten nicht, die hier vorhanden sind; sie bleiben hier und kommen wieder ins Laufwerk.
- }
+    [one] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt. 1 Nachricht fehlte dort und wird von diesem Computer wieder hingelegt.
+   *[other] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt. { $count } Nachrichten fehlten dort und werden von diesem Computer wieder hingelegt.
+}
 azmail-restore-header-only = { $count ->
-    [one] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt und hat 1 weitere Nachricht nicht, die hier nur als Kopf vorliegt; sie kann nicht ins Laufwerk zurück.
-   *[other] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt und hat { $count } weitere Nachrichten nicht, die hier nur als Kopf vorliegen; sie können nicht ins Laufwerk zurück.
- }
+    [one] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt. 1 Nachricht fehlt dort und lässt sich nicht wiederherstellen, weil dieser Computer nur ihre Kopfzeilen hat.
+   *[other] Das Azlin-Laufwerk wurde auf einen früheren Stand zurückgesetzt. { $count } Nachrichten fehlen dort und lassen sich nicht wiederherstellen, weil dieser Computer nur ihre Kopfzeilen hat.
+}
 azmail-removed-held = { $count ->
     [one] 1 Nachricht aus { $folder } wurde aus dem Laufwerk entfernt; sie bleibt { $days } Tage auf diesem Computer, in { $where }.
    *[other] { $count } Nachrichten aus { $folder } wurden aus dem Laufwerk entfernt; sie bleiben { $days } Tage auf diesem Computer, in { $where }.
  }
 azmail-hold-refused = { $count ->
-    [one] Das Azlin-Laufwerk listet 1 Nachricht, die hier vorhanden ist, nicht mehr, und sie blieb in ihrem Ordner, weil { $why }. Ein späteres Senden/Empfangen, das sie datieren kann, nimmt sie aus dem Ordner, und sie bleibt { $days } Tage auf diesem Computer.
-   *[other] Das Azlin-Laufwerk listet { $count } Nachrichten, die hier vorhanden sind, nicht mehr, und sie blieben in ihren Ordnern, weil { $why }. Ein späteres Senden/Empfangen, das sie datieren kann, nimmt sie aus den Ordnern, und sie bleiben { $days } Tage auf diesem Computer.
- }
+    [one] 1 Nachricht ist nicht mehr im Azlin-Laufwerk. Sie bleibt vorerst in ihrem Ordner, weil { $why }. Ist das behoben, behält dieser Computer sie noch { $days } Tage.
+   *[other] { $count } Nachrichten sind nicht mehr im Azlin-Laufwerk. Sie bleiben vorerst in ihren Ordnern, weil { $why }. Ist das behoben, behält dieser Computer sie noch { $days } Tage.
+}
 azmail-removed-sweep-failed = Aus dem Laufwerk entfernte Nachrichten ließen sich nicht aufräumen ({ $why }); sie bleiben auf diesem Computer.
 azmail-restore-unknown = { $count ->
-    [one] Das Azlin-Laufwerk listet 1 Nachricht, die hier vorhanden ist, nicht mehr, und der Token-Server ließ sich nicht fragen, ob das Laufwerk zurückgesetzt wurde ({ $why }); sie bleibt hier bis zum nächsten Senden/Empfangen.
-   *[other] Das Azlin-Laufwerk listet { $count } Nachrichten, die hier vorhanden sind, nicht mehr, und der Token-Server ließ sich nicht fragen, ob das Laufwerk zurückgesetzt wurde ({ $why }); sie bleiben hier bis zum nächsten Senden/Empfangen.
- }
+    [one] 1 Nachricht fehlt im Azlin-Laufwerk. AzMail konnte nicht feststellen, ob das Laufwerk zurückgesetzt wurde ({ $why }). Die Nachricht bleibt bis zum nächsten Senden/Empfangen hier.
+   *[other] { $count } Nachrichten fehlen im Azlin-Laufwerk. AzMail konnte nicht feststellen, ob das Laufwerk zurückgesetzt wurde ({ $why }). Die Nachrichten bleiben bis zum nächsten Senden/Empfangen hier.
+}
 azmail-drops-wait-other-key = Neue E-Mails warten im Laufwerk, weil sie mit einem anderen Laufwerksschlüssel verschlüsselt sind. AzMail empfängt sie, sobald dieser Computer den aktuellen Schlüssel hat.
 azmail-drops-wait-key-change = Neue E-Mails warten im Laufwerk, bis Sie den Schlüsselwechsel in AzDrive abschließen. Es wurde nichts gelöscht.
 azmail-drops-wait-damaged = Neue E-Mails können nicht empfangen werden, weil die Mailschlüssel-Datei des Laufwerks beschädigt ist. Die Datei lässt sich noch nicht ersetzen. Es wurde nichts gelöscht.
 azmail-send-receive-error = Fehler beim Senden/Empfangen: { $why }
-azmail-error-host-unreachable = Fehler: Server nicht erreichbar
+azmail-error-host-unreachable = Der Mailserver ist nicht erreichbar
 azmail-send-receive-stopped = Senden/Empfangen angehalten. Bisher geladene Nachrichten bleiben erhalten.
-azmail-outbox-empty-no-account = Der Postausgang ist leer. Ein Konto hinzufügen (Datei > Informationen > Konto hinzufügen), um E-Mails zu empfangen.
+azmail-outbox-empty-no-account = Der Postausgang ist leer. Um E-Mails zu empfangen, fügen Sie ein Konto hinzu: Datei > Informationen > Konto hinzufügen.
 azmail-outbox-empty-local = Der lokale Postausgang ist leer.
 azmail-sending-outbox = Sende den Postausgang…
 azmail-outbox-counts = Postausgang: { $sent } gesendet, { $queued } wartend, { $failed } fehlgeschlagen.
@@ -314,7 +314,7 @@ azmail-bridge-copy-password = Passwort kopieren
 azmail-bridge-copied = Kopiert: { $what }.
 azmail-bridge-no-file-password = Die Brücke hat kein Passwort. Erstellen Sie in AzDrive eines: Datei > Optionen > Laufwerke.
 azmail-bridge-asking-keyring = Passwort der Brücke wird aus dem Schlüsselbund gelesen…
-azmail-bridge-password-copied = Passwort der Brücke kopiert. Es verschwindet nach einer Minute aus der Zwischenablage.
+azmail-bridge-password-copied = Passwort der Brücke kopiert. Nach einer Minute wird es aus der Zwischenablage gelöscht.
 
 ## The account wizard and Account Settings
 
@@ -342,8 +342,8 @@ azmail-acct-azlin-sending-note = Das Azlin-Laufwerk speichert E-Mails. Dieser Co
 azmail-acct-server-note = Postausgangsserver: { $host }
 azmail-acct-server-password = Postfach-Passwort
 azmail-acct-server-password-note = Das Passwort dieses Postfachs auf dem Mailserver. AzMail bewahrt es im Schlüsselbund auf.
-azmail-server-mode-on = Versand dieses Kontos jetzt über { $host }.
-azmail-server-mode-password = Versand dieses Kontos jetzt über { $host }. Postfach-Passwort unter Kontoeinstellungen, Senden eingeben.
+azmail-server-mode-on = Dieses Konto sendet jetzt über { $host }.
+azmail-server-mode-password = Dieses Konto sendet jetzt über { $host }. Geben Sie das Postfach-Passwort unter Kontoeinstellungen, Senden ein.
 azmail-server-login-differs = Der Mailserver verwendet für dieses Postfach den Login „{ $login }“. AzMail kann sich nur mit der Adresse anmelden. Dieses Konto sendet deshalb weiter von diesem Computer.
 azmail-server-elsewhere = Das Laufwerk Ihres Teams nennt den Mailserver { $server }. Er gehört nicht zu Ihrer Domain. Dieses Konto sendet weiter wie bisher.
 azmail-server-not-saved = Der Mailserver des Teams konnte nicht in das Konto übernommen werden: { $why }
@@ -360,7 +360,7 @@ azmail-acct-enter-password = Geben Sie Ihr Passwort oder App-Passwort ein.
 azmail-form-bad-email = Geben Sie Ihre E-Mail-Adresse ein (name@example.org).
 azmail-form-no-imap-host = Geben Sie den IMAP-Server ein.
 azmail-form-no-incoming-host = Geben Sie den { $protocol }-Server ein.
-azmail-form-bad-port = Der { $field }-Port „{ $value }“ ist kein Port (1 – 65535).
+azmail-form-bad-port = Der Port für { $field } muss eine Zahl von 1 bis 65535 sein, nicht „{ $value }“.
 azmail-form-plain-not-local = Eine unverschlüsselte Verbindung ist nur zu einem Testserver auf diesem Computer erlaubt, nicht zu { $host }. Jeder im Netzwerk könnte Ihr Passwort mitlesen.
 azmail-form-no-token-server = Geben Sie den Azlin-Server ein (https://...).
 azmail-form-no-drive = Geben Sie die Laufwerks-ID ein (d_...) oder erstellen Sie ein Laufwerk.
@@ -424,7 +424,7 @@ azmail-dkim-missing = DKIM-Eintrag: noch nicht gefunden. Das kann bis zu einer S
 azmail-dkim-unknown = DKIM-Eintrag: Die DNS-Abfrage ist fehlgeschlagen ({ $why }).
 azmail-dkim-dmarc = DMARC: { $record }
 azmail-dkim-no-dmarc = DMARC: noch kein Eintrag. Fügen Sie den Eintrag unten hinzu.
-azmail-dkim-spf-hard = SPF ({ $record }) endet auf -all. Empfänger, die streng nach SPF prüfen, lehnen E-Mails von diesem Computer ab; ~all ist sicherer.
+azmail-dkim-spf-hard = SPF ({ $record }) endet auf -all. Manche Anbieter lehnen dann E-Mails von diesem Computer ab. Ändern Sie es in ~all.
 azmail-dkim-spf = SPF: { $record }
 azmail-dkim-no-spf = SPF: kein Eintrag. Wenn dieser Computer direkt sendet, fügen Sie einen TXT-Eintrag mit v=spf1 ~all hinzu.
 azmail-dkim-asked = DNS-Server: { $servers }
@@ -445,10 +445,10 @@ azmail-route-direct-delivery = Direkte Zustellung
 azmail-route-provider-signed-in = Über den Server meines Anbieters, angemeldet
 azmail-route-tls-required = { ", " }STARTTLS erforderlich
 azmail-route-dkim-signed = { $route }, DKIM-signiert ({ $domain })
-azmail-dkim-bad-selector = Der Selektor „{ $selector }“ kann kein DNS-Name sein: Buchstaben, Ziffern und -, höchstens 63.
+azmail-dkim-bad-selector = Der Selektor „{ $selector }“ ist nicht erlaubt. Verwenden Sie höchstens 63 Buchstaben, Ziffern und Bindestriche.
 azmail-dkim-create-key-first = Erstellen Sie zuerst einen Schlüssel.
 azmail-smtp-enter-server = Geben Sie den SMTP-Server ein, zum Beispiel smtp.example.org.
-azmail-smtp-bad-port = Der Port ist eine Zahl von 1 bis 65535.
+azmail-smtp-bad-port = Der Port muss eine Zahl von 1 bis 65535 sein.
 
 ## File: Info, Help, Print
 
@@ -475,7 +475,7 @@ azmail-print-sent = Gesendet:
 azmail-print-to = An:
 azmail-print-cc = Cc:
 azmail-print-subject = Betreff:
-azmail-print-attachments = Anlagen:
+azmail-print-attachments = Anhänge:
 azmail-print-no-pdf = PDF-Export ist in dieser Version nicht verfügbar.
 azmail-print-select-first = Wählen Sie eine Nachricht zum Drucken aus.
 azmail-printed-to = Gedruckt nach { $path }
@@ -514,7 +514,7 @@ azmail-compose-from-placeholder = Name <adresse@example.org>
 azmail-compose-closed = Diese Nachricht wurde geschlossen.
 azmail-compose-tab-message = Nachricht
 azmail-compose-group-include = Einfügen
-azmail-compose-attach = Datei anfügen
+azmail-compose-attach = Datei anhängen
 azmail-compose-link = Link
 azmail-compose-group-save = Speichern
 azmail-compose-save-draft = Entwurf speichern
@@ -547,7 +547,7 @@ azmail-compose-ask-no-subject-detail = Die Betreffzeile ist leer.
 azmail-compose-ask-no-attachment = Ohne Anhang senden?
 azmail-compose-ask-no-attachment-detail = Im Text ist von einem Anhang die Rede, es ist aber keiner angehängt.
 azmail-compose-send-anyway = Trotzdem senden
-azmail-compose-attached = Angefügt:
+azmail-compose-attached = Angehängt:
 azmail-compose-remove = Entfernen
 azmail-compose-body = Nachrichtentext
 azmail-compose-draft = Entwurf
@@ -557,9 +557,9 @@ azmail-compose-saved = Entwurf um { $time } gespeichert.
 azmail-compose-status-queued = Im Postausgang, wird beim nächsten Senden/Empfangen gesendet: { $reason }
 azmail-compose-not-sent = Nicht gesendet: { $reason }
 azmail-compose-attachments = { $count ->
-    [one] 1 Anlage
-   *[other] { $count } Anlagen
- }
+    [one] 1 Anhang
+   *[other] { $count } Anhänge
+}
 azmail-compose-link-first = Geben Sie zuerst eine Adresse ein.
 azmail-compose-not-an-address = { $entry } ist keine gültige E-Mail-Adresse.
 azmail-outbox-next-try = Nächster Versuch { $when } ({ $attempts ->
@@ -570,10 +570,10 @@ azmail-outbox-failed = Nicht gesendet ({ $attempts ->
         [one] 1 Versuch
        *[other] { $attempts } Versuche
     })
-azmail-outbox-next-sync = Geht mit dem nächsten Senden/Empfangen
+azmail-outbox-next-sync = Wird beim nächsten Senden/Empfangen gesendet
 azmail-compose-account-gone = Dieses Konto gibt es nicht mehr.
 azmail-compose-refused = Nicht zugestellt an { $who }.
-azmail-compose-refused-waiting = Weitere Versuche an { $who }.
+azmail-compose-refused-waiting = AzMail versucht weiter, an { $who } zuzustellen.
 azmail-compose-refused-others = Alle anderen Empfänger haben die Nachricht erhalten.
 azmail-compose-send-again = Erneut senden
 azmail-compose-ask-discard = Diesen Entwurf löschen?
@@ -590,7 +590,7 @@ azmail-outbox-refused = Nicht zugestellt an { $count ->
 azmail-compose-draft-not-saved = Der Entwurf konnte nicht gespeichert werden: { $why }
 azmail-compose-in-outbox = Im Postausgang: { $subject }
 azmail-compose-draft-later = Der Entwurf ist hier gespeichert; das nächste Senden/Empfangen legt ihn ins Azlin-Laufwerk ({ $why }).
-azmail-ban-sends-nothing = Das Senden ist für dieses Konto deaktiviert; ausgehende E-Mails bleiben im Postausgang.
+azmail-ban-sends-nothing = Dieses Konto kann nicht senden. Ihre Nachrichten bleiben im Postausgang.
 
 ## Options, a mail's web content, the shortcuts
 
@@ -624,9 +624,9 @@ azmail-sync-sent-not-filed = Gesendete E-Mails fehlen im Ordner für Gesendetes 
 azmail-sync-sent-twice = Einige gesendete E-Mails sind doppelt aufgeführt: { $why }
 azmail-sync-no-folders = Die Ordner auf diesem Computer konnten nicht angelegt werden: { $why }
 azmail-sync-not-given = { $count ->
-    [one] Der Server hat 1 E-Mail nicht herausgegeben. Beim nächsten Senden/Empfangen wird sie wieder angefragt.
-   *[other] Der Server hat { $count } E-Mails nicht herausgegeben. Beim nächsten Senden/Empfangen werden sie wieder angefragt.
- }
+    [one] 1 E-Mail konnte nicht vom Server geladen werden. Das nächste Senden/Empfangen versucht es erneut.
+   *[other] { $count } E-Mails konnten nicht vom Server geladen werden. Das nächste Senden/Empfangen versucht es erneut.
+}
 azmail-sync-too-large = { $count ->
     [one] 1 E-Mail ist zu groß für AzMail und bleibt auf dem Server.
    *[other] { $count } E-Mails sind zu groß für AzMail und bleiben auf dem Server.
@@ -638,7 +638,7 @@ azmail-sent-notice = Gesendet: { $subject }
 azmail-refuse-rename-built-in = integrierte Ordner (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv) können nicht umbenannt werden
 azmail-refuse-delete-built-in = integrierte Ordner (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv) können nicht gelöscht werden
 azmail-refuse-no-trash = der Server hat keinen Ordner „Gelöschte Elemente“; Nachrichten auf dem Server endgültig löschen
-azmail-command-canceled = Befehl von AzMail unerwartet abgebrochen. Senden/Empfangen ausführen, um den Ordnerstatus zu aktualisieren.
+azmail-command-canceled = Der Befehl wurde unerwartet abgebrochen. Drücken Sie Senden/Empfangen, um den Stand des Servers zu sehen.
 azmail-refuse-name-empty = der Ordner braucht einen Namen: { $name }
 azmail-refuse-name-chars = Ordnernamen dürfen keine Steuerzeichen, `*` oder `%` enthalten: { $name }
 azmail-refuse-name-delimiter = Ordnernamen dürfen `{ $delimiter }` nicht enthalten (`{ $delimiter }` nur zwischen Unterordnern verwenden): { $name }
@@ -678,9 +678,9 @@ azmail-imap-removed-held = { $count ->
    *[other] { $count } Nachrichten aus { $folder } sind auf dem Server nicht mehr da; sie bleiben { $days } Tage auf diesem Computer, in { $where }.
  }
 azmail-imap-hold-refused = { $count ->
-    [one] Der Server hat 1 Nachricht nicht mehr, die hier vorhanden ist; sie blieb in ihrem Ordner, weil { $why }. Ein späteres Senden/Empfangen, das sie datieren kann, entfernt sie aus dem Ordner.
-   *[other] Der Server hat { $count } Nachrichten nicht mehr, die hier vorhanden sind; sie blieben in ihren Ordnern, weil { $why }. Ein späteres Senden/Empfangen, das sie datieren kann, entfernt sie aus den Ordnern.
- }
+    [one] 1 Nachricht ist nicht mehr auf dem Server. Sie bleibt vorerst in ihrem Ordner, weil { $why }.
+   *[other] { $count } Nachrichten sind nicht mehr auf dem Server. Sie bleiben vorerst in ihren Ordnern, weil { $why }.
+}
 azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenommen: { $why }
 azmail-imap-sweep-failed = Alte entfernte E-Mails ließen sich auf diesem Computer nicht aufräumen: { $why }
 azmail-cmd-save-attachment = Speichern unter...
@@ -801,7 +801,7 @@ azmail-migrate-stop = Anhalten
 azmail-migrate-waiting-key = Passwörter werden aus dem Schlüsselbund gelesen…
 azmail-migrate-connecting = Verbinde mit den beiden Konten…
 azmail-migrate-running = Kopiere { $folder }: bisher { $done } Nachrichten.
-azmail-migrate-stopping = Halte nach dem laufenden Stapel an…
+azmail-migrate-stopping = Wird angehalten…
 azmail-migrate-done = { $copied ->
     [one] 1 Nachricht umgezogen.
    *[other] { $copied } Nachrichten umgezogen.
@@ -809,7 +809,7 @@ azmail-migrate-done = { $copied ->
 azmail-migrate-done-stopped = Angehalten. { $copied ->
     [one] 1 Nachricht umgezogen.
    *[other] { $copied } Nachrichten umgezogen.
- } „Umzug starten“ macht dort weiter, wo dieser endete.
+} Zum Fortsetzen „Umzug starten“ drücken.
 azmail-migrate-folders-made = Im neuen Konto angelegte Ordner: { $folders }
 azmail-migrate-same = Zwei verschiedene Konten wählen.
 azmail-migrate-wait-for-sync = Senden/Empfangen läuft. Warten, bis es fertig ist.
@@ -818,7 +818,7 @@ azmail-migrate-no-key = Im Schlüsselbund ist kein Passwort für { $account } ({
 azmail-migrate-old-failed = Das alte Konto { $account } ließ sich nicht öffnen: { $why }
 azmail-migrate-new-failed = Das neue Konto { $account } ließ sich nicht öffnen: { $why }
 azmail-migrate-copy-failed = Das Kopieren wurde abgebrochen: { $why }
-azmail-migrate-crashed = Das Kopieren wurde unerwartet abgebrochen. „Umzug starten“ macht dort weiter, wo es endete.
+azmail-migrate-crashed = Das Kopieren wurde unerwartet abgebrochen. Zum Fortsetzen „Umzug starten“ drücken.
 
 # ---- Datei > Informationen > Regeln (Beta) ----
 azmail-info-rules = Regeln (Beta)
@@ -826,7 +826,7 @@ azmail-rules-title = Regeln (Beta)
 azmail-rules-intro = Regeln verschieben, markieren oder löschen neue E-Mails im Posteingang nach jedem Senden/Empfangen.
 azmail-rules-no-server = Regeln brauchen ein Konto mit Ordnern auf einem Server (IMAP oder JMAP).
 azmail-rules-of = Regeln von { $account }
-azmail-rules-unreadable = Die Regeldatei ließ sich nicht laden: { $why }. AzMail lässt sie unverändert und wendet bis zur Behebung keine Regeln an.
+azmail-rules-unreadable = Die Regeldatei ist nicht lesbar: { $why }. Bis sie repariert ist, läuft keine Regel.
 azmail-rules-none = Noch keine Regel
 azmail-rules-new = Neue Regel
 azmail-rules-from = Die Nachricht kommt von (eine Adresse oder ein Teil davon)
@@ -868,14 +868,14 @@ azmail-ai-remote-problem = Die Sortierung mit { $provider } lief nicht: { $why }
 azmail-ai-sort-title = Sortierregeln
 azmail-ai-sort-intro = Neue E-Mails im Posteingang werden auf diesem Gerät sortiert. Das Modell entscheidet nur, was Wörter und Kopfzeilen nicht entscheiden können.
 azmail-ai-sort-no-model = Ohne Modell entscheiden nur Wörter und Kopfzeilen.
-azmail-ai-sort-no-account = Ein Konto hinzufügen, um seine Mails zu sortieren.
+azmail-ai-sort-no-account = Fügen Sie ein Konto hinzu, um dessen E-Mails zu sortieren.
 azmail-ai-sort-unreadable = Die Sortierregeln konnten nicht gelesen werden: { $why } Bis zur Behebung werden keine Änderungen gespeichert.
 azmail-ai-sensitivity = Empfindlichkeit (0 bis 100)
 azmail-ai-rule-invoice = Rechnungen und Belege
 azmail-ai-rule-newsletter = Newsletter und Werbung
-azmail-ai-rule-needs-reply = Mails, die eine Antwort brauchen
+azmail-ai-rule-needs-reply = E-Mails, die eine Antwort brauchen
 azmail-ai-rule-meeting = Einladungen zu Besprechungen
-azmail-ai-rule-personal = Persönliche Mails
+azmail-ai-rule-personal = Persönliche E-Mails
 azmail-ai-rule-fraud = Möglicher Betrug
 azmail-ai-then-label = Setzt Label „{ $name }“
 azmail-ai-then-category = Sortiert sie in { $name } ein
@@ -885,12 +885,12 @@ azmail-ai-then-read = Schlägt vor, als gelesen zu markieren
 azmail-ai-then-suspect = Zählt als Zeichen für Betrug
 azmail-ai-error-write = Die Sortierregeln konnten nicht geschrieben werden: { $why }
 azmail-sieve-uploaded = Der Server führt Ihre Regeln jetzt selbst aus und sortiert neue E-Mails.
-azmail-sieve-declined = Auf dem Server läuft bereits ein eigenes Filter-Skript ({ $name }). AzMail lässt es unverändert und führt die Regeln lokal auf diesem Computer aus.
+azmail-sieve-declined = Auf dem Server läuft bereits ein eigenes Filter-Skript ({ $name }). AzMail lässt es unverändert und führt Ihre Regeln auf diesem Computer aus.
 azmail-sieve-problem = Der Server hat Ihre Regeln nicht angenommen: { $why }
 
 # ---- Datei > Informationen > Spam-Prüfung (Beta) ----
-azmail-spam-reason-sender-allowed = Absender als erwünscht markiert.
-azmail-spam-reason-sender-blocked = Absender als Spam markiert.
+azmail-spam-reason-sender-allowed = Sie haben E-Mails dieses Absenders als erwünscht markiert.
+azmail-spam-reason-sender-blocked = Sie haben E-Mails dieses Absenders als Spam markiert.
 azmail-spam-reason-server-marked = Der Server hat die E-Mail als Spam markiert.
 azmail-spam-reason-score-very-high = Der Spam-Wert des Servers ist sehr hoch.
 azmail-spam-reason-score-high = Der Spam-Wert des Servers ist hoch.
@@ -906,7 +906,7 @@ azmail-spam-reason-own-name = Sie verwendet Ihren eigenen Namen oder Ihre Adress
 azmail-spam-reason-mailbox = Es geht um Ihr Postfach, aber sie kommt nicht von Ihrem Anbieter.
 azmail-spam-reason-private-mailbox = Geschäftliche E-Mail aus einem privaten Postfach.
 azmail-spam-reason-unclear-sender = Sie sagt nicht eindeutig, wer sie gesendet hat.
-azmail-spam-reason-too-much = Sie hat mehr Links als eine ehrliche E-Mail.
+azmail-spam-reason-too-much = Sie hat ungewöhnlich viele Links.
 azmail-spam-reason-unreadable = Ein Teil ihres Textes ist nicht lesbar.
 azmail-spam-reason-reply-elsewhere = Antworten gehen an eine andere Adresse.
 azmail-spam-reason-link = Ein Link verbirgt sein Ziel.

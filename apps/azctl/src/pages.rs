@@ -20,7 +20,7 @@ pub enum Page {
     /// The cluster map: datacenter > server > disk, the pending changes and their plan, the
     /// spread of a new epoch, the Add-server wizard.
     Servers,
-    /// "Is everything OK?": the check's verdict, the placement groups, the suspect disks, repair
+    /// "Health check": the check's verdict, the placement groups, the suspect disks, repair
     /// and rebalance with their triggers.
     Health,
     Network,
@@ -762,7 +762,7 @@ pub struct Filters {
     pub servers_step: usize,
     /// The server whose report and check the wizard shows (`server status <id>`); "" for none.
     pub servers_server: String,
-    /// The next fetch of the Health page runs `check` (set by "Is everything OK?" for that one
+    /// The next fetch of the Health page runs `check` (set by "Health check" for that one
     /// fetch: the check reads from every disk, so refreshes do not repeat it).
     pub health_check: bool,
     /// The check reads every chunk of its sampled groups (`check --deep`).

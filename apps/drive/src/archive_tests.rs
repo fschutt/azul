@@ -276,24 +276,24 @@ fn the_notes_and_problems_of_a_rescue_are_said_in_the_windows_language() {
     let room = RescueNote::RoomUnknown { room_unknown: String::from("azdrive-archive-rescue-why-disk-space") };
     assert_eq!(
         t_text(&room.text()),
-        "the free space of the disk cannot be read: the copy begins without the look at its room (could not read available disk space)"
+        "the free space of the disk could not be read, so the copy starts without checking it (could not read available disk space)"
     );
     let two = RescueNote::Unrecorded { unrecorded: 2 };
     assert_eq!(
         t_text(&two.text()),
-        "2 files were in the folder with no record that this copy wrote them: they are kept as they are, and a change on the drive does not reach them"
+        "2 files were in the folder and may not come from this copy: kept unchanged, not updated from the drive"
     );
     assert!(t_text(&RescueNote::Unrecorded { unrecorded: 1 }.text()).starts_with("1 file was in the folder"));
     assert_eq!(t_text(&RescueNote::Plain(String::from("an older note")).text()), "an older note");
     let record = RescueProblem::RecordUnreadable(String::from("bad json"));
     assert_eq!(
         t_phrase(&record.phrase("/home/u/Photos")),
-        "AzDrive tried to copy this drive's files to /home/u/Photos, but the backup record cannot be read now: bad json; copy skipped. AzDrive tries again at its next look."
+        "AzDrive did not copy this drive's files to /home/u/Photos: the backup record cannot be read (bad json). AzDrive tries again at the next check."
     );
     let list = RescueProblem::ListUnreadable(String::from("timed out"));
     assert_eq!(
         t_phrase(&list.phrase("/home/u/Photos")),
-        "AzDrive could not copy this drive's files to /home/u/Photos: the drive's list cannot be read (timed out). AzDrive tries again at its next look."
+        "AzDrive could not copy this drive's files to /home/u/Photos: the drive's list cannot be read (timed out). AzDrive tries again at the next check."
     );
     // the German says the same things with the same values
     let _language = set_locale("de-DE");

@@ -78,8 +78,8 @@ fn modules(text: &str) -> f32 {
 
 #[test]
 fn every_length_the_encoder_makes_is_read() {
-    // versions 1 to 10: no small mark, one, and six
-    for length in [1, 14, 15, 26, 27, 42, 43, 62, 84, 106, 122, 152, 180, 213] {
+    // versions 1 to 20: no small mark, one, six, and thirteen
+    for length in [1, 14, 15, 26, 27, 42, 43, 62, 84, 106, 122, 152, 180, 213, 251, 412, 666] {
         let text: String = ('a'..='z').cycle().take(length).collect();
         let size = modules(&text) as usize;
         let mut sheet = Sheet::new((size + 8) * 4, (size + 8) * 4);

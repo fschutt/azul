@@ -4,7 +4,11 @@ use std::{
 };
 
 use super::*;
-use crate::{end::Final, scratch::Scratch};
+use crate::{
+    azci_approve::{Approvals, Switch},
+    end::Final,
+    scratch::Scratch,
+};
 
 #[test]
 fn the_run_of_a_commit_starts_with_the_form_of_azci_run_that_main_takes() {
@@ -258,7 +262,7 @@ fn with_let_finish_three_pushes_are_the_run_that_goes_and_then_the_newest() {
 #[test]
 fn the_service_keeps_the_words_of_the_own_lane_and_a_pull_request_has_none_of_them() {
     let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
-    let (arguments, _) = parse(&words("ci:push --native --let-finish --no-status")).unwrap();
+    let (arguments, _) = parse(&words("ci:push --native --let-finish")).unwrap();
     assert!(arguments.let_finish && arguments.extra == ["--native"]);
     let unit = unit_of(&arguments, Path::new("/r/shop"), Path::new("/bin/azci"), &Store { root: PathBuf::from("/s") }, Path::new("/n"));
     let (again, _) = parse(&unit.args[1..]).unwrap();
@@ -1405,8 +1409,8 @@ fn a_signed_tag_counts_with_its_commit() {
 
 #[test]
 fn the_options_of_the_statuses_reach_the_service() {
-    let (arguments, _) = parse(&words("ci:pr --hook 9123 --comment --no-status --accept alice")).unwrap();
-    assert_eq!((arguments.hook, arguments.comment, arguments.no_status), (Some(9123), true, true));
+    let (arguments, _) = parse(&words("ci:pr --hook 9123 --comment --accept alice")).unwrap();
+    assert_eq!((arguments.hook, arguments.comment), (Some(9123), true));
     let store = Store { root: PathBuf::from("/store") };
     let unit = unit_of(&arguments, Path::new("/w/thing"), Path::new("/bin/azci"), &store, Path::new("/node"));
     // the service reads its own words back
@@ -1416,6 +1420,40 @@ fn the_options_of_the_statuses_reach_the_service() {
     for bad in ["ci:push --hook 80", "ci:push --hook x", "ci:push --hook 70000", "ci:push --hook", "ci:push --hook 9000 --once"] {
         assert!(parse(&words(bad)).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_server_is_told_only_when_somebody_asked_for_it_whatever_token_or_sign_in_there_is() {
+    let root = scratch("asked");
+    let (store, work) = (Store { root: root.join("store") }, root.join("work"));
+    [&store.root, &work].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
+    let init = std::process::Command::new("git").arg("-C").arg(&work).args(["init", "-q", "-b", "main"]).status().unwrap();
+    assert!(init.success());
+    let server = |address: &str, token: Result<&str, &str>| Server { place: Place::of(address, "").unwrap(), token: token.map(|text| Zeroizing::new(text.to_string())).map_err(str::to_string) };
+    let (with_gh, with_token) = (server("https://github.com/acme/site", Err("there is no token")), server("https://github.com/acme/site", Ok("t0ken")));
+    let no_way = server("https://gitlab.com/acme/site", Err("there is no token"));
+    let mut said = String::new();
+    for server in [&with_gh, &with_token, &no_way] {
+        assert_eq!(telling(&store, true, &work, server, &mut said), None);
+    }
+    // a line of azci.json that nobody approved asks and opens nothing
+    fs::write(work.join("azci.json"), r#"{"version": 1, "commit_status": true}"#).unwrap();
+    assert_eq!(telling(&store, false, &work, &with_token, &mut said), None);
+    assert!(said.contains("azci config approve"), "{said}");
+    let switch = |to: Switch| Approvals::of(&store.root, &work).unwrap().switch_commit_status(to).unwrap();
+    switch(Switch::On);
+    assert_eq!(telling(&store, true, &work, &with_gh, &mut said), Some(Telling { comment: true }));
+    assert!(said.contains("through gh"), "{said}");
+    assert_eq!(telling(&store, false, &work, &with_token, &mut said), Some(Telling { comment: false }));
+    assert_eq!(telling(&store, false, &work, &no_way, &mut said), None);
+    assert!(said.ends_with("get no status: there is no token"), "{said}");
+    // the next look after the switch: off again
+    switch(Switch::Off);
+    assert_eq!(telling(&store, true, &work, &with_gh, &mut said), None);
+    // an azci.json that cannot be read asks for nothing, and the log says why
+    fs::write(work.join("azci.json"), "{").unwrap();
+    assert_eq!(telling(&store, true, &work, &with_gh, &mut said), None);
+    assert!(said.contains("azci.json"), "{said}");
 }
 
 #[test]

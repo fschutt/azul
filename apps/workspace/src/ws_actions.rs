@@ -5,13 +5,15 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, Mailbox, Page, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
+    half::{self, Stand, Thing},
     presets,
     stalwart_plan::{Secret, StepId},
+    wants::{Want, Wants},
     words::{Outcome, Words},
     zone_net::{self, CheckSource},
 };
@@ -38,10 +40,16 @@ pub(crate) enum Act {
     OpenView(Section, usize),
     /// Starts one of the things that the Overview offers ("Publish website").
     Start(crate::ws_guide::Step),
-    /// The answer to the question of a new account, or another one in the settings.
-    IAm(azworkspace_core::who::Who),
+    /// An answer to the question of a new account is ticked or not, there or in the settings.
+    Want(Want),
+    /// The question of a new account is answered.
+    Wanted,
+    /// Opens or closes a part of a page ("Show details").
+    Unfold(ws_look::Part),
     /// "Advanced" of the key of a new server.
     KeyMore,
+    /// A thing that waits for another one: the way there, and back ([`crate::ws_half`]).
+    Half(crate::ws_half::HalfAct),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     /// Goes on with a flow, or leaves it for good ([`crate::ws_flow`]).
@@ -134,6 +142,8 @@ pub(crate) enum Act {
     // ---- mail ----
     /// Adds the person typed in the fields, with a mailbox to make.
     AddPerson,
+    /// The typed address becomes the one of this person, who has none.
+    GiveAddress(String),
     /// The domain of the new person.
     PickPersonDomain(String),
     /// Whom the new address is for.
@@ -302,6 +312,8 @@ pub(crate) enum Effect {
     SaveAs { name: String, text: String },
     /// The question of the system to the person at this computer (Touch ID, the password), with the reason it shows.
     AskPerson(Words),
+    /// The share sheet of the system for a text that is a secret; where none comes up it is copied.
+    HandOn(azworkspace_core::secret_stores::Zeroizing<String>),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -516,7 +528,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-ob-first-empty"));
         return;
     }
-    let made = ws.workspace.people.iter().find(|p| p.local_part == local && p.domain == domain).map(|p| p.mailbox == Mailbox::Yes);
+    let made = ws.workspace.person(&format!("{local}@{domain}")).map(Person::has_mailbox);
     match made {
         Some(true) => {
             ws.workspace.onboarding.next();
@@ -524,13 +536,21 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Some(false) => {}
-        None => match add_whose(ws, Whose::Mine, "", &local, &domain) {
-            Ok(added) => ws.notice = added.notes.into_iter().next(),
-            Err(words) => {
-                ws.notice = Some(words);
-                return;
+        None => {
+            // whoever sets the workspace up and is in the list without mail gets the address: nobody is there twice
+            let mine = ws.workspace.person(&ws.actor()).filter(|person| person.mail.is_none()).map(|person| person.id.clone());
+            let added = match mine {
+                Some(person) => ws.workspace.give_mail(&person, &local, domain.as_str(), &ws.limits).map(|()| None),
+                None => add_whose(ws, Whose::Mine, "", &local, MailDomain::Of(domain.clone())).map(|added| added.notes.into_iter().next()),
+            };
+            match added {
+                Ok(note) => ws.notice = note,
+                Err(words) => {
+                    ws.notice = Some(words);
+                    return;
+                }
             }
-        },
+        }
     }
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
@@ -539,10 +559,10 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Adds a person. Whoever is added is a member; only the one who made the workspace gets the entry of an owner, their own, and only when the form says
 /// that it is theirs. `unless` is what the form says before anything was picked.
-fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: &str) -> Outcome<Added> {
+fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: MailDomain) -> Outcome<Added> {
     match crate::ws_people::whose(ws, unless) {
-        Whose::Mine => ws.workspace.add_maker(name, local, domain, &ws.limits),
-        Whose::SomebodyElse => ws.workspace.add_person(name, local, domain, Role::Member, &ws.limits),
+        Whose::Mine => ws.workspace.add_maker_with_mail(name, local, domain, &ws.limits),
+        Whose::SomebodyElse => ws.workspace.add_person_with_mail(name, local, domain, Role::Member, &ws.limits),
     }
 }
 
@@ -568,6 +588,29 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
     }
 }
 
+/// The two parts of a typed address. A whole one says its domain itself; without a domain it waits for one (`ws_half`).
+fn address_of<'a>(ws: &Ws, typed: &'a str) -> (&'a str, MailDomain) {
+    match MailDomain::typed(typed) {
+        (local, MailDomain::NotChosen) => (local, person_domain(ws).map_or(MailDomain::NotChosen, MailDomain::Of)),
+        whole => whole,
+    }
+}
+
+/// The press asked for a mailbox: where all is ready for one, it is made.
+fn mailbox_if_ready(ws: &mut Ws, person: String, out: &mut Vec<Effect>) {
+    if let Some(Stand::Asks(half::Press::MakeMailbox(person))) = ws.workspace.stand(&Thing::Address(person)) {
+        mailbox_of(ws, &person, out);
+    }
+}
+
+/// Starts the job that makes the mailbox of a person (the id or the address) whose address has its domain.
+fn mailbox_of(ws: &mut Ws, person: &str, out: &mut Vec<Effect>) {
+    let mail = ws.workspace.people.iter().find(|one| one.is(person)).and_then(|one| one.mail.as_ref());
+    if let Some((domain, local)) = mail.and_then(|mail| Some((mail.domain.name()?.to_string(), mail.local_part.clone()))) {
+        make_mailbox(ws, &domain, &local, None, out);
+    }
+}
+
 /// The name the key of the server being added is kept under.
 fn key_label(ws: &Ws) -> String {
     let (name, address) = if ws.onboarding_open { (&ws.drafts.server_name, &ws.drafts.server_host) } else { (&ws.vm.typed.name, &ws.vm.typed.address) };
@@ -585,15 +628,31 @@ fn server_defaults(ws: &mut Ws) {
     }
 }
 
+/// What the person wants is kept, and the sidebar lists what fits it.
+fn set_wants(ws: &mut Ws, wants: Wants, out: &mut Vec<Effect>) {
+    out.push(Effect::Say(format!("AZWORKSPACE_WANTS {}", wants.names())));
+    ws.workspace.wants = wants;
+    ws.listed = crate::ws_shown::Listed::default();
+    out.push(Effect::Save);
+}
+
 /// The server of the first setup needs a key. The app makes it without a question, when the person may have one made and nothing has to be proven for it first.
 pub(crate) fn make_key(ws: &mut Ws, out: &mut Vec<Effect>) {
-    if ws.pending_key.is_none() && ws.key_work == KeyWork::Idle && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
+    if ws.pending_key.is_none() && crate::ws_rights::by_itself(ws, &Act::MakeKey) {
         start_key(ws, out);
     }
 }
 
 fn start_key(ws: &mut Ws, out: &mut Vec<Effect>) {
-    ws.key_work = KeyWork::Making;
+    // the key that was made before the app was closed or somebody signed out may be at the provider already: it is the one
+    if let Some(kept) = ws.workspace.onboarding.typed.key.clone().filter(|_| ws.pending_key.is_none()) {
+        ws.pending_key = Some(kept);
+        return;
+    }
+    match ws.key_work {
+        KeyWork::Making => return,
+        KeyWork::Idle => ws.key_work = KeyWork::Making,
+    }
     let job = WsJob::MakeKey { label: key_label(ws), keyring: ws.services.keyring_for_jobs() };
     work(ws, "azworkspace-busy-key", job, out);
 }
@@ -631,6 +690,7 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
             ws.notice = added.notes.into_iter().next();
+
             out.push(Effect::Save);
             work(ws, "azworkspace-busy-server", WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, out);
         }
@@ -770,13 +830,14 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         }
         crate::ws_lines::Place::Alerts => {
             ws.open_section(Section::Overview);
-            ws.tab = crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0);
+            show_view(ws, crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0));
         }
         crate::ws_lines::Place::Runners => ws.open_view(Section::Runners, crate::ws_nav::View::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
+        crate::ws_lines::Place::Recovery(_) => crate::ws_recovery::reduce(ws, crate::ws_recovery::RecoveryAct::Open, out),
     }
 }
 
@@ -791,6 +852,8 @@ fn show_view(ws: &mut Ws, index: usize) {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
         crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
+        // what is wrong comes first, whatever was open the last time
+        crate::ws_nav::View::Alerts => ws.monitor.alerts = crate::ws_monitor::AlertsUi::default(),
         _ => {}
     }
 }
@@ -861,13 +924,37 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
             out.push(Effect::Say(format!("AZWORKSPACE_START {}", step.name())));
         }
-        Act::IAm(who) => {
-            ws.workspace.who = who;
-            ws.listed = crate::ws_shown::Listed::default();
-            out.push(Effect::Save);
-            out.push(Effect::Say(format!("AZWORKSPACE_WHO {}", who.name())));
+        Act::Want(want) => {
+            if ws.workspace.wants.is_open() {
+                let wanting = ws.wanting.toggled(want);
+                match want {
+                    // no answer among others: nothing is left to ask
+                    Want::Everything => {
+                        ws.wanting = Wants::default();
+                        set_wants(ws, wanting, &mut out);
+                    }
+                    Want::Office | Want::Team | Want::Website | Want::Software | Want::Companies => ws.wanting = wanting,
+                }
+            } else {
+                // the last one stays: without an answer the question would come back
+                let wants = ws.workspace.wants.toggled(want);
+                if !wants.is_open() {
+                    set_wants(ws, wants, &mut out);
+                }
+            }
+        }
+        Act::Wanted => {
+            let wants = std::mem::take(&mut ws.wanting);
+            if !wants.is_open() {
+                set_wants(ws, wants, &mut out);
+            }
         }
         Act::KeyMore => ws.key_more = ws.key_more.other(),
+        Act::Unfold(part) => {
+            if !ws.unfolded.remove(&part) {
+                ws.unfolded.insert(part);
+            }
+        }
         Act::CheckNow => {
             let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
             for name in names {
@@ -891,6 +978,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.close_sheet();
         }
         Act::Flow(act) => crate::ws_flow::reduce(ws, act, &mut out),
+        Act::Half(act) => crate::ws_half::reduce(ws, act, &mut out),
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),
@@ -940,12 +1028,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     ws.domain_view(&added.id);
                     ws.tab = 1;
                     ws.notice = added.notes.into_iter().next();
-                    // a domain of a company with a mail server gets its lines at once
-                    if let Some(server) = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()) {
-                        let _planned = ws.workspace.plan_mail_records(&added.id, &server);
-                    }
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id, services }, &mut out);
+                    work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id.clone(), services }, &mut out);
+                    let _led = crate::ws_half::arrived(ws, &crate::ws_half::Supply::Domain(added.id), &mut out); // drop: without an errand its own page stays
                     out.push(Effect::Save);
                 }
                 Err(words) => ws.notice = Some(words),
@@ -1075,8 +1160,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::DropKey => {
+            // "Add server" has the key of the app waiting beside the pasted one; the key of the first setup is not its to drop
+            if !ws.onboarding_open {
+                ws.vm.pasted = None;
+                return out;
+            }
+            ws.sheet = Sheet::None;
             ws.pending_key = None;
-            ws.vm.pasted = None;
             ws.workspace.onboarding.typed.key = None;
             make_key(ws, &mut out);
         }
@@ -1234,32 +1324,38 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::PickPersonDomain(name) => ws.drafts.person_domain = Some(name),
         Act::PickWhose(whose) => ws.drafts.whose = Some(whose),
         Act::AddMyself => {
-            ws.open_section(Section::Mail);
+            crate::ws_half::open_page(ws, Section::Mail, crate::ws_nav::View::Mailboxes);
             ws.drafts.whose = Some(Whose::Mine);
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", Section::Mail.name())));
         }
         Act::AddPerson => {
-            let domain = person_domain(ws).unwrap_or_default();
-            let (name, local) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
-            match add_whose(ws, Whose::SomebodyElse, &name, &local, &domain) {
+            let (name, typed) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
+            let (local, domain) = address_of(ws, &typed);
+            match add_whose(ws, Whose::SomebodyElse, &name, local, domain) {
                 Ok(added) => {
                     ws.drafts.person_name.clear();
                     ws.drafts.person_local.clear();
                     ws.drafts.whose = None;
-                    let local = local.trim().to_ascii_lowercase();
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);
-                    make_mailbox(ws, &domain, &local, None, &mut out);
+                    mailbox_if_ready(ws, added.id, &mut out);
                 }
                 Err(words) => ws.notice = Some(words),
             }
         }
-        Act::MakeMailbox(address) => {
-            let person = ws.workspace.people.iter().find(|p| p.address() == address).map(|p| (p.domain.clone(), p.local_part.clone()));
-            if let Some((domain, local)) = person {
-                make_mailbox(ws, &domain, &local, None, &mut out);
+        Act::GiveAddress(person) => {
+            let typed = ws.drafts.person_local.clone();
+            let (local, domain) = address_of(ws, &typed);
+            match ws.workspace.give_mail(&person, local, domain, &ws.limits) {
+                Ok(()) => {
+                    ws.drafts.person_local.clear();
+                    out.push(Effect::Save);
+                    mailbox_if_ready(ws, person, &mut out);
+                }
+                Err(words) => ws.notice = Some(words),
             }
         }
+        Act::MakeMailbox(person) => mailbox_of(ws, &person, &mut out),
         Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),
         Act::CheckServer(id) => {
             let job = ws_jobs::check_job(ws, &id);
@@ -1379,16 +1475,20 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
             Act::SubmitServer
         }),
         Field::FirstAddress => Some(Act::Next),
+        // the card of a person has the same field for the address
+        Field::PersonLocal if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.section == crate::ws_nav::Section::People) => app.downcast_ref::<Manager>().and_then(|m| crate::ws_people::open_person(&m.ws)).map(Act::GiveAddress),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
         Field::RecoveryCode if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Save)),
         Field::RecoveryCode => Some(Act::Login(crate::ws_login::LoginAct::Recover)),
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
-        Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::Join)),
-        Field::TeamFolder => match app.downcast_ref::<Manager>().map(|m| m.ws.sheet.clone()) {
-            Some(Sheet::Team(crate::ws_team::TeamSheet::Share)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
-            Some(Sheet::Team(crate::ws_team::TeamSheet::Join)) => Some(Act::Team(crate::ws_team::TeamAct::Join)),
+        Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
+        Field::InviteName => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
+        Field::TeamFolder | Field::OwnName => match app.downcast_ref::<Manager>().map(|m| (m.ws.sheet.clone(), m.ws.flows.shown())) {
+            Some((Sheet::Team(crate::ws_team::TeamSheet::Share), _)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
+            Some((Sheet::None, Some(crate::ws_flow::Flow::Invite))) => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
+            Some((Sheet::None, Some(crate::ws_flow::Flow::Join))) => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
             _ => None,
         },
         Field::RecoveryPath if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::SaveCopy)),
@@ -1398,6 +1498,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),
+        Field::Rule(_) => Some(Act::Monitor(crate::ws_monitor::MonitorAct::Rule(crate::ws_rule_editor::RuleAct::Save))),
         Field::Vm(field) => Some(crate::ws_vm_picker::enter(*field)),
         Field::Buy(field) => crate::ws_buy::enter(*field),
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
@@ -1425,6 +1526,10 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
 
 /// The person left a field: what follows from its text starts.
 pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
+    // the sentence below the form says what was typed
+    if matches!(field, Field::Rule(_)) {
+        return Update::RefreshDom;
+    }
     if *field != Field::Databases(crate::ws_databases::DatabaseField::BindHost) {
         return Update::DoNothing;
     }
@@ -1539,6 +1644,10 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
             Effect::Copy(text) => ws_look::copy_text(info, &text),
+            Effect::HandOn(text) => match info.share(azul::dialog::ShareRequest::text(text.as_str())) {
+                azul::dialog::ShareStatus::Shown => {}
+                azul::dialog::ShareStatus::Unsupported(_) | azul::dialog::ShareStatus::Failed(_) | azul::dialog::ShareStatus::Refused(_) => ws_look::copy_text(info, &text),
+            },
             Effect::OpenUrl(url) => open_url(&handle, &url),
             Effect::PickSdt => {
                 let title = azul_appkit::l10n::label("azworkspace-file-open");

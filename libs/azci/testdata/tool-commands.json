@@ -31,7 +31,7 @@
   "nc": ["nc"],
   "node": ["edge", "edge-npm-internal", "edgejs", "node", "npm", "pnpm"],
   "node-quickjs": ["edge", "edge-npm-internal", "node", "npm", "pnpm"],
-  "node-tools": ["corepack", "npx", "yarn", "yarnpkg"],
+  "node-tools": ["corepack", "npm", "npx", "yarn", "yarnpkg"],
   "openssl": ["openssl"],
   "pandoc": ["pandoc"],
   "patch": ["patch"],

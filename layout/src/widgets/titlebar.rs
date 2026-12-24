@@ -4423,7 +4423,7 @@ mod autotest_generated {
 /// The node says `-azul-app-region: drag`, so the system moves the window and
 /// answers the double click ([`crate::window_top`]). It has the three callbacks
 /// of the built-in `Titlebar` as well: they move the window where the desktop
-/// has no move of its own for a program, and in the headless runner.
+/// has no move of its own for a program.
 ///
 /// INTERACTIVE CHILDREN STILL WORK. A button inside the region keeps its own
 /// callbacks; this attaches to the node you pass, and a child that handles the

@@ -52,6 +52,36 @@ fn a_line_is_approved_once_for_one_repository_and_a_new_one_is_asked() {
 }
 
 #[test]
+fn the_results_go_beside_the_commits_when_somebody_asked_for_it_and_the_switch_goes_before_the_file() {
+    let root = scratch("results");
+    let (store, work) = (root.join("store"), root.join("work"));
+    git(&work, &["init", "-q", "-b", "main"]);
+    let now = || load(&store, &work, None).unwrap().commit_status;
+    let switch = |to: Switch| Approvals::of(&store, &work).unwrap().switch_commit_status(to).unwrap();
+    assert_eq!(now(), CommitStatus::NotAsked);
+    fs::write(work.join("azci.json"), r#"{"version": 1, "commit_status": true}"#).unwrap();
+    assert_eq!(now(), CommitStatus::Waits, "whoever commits can only ask");
+    assert_eq!(approve(&store, &work, &load(&store, &work, None).unwrap(), None, false, &mut yes), Ok(0));
+    assert_eq!(now(), CommitStatus::InFile);
+    switch(Switch::Off);
+    assert_eq!(now(), CommitStatus::Switched(Switch::Off));
+    // the approval is still there, and a line that is approved later leaves the switch as it is
+    fs::write(work.join("azci.json"), r#"{"version": 1, "commit_status": true, "network": {"allow": ["a.example"]}}"#).unwrap();
+    assert_eq!(approve(&store, &work, &load(&store, &work, None).unwrap(), None, false, &mut yes), Ok(0));
+    assert_eq!((now(), Approvals::of(&store, &work).unwrap().lines.len()), (CommitStatus::Switched(Switch::Off), 2));
+    fs::remove_file(work.join("azci.json")).unwrap();
+    switch(Switch::On);
+    assert!(now().is_on(), "the switch needs no azci.json");
+    assert_eq!(forget(&store, &work, &mut yes), Ok(0));
+    assert_eq!(now(), CommitStatus::NotAsked);
+    // a word that this azci does not know is no answer
+    switch(Switch::On);
+    let kept = Approvals::of(&store, &work).unwrap().file;
+    fs::write(&kept, fs::read_to_string(&kept).unwrap().replace("\"on\"", "\"often\"")).unwrap();
+    assert!(load(&store, &work, None).is_err());
+}
+
+#[test]
 fn nobody_approves_by_the_way() {
     let root = scratch("who");
     let (store, work) = (root.join("store"), root.join("work"));

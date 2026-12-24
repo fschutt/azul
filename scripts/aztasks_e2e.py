@@ -356,10 +356,12 @@ def run(args, logs, out, data_dir):
             raise Failure("AZTASKS_IMPORTED %s: expected the one to-do" % imported[-1])
         log("exported %s to-do(s) to %s; imported 1 from %s" % (count, key, ics))
 
-        # Settings > Appearance: Flora is kept for the next start (aztasks/settings.json).
-        app.click(text="Appearance")
+        # Settings > General: Flora is kept for the next start (aztasks/settings.json).
+        app.click(text="General")
         app.frame(2)
-        app.until("the theme control", lambda: app.has(app.sel("settings-theme")))
+        app.until("the theme control", lambda: app.has("#appkit-theme"))
+        app.click(text="Flat")
+        app.frame(2)
         app.click(text="Flora")
         app.frame(2)
         appearance_file = os.path.join(data_dir, "aztasks", "settings.json")

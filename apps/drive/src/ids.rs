@@ -314,6 +314,9 @@ pub const BRIDGE_SEND_FIRST: AzString = AzString::from_const_str("__azdrive_brid
 pub const BRIDGE_OFF_KEEP: AzString = AzString::from_const_str("__azdrive_bridge_off_keep");
 pub const BRIDGE_OFF_CANCEL: AzString = AzString::from_const_str("__azdrive_bridge_off_cancel");
 pub const BRIDGE_REMOVE: AzString = AzString::from_const_str("__azdrive_bridge_remove");
+pub const BRIDGE_REMOVE_NOW: AzString = AzString::from_const_str("__azdrive_bridge_remove_now");
+pub const BRIDGE_COPY_ALL: AzString = AzString::from_const_str("__azdrive_bridge_copy_all");
+pub const BRIDGE_COPY_PASSWORD: AzString = AzString::from_const_str("__azdrive_bridge_copy_password");
 pub const BRIDGE_STILL_IN: AzString = AzString::from_const_str("__azdrive_bridge_still_in");
 pub const BRIDGE_LEAVE_AGAIN: AzString = AzString::from_const_str("__azdrive_bridge_leave_again");
 pub const BRIDGE_CHANGE: AzString = AzString::from_const_str("__azdrive_bridge_change");
@@ -360,7 +363,7 @@ pub const UNLOCK_VIEW: AzString = AzString::from_const_str("__azdrive_unlock_vie
 pub const KEYS_GONE_VIEW: AzString = AzString::from_const_str("__azdrive_keys_gone_view");
 
 /// Cash by post: Add drive's "Pick up a paid drive with a claim code" (the first page's
-/// button, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
+/// tile, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
 /// buttons.
 pub const ADD_CHOICE_CLAIM: AzString = AzString::from_const_str("__azdrive_add_choice_claim");
 pub const ADD_CHOICE_OPERATORS: AzString = AzString::from_const_str("__azdrive_add_choice_operators");

@@ -18,7 +18,7 @@ use azul::{
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     access::mail::{Ended, GONE, UNSURE},
-    admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, PersonMail, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::Endpoints,
@@ -461,19 +461,14 @@ pub(crate) fn target_of(ws: &Ws, server: &str) -> Option<Target> {
     })
 }
 
-/// The domain the mail of `server` is for: the one of the first setup, else the first domain that
-/// has this server for its mail, else the first domain.
+/// The domain the mail of `server` is for: the one of the first setup, else the one it is set up for
+/// ([`azworkspace_core::half`]), else the first domain.
 pub(crate) fn mail_domain_of(ws: &Ws, server: &str) -> Option<String> {
     let setup = &ws.workspace.onboarding;
     if setup.server.as_deref() == Some(server) && !setup.domain.is_empty() {
         return Some(setup.domain.clone());
     }
-    ws.workspace
-        .domains
-        .iter()
-        .find(|d| d.mail_server.as_deref() == Some(server))
-        .or_else(|| ws.workspace.domains.first())
-        .map(|d| d.name.clone())
+    ws.workspace.domain_to_set_up(server).or_else(|| ws.workspace.domains.first()).map(|d| d.name.clone())
 }
 
 /// The job that sets up the mail program on `server`, once it has a key and its code was confirmed.
@@ -493,6 +488,11 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
 pub(crate) fn fix_job(ws: &Ws, server: &str, fix: Fix) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
     Some(WsJob::ServerFix { server: server.to_string(), fix, target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
+}
+
+/// The mail of the person whose address is `local@domain`.
+fn mail_at<'a>(ws: &'a mut Ws, local: &str, domain: &str) -> Option<&'a mut PersonMail> {
+    ws.workspace.people.iter_mut().filter_map(|person| person.mail.as_mut()).find(|mail| mail.local_part == local && mail.is_at(domain))
 }
 
 /// The job that makes the mailbox of `local@domain` on `server`.
@@ -923,30 +923,40 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             Next::nothing()
         }
         WsResult::KeyReady(result) => {
-            // the pasted text is let go whatever came of it
-            ws.drafts.key_text.clear();
-            ws.key_work = crate::ws_servers::KeyWork::Idle;
             match result {
-                Ok(key) => {
-                    if key.generated {
-                        ws.workspace.ssh.note_made(&key, now());
+                Ok(key) if key.generated => {
+                    ws.key_work = crate::ws_servers::KeyWork::Idle;
+                    ws.workspace.ssh.note_made(&key, now());
+                    // whoever pasted a key of their own meanwhile keeps it, and the sheet they type in stays as it is
+                    if ws.pending_key.is_none() {
+                        ws.pending_key = Some(key);
                     }
+                    // its public half may be at the provider before the server is in the list
+                    return Next::save();
+                }
+                Ok(key) => {
+                    // the pasted text is let go
+                    ws.drafts.key_text.clear();
                     ws.key_more = crate::ws_servers::KeyMore::Shut;
-                    // a pasted key goes back to the page that asked; a key that was made while something else opened changes nothing there
+                    // back to the page that asked
                     if ws.sheet == Sheet::Key {
                         ws.notice = None;
                         ws.sheet = Sheet::None;
                     }
-                    // one of the person's own, for "Add server"; one that was made belongs to the first setup, also when that was closed meanwhile
-                    if !key.generated && !ws.onboarding_open {
+                    // outside the first setup it is for "Add server"
+                    if !ws.onboarding_open {
                         ws.vm.pasted = Some(key);
                         return Next::nothing();
                     }
                     ws.pending_key = Some(key);
-                    // its public half may be at the provider before the server is in the list
                     return Next::save();
                 }
-                Err(words) => ws.notice = Some(words),
+                Err(words) => {
+                    // a pasted text is let go whatever came of it
+                    ws.drafts.key_text.clear();
+                    ws.key_work = crate::ws_servers::KeyWork::Idle;
+                    ws.notice = Some(words);
+                }
             }
             Next::nothing()
         }
@@ -1009,7 +1019,6 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             ws.password_runs = false;
             let address = format!("{local}@{domain}");
             let mut next = Next::save();
-            let theirs = |p: &&mut azworkspace_core::admin_model::Person| p.local_part == local && p.domain == domain;
             let log = if ended.is_some() { "azworkspace-password-made-log" } else { "azworkspace-mailbox-made-log" };
             let made = match result {
                 Ok(Some(secret)) => {
@@ -1028,9 +1037,9 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 }
                 Ok(None) => Mailbox::Failed(Words::new("azworkspace-mailbox-no-password").arg("address", &address)),
                 Err(words) => {
-                    if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
+                    if let Some(mail) = mail_at(ws, &local, &domain) {
                         // a mailbox that is there stays made, whatever kept it from a new password
-                        person.mailbox = match &person.mailbox {
+                        mail.mailbox = match &mail.mailbox {
                             _ if words.key == GONE => Mailbox::No,
                             Mailbox::Yes => Mailbox::Yes,
                             _ => Mailbox::Failed(words.clone()),
@@ -1052,8 +1061,8 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             if made_now {
                 crate::ws_access::mailbox_made(ws, &address);
             }
-            if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
-                person.mailbox = made;
+            if let Some(mail) = mail_at(ws, &local, &domain) {
+                mail.mailbox = made;
             }
             if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
                 ws.workspace.onboarding.next();

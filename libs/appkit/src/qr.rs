@@ -1,9 +1,9 @@
-//! QR codes for paper: byte mode, error correction level M, versions 1 to 10 (ISO/IEC 18004).
+//! QR codes for paper and for the camera of a phone: byte mode, error correction level M, versions 1 to 20 (ISO/IEC 18004).
 //!
 //! What the apps print with it: a drive's recovery code on AzDrive's emergency kit, a recovery
-//! share for a trusted contact without AzDrive. Small on purpose - one mode, one error
-//! correction level (M: about 15 % of the symbol may be lost), up to 213 bytes (version 10,
-//! 57 x 57 modules) - and no crate of its own: none was in the tree.
+//! share for a trusted contact without AzDrive; what they show for a phone: an invitation. Small on
+//! purpose - one mode, one error correction level (M: about 15 % of the symbol may be lost), up to
+//! 666 bytes (version 20, 97 x 97 modules) - and no crate of its own: none was in the tree.
 //!
 //! The steps, as the standard has them:
 //! 1. the data codewords: the mode indicator `0100` (8-bit bytes), the byte count (8 bits; 16
@@ -30,13 +30,13 @@ use std::fmt;
 
 /// The smallest and the largest version made.
 pub const MIN_VERSION: u8 = 1;
-pub const MAX_VERSION: u8 = 10;
-/// The most bytes a symbol holds (version 10-M).
-pub const MAX_BYTES: usize = 213;
+pub const MAX_VERSION: u8 = 20;
+/// The most bytes a symbol holds (version 20-M).
+pub const MAX_BYTES: usize = 666;
 
-/// Error correction level M's blocks of versions 1 to 10 (ISO/IEC 18004 Table 9): the error
+/// Error correction level M's blocks of versions 1 to 20 (ISO/IEC 18004 Table 9): the error
 /// correction codewords of each block, then (blocks, data codewords of each) of the two groups.
-const BLOCKS_M: [(usize, [(usize, usize); 2]); 10] = [
+const BLOCKS_M: [(usize, [(usize, usize); 2]); 20] = [
     (10, [(1, 16), (0, 0)]),
     (16, [(1, 28), (0, 0)]),
     (26, [(1, 44), (0, 0)]),
@@ -47,10 +47,20 @@ const BLOCKS_M: [(usize, [(usize, usize); 2]); 10] = [
     (22, [(2, 38), (2, 39)]),
     (22, [(3, 36), (2, 37)]),
     (26, [(4, 43), (1, 44)]),
+    (30, [(1, 50), (4, 51)]),
+    (22, [(6, 36), (2, 37)]),
+    (22, [(8, 37), (1, 38)]),
+    (24, [(4, 40), (5, 41)]),
+    (24, [(5, 41), (5, 42)]),
+    (28, [(7, 45), (3, 46)]),
+    (28, [(10, 46), (1, 47)]),
+    (26, [(9, 43), (4, 44)]),
+    (26, [(3, 44), (11, 45)]),
+    (26, [(3, 41), (13, 42)]),
 ];
 
-/// The centres of the alignment patterns of versions 1 to 10 (Annex E), on both axes.
-const ALIGNMENT: [&[usize]; 10] = [
+/// The centres of the alignment patterns of versions 1 to 20 (Annex E), on both axes.
+const ALIGNMENT: [&[usize]; 20] = [
     &[],
     &[6, 18],
     &[6, 22],
@@ -61,6 +71,16 @@ const ALIGNMENT: [&[usize]; 10] = [
     &[6, 24, 42],
     &[6, 26, 46],
     &[6, 28, 50],
+    &[6, 30, 54],
+    &[6, 32, 58],
+    &[6, 34, 62],
+    &[6, 26, 46, 66],
+    &[6, 26, 48, 70],
+    &[6, 26, 50, 74],
+    &[6, 30, 54, 78],
+    &[6, 30, 56, 82],
+    &[6, 30, 58, 86],
+    &[6, 34, 62, 90],
 ];
 
 /// Error correction level M's two bits in the format information.
@@ -80,9 +100,9 @@ const FINDER_LIKE: [bool; 11] = [
 /// Why no symbol was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QrError {
-    /// More bytes than version 10-M holds ([`MAX_BYTES`]).
+    /// More bytes than version 20-M holds ([`MAX_BYTES`]).
     TooLong { bytes: usize },
-    /// A version outside 1 to 10 or too small for the data, or a mask outside 0 to 7.
+    /// A version outside 1 to 20 or too small for the data, or a mask outside 0 to 7.
     Unsupported(&'static str),
 }
 
@@ -91,7 +111,7 @@ impl fmt::Display for QrError {
         match self {
             QrError::TooLong { bytes } => write!(
                 f,
-                "{bytes} bytes do not fit a QR code of version 10-M (at most {MAX_BYTES})"
+                "{bytes} bytes do not fit a QR code of version 20-M (at most {MAX_BYTES})"
             ),
             QrError::Unsupported(what) => write!(f, "this QR encoder does not make {what}"),
         }
@@ -100,7 +120,7 @@ impl fmt::Display for QrError {
 
 impl std::error::Error for QrError {}
 
-/// The most bytes version `version` (1 to 10) holds at level M.
+/// The most bytes version `version` (1 to 20) holds at level M.
 #[must_use]
 pub fn capacity(version: u8) -> usize {
     (data_codewords(version) * 8 - 4 - count_bits(version)) / 8
@@ -128,7 +148,7 @@ impl QrCode {
     /// mask `mask` (`None`: the one of the lowest penalty).
     pub fn encode_with(data: &[u8], version: u8, mask: Option<u8>) -> Result<QrCode, QrError> {
         if !(MIN_VERSION..=MAX_VERSION).contains(&version) {
-            return Err(QrError::Unsupported("versions other than 1 to 10"));
+            return Err(QrError::Unsupported("versions other than 1 to 20"));
         }
         if data.len() > MAX_BYTES {
             return Err(QrError::TooLong { bytes: data.len() });
@@ -777,26 +797,32 @@ mod tests {
     fn format_and_version_information_are_the_standards_bch_codes() {
         // Annex C: level M, mask 101.
         assert_eq!(format_bits(5), 0b100_0000_1100_1110);
-        // Annex D (Table D.1): versions 7 to 10.
+        // Annex D (Table D.1): versions 7 to 20.
+        let bits: Vec<u32> = (7..=20).map(version_bits).collect();
         assert_eq!(
-            [7, 8, 9, 10].map(version_bits),
-            [0x07C94, 0x085BC, 0x09A99, 0x0A4D3]
+            bits,
+            [
+                0x07C94, 0x085BC, 0x09A99, 0x0A4D3, 0x0BBF6, 0x0C762, 0x0D847, 0x0E60D, 0x0F928,
+                0x10B78, 0x1145D, 0x12A17, 0x13532, 0x149A6
+            ]
         );
     }
 
     #[test]
     fn each_version_holds_its_capacity_and_the_smallest_one_is_chosen() {
-        let capacities: Vec<usize> = (1..=10).map(capacity).collect();
-        assert_eq!(capacities, [14, 26, 42, 62, 84, 106, 122, 152, 180, 213]);
+        let capacities: Vec<usize> = (1..=20).map(capacity).collect();
+        assert_eq!(capacities, [14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331, 362, 412, 450, 504, 560, 624, 666]);
         assert_eq!(QrCode::encode(&[b'a'; 14]).unwrap().version(), 1);
         assert_eq!(QrCode::encode(&[b'a'; 15]).unwrap().version(), 2);
         assert_eq!(QrCode::encode(&[b'a'; 213]).unwrap().version(), 10);
+        assert_eq!(QrCode::encode(&[b'a'; 214]).unwrap().version(), 11);
+        assert_eq!(QrCode::encode(&[b'a'; 666]).unwrap().version(), 20);
         assert_eq!(
-            QrCode::encode(&[b'a'; 214]).unwrap_err(),
-            QrError::TooLong { bytes: 214 }
+            QrCode::encode(&[b'a'; 667]).unwrap_err(),
+            QrError::TooLong { bytes: 667 }
         );
         assert!(QrCode::encode_with(b"too long for one", 1, None).is_err());
-        assert!(QrCode::encode_with(b"x", 11, None).is_err());
+        assert!(QrCode::encode_with(b"x", 21, None).is_err());
         assert!(QrCode::encode_with(b"x", 1, Some(8)).is_err());
     }
 

@@ -45,7 +45,7 @@ fn kept_key(ws: &Ws) -> Option<String> {
 }
 
 fn ben(ws: &mut Ws) {
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "ben").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
 }
 
 /// A second computer of the same workspace: the same people, no groups, the folder of `first`, a key store of its own.
@@ -135,11 +135,12 @@ fn the_import_says_what_it_repaired() {
     let mut first = window("repair-a");
     press(&mut first, act(FileAct::Write));
     let mut ws = second_computer(&first, "repair-b");
-    ws.workspace.remove_person("emil@example.org").expect("a person goes");
+    let emil = ws.workspace.key_of("emil@example.org");
+    ws.workspace.remove_person(&emil).expect("a person goes");
     press(&mut ws, act(FileAct::Read));
     ws_actions::reduce(&mut ws, act(FileAct::Import));
     assert_eq!(notice_key(&ws), Some("azworkspace-groups-file-imported-repaired"));
-    assert!(ws.workspace.groups.memberships.iter().all(|m| !m.person.eq_ignore_ascii_case("emil@example.org")));
+    assert!(ws.workspace.groups.memberships.iter().all(|m| m.person != emil));
 }
 
 #[test]

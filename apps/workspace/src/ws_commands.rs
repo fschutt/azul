@@ -77,6 +77,12 @@ pub(crate) fn switch(app: &RefAny, id: &str, words: &str, is_on: bool, act: Act)
     commands::switch::<Manager>(app, id, words, is_on, act)
 }
 
+/// On or off in a row that says already what it is for.
+#[must_use]
+pub(crate) fn bare_switch(app: &RefAny, id: &str, name: &str, is_on: bool, act: Act) -> Dom {
+    commands::bare_switch::<Manager>(app, id, name, is_on, act)
+}
+
 /// "Copy" as its sign alone, at the end of the text that it copies.
 #[must_use]
 pub(crate) fn copy(app: &RefAny, id: &str, act: Act) -> Dom {

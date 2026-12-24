@@ -1,6 +1,6 @@
 //! The window of the workspace: azul's `AppFrame` with the sidebar as the navigation (every section with its views
-//! under it, all shown), a band that says where the window is, the page of the open view as the body, a status line as
-//! the foot, and the sheet that lies over it (a bottom sheet on a phone, a dialog on a desktop).
+//! under it, all shown), a band that says where the window is, the page of the open view as the body, the foot
+//! (`ws_foot`: what is open and what runs), and the sheet that lies over it (a bottom sheet on a phone, a dialog on a desktop).
 //!
 //! ```text
 //! desktop                                       phone
@@ -12,13 +12,13 @@
 //! | Domains   | view                    |      |a|                      |
 //! |   Names   |                         |      |i|                      |
 //! | ..        |-------------------------|      |l+----------------------+
-//! | 4f2a 91c0 | 2 things to look at     |      | 2 things to look at    |
+//! | 4f2a 91c0 | web-1: 2 updates [Show] |      | web-1: 2 updates [Show]|
 //! +-----------+-------------------------+      +------------------------+
 //! ```
 //!
 //! There are no tabs: AzWorkspace is a management app, and its sidebar lists every page. The
-//! sidebar is the shared one (`azul_appkit::sidebar`): this file says what is in it (`ws_nav`'s tree, the count of
-//! things to look at, the account at the foot with its settings and Sign out) and runs what it reports. The lines to
+//! sidebar is the shared one (`azul_appkit::sidebar`): this file says what is in it (`ws_nav`'s tree, the account at
+//! the foot with its settings and Sign out) and runs what it reports. The lines to
 //! look at are `ws_lines`'s, the pages are the section files'. There is one function per page and no second layout
 //! for the phone: a page asks `Ws::phone` where it differs.
 
@@ -35,15 +35,13 @@ use azul::{
 use azul_appkit::{
     frame::sidebar_in_window,
     insets::Insets,
-    l10n::{label, t, t_args, Arg},
+    l10n::{label, t},
     pieces,
     shell::{clear_of_bars, window_draws_under_the_bars, Shell, Strip},
     sidebar::{self as kit_sidebar, Place},
-    sidebar_rules::{self as plan, Plan, Status, Tone, User},
+    sidebar_rules::{self as plan, Plan, User},
     ui::title_insets,
 };
-use azworkspace_core::checks::Level;
-
 use crate::{
     ws::Ws,
     ws_access::{AccessAct, LastSave},
@@ -153,7 +151,7 @@ fn frame(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let header = header(ws, &shell.strip, info);
     let body = body(m, app, &lines);
     let sheet = if ws.phone { ws_sheet::phone(ws, app, info) } else { None };
-    let footer = footer(ws, &lines);
+    let footer = crate::ws_foot::foot(ws, app, &lines);
     shell.frame(header, body, footer, None, sheet, s(FRAME))
 }
 
@@ -173,31 +171,21 @@ pub(crate) fn user(ws: &Ws) -> User {
     }
 }
 
-/// What the sidebar holds: the sections that are listed (`ws_shown`) with their views under them, a mark on a section when something in it needs a
-/// look, the count of what there is to look at in the status slot, and the account at the foot.
+/// What the sidebar holds: the sections that are listed (`ws_shown`) with their views under them, a mark on a section when something in it is wrong,
+/// and the account at the foot. What is open is said in one place, the foot of the window (`ws_foot`), and not here again.
 pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
     let levels = ws_lines::section_levels(lines);
     let pages = ws_nav::pages(&levels, |section| ws.views_of(section), t);
     let open = (ws.section.index(), ws.tab.min(ws.views().len().saturating_sub(1)));
     // folded to its rail only the sections are buttons: the open one is marked there
     let rail = ws.sidebar != SidebarState::Expanded;
-    let mut statuses = Vec::new();
-    let count = ws_lines::to_look_at(lines);
-    if count > 0 {
-        let tone = if ws_lines::overall(lines) == Level::Fail { Tone::Danger } else { Tone::Warning };
-        statuses.push(
-            Status::badge(t("azworkspace-status-label"), count.to_string(), tone)
-                .with_detail(t_args("azworkspace-status-look", &[("count", Arg::from(count))])),
-        );
-    }
     Plan {
         label: "azworkspace-sections".to_string(),
         dom_id: "workspace-sidebar".to_string(),
         sections: vec![plan::Section::fixed(t("azworkspace-title"), crate::ws_shown::listed(ws, lines, plan::tree(&pages, open, rail)))],
         tools: Vec::new(),
-        statuses,
-        // the one line at the foot: it goes when a code was written down
-        help: ws.recovery_line().unwrap_or_default().to_string(),
+        statuses: Vec::new(),
+        help: String::new(),
         user: user(ws),
     }
 }
@@ -229,7 +217,6 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         },
         SidebarEventKind::UserSettingsClicked => Some(Act::Open(Section::Settings)),
         SidebarEventKind::UserSignOutClicked => Some(Act::Login(LoginAct::SignOut)),
-        SidebarEventKind::HelpClicked => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open)),
         SidebarEventKind::StateChanged => None,
         _ => return Update::DoNothing,
     };
@@ -259,7 +246,7 @@ fn place(ws: &Ws) -> String {
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
         (_, View::Keys) => crate::ws_keys_ui::open_name(ws).unwrap_or_else(|| t(ws.view().name())),
-        (section, View::Mail | View::Servers | View::Domains | View::Updates | View::Storage) => t(section.def().name),
+        (section, View::Mail | View::Servers | View::Domains | View::Updates) => t(section.def().name),
         (_, view) => t(view.name()),
     }
 }
@@ -305,6 +292,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
+    column.extend(crate::ws_half::strip(ws, app));
     if ws.waits_for_keys() && ws.flows.shown().is_none() {
         column.push(keys_waiting(app));
     }
@@ -340,8 +328,8 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Fleet => crate::ws_host_fleet::page(m, app),
         View::Updates => crate::ws_area::updates(m, app, lines),
-        View::Apps | View::Channel => crate::ws_updates::page(m, app),
-        View::General | View::Storage | View::Services => crate::ws_settings::page(m, app),
+        View::Apps => crate::ws_updates::apps_page(m, app),
+        View::General | View::Account | View::Notices | View::Channel | View::Storage | View::Advanced => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),
         View::Alerts => crate::ws_alerts::page(m, app, lines),
         View::Networks => crate::ws_host_networks::page(m, app),
@@ -383,27 +371,6 @@ fn keys_waiting(app: &RefAny) -> Dom {
         ],
     )
     .with_id(s("workspace-keys-waiting"))
-}
-
-// ---- the foot ----
-
-/// The foot: what needs a look and what is running. A workspace in which all is fine and no job runs has no foot.
-fn footer(ws: &Ws, lines: &[Line]) -> Dom {
-    let level = ws_lines::overall(lines);
-    let count = ws_lines::to_look_at(lines);
-    if count == 0 && ws.busy.is_none() {
-        return Dom::create_div();
-    }
-    let said = if count == 0 { t("azworkspace-status-fine") } else { t_args("azworkspace-status-look", &[("count", Arg::from(count))]) };
-    let mut row = vec![crate::ws_look::dot(level), pieces::text(said)];
-    if let Some(busy) = &ws.busy {
-        row.push(pieces::block("flex-grow: 1; text-align: right; opacity: 0.75;", pieces::text(crate::ws_look::say(&busy.words))));
-    }
-    pieces::flex_row(
-        "gap: 8px; padding: 4px 14px; font-size: 13px; border-top: 1px solid system:separator; flex-shrink: 0;",
-        row,
-    )
-    .with_id(s("workspace-footer"))
 }
 
 // ---- the sheet on a phone ----

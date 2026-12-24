@@ -44,6 +44,11 @@
           "type": "array",
           "items": { "type": "string", "examples": ["en"] }
         },
+        "databases": {
+          "description": "The kinds of database that the site can use: mysql (also MariaDB) and libsql (Turso). Without it an app and a server function get mysql, and the pages of a site with relay use either.",
+          "type": "array",
+          "items": { "enum": ["mysql", "libsql"] }
+        },
         "php": {
           "description": "For the kind php.",
           "type": "object",

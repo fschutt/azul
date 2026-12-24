@@ -221,7 +221,10 @@ fn paste(window: &mut HeadlessWindow, text: &str) {
 }
 
 fn paste_by(window: &mut HeadlessWindow, way: Way, text: &str) {
-    let content = ClipboardContent { plain_text: text.into(), ..ClipboardContent::default() };
+    paste_content(window, way, ClipboardContent { plain_text: text.into(), ..ClipboardContent::default() });
+}
+
+fn paste_content(window: &mut HeadlessWindow, way: Way, content: ClipboardContent) {
     let payload = clipboard_content_to_payload(&content).expect("a payload");
     assert!(window.write_clipboard_payload(&payload));
     window.snapshot_window_state_baseline("test.paste");
@@ -279,6 +282,12 @@ fn a_pasted_password_reaches_the_app_and_stands_there_as_dots() {
             let dots = shown(&window);
             assert!(dots.chars().count() == whole.len() && !dots.contains(char::is_alphanumeric), "{way:?}: {dots}");
         }
+        // a page or a mail gives it with its letters set in bold
+        let (mut window, state) = in_the_field("password", form, "__azul-native-text-input-container");
+        paste_content(&mut window, way, ClipboardContent { plain_text: "geheim".into(), html: Some(azul_css::AzString::from("<b>geheim</b>")).into(), ..ClipboardContent::default() });
+        assert_eq!(last_heard(&state).as_deref(), Some("geheim"), "{way:?}, bold");
+        let dots = shown(&window);
+        assert!(dots.chars().count() == 6 && !dots.contains(char::is_alphanumeric), "{way:?}, bold: {dots}");
     }
 }
 

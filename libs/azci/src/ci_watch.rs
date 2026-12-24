@@ -30,6 +30,7 @@ use azlin_secrets::Zeroizing;
 use serde_json::Value;
 
 use crate::{
+    azci_approve::CommitStatus,
     ci_files,
     ci_hook_in::{self, Bell},
     ci_ref::{self, RunRef},
@@ -112,7 +113,7 @@ pub struct State {
     pub told: BTreeMap<String, String>,
     /// What the server is still to be told of the commits.
     pub book: Book,
-    /// Whether it is told, and how; given at each start and not kept.
+    /// Whether it is told of the runs that start now, and how; asked at each look and not kept.
     pub telling: Option<Telling>,
 }
 
@@ -1241,7 +1242,7 @@ impl Runs for RealRuns {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--native] [--let-finish] [--only BRANCHES] [--file NAME]... [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
+const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--native] [--let-finish] [--only BRANCHES] [--file NAME]... [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arguments {
@@ -1260,8 +1261,6 @@ pub struct Arguments {
     pub hook: Option<u16>,
     /// `--comment`: a pull request whose run is not green gets a comment.
     pub comment: bool,
-    /// `--no-status`: the server is told nothing.
-    pub no_status: bool,
     /// `--let-finish`: a run goes on to its end when its branch gets a new commit, and the newest one is next.
     pub let_finish: bool,
     /// `--only BRANCHES`: a comma list of names or patterns; other branches and the tags start nothing.
@@ -1269,7 +1268,7 @@ pub struct Arguments {
 }
 
 pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
-    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, no_status: false, let_finish: false, only: Vec::new() };
+    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, let_finish: false, only: Vec::new() };
     let mut notes = Vec::new();
     let mut named = false;
     let mut it = crate::args::Cursor::new(args);
@@ -1322,7 +1321,6 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                 out.hook = Some(text.parse().ok().filter(|port| *port >= 1024).ok_or_else(|| format!("--hook {text:?}: a port of this machine from 1024 to 65535"))?);
             }
             "--comment" => out.comment = true,
-            "--no-status" => out.no_status = true,
             "--let-finish" => out.let_finish = true,
             "--only" => {
                 let text = it.value("--only")?;
@@ -1412,7 +1410,7 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
     if !arguments.only.is_empty() {
         args.extend(["--only".to_string(), arguments.only.join(",")]);
     }
-    args.extend([(arguments.comment, "--comment"), (arguments.no_status, "--no-status"), (arguments.let_finish, "--let-finish")].iter().filter(|(on, _)| *on).map(|(_, word)| (*word).to_string()));
+    args.extend([(arguments.comment, "--comment"), (arguments.let_finish, "--let-finish")].iter().filter(|(on, _)| *on).map(|(_, word)| (*word).to_string()));
     args.extend(arguments.extra.iter().cloned());
     let repo_name = repo.file_name().map_or("repo".to_string(), |n| n.to_string_lossy().into_owned());
     Unit {
@@ -1460,6 +1458,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if !arguments.remove {
         may_run(store, &arguments, &repo)?;
+        if arguments.comment && !crate::azci_approve::load(&store.root, &repo, None)?.commit_status.is_on() {
+            return Err("--comment goes with the results beside the commits, and nobody asked for those: \"commit_status\": true in azci.json and azci config approve, or the switch in AzWorkspace (CI jobs)".to_string());
+        }
     }
     let manager = service::manager_here().ok_or("no service manager on this system\nNext: azci run ci:push --on-push --once, from a timer of your own")?;
     let node_dir = crate::nodehome::node_dir()?;
@@ -1510,44 +1511,73 @@ fn own_secret(name: &str, repository: Option<&str>) -> Result<Zeroizing<String>,
         }
     }
     let wanted = crate::secrets::Wanted { names: vec![name.to_string()], repository: repository.map(str::to_string), ..crate::secrets::Wanted::default() };
-    let mut values = crate::secrets::for_here(&wanted)?;
+    // (the lines behind the first one say what to type for a run)
+    let mut values = crate::secrets::for_here(&wanted).map_err(|why| why.lines().next().unwrap_or_default().to_string())?;
     values.remove(name).filter(|value| !value.is_empty()).ok_or_else(|| format!("there is no secret {name}"))
 }
 
-/// The server of the remote and the way to it, and the line that says whether it is told of the runs.
+/// The server of the remote and the way to it.
 struct Server {
     place: Place,
-    token: Option<Zeroizing<String>>,
+    /// The token for the statuses, or why there is none.
+    token: Result<Zeroizing<String>, String>,
 }
 
 impl Server {
-    fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<(Server, String), String> {
+    fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<Server, String> {
         let address = RealGit::new(repo.to_path_buf(), watch_folder(store)).git(&["remote", "get-url", "--", &arguments.remote])?;
         let settings = crate::mesh::settings::text_in(&store.root)?.unwrap_or_default();
         let place = Place::of(&address, &settings)?;
         let token = own_secret(STATUS_TOKEN, Some(&place.path));
-        let line = match &token {
-            _ if arguments.no_status => format!("{} is told nothing of the runs (--no-status)", place.host),
-            Ok(_) => format!("the commits on {} get a status, with the token {STATUS_TOKEN}", place.host),
-            Err(why) if place.kind == Kind::GitHub => format!("the commits on {} get a status through gh ({why})", place.host),
-            // a status is an option of whoever wants one: without a token there is none, and nothing to say
-            Err(_) => String::new(),
-        };
-        Ok((Server { place, token: token.ok() }, line))
+        Ok(Server { place, token })
     }
 
-    /// The way to tell it; `None` when nothing is told.
-    fn host<'a>(&self, arguments: &Arguments, git: &'a RealGit) -> Result<Option<Host<'a>>, String> {
-        if arguments.no_status {
-            return Ok(None);
-        }
+    /// Whether there is a way to tell it: with a token, and on GitHub through the sign-in of `gh`.
+    fn is_reached(&self) -> bool {
+        self.token.is_ok() || self.place.kind == Kind::GitHub
+    }
+
+    /// The way to tell it, which is used only when somebody asked for it ([`telling`]).
+    fn host<'a>(&self, git: &'a RealGit) -> Result<Option<Host<'a>>, String> {
         let door: Box<dyn Door + 'a> = match (&self.token, self.place.kind) {
-            (Some(token), _) => Box::new(Rest::new(&self.place, Some(token.clone()))?),
-            (None, Kind::GitHub) => Box::new(Gh { host: self.place.host.clone(), run: Box::new(move |words: &[&str]| git.gh(words)) }),
-            (None, _) => return Ok(None),
+            (Ok(token), _) => Box::new(Rest::new(&self.place, Some(token.clone()))?),
+            (Err(_), Kind::GitHub) => Box::new(Gh { host: self.place.host.clone(), run: Box::new(move |words: &[&str]| git.gh(words)) }),
+            (Err(_), Kind::GitLab | Kind::Forgejo) => return Ok(None),
         };
         Ok(Some(Host { place: self.place.clone(), door }))
     }
+
+    /// What the log of the service says of the statuses.
+    fn line(&self, asked: CommitStatus) -> String {
+        let commits = format!("the commits on {}", self.place.host);
+        match (asked, &self.token) {
+            (CommitStatus::Waits, _) => format!("{commits} get no status: the line of azci.json is not approved (azci config approve)"),
+            (CommitStatus::NotAsked, Ok(_)) => format!("{commits} get no status: nobody asked for it (commit_status in azci.json)"),
+            (CommitStatus::NotAsked, Err(_)) => String::new(),
+            (CommitStatus::InFile | CommitStatus::Switched(_), _) if !asked.is_on() => format!("{commits} get no status: it is switched off in AzWorkspace"),
+            (CommitStatus::InFile | CommitStatus::Switched(_), Ok(_)) => format!("{commits} get a status, with the token {STATUS_TOKEN}"),
+            (CommitStatus::InFile | CommitStatus::Switched(_), Err(why)) if self.is_reached() => format!("{commits} get a status through gh ({why})"),
+            (CommitStatus::InFile | CommitStatus::Switched(_), Err(why)) => format!("{commits} get no status: {why}"),
+        }
+    }
+}
+
+/// Whether the server is told of the runs that start now, and how. Asked at every look: the switch of AzWorkspace counts from the next commit on. A
+/// commit that was told as pending is told its end all the same. `said` is the line about it that the log has.
+fn telling(store: &Store, comment: bool, repo: &Path, server: &Server, said: &mut String) -> Option<Telling> {
+    let (asked, line) = match crate::azci_approve::load(&store.root, repo, None) {
+        Ok(loaded) => (loaded.commit_status, server.line(loaded.commit_status)),
+        Err(why) => (CommitStatus::NotAsked, format!("the commits on {} get no status: {why}", server.place.host)),
+    };
+    if line != *said {
+        if line.is_empty() {
+            crate::say(&format!("the commits on {} get no status any more", server.place.host));
+        } else {
+            crate::say(&line);
+        }
+        *said = line;
+    }
+    (asked.is_on() && server.is_reached()).then_some(Telling { comment })
 }
 
 /// Two watchers of one state would each start the runs and tell their own verdict: the second one ends. The lock goes with the process.
@@ -1562,8 +1592,8 @@ fn alone(file: &Path) -> Result<fs::File, String> {
 fn begin(store: &Store, arguments: &Arguments, repo: &Path) -> (RealGit, Option<Server>, Vec<String>) {
     let plain = || RealGit::new(repo.to_path_buf(), watch_folder(store));
     match Server::of(arguments, repo, store) {
-        Ok((server, line)) => match plain().with_server(&server.place, server.token.clone()) {
-            Ok(git) => (git, Some(server), Some(line).filter(|line| !line.is_empty()).into_iter().collect()),
+        Ok(server) => match plain().with_server(&server.place, server.token.as_ref().ok().cloned()) {
+            Ok(git) => (git, Some(server), Vec::new()),
             Err(why) => (plain(), None, vec![why]),
         },
         // a folder or a server of no known kind: the runs start, and nobody is told
@@ -1590,7 +1620,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     let files = arguments.files();
     let (git, server, lines) = begin(store, arguments, repo);
     lines.iter().for_each(|line| crate::say(line));
-    let host = server.as_ref().map(|server| server.host(arguments, &git)).transpose()?.flatten();
+    let host = server.as_ref().map(|server| server.host(&git)).transpose()?.flatten();
     let runs = RealRuns::new(exe.to_path_buf(), repo.to_path_buf(), store.clone(), arguments.extra.clone());
     let (accept, start) = policy(arguments, &git);
     for line in start {
@@ -1598,7 +1628,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     }
     let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
     let mut state = State::load(&file);
-    state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
+    state.telling = server.as_ref().and_then(|server| telling(store, arguments.comment, repo, server, &mut String::new()));
     let mut done = round(&watch, &mut state, &file)?;
     if let Some(host) = &host {
         // a run that goes on is told as pending now, and its verdict at the next look
@@ -1637,7 +1667,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let files = arguments.files();
     let (git, server, lines) = begin(store, &arguments, &repo);
     lines.iter().for_each(|line| crate::say(line));
-    let host = server.as_ref().map(|server| server.host(&arguments, &git)).transpose()?.flatten();
+    let host = server.as_ref().map(|server| server.host(&git)).transpose()?.flatten();
     let bell = Arc::new(Bell::default());
     if let Some(port) = arguments.hook {
         let secret = own_secret(ci_hook_in::SECRET, server.as_ref().map(|server| server.place.path.as_str()));
@@ -1654,7 +1684,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let mut said = start;
     let mut state = State::load(&file);
-    state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
+    let mut told = String::new();
     let mut last_failure = String::new();
     let mut reask = Reask::default();
     reask.asked(accept.incomplete);
@@ -1672,6 +1702,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             accept = again;
         }
         let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
+        state.telling = server.as_ref().and_then(|server| telling(store, arguments.comment, &repo, server, &mut told));
         // asked at every look: a repository that was taken off the list starts nothing more
         match may_run(store, &arguments, &repo).and_then(|()| round(&watch, &mut state, &file)) {
             Ok(done) => {

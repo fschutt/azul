@@ -65,6 +65,24 @@ fn an_item_follows_an_app_that_was_moved_but_not_onto_a_disk_image() {
     }
 }
 
+/// The settings of a Linux desktop leave the entry there and write into it that it is off. The next start of the app switched it on again.
+#[test]
+fn an_item_that_was_switched_off_in_the_settings_of_the_desktop_stays_off() {
+    let dir = TempDir::new("login-item-off");
+    let places = places(System::Linux, &dir);
+    let (old, new) = (item("/old/AzTest", &[], Kind::App), item("/new/AzTest", &[], Kind::App));
+    let path = old.enable(&places).unwrap();
+    let on = std::fs::read_to_string(&path).unwrap();
+    for off in [format!("{on}Hidden=true\n"), on.replace("Autostart-enabled=true", "Autostart-enabled=false")] {
+        std::fs::write(&path, &off).unwrap();
+        assert!(!is_enabled(&places, &NAMES), "{off}");
+        assert!(!new.follow(&places).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), off);
+    }
+    new.enable(&places).unwrap();
+    assert!(is_enabled(&places, &NAMES), "switched on in the app: it is on again");
+}
+
 #[test]
 fn windows_reads_an_umlaut_and_an_image_or_an_update_has_a_path_that_lasts() {
     let bytes = item("C:\\\u{fc}\\AzTest.exe", &[], Kind::App).bytes(System::Windows);

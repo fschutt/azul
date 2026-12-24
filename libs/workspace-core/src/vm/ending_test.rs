@@ -7,7 +7,7 @@ fn what_is_on_a_server_is_what_is_lost_with_it() {
     let mail = ws.domains.iter().find_map(|d| d.mail_server.clone()).expect("the sample has a mail server");
     let on = ws.on_server(&mail);
     assert!(!on.mail.is_empty() && on.matters());
-    assert_eq!(on.mailboxes, ws.people.iter().filter(|p| p.mailbox == Mailbox::Yes && on.mail.contains(&p.domain)).count());
+    assert_eq!(on.mailboxes, ws.people.iter().filter(|p| p.has_mailbox() && p.mail.as_ref().is_some_and(|own| on.mail.iter().any(|domain| own.is_at(domain)))).count());
     assert_eq!(on.lines()[0].key, "azworkspace-vm-on-mail");
     assert!(on.names().contains(&format!("mail.{}", on.mail[0])));
 

@@ -98,11 +98,6 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     next_of(out)
 }
 
-/// The switch that says whether a request to join is told as a notification of the system.
-pub(crate) fn notify_switch(ws: &Ws, app: &RefAny) -> Dom {
-    ws_mesh_ui::notify_switch(&ws.workspace, app)
-}
-
 /// The title (a key) and the content of a sheet of the mesh.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &MeshSheet) -> (&'static str, Dom) {
     let pre = Pre::of(ws);

@@ -16,16 +16,22 @@ use azul::{
     prelude::*,
     str::String as AzString,
     vec::StringVec,
-    widgets::{DropDown, OnTextInputReturn, TextInputState, TextInputValid},
+    widgets::{ButtonType, DropDown, OnTextInputReturn, TextInputState, TextInputValid},
 };
 
-use azul_appkit::l10n::{label, Phrase, Text};
+use azul_appkit::{
+    commands::{self, Command, Commands},
+    l10n::{label, t, Phrase, Text},
+};
 // The one place a secret goes to the clipboard is the kit's (X-DELTA-AZDRIVE-KEYS-24): the recovery
 // sheet, "Copy password" here, AzMail's and the bridge tray's.
 pub(crate) use azul_appkit::secret_clipboard::{clipboard_forget, clipboard_secret};
 use azul_appkit::secret_clipboard::{content_of, SecretClipboard};
 
-use crate::{ids, keyring, with_state, DriveState, KeyringCall, KeyringOp};
+use crate::{
+    drive_commands::{card_bar, Act},
+    ids, keyring, with_state, DriveState, KeyringCall, KeyringOp,
+};
 
 const TEXT: &str = "font-size: 13px; margin-top: 4px;";
 const HEADING: &str = "font-size: 12px; margin-top: 12px; margin-bottom: 4px; font-weight: bold;";
@@ -59,6 +65,8 @@ pub(crate) enum Question {
     NotSent { count: usize, why: String },
     /// It is sending, for longer than anybody waits.
     StillSending,
+    /// The person wants it off its drive.
+    Removes,
 }
 
 /// The drives that the bridge has left, and whose token server has not ended its access.
@@ -148,18 +156,6 @@ fn config_dir() -> Option<PathBuf> {
         .into_option()
         .map(|dir| PathBuf::from(dir.inner.as_str()))
         .filter(|dir| !dir.as_os_str().is_empty())
-}
-
-/// A Copy button's data: the app, what it copies, what the notice calls it.
-struct CopyRef {
-    app: RefAny,
-    text: String,
-    what: String,
-}
-
-/// Copy password's data.
-struct PasswordRef {
-    app: RefAny,
 }
 
 fn line(text: &str) -> Dom {
@@ -254,17 +250,23 @@ fn question_rows(page: &mut Dom, question: &Question, app: &RefAny) {
             Phrase::new("azdrive-bridge-not-sent").arg("n", *count).arg("why", why.as_str()).into()
         }
         Question::StillSending => Text::key("azdrive-bridge-still-sending"),
+        Question::Removes => Text::key("azdrive-bridge-ask-remove"),
     };
     page.add_child(words(text).with_id(ids::BRIDGE_QUESTION));
     let mut row = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 8px;");
-    let mut add = |words: &str, id: AzString, press: ButtonOnClickCallbackType| {
-        row.add_child(Button::create(label(words)).with_on_click(app.clone(), press).dom().with_id(id));
+    let mut add = |words: &str, kind: ButtonType, id: AzString, press: ButtonOnClickCallbackType| {
+        row.add_child(Button::with_type(label(words), kind).with_on_click(app.clone(), press).dom().with_id(id));
     };
-    if *question != Question::StillSending {
-        add("azdrive-bridge-send-first", ids::BRIDGE_SEND_FIRST, on_send_first as ButtonOnClickCallbackType);
+    match question {
+        Question::None => {}
+        Question::MailWaits(_) | Question::NotSent { .. } => {
+            add("azdrive-bridge-send-first", ButtonType::Default, ids::BRIDGE_SEND_FIRST, on_send_first as ButtonOnClickCallbackType);
+            add("azdrive-bridge-off-keep", ButtonType::Default, ids::BRIDGE_OFF_KEEP, on_off_keep as ButtonOnClickCallbackType);
+        }
+        Question::StillSending => add("azdrive-bridge-off-keep", ButtonType::Default, ids::BRIDGE_OFF_KEEP, on_off_keep as ButtonOnClickCallbackType),
+        Question::Removes => add("azdrive-bridge-remove", ButtonType::Danger, ids::BRIDGE_REMOVE_NOW, on_remove_now as ButtonOnClickCallbackType),
     }
-    add("azdrive-bridge-off-keep", ids::BRIDGE_OFF_KEEP, on_off_keep as ButtonOnClickCallbackType);
-    add("kit-button-cancel", ids::BRIDGE_OFF_CANCEL, on_keep_on as ButtonOnClickCallbackType);
+    add("kit-button-cancel", ButtonType::Default, ids::BRIDGE_OFF_CANCEL, on_keep_on as ButtonOnClickCallbackType);
     page.add_child(row);
 }
 
@@ -273,20 +275,8 @@ pub(crate) fn clipboard(info: &mut CallbackInfo, text: &str) {
     info.set_clipboard_content(content_of(text, false));
 }
 
-fn copy_button(app: &RefAny, words: &str, text: &str, what: &str) -> Dom {
-    Button::create(label(words))
-        .with_on_click(
-            RefAny::new(CopyRef {
-                app: app.clone(),
-                text: text.to_string(),
-                what: what.to_string(),
-            }),
-            on_copy as ButtonOnClickCallbackType,
-        )
-        .dom()
-}
-
-fn row_of(app: &RefAny, row: &Row) -> Dom {
+fn row_of(app: &RefAny, id: &str, row: &Row) -> Dom {
+    let copy = Command::new(id, "azdrive-bridge-copy", "content_copy", Act::Bridge(BridgeAct::Copy { text: row.value.clone(), what: row.label_id.to_string() }));
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 2px 0px;")
         .with_child(
@@ -298,7 +288,7 @@ fn row_of(app: &RefAny, row: &Row) -> Dom {
             Dom::create_span_with_text(label(row.value_id.unwrap_or(&row.value)))
                 .with_css("flex-grow: 1; font-size: 13px; font-family: monospace;"),
         )
-        .with_child(copy_button(app, "azdrive-bridge-copy", &row.value, row.label_id))
+        .with_child(commands::icon_only::<DriveState>(app, &copy))
 }
 
 /// The encrypted Azlin drives that are open here, by AzDrive's id: a bridge serves one of them.
@@ -343,21 +333,8 @@ pub(crate) fn section(s: &DriveState, app: &RefAny) -> Dom {
     } else if view.question != Question::None {
         question_rows(&mut page, &view.question, app);
     } else {
-        let mut row = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 8px;");
-        let mut add = |words: &str, id: AzString, press: ButtonOnClickCallbackType| {
-            row.add_child(Button::create(label(words)).with_on_click(app.clone(), press).dom().with_id(id));
-        };
-        if view.now != Now::Serves {
-            add("azdrive-bridge-start", ids::BRIDGE_START, on_start as ButtonOnClickCallbackType);
-        }
-        // Also when it does not run: then a login starts it.
-        if view.now != Now::Off || view.at_login {
-            add("azdrive-bridge-off", ids::BRIDGE_OFF, on_off as ButtonOnClickCallbackType);
-        }
-        add("azdrive-bridge-change", ids::BRIDGE_CHANGE, on_change as ButtonOnClickCallbackType);
-        add("azdrive-bridge-new-password", ids::BRIDGE_PASSWORD, on_new_password as ButtonOnClickCallbackType);
-        add("azdrive-bridge-remove", ids::BRIDGE_REMOVE, on_remove as ButtonOnClickCallbackType);
-        page.add_child(row);
+        let bar = card_bar(app, &bridge_commands(view, settings));
+        page.add_child(Dom::create_div().with_css("display: flex; flex-direction: row; margin-top: 8px;").with_child(bar));
         state_rows(&mut page, view, "");
     }
     if !settings.sends_as_azmail {
@@ -369,31 +346,33 @@ pub(crate) fn section(s: &DriveState, app: &RefAny) -> Dom {
         ("azdrive-bridge-calendars", settings.calendar_rows()),
     ] {
         page.add_child(Dom::create_span_with_text(label(heading)).with_css(HEADING));
-        for row in &rows {
-            page.add_child(row_of(app, row));
+        for (at, row) in rows.iter().enumerate() {
+            page.add_child(row_of(app, &format!("__{heading}-copy-{at}"), row));
         }
     }
-    page.add_child(
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: row; margin-top: 12px;")
-            .with_child(copy_button(
-                app,
-                "azdrive-bridge-copy-all",
-                &settings.summary(),
-                "azdrive-bridge-every-setting",
-            ))
-            .with_child(
-                Dom::create_div().with_css("margin-left: 8px;").with_child(
-                    Button::create(label("azdrive-bridge-copy-password"))
-                        .with_on_click(
-                            RefAny::new(PasswordRef { app: app.clone() }),
-                            on_copy_password as ButtonOnClickCallbackType,
-                        )
-                        .dom(),
-                ),
-            ),
-    );
     page
+}
+
+/// What can be done with a bridge that is set up. The next step is the button: it is started, then the other programs get its password.
+pub(crate) fn bridge_commands(view: &BridgeView, settings: &BridgeSettings) -> Commands<Act> {
+    let of = |id: AzString, words: &str, icon: &'static str, act: BridgeAct| Command::new(id.as_str(), words, icon, Act::Bridge(act));
+    let password = of(ids::BRIDGE_COPY_PASSWORD, "azdrive-bridge-copy-password", "key", BridgeAct::CopyPassword);
+    let all = BridgeAct::Copy { text: settings.summary(), what: String::from("azdrive-bridge-every-setting") };
+    let off = || of(ids::BRIDGE_OFF, "azdrive-bridge-off", "power_settings_new", BridgeAct::Off);
+    let start = of(ids::BRIDGE_START, "azdrive-bridge-start", "play_arrow", BridgeAct::Start);
+    let list = Commands::of("__azdrive_bridge", t("azdrive-bridge-device"));
+    let (list, off) = match view.now {
+        Now::Serves => (list.main(password), Some(off())),
+        Now::Starting => (list.main(start).with(password), Some(off())),
+        // a login starts it also when it does not run
+        Now::Off => (list.main(start).with(password), view.at_login.then(off)),
+    };
+    list.with(of(ids::BRIDGE_COPY_ALL, "azdrive-bridge-copy-all", "content_copy", all))
+        .with_some(off)
+        .with(of(ids::BRIDGE_CHANGE, "azdrive-bridge-change", "edit", BridgeAct::Change))
+        .with(of(ids::BRIDGE_PASSWORD, "azdrive-bridge-new-password", "autorenew", BridgeAct::NewPassword))
+        // the page asks
+        .danger(of(ids::BRIDGE_REMOVE, "azdrive-bridge-remove", "delete", BridgeAct::Remove))
 }
 
 /// The drive, the address and "Set up".
@@ -475,12 +454,35 @@ extern "C" fn on_set_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-extern "C" fn on_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::Start))
+/// What a command of the bridge does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BridgeAct {
+    Start,
+    Off,
+    /// The form again.
+    Change,
+    NewPassword,
+    CopyPassword,
+    /// `text` into the clipboard; `what` it is, for the notice.
+    Copy { text: String, what: String },
+    /// Asks before it leaves its drive.
+    Remove,
 }
 
-extern "C" fn on_off(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::Off))
+/// Does `act`.
+pub(crate) fn chosen(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, act: BridgeAct) {
+    match act {
+        BridgeAct::Start => press(info, app, s, Press::Start),
+        BridgeAct::Off => press(info, app, s, Press::Off),
+        BridgeAct::Change => change(s),
+        BridgeAct::NewPassword => press(info, app, s, Press::NewPassword),
+        BridgeAct::CopyPassword => read_password(info, app, s),
+        BridgeAct::Copy { text, what } => {
+            clipboard(info, &text);
+            s.info(Phrase::new("azdrive-bridge-copied").arg("what", azul_appkit::l10n::t_label(&what)));
+        }
+        BridgeAct::Remove => s.bridge.question = Question::Removes,
+    }
 }
 
 /// Turn off, after the mail that waits is sent.
@@ -498,11 +500,8 @@ extern "C" fn on_keep_on(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |_info, _app, s| s.bridge.question = Question::None)
 }
 
-extern "C" fn on_new_password(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::NewPassword))
-}
-
-extern "C" fn on_remove(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// Yes, off its drive.
+extern "C" fn on_remove_now(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::Remove))
 }
 
@@ -511,14 +510,12 @@ extern "C" fn on_leave_again(mut data: RefAny, mut info: CallbackInfo) -> Update
 }
 
 /// "Change": the form again, with the address there is.
-extern "C" fn on_change(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |_info, _app, s| {
-        s.bridge.editing = true;
-        let there = s.bridge.settings.clone();
-        s.bridge.address = there.as_ref().map(|there| there.address.clone()).unwrap_or_default();
-        let served = there.and_then(|there| there.drive);
-        s.bridge.drive = drives(s).iter().position(|id| Some(id) == served.as_ref()).unwrap_or(0);
-    })
+fn change(s: &mut DriveState) {
+    s.bridge.editing = true;
+    let there = s.bridge.settings.clone();
+    s.bridge.address = there.as_ref().map(|there| there.address.clone()).unwrap_or_default();
+    let served = there.and_then(|there| there.drive);
+    s.bridge.drive = drives(s).iter().position(|id| Some(id) == served.as_ref()).unwrap_or(0);
 }
 
 extern "C" fn on_keep(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -817,37 +814,18 @@ mod on_computer {
     }
 }
 
-extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, text, what)) = data
-        .downcast_ref::<CopyRef>()
-        .map(|c| (c.app.clone(), c.text.clone(), c.what.clone()))
-    else {
-        return Update::DoNothing;
-    };
-    clipboard(&mut info, &text);
-    with_state(&mut app, &mut info, |_info, _app, s| {
-        let what = azul_appkit::l10n::t_label(&what);
-        s.info(Phrase::new("azdrive-bridge-copied").arg("what", what));
-    })
-}
-
-extern "C" fn on_copy_password(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(mut app) = data.downcast_ref::<PasswordRef>().map(|p| p.app.clone()) else {
-        return Update::DoNothing;
-    };
-    with_state(&mut app, &mut info, |info, app, s| {
-        let source = s.bridge.settings.as_ref().map(BridgeSettings::password_source);
-        match source {
-            Some(PasswordSource::File(path)) => match bridge::file_password(&path) {
-                Some(password) => copy_password(info, s, &password),
-                None => s.error(Text::key("azdrive-bridge-no-password")),
-            },
-            Some(PasswordSource::Keyring(entry)) => {
-                keyring(info, app, s, KeyringOp::BridgePassword, KeyringCall::Get(entry));
-            }
-            None => {}
+/// Copy password: from the bridge's file at once, from the keyring when it has answered.
+fn read_password(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    match s.bridge.settings.as_ref().map(BridgeSettings::password_source) {
+        Some(PasswordSource::File(path)) => match bridge::file_password(&path) {
+            Some(password) => copy_password(info, s, &password),
+            None => s.error(Text::key("azdrive-bridge-no-password")),
+        },
+        Some(PasswordSource::Keyring(entry)) => {
+            keyring(info, app, s, KeyringOp::BridgePassword, KeyringCall::Get(entry));
         }
-    })
+        None => {}
+    }
 }
 
 /// The bridge's password, read: into the clipboard, never onto the screen.

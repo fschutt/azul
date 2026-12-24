@@ -5,7 +5,10 @@
 //! no tabs. Which of them are for whom says one table ([`Section::is_for`], [`View::is_for`]); what is listed now says `ws_shown`.
 
 use azul_appkit::sidebar_rules::{self, Glyph, Page, Row, Sub};
-use azworkspace_core::{checks::Level, who::Who};
+use azworkspace_core::{
+    checks::Level,
+    wants::{Want, Wants},
+};
 
 /// A section of the window: one row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,14 +44,21 @@ pub(crate) enum View {
     /// The page of the area Updates.
     Updates,
     Apps,
-    Channel,
     /// The servers of every network with the versions they run: the last tab of the Updates section.
     Fleet,
     /// What every Azlin app's settings begin with (the kit's General): the language, light or dark, the design.
     General,
+    /// Who is signed in, who the person is, and the recovery code.
+    Account,
+    /// What the system tells the person while the window is not in sight.
+    Notices,
+    /// Which updates the apps take, and when.
+    Channel,
+    /// Where the files are.
     Storage,
-    Services,
-    /// The SSH keys: a page of the settings that is opened from there and from the page of a server, without a row of its own.
+    /// The keys, the shortcuts and the version: what one opens once a year.
+    Advanced,
+    /// The SSH keys: a page of the settings that is opened from Advanced and from the page of a server, without a row of its own.
     Keys,
     People,
     Groups,
@@ -171,56 +181,57 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
         id: "workspace-nav-updates",
-        views: &[View::Updates, View::Apps, View::Channel, View::Fleet],
+        views: &[View::Updates, View::Apps, View::Fleet],
     },
     SectionDef {
         section: Section::Settings,
         name: "azworkspace-section-settings",
         icon: "settings",
         id: "workspace-nav-settings",
-        views: &[View::General, View::Storage, View::Services, View::Keys],
+        views: &[View::General, View::Account, View::Notices, View::Channel, View::Storage, View::Advanced, View::Keys],
     },
 ];
 
 /// Whom an area is for. It is about what the sidebar lists from the start: nobody is kept out of anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum For {
-    /// Everybody, also whoever has not said yet who they are.
+    /// Everybody, also whoever has not said yet what they want.
     Everybody,
-    /// These, and the experienced ones, who see everything.
-    These(&'static [Who]),
+    /// Whoever wants one of these, and whoever wants to see everything.
+    These(&'static [Want]),
 }
 
 impl For {
-    /// Whether `who` finds it in the sidebar from the start.
-    pub(crate) fn fits(self, who: Who) -> bool {
+    /// Whether a person who wants `wants` finds it in the sidebar from the start.
+    pub(crate) fn fits(self, wants: &Wants) -> bool {
         match self {
             For::Everybody => true,
-            For::These(these) => who == Who::Experienced || these.contains(&who),
+            For::These(these) => wants.has(Want::Everything) || these.iter().any(|want| wants.has(*want)),
         }
     }
 }
 
-const EXPERIENCED: For = For::These(&[]);
-const BUILDER: For = For::These(&[Who::Builder]);
-const TEAM: For = For::These(&[Who::Team]);
-const BUSINESS_OR_TEAM: For = For::These(&[Who::Business, Who::Team]);
-const TEAM_OR_BUILDER: For = For::These(&[Who::Team, Who::Builder]);
-const BUSINESS_OR_BUILDER: For = For::These(&[Who::Business, Who::Builder]);
+/// Only whoever wants to see everything.
+const EVERYTHING: For = For::These(&[]);
+const SOFTWARE: For = For::These(&[Want::Software]);
+/// Whoever runs servers of their own.
+const TECHNICAL: For = For::These(&[Want::Software, Want::Companies]);
+const OFFICE: For = For::These(&[Want::Office, Want::Team, Want::Companies]);
+const SITES: For = For::These(&[Want::Website, Want::Software, Want::Companies]);
 
 impl Section {
     /// Whom the section is for: the table, one line for each.
     pub(crate) const fn is_for(self) -> For {
         match self {
             Section::Overview => For::Everybody,
-            Section::Servers => BUILDER,
+            Section::Servers => TECHNICAL,
             Section::Domains => For::Everybody,
-            Section::Mail => BUSINESS_OR_TEAM,
-            Section::People => BUSINESS_OR_TEAM,
-            Section::Runners => BUILDER,
-            Section::Pages => BUSINESS_OR_BUILDER,
-            Section::Databases => BUILDER,
-            Section::Updates => TEAM_OR_BUILDER,
+            Section::Mail => OFFICE,
+            Section::People => OFFICE,
+            Section::Runners => SOFTWARE,
+            Section::Pages => SITES,
+            Section::Databases => SOFTWARE,
+            Section::Updates => TECHNICAL,
             Section::Settings => For::Everybody,
         }
     }
@@ -279,50 +290,52 @@ impl View {
     pub(crate) const fn is_for(self) -> For {
         match self {
             View::Overview => For::Everybody,
-            View::Graphs => BUILDER,
-            View::Alerts => BUILDER,
+            View::Graphs => TECHNICAL,
+            View::Alerts => TECHNICAL,
             View::Servers => For::Everybody,
-            View::Versions => BUILDER,
-            View::Activity => BUILDER,
+            View::Versions => TECHNICAL,
+            View::Activity => TECHNICAL,
             View::Domains => For::Everybody,
-            View::Names => BUILDER,
+            View::Names => TECHNICAL,
             View::Mail => For::Everybody,
             View::Mailboxes => For::Everybody,
-            View::Health => BUILDER,
-            View::Sync => BUSINESS_OR_BUILDER,
-            View::Sending => BUILDER,
-            View::Reputation => BUILDER,
+            View::Health => TECHNICAL,
+            View::Sync => OFFICE,
+            View::Sending => TECHNICAL,
+            View::Reputation => TECHNICAL,
             View::People => For::Everybody,
-            View::Groups => TEAM,
-            View::Permissions => EXPERIENCED,
+            View::Groups => OFFICE,
+            View::Permissions => EVERYTHING,
             View::Runners => For::Everybody,
-            View::Runs => BUILDER,
+            View::Runs => SOFTWARE,
             View::CiJobs => For::Everybody,
-            View::Secrets => BUILDER,
-            View::Stores => EXPERIENCED,
-            View::Agents => EXPERIENCED,
-            View::Times => EXPERIENCED,
+            View::Secrets => SOFTWARE,
+            View::Stores => EVERYTHING,
+            View::Agents => EVERYTHING,
+            View::Times => EVERYTHING,
             View::Pages => For::Everybody,
-            View::PagesVms => BUILDER,
-            View::Links => BUILDER,
-            View::Requests => EXPERIENCED,
-            View::SiteVisitors => BUSINESS_OR_BUILDER,
-            View::SiteLoad => BUILDER,
-            View::SiteMonitor => BUILDER,
-            View::SiteVersions => BUILDER,
-            View::SiteHealth => BUILDER,
-            View::SiteChanges => EXPERIENCED,
-            View::SiteKeys => BUILDER,
+            View::PagesVms => TECHNICAL,
+            View::Links => TECHNICAL,
+            View::Requests => EVERYTHING,
+            View::SiteVisitors => For::Everybody,
+            View::SiteLoad => TECHNICAL,
+            View::SiteMonitor => TECHNICAL,
+            View::SiteVersions => TECHNICAL,
+            View::SiteHealth => TECHNICAL,
+            View::SiteChanges => EVERYTHING,
+            View::SiteKeys => TECHNICAL,
             View::Databases => For::Everybody,
             View::Updates => For::Everybody,
-            View::Fleet => BUILDER,
+            View::Fleet => TECHNICAL,
             View::Apps => For::Everybody,
-            View::Channel => EXPERIENCED,
             View::General => For::Everybody,
-            View::Storage => EXPERIENCED,
-            View::Services => For::Everybody,
-            // it has no row: it is opened from the account and from a server
-            View::Keys => EXPERIENCED,
+            View::Account => For::Everybody,
+            View::Notices => For::Everybody,
+            View::Channel => For::Everybody,
+            View::Storage => EVERYTHING,
+            View::Advanced => TECHNICAL,
+            // it has no row: it is opened from Advanced and from a server
+            View::Keys => EVERYTHING,
             // it is there from the second network of a kind on, and only then
             View::Networks => For::Everybody,
         }
@@ -351,7 +364,9 @@ impl View {
             View::Fleet => "azworkspace-view-fleet",
             View::General => "azworkspace-view-general",
             View::Storage => "azworkspace-view-storage",
-            View::Services => "azworkspace-view-services",
+            View::Account => "azworkspace-view-account",
+            View::Notices => "azworkspace-view-notices",
+            View::Advanced => "azworkspace-view-advanced",
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
@@ -379,6 +394,11 @@ impl View {
             View::Networks => "azworkspace-view-networks",
         }
     }
+}
+
+/// Where `view` lies: its section and its place there. None for the networks, which come and go.
+pub(crate) fn place_of(view: View) -> Option<(Section, usize)> {
+    SECTIONS.iter().find_map(|def| def.views.iter().position(|one| *one == view).map(|number| (def.section, number)))
 }
 
 /// The glyph and the words key of a level: nothing for a row that is fine.

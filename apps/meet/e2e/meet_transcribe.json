@@ -332,7 +332,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "No speech recognition engine available on this device"
+    "text": "This device has no speech recognition"
    },
    {
     "op": "assert_response",
@@ -438,7 +438,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "No speech recognition engine available on this device"
+    "text": "This device has no speech recognition"
    },
    {
     "op": "assert_response",
@@ -540,7 +540,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Notes were generated, but file saving is disabled for this session."
+    "text": "The notes are written, but this session does not save files."
    },
    {
     "op": "assert_response",
@@ -637,7 +637,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "File saving is disabled for this session, so notes cannot be created."
+    "text": "This session does not save files, so no notes can be written."
    },
    {
     "op": "assert_response",

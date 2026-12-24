@@ -71,19 +71,19 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "print",
-        "text": "SHOT The rail and the list at this text size"
+        "text": "SHOT The list and the bar at this text size"
       },
       {
         "op": "take_screenshot"

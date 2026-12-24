@@ -314,9 +314,9 @@ fn the_sidebar_names_the_account_and_offers_sign_out_after_a_sign_in() {
     assert_eq!(user.label, format!("Account {}", &id[..4]), "the account by its first letters, until it has a name");
     assert_eq!((user.settings.as_str(), user.sign_out.as_str()), ("Settings", "Sign out"));
     assert_eq!(crate::ws_frame::sidebar_plan(&m.ws, &m.ws.lines()).user, user);
-    // Settings > Services has its name and the way to take it off this computer; Sign out is in the sidebar, on every page
-    m.ws.open_view(crate::ws_nav::Section::Settings, crate::ws_nav::View::Services);
-    assert_eq!((m.ws.section, m.ws.view()), (crate::ws_nav::Section::Settings, crate::ws_nav::View::Services));
+    // Settings > Account has its name and the way to take it off this computer; Sign out is in the sidebar, on every page
+    m.ws.open_view(crate::ws_nav::Section::Settings, crate::ws_nav::View::Account);
+    assert_eq!((m.ws.section, m.ws.view()), (crate::ws_nav::Section::Settings, crate::ws_nav::View::Account));
     let app = azul::prelude::RefAny::new(());
     let page = crate::ws_settings::page(&m, &app);
     assert!(crate::has_id(&page, "workspace-account-forget") && !crate::has_id(&page, "workspace-account-sign-out"));

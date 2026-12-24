@@ -50,7 +50,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 411 x 915 (Pixel 8): the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 411 x 915 (Pixel 8): the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -160,7 +160,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 402 x 874 (iPhone 16 Pro): the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 402 x 874 (iPhone 16 Pro): the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -270,7 +270,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 360 x 640 (small): the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 360 x 640 (small): the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -331,7 +331,7 @@
   },
   {
     "name": "azdrive_phone_landscape",
-    "description": "A phone turned on its side: the pane at the foot and the list share 411 px of height. The rail holds a quick strip of four 40 pt buttons, the help row, two pies and the toggle. The strip gives way when the window is short: it scrolls inside itself. The toggle at the foot stays in the window and opens the list.",
+    "description": "A phone turned on its side: the pane at the foot and the list share 411 px of height. The closed sidebar takes no height the list needs, its toggle stays in the window and opens the list.",
     "only_on": [
       "linux",
       "windows",
@@ -380,7 +380,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone landscape 915 x 411: the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone landscape 915 x 411: the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -410,7 +410,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone landscape 915 x 411: the toggle at the foot of the rail is in the window and opens the list"
+        "text": "SHOT Phone landscape 915 x 411: the toggle is in the window and opens the list"
       },
       {
         "op": "take_screenshot"
@@ -490,7 +490,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 360 x 640, dark: the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 360 x 640, dark: the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -622,7 +622,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 411 x 915, system text size 1.3: the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 411 x 915, system text size 1.3: the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -776,7 +776,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 360 x 640, system text size 2.0: the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 360 x 640, system text size 2.0: the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"
@@ -930,7 +930,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Phone 360 x 640, system text size 2.0, dark: the rail, the location, the folder, the Preview, the command line"
+        "text": "SHOT Phone 360 x 640, system text size 2.0, dark: the bar, the location, the folder, the Preview, the command line"
       },
       {
         "op": "take_screenshot"

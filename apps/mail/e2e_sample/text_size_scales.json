@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_phone_the_frame_holds_at_text_scales_1_1_3_and_2",
-    "description": "AzMail's phone layout at 360 x 640 with the sample account (AZMAIL_FORM=phone on a desktop window) under the engine's system text size, which the file sets itself (`set_system_accessibility`, `text_scale` 1.0, 1.3 and 2.0: the same path as the system's size on a phone). At each size the frame keeps its places (the tab row the window's width, the rail 18 px, the list, the bottom pane and the status bar the 342 px beside the rail) and three pictures are taken: the rail with the list, a message in the bottom pane, the open drawer. The text grows, the frame does not overflow. e2e/text_size.json is the file QA runs under the OS's own size on the phones.",
+    "description": "AzMail's phone layout at 360 x 640 with the sample account (AZMAIL_FORM=phone on a desktop window) under the engine's system text size, which the file sets itself (`set_system_accessibility`, `text_scale` 1.0, 1.3 and 2.0: the same path as the system's size on a phone). At each size the frame keeps its places (the tab row the window's width, the list, the bottom pane and the status bar too, the bar at the foot under them) and three pictures are taken: the list with the bar at the foot, a message in the bottom pane, the open drawer. The text grows, the frame does not overflow. e2e/text_size.json is the file QA runs under the OS's own size on the phones.",
     "steps": [
       {
         "op": "set_mode",
@@ -64,28 +64,28 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -113,7 +113,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -202,28 +202,28 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -251,7 +251,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -340,28 +340,28 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       },
       {
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-footer",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -389,7 +389,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-preview-bottom",
         "property": "width",
-        "expected": 312,
+        "expected": 360,
         "tolerance": 1
       },
       {
@@ -457,7 +457,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-app-frame-body",
         "property": "x",
-        "expected": 48,
+        "expected": 0,
         "tolerance": 1
       }
     ]

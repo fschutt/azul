@@ -205,7 +205,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "None of 4 block lists names you."
+        "text": "You are on none of the 4 block lists."
       },
       {
         "op": "assert_response",
@@ -397,7 +397,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "did not answer the question"
+        "text": "refused the query, because it came through a large public DNS server"
       },
       {
         "op": "assert_response",

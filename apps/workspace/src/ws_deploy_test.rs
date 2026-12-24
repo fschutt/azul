@@ -561,7 +561,7 @@ fn the_framework_of_a_folder_is_found_and_the_person_can_change_it_and_its_outpu
     let sheet = looked(&mut st, &mut model, &stage, " /work/astro ");
     assert_eq!((st.framework(), st.chosen_site(), st.drafts.output.as_str()), (Some(Framework::Astro), Some(0), "dist"));
     st.drafts.set(DeployField::Output, "out");
-    assert!(pressed(&mut st, &mut model, &stage, &sheet).contains("azproxy deploy /work/astro ") && commands(&st, &model, &stage.facts(), &sheet)[0].contains("--framework astro --output out --version"));
+    assert!(pressed(&mut st, &mut model, &stage, &sheet).contains("azproxy deploy /work/astro ") && commands(&st, &model, &stage.facts(), &sheet)[0].ends_with("--framework astro --output out"));
     update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Made(Made::By(Framework::Hugo)));
     assert_eq!((st.framework(), st.chosen_site(), st.drafts.output.as_str()), (Some(Framework::Hugo), None, "public"));
     st.drafts.set(DeployField::Output, " ");

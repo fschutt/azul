@@ -15,7 +15,7 @@ use azworkspace_core::{
         plan::{needs_successor, plan_change, plan_hours, plan_removal, successors, Plan},
         Hand, Job, Phase, Place, Ref, RefKind, Step, Work,
     },
-    admin_model::{Person, Workspace},
+    admin_model::Workspace,
     checks::Level,
     groups::GroupAction,
 };
@@ -24,7 +24,7 @@ use crate::{
     ws::{Field, Ws},
     ws_access::{all_places, asked_day, open_steps, strangers_here, unassigned, undecided, AccessAct},
     ws_actions::Act,
-    ws_group_sheets::said,
+    ws_group_sheets::{matches, said},
     ws_groups::{date_words, date_year_words, group_name, person_name, GroupSheet, PeopleAct},
     ws_groups_ui::{act, chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_look::{self, button, card, controls, danger, dot, field, grey_dot, heading, muted, plain, primary},
@@ -198,14 +198,14 @@ fn looking(ws: &Ws) -> Option<Dom> {
 }
 
 /// The sheet before a person is removed: who takes over, what goes where, what cannot be taken back.
-pub(crate) fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&t_args("azworkspace-groups-offboard-title", &[("name", Arg::from(person_name(ws, address)))]))];
+pub(crate) fn offboard(ws: &Ws, app: &RefAny, person: &str) -> Vec<Dom> {
+    let mut rows = vec![heading(&t_args("azworkspace-groups-offboard-title", &[("name", Arg::from(person_name(ws, person)))]))];
     rows.extend(said(ws));
     let close = || controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]);
     let actor = ws.actor();
     let c = azworkspace_core::groups::GroupCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
-    let plan = ws.workspace.check_removal(&c, address).and_then(|()| {
-        plan_removal(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, &all_places(ws), address, &ws.access_ui.choice, ws.clock())
+    let plan = ws.workspace.check_removal(&c, person).and_then(|()| {
+        plan_removal(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, &all_places(ws), person, &ws.access_ui.choice, ws.clock())
     });
     let plan = match plan {
         Ok(plan) => plan,
@@ -215,8 +215,8 @@ pub(crate) fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
             return rows;
         }
     };
-    let needed = needs_successor(&ws.workspace, address, ws.today());
-    let there = successors(&ws.workspace, address);
+    let needed = needs_successor(&ws.workspace, person, ws.today());
+    let there = successors(&ws.workspace, person);
     // the one who made the workspace and stands in no list yet takes over once their address is there
     let alone = needed && there.is_empty() && crate::ws_people::is_unlisted(ws);
     if alone {
@@ -228,13 +228,13 @@ pub(crate) fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
         let chips = there
             .into_iter()
             .enumerate()
-            .map(|(i, p)| chip(app, &person_name(ws, &p.address()), &format!("workspace-access-successor-{i}"), go(AccessAct::Successor(p.address())), picked == Some(p.address().as_str())))
+            .map(|(i, p)| chip(app, &person_name(ws, &p.id), &format!("workspace-access-successor-{i}"), go(AccessAct::Successor(p.id.clone())), picked == Some(p.id.as_str())))
             .collect();
         rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", chips).with_id("workspace-access-successors"));
     }
     rows.extend(looking(ws));
     rows.extend(plan_rows(ws, app, &plan));
-    if let Ok(lists) = ws.workspace.offboard_plan(address, ws.today()) {
+    if let Ok(lists) = ws.workspace.offboard_plan(person, ws.today()) {
         let names: Vec<String> = lists.left.iter().filter_map(|id| ws.workspace.groups.get(id)).map(group_name).collect();
         if !names.is_empty() {
             // a group with an owner above it goes to that owner, the others to the one who was chosen
@@ -260,7 +260,7 @@ pub(crate) fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
     } else {
         "azworkspace-access-foreign-decide"
     };
-    let remove = act(PeopleAct::Offboard(address.to_string()));
+    let remove = act(PeopleAct::Offboard(person.to_string()));
     let last = if ready { danger(app, "azworkspace-groups-offboard-go", "workspace-offboard-go", remove) } else { ws_look::idle_button(app, "azworkspace-groups-offboard-go", "workspace-offboard-go", remove, reason) };
     rows.push(controls(vec![button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet), last]));
     rows
@@ -455,8 +455,10 @@ pub(crate) fn owner(ws: &Ws, app: &RefAny, place: &Place, item: &Ref) -> Vec<Dom
     let query = ws.drafts.group_query.trim().to_lowercase();
     rows.push(field(app, Field::GroupQuery, &ws.drafts.group_query, "azworkspace-groups-add-search", "azworkspace-groups-add-search-placeholder", "workspace-access-owner-query", "gap: 3px;"));
     // those who left come first: it is mostly theirs
-    let people = left.chain(ws.workspace.people.iter().map(|p| (Person::address(p), person_name(ws, &p.address())))).filter(|(address, name)| query.is_empty() || address.to_lowercase().contains(&query) || name.to_lowercase().contains(&query) || picked.eq_ignore_ascii_case(address));
-    let chips = people.take(PEOPLE_SHOWN).enumerate().map(|(i, (address, name))| chip(app, &name, &format!("workspace-access-owner-{i}"), go(AccessAct::PickOwner(address.clone())), picked.eq_ignore_ascii_case(&address))).collect();
+    let left = left.filter(|(person, name)| query.is_empty() || name.to_lowercase().contains(&query) || picked == person);
+    let there = ws.workspace.people.iter().filter(|p| matches(p, &query) || p.is(picked)).map(|p| (p.id.clone(), person_name(ws, &p.id)));
+    let is_picked = |id: &str| picked == id || ws.workspace.person(picked).is_some_and(|p| p.id == id);
+    let chips = left.chain(there).take(PEOPLE_SHOWN).enumerate().map(|(i, (person, name))| chip(app, &name, &format!("workspace-access-owner-{i}"), go(AccessAct::PickOwner(person.clone())), is_picked(&person))).collect();
     rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", chips));
     rows.push(heading(&t("azworkspace-access-device")));
     let chips = DEVICES.iter().enumerate().map(|(i, key)| chip(app, &t(key), &format!("workspace-access-device-{i}"), go(AccessAct::PickDevice(t(key))), ws.access_ui.device == t(key))).collect();
@@ -466,11 +468,11 @@ pub(crate) fn owner(ws: &Ws, app: &RefAny, place: &Place, item: &Ref) -> Vec<Dom
 }
 
 /// What a person holds, on their card: the things and the devices they are on, each with "Lost".
-pub(crate) fn holds(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
+pub(crate) fn holds(ws: &Ws, app: &RefAny, person: &str) -> Vec<Dom> {
     let book = &ws.workspace.access;
     let may = ws.allowed(None).contains(&GroupAction::SetMemberRole);
-    let held: Vec<_> = book.held_by(address).collect();
-    let mail = ws.workspace.person(address).is_some_and(|p| p.mailbox != azworkspace_core::admin_model::Mailbox::No);
+    let held: Vec<_> = book.held_by(person).collect();
+    let mail = ws.workspace.person(person).is_some_and(azworkspace_core::admin_model::Person::may_have_mailbox);
     let mut rows = Vec::new();
     if !held.is_empty() {
         rows.push(muted(&t("azworkspace-access-holds")));
@@ -479,13 +481,13 @@ pub(crate) fn holds(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
         let change = gbutton(app, "azworkspace-access-change", &format!("workspace-person-holds-{i}-change"), go(AccessAct::AskOwner { place: h.place.clone(), item: h.item.clone() }), may, "azworkspace-groups-not-allowed");
         rows.push(row(&format!("workspace-person-holds-{i}"), grey_dot(), &place_words(ws, &h.place), &[item_words(&h.item), h.device.clone()], vec![change]));
     }
-    let mut devices = book.devices_of(address);
+    let mut devices = book.devices_of(person);
     // the mail program can be on a device nobody noted
     if mail {
         devices.push(String::new());
     }
     for (i, device) in devices.into_iter().enumerate() {
-        let ask = act(PeopleAct::Sheet(GroupSheet::Lost { address: address.to_string(), device: device.clone() }));
+        let ask = act(PeopleAct::Sheet(GroupSheet::Lost { person: person.to_string(), device: device.clone() }));
         let label = if device.is_empty() { t("azworkspace-access-lost-any") } else { t_args("azworkspace-access-lost", &[("device", Arg::from(device))]) };
         rows.push(controls(vec![if may { ws_look::button_text(app, &label, &format!("workspace-person-lost-{i}"), ask) } else { muted(&label) }]));
     }
@@ -493,15 +495,15 @@ pub(crate) fn holds(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
 }
 
 /// The question before a lost device is closed.
-pub(crate) fn lost(ws: &Ws, app: &RefAny, address: &str, device: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&if device.is_empty() { person_name(ws, address) } else { format!("{}: {device}", person_name(ws, address)) })];
+pub(crate) fn lost(ws: &Ws, app: &RefAny, person: &str, device: &str) -> Vec<Dom> {
+    let mut rows = vec![heading(&if device.is_empty() { person_name(ws, person) } else { format!("{}: {device}", person_name(ws, person)) })];
     rows.extend(said(ws));
     let places = all_places(ws);
     let sites = azworkspace_core::access::plan::Sites { looks: &ws.access_ui.looks, places: &places, choice: &ws.access_ui.choice };
-    let plan = azworkspace_core::access::plan::plan_lost(&ws.workspace, address, device, sites);
+    let plan = azworkspace_core::access::plan::plan_lost(&ws.workspace, person, device, sites);
     rows.extend(plan_rows(ws, app, &plan));
     rows.push(muted(&t("azworkspace-access-lost-rest")));
-    let lost = go(AccessAct::Lost { address: address.to_string(), device: device.to_string() });
+    let lost = go(AccessAct::Lost { person: person.to_string(), device: device.to_string() });
     rows.push(controls(vec![button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet), if ws.access_ui.looking > 0 { ws_look::idle_button(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost, "azworkspace-access-wait") } else if undecided(ws, &plan) { ws_look::idle_button(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost, "azworkspace-access-keys-decide") } else { danger(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost) }]));
     rows
 }
@@ -541,7 +543,7 @@ pub(crate) fn log(ws: &Ws, app: &RefAny) -> Vec<Dom> {
                 let items = event.items.iter().map(item_words).collect::<Vec<_>>().join(", ");
                 let why = event.why.as_ref().map(ws_look::say).unwrap_or_default();
                 let by = if event.by.is_empty() { String::new() } else { t_args("azworkspace-access-log-by", &[("name", Arg::from(person_name(ws, &event.by)))]) };
-                let title = format!("{}, {}: {}", date_words(azworkspace_core::groups::day_of(event.at)), event.person, act_words(event.act));
+                let title = format!("{}, {}: {}", date_words(azworkspace_core::groups::day_of(event.at)), person_name(ws, &event.person), act_words(event.act));
                 rows.push(row(&format!("workspace-access-log-{i}"), grey_dot(), &title, &[place, items, why, by], Vec::new()));
             }
         }

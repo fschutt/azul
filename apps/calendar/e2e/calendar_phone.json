@@ -1,7 +1,7 @@
 [
  {
-  "name": "azcalendar_phone_first_look_the_rail_the_day_and_the_empty_state",
-  "description": "AzCalendar on a phone: the tab row is the full width (one icon per tab), the 18 px rail starts below it, the Day view is the body (seven columns do not fit 360 dp). First start with no data shows the empty day; the sample then fills it. The body and the status bar start beside the rail.",
+  "name": "azcalendar_phone_first_look_the_bar_the_day_and_the_empty_state",
+  "description": "AzCalendar on a phone: the tab row is the full width (one icon per tab), the closed sidebar is the bar at the foot, the Day view is the body (seven columns do not fit 360 dp). First start with no data shows the empty day; the sample then fills it. The body and the status bar are as wide as the window.",
   "only_on": [
    "android",
    "ios"
@@ -55,7 +55,7 @@
     "op": "assert_layout",
     "selector": ".__azul-native-app-frame-body",
     "property": "x",
-    "expected": 48,
+    "expected": 0,
     "tolerance": 1
    },
    {
@@ -64,7 +64,7 @@
    },
    {
     "op": "print",
-    "text": "picture: first start, no data: the empty day, the rail"
+    "text": "picture: first start, no data: the empty day, the bar"
    },
    {
     "op": "take_screenshot"
@@ -676,7 +676,7 @@
  },
  {
   "name": "azcalendar_phone_dark_and_the_system_text_sizes",
-  "description": "Dark mode, then the system text size 1.3 and 2.0 (the engine applies it to text; rows and the location grow, the rail keeps its 18 px).",
+  "description": "Dark mode, then the system text size 1.3 and 2.0 (the engine applies it to text; rows and the location grow, the bar at the foot keeps its height).",
   "only_on": [
    "android",
    "ios"

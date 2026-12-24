@@ -460,7 +460,7 @@ pub(crate) enum Job {
         key: String,
         text: String,
     },
-    /// "Get my drive back": proves the locked Azlin drive `drive_id` is this owner's - this
+    /// "Get drive back": proves the locked Azlin drive `drive_id` is this owner's - this
     /// computer's device key, or the recovery code typed - under its keyring lock with its
     /// newest drive token ([`crate::archive::prove`]).
     ArchiveProve {

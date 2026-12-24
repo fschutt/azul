@@ -47,9 +47,9 @@ fn the_rooms_file_names_neither_the_kit_nor_azmeets_words_so_the_calendar_core_c
 fn a_notice_is_said_in_the_language_of_the_pass_that_shows_it() {
     let _words = crate::l10n::in_english();
     let notice = crate::data_tree::no_server_notice();
-    assert!(t_text(&notice).starts_with("No meetings service"), "{}", t_text(&notice));
+    assert!(t_text(&notice).starts_with("No meeting server is set."), "{}", t_text(&notice));
     let _language = set_locale("de-DE");
-    assert!(t_text(&notice).starts_with("Kein Besprechungsdienst"), "{}", t_text(&notice));
+    assert!(t_text(&notice).starts_with("Kein Besprechungsserver"), "{}", t_text(&notice));
     let _language = set_locale("en-US");
 }
 

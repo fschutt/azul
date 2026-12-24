@@ -21,6 +21,7 @@ use azworkspace_core::{
     ssh::HostKey,
     ssh_keys::KeyRef,
     stalwart_plan::{CheckReport, CheckState, StepId, StepState},
+    wants::{Depth, Want, Wants},
     words::Words,
 };
 
@@ -108,13 +109,15 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-drive-bring-back",
     "drive-back",
     "updates-apps",
-    "updates-channel",
     "updates-installed",
     "install-card",
     "install-open",
     "settings-general",
+    "settings-account",
+    "settings-notices",
+    "settings-updates",
     "settings-storage",
-    "settings-services",
+    "settings-advanced",
     "sheet-key",
     "sheet-host-key",
     "sheet-host-key-changed",
@@ -364,6 +367,7 @@ pub(crate) static SCENES: &[&str] = &[
     "login-signed-in",
     "dashboard-start",
     "dashboard",
+    "dashboard-shop",
     "dashboard-drawer",
     "databases-empty",
     "databases-add",
@@ -456,6 +460,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Recovery => "recovery",
         Sheet::ForgetAccount => "forget-account",
         Sheet::Team(sheet) => crate::ws_team::name(sheet),
+        Sheet::Rule => "alert-rule",
     }
 }
 
@@ -474,10 +479,11 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
     ws.workspace = workspace;
     crate::ws::sample_maker(&mut ws.workspace);
-    crate::ws::sample_who(&mut ws.workspace);
+    crate::ws::sample_wants(&mut ws.workspace);
     ws.listed = crate::ws_shown::Listed::default();
     ws.key_work = crate::ws_servers::KeyWork::default();
     ws.key_more = crate::ws_servers::KeyMore::default();
+    ws.unfolded.clear();
     // the history is invented, per scene: nothing is looked at and nothing is kept
     ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
     // the sample was looked at a few minutes ago, not in the future of the run
@@ -616,12 +622,12 @@ fn account_scene(ws: &mut Ws, name: &str) {
     }
 }
 
-/// Settings > Services, signed in: the account goes from this computer, and the sheet asks the one question.
+/// Settings > Account, signed in: the account goes from this computer, and the sheet asks the one question.
 fn account_forget_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
     login_signed_in_scene(ws);
     ws.notice = None;
-    ws.open_view(Section::Settings, View::Services);
+    ws.open_view(Section::Settings, View::Account);
     if let Some(id) = ws.login.signed_in_id().map(str::to_string) {
         press(ws, Act::Login(LoginAct::Forget(id)));
     }
@@ -641,6 +647,7 @@ fn login_signed_in_scene(ws: &mut Ws) {
 /// the guide lists the domain, the mailbox, the team, the page and the database. `dashboard`: the domain, the
 /// mailboxes and the team (Engineering, Docs team, Sales) are there and three things need a look; no page is
 /// published and no database is plugged in yet, which are the guide's last two steps.
+/// `dashboard-shop`: the same for somebody who asked only for mail and a website: the large cards.
 /// `dashboard-drawer`: the same with a phone's drawer open.
 fn dashboard_scene(ws: &mut Ws, name: &str) {
     if name == "dashboard-start" {
@@ -663,6 +670,9 @@ fn dashboard_scene(ws: &mut Ws, name: &str) {
     create_account(ws);
     ws.notice = None;
     ws.open_section(Section::Overview);
+    if name == "dashboard-shop" {
+        ws.workspace.wants = Wants::of(&[Want::Office, Want::Website]);
+    }
     // a desktop shows its sidebar open; a phone's drawer is open only in the scene that says so
     ws.sidebar = if ws.phone && name != "dashboard-drawer" {
         azul::widgets::SidebarState::Rail
@@ -758,7 +768,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
     }
     press(ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     if name == "mail-sync" {
-        let anna = ws.workspace.people.first().map(|p| p.address()).unwrap_or_default();
+        let anna = ws.workspace.people.first().and_then(azworkspace_core::admin_model::Person::address).unwrap_or_default();
         press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_files::Backlog::Copy)));
         ws.notice = None;
     }
@@ -994,8 +1004,8 @@ fn trouble(ws: &mut Ws) {
         ];
     }
     add_case(ws, CASE_NO_TEMPLATE, 3);
-    if let Some(person) = ws.workspace.people.last_mut() {
-        person.mailbox = Mailbox::No;
+    if let Some(mail) = ws.workspace.people.last_mut().and_then(|person| person.mail.as_mut()) {
+        mail.mailbox = Mailbox::No;
     }
     ws.updates_ready = 1;
 }
@@ -1223,9 +1233,9 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             crate::ws_host_fleet::open_view(ws, View::Apps);
         }
-        "updates-channel" => {
+        "settings-updates" => {
             reset(ws, admin_model::sample());
-            crate::ws_host_fleet::open_view(ws, View::Channel);
+            ws.open_view(Section::Settings, View::Channel);
         }
         // the installed apps and the install are the manager's: `manager_scene` puts them in after this
         "updates-installed" => {
@@ -1244,9 +1254,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             ws.open_view(Section::Settings, View::Storage);
         }
-        "settings-services" => {
+        "settings-account" => {
             reset(ws, admin_model::sample());
-            ws.open_view(Section::Settings, View::Services);
+            ws.open_view(Section::Settings, View::Account);
+        }
+        "settings-notices" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Notices);
+        }
+        "settings-advanced" => {
+            reset(ws, admin_model::sample());
+            ws.open_view(Section::Settings, View::Advanced);
         }
         "sheet-key" => {
             reset(ws, admin_model::sample());
@@ -1349,7 +1367,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "account-forget" => account_forget_scene(ws),
         month if month.starts_with("login-month-") => login_scene(ws, month),
         "login-signed-in" => login_signed_in_scene(ws),
-        "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
+        "dashboard-start" | "dashboard" | "dashboard-shop" | "dashboard-drawer" => dashboard_scene(ws, name),
         "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-two" => databases_scene(ws, name),
         name if crate::ws_e2e_fleet::is_scene(name) => crate::ws_e2e_fleet::scene(ws, name),
         "empty" => {
@@ -1496,9 +1514,15 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
-    let guide: Vec<&str> = crate::ws_guide::left(ws.workspace.who, &crate::ws_guide::Has::of(ws)).iter().map(|step| step.name()).collect();
+    let guide: Vec<&str> = crate::ws_guide::left_for(ws).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));
-    state["who"] = serde_json::json!(ws.workspace.who.name());
+    let cards = match ws.workspace.wants.depth() {
+        Depth::Plain => crate::ws_plain::shown(ws, &ws.lines()),
+        Depth::Full => Vec::new(),
+    };
+    let cards: Vec<String> = cards.iter().map(|card| format!("{}:{}", card.topic.name(), card.stands.name())).collect();
+    state["cards"] = serde_json::json!(cards.join(" "));
+    state["wants"] = serde_json::json!(ws.workspace.wants.names());
     state["sidebar"] = serde_json::json!(crate::ws_shown::names(ws).join(" "));
     state["sidebar_open"] = serde_json::json!(ws.sidebar == azul::widgets::SidebarState::Expanded);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
@@ -1535,7 +1559,7 @@ static OPS: [Op; 4] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, history, silences, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, incidents, history, silences, pane, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
     Op {

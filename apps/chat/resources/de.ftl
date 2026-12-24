@@ -56,7 +56,7 @@ azchat-react-thumb = Daumen hoch
 azchat-react-heart = Herz
 azchat-react-smile = Lächeln
 azchat-react-party = Feier
-azchat-react-eyes = Ich schaue es an
+azchat-react-eyes = Augen
 azchat-react-check = Erledigt
 azchat-react-question = Frage
 azchat-react-fire = Feuer
@@ -101,7 +101,7 @@ azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = Das ist kein Link zu einer Unterhaltung.
 azchat-service-down = Der Besprechungsdienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er erreichbar ist.
 azchat-service-refused = Der Besprechungsdienst hat diese Unterhaltung abgelehnt. Nachrichten bleiben auf diesem Gerät.
-azchat-link-no-secret = Diesem Link fehlt sein Schlüssel. Bitten Sie um den vollständigen Link.
+azchat-link-no-secret = Der Link ist unvollständig. Bitten Sie um den ganzen Link.
 azchat-no-server = Kein Besprechungsdienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
 azchat-joined-link = Der Unterhaltung beigetreten.
 azchat-no-random = Es konnte kein Schlüssel erstellt werden: Das System hat keine Zufallszahlen geliefert.
@@ -149,7 +149,7 @@ azchat-backup-copy-key = Schlüssel kopieren
 azchat-backup-show-key = Schlüssel anzeigen
 azchat-backup-now = Jetzt sichern
 azchat-backup-restore = Aus dem Laufwerk wiederherstellen
-azchat-backup-key-copied = Der Schlüssel ist kopiert. Die Zwischenablage vergisst ihn nach einer Minute.
+azchat-backup-key-copied = Schlüssel kopiert. Nach einer Minute wird er aus der Zwischenablage gelöscht.
 azchat-backup-started = Die Sicherung ist eingeschaltet. Bewahren Sie den Schlüssel auf: Ein neues Gerät braucht ihn.
 azchat-backup-key-invalid = Das ist kein Sicherungsschlüssel. Er hat 64 Zeichen: 0 bis 9 und a bis f.
 azchat-backup-cannot = Die Sicherung kann jetzt nicht starten. Sie braucht das Team-Laufwerk und einen Schlüssel, und es darf keine andere laufen.
@@ -165,16 +165,16 @@ azchat-restore-others = { $count ->
  }
 azchat-restore-wrong-key = Dieser Schlüssel öffnet die Sicherung auf dem Team-Laufwerk nicht.
 azchat-restore-nothing = Auf dem Team-Laufwerk ist keine Sicherung.
-azchat-restore-newer = Ein neueres AzChat hat diese Sicherung geschrieben. Aktualisieren Sie AzChat, um sie wiederherzustellen.
+azchat-restore-newer = Diese Sicherung stammt aus einer neueren Version von AzChat. Aktualisieren Sie AzChat, um sie wiederherzustellen.
 azchat-restore-newer-pieces = { $count ->
-    [one] 1 Teil stammt von einem neueren AzChat.
-   *[other] { $count } Teile stammen von einem neueren AzChat.
- }
+    [one] 1 Teil stammt aus einer neueren Version von AzChat.
+   *[other] { $count } Teile stammen aus einer neueren Version von AzChat.
+}
 azchat-restore-unnamed = { $count ->
     [one] 1 Unterhaltung steht in keiner Liste und wurde ausgelassen.
    *[other] { $count } Unterhaltungen stehen in keiner Liste und wurden ausgelassen.
  }
-azchat-restore-no-store = Die Chats werden auf diesem Gerät nicht behalten.
+azchat-restore-no-store = Die Chats werden auf diesem Gerät nicht gespeichert.
 azchat-backup-why-drive = der Ordner des Team-Laufwerks: { $detail }
 azchat-backup-why-no-folder = der Ordner des Team-Laufwerks fehlt
 azchat-backup-why-store = die Chats auf diesem Gerät: { $detail }
@@ -228,7 +228,7 @@ azchat-limit-name = Der Name war zu lang. Er wurde gekürzt.
 azchat-limit-group-people = Eine Gruppe fasst höchstens { $limit } Personen.
 azchat-limit-channel-people = Ein Kanal fasst höchstens { $limit } Personen.
 azchat-limit-history = Dieses Gerät behält höchstens { $limit } Nachrichten einer Unterhaltung.
-azchat-limit-spaces = Dieses Gerät listet höchstens { $limit } Unterhaltungen.
+azchat-limit-spaces = Dieses Gerät zeigt höchstens { $limit } Unterhaltungen.
 azchat-limit-live-rooms = Dieses Gerät hält höchstens { $limit } Unterhaltungen gleichzeitig aktuell. Zum Aktualisieren eine öffnen.
 azchat-limit-peers = Dieses Gerät verbindet sich direkt mit höchstens { $limit } anderen Geräten gleichzeitig. Alle anderen erhalten die Nachrichten über den Besprechungsdienst.
 azchat-no-network = Direkte Verbindungen sind nicht verfügbar ({ $why }). Nachrichten laufen über den Besprechungsdienst.
@@ -314,7 +314,7 @@ azchat-set-face = Bild
 azchat-face-pick = Auswählen
 azchat-face-drop = Entfernen
 azchat-face-unreadable = Diese Datei ist kein verwendbares Bild.
-azchat-limit-teams = Dieses Gerät führt höchstens { $limit } Teams.
+azchat-limit-teams = Dieses Gerät zeigt höchstens { $limit } Teams.
 azchat-limit-team-channels = Ein Team kann höchstens { $limit } Kanäle haben.
 azchat-shortcut-line = Neue Zeile
 azchat-shortcut-edit-last = Letzte Nachricht bearbeiten

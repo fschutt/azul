@@ -79,7 +79,7 @@ fn whoever_cannot_add_a_server_is_told_before_the_page_of_the_vendor_opens() {
     assert_eq!((notice(&ws), ws.vm.step), (Some("azworkspace-limit-servers"), Step::List(None)));
     let mut ws = window("member");
     ws.workspace = sample_with_runners();
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "clara")).map(|p| p.id.clone());
     assert!(opens(&mut ws, VmAct::Open("hetzner")).is_empty());
     assert_eq!((notice(&ws), ws.vm.step), (Some("azworkspace-vmp-not-allowed"), Step::List(None)));
 }

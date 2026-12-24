@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_phone_the_frame_keeps_its_places_at_360_x_640_393_x_852_and_411_x_914",
-    "description": "The phone's layout at three window sizes - the smallest phone (360 x 640), an iPhone with the island (393 x 852, the display preset iphone_island) and a Pixel 8 (411 x 914, pixel8): the 48 pt rail, the tab row from the left edge, the list, the bottom pane and the status line keep their places.",
+    "description": "The phone's layout at three window sizes - the smallest phone (360 x 640), an iPhone with the island (393 x 852, the display preset iphone_island) and a Pixel 8 (411 x 914, pixel8): the bar at the foot, the tab row from the left edge, the list, the bottom pane and the status line keep their places.",
     "only_on": [
       "linux",
       "windows",

@@ -397,7 +397,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The ticket may have arrived."
+        "text": "but the ticket may have arrived."
       },
       {
         "op": "assert_response",

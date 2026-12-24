@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_phone_pixel8_the_window_has_the_frame_of_the_wireframe",
-    "description": "Pixel 8 preset, no AZMAIL_FORM: the engine's rule makes it a phone. The rail, one chevron, five icon pills, the Home band of tiny rows with the search in it, the list in rows of 44 pt without its search row or flag buttons, the bottom pane and no footer.",
+    "description": "Pixel 8 preset, no AZMAIL_FORM: the engine's rule makes it a phone. The bar at the foot, one chevron, five icon pills, the Home band of tiny rows with the search in it, the list in rows of 44 pt without its search row or flag buttons, the bottom pane and no footer.",
     "only_on": [
       "linux",
       "macos",

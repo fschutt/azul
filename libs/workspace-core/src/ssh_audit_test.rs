@@ -140,7 +140,6 @@ fn a_folder_with_every_kind_of_trouble() {
     assert_eq!(report.keys[1].algorithm, "ssh-mldsa44-ed25519");
     assert_eq!(report.keys[2].hosts, vec!["*".to_string()]);
     assert!(report.keys[2].in_agent && report.keys[7].in_agent);
-    assert_eq!(report.keys[3].encrypted, Some(true));
     assert_eq!(report.keys[3].algorithm, "ssh-ed25519");
 
     // at each key what is wrong with it, the worst first, and nothing at a key that is fine

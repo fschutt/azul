@@ -1,7 +1,7 @@
 [
  {
   "name": "azcalendar_desktop_the_home_band_is_the_title_and_the_quadrant",
-  "description": "The Home tab of a desktop (1280 x 800): the band holds the range as its title (no small line over it: the id of that line does not exist), the search bar under the title and the four buttons beside them.",
+  "description": "The Home tab of a desktop (1280 x 800): the band holds the range as its title under the small line with the shown day, where another day can be typed, the search bar under the title and the four buttons beside them.",
   "only_on": [
    "linux",
    "macos",
@@ -76,12 +76,12 @@
     "selector": "#__azcal_band_thing"
    },
    {
-    "op": "assert_not_exists",
+    "op": "assert_exists",
     "selector": "#__azcal_band_context"
    },
    {
     "op": "print",
-    "text": "picture: Home on a desktop: the title is the range, no small line over it, the search under it, the four buttons beside them"
+    "text": "picture: Home on a desktop: the title is the range, the shown day over it, the search under it, the four buttons beside them"
    },
    {
     "op": "take_screenshot"

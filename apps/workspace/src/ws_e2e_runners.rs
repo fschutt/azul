@@ -205,7 +205,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "runners-limited" => {
             // a member of the workspace: every switch is there and off, and one line says why
             start_with(ws, FakeMesh::sample(NOW));
-            ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+            ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.name.starts_with("Clara")).map(|p| p.id.clone());
             press(ws, Act::Runners(RunnersAct::Advanced));
         }
         "runner-detail" => {

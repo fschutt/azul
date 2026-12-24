@@ -76,7 +76,7 @@ pub fn frame(s: &Tasks, app: &RefAny, info: &LayoutCallbackInfo, now: NaiveDateT
     let header = ui_ribbon::ribbon(s, app, &shell.strip, now, theme, dark);
     // File's pages stand in place of the tasks, and the Preview of a task has no task to show beside them.
     let (main, preview) = match s.page {
-        Some(page) => (backstage::backstage(s, app, page, theme, dark), None),
+        Some(page) => (backstage::backstage(s, app, page), None),
         None => (body(s, app, now), ui_preview::preview(s, app, now)),
     };
     shell.frame(

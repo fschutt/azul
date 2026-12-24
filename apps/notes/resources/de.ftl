@@ -34,11 +34,11 @@ aznotes-words = { $count ->
    *[other] { $count } Wörter
  }
 aznotes-checked = { $done } von { $total } erledigt
-aznotes-notebook-dot = ein Ordnername kann nicht mit einem Punkt beginnen
-aznotes-notebook-backslash = ein Ordnername kann keinen umgekehrten Schrägstrich und kein Steuerzeichen enthalten
+aznotes-notebook-dot = der Name eines Notizbuchs kann nicht mit einem Punkt beginnen
+aznotes-notebook-backslash = der Name eines Notizbuchs darf kein \ und kein Steuerzeichen enthalten
 aznotes-notebook-assets = „assets“ ist der Name des Bilderordners einer Seite
-aznotes-notebook-no-name = der Ordner braucht einen Namen
-aznotes-notebook-too-long = ein Ordnername darf höchstens 80 Zeichen haben
+aznotes-notebook-no-name = das Notizbuch braucht einen Namen
+aznotes-notebook-too-long = der Name eines Notizbuchs darf höchstens 80 Zeichen haben
 aznotes-notebook-too-deep = Notizbücher lassen sich höchstens 8 Ebenen tief verschachteln
 aznotes-text-small = Klein
 aznotes-text-medium = Mittel
@@ -73,13 +73,13 @@ aznotes-export-markdown = Als Markdown exportieren
 aznotes-export-text = Als reinen Text exportieren
 aznotes-move-to-trash = In den Papierkorb verschieben
 aznotes-create = Erstellen
-aznotes-link-no-selection = Die Adresse wird als eigener Link eingefügt.
-aznotes-link-selection = Der ausgewählte Text verlinkt auf diese Adresse.
+aznotes-link-no-selection = Ohne markierten Text wird die Adresse selbst zum Link.
+aznotes-link-selection = Der markierte Text wird zum Link auf diese Adresse.
 aznotes-open = Öffnen
 aznotes-remove-link = Link entfernen
-aznotes-delete-forever-what = „{ $title }“ wird endgültig gelöscht: seine Datei, seine Bilder und seine Versionen.
+aznotes-delete-forever-what = „{ $title }“ wird mit allen Bildern und Versionen gelöscht. Das lässt sich nicht rückgängig machen.
 aznotes-delete-forever-ask = Endgültig löschen?
-aznotes-palette-shortcuts = Tastenkombinationen
+aznotes-palette-shortcuts = Tastenkürzel
 aznotes-text-size = Schriftgröße
 aznotes-category-editor = Editor
 aznotes-category-storage = Speicher
@@ -118,7 +118,7 @@ aznotes-pin-page = Seite anheften
 aznotes-unpin-page = Seite lösen
 aznotes-group-insert = Einfügen
 aznotes-group-pages = Seiten
-aznotes-group-text-size = Textgröße
+aznotes-group-text-size = Schriftgröße
 aznotes-group-window = Fenster
 aznotes-sidebar = Seitenleiste
 aznotes-page-info = Seiteninfo
@@ -184,12 +184,12 @@ aznotes-notebook-trashed = { $count ->
     [one] Eine Seite wurde in den Papierkorb verschoben.
    *[other] { $count } Seiten wurden in den Papierkorb verschoben.
  }
-aznotes-notebook-removed = Das Notizbuch wurde entfernt.
+aznotes-notebook-removed = Notizbuch entfernt
 aznotes-move-failed = Das Notizbuch konnte nicht verschoben werden: { $why }
 aznotes-cmd-open = Seite öffnen
 aznotes-cmd-show = Bereich zeigen
 aznotes-cmd-sort = Seiten sortieren
-aznotes-cmd-theme = Thema
+aznotes-cmd-theme = Design
 aznotes-cmd-mode = Modus
 aznotes-cmd-no-notebook = Kein Notizbuch hat diesen Namen.
 aznotes-cmd-no-page = Keine Seite mit diesem Titel.

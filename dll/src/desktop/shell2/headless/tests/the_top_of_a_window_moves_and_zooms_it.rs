@@ -12,10 +12,21 @@ use azul_css::system::{TitlebarGeometry, TitlebarReport};
 use super::*;
 
 /// What the page heard.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Heard {
     drags: usize,
     double_clicks: usize,
+    presses: usize,
+    releases: usize,
+    clicks: usize,
+}
+
+/// The button that is down.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Down {
+    No,
+    Left,
+    Right,
 }
 
 extern "C" fn on_drag(mut data: RefAny, _: azul_layout::callbacks::CallbackInfo) -> Update {
@@ -32,6 +43,27 @@ extern "C" fn on_double_click(mut data: RefAny, _: azul_layout::callbacks::Callb
     Update::DoNothing
 }
 
+extern "C" fn on_press(mut data: RefAny, _: azul_layout::callbacks::CallbackInfo) -> Update {
+    if let Some(mut heard) = data.downcast_mut::<Heard>() {
+        heard.presses += 1;
+    }
+    Update::DoNothing
+}
+
+extern "C" fn on_release(mut data: RefAny, _: azul_layout::callbacks::CallbackInfo) -> Update {
+    if let Some(mut heard) = data.downcast_mut::<Heard>() {
+        heard.releases += 1;
+    }
+    Update::DoNothing
+}
+
+extern "C" fn on_click(mut data: RefAny, _: azul_layout::callbacks::CallbackInfo) -> Update {
+    if let Some(mut heard) = data.downcast_mut::<Heard>() {
+        heard.clicks += 1;
+    }
+    Update::DoNothing
+}
+
 /// A page as high as the window that hears drags and double clicks anywhere on it.
 extern "C" fn page(data: RefAny, _: LayoutCallbackInfo) -> Dom {
     let hears = |event, cb: usize| CoreCallbackData {
@@ -44,27 +76,31 @@ extern "C" fn page(data: RefAny, _: LayoutCallbackInfo) -> Dom {
             vec![
                 hears(HoverEventFilter::DragStart, on_drag as usize),
                 hears(HoverEventFilter::DoubleClick, on_double_click as usize),
+                hears(HoverEventFilter::LeftMouseDown, on_press as usize),
+                hears(HoverEventFilter::LeftMouseUp, on_release as usize),
+                hears(HoverEventFilter::Click, on_click as usize),
             ]
             .into(),
         ),
     )
 }
 
-/// A window with the page of `page`, and the pointer going through `steps` (height, button down).
-fn after(steps: &[(f32, bool)]) -> (HeadlessWindow, usize, usize) {
+/// A window with the page of `page`, and the pointer going through `steps` (height, button).
+fn after(steps: &[(f32, Down)]) -> (HeadlessWindow, Heard) {
     extern "C" fn play(
         mut data: RefAny,
         mut info: azul_layout::timer::TimerCallbackInfo,
     ) -> azul_core::callbacks::TimerCallbackReturn {
         let base = info.callback_info.get_current_window_state().clone();
-        if let Some(steps) = data.downcast_ref::<Vec<(f32, bool)>>() {
+        if let Some(steps) = data.downcast_ref::<Vec<(f32, Down)>>() {
             let states: Vec<_> = steps
                 .iter()
                 .map(|(y, down)| {
                     let mut state = base.clone();
                     state.mouse_state.cursor_position =
                         CursorPosition::InWindow(LogicalPosition::new(200.0, *y));
-                    state.mouse_state.left_down = *down;
+                    state.mouse_state.left_down = *down == Down::Left;
+                    state.mouse_state.right_down = *down == Down::Right;
                     state
                 })
                 .collect();
@@ -95,36 +131,50 @@ fn after(steps: &[(f32, bool)]) -> (HeadlessWindow, usize, usize) {
     for _ in 0..4 {
         window.pump_once(true);
     }
-    let (drags, double_clicks) = state
-        .borrow_mut()
-        .downcast_ref::<Heard>()
-        .map(|heard| (heard.drags, heard.double_clicks))
-        .expect("the page's state");
-    (window, drags, double_clicks)
+    let heard = *state.borrow_mut().downcast_ref::<Heard>().expect("the page's state");
+    (window, heard)
 }
 
-/// The system has the pointer from there on and swallows the release: the next press is a press again.
+/// The system has the pointer from there on and swallows the release. What was pressed gets one all the same, without a
+/// click, and the next press is a press again.
 #[test]
 fn a_drag_at_the_top_is_the_windows_and_leaves_no_button_down() {
-    let (window, drags, _) = after(&[(10.0, false), (10.0, true), (12.0, true), (60.0, true)]);
-    assert_eq!(drags, 0, "the page hears nothing of it");
+    let drag = |y: f32| [(y, Down::No), (y, Down::Left), (y + 2.0, Down::Left), (y + 50.0, Down::Left)];
+    let (window, heard) = after(&drag(10.0));
+    assert_eq!(heard.drags, 0, "the page hears nothing of it");
+    assert_eq!((heard.presses, heard.releases, heard.clicks), (1, 1, 0));
     assert!(!window.common.current_window_state().mouse_state.left_down);
     let lw = window.common.layout_window.as_ref().expect("a layout window");
     assert!(lw.gesture_drag_manager.detect_drag().is_none());
     assert_eq!(lw.hover_manager.press_target(MouseButton::Left), None);
+    assert!(lw.pointer_capture.is_none(), "nobody holds the pointer");
 
-    let (_, drags, _) = after(&[(100.0, false), (100.0, true), (102.0, true), (160.0, true)]);
-    assert_eq!(drags, 1, "below the strip the drag is the page's");
+    let (_, heard) = after(&drag(100.0));
+    assert_eq!((heard.drags, heard.releases), (1, 0), "below the strip the drag is the page's");
+}
+
+/// A hand that trembles with the right button down asks for the menu and not for a move.
+#[test]
+fn only_the_primary_button_moves_and_zooms_the_window() {
+    let (window, _) = after(&[(10.0, Down::No), (10.0, Down::Right), (12.0, Down::Right), (24.0, Down::Right)]);
+    assert!(window.common.current_window_state().mouse_state.right_down, "nobody took the pointer");
+
+    let twice = |first, second| [(10.0, Down::No), (10.0, first), (10.0, Down::No), (10.0, second), (10.0, Down::No)];
+    for (first, second) in [(Down::Right, Down::Right), (Down::Left, Down::Right)] {
+        let (window, heard) = after(&twice(first, second));
+        assert_eq!(window.common.current_window_state().flags.frame, WindowFrame::Normal);
+        assert_eq!(heard.double_clicks, 0);
+    }
 }
 
 #[test]
 fn a_double_click_at_the_top_zooms_the_window_once() {
-    let twice = |y| [(y, false), (y, true), (y, false), (y, true), (y, false)];
-    let (window, _, heard) = after(&twice(10.0));
+    let twice = |y| [(y, Down::No), (y, Down::Left), (y, Down::No), (y, Down::Left), (y, Down::No)];
+    let (window, heard) = after(&twice(10.0));
     assert_eq!(window.common.current_window_state().flags.frame, WindowFrame::Maximized);
-    assert_eq!(heard, 0, "the page hears nothing of it");
+    assert_eq!(heard.double_clicks, 0, "the page hears nothing of it");
 
-    let (window, _, heard) = after(&twice(100.0));
+    let (window, heard) = after(&twice(100.0));
     assert_eq!(window.common.current_window_state().flags.frame, WindowFrame::Normal);
-    assert_eq!(heard, 1, "below the strip the double click is the page's");
+    assert_eq!(heard.double_clicks, 1, "below the strip the double click is the page's");
 }

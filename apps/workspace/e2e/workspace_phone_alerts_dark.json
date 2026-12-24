@@ -1,0 +1,271 @@
+[
+  {
+    "name": "azworkspace_phone_alerts_dark",
+    "description": "AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora): the alerts, with invented history: what is wrong now, a server that does not answer with all that hangs on it as one line, and the rules.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-alerts"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-alerts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alerts-pane"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-cert-14-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-disk-85-srv-1-silence"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alerts-history-head"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rules-servers"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alerts-quiet-head"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "alerts"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.pane",
+        "equals": "active"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT What is wrong now: the disk and the certificate of the mail server, each with how bad it is, since when and where, and a picker to silence it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-server-down"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-server-down-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-alert-server-down-srv-1-others"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alert-disk-85-srv-1"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.incidents",
+        "equals": 1
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-alert-server-down-srv-1-others"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-alert-server-down-srv-1-others"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A server does not answer: one line, and what hangs on it is folded open below it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-alerts"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-alerts-pane",
+        "command": "rules"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rules-servers"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rules-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rules-domains"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rule-disk-85"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-alerts-active"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.pane",
+        "equals": "rules"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The rules, only those for what the workspace has: the name, the condition as a sentence, for how long, how bad, who is told, and a switch"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

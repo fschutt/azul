@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_updates_and_settings",
-    "description": "Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), the update settings, the storage question, what the app talks to, and the language.",
+    "description": "Updates and Settings on a desktop window (1280 x 800, flora): the installed apps (none on a fresh computer), and the six pages of the settings: General, Account, Notifications, Updates, Storage and Advanced.",
     "only_on": [
       "linux",
       "windows",
@@ -76,38 +76,6 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "updates-channel"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.view",
-        "equals": "channel"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Updates, Channel: stable or beta, and automatic updates"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
         "name": "settings-general"
       },
       {
@@ -144,6 +112,114 @@
       },
       {
         "op": "azworkspace_scene",
+        "name": "settings-account"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-account"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "account"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Settings, Account: the name of the account, who one is, the recovery code"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "settings-notices"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-notices"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "notices"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Settings, Notifications: what the system tells"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "settings-updates"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-settings"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "channel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Settings, Updates: stable or beta, and automatic updates"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
         "name": "settings-storage"
       },
       {
@@ -161,15 +237,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-frame"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.section",
-        "equals": "settings"
+        "selector": "#workspace-page-storage"
       },
       {
         "op": "azworkspace_state"
@@ -181,14 +249,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT Settings, Storage: where the mail is kept safe, the answer saved on this computer only"
+        "text": "SHOT Settings, Storage: where the mail is kept safe, and the folder of the app"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "settings-services"
+        "name": "settings-advanced"
       },
       {
         "op": "wait_frame"
@@ -205,7 +273,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-services"
+        "selector": "#workspace-page-advanced"
       },
       {
         "op": "azworkspace_state"
@@ -213,11 +281,11 @@
       {
         "op": "assert_response",
         "path": "result.view",
-        "equals": "services"
+        "equals": "advanced"
       },
       {
         "op": "print",
-        "text": "SHOT Settings, Services: what the app talks to, and why"
+        "text": "SHOT Settings, Advanced: the keys, the shortcuts and the version"
       },
       {
         "op": "take_screenshot"

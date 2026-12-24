@@ -324,7 +324,7 @@ fn run_takes_the_ci_forms_as_ci_run_does_and_names_both_forms_for_anything_else(
         assert!(!crate::is_ci_form(word), "{word}");
     }
     let store = crate::job::Store { root: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-help-test-{}", std::process::id())) };
-    let one = crate::run_form(&store, &["cargo".to_string(), "test".to_string()]).unwrap_err();
+    let one = crate::run_form(&store, &["cargo".to_string(), "test".to_string()], &crate::secrets::Given::default()).unwrap_err();
     assert!(one.contains("azci run -- 'cargo test'") && one.contains("azci run ci:push") && one.lines().count() == 1, "{one}");
     // the same words are read as the same request, whichever verb carries them
     for words in [&["ci:push", "--dry", "--json"][..], &["ci:pr", "--parallel", "2"], &[".github/workflows/ci.yml", "--dry"]] {

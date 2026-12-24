@@ -3,6 +3,7 @@
 //! ```text
 //! Choose     [Buy storage]          Azlin cloud storage, the first month free
 //!            [Connect data source]  S3, WebDAV, FTP, Google Drive, GitHub, databases, ...
+//!            [Enter code]           from another computer, or for a drive paid in cash
 //! Country    < Back   "Where do you live?" (first, while no country is declared): why it is
 //!            asked, [search], the matching countries (the guess picked)  [Cancel] [Continue]
 //! Buy        < Back   "You live in Poland. [Change]"; the tiers (size, price a month or a
@@ -352,7 +353,7 @@ pub(crate) fn dialog(
     (title, content)
 }
 
-/// The two choices, and why one of them did not open.
+/// The three choices, and why one of them did not open.
 fn choose(d: &AddDialog, app: &RefAny) -> Dom {
     let css = "width: 100%; margin-bottom: 10px; padding: 10px;";
     let mut children = vec![
@@ -376,19 +377,21 @@ fn choose(d: &AddDialog, app: &RefAny) -> Dom {
             css,
         )
         .with_id(ids::ADD_CHOICE_CONNECT),
+        tile(
+            app,
+            "vpn_key",
+            "azdrive-add-claim-button",
+            "azdrive-add-claim-detail",
+            AddEvent::ClaimCodePage,
+            false,
+            css,
+        )
+        .with_id(ids::ADD_CHOICE_CLAIM),
     ];
     if !d.error.is_empty() {
         children.push(error_line(&d.error));
     }
     children.push(buttons(vec![
-        button(
-            app,
-            "azdrive-add-claim-button",
-            ButtonType::Default,
-            AddEvent::ClaimCodePage,
-            ids::ADD_CHOICE_CLAIM,
-            None,
-        ),
         button(
             app,
             "azdrive-operators-title",

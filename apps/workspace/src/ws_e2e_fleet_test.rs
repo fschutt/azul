@@ -181,7 +181,7 @@ fn a_person_without_a_mailbox_role_is_no_owner() {
     let (_dir, mut ws) = empty();
     let limits = Limits::default();
     ws.workspace.add_domain("example.org", &limits).unwrap();
-    ws.workspace.add_person("Ben", "ben", "example.org", azworkspace_core::admin_model::Role::Owner, &limits).unwrap();
+    ws.workspace.add_person_with_mail("Ben", "ben", "example.org", azworkspace_core::admin_model::Role::Owner, &limits).unwrap();
     // now there is an owner by name: somebody who is not in the list may nothing
     assert_eq!(ws.workspace.acting_role("eve@example.org"), None);
     assert_eq!(ws.workspace.acting_role(""), None);
@@ -271,7 +271,7 @@ fn a_new_person_gets_the_picked_domain() {
     press(&mut ws, Act::PickPersonDomain("example.net".to_string()));
     type_in(&mut ws, Field::PersonLocal, "anna");
     press(&mut ws, Act::AddPerson);
-    assert_eq!(ws.workspace.people.first().map(|p| p.address()).as_deref(), Some("anna@example.net"));
+    assert_eq!(ws.workspace.people.first().and_then(|p| p.address()).as_deref(), Some("anna@example.net"));
     ws.drafts.person_domain = Some("gone.example".to_string());
     assert_eq!(crate::ws_actions::person_domain(&ws).as_deref(), Some("example.org"), "a domain that left the list is none");
 }

@@ -405,7 +405,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
         assert!(due, "period ended, by {why}");
         assert_eq!(takes, Takes::AtTheNextLook, "{why}");
         assert!(
-            text.contains("at the next look at the drive"),
+            text.contains("within a few hours"),
             "{why}: {text}"
         );
         assert!(
@@ -439,7 +439,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
             }
         );
         assert_eq!(
-            text.contains("at the next look at the drive"),
+            text.contains("within a few hours"),
             due,
             "end at now + {}: {text}",
             at - now
@@ -487,7 +487,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
         },
     )]);
     let (_, _, german) = said(&archives, &no_renewals, Some("azl_1"), false);
-    assert!(german.contains("nächsten Blick"), "{german}");
+    assert!(german.contains("innerhalb weniger Stunden"), "{german}");
     let (_, _, german) = said(&no_archives, &no_renewals, Some("azl_1"), false);
     assert!(german.contains("eine Woche vor dem Ende"), "{german}");
     let _language = azul_appkit::l10n::set_locale("en-US");

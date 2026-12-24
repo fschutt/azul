@@ -89,7 +89,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Name owners"
+        "text": "Choose owners"
       },
       {
         "op": "assert_response",

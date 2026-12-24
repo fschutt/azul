@@ -298,20 +298,6 @@ pub(crate) const CHIP: &str = themed!(
      color: #BCBCBC; :hover { border-color: #616161; color: #E7E7E7; }",
 );
 
-/// A chosen scope chip: the accent.
-pub(crate) const CHIP_ON: &str = themed!(
-    "",
-    "background: #2B579A; border-color: #1E3F73; color: #FFFFFF; \
-     :hover { background: #2B579A; color: #FFFFFF; }",
-    "background: #2B579A; border-color: #1E3F73; color: #FFFFFF; \
-     :hover { background: #2B579A; color: #FFFFFF; }",
-    "background: #2F4A85; border-color: #1E3260; color: #F4F2EA; \
-     box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.16); \
-     :hover { background: #2F4A85; color: #F4F2EA; }",
-    "background: #2F4A85; border-color: #1E3260; color: #F4F2EA; \
-     :hover { background: #2F4A85; color: #F4F2EA; }",
-);
-
 /// A filter chip that narrows the search: outlined in the accent.
 pub(crate) const CHIP_SET: &str = themed!(
     "",

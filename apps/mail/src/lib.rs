@@ -3298,7 +3298,7 @@ pub(crate) enum IoJob {
     },
     /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
     SpamLook { root: DriveFolder, account: Account, own: Vec<String>, contacts: Vec<(String, String)> },
-    /// "Not a Fraud", "Bank Account Is Correct": one more in the account's `fraud-answers.json`.
+    /// "Not Fraud", "Bank Account Is Correct": one more in the account's `fraud-answers.json`.
     SaveFraudAnswer { root: DriveFolder, account_id: String, answer: fraud_run::Answer },
     /// "Start a new list": the account's list of known bank accounts is put aside.
     NewBankList { root: DriveFolder, account_id: String },

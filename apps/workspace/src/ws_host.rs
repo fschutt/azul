@@ -74,7 +74,8 @@ pub(crate) fn carry<S, X>(
             Cmd::Save => out.push(Effect::Save),
             Cmd::Copy(text) => out.push(Effect::Copy(text)),
             Cmd::Log(at, words) => ws.log(at, words),
-            Cmd::Notify(notice) => ws.outbox.push(notice),
+            Cmd::Notify(notice) if crate::ws_notify::is_wanted(&ws.workspace, notice.about) => ws.outbox.push(notice),
+            Cmd::Notify(_) => {}
             Cmd::Unfocus => ws.field = Field::None,
             Cmd::Out(x) => out_x(ws, x, out),
         }
@@ -118,6 +119,11 @@ impl Ws {
             Field::CfToken(owner) => crate::ws_cloudflare::type_key(self, owner, text),
             Field::Requests(field) => self.requests_ui.drafts.set(*field, text),
             Field::Vm(field) => self.vm.typed.set(*field, text),
+            Field::Rule(field) => {
+                if let Some(editor) = &mut self.monitor.alerts.editor {
+                    editor.set(*field, text);
+                }
+            }
             other => self.drafts.set(other, text),
         }
     }
@@ -141,6 +147,7 @@ impl Ws {
             Field::Zone(field) => self.zone_ui.text(*field),
             Field::Requests(field) => self.requests_ui.drafts.get(*field),
             Field::Vm(field) => self.vm.typed.get(*field),
+            Field::Rule(field) => self.monitor.alerts.editor.as_ref().map_or("", |editor| editor.text(*field)),
             other => self.drafts.get(other),
         }
     }

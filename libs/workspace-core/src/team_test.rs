@@ -12,6 +12,14 @@ const BEN: &str = "b2";
 const CARLA: &str = "c3";
 const DORA: &str = "d4";
 
+/// The ids of the people of [`workspace`], the ones without a member too.
+const ANNA_ID: &str = "person-2";
+const BEN_ID: &str = "person-3";
+const CARLA_ID: &str = "person-4";
+const DORA_ID: &str = "person-5";
+const EMIL_ID: &str = "person-6";
+const NOBODY_ID: &str = "person-99";
+
 /// What stands for the log: the members who signed the lines, and the lines.
 #[derive(Default)]
 struct Log(Vec<(String, String)>);
@@ -36,19 +44,20 @@ fn workspace() -> Workspace {
     let limits = Limits::default();
     let mut workspace = Workspace { name: "Example".to_string(), ..Workspace::default() };
     workspace.add_domain("example.org", &limits).unwrap();
-    for (name, role, member) in [("anna", Role::Owner, Some(ANNA)), ("ben", Role::Admin, Some(BEN)), ("carla", Role::Member, Some(CARLA)), ("dora", Role::Guest, Some(DORA)), ("emil", Role::Member, None)] {
-        workspace.add_person(name, name, "example.org", role, &limits).unwrap();
-        workspace.people.last_mut().unwrap().member = member.map(str::to_string);
-    }
     let new = NewServer { name: "web".to_string(), host: "192.0.2.1".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Pages, ServerRole::Runner] };
     let server = workspace.add_server(new, &limits).unwrap().id;
+    for (name, role, member) in [("anna", Role::Owner, Some(ANNA)), ("ben", Role::Admin, Some(BEN)), ("carla", Role::Member, Some(CARLA)), ("dora", Role::Guest, Some(DORA)), ("emil", Role::Member, None)] {
+        workspace.add_person_with_mail(name, name, "example.org", role, &limits).unwrap();
+        workspace.people.last_mut().unwrap().member = member.map(str::to_string);
+    }
+    assert_eq!(workspace.people.iter().map(|person| person.id.as_str()).collect::<Vec<_>>(), [ANNA_ID, BEN_ID, CARLA_ID, DORA_ID, EMIL_ID]);
     crate::networks::networks_test::install(&mut workspace, &server, crate::installs::Program::Azproxy);
-    let c = PagesCtx { actor: "anna@example.org", today: 1, limits: &limits };
+    let c = PagesCtx { actor: ANNA_ID, today: 1, limits: &limits };
     let network = workspace.add_network(&c, "main", NetworkKind::Pages).unwrap().id;
     workspace.set_network_member(&c, &network, &server, true).unwrap();
-    let c = GroupCtx { actor: "anna@example.org", today: day_of(AT), limits: &limits };
+    let c = GroupCtx { actor: ANNA_ID, today: day_of(AT), limits: &limits };
     let team = workspace.create_group(&c, "Sales", GroupKind::Team, None).unwrap().id;
-    workspace.add_member(&c, &team, "carla@example.org", GroupRole::Admin, None).unwrap();
+    workspace.add_member(&c, &team, CARLA_ID, GroupRole::Admin, None).unwrap();
     workspace.runners.secrets.push(SecretRef { id: "sec-1".to_string(), name: "DEPLOY".to_string() });
     workspace
 }
@@ -107,21 +116,21 @@ fn nobody_gives_or_takes_a_role_above_the_own_one() {
     let (_, _, team) = shared_by_anna();
     let role = |address: &str, role: &str| set(&team, Kind::Person, address, |value| value["role"] = role.into());
     let no = Err("azworkspace-not-allowed".to_string());
-    assert!(counts(&team, ANNA, &[role("ben@example.org", "Owner")]).is_ok());
-    assert!(counts(&team, BEN, &[role("carla@example.org", "Admin")]).is_ok(), "an administrator names one");
+    assert!(counts(&team, ANNA, &[role(BEN_ID, "Owner")]).is_ok());
+    assert!(counts(&team, BEN, &[role(CARLA_ID, "Admin")]).is_ok(), "an administrator names one");
     for (who, change) in [
-        (BEN, role("ben@example.org", "Owner")),
-        (BEN, role("carla@example.org", "Owner")),
-        (BEN, role("anna@example.org", "Member")),
-        (BEN, gone(Kind::Person, "anna@example.org")),
-        (CARLA, role("carla@example.org", "Admin")),
-        (CARLA, gone(Kind::Person, "emil@example.org")),
-        (CARLA, role("emil@example.org", "Guest")),
-        (DORA, role("dora@example.org", "Member")),
+        (BEN, role(BEN_ID, "Owner")),
+        (BEN, role(CARLA_ID, "Owner")),
+        (BEN, role(ANNA_ID, "Member")),
+        (BEN, gone(Kind::Person, ANNA_ID)),
+        (CARLA, role(CARLA_ID, "Admin")),
+        (CARLA, gone(Kind::Person, EMIL_ID)),
+        (CARLA, role(EMIL_ID, "Guest")),
+        (DORA, role(DORA_ID, "Member")),
     ] {
         assert_eq!(counts(&team, who, &[change.clone()]).map(|_| ()), no.clone(), "{who} {change:?}");
     }
-    assert_eq!(counts(&team, "nobody", &[role("carla@example.org", "Admin")]).map(|_| ()), Err("azworkspace-team-nobody".to_string()));
+    assert_eq!(counts(&team, "nobody", &[role(CARLA_ID, "Admin")]).map(|_| ()), Err("azworkspace-team-nobody".to_string()));
 }
 
 #[test]
@@ -129,26 +138,26 @@ fn an_administrator_does_not_become_an_owner_by_taking_the_place_of_one() {
     let (_, _, team) = shared_by_anna();
     let member = |address: &str, member: &str| set(&team, Kind::Person, address, |value| value["member"] = member.into());
     // his own member id at her entry
-    let both = [set(&team, Kind::Person, "ben@example.org", |value| drop(value.as_object_mut().unwrap().remove("member"))), member("anna@example.org", BEN)];
+    let both = [set(&team, Kind::Person, BEN_ID, |value| drop(value.as_object_mut().unwrap().remove("member"))), member(ANNA_ID, BEN)];
     assert!(counts(&team, BEN, &both).is_err());
-    assert_eq!(counts(&team, BEN, &[member("emil@example.org", ANNA)]).map(|_| ()), Err("azworkspace-team-member-twice".to_string()));
+    assert_eq!(counts(&team, BEN, &[member(EMIL_ID, ANNA)]).map(|_| ()), Err("azworkspace-team-member-twice".to_string()));
     // Emil comes in: an administrator writes his member id
-    assert!(counts(&team, BEN, &[member("emil@example.org", "e5")]).is_ok());
+    assert!(counts(&team, BEN, &[member(EMIL_ID, "e5")]).is_ok());
     // a second owner who has not come in yet is no free place for a member of his own
-    let two = counts(&team, ANNA, &[set(&team, Kind::Person, "emil@example.org", |value| value["role"] = "Owner".into())]).unwrap();
-    assert!(counts(&two, BEN, &[member("emil@example.org", "b9")]).is_err());
-    assert!(counts(&two, ANNA, &[member("emil@example.org", "e5")]).is_ok());
+    let two = counts(&team, ANNA, &[set(&team, Kind::Person, EMIL_ID, |value| value["role"] = "Owner".into())]).unwrap();
+    assert!(counts(&two, BEN, &[member(EMIL_ID, "b9")]).is_err());
+    assert!(counts(&two, ANNA, &[member(EMIL_ID, "e5")]).is_ok());
 }
 
 #[test]
 fn the_last_owner_stays_and_the_founder_is_one_until_the_list_says_who() {
     let (_, _, team) = shared_by_anna();
     let last = Err("azworkspace-model-last-owner".to_string());
-    assert_eq!(counts(&team, ANNA, &[gone(Kind::Person, "anna@example.org")]).map(|_| ()), last.clone());
-    assert_eq!(counts(&team, ANNA, &[set(&team, Kind::Person, "anna@example.org", |value| value["role"] = "Admin".into())]).map(|_| ()), last);
-    let two = counts(&team, ANNA, &[set(&team, Kind::Person, "ben@example.org", |value| value["role"] = "Owner".into())]).unwrap();
-    let left = counts(&two, BEN, &[gone(Kind::Person, "anna@example.org")]).unwrap();
-    assert_eq!((left.person_of(ANNA), left.person_of(BEN)), (None, Some(("ben@example.org".to_string(), Role::Owner))), "the founder is nobody any more");
+    assert_eq!(counts(&team, ANNA, &[gone(Kind::Person, ANNA_ID)]).map(|_| ()), last.clone());
+    assert_eq!(counts(&team, ANNA, &[set(&team, Kind::Person, ANNA_ID, |value| value["role"] = "Admin".into())]).map(|_| ()), last);
+    let two = counts(&team, ANNA, &[set(&team, Kind::Person, BEN_ID, |value| value["role"] = "Owner".into())]).unwrap();
+    let left = counts(&two, BEN, &[gone(Kind::Person, ANNA_ID)]).unwrap();
+    assert_eq!((left.person_of(ANNA), left.person_of(BEN)), (None, Some((BEN_ID.to_string(), Role::Owner))), "the founder is nobody any more");
     // before anybody is in the list
     let empty = Team::new(ANNA);
     assert_eq!((empty.person_of(ANNA), empty.person_of(BEN)), (Some((String::new(), Role::Owner)), None));
@@ -159,7 +168,7 @@ fn the_last_owner_stays_and_the_founder_is_one_until_the_list_says_who() {
 #[test]
 fn a_member_writes_the_own_account_and_nothing_more_of_the_list() {
     let (_, _, team) = shared_by_anna();
-    let own = set(&team, Kind::Person, "carla@example.org", |value| value["account"] = "carla-key".into());
+    let own = set(&team, Kind::Person, CARLA_ID, |value| value["account"] = "carla-key".into());
     assert!(counts(&team, CARLA, &[own.clone()]).is_ok());
     assert!(counts(&team, DORA, &[own.clone()]).is_err());
     for who in [BEN, ANNA] {
@@ -168,9 +177,9 @@ fn a_member_writes_the_own_account_and_nothing_more_of_the_list() {
     }
     // nor does she say that she has the one of somebody else
     let said = counts(&team, CARLA, &[own]).unwrap();
-    let same = set(&said, Kind::Person, "ben@example.org", |value| value["account"] = "carla-key".into());
+    let same = set(&said, Kind::Person, BEN_ID, |value| value["account"] = "carla-key".into());
     assert_eq!(counts(&said, BEN, &[same]).map(|_| ()), Err("azworkspace-team-account-twice".to_string()));
-    let more = set(&team, Kind::Person, "carla@example.org", |value| (value["account"], value["name"]) = ("carla-key".into(), "The boss".into()));
+    let more = set(&team, Kind::Person, CARLA_ID, |value| (value["account"], value["name"]) = ("carla-key".into(), "The boss".into()));
     assert!(counts(&team, CARLA, &[more]).is_err());
 }
 
@@ -201,19 +210,19 @@ fn a_group_is_changed_by_its_admins_and_by_nobody_else() {
     let sales = workspace.groups.groups.iter().find(|group| group.name == "Sales").unwrap().id.clone();
     let day = day_of(AT);
     let member = |person: &str, role: GroupRole| {
-        let one = Membership { group: sales.clone(), person: person.to_string(), role, added_by: "carla@example.org".to_string(), added_on: day, expires_on: None };
+        let one = Membership { group: sales.clone(), person: person.to_string(), role, added_by: CARLA_ID.to_string(), added_on: day, expires_on: None };
         Change { kind: Kind::Membership, id: format!("{sales}|{person}"), value: Some(value_of(&one)) }
     };
     let rename = set(&team, Kind::Group, &sales, |value| value["name"] = "Sales and more".into());
     // Carla is an admin of the group: she lets people in, and names no admin.
-    assert!(counts(&team, CARLA, &[member("emil@example.org", GroupRole::Member), rename.clone()]).is_ok());
-    assert!(counts(&team, CARLA, &[member("emil@example.org", GroupRole::Admin)]).is_err());
+    assert!(counts(&team, CARLA, &[member(EMIL_ID, GroupRole::Member), rename.clone()]).is_ok());
+    assert!(counts(&team, CARLA, &[member(EMIL_ID, GroupRole::Admin)]).is_err());
     assert!(counts(&team, CARLA, &[gone(Kind::Group, &sales)]).is_err());
     assert!(counts(&team, CARLA, &[Change { kind: Kind::GroupRules, id: String::new(), value: team.entry(Kind::GroupRules, "").map(|held| held.value.clone()) }]).is_err());
-    let other = Change { kind: Kind::Membership, id: "grp-9|carla@example.org".to_string(), value: member("carla@example.org", GroupRole::Owner).value };
+    let other = Change { kind: Kind::Membership, id: format!("grp-9|{CARLA_ID}"), value: member(CARLA_ID, GroupRole::Owner).value };
     assert!(counts(&team, ANNA, &[other]).is_err(), "an entry about another group than its id");
-    assert!(counts(&team, DORA, &[member("dora@example.org", GroupRole::Member)]).is_err());
-    assert!(counts(&team, BEN, &[member("emil@example.org", GroupRole::Owner), rename]).is_ok());
+    assert!(counts(&team, DORA, &[member(DORA_ID, GroupRole::Member)]).is_err());
+    assert!(counts(&team, BEN, &[member(EMIL_ID, GroupRole::Owner), rename]).is_ok());
 }
 
 /// One change that may not be made, among others that may.
@@ -221,7 +230,7 @@ fn a_group_is_changed_by_its_admins_and_by_nobody_else() {
 fn a_line_counts_whole_or_not_at_all() {
     let (_, _, team) = shared_by_anna();
     let good = set(&team, Kind::Server, "srv-1", |value| value["name"] = "Website".into());
-    let bad = set(&team, Kind::Person, "ben@example.org", |value| value["role"] = "Owner".into());
+    let bad = set(&team, Kind::Person, BEN_ID, |value| value["role"] = "Owner".into());
     assert!(counts(&team, BEN, &[good, bad]).is_err());
     for text in ["hello", "{\"v\":2,\"changes\":[]}", "{\"v\":1,\"changes\":[{\"kind\":\"moon\",\"id\":\"1\"}]}", "{\"v\":1}"] {
         let mut after = team.clone();
@@ -240,9 +249,9 @@ fn what_did_not_count_is_undone() {
     let mut carla = Workspace::default();
     Team::new(ANNA).merge(&team, &[], &mut carla);
     let before = carla.clone();
-    carla.set_role("carla@example.org", Role::Owner).unwrap();
+    carla.set_role(CARLA_ID, Role::Owner).unwrap();
     carla.name = "Mine".to_string();
-    assert!(!team.agrees(Kind::Person, "carla@example.org", &carla) && team.agrees(Kind::Person, "ben@example.org", &carla));
+    assert!(!team.agrees(Kind::Person, CARLA_ID, &carla) && team.agrees(Kind::Person, BEN_ID, &carla));
     let keys: Vec<Key> = team.changes(&carla).into_iter().map(|change| (change.kind, change.id)).collect();
     team.undo(&keys, &mut carla);
     assert_eq!(shared(&carla), shared(&before));
@@ -252,8 +261,8 @@ fn what_did_not_count_is_undone() {
 #[test]
 fn who_added_somebody_stays_when_others_change_the_entry() {
     let (_, _, team) = shared_by_anna();
-    let after = counts(&team, BEN, &[set(&team, Kind::Person, "carla@example.org", |value| value["name"] = "Carla".into())]).unwrap();
-    let held = after.entry(Kind::Person, "carla@example.org").unwrap();
+    let after = counts(&team, BEN, &[set(&team, Kind::Person, CARLA_ID, |value| value["name"] = "Carla".into())]).unwrap();
+    let held = after.entry(Kind::Person, CARLA_ID).unwrap();
     assert_eq!((held.by.as_str(), held.added_by.as_str(), held.added_at), (BEN, ANNA, AT));
 }
 
@@ -279,7 +288,7 @@ fn what_two_people_change_at_once_comes_together_and_the_first_line_of_two_holds
     anna.servers[0].name = "Website".to_string();
     anna.name = "Example Ltd".to_string();
     ben.servers[0].name = "Pages".to_string();
-    ben.people.retain(|person| person.local_part != "emil");
+    ben.people.retain(|person| person.id != EMIL_ID);
     log.write(ANNA, &base.changes(&anna));
     // Ben reads before he writes, and says only what still stands.
     let newer = log.read(base.clone());
@@ -318,11 +327,11 @@ fn a_server_with_another_address_is_asked_about_and_loses_what_was_confirmed() {
 fn many_changes_are_several_lines_that_each_hold() {
     let limits = Limits::default();
     let mut workspace = workspace();
-    let c = GroupCtx { actor: "anna@example.org", today: 1, limits: &limits };
+    let c = GroupCtx { actor: ANNA_ID, today: 1, limits: &limits };
     for n in 0..150 {
         let group = workspace.create_group(&c, &format!("{n} {}", "x".repeat(40)), GroupKind::Team, None).unwrap().id;
         if n < 30 {
-            workspace.add_member(&c, &group, "carla@example.org", GroupRole::Member, None).unwrap();
+            workspace.add_member(&c, &group, CARLA_ID, GroupRole::Member, None).unwrap();
         }
     }
     let changes = Team::new(ANNA).changes(&workspace);
@@ -344,24 +353,24 @@ fn many_changes_are_several_lines_that_each_hold() {
 #[test]
 fn what_is_taken_from_somebody_is_taken_whatever_he_writes_meanwhile() {
     let (mut anna, _, base) = shared_by_anna();
-    let newer = counts(&base, BEN, &[set(&base, Kind::Person, "ben@example.org", |value| value["account"] = "ben-2".into())]).unwrap();
-    anna.set_role("ben@example.org", Role::Member).unwrap();
+    let newer = counts(&base, BEN, &[set(&base, Kind::Person, BEN_ID, |value| value["account"] = "ben-2".into())]).unwrap();
+    anna.set_role(BEN_ID, Role::Member).unwrap();
     let change = base.changes(&anna).remove(0);
     let (left, is_lost) = base.rebase(&newer, &change, ANNA);
     let after = counts(&newer, ANNA, &[left.unwrap()]).unwrap();
     assert!(!is_lost);
-    let ben = after.person("ben@example.org").unwrap();
+    let ben = after.person(BEN_ID).unwrap();
     assert_eq!((ben.role, ben.account.as_deref()), (Role::Member, Some("ben-2")));
     // and he was quicker once more, between the look and the line
-    let quicker = counts(&newer, BEN, &[set(&newer, Kind::Person, "ben@example.org", |value| value["account"] = "ben-3".into())]).unwrap();
+    let quicker = counts(&newer, BEN, &[set(&newer, Kind::Person, BEN_ID, |value| value["account"] = "ben-3".into())]).unwrap();
     let after = counts(&quicker, ANNA, &[base.rebase(&newer, &change, ANNA).0.unwrap()]).unwrap();
-    assert_eq!(after.person("ben@example.org").map(|ben| (ben.role, ben.account)), Some((Role::Member, Some("ben-3".to_string()))));
+    assert_eq!(after.person(BEN_ID).map(|ben| (ben.role, ben.account)), Some((Role::Member, Some("ben-3".to_string()))));
     // out, and her own computer has it so, too
-    anna.people.retain(|person| person.local_part != "ben");
+    anna.people.retain(|person| person.id != BEN_ID);
     let sent = base.changes(&anna);
     let out = sent.iter().find(|change| change.kind == Kind::Person && change.value.is_none()).unwrap();
     assert_eq!(base.rebase(&newer, out, ANNA), (Some(out.clone()), false));
-    assert!(!base.merge(&newer, &[], &mut anna).changed && anna.people.iter().all(|person| person.local_part != "ben"));
+    assert!(!base.merge(&newer, &[], &mut anna).changed && anna.people.iter().all(|person| person.id != BEN_ID));
 }
 
 #[test]
@@ -392,9 +401,9 @@ fn two_changes_of_one_entry_come_together_as_far_as_they_go() {
 fn two_changes_of_a_membership_give_no_right_that_nobody_gave() {
     let (workspace, _, team) = shared_by_anna();
     let sales = workspace.groups.groups.iter().find(|group| group.name == "Sales").unwrap().id.clone();
-    let key = format!("{sales}|emil@example.org");
+    let key = format!("{sales}|{EMIL_ID}");
     let of = |role: GroupRole, end: Option<u32>| {
-        let one = Membership { group: sales.clone(), person: "emil@example.org".to_string(), role, added_by: String::new(), added_on: 1, expires_on: end };
+        let one = Membership { group: sales.clone(), person: EMIL_ID.to_string(), role, added_by: String::new(), added_on: 1, expires_on: end };
         Change { kind: Kind::Membership, id: key.clone(), value: Some(value_of(&one)) }
     };
     let today = day_of(AT);
@@ -423,12 +432,12 @@ fn two_changes_of_a_membership_give_no_right_that_nobody_gave() {
 fn the_list_knows_whom_it_took_out() {
     let (_, _, base) = shared_by_anna();
     assert!(!base.took_out(BEN) && !base.took_out("e5"));
-    let after = counts(&base, ANNA, &[gone(Kind::Person, "ben@example.org")]).unwrap();
+    let after = counts(&base, ANNA, &[gone(Kind::Person, BEN_ID)]).unwrap();
     assert!(after.took_out(BEN) && !after.took_out(CARLA));
     // A line that does not count takes nobody out: Dora may not.
-    assert!(counts(&base, DORA, &[gone(Kind::Person, "ben@example.org")]).is_err());
+    assert!(counts(&base, DORA, &[gone(Kind::Person, BEN_ID)]).is_err());
     let mut tried = base.clone();
-    let text = lines(&[gone(Kind::Person, "ben@example.org"), gone(Kind::Person, "anna@example.org")]).unwrap().remove(0);
+    let text = lines(&[gone(Kind::Person, BEN_ID), gone(Kind::Person, ANNA_ID)]).unwrap().remove(0);
     tried.take(&Said { number: base.read + 1, member: ANNA, at: AT, text: &text });
     assert!(!tried.took_out(BEN), "the last owner stays, so the whole line counts for nothing");
 }
@@ -438,10 +447,10 @@ fn the_list_knows_whom_it_took_out() {
 fn one_change_that_cannot_be_any_more_does_not_take_the_others_with_it() {
     let (workspace, _, base) = shared_by_anna();
     let sales = workspace.groups.groups.iter().find(|group| group.name == "Sales").unwrap().id.clone();
-    let newer = counts(&base, BEN, &[gone(Kind::Person, "emil@example.org")]).unwrap();
-    let one = Membership { group: sales.clone(), person: "emil@example.org".to_string(), role: GroupRole::Member, added_by: String::new(), added_on: 1, expires_on: None };
+    let newer = counts(&base, BEN, &[gone(Kind::Person, EMIL_ID)]).unwrap();
+    let one = Membership { group: sales.clone(), person: EMIL_ID.to_string(), role: GroupRole::Member, added_by: String::new(), added_on: 1, expires_on: None };
     let name = set(&base, Kind::Server, "srv-1", |value| value["name"] = "Website".into());
-    let changes = [Change { kind: Kind::Membership, id: format!("{sales}|emil@example.org"), value: Some(value_of(&one)) }, name.clone()];
+    let changes = [Change { kind: Kind::Membership, id: format!("{sales}|{EMIL_ID}"), value: Some(value_of(&one)) }, name.clone()];
     assert_eq!(counts(&newer, ANNA, &changes).map(|_| ()), Err("azworkspace-team-gone".to_string()), "as one line nothing would count");
     let sorted = newer.sort_out(&changes, ANNA, AT);
     assert_eq!(sorted.fit, [name]);
@@ -450,7 +459,7 @@ fn one_change_that_cannot_be_any_more_does_not_take_the_others_with_it() {
     // What needs what lies before it in the same line is judged after it.
     let mut whole = Team::new(ANNA).changes(&workspace);
     whole.reverse();
-    let own: Vec<Change> = whole.iter().filter(|change| change.kind == Kind::Person && change.id == "anna@example.org").cloned().collect();
+    let own: Vec<Change> = whole.iter().filter(|change| change.kind == Kind::Person && change.id == ANNA_ID).cloned().collect();
     let first = counts(&Team::new(ANNA), ANNA, &own).unwrap();
     assert!(first.sort_out(&whole, ANNA, AT).refused.is_empty());
     assert_eq!(keys_of(&lines(&changes).unwrap()[0]).len(), 2);
@@ -479,11 +488,11 @@ fn a_mailbox_that_was_made_is_there_for_everybody() {
     let (mut anna, _, base) = shared_by_anna();
     let mut carla = Workspace::default();
     Team::new(ANNA).merge(&base, &[], &mut carla);
-    carla.people[2].mailbox = Mailbox::Failed(Words::new("x"));
-    anna.people[1].mailbox = Mailbox::Yes;
+    carla.people[2].mail.as_mut().unwrap().mailbox = Mailbox::Failed(Words::new("x"));
+    anna.people[1].mail.as_mut().unwrap().mailbox = Mailbox::Yes;
     let newer = counts(&base, ANNA, &base.changes(&anna)).unwrap();
     base.merge(&newer, &[], &mut carla);
-    assert_eq!((&carla.people[1].mailbox, &carla.people[2].mailbox), (&Mailbox::Yes, &Mailbox::Failed(Words::new("x"))));
+    assert_eq!([1, 2].map(|at| carla.people[at].mail.clone().unwrap().mailbox), [Mailbox::Yes, Mailbox::Failed(Words::new("x"))]);
     assert!(newer.changes(&carla).is_empty());
 }
 
@@ -543,8 +552,8 @@ fn groups_keep_within_the_limits_of_the_window() {
         let one = Membership { group: group.to_string(), person: person.to_string(), role: GroupRole::Member, added_by: String::new(), added_on: 1, expires_on: None };
         Change { kind: Kind::Membership, id: format!("{group}|{person}"), value: Some(value_of(&one)) }
     };
-    assert!(counts(&team, ANNA, &[member("grp-none", "emil@example.org")]).is_err() && counts(&team, ANNA, &[member(&sales.id, "nobody@example.org")]).is_err());
-    let many: Vec<Change> = (0..=limits.groups_per_person).map(|n| member(&format!("a{n}"), "emil@example.org")).collect();
+    assert!(counts(&team, ANNA, &[member("grp-none", EMIL_ID)]).is_err() && counts(&team, ANNA, &[member(&sales.id, NOBODY_ID)]).is_err());
+    let many: Vec<Change> = (0..=limits.groups_per_person).map(|n| member(&format!("a{n}"), EMIL_ID)).collect();
     assert!(counts(&after, ANNA, &many[1..]).is_ok() && counts(&after, ANNA, &many).is_err());
 }
 
@@ -564,7 +573,7 @@ fn a_name_alone_is_nothing() {
 fn a_right_that_ended_does_not_come_back_with_an_old_clock() {
     let (workspace, _, team) = shared_by_anna();
     let sales = workspace.groups.groups.iter().find(|group| group.name == "Sales").unwrap().id.clone();
-    let id = format!("{sales}|carla@example.org");
+    let id = format!("{sales}|{CARLA_ID}");
     let today = day_of(AT);
     let until = |end: Option<u32>| set(&team, Kind::Membership, &id, |value| value["expires_on"] = end.map_or(Value::Null, Into::into));
     let team = counts(&team, ANNA, &[until(Some(today + 5))]).unwrap();
@@ -583,4 +592,48 @@ fn a_right_that_ended_does_not_come_back_with_an_old_clock() {
     let mut wrong = team.clone();
     wrong.take(&Said { number: team.read + 1, member: DORA, at: later * 2, text: "" });
     assert_eq!(wrong.said_at, team.said_at);
+}
+
+/// A name can be there twice, an address cannot: a mail server and a site know people by it.
+#[test]
+fn two_people_have_the_same_name_and_never_the_same_address() {
+    let (mut anna, _, base) = shared_by_anna();
+    let limits = Limits::default();
+    let second = anna.add_person("emil", Role::Member, &limits).unwrap().id;
+    assert!(second != EMIL_ID && anna.people.iter().filter(|person| person.name == "emil").count() == 2);
+    let newer = counts(&base, ANNA, &base.changes(&anna)).unwrap();
+    assert!(newer.expects(&second) && newer.expects(EMIL_ID) && newer.person(&second).unwrap().mail.is_none());
+    // two administrators give two people the same address at once: the first line holds
+    let gives = |state: &Team, person: &str| set(state, Kind::Person, person, |value| value["mail"] = serde_json::json!({"local_part": "info", "domain": "example.org", "is_made": false}));
+    let first = counts(&newer, ANNA, &[gives(&newer, &second)]).unwrap();
+    let sorted = first.sort_out(&[gives(&first, EMIL_ID)], BEN, AT);
+    assert_eq!((sorted.fit.len(), sorted.refused[0].1.key.as_str()), (0, "azworkspace-model-person-exists"));
+    // what is no id of a person names nobody
+    for id in ["info@example.org", "person-", "person-1|2", "person-x", "srv-1", ""] {
+        assert_eq!(counts(&newer, ANNA, &[Change { kind: Kind::Person, id: id.to_string(), value: newer.entry(Kind::Person, EMIL_ID).map(|held| held.value.clone()) }]).map(|_| ()), Err("azworkspace-team-line-unreadable".to_string()), "{id}");
+    }
+}
+
+/// An address waits for its domain on every computer: the look of another administrator does not take it away, and two people who wait with the
+/// same first part are no clash until both have the same domain.
+#[test]
+fn an_address_without_a_domain_is_shared_as_it_is() {
+    let limits = Limits::default();
+    let (mut anna, mut log, team) = shared_by_anna();
+    for person in ["Flora One", "Flora Two"] {
+        anna.add_person_with_mail(person, "flora", "", Role::Member, &limits).unwrap();
+    }
+    log.write(ANNA, &team.changes(&anna));
+    let newer = log.read(team.clone());
+    assert!(newer.refused.is_empty(), "{:?}", newer.refused);
+    let mut ben = Workspace::default();
+    let _merged = Team::new(ANNA).merge(&newer, &[], &mut ben); // drop: what it put in is compared below
+    let waiting = |ws: &Workspace| ws.people.iter().filter(|person| person.address().is_none()).filter_map(|person| person.mail.as_ref()).map(|mail| mail.local_part.clone()).collect::<Vec<_>>();
+    assert_eq!((waiting(&ben), waiting(&anna)), (vec!["flora".to_string(); 2], vec!["flora".to_string(); 2]));
+    assert!(newer.changes(&ben).is_empty() && newer.changes(&anna).is_empty());
+    // both get the domain at once: the second one is refused
+    let ids: Vec<String> = anna.people.iter().filter(|person| person.address().is_none()).map(|person| person.id.clone()).collect();
+    let at = |id: &str| set(&newer, Kind::Person, id, |value| value["mail"]["domain"] = "example.org".into());
+    let first = counts(&newer, ANNA, &[at(&ids[0])]).unwrap();
+    assert_eq!(counts(&first, ANNA, &[at(&ids[1])]).map(|_| ()), Err("azworkspace-model-person-exists".to_string()));
 }

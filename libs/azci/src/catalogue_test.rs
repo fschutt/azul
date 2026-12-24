@@ -102,6 +102,14 @@ fn a_tool_is_not_said_to_have_a_program_that_its_package_lacks() {
 }
 
 #[test]
+fn npm_is_the_one_of_node_tools_and_never_the_pnpm_of_the_package_node() {
+    let named = |program| Catalogue::name_for(program);
+    assert_eq!((named("npm"), named("npx"), named("pnpm"), named("node")), (Some("node-tools"), Some("node-tools"), Some("node"), Some("node")));
+    // a script that a job starts with node can call npm too, so neither comes without the other
+    assert_eq!((Catalogue::brings("node"), Catalogue::brings("node-tools")), (&["node-tools"][..], &["node"][..]));
+}
+
+#[test]
 fn the_commands_that_a_row_of_tools_json_names_are_in_the_table() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-tools/tools.json");
     let json: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();

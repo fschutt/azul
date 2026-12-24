@@ -10,7 +10,7 @@ use crate::{
 
 fn world() -> (Workspace, Stage, Site) {
     let model = sample_world().0;
-    let owner = model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).unwrap().address();
+    let owner = model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).unwrap().id.clone();
     let site = crate::ws_site::sites(&model).remove(0);
     (model, Stage::new(&owner), site)
 }
@@ -77,14 +77,14 @@ fn a_row_says_who_made_the_key_and_a_stopped_one_asks_for_another() {
     let (mut model, stage, site) = world();
     let app = RefAny::new(());
     model.people[0].account = Some("ac-here".to_string());
-    model.access.left_accounts.push(azworkspace_core::access::model::LeftAccount { account: "ac-gone".to_string(), address: "ben@example.org".to_string(), name: "Ben Example".to_string() });
+    model.access.left_accounts.push(azworkspace_core::access::model::LeftAccount { account: "ac-gone".to_string(), person: "person-90".to_string(), name: "Ben Example".to_string() });
     model.access.needed_keys.push(NeededKey { host: site.host.clone(), name: "Nightly".to_string(), may: "ask".to_string(), until: Stage::NOW + 20 * 86_400, was: String::new() });
     let made = |seen: &mut Seen| {
         (seen.keys[0].by, seen.keys[1].by, seen.keys[2].by) = ("ac-here".to_string(), "ac-gone".to_string(), "ac-other".to_string());
     };
     let dom = page(part(&looked(&site.host, made), &site, &model, &stage.facts(), &app));
     let said = said_on(&dom);
-    for text in [format!("Made by {}", model.people[0].name), "Made by Ben Example, who left".to_string(), "Made by somebody else".to_string(), "“Nightly” was stopped".to_string()] {
+    for text in [format!("Created by {}", model.people[0].name), "Created by Ben Example, who left".to_string(), "Created by somebody else".to_string(), "“Nightly” was revoked".to_string()] {
         assert!(said.contains(&text), "{text}: {said}");
     }
     assert_ids(&dom, &["workspace-site-key-renew-0", "workspace-site-key-enough-0"], &[]);

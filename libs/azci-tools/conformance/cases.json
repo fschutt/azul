@@ -2435,10 +2435,11 @@
   {
    "id": "npm-script",
    "judged": [
-    "node"
+    "node-tools"
    ],
    "tools": [
-    "node"
+    "node",
+    "node-tools"
    ],
    "script": "npm run t",
    "want": 3,
@@ -2456,10 +2457,11 @@
   {
    "id": "npm-test",
    "judged": [
-    "node"
+    "node-tools"
    ],
    "tools": [
-    "node"
+    "node",
+    "node-tools"
    ],
    "script": "npm test",
    "want": 3,
@@ -2477,10 +2479,11 @@
   {
    "id": "npm-no-script",
    "judged": [
-    "node"
+    "node-tools"
    ],
    "tools": [
-    "node"
+    "node",
+    "node-tools"
    ],
    "script": "npm run nothing",
    "want": 1,
@@ -7479,10 +7482,11 @@
   {
    "id": "npm-config-get",
    "judged": [
-    "node"
+    "node-tools"
    ],
    "tools": [
-    "node"
+    "node",
+    "node-tools"
    ],
    "flags": [
     "--experimental-napi"
@@ -7494,6 +7498,113 @@
    "script": "npm config get registry",
    "want": 0,
    "stdout": "https://registry.npmjs.org/\n"
+  },
+  {
+   "id": "npm-is-npm",
+   "judged": [
+    "node-tools"
+   ],
+   "tools": [
+    "node",
+    "node-tools"
+   ],
+   "script": "npm --version && npx --version",
+   "want": 0,
+   "stdout": "11.8.0\n11.8.0\n",
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "npm",
+    "npx"
+   ]
+  },
+  {
+   "id": "npm-ci-without-a-lock-file",
+   "judged": [
+    "node-tools"
+   ],
+   "tools": [
+    "node",
+    "node-tools"
+   ],
+   "script": "npm ci",
+   "want": 1,
+   "says": "npm error code EUSAGE",
+   "files": {
+    "package.json": "{\"name\":\"x\",\"version\":\"1.0.0\"}"
+   },
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "npm"
+   ]
+  },
+  {
+   "id": "npm-ci-of-a-folder",
+   "judged": [
+    "node-tools"
+   ],
+   "tools": [
+    "node",
+    "node-tools"
+   ],
+   "script": "npm ci --no-audit --no-fund >/dev/null && [ -x p/run.js ] && npm run -s t && npx --no-install said",
+   "want": 0,
+   "stdout": "hello\nhello\n",
+   "files": {
+    "package.json": "{\"name\":\"x\",\"version\":\"1.0.0\",\"scripts\":{\"t\":\"said\"},\"dependencies\":{\"p\":\"file:p\"}}",
+    "package-lock.json": "{\"name\":\"x\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{\"\":{\"name\":\"x\",\"version\":\"1.0.0\",\"dependencies\":{\"p\":\"file:p\"}},\"node_modules/p\":{\"resolved\":\"p\",\"link\":true},\"p\":{\"version\":\"1.0.0\",\"bin\":{\"said\":\"run.js\"}}}}",
+    "p/package.json": "{\"name\":\"p\",\"version\":\"1.0.0\",\"bin\":{\"said\":\"run.js\"}}",
+    "p/run.js": "#!/usr/bin/env node\nconsole.log('hello');\n"
+   },
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "npm",
+    "npx"
+   ]
+  },
+  {
+   "id": "node-sets-modes",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node m.js && [ -x a ] && [ -x b ] && [ ! -x c ] && ./a",
+   "want": 0,
+   "stdout": "ran\n",
+   "files": {
+    "m.js": "const fs = require('fs');\nfs.writeFileSync('a', '#!/bin/sh\\necho ran\\n'); fs.chmodSync('a', 0o755);\nfs.writeFileSync('b', '', { mode: 0o755 });\nfs.writeFileSync('c', '');\n"
+   },
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-chmod-of-nothing",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node -e \"require('fs').promises.chmod('nothing', 0o755).catch((e) => console.log(e.code))\"",
+   "want": 0,
+   "stdout": "ENOENT\n",
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
   },
   {
    "id": "node-script-on-stdin",

@@ -67,7 +67,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-builder",
+        "selector": "#workspace-want-software",
         "block": "center",
         "behavior": "instant"
       },
@@ -76,7 +76,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-builder"
+        "selector": "#workspace-want-software"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"
@@ -456,7 +482,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-builder",
+        "selector": "#workspace-want-software",
         "block": "center",
         "behavior": "instant"
       },
@@ -465,7 +491,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-builder"
+        "selector": "#workspace-want-software"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"
@@ -566,7 +618,7 @@
       },
       {
         "op": "scroll_into_view",
-        "selector": "#workspace-who-builder",
+        "selector": "#workspace-want-software",
         "block": "center",
         "behavior": "instant"
       },
@@ -575,7 +627,33 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-who-builder"
+        "selector": "#workspace-want-software"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-want-go",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-want-go"
       },
       {
         "op": "wait_frame"

@@ -8,7 +8,7 @@ A job gets only the secrets it names. You store secrets with `azci secret`, and 
 
 A secret has a scope: a runner, an environment, a repository or the organization. When two scopes hold the same name, the narrowest wins: runner, environment, repository, organization. A job on this machine is the runner `local`. A job on a node is the runner with the name of the node.
 
-The values are in the keyring of the computer, so `azci secret set` needs an azci with a window. A build for a server has no keyring: a job there gets its secrets from the machine that sends it.
+The values are in the keyring of the computer, or in AzWorkspace. A computer that has neither, such as a server, keeps no secret. A run there takes each secret that it names from the environment, for this run only. Nothing else that azci starts gets it, and the log shows `***`. A job that another machine sends brings its secrets along.
 
 A secret goes to another machine of your network sealed to a key that the machine makes for that one job. It stays in memory there and reaches the step over its standard input. The log shows `***` in its place.
 
@@ -47,6 +47,14 @@ Hand it to the jobs of a workflow that read it in their `env:`, such as `TOKEN: 
 ```bash
 azci run ci:push --secret GH_TOKEN
 ```
+
+On a computer without a keyring, type the value for one run:
+
+```bash
+read -rs GH_TOKEN; GH_TOKEN="$GH_TOKEN" azci run --secret GH_TOKEN -- 'gh run list'
+```
+
+`azci secret set GH_TOKEN` prints this line there.
 
 Replace a value with a new random one, or exchange it:
 

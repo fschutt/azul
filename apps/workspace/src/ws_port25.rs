@@ -451,7 +451,7 @@ pub(crate) enum Port25Act {
     OpenSupport,
     /// "I filed it".
     Filed,
-    /// "Not filed after all".
+    /// "Mark as not sent".
     NotFiled,
     /// Opens the sheet that sends the ticket for the user.
     OpenTicket,

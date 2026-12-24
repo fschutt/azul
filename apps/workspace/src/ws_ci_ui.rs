@@ -4,7 +4,7 @@
 //!
 //! Every name comes from a file that a person opened, so it is shown as text and never read as anything else.
 
-use azci::workflows_view::{Cause, FileRow, Flow, JobRow, Left, NotOpened, Os, Place, Read, Start, Why};
+use azci::workflows_view::{Cause, FileRow, Flow, JobRow, Left, NotOpened, Os, Place, Read, Results, Start, Why};
 use azul::prelude::*;
 use azul_appkit::{
     commands::{Command, Commands},
@@ -20,6 +20,7 @@ use crate::{
     ws_commands::{again, page_bar},
     ws_groups_ui::PICKED,
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, muted, plain, pressable, say},
+    ws_runners_ui::switch,
     Manager,
 };
 
@@ -296,6 +297,18 @@ fn repository(ws: &Ws, app: &RefAny, files: &[FileRow], more_files: usize) -> Do
     pieces::flex_row("gap: 16px; align-items: flex-start; min-width: 0px;", columns)
 }
 
+/// The switch for the results of new commits at the server of the open repository.
+fn results(app: &RefAny, results: &Results) -> Option<Dom> {
+    match results {
+        Results::NoServer => None,
+        Results::At { host, switch: now } => {
+            let words = t_args("azworkspace-ci-results-label", &[("host", Arg::from(host.as_str()))]);
+            Some(switch(app, "workspace-ci-results", &words, now.is_on(), act(CiAct::Results(now.other())), true))
+        }
+        Results::NotRead(why) => Some(plain(&t_args("azworkspace-ci-results-not-read", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-results-not-read")),
+    }
+}
+
 /// The page of the CI jobs tab.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
@@ -307,7 +320,10 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match &ui.shown {
         Shown::Nothing => children.extend(last(app, ui)),
         Shown::Opening(_) => children.push(muted(&t("azworkspace-ci-reading-label")).with_id("workspace-ci-reading")),
-        Shown::Repository { files, more_files, .. } => children.push(repository(ws, app, files, *more_files)),
+        Shown::Repository { files, more_files, .. } => {
+            children.extend(results(app, &ui.results));
+            children.push(repository(ws, app, files, *more_files));
+        }
         Shown::File(_) => children.extend(ui.open().map(|(file, flow)| detail(app, file, flow))),
         Shown::Not(_, why) => {
             children.push(plain(&not_opened(why)).with_id("workspace-ci-not-opened"));

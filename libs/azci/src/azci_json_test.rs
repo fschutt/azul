@@ -158,7 +158,7 @@ fn a_line_counts_only_when_it_was_approved_word_for_word() {
 fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    assert_eq!(keys(&schema), ["$schema", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
+    assert_eq!(keys(&schema), ["$schema", "commit_status", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
     assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
     let network = &schema["properties"]["network"]["properties"];
     assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
@@ -207,6 +207,20 @@ fn more_of_the_machine_is_a_line_that_waits_for_a_yes() {
     for wrong in [r#"{"cpus": 0}"#, r#"{"memory": "7 GB"}"#, r#"{"ram": 7}"#, r#"{"minutes": 5000}"#] {
         assert!(read(&format!(r#"{{"version": 1, "native": {wrong}}}"#)).is_err(), "{wrong}");
     }
+}
+
+#[test]
+fn the_results_go_beside_the_commits_only_after_the_line_was_approved() {
+    let file = read(r#"{"version": 1, "commit_status": true}"#).unwrap();
+    assert!(!Rules::of(Some(&file), &BTreeSet::new()).tells_commits());
+    let approved: BTreeSet<String> = lines(&file).into_iter().collect();
+    assert!(Rules::of(Some(&file), &approved).tells_commits());
+    // the line is gone, or says no: what was approved once does not count for it
+    for quiet in [r#"{"version": 1}"#, r#"{"version": 1, "commit_status": false}"#] {
+        let file = read(quiet).unwrap();
+        assert!(file.asks.is_empty() && !Rules::of(Some(&file), &approved).tells_commits(), "{quiet}");
+    }
+    assert!(read(r#"{"version": 1, "commit_status": "yes"}"#).is_err());
 }
 
 #[test]

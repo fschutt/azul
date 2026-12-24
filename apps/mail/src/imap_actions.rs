@@ -284,7 +284,7 @@ fn refused(key: &str) -> SyncError {
 /// can catch it: the shipped build aborts on a panic, as every azul app does.
 pub fn guarded(work: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
     catch_panic(work, || {
-        String::from("AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status.")
+        String::from("The command stopped unexpectedly. Press Send/Receive to see what the server has now.")
     })
 }
 

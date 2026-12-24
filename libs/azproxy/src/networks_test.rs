@@ -208,3 +208,24 @@ fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_net
     assert_eq!(answers.split().others, ["b"]);
     assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\n");
 }
+
+/// Another computer may have made websites on them, with a key that is not here.
+#[cfg(feature = "install")]
+#[test]
+fn a_server_that_only_the_list_of_a_network_names_cannot_be_asked() {
+    use crate::proxylist::{sign, Member, ProxyList};
+    let (_dir, home) = home_with(&["one", "three"]);
+    go(&home, &["create", "main", "one"]).0.unwrap();
+    go(&home, &["create", "blog", "three"]).0.unwrap();
+    assert!(cannot_be_asked(&home).unwrap().is_empty());
+    let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
+    let list = ProxyList { network: "blog".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("three", 5), member("two", 7)] };
+    let mut rng = azul_crypto::rng::OsRng;
+    let signed = sign(&list, &crate::records::generate_control_key(&mut rng).unwrap().1, 1_800_000_000, &mut rng).unwrap();
+    std::fs::create_dir_all(home.dir().join("lists")).unwrap();
+    let path = home.dir().join("lists/blog.txt");
+    std::fs::write(&path, signed).unwrap();
+    assert_eq!(cannot_be_asked(&home).unwrap(), ["two"]);
+    std::fs::write(&path, "no list").unwrap();
+    assert_eq!(cannot_be_asked(&home).unwrap_err().code, "list-damaged");
+}

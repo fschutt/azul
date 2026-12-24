@@ -1,14 +1,13 @@
-//! What the sidebar lists now. Who the person is says what is listed from the start (the table in `ws_nav`). Beside that, everything is listed
+//! What the sidebar lists now. What the person wants to do says what is listed from the start (the table in `ws_nav`). Beside that, everything is listed
 //! that there is something in, that needs a look, or that is open: the answer hides, it never forbids. "Show all" at the foot of the
 //! sidebar lists every area there is.
 
 use azul_appkit::{l10n::t, sidebar_rules::Row};
 use azworkspace_core::{
-    admin_model::Mailbox,
     checks::Level,
     groups::GroupKind,
     networks::NetworkKind,
-    who::Who,
+    wants::Want,
 };
 
 use crate::{
@@ -53,7 +52,7 @@ pub(crate) fn holds(ws: &Ws, section: Section) -> bool {
         Section::Updates => ws.updates_ready > 0 || crate::ws_fleet::outdated_servers(&ws.fleet_ui, workspace).is_some_and(|count| count > 0),
         Section::Servers => !workspace.servers.is_empty() || !ws.vm.made.is_empty(),
         Section::Domains => !workspace.domains.is_empty(),
-        Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(|person| person.mailbox == Mailbox::Yes),
+        Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(|person| person.mail.is_some()),
         Section::People => has_others(ws) || has_groups(ws) || ws.team.file.is_some(),
         Section::Runners => !workspace.runner_servers().is_empty() || !workspace.runners.secrets.is_empty(),
         Section::Pages => !workspace.pages.list.is_empty() || !workspace.networks_of_kind(NetworkKind::Pages).is_empty() || ws.requests_ui.open_count() > 0,
@@ -70,7 +69,7 @@ fn holds_view(ws: &Ws, view: View) -> bool {
         View::Storage => !ws.workspace.onboarding.storage.server.is_empty() || !ws.workspace.onboarding.storage.drive.is_empty(),
         View::Overview | View::Graphs | View::Alerts | View::Servers | View::Versions | View::Activity => false,
         View::Domains | View::Names | View::Mail | View::Mailboxes | View::Health | View::Sync | View::Sending | View::Reputation => false,
-        View::Updates | View::Apps | View::Channel | View::Fleet | View::General | View::Services | View::Keys | View::People | View::Permissions => false,
+        View::Updates | View::Apps | View::Fleet | View::General | View::Account | View::Notices | View::Channel | View::Advanced | View::Keys | View::People | View::Permissions => false,
         View::Runners | View::Runs | View::Agents | View::Times | View::CiJobs | View::Stores | View::Networks | View::Databases => false,
         View::Pages | View::PagesVms | View::Links | View::SiteVisitors | View::SiteLoad | View::SiteMonitor => false,
         View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => false,
@@ -96,7 +95,8 @@ const fn view_of(place: &Place) -> Option<View> {
         Place::Fleet => Some(View::Fleet),
         Place::Domain(_) => Some(View::Names),
         Place::Runners => Some(View::Runners),
-        Place::Server(_) | Place::Mail | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup => None,
+        Place::Mail => Some(View::Health),
+        Place::Server(_) | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => None,
     }
 }
 
@@ -107,7 +107,7 @@ fn needs_a_look(lines: &[Line], is_there: impl Fn(&Place) -> bool) -> bool {
 /// Whether the sidebar lists `section`.
 pub(crate) fn lists(ws: &Ws, lines: &[Line], section: Section) -> bool {
     ws.listed == Listed::All
-        || section.is_for().fits(ws.workspace.who)
+        || section.is_for().fits(&ws.workspace.wants)
         || holds(ws, section)
         || ws.section == section
         || needs_a_look(lines, |place| place.section() == section)
@@ -117,7 +117,7 @@ pub(crate) fn lists(ws: &Ws, lines: &[Line], section: Section) -> bool {
 pub(crate) fn lists_view(ws: &Ws, lines: &[Line], section: Section, number: usize) -> bool {
     let Some(view) = ws.views_of(section).get(number).copied() else { return false };
     ws.listed == Listed::All
-        || view.is_for().fits(ws.workspace.who)
+        || view.is_for().fits(&ws.workspace.wants)
         || holds_view(ws, view)
         || (ws.section == section && ws.tab == number)
         || needs_a_look(lines, |place| view_of(place) == Some(view))
@@ -137,7 +137,7 @@ pub(crate) fn listed(ws: &Ws, lines: &[Line], mut rows: Vec<Row>) -> Vec<Row> {
         Some((section, Some(number))) => lists(ws, lines, section) && lists_view(ws, lines, section, number),
         None => true,
     });
-    if rows.len() < all || (ws.listed == Listed::All && ws.workspace.who != Who::Experienced) {
+    if rows.len() < all || (ws.listed == Listed::All && !ws.workspace.wants.has(Want::Everything)) {
         rows.push(Row { tag: ws_nav::ALL_TAG, label: t(ws.listed.words()), dom_id: "workspace-nav-all".to_string(), in_rail: false, quiet: true, ..Row::default() });
     }
     rows

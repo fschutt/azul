@@ -84,7 +84,7 @@ fn the_limited_scene_has_a_member_who_acts_and_the_empty_one_has_no_runner() {
     let mut ws = window();
     scene(&mut ws, "runners-limited").expect("a scene");
     assert!(!ws.may_change_runners());
-    assert_eq!(state(&ws)["actor"], "clara@example.org");
+    assert_eq!(state(&ws)["actor"], ws.workspace.key_of("clara@example.org").as_str());
     scene(&mut ws, "runners-empty").expect("a scene");
     assert_eq!(state(&ws)["runners"], 0);
 }

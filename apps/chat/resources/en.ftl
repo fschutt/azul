@@ -56,7 +56,7 @@ azchat-react-thumb = Thumbs up
 azchat-react-heart = Heart
 azchat-react-smile = Smile
 azchat-react-party = Party
-azchat-react-eyes = Looking
+azchat-react-eyes = Eyes
 azchat-react-check = Done
 azchat-react-question = Question
 azchat-react-fire = Fire
@@ -101,7 +101,7 @@ azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = This is not a link to a conversation.
 azchat-service-down = The meeting service is unreachable. Messages stay on this device and send once it responds.
 azchat-service-refused = The meeting service refused this conversation. Messages stay on this device.
-azchat-link-no-secret = This link is missing its key. Ask for the complete link.
+azchat-link-no-secret = This link is incomplete. Ask for the whole link.
 azchat-no-server = No meeting service is set. The conversation stays on this device. Set one in the Azlin settings.
 azchat-joined-link = You joined the conversation.
 azchat-no-random = No key could be created: the system gave no random numbers.
@@ -149,7 +149,7 @@ azchat-backup-copy-key = Copy key
 azchat-backup-show-key = Show key
 azchat-backup-now = Back up now
 azchat-backup-restore = Restore from drive
-azchat-backup-key-copied = The key is copied. The clipboard forgets it after a minute.
+azchat-backup-key-copied = The key is copied. It is removed from the clipboard after a minute.
 azchat-backup-started = The backup is on. Keep the key: you need it on a new device.
 azchat-backup-key-invalid = This is not a backup key. It has 64 characters: 0 to 9 and a to f.
 azchat-backup-cannot = The backup cannot start now. It needs the team drive and a key, and no other backup may be running.
@@ -165,11 +165,11 @@ azchat-restore-others = { $count ->
  }
 azchat-restore-wrong-key = This key does not open the backup on the team drive.
 azchat-restore-nothing = There is no backup on the team drive.
-azchat-restore-newer = A newer AzChat wrote this backup. Update AzChat to restore it.
+azchat-restore-newer = This backup was made by a newer version of AzChat. Update AzChat to restore it.
 azchat-restore-newer-pieces = { $count ->
-    [one] 1 piece is from a newer AzChat.
-   *[other] { $count } pieces are from a newer AzChat.
- }
+    [one] 1 piece is from a newer version of AzChat.
+   *[other] { $count } pieces are from a newer version of AzChat.
+}
 azchat-restore-unnamed = { $count ->
     [one] 1 conversation is not in any list and was skipped.
    *[other] { $count } conversations are not in any list and were skipped.

@@ -215,12 +215,13 @@ pub(crate) fn addresses(ws: &Ws) -> Vec<String> {
     ws.workspace
         .people
         .iter()
-        .filter(|p| match p.mailbox {
+        .filter_map(|p| Some((&p.mail.as_ref()?.mailbox, p.address()?)))
+        .filter(|(mailbox, address)| match mailbox {
             Mailbox::Yes => true,
             Mailbox::No => false,
-            Mailbox::Failed(_) => there(&p.address()),
+            Mailbox::Failed(_) => there(address),
         })
-        .map(|p| p.address())
+        .map(|(_, address)| address)
         .collect()
 }
 
@@ -548,7 +549,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
                 ws.notice = Some(Words::new("azworkspace-sync-exported"));
             }
         }
-        SyncAct::AddStorage => ws.open_view(Section::Settings, View::Storage),
+        SyncAct::AddStorage => ws.open_view(Section::Settings, crate::ws_nav::View::Storage),
     }
 }
 

@@ -174,6 +174,14 @@ impl PrintAsCssValue for LayoutFlexShrink {
 }
 
 impl LayoutFlexShrink {
+    /// A whole number, in a `const` or a `static`, as `LayoutFlexGrow::const_new`.
+    #[must_use]
+    pub const fn const_new(value: isize) -> Self {
+        Self {
+            inner: FloatValue::const_new(value),
+        }
+    }
+
     #[must_use]
     pub fn interpolate(&self, other: &Self, t: f32) -> Self {
         Self {

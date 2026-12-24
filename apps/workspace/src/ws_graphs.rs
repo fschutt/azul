@@ -331,7 +331,8 @@ fn dropdown(app: &RefAny, which: Pick, choices: Vec<String>, selected: usize, la
 /// The width of a chart, in px, for a row of `per_row` panels.
 fn chart_width(ws: &Ws, per_row: usize) -> f32 {
     let side = if ws.phone {
-        48.0
+        // a phone's closed sidebar is a bar at the foot
+        0.0
     } else {
         match ws.sidebar {
             azul::widgets::SidebarState::Expanded => 240.0,

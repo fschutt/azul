@@ -13,9 +13,9 @@ use azworkspace_core::{admin_model::Action, words::Words};
 
 use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_login, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
-    ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
+    ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_half::HalfAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
-    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+    ws_rule_editor::RuleAct, ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
 /// What an action needs.
@@ -59,9 +59,16 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Start(Step::Database) => servers(DATABASES),
         Act::Start(Step::Join) => team(&TeamAct::OpenJoin),
         Act::Start(Step::Website | Step::Files | Step::People | Step::Ci | Step::Domain) => Need::Person,
-        Act::Open(_) | Act::OpenView(..) | Act::IAm(_) | Act::KeyMore | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
+        Act::Open(_) | Act::OpenView(..) | Act::Want(_) | Act::Wanted | Act::KeyMore | Act::Unfold(_) | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
         Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
         Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) | Act::PickWhose(_) | Act::AddMyself => Need::Person,
+        Act::Half(HalfAct::Show(_) | HalfAct::Back) => Need::Person,
+        Act::Half(HalfAct::Get { need, .. }) => match need {
+            azworkspace_core::half::Need::WhichDomain => people(),
+            azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => servers(ANY),
+        },
+        Act::Half(HalfAct::Choose { .. }) => people(),
+        Act::Half(HalfAct::MailAt(_) | HalfAct::KeepFolder(_) | HalfAct::PutOnline(_) | HalfAct::DropFolder(_)) => servers(ANY),
         // opens what a line is about; one that repairs a server needs more ([`need`])
         Act::Fix(_) => Need::Person,
         // the names, the servers, and the first setup, which makes both
@@ -72,7 +79,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
         Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::Choose(_) | Act::QuickAddress | Act::PickAnswer(_) | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
         Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow | Act::SkipStorage => servers(ANY),
-        Act::AddPerson | Act::MakeMailbox(_) | Act::Password(_) => people(),
+        Act::AddPerson | Act::GiveAddress(_) | Act::MakeMailbox(_) | Act::Password(_) => people(),
         Act::People(_) => Need::Person,
         Act::Access(act) => access(act),
         Act::GroupsFile(GroupsFileAct::Cancel | GroupsFileAct::Folder) => Need::Person,
@@ -161,10 +168,12 @@ fn team(act: &TeamAct) -> Need {
     match act {
         // somebody who waits, or was taken out, looks too
         TeamAct::Look => Need::Nothing,
-        TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::Share | TeamAct::Join | TeamAct::StartAnew => Need::Right(Action::ManageOwners, "azworkspace-team-owner-only"),
-        TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) => people(),
+        TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::JoinNext | TeamAct::JoinBack | TeamAct::PickDrive(_) | TeamAct::Share | TeamAct::StartAnew => Need::Right(Action::ManageOwners, "azworkspace-team-owner-only"),
+        // only an owner shares a workspace: the first invitation asks for that right once more ([`crate::ws_team::share`])
+        TeamAct::AddPerson | TeamAct::InviteNext | TeamAct::InviteBack | TeamAct::InviteLater => people(),
+        TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) | TeamAct::ForgetTried(_) => people(),
         // the own ones; whose else he may take out the space says
-        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode => Need::Person,
+        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode | TeamAct::ShareCode => Need::Person,
     }
 }
 
@@ -213,11 +222,12 @@ fn pages(act: &PagesAct) -> Need {
 /// The dashboards are shared work; what decides whether somebody is warned needs the right for the servers.
 fn monitor(act: &MonitorAct) -> Need {
     match act {
-        MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
+        MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Tell(_) | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) | MonitorAct::CsvAll => Need::Person,
+        MonitorAct::Alerts(_) | MonitorAct::Fold(_) | MonitorAct::Go(_) | MonitorAct::Rule(RuleAct::Cancel) => Need::Person,
         MonitorAct::ExportDashboard | MonitorAct::ImportCancel | MonitorAct::ExportCopy | MonitorAct::ExportSave | MonitorAct::ExportClose => Need::Person,
         MonitorAct::AutoRefresh(_) | MonitorAct::NewDashboard | MonitorAct::CopyDashboard | MonitorAct::DeleteDashboard | MonitorAct::RenameOpen | MonitorAct::RenameSave | MonitorAct::PanelNew | MonitorAct::PanelEdit(_) => Need::Right(Action::Write, ANY),
         MonitorAct::PanelCopy(_) | MonitorAct::PanelDelete(_) | MonitorAct::PanelMove(..) | MonitorAct::PanelPlace(..) | MonitorAct::Arrange(_) | MonitorAct::EditorSave | MonitorAct::ImportOpen | MonitorAct::ImportApply => Need::Right(Action::Write, ANY),
-        MonitorAct::RuleOn(..) | MonitorAct::Ack(..) | MonitorAct::Silence(..) | MonitorAct::Unsilence(_) | MonitorAct::InstallTimer(_) => servers(ANY),
+        MonitorAct::RuleOn(..) | MonitorAct::Rule(_) | MonitorAct::Silence { .. } | MonitorAct::Unsilence(_) | MonitorAct::InstallTimer(_) => servers(ANY),
     }
 }
 
@@ -277,12 +287,19 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
+        // a folder is only kept, and its form opens
+        Act::Half(HalfAct::KeepFolder(_) | HalfAct::PutOnline(_)) => true,
+        // it leads to a form; the flow of a server makes a key for it
+        Act::Half(HalfAct::Get { need, .. }) => match need {
+            azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::WhichDomain => true,
+            azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => false,
+        },
         Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest | crate::ws_recovery::RecoveryAct::SaveCopy) => false,
         // a form is filled in before anything is asked: AzDrive opens one, and a start asks the keyring nothing
         Act::Deploy(act) if only_fills_in(act) => true,
         Act::NewSite(NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_)) => true,
         // the keys of the space are in the keyring
-        Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
+        Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::JoinBack | TeamAct::AddPerson | TeamAct::InviteBack | TeamAct::PickDrive(_) | TeamAct::CopyCode | TeamAct::ShareCode),
         act => !matches!(need(ws, act), Need::Right(..)),
     };
     !looks && ws.has_sign_in() && ws.login.step == ws_login::Step::Remembered

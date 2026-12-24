@@ -48,11 +48,26 @@ fn the_list_starts_with_the_lowest_price_and_the_person_can_sort_it_by_name() {
 }
 
 #[test]
-fn by_network_the_better_outbound_light_comes_first() {
+fn a_list_for_a_mail_server_starts_with_who_lets_mail_out_first() {
+    assert_eq!(Sort::usual(Role::Mail), Sort::Network);
+    assert_eq!((Sort::usual(Role::Pages), Sort::usual(Role::Runner)), (Sort::Price, Sort::Price));
     let list = lines(Role::Mail, Sort::Network, &nothing);
-    let severities: Vec<u8> = list.iter().map(|line| line.lights.outbound.light.severity()).collect();
-    assert!(severities.windows(2).all(|pair| pair[0] <= pair[1]), "{severities:?}");
+    let out: Vec<MailOut> = list.iter().map(Line::mail_out).collect();
+    assert!(out.windows(2).all(|pair| pair[0] <= pair[1]), "{out:?}");
+    assert_eq!((list[0].vendor.id, out[0]), ("netcup", MailOut::BySwitch));
+    assert_eq!(of(&list, "hetzner").mail_out(), MailOut::AfterMonth, "the cheapest one sends nothing for a month");
     assert_eq!(list.last().unwrap().vendor.id, "digitalocean", "no mail out at all comes last");
+}
+
+#[test]
+fn a_port_that_is_closed_without_a_known_way_is_never_told_as_one_that_opens() {
+    use crate::vm::unblock::UnblockWay;
+    assert_eq!(MailOut::of(Light::ClosedAtFirst, UnblockWay::Unknown), MailOut::NotKnown);
+    assert_eq!(MailOut::of(Light::ClosedAtFirst, UnblockWay::NotNeeded), MailOut::NotKnown);
+    assert_eq!(MailOut::of(Light::ClosedAtFirst, UnblockWay::NotAtAll), MailOut::Never);
+    assert_eq!(MailOut::of(Light::Closed, UnblockWay::Ticket), MailOut::Never);
+    assert_eq!(MailOut::of(Light::Open, UnblockWay::WaitThenRequest), MailOut::AtOnce, "a port that was measured open is open");
+    assert!(MailOut::NotKnown > MailOut::AfterMonth, "what nobody knows does not stand at the top");
 }
 
 #[test]

@@ -29,7 +29,7 @@ use azworkspace_core::{
 use crate::{
     screen::{self, Facts},
     ws_lines::{Line, Place},
-    ws_notify::Outgoing,
+    ws_notify::{About, Outgoing},
     ws_sign_out::{Kind, Left},
 };
 
@@ -581,7 +581,7 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
             let enabled = model.networks.notify_requests;
             for notice in notify_due(&list, &st.notified, answer.at, enabled, f.limits) {
                 st.notified.insert(notice.id.clone());
-                cmds.push(Cmd::Notify(Outgoing { id: notice.id.clone(), title: notice.title(), body: notice.body() }));
+                cmds.push(Cmd::Notify(Outgoing { about: About::Joining, id: notice.id.clone(), title: notice.title(), body: notice.body() }));
             }
             prune_notified(&mut st.notified, &list);
             st.requests = list;

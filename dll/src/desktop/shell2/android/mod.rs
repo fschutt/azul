@@ -609,9 +609,18 @@ fn row_damage_of(
 }
 
 impl PlatformWindow for AndroidWindow {
+    fn adopt_app_mode_in_other_windows(&mut self) {
+        self.adopt_app_mode_in_views();
+    }
+
     /// Mobile windows are managed by the system shell and are never dragged by the application.
     fn handle_begin_interactive_move(&mut self) -> WindowMove {
         WindowMove::Refused(MoveRefusal::FixedWindow)
+    }
+
+    /// The window of a phone fills the screen, so a double tap is the page's.
+    fn titlebar_double_click(&self) -> azul_layout::window_top::TitlebarDoubleClick {
+        azul_layout::window_top::TitlebarDoubleClick::Nothing
     }
 
     /// `android.webkit.WebView`s (`webview::AndroidWebViews`), made at the

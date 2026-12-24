@@ -1,8 +1,8 @@
-//! The alert rules a person makes, and how long numbers are kept.
+//! The alert rules a person makes or changes, and how long numbers are kept.
 //!
 //! - [`check`]: whether a rule can fire at all and says something true, field by field.
 //! - [`rehearse`]: how often it would have fired in the numbers that are there.
-//! - The edits: add, change, delete, duplicate, on [`Monitor`].
+//! - The edits: add, change (a shipped one too), put back, delete, duplicate, on [`Monitor`].
 //! - [`Monitor::set_keep`] and [`cost`]: the three keep times, and the bytes they take.
 
 use azlin_metrics::{
@@ -14,8 +14,10 @@ use azlin_metrics::{
 
 use crate::{
     metrics::{
-        alerts::{Op, Rule, CLEAR_AFTER, FLAP_WINDOW},
+        alerts::{Covers, Rule, Severity, Tell, CLEAR_AFTER, FLAP_WINDOW},
+        condition::{faults_of, Condition, Fault, Scope, Subject},
         num::Num,
+        rules,
         saved::{Monitor, Settings, LIMITS},
     },
     words::{Outcome, Words},
@@ -33,12 +35,12 @@ const LEAST_WINDOW: u64 = 60;
 /// The words that say which field is wrong.
 pub fn check(rule: &Rule, settings: &Settings) -> Outcome<()> {
     let Some(metric) = info(&rule.metric) else { return Err(Words::new("azworkspace-monitor-metric-invalid")) };
-    let name = rule.name.as_deref().unwrap_or("").trim();
-    if name.is_empty() {
-        return Err(Words::new("azworkspace-monitor-title-empty"));
-    }
-    if name.chars().count() > LIMITS.title_chars {
-        return Err(Words::new("azworkspace-monitor-limit-title").arg("max", LIMITS.title_chars));
+    match rule.name.as_deref().map(str::trim) {
+        // the words of a shipped rule are the app's
+        None if rules::shipped(&rule.id).is_some() => {}
+        None | Some("") => return Err(Words::new("azworkspace-monitor-rule-name")),
+        Some(name) if name.chars().count() > LIMITS.title_chars => return Err(Words::new("azworkspace-monitor-limit-title").arg("max", LIMITS.title_chars)),
+        Some(_) => {}
     }
     if rule.filters.len() > LIMITS.filters {
         return Err(Words::new("azworkspace-monitor-limit-filters").arg("max", LIMITS.filters));
@@ -52,22 +54,22 @@ pub fn check(rule: &Rule, settings: &Settings) -> Outcome<()> {
             return Err(Words::new("azworkspace-monitor-rule-filter"));
         }
     }
-    let value = rule.value.get();
-    let fits = match (metric.kind, rule.op) {
-        // 0 is fine, 1 and 2 are what a rule can wait for.
-        (Kind::State, op) => op == Op::Ge && (value == 1.0 || value == 2.0),
+    match &rule.scope {
+        Scope::All => {}
+        Scope::Only(names) if names.is_empty() || names.len() > LIMITS.scope || Subject::of(&rule.metric).label().is_none() => return Err(Words::new("azworkspace-monitor-rule-scope")),
+        Scope::Only(_) => {}
+    }
+    let is_percent = metric.unit == Unit::Percent;
+    let is_a_value = |n: Num| n.get() >= 0.0 && (!is_percent || n.get() <= 100.0);
+    let fits = match (metric.kind, rule.when) {
+        (Kind::State, Condition::Fault(fault)) => faults_of(&rule.metric).contains(&fault),
         // A total only grows: its height says nothing, only by how much it rose.
-        (Kind::Counter, op) => op == Op::RisesBy && value >= 0.0,
-        (Kind::Gauge, op) => {
-            let is_percent = metric.unit == Unit::Percent;
-            // At or over 0 always, under 0 never, over 100 % never: such a rule says nothing.
-            let says_nothing = match op {
-                Op::Ge | Op::Lt => value == 0.0,
-                Op::Gt | Op::Le | Op::RisesBy => is_percent && value >= 100.0,
-                Op::Eq | Op::Ne => false,
-            };
-            value.is_finite() && value >= 0.0 && (!is_percent || value <= 100.0) && !says_nothing
-        }
+        (Kind::Counter, Condition::Rises { by, within: _ }) => by.get() >= 0.0,
+        // Under 0 never, over 100 % never: such a rule says nothing.
+        (Kind::Gauge, Condition::Under(limit)) => is_a_value(limit) && limit.get() > 0.0,
+        (Kind::Gauge, Condition::Over(limit) | Condition::Rises { by: limit, within: _ }) => is_a_value(limit) && (!is_percent || limit.get() < 100.0),
+        (Kind::State, Condition::Over(_) | Condition::Under(_) | Condition::Rises { .. }) => false,
+        (Kind::Counter, Condition::Over(_) | Condition::Under(_) | Condition::Fault(_)) | (Kind::Gauge, Condition::Fault(_)) => false,
     };
     if !fits {
         return Err(Words::new(match metric.kind {
@@ -76,7 +78,7 @@ pub fn check(rule: &Rule, settings: &Settings) -> Outcome<()> {
             Kind::Gauge => "azworkspace-monitor-rule-value",
         }));
     }
-    if rule.op == Op::RisesBy && rule.window < LEAST_WINDOW {
+    if matches!(rule.when, Condition::Rises { by: _, within } if within < LEAST_WINDOW) {
         return Err(Words::new("azworkspace-monitor-rule-window"));
     }
     // The condition is judged on the numbers of each minute: a rule that waits longer than they are kept would never fire.
@@ -89,7 +91,7 @@ pub fn check(rule: &Rule, settings: &Settings) -> Outcome<()> {
 
 /// How far back a rule needs the numbers of each minute.
 fn reach(rule: &Rule) -> u64 {
-    rule.for_seconds.saturating_add(if rule.op == Op::RisesBy { rule.window } else { 0 })
+    rule.for_seconds.saturating_add(rule.when.looks_back())
 }
 
 /// What a rule would have done.
@@ -107,19 +109,15 @@ pub struct Rehearsal {
 /// Whether the condition of a rule holds in all of a cell, and whether it holds somewhere in it. A cell is one minute, or a quarter of an hour
 /// of which the smallest and the greatest value are known.
 fn holds(rule: &Rule, cells: &[Cell], at: usize) -> (bool, bool) {
-    let (cell, n) = (&cells[at], rule.value.get());
-    let same = |v: f64| (v - n).abs() < 1e-9;
-    match rule.op {
-        Op::Gt => (cell.min > n, cell.max > n),
-        Op::Ge => (cell.min >= n, cell.max >= n),
-        Op::Lt => (cell.max < n, cell.min < n),
-        Op::Le => (cell.max <= n, cell.min <= n),
-        Op::Eq => (same(cell.min) && same(cell.max), cell.min <= n && cell.max >= n),
-        Op::Ne => (!(cell.min <= n && cell.max >= n), !(same(cell.min) && same(cell.max))),
-        Op::RisesBy => {
-            let before = cell.last_t.saturating_sub(rule.window);
+    let cell = &cells[at];
+    match rule.when {
+        Condition::Over(limit) => (cell.min > limit.get(), cell.max > limit.get()),
+        Condition::Under(limit) => (cell.max < limit.get(), cell.min < limit.get()),
+        Condition::Fault(fault) => (cell.min >= fault.least(), cell.max >= fault.least()),
+        Condition::Rises { by, within } => {
+            let before = cell.last_t.saturating_sub(within);
             let known = cells[..=at].partition_point(|one| one.last_t <= before);
-            let rises = known > 0 && cell.last - cells[known - 1].last > n;
+            let rises = known > 0 && cell.last - cells[known - 1].last > by.get();
             (rises, rises)
         }
     }
@@ -131,7 +129,7 @@ fn holds(rule: &Rule, cells: &[Cell], at: usize) -> (bool, bool) {
 pub fn rehearse(store: &Store, rule: &Rule, now: Time) -> Rehearsal {
     let from = now.saturating_sub(REHEARSE_SECONDS);
     let mut out = Rehearsal::default();
-    for (_, series) in store.matching(&rule.metric, &rule.filters) {
+    for (_, series) in rule.series(store) {
         let cells: Vec<Cell> = series.cells().into_iter().skip(series.long.len()).filter(|cell| cell.t >= from && cell.last_t <= now).collect();
         let (Some(first), Some(last)) = (cells.first(), cells.last()) else { continue };
         out.lines += 1;
@@ -194,21 +192,51 @@ impl Monitor {
         Ok(id)
     }
 
-    /// Changes an own rule: the one with the id of `rule`. What the alert was says nothing about the new condition, so it starts anew.
+    /// Changes the rule with the id of `rule`, an own one or one that ships with the app. What the alert was says nothing about a new
+    /// condition, so it starts anew. A shipped rule that is as it ships again is not kept.
     ///
     /// # Errors
     ///
-    /// The rule is not there or ships with the app, or is not fit.
+    /// The rule is not there, or is not fit.
     pub fn change_rule(&mut self, rule: Rule) -> Outcome<()> {
         check(&rule, &self.settings)?;
-        let slot = self.custom_rules.iter_mut().find(|have| have.id == rule.id).ok_or_else(no_rule)?;
-        let asks_the_same = slot.metric == rule.metric && slot.filters == rule.filters && slot.op == rule.op && slot.value == rule.value && slot.window == rule.window && slot.for_seconds == rule.for_seconds;
+        let before = self.rules().into_iter().find(|have| have.id == rule.id).ok_or_else(no_rule)?;
         let id = rule.id.clone();
-        *slot = Rule { name: clean(rule.name.as_deref()), ..rule };
-        if !asks_the_same {
-            self.alerts.active.retain(|active| active.rule != id);
+        let rule = Rule { name: clean(rule.name.as_deref()), ..rule };
+        let asks_the_same = before.metric == rule.metric && before.filters == rule.filters && before.when == rule.when && before.for_seconds == rule.for_seconds;
+        let scope = rule.scope.clone();
+        match rules::shipped(&id) {
+            Some(shipped) => {
+                self.changed.retain(|have| have.id != id);
+                // on or off is kept apart, so that a change does not turn a rule on
+                let rule = Rule { enabled: true, ..rule };
+                if rule != shipped {
+                    self.changed.push(rule);
+                }
+            }
+            None => {
+                for have in self.custom_rules.iter_mut().filter(|have| have.id == id) {
+                    *have = rule.clone();
+                }
+            }
         }
+        self.alerts.active.retain(|active| active.rule != id || (asks_the_same && scope.holds(&active.key.name, &active.key)));
         Ok(())
+    }
+
+    /// Whether a rule that ships with the app was changed.
+    #[must_use]
+    pub fn is_changed(&self, id: &str) -> bool {
+        self.changed.iter().any(|have| have.id == id)
+    }
+
+    /// Puts a rule that ships with the app back to how it ships.
+    ///
+    /// # Errors
+    ///
+    /// No such rule ships with the app.
+    pub fn reset_rule(&mut self, id: &str) -> Outcome<()> {
+        self.change_rule(rules::shipped(id).ok_or_else(no_rule)?)
     }
 
     /// Removes an own rule, with its alerts and silences. The history keeps what it did.
@@ -222,11 +250,14 @@ impl Monitor {
         }
         self.custom_rules.retain(|have| have.id != id);
         self.alerts.active.retain(|active| active.rule != id);
-        self.alerts.silences.retain(|silence| silence.rule.as_deref() != Some(id));
+        self.alerts.quiet.retain(|silence| match &silence.covers {
+            Covers::Alerts(alerts) => alerts.iter().any(|alert| alert.rule != id),
+            Covers::Server(_) | Covers::Check(_) => true,
+        });
         Ok(())
     }
 
-    /// A copy of a rule under a name of its own, also of one that ships with the app: the way to change that one's limit.
+    /// A copy of a rule under a name of its own, also of one that ships with the app.
     ///
     /// # Errors
     ///
@@ -283,27 +314,42 @@ pub fn keep_choices(tier: usize) -> Vec<u64> {
 #[must_use]
 pub fn draft(metric: &str, name: &str) -> Option<Rule> {
     let metric = info(metric)?;
-    let (op, value, window) = match (metric.kind, metric.unit) {
-        (Kind::State, _) => (Op::Ge, 2.0, 0),
-        (Kind::Counter, _) => (Op::RisesBy, 100.0, 3600),
-        (Kind::Gauge, Unit::Percent) => (Op::Gt, 80.0, 0),
-        (Kind::Gauge, Unit::Days) => (Op::Lt, 14.0, 0),
-        (Kind::Gauge, _) => (Op::Gt, 100.0, 0),
-    };
     Some(Rule {
         id: String::new(),
         name: Some(name.to_string()),
         metric: metric.name.to_string(),
         filters: Vec::new(),
-        op,
-        value: Num::of(value),
-        window,
+        when: first_condition(metric.name, metric.kind, metric.unit),
         for_seconds: 600,
-        severity: crate::metrics::alerts::Severity::Look,
+        scope: Scope::All,
+        severity: Severity::Warning,
+        tell: Tell::Device,
         fix: None,
         group: None,
         enabled: true,
     })
+}
+
+/// The condition a new rule about a metric starts with.
+fn first_condition(name: &str, kind: Kind, unit: Unit) -> Condition {
+    match (kind, unit) {
+        (Kind::State, _) => Condition::Fault(faults_of(name).last().copied().unwrap_or(Fault::Any)),
+        (Kind::Counter, Unit::Bytes) => Condition::Rises { by: Num::of(1_073_741_824.0), within: 3600 },
+        (Kind::Counter, _) => Condition::Rises { by: Num::of(100.0), within: 3600 },
+        (Kind::Gauge, Unit::Percent) => Condition::Over(Num::of(80.0)),
+        (Kind::Gauge, Unit::Days) => Condition::Under(Num::of(14.0)),
+        (Kind::Gauge, Unit::Seconds) => Condition::Over(Num::of(3600.0)),
+        (Kind::Gauge, Unit::Bytes | Unit::BytesPerSecond) => Condition::Over(Num::of(1_073_741_824.0)),
+        (Kind::Gauge, Unit::Milliseconds) => Condition::Over(Num::of(1000.0)),
+        (Kind::Gauge, Unit::None | Unit::Count | Unit::Ratio) => Condition::Over(Num::of(10.0)),
+    }
+}
+
+/// The metrics a rule can be made about, those of `subject`. The worst record of a domain is not among them: a rule is about the records one by
+/// one (`mail.dns.drift`), so that the line can name the one that is wrong.
+#[must_use]
+pub fn metrics_of(subject: Subject) -> Vec<&'static str> {
+    azlin_metrics::model::CATALOG.iter().map(|metric| metric.name).filter(|name| Subject::of(name) == subject && *name != "domain.records.drift").collect()
 }
 
 #[cfg(test)]

@@ -297,7 +297,7 @@ fn a_run_is_refused_before_any_connection_when_something_is_missing() {
 fn a_member_may_look_but_not_change_save_run_or_remove() {
     let (mut ws, ssh) = window();
     let _saved = save(&mut ws, KEY);
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "ben").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "ben")).map(|p| p.id.clone());
     assert!(!ws.may_change_drive());
     for press_this in [DriveAct::Save, DriveAct::Run, DriveAct::Remove] {
         ws.notice = None;

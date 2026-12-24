@@ -17,7 +17,7 @@
 //! [`Workspace::note_sites`]: the reports of each machine, the previews, the versions that came in from outside the window
 //! (a CI job deployed one), and, when every machine that answered says the same, what is live and what is rolling out.
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use crate::{
     admin_model::{Id, Workspace},
@@ -205,6 +205,8 @@ pub struct ProxySite {
     pub live: Option<u64>,
     /// The versions it keeps and does not serve.
     pub staged: Vec<u64>,
+    /// The versions before the live one that it keeps: the way back.
+    pub older: Vec<u64>,
     /// The version that gets a share of the visitors, and the percent.
     pub rollout: Option<(u64, u8)>,
     /// The previews in force: the version and the end (seconds since 1970).
@@ -490,10 +492,11 @@ impl SiteReport {
         found
     }
 
-    /// The highest version number any machine that answered holds.
+    /// The versions that the machines hold, of all that answered.
     #[must_use]
-    pub fn newest(&self) -> Option<u64> {
-        self.proxies.iter().filter(|p| p.reachable).flat_map(|p| p.live.into_iter().chain(p.staged.iter().copied()).chain(p.rollout.map(|(v, _)| v))).max()
+    pub fn held(&self) -> BTreeSet<u64> {
+        let of_one = |p: &ProxySite| -> Vec<u64> { p.older.iter().copied().chain(p.live).chain(p.staged.iter().copied()).chain(p.rollout.map(|(version, _)| version)).collect() };
+        self.proxies.iter().filter(|p| p.reachable).flat_map(of_one).collect()
     }
 }
 
@@ -529,7 +532,7 @@ impl Workspace {
         for id in ids {
             let Some(found) = self.found_on_machines(&id, reads, at, limits) else { continue };
             if let Some(page) = self.pages.get_mut(&id) {
-                changed |= adopt_versions(page, found.newest, today, limits);
+                changed |= adopt_versions(page, &found.held, today, limits);
                 changed |= follow_machines(page, &found.reports, today);
             }
             // the page is there: these cannot fail
@@ -565,28 +568,25 @@ impl Workspace {
             }
         }
         previews.truncate(limits.page_previews);
-        Some(Found { newest: mine.iter().filter_map(|s| s.newest()).max(), reports, previews })
+        Some(Found { held: mine.iter().flat_map(|s| s.held()).collect(), reports, previews })
     }
 }
 
 /// What the machines say about one page.
 struct Found {
-    newest: Option<u64>,
+    held: BTreeSet<u64>,
     reports: Vec<ProxyReport>,
     previews: Vec<Preview>,
 }
 
-/// Adds the versions up to `newest` that the page has not seen, waiting. Only the newest of them that the list holds are added, so
-/// that a number that makes no sense cannot make the list long. Whether anything was added.
-fn adopt_versions(page: &mut Page, newest: Option<u64>, today: u32, limits: &Limits) -> bool {
-    let Some(newest) = newest.map(|n| n.min(u64::from(u32::MAX) - 1)) else { return false };
+/// Adds the versions that the machines hold and the page has not seen, waiting: a number between them that no machine holds is a build that
+/// arrived nowhere. Only the newest of them that the list holds are added. Whether anything was added.
+fn adopt_versions(page: &mut Page, held: &BTreeSet<u64>, today: u32, limits: &Limits) -> bool {
     let known = page.versions.iter().filter_map(|v| version_number(&v.label)).max().unwrap_or(0).max(u64::from(page.next_version).saturating_sub(1));
-    if newest <= known {
-        return false;
-    }
-    let first = (known + 1).max((newest + 1).saturating_sub(u64::try_from(limits.page_versions).unwrap_or(u64::MAX)));
-    for number in first..=newest {
-        page.versions.push(PageVersion { label: version_label(number), day: today });
+    let new: BTreeSet<u64> = held.iter().map(|number| (*number).min(u64::from(u32::MAX) - 1)).filter(|number| *number > known).collect();
+    let Some(newest) = new.last().copied() else { return false };
+    for number in new.iter().skip(new.len().saturating_sub(limits.page_versions)) {
+        page.versions.push(PageVersion { label: version_label(*number), day: today });
     }
     page.next_version = u32::try_from(newest + 1).unwrap_or(u32::MAX);
     while page.versions.len() > limits.page_versions {

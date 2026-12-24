@@ -340,15 +340,16 @@ LANDSCAPE = ("landscape", 914, 411, "pixel8")
 TABLET = ("tablet", 834, 1112, "off")
 
 
-# The rail of the phone's form is 29 pt wide (the widget's RAIL_WIDTH_PHONE: the desktop's 18 px at the wireframe's proportion).
-RAIL_PHONE = 29
+# A phone's closed sidebar is a bar at the foot (the widget's BAR_HEIGHT), nothing stands beside the body.
+BAR = ".__azul-native-sidebar-bar"
+BAR_HEIGHT = 56
 
 
 def phone_register(size):
     kind, width, height, preset = size
     band = [op("assert_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=RAIL),
-            op("assert_layout", selector=RAIL, property="width", expected=RAIL_PHONE, tolerance=0.6),
-            op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=RAIL_PHONE, tolerance=1.0),
+            op("assert_layout", selector=BAR, property="height", expected=BAR_HEIGHT, tolerance=4.0),
+            op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=0, tolerance=1.0),
             op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-bottom")]
     return (start(width, height, preset) + first_start() + sample() + band + shot())
 
@@ -356,7 +357,7 @@ def phone_register(size):
 for size in (PIXEL8, IPHONE, SMALL):
     kind, width, height, preset = size
     add("erp_register_phone_%s_host" % kind, "azerp_the_register_on_a_phone_%s_host" % kind,
-        "AzERP with the phone's layout in a %d x %d window (%s): the tab row over the full width with its icon squares, the 29 pt rail below it, the table "
+        "AzERP with the phone's layout in a %d x %d window (%s): the tab row over the full width with its icon squares, the bar at the foot, the table "
         "(48 px rows, the first two columns and the last, no filter row) and the Preview as the bottom pane with the record at the row at the top edge. "
         "Picture: 1 the register." % (width, height, kind),
         phone_register(size), DESKTOPS)
@@ -369,8 +370,8 @@ add("erp_register_phone_landscape_host", "azerp_the_register_on_a_phone_on_its_s
        op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-right")] + shot(), DESKTOPS)
 
 add("erp_first_launch_phone_host", "azerp_first_launch_on_a_phone_host",
-    "AzERP with the phone's layout in a 411 x 914 window on a FIRST LAUNCH: the designed empty state fits the width (three buttons wrap), the rail stands "
-    "below the tab row, no Preview pane. Pictures: 1 the empty first launch, 2 after Load sample data: the register with the bottom pane.",
+    "AzERP with the phone's layout in a 411 x 914 window on a FIRST LAUNCH: the designed empty state fits the width (three buttons wrap), the bar stands "
+    "at the foot, no Preview pane. Pictures: 1 the empty first launch, 2 after Load sample data: the register with the bottom pane.",
     start(*PIXEL8[1:]) + first_start()
     + [op("assert_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=LOAD_SAMPLE), op("assert_not_exists", selector=PANE)]
     + shot() + sample() + [op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-bottom")] + shot(), DESKTOPS)
