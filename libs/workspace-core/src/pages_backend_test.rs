@@ -9,7 +9,7 @@ const HOST: &str = "www.example.org";
 const TODAY: u32 = 20_833;
 
 fn site(proxy: &str, live: Option<u64>, staged: &[u64], rollout: Option<(u64, u8)>, previews: &[(u64, u64)]) -> ProxySite {
-    ProxySite { proxy: proxy.to_string(), reachable: true, live, staged: staged.to_vec(), rollout, previews: previews.to_vec(), bytes: 1, changed: 2, pinned: false, paused: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, troubles: Vec::new() }
+    ProxySite { proxy: proxy.to_string(), reachable: true, live, staged: staged.to_vec(), older: Vec::new(), rollout, previews: previews.to_vec(), bytes: 1, changed: 2, pinned: false, paused: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, troubles: Vec::new() }
 }
 
 fn down(proxy: &str) -> ProxySite {
@@ -95,10 +95,12 @@ fn the_previews_of_a_site_are_one_for_each_version_the_longest_and_only_the_ones
 }
 
 #[test]
-fn the_newest_version_is_the_highest_any_machine_that_answered_holds() {
+fn the_versions_that_the_machines_hold_are_those_of_all_that_answered() {
     let report = SiteReport { host: HOST.to_string(), proxies: vec![site("a", Some(3), &[4], None, &[]), site("b", Some(3), &[], Some((6, 5)), &[]), down("c")] };
-    assert_eq!(report.newest(), Some(6));
-    assert_eq!(SiteReport { host: HOST.to_string(), proxies: vec![down("a")] }.newest(), None);
+    assert_eq!(report.held().into_iter().collect::<Vec<_>>(), [3, 4, 6]);
+    let back = ProxySite { older: vec![1, 2], ..site("a", Some(3), &[], None, &[]) };
+    assert_eq!(SiteReport { host: HOST.to_string(), proxies: vec![back] }.held().len(), 3);
+    assert!(SiteReport { host: HOST.to_string(), proxies: vec![down("a")] }.held().is_empty());
 }
 
 // ---- taking in what the machines said ----
@@ -135,6 +137,17 @@ fn versions_that_came_in_from_outside_are_added_and_wait() {
     let again = ws.pages.rev;
     ws.note_sites(&reads, 1_060, TODAY, &limits);
     assert_eq!(ws.pages.rev, again, "the same thing said twice changes nothing");
+}
+
+/// A build that no server took used its number up. A page that listed it offered it for "Roll back".
+#[test]
+fn a_number_that_no_machine_holds_is_no_version_of_the_page() {
+    let (mut ws, _, _, page) = setup();
+    let limits = Limits::default();
+    ws.note_sites(&[read("main", HOST, vec![site("proxy-1", Some(6), &[], None, &[]), site("proxy-2", Some(6), &[], None, &[])])], 1_000, TODAY, &limits);
+    let now = the(&ws, &page);
+    assert_eq!(now.versions.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(), ["v1", "v2", "v3", "v6"]);
+    assert_eq!((now.next_version, now.older_than_live().map(|v| v.label.as_str())), (7, Some("v3")));
 }
 
 #[test]
@@ -204,10 +217,11 @@ fn a_site_nobody_listed_is_named_and_a_network_that_is_not_there_has_no_listed_s
 }
 
 #[test]
-fn a_number_that_makes_no_sense_cannot_make_the_list_long() {
+fn many_versions_and_a_number_that_makes_no_sense_cannot_make_the_list_long() {
     let (mut ws, _, _, page) = setup();
     let limits = Limits { page_versions: 5, ..Limits::default() };
-    let reads = [read("main", HOST, vec![site("proxy-1", Some(3), &[1_000_000], None, &[]), site("proxy-2", Some(3), &[1_000_000], None, &[])])];
+    let many = [11, 12, 13, 14, 15, 16, 1_000_000];
+    let reads = [read("main", HOST, vec![site("proxy-1", Some(3), &many, None, &[]), site("proxy-2", Some(3), &many, None, &[])])];
     ws.note_sites(&reads, 1_000, TODAY, &limits);
     let now = the(&ws, &page);
     assert_eq!(now.versions.len(), 5);

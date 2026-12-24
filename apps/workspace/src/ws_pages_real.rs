@@ -505,6 +505,7 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     };
     row.live = info.live.as_ref().map(|one| one.version);
     row.staged = info.staged.iter().take(MAX_VERSIONS).map(|one| one.version).collect();
+    row.older = info.older.iter().take(MAX_VERSIONS).map(|one| one.version).collect();
     // a share of nobody is a version that waits, and a share of everybody is over once the server has that version live
     let runs = |(version, percent): &(u64, u8)| *percent > 0 && (*percent < 100 || row.live != Some(*version));
     row.rollout = info.rollout.as_ref().and_then(|rollout| Some((rollout.new_version?, rollout.percent))).filter(runs);

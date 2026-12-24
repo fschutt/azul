@@ -206,19 +206,19 @@ fn a_deploy_says_the_next_number_and_whether_the_version_waits() {
     let plans = ws.plan_page_deploy(&c, &page).expect("a plan");
     assert_eq!(plans.len(), 1);
     assert_eq!((plans[0].version, plans[0].staged), (4, false));
-    assert_eq!(plans[0].command(&DeploySource::Folder("/home/me/site".to_string())), "azproxy deploy /home/me/site --network main --site www.example.org --version 4");
-    assert_eq!(plans[0].command(&DeploySource::Folder("my site".to_string())), "azproxy deploy 'my site' --network main --site www.example.org --version 4");
+    assert_eq!(plans[0].command(&DeploySource::Folder("/home/me/site".to_string())), "azproxy deploy /home/me/site --network main --site www.example.org");
+    assert_eq!(plans[0].command(&DeploySource::Folder("my site".to_string())), "azproxy deploy 'my site' --network main --site www.example.org");
     assert_eq!(plans[0].command(&DeploySource::Sdt("Site.sdt".to_string())), "azproxy deploy Site.sdt --network main --site www.example.org");
     assert_eq!(DeploySource::Sdt("Site.sdt".to_string()).path(), "Site.sdt");
     let project = |output: &str| DeploySource::Project { folder: "blog".to_string(), framework: Framework::Astro, output: OutputFolder::typed(output) };
-    assert_eq!(plans[0].command(&project("my dist")), "azproxy deploy blog --network main --site www.example.org --framework astro --output 'my dist' --version 4");
-    assert_eq!(plans[0].command(&project("")), "azproxy deploy blog --network main --site www.example.org --framework astro --version 4");
+    assert_eq!(plans[0].command(&project("my dist")), "azproxy deploy blog --network main --site www.example.org --framework astro --output 'my dist'");
+    assert_eq!(plans[0].command(&project("")), "azproxy deploy blog --network main --site www.example.org --framework astro");
     assert_eq!(project("").path(), "blog");
     ws.note_page_mode(&page, true).expect("staged");
     let waits = ws.plan_page_deploy(&c, &page).expect("a plan").remove(0);
     assert!(waits.staged, "a page that holds versions back");
     // without a share azproxy gives a new version to everybody, also on a site that holds versions back
-    assert_eq!(waits.command(&DeploySource::Folder("site".to_string())), "azproxy deploy site --network main --site www.example.org --percent 0 --version 4");
+    assert_eq!(waits.command(&DeploySource::Folder("site".to_string())), "azproxy deploy site --network main --site www.example.org --percent 0");
     assert_eq!(waits.command(&DeploySource::Sdt("Site.sdt".to_string())), "azproxy deploy Site.sdt --network main --site www.example.org --percent 0");
 }
 
@@ -702,11 +702,11 @@ fn the_arguments_of_a_call_are_the_words_of_the_line_unquoted() {
     let mut deploy = DeployPlan { site, version: 4, staged: false, smaller: None };
     // a folder with a space is one argument, and quoted only in the line
     let folder = DeploySource::Folder("/home/anna/my site".to_string());
-    assert_eq!(deploy.args(&folder), ["deploy", "/home/anna/my site", "--network", "main", "--site", HOST, "--version", "4"]);
+    assert_eq!(deploy.args(&folder), ["deploy", "/home/anna/my site", "--network", "main", "--site", HOST]);
     assert!(deploy.command(&folder).contains("'/home/anna/my site'"));
     for (on, words) in [(&Smaller::ALL[..], "all"), (&[], "none"), (&[Smaller::Texts, Smaller::Copies], "texts,copies")] {
         deploy.smaller = Some(on.to_vec());
-        assert!(deploy.command(&folder).ends_with(&format!(" --version 4 --optimize {words}")), "{}", deploy.command(&folder));
+        assert!(deploy.command(&folder).ends_with(&format!(" --optimize {words}")), "{}", deploy.command(&folder));
         assert!(!deploy.command(&DeploySource::Sdt("a.sdt".to_string())).contains("--optimize"), "a file is made already");
     }
 }

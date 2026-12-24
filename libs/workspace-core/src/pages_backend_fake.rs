@@ -239,6 +239,7 @@ fn proxy_site(proxy: &str, health: Health, site: Option<&SiteState>, now: u64) -
         reachable: true,
         live: site.live,
         staged: site.versions.iter().copied().filter(|v| site.live.is_none_or(|live| *v > live)).collect(),
+        older: site.versions.iter().copied().filter(|v| site.live.is_some_and(|live| *v < live)).collect(),
         rollout: site.rollout,
         previews: site.previews.iter().copied().filter(|(_, until)| *until > now).collect(),
         bytes: site.bytes,

@@ -433,7 +433,8 @@ impl Smaller {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeployPlan {
     pub site: SitePlan,
-    /// The number the new version gets when a folder is packed (the page's next number). A `.sdt` brings its own.
+    /// The number the page expects next. azproxy counts by itself when it packs a folder: a build that reached no server used its number up, and
+    /// the next try gets another one. A `.sdt` brings its own.
     pub version: u64,
     /// The new version waits on the machines until a rollout gives it to the visitors: the page holds new versions back,
     /// or a rollout is running. The first version of a page never waits: there is none that the visitors could keep.
@@ -459,20 +460,16 @@ impl DeployPlan {
         let line = Line::new("azproxy").word("deploy").arg(source.path()).flag("--network", &self.site.network).flag("--site", &self.site.host);
         let line = if self.staged { line.flag("--percent", "0") } else { line };
         match source {
-            DeploySource::Folder(_) => {
-                let line = line.number("--version", self.version);
-                match &self.smaller {
-                    Some(on) => line.flag("--optimize", &Smaller::list(on)),
-                    None => line,
-                }
-            }
+            DeploySource::Folder(_) => match &self.smaller {
+                Some(on) => line.flag("--optimize", &Smaller::list(on)),
+                None => line,
+            },
             DeploySource::Project { framework, output, .. } => {
                 let line = line.flag("--framework", framework.id());
-                let line = match output {
+                match output {
                     OutputFolder::Named(output) => line.flag("--output", output),
                     OutputFolder::NotSaid => line,
-                };
-                line.number("--version", self.version)
+                }
             }
             DeploySource::Sdt(_) => line,
         }
