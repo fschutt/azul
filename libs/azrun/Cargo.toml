@@ -36,13 +36,13 @@ sandbox = ["runner", "dep:wasmer", "dep:wasmer-types", "dep:wasmer-package", "de
 # The fork of Wasmer, at the commit of the engine file of the release (libs/azci-tools/install/SERVER-FILES.md, licences/engine-commit): both
 # change together. Only the server functions run on this one; an app runs under the file. azci's `embedded` (libs/azci/Cargo.toml) names its own.
 [target.'cfg(target_os = "linux")'.dependencies]
-wasmer = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, features = ["sys", "cranelift"], optional = true }
-wasmer-types = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, optional = true }
-wasmer-package = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, optional = true }
-wasmer-wasix = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, features = ["sys-minimal", "sys-poll", "time", "host-fs", "host-threads"], optional = true }
-virtual-net = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, optional = true }
-virtual-fs = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, features = ["host-fs"], optional = true }
-virtual-mio = { git = "https://github.com/fschutt/wasmer", rev = "9d531bd7d54f88517454069e5815b1ea6a72d3a6", default-features = false, features = ["sys"], optional = true }
+wasmer = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, features = ["sys", "cranelift"], optional = true }
+wasmer-types = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, optional = true }
+wasmer-package = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, optional = true }
+wasmer-wasix = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, features = ["sys-minimal", "sys-poll", "time", "host-fs", "host-threads"], optional = true }
+virtual-net = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, optional = true }
+virtual-fs = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, features = ["host-fs"], optional = true }
+virtual-mio = { git = "https://github.com/fschutt/wasmer", rev = "c35211ce4d48ea29704891ce553b13051fbcaf84", default-features = false, features = ["sys"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "io-util", "time", "macros", "fs"], optional = true }
 async-trait = { version = "0.1", optional = true }
 webc = { version = "12", default-features = false, optional = true }
