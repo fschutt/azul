@@ -1,4 +1,4 @@
-//! The outside world of "Get server": the list of the servers that an earlier version ordered, and, in a sample run, the simulators of
+//! The outside world of "Add server": the list of the servers that an earlier version ordered, and, in a sample run, the simulators of
 //! the companies they are at. The key store is the one of the services of the window (`Services::keyring`).
 //!
 //! A run for users has the list in the folder of the workspace. A `--sample` run and the scenes have one in memory and the web of the

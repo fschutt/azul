@@ -2100,7 +2100,7 @@ azworkspace-vm-token-shape = Invalid token format: no spaces allowed, maximum { 
 azworkspace-vm-unreachable = { $provider } cannot be reached. Check your connection.
 azworkspace-vm-url-refused = The address of { $provider } is not allowed. Only https is.
 
-# Port 25 facts of the providers, the ticket text, the lights and the provider list of "Get a server"
+# Port 25 facts of the providers, the ticket text, the lights and the provider list of "Add server"
 azworkspace-vm-ask-account-age = A month of service first.
 azworkspace-vm-ask-domains = The domain names the mail is sent from.
 azworkspace-vm-ask-identity = A proof of who you are.
@@ -2662,7 +2662,7 @@ azworkspace-port25-send-err-rate = { $provider } asks you to wait. Try again in 
 azworkspace-port25-send-err-maybe = { $provider } had a problem on its side (status { $status }). The ticket may have arrived. Look at your tickets at { $provider } before you send it again.
 azworkspace-port25-send-err-other = { $provider } did not take the ticket (status { $status }): { $message }
 
-## Get a server: the providers, the steps on their pages, the address, the check (ws_vm_page.rs)
+## Add server: the providers, the steps on their pages, the address, the check (ws_vm_page.rs)
 
 azworkspace-server-rent-button = Rent server
 azworkspace-vmp-step-vendor-label = Provider

@@ -1,4 +1,4 @@
-//! The scenes of "Get server": the list of the vendors, the page with what to choose there and the key to paste, the address, the code
+//! The scenes of "Add server": the list of the vendors, the page with what to choose there and the key to paste, the address, the code
 //! of the server to compare, the end, the servers that an earlier version ordered, and the sheets.
 //!
 //! **No scene reaches a real provider and none opens a browser.** The window of a scene has the simulators of the testbeds at the host
@@ -94,7 +94,7 @@ const fn sort_name(sort: Sort) -> &'static str {
     }
 }
 
-/// The keys "Get server" adds to the state op.
+/// The keys "Add server" adds to the state op.
 pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     let vm = &ws.vm;
     let keys = serde_json::json!({
@@ -111,7 +111,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     }
 }
 
-/// The window on the sample workspace, on the flow "Get server", for a server that is for `role`.
+/// The window on the sample workspace, on the flow "Add server", for a server that is for `role`.
 /// The scene has a folder of its own, and no key is left in it from an earlier look.
 pub(crate) fn start(ws: &mut Ws, name: &str, role: Role) {
     reset(ws, admin_model::sample());
@@ -236,7 +236,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.flows = Flows::default();
             press(ws, Act::Vm(VmAct::AskEnd(seq)));
         }
-        other => return Err(format!("no scene named {other} in Get server")),
+        other => return Err(format!("no scene named {other} in Add server")),
     }
     Ok(())
 }

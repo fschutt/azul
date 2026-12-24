@@ -1,4 +1,4 @@
-//! The work of "Get server" that waits for the disk, the key store or a provider: the key of the next server, the servers an earlier
+//! The work of "Add server" that waits for the disk, the key store or a provider: the key of the next server, the servers an earlier
 //! version ordered, and deleting one of them. Each job runs on a worker thread and ends with one [`Answer`].
 //!
 //! **Nothing here starts a bill.** A person orders on the page of the vendor. The only call to a provider is the delete

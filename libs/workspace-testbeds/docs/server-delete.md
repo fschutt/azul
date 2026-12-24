@@ -28,7 +28,7 @@ All read on 2026-12-09.
 ## Tests that use it
 
 - `vm_sim_test.rs`: the delete of the app at each provider.
-- The tests and scenes of "Get a server" in `apps/workspace`.
+- The tests and scenes of "Add server" in `apps/workspace`.
 
 ## What it does not prove
 

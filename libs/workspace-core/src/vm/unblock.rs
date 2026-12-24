@@ -4,7 +4,7 @@
 //!
 //! Three things use the rows:
 //!
-//! - the list of "Get a server" ([`super::lights`]): an "inbound" and an "outbound" light per vendor
+//! - the list of "Add server" ([`super::lights`]): an "inbound" and an "outbound" light per vendor
 //!   and per role of the server;
 //! - the Email section: how to get port 25 opened, the page to open, what the provider asks for,
 //!   and a ticket text that is ready to send ([`ticket`]);
@@ -660,7 +660,7 @@ pub struct Card {
 }
 
 impl Unblock {
-    /// The facts about port 25 as words, for "Get a server" and the Email section.
+    /// The facts about port 25 as words, for "Add server" and the Email section.
     #[must_use]
     pub fn card(&self) -> Card {
         Card {

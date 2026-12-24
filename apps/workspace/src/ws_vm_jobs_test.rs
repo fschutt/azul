@@ -1,4 +1,4 @@
-//! The jobs of "Get server": the note about the key, the tokens that nothing needs, and the delete of a server that an earlier version
+//! The jobs of "Add server": the note about the key, the tokens that nothing needs, and the delete of a server that an earlier version
 //! ordered. No test reaches a real provider.
 
 use azul_storage::{keyring::KeyringError, testing::TempDir, transport::Method};

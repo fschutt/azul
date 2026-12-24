@@ -1,4 +1,4 @@
-//! The sheets of "Get server": what the (?) of a light says, and the end of a server that an earlier version ordered. One content for both
+//! The sheets of "Add server": what the (?) of a light says, and the end of a server that an earlier version ordered. One content for both
 //! forms: a phone draws it as a bottom sheet, a desktop as a dialog (the frame puts it where the form wants it).
 
 use azul::prelude::*;

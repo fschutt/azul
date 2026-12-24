@@ -1,4 +1,4 @@
-//! The flow "Get server" from its buttons: what opens in the browser, what goes into the list and when, what stays when a person goes
+//! The flow "Add server" from its buttons: what opens in the browser, what goes into the list and when, what stays when a person goes
 //! back, leaves or signs in again. No test reaches a real provider or opens a browser.
 
 use std::path::PathBuf;

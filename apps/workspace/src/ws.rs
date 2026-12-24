@@ -53,7 +53,7 @@ pub(crate) struct Services {
     pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     /// `None`: the real name servers. `Some(n)`: the sample DNS holds the first `n` lines asked.
     pub(crate) sample_dns: Option<usize>,
-    /// What "Get a server" touches besides the web: the journal of the orders and the clock (and the simulators of a sample run).
+    /// What "Add server" touches besides the web: the list of the servers that an earlier version ordered (and the simulators of a sample run).
     pub(crate) vm: crate::ws_vm_fakes::VmServices,
     /// What "Get a domain" touches besides the web: the journals of the purchases and the clock (and the simulators of a sample run).
     pub(crate) buy: crate::ws_buy_fakes::BuyServices,
@@ -341,7 +341,7 @@ pub(crate) enum Field {
     Pages(crate::ws_pages::PageField),
     /// A text of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailField),
-    /// A text of "Get server".
+    /// A text of "Add server".
     Vm(crate::ws_vm_picker::VmField),
     /// The name of the server that is to be ended, typed again.
     VmEndName,
@@ -648,7 +648,7 @@ pub(crate) enum Sheet {
     Pages(crate::ws_pages::PageSheet),
     /// A sheet of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailSheet),
-    /// What the (?) of a light says, or the confirmation of an order ("Get a server").
+    /// What the (?) of a light says, or the end of a server that an earlier version ordered.
     Vm(crate::ws_vm_picker::VmSheet),
     /// The form of the copy to the drive, or the question before its inputs are forgotten.
     Drive(crate::ws_drive::DriveSheet),
@@ -857,7 +857,7 @@ pub(crate) struct Ws {
     pub(crate) runners_ui: crate::ws_runners::RunnersUi,
     /// What the Pages section has open and what its form holds.
     pub(crate) pages_ui: crate::ws_pages::PagesUi,
-    /// What "Get a server" holds: the offers read, the order, the key made for the server.
+    /// What "Add server" holds: the step, the key made for the server, the servers that an earlier version ordered.
     pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// What the copy to the drive knows beyond the workspace file.
     pub(crate) drive_ui: crate::ws_drive::DriveUi,

@@ -1,4 +1,4 @@
-//! The pages of "Get server": the vendors with what a small server costs there, what to choose at the vendor with the key to paste, the
+//! The pages of "Add server": the vendors with what a small server costs there, what to choose at the vendor with the key to paste, the
 //! address, and the check of the code. The frame with the steps and the buttons at the bottom is `ws_flow`; on a phone the same pages are
 //! a column. The servers that an earlier version ordered and that are in no list any more stand on the page of the servers.
 //!

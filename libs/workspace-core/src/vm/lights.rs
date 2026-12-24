@@ -24,8 +24,9 @@ use super::unblock::{Channel, Reach, Sourced, UnblockWay, Unblock};
 use crate::words::Words;
 
 /// What the server is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Role {
+    #[default]
     Mail,
     Pages,
     Runner,

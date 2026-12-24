@@ -1,4 +1,4 @@
-//! The list of "Get a server": one line for each vendor of [`super::vendors`], with its two lights
+//! The list of "Add server": one line for each vendor of [`super::vendors`], with its two lights
 //! for the role of the server, in the order the person chose ([`Sort`]). The app prefers no vendor:
 //! the order is on the page, and the same input always gives the same list.
 //!

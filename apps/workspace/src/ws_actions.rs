@@ -92,7 +92,7 @@ pub(crate) enum Act {
     /// "I added them": the sheet of the provider's page closes and the lines are read.
     ConnectDone(String),
     // ---- servers ----
-    /// Shows the way to a server ("Get server").
+    /// Shows the way to a server ("Add server").
     AddServerSheet,
     /// The first setup: the server is added and its key is read.
     SubmitServer,
@@ -142,7 +142,7 @@ pub(crate) enum Act {
     Drive(crate::ws_drive::DriveAct),
     /// A button of the groups file: the card of the Groups tab and the sheet of an import.
     GroupsFile(crate::ws_groups_file::FileAct),
-    /// A button of "Get a server".
+    /// A button of "Add server".
     Vm(crate::ws_vm_picker::VmAct),
     /// A button of the upgrade of the mail server.
     Upgrade(crate::ws_upgrade::UpAct),

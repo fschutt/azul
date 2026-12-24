@@ -19,7 +19,7 @@ Accounts use a signing key pair whose private half remains in the device keyring
 Sidebar navigation lists ten sections in order:
 
 - Overview: Overview, Graphs, Alerts.
-- Servers: Servers, Versions, Keys, Activity, Get a server, Graphs.
+- Servers: Servers, Versions, Keys, Activity, Graphs.
 - Domains: Domains, Names, Graphs.
 - Mail: Mailboxes, Set up, Health, Sync, Sending, Reputation, Graphs.
 - People: People, Groups, Permissions.
@@ -35,25 +35,20 @@ Sheets that wrap CLI operations include a **The same in a terminal** panel showi
 
 ## Servers
 
-Add an existing host under **Servers**:
+**Add server** has four steps. **Cancel** and **Back** are at the bottom of each one, and the flow keeps its place when you leave it.
 
-1. Enter Name, **Its address**, **User name** (default `root`), and Port (default `22`), then click **Connect**.
-2. Select **Make a key for me** or **Use my own key**.
-3. On **Is this your server?**, match the host-key fingerprint against your hosting provider's record and click **Yes, it is mine** (or **No, stop** to abort).
-4. Assign server roles: Mail, Web pages, or Runner.
+1. **Provider**: press **Connect server** for a server you have, or compare the providers below it. Each one shows its price per month, its size, its countries and two lights for inbound and outbound connections. **Open Hetzner** (or the name of the provider) opens the page where you create a server there. You order and pay on that page with your own account.
+2. **Server**: the numbered steps for that page and the public key with **Copy key**. AzWorkspace creates the key by itself and keeps its private half in the keychain. For a server you have, **Use my own key** takes a key of yours.
+3. **Address**: paste the address. User name (`root`) and port (`22`) are under **Advanced**. When the provider sends a root password, AzWorkspace asks for it once and adds the key.
+4. **Check**: compare the fingerprint with the one at your provider and press **Yes, this is my server** (or **No, stop**). AzWorkspace looks at the server and shows one line for each check.
+
+Only administrators of the workspace can add servers.
 
 The **Programs** sheet installs or updates `azproxy` (Web pages) and `azci` (Runner). Click **Install**, **Update**, or **Install both**; AzWorkspace connects over SSH, uploads the binary, configures its systemd service, and verifies health after host-key confirmation. Equivalent CLI: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`.
 
 Networks group Pages VMs serving identical sites. Click **New network**, **Add a server**, or **Take it out** (equivalent CLI: `azproxy network create NAME`). AzWorkspace signs the network member list and distributes it to every server in the network.
 
-**Get a server** provisions new machines:
-
-- Select a server role and provider; each provider notes inbound/outbound mail support.
-- **Order in Azlin** integrates directly with DigitalOcean, Hetzner, Linode, or Vultr APIs: paste an API token, click **Check and keep**, browse **See offers** (with **Hide what is out of stock**, **Europe only**, and **Cheapest first** filters), click **Choose**, then **Confirm the order**. Progress tracks under **Orders**.
-- **Order on its page** provides a five-step guided workflow for manual provider checkout: pick a region, **Copy the key**, **Open the order page**, paste the IP and click **Add the server**, or **Watch the stock**.
-- **To compare only** displays pricing across offers without ordering.
-
-Only workspace administrators can place orders. Orders submit once, subject to default safety caps (`25` per server, `50` total), then resume at server setup above.
+**Delete server** ends a server that an earlier version of AzWorkspace ordered: type its name, and AzWorkspace deletes it at the provider with the saved token. Without a token, open the provider, delete the server there and press **Confirm deletion**.
 
 ## SSH keys
 

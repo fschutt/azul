@@ -1,4 +1,4 @@
-//! What stands on the pages of "Get server", on a desktop and on a phone. The ids are the ones of the scenes.
+//! What stands on the pages of "Add server", on a desktop and on a phone. The ids are the ones of the scenes.
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ fn app() -> RefAny {
     RefAny::new(())
 }
 
-/// A window on "Get server" (the scene's own folder, named by the test).
+/// A window on "Add server" (the scene's own folder, named by the test).
 fn manager(name: &str, role: Role) -> Manager {
     let (config, _) = AzlinConfig::parse("{}");
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);

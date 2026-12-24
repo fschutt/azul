@@ -1,4 +1,4 @@
-//! The vendors "Get a server" leads to: what a small server costs there, where it can stand, the
+//! The vendors "Add server" leads to: what a small server costs there, where it can stand, the
 //! page on which a person makes one, and the steps on that page. A person orders on the page of the
 //! vendor, with an account and a payment of their own. The app opens the page and nothing more: it
 //! sends no order, asks for no access to the account and gets nothing for it.

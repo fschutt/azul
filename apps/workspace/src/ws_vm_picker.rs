@@ -1,4 +1,4 @@
-//! "Get server": the way to a server of one's own, for the whole app. The person orders one on the page of a vendor, or has one already.
+//! "Add server": the way to a server of one's own, for the whole app. The person orders one on the page of a vendor, or has one already.
 //! This file is the state of the flow and what its buttons do; the pages are `ws_vm_page`, the sheets are `ws_vm_sheets`, the work that
 //! waits is `ws_vm_jobs`, and the vendors are the core crate's (`azworkspace_core::vm`).
 //!
@@ -160,7 +160,7 @@ pub(crate) enum VmSheet {
     End { seq: u64 },
 }
 
-/// What the buttons of "Get server" do.
+/// What the buttons of "Add server" do.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VmAct {
     /// The servers of an earlier version and the key that waits are read (the timer, once a run).
@@ -397,7 +397,7 @@ pub(crate) fn resumed(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// What the buttons of "Get server" do.
+/// What the buttons of "Add server" do.
 pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
     match act {
         VmAct::Load => {
@@ -719,12 +719,13 @@ fn say_swept(ws: &mut Ws, sweep: Sweep) {
         }
         Sweep::ListUnreadable => stays = Some(Words::new("azworkspace-vmp-tokens-kept")),
     }
-    if let Some(words) = stays {
-        ws.notice = Some(words);
-    }
     if !removed.is_empty() {
         let words = Words::new("azworkspace-vmp-token-removed").arg("providers", removed.join(", "));
         ws.log(azul_appkit::update::unix_now(), words.clone());
+        ws.notice = Some(words);
+    }
+    // a token that is still there is the line that needs the person
+    if let Some(words) = stays {
         ws.notice = Some(words);
     }
 }

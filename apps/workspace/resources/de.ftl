@@ -2021,7 +2021,7 @@ azworkspace-vm-token-shape = Ungültiges Token: Keine Leerzeichen erlaubt, höch
 azworkspace-vm-unreachable = { $provider } ist nicht erreichbar. Die Verbindung prüfen.
 azworkspace-vm-url-refused = Die Adresse von { $provider } ist nicht erlaubt. Erlaubt ist nur https.
 
-# Port 25 facts of the providers, the ticket text, the lights and the provider list of "Get a server"
+# Port 25 facts of the providers, the ticket text, the lights and the provider list of "Add server"
 azworkspace-vm-ask-account-age = Zuerst ein Monat Laufzeit.
 azworkspace-vm-ask-domains = Die Domainnamen, von denen die Mail gesendet wird.
 azworkspace-vm-ask-identity = Ein Identitätsnachweis.
@@ -2583,7 +2583,7 @@ azworkspace-port25-send-err-rate = { $provider } bittet zu warten. In { $seconds
 azworkspace-port25-send-err-maybe = { $provider } hatte ein Problem auf seiner Seite (Status { $status }). Das Ticket kann angekommen sein. Vor dem erneuten Senden bei { $provider } in den Tickets nachsehen.
 azworkspace-port25-send-err-other = { $provider } hat das Ticket nicht angenommen (Status { $status }): { $message }
 
-## Get a server: the providers, the steps on their pages, the address, the check (ws_vm_page.rs)
+## Add server: the providers, the steps on their pages, the address, the check (ws_vm_page.rs)
 
 azworkspace-server-rent-button = Server mieten
 azworkspace-vmp-step-vendor-label = Anbieter

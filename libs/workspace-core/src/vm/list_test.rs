@@ -1,4 +1,4 @@
-//! The list of "Get a server": every vendor is a line for each role, the person chooses the order, and what was measured counts more
+//! The list of "Add server": every vendor is a line for each role, the person chooses the order, and what was measured counts more
 //! than the word of a vendor.
 
 use super::*;

@@ -130,7 +130,7 @@ pub(crate) enum WsJob {
     Drive(Box<crate::ws_drive::Job>),
     /// The signing and writing of the groups file, or the reading of it.
     GroupsFile(Box<crate::ws_groups_file::Job>),
-    /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
+    /// Work of "Add server": the key for the next one, the tokens that an earlier version left, the delete of a server it ordered.
     Vm(Box<crate::ws_vm_jobs::Job>),
     /// Work of the upgrade of the mail server: the look at the server, the steps.
     Upgrade(Box<crate::ws_upgrade::Job>),
@@ -304,7 +304,7 @@ pub(crate) enum WsResult {
     Drive(Box<crate::ws_drive::Answer>),
     /// What the groups file work wrote or read.
     GroupsFile(Box<crate::ws_groups_file::Answer>),
-    /// What the work of "Get a server" found.
+    /// What the work of "Add server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
     /// What the work of the upgrade found, or a step of it that began or ended.
     Upgrade(Box<crate::ws_upgrade::Answer>),
