@@ -12,7 +12,7 @@ use windows::{
         Security::{
             AllocateLocallyUniqueId,
             Authentication::Identity::{
-                Interactive, LsaConnectUntrusted, LsaDeregisterLogonProcess, LsaFreeReturnBuffer, LsaLogonUser, LsaNtStatusToWinError, LSA_STRING,
+                LsaConnectUntrusted, LsaDeregisterLogonProcess, LsaFreeReturnBuffer, LsaLogonUser, LsaNtStatusToWinError, LSA_STRING, SECURITY_LOGON_TYPE,
             },
             Credentials::{CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW, CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW, CRED_PACK_PROTECTED_CREDENTIALS},
             EqualSid, GetTokenInformation, TokenUser, QUOTA_LIMITS, TOKEN_QUERY, TOKEN_SOURCE, TOKEN_USER,
@@ -26,6 +26,9 @@ use windows::{
 
 /// How many wrong passwords one question takes.
 const MOST_TRIES: usize = 3;
+
+/// A sign-in of somebody who sits at the computer (`Interactive`).
+const AT_THE_COMPUTER: SECURITY_LOGON_TYPE = SECURITY_LOGON_TYPE(2);
 
 /// The buffer that the dialog gives: it is zeroed before it goes.
 struct Typed {
@@ -127,7 +130,7 @@ fn check(typed: &Typed) -> Checked {
         let (mut profile, mut profile_len) = (core::ptr::null_mut(), 0);
         let (mut session, mut token, mut quotas, mut detail) = (LUID::default(), HANDLE::default(), QUOTA_LIMITS::default(), 0);
         let status: NTSTATUS = LsaLogonUser(
-            lsa, &origin, Interactive, typed.package, typed.data, typed.len, None, &source, &mut profile, &mut profile_len, &mut session, &mut token, &mut quotas, &mut detail,
+            lsa, &origin, AT_THE_COMPUTER, typed.package, typed.data, typed.len, None, &source, &mut profile, &mut profile_len, &mut session, &mut token, &mut quotas, &mut detail,
         );
         let _ = LsaDeregisterLogonProcess(lsa); // drop: the handle goes with the process
         if status.is_err() {
