@@ -65,7 +65,7 @@ pub fn inside_scope(path: &str, scope: &str) -> bool {
 }
 
 /// Whether a file with this name is a key of SSH: `id_ed25519`, `id_rsa_old.txt`, `id_work`, `id_work.pub`. The texts of a program in Indonesian have
-/// such a name too (`id_ID.php`, `id_ID/`), and so has its code (`id_map.php`): what holds a key all the same is found by its content.
+/// such a name too (`id_ID.php`, `id_ID/`), and so has its code (`id_map.php`). The packager looks into the file as well.
 fn is_ssh_key(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("id_") else { return false };
     if ["rsa", "dsa", "ecdsa", "ed25519", "xmss"].iter().any(|kind| rest.starts_with(kind)) {
@@ -74,7 +74,6 @@ fn is_ssh_key(name: &str) -> bool {
     match rest.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).as_deref() {
         // Two capitals are a country.
         None => !(rest.len() == 2 && rest.bytes().all(|byte| byte.is_ascii_uppercase())),
-        // The search for keys in the content does not know the ones of PuTTY (`.ppk`).
         Some("pub" | "key" | "old" | "bak" | "ppk") => true,
         Some(_) => false,
     }
@@ -84,6 +83,7 @@ fn is_ssh_key(name: &str) -> bool {
 /// file whose name says it holds a secret. `None` for every other path.
 #[must_use]
 pub fn secret_name(path: &str) -> Option<&'static str> {
+    let mut key = None;
     for segment in path.split('/') {
         if segment == ".env" {
             return Some(".env");
@@ -91,14 +91,15 @@ pub fn secret_name(path: &str) -> Option<&'static str> {
         if segment.ends_with(".pem") {
             return Some("*.pem");
         }
-        if is_ssh_key(segment) {
-            return Some("id_*");
-        }
         if segment == ".git" {
             return Some(".git/");
         }
+        // The packager lets a file with this name in when it holds no key, so a `.env` in such a folder has to be called a `.env`.
+        if is_ssh_key(segment) {
+            key = Some("id_*");
+        }
     }
-    None
+    key
 }
 
 /// The `Content-Type` of a file by its extension. `text/*` carries `charset=utf-8`; `.wasm` is

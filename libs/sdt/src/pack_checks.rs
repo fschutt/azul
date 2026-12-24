@@ -538,17 +538,50 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     hay[from..].windows(needle.len()).position(|window| window == needle).map(|at| at + from)
 }
 
+/// The words that every private key has, but for the ones of PuTTY.
+const KEY_WORDS: &[u8] = b"PRIVATE KEY";
+const PUTTY_WORDS: &[u8] = b"PuTTY-User-Key-File-";
+
 /// The line on which a private key begins. The marker of one in a comment or in the code of a library is no key.
 fn private_key_line(bytes: &[u8]) -> Option<u32> {
-    find(bytes, b"PRIVATE KEY", 0)?;
+    // Such a file begins with these words. A library that writes them has them further down.
+    let text = bytes.trim_ascii_start();
+    if text.starts_with(PUTTY_WORDS) {
+        return u32::try_from(line_of(bytes, bytes.len() - text.len())).ok();
+    }
+    find(bytes, KEY_WORDS, 0)?;
     let found = azlin_keyfind::scan(bytes, &azlin_keyfind::Limits { max_hits: 1_024, ..azlin_keyfind::Limits::default() });
     // With more markers than that nobody looked at the rest.
     found.hits.iter().find(|hit| hit.has_body).or(found.hits.last().filter(|_| found.truncated)).map(|hit| hit.line)
 }
 
+/// Whether a file that has the name of an SSH key is none: it is text, without the words of a private key anywhere, and it does not begin as one
+/// that was written as base64, the form in which keys are given to a CI.
+fn is_no_key(bytes: &[u8]) -> bool {
+    let is_text = !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+    // "-----BEGI" and "PuTTY-Use"
+    let is_coded = [&b"LS0tLS1CRUdJ"[..], b"UHVUVFktVXNl"].iter().any(|begin| bytes.trim_ascii_start().starts_with(begin));
+    is_text && !is_coded && find(bytes, KEY_WORDS, 0).is_none() && find(bytes, PUTTY_WORDS, 0).is_none()
+}
+
 /// Whether a `.pem` holds certificates or public keys and nothing that is private.
 fn is_public_pem(bytes: &[u8]) -> bool {
     find(bytes, b"PRIVATE", 0).is_none() && [&b"-----BEGIN CERTIFICATE-----"[..], b"-----BEGIN PUBLIC KEY-----"].iter().any(|marker| find(bytes, marker, 0).is_some())
+}
+
+/// Why a file looks like a secret. Its name says how closely to look, and what it holds decides; `content` is `None` for a file that is too large to
+/// be read, which is judged by its name.
+pub(crate) fn why_suspect(path: &str, content: Option<&[u8]>) -> Option<Why> {
+    let name = secret_name(path);
+    let Some(bytes) = content else { return name.map(Why::Name) };
+    match name {
+        // The list of authorities that a library brings.
+        Some("*.pem") if is_public_pem(bytes) => None,
+        // The public half of a key, or a part of a program that has such a name.
+        Some("id_*") if is_no_key(bytes) => None,
+        Some(pattern) => Some(Why::Name(pattern)),
+        None => private_key_line(bytes).map(Why::Key),
+    }
 }
 
 /// The name of a key that `wp-config.php` sets to a text written in the file, and the line.
@@ -670,12 +703,16 @@ pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
     for file in ctx.files {
         let allowed = is_allowed(&file.path, ctx.allow);
         let shown = ctx.shown(&file.path);
-        let named = secret_name(&file.path).filter(|_| !allowed);
-        let mut suspect = |why| scan.suspects.push(Suspect { path: file.path.clone(), shown: shown.clone(), why });
-        if file.len > SCAN_BYTES {
-            if let Some(pattern) = named {
-                suspect(Why::Name(pattern));
+        let mut look = |content: Option<&[u8]>| {
+            if allowed {
+                return;
             }
+            if let Some(why) = why_suspect(&file.path, content) {
+                scan.suspects.push(Suspect { path: file.path.clone(), shown: shown.clone(), why });
+            }
+        };
+        if file.len > SCAN_BYTES {
+            look(None);
             if wasix {
                 let head = read_plain_prefix(&file.disk, Some(file.len), 4096)?;
                 if let Some(what) = native_program(&head) {
@@ -688,17 +725,7 @@ pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
             continue;
         }
         let bytes = read_plain_file(&file.disk, Some(file.len), SCAN_BYTES)?;
-        match named {
-            // The list of authorities that a library brings.
-            Some("*.pem") if is_public_pem(&bytes) => {}
-            Some(pattern) => suspect(Why::Name(pattern)),
-            None if !allowed => {
-                if let Some(line) = private_key_line(&bytes) {
-                    suspect(Why::Key(line));
-                }
-            }
-            None => {}
-        }
+        look(Some(&bytes));
         if file.path.rsplit('/').next() == Some("wp-config.php") && !allowed {
             if let Some((name, line)) = wp_literal(&bytes) {
                 return Err(refuse("sdt-pack-secret-content", format!("{shown} line {line}: {name} holds a value; read it from the environment instead: getenv('{name}')")));

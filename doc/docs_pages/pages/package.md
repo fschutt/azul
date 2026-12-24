@@ -208,7 +208,7 @@ An `.sdt` file from an earlier version of azproxy becomes the zip form with `azp
 
 ## Limits
 
-- A file that looks like a secret (`.env`, `*.pem`, `id_*`, `.git/`) is refused. Take it out of the folder, or name it with `--allow` or `package.allow`.
+- A file that looks like a secret (`.env`, `*.pem`, `.git/`, a private key under any name) is refused. Take it out of the folder, or name it with `--allow` or `package.allow`.
 - `azproxy.json` is at most 1 MiB.
 - Links in the folder are refused. `.DS_Store` is left out.
 - A `.sdt` file holds at most 100,000 files and 512 MiB by default. Raise a cap with `--limit`, up to the hard limits in [Limits](/pages/proxy/docs/limits).

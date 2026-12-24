@@ -22,6 +22,7 @@ use crate::{
     app::Network,
     error::{Result, SdtError},
     sdtfile::SdtFile,
+    pack_checks::{why_suspect, SCAN_BYTES},
     path::secret_name,
     sitemeta::{HeaderRule, Routes, SiteMeta, Source},
     sitemeta_run::{LimitRule, MountSource, Port, Program, Rate, Relay, Run, RunLimits, When},
@@ -306,9 +307,13 @@ pub fn shown(text: &str) -> String {
 /// whose bytes are not the ones that were signed.
 pub fn of<R: ReadAt + ?Sized>(file: &SdtFile, source: &R) -> Result<Asks> {
     let mut list = of_meta(&file.meta);
-    // the packager asks before it takes such a file; whoever made this one may have used another
-    let secret = file.index.entries.iter().filter(|entry| entry.part == Part::File && secret_name(&entry.path).is_some());
-    list.extend(secret.map(|entry| Ask::new(Group::Exposed, &["secret-file", &entry.path], None)));
+    // The packager asks before it takes such a file; whoever made this one may have used another.
+    for entry in file.index.entries.iter().filter(|entry| entry.part == Part::File && secret_name(&entry.path).is_some()) {
+        let content = if entry.unpacked > SCAN_BYTES { None } else { Some(file.read_verified(source, entry)?) };
+        if why_suspect(&entry.path, content.as_deref()).is_some() {
+            list.push(Ask::new(Group::Exposed, &["secret-file", &entry.path], None));
+        }
+    }
     if let Some(entry) = file.index.find(ENTRY) {
         if entry.unpacked > MAX_BYTES {
             return Err(SdtError::input("sdt-asks-statements", format!("{ENTRY} is {} bytes and at most {MAX_BYTES} are read", entry.unpacked)));

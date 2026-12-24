@@ -408,6 +408,32 @@ fn what_libraries_bring_is_told_from_a_secret_and_the_rest_is_listed_at_once() {
     run_with(dir.path(), &out, &Setup { allow: vec![".env".to_string()], ..Setup::default() }).unwrap();
 }
 
+/// The admin of a server is asked about the files that hold a key, and not about the ones that have only the name of one.
+#[test]
+fn a_file_with_the_name_of_a_key_goes_in_and_the_admin_is_not_asked_about_it() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    let key = format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n", "b3BlbnNz".repeat(16));
+    site(dir.path(), &minimal(""));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "lib/id_rsa.php", "<?php\nreturn ['name' => 'RSA'];\n");
+    put(dir.path(), "lib/cacerts.pem", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    let asked = |made: &Packaged| {
+        let (source, file) = open(&out, made);
+        crate::asks::of(&file, &source).unwrap().of_group(crate::asks::Group::Exposed).map(|ask| ask.words.join(" ")).collect::<Vec<_>>()
+    };
+    assert_eq!(asked(&run(dir.path(), &out).unwrap()), Vec::<String>::new());
+    put(dir.path(), "lib/logo.txt", &key);
+    fails(run(dir.path(), &out), "sdt-pack-secret-content", "lib/logo.txt line 1: holds a private key");
+    fs::remove_file(dir.path().join("lib/logo.txt")).unwrap();
+    put(dir.path(), "lib/id_rsa.php", &key);
+    let error = fails(run(dir.path(), &out), "sdt-secret-name", "lib/id_rsa.php looks like a secret (it matches id_*)");
+    assert!(error.detail.contains("--allow /lib/id_rsa.php"), "{error}");
+    let named = Setup { allow: vec!["/lib/id_rsa.php".to_string()], ..Setup::default() };
+    assert_eq!(asked(&run_with(dir.path(), &out, &named).unwrap()), ["secret-file /lib/id_rsa.php"]);
+}
+
 #[test]
 fn immutable_is_for_files_whose_name_carries_a_hash() {
     let dir = TempDir::new("sdt-pack");
