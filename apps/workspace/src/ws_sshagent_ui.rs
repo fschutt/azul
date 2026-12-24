@@ -24,7 +24,7 @@ use crate::{
     ws_groups_ui::chip,
     ws_look::{ago_seconds, button, card, code, code_block, controls, danger, field, heading, line_row, muted, plain, primary, secret_field},
     ws_runners_ui::switch,
-    ws_sshagent::{AgentAct, AgentSheet, BackupPick, DestKind, MoveStep, Reply, SshField},
+    ws_sshagent::{AgentAct, AgentSheet, BackupPick, DestKind, MoveStep, Reply, SshField, RUNS_HERE},
     ws_sshkeys::SshAct,
 };
 
@@ -143,10 +143,11 @@ pub(crate) fn moved_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
     Some(card("workspace-moved", rows))
 }
 
-/// The buttons beside a finding of the audit: move it into the keyring, or replace it.
+/// The buttons beside a finding of the audit: move it into the keyring (a sentence where no agent runs), or replace it.
 pub(crate) fn finding_buttons(app: &RefAny, report: &AuditReport, finding: &Finding, index: usize) -> Vec<Dom> {
     let hosts = report.keys.iter().find(|k| k.path == finding.path).map(|k| k.hosts.clone()).unwrap_or_default();
     match finding.fix {
+        AuditFix::MoveToKeyring if !RUNS_HERE => vec![plain(&t("azworkspace-agent-not-here"))],
         AuditFix::MoveToKeyring => vec![button(app, "azworkspace-keymove-button", &format!("workspace-audit-move-{index}"), act(AgentAct::MoveAsk(finding.path.clone())))],
         AuditFix::Replace if hosts.iter().any(|h| !h.contains(['*', '?', '!'])) => {
             vec![button(app, "azworkspace-rotate-button", &format!("workspace-audit-rotate-{index}"), act(AgentAct::RotateAsk(finding.path.clone())))]

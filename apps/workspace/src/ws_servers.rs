@@ -251,7 +251,7 @@ fn keys(ws: &Ws, app: &RefAny) -> Dom {
     }
     // a phone has no folder of SSH keys to look at
     if !ws.phone {
-        if cfg!(unix) {
+        if crate::ws_sshagent::RUNS_HERE {
             children.push(crate::ws_sshagent_ui::agent_card(ws, app));
         }
         children.extend(crate::ws_sshagent_ui::moved_card(ws, app));
