@@ -130,6 +130,22 @@
    "reason": "the package of the Wasmer registry; 4.4.1-r2 is built by us from pinned sources"
   },
   {
+   "name": "node",
+   "version": "0.2.5",
+   "target": "wasm32-wasix",
+   "digest": "sha384:be23f962ea1237a6308c44ee9e240152df797e45d50d7b7ff7b0bd0dadfcc22cb29c71921b7aeb96ff9a8997e4a212ea",
+   "instead": "node 0.2.5-r2 wasm32-wasix",
+   "reason": "the package of the Wasmer registry: node made files under a wrong name when two of its threads used relative names, and could wait for a child process that had ended"
+  },
+  {
+   "name": "node-quickjs",
+   "version": "0.2.5",
+   "target": "wasm32-wasix",
+   "digest": "sha384:52eca5ab06f7dc6b70b550849adf3fa512e11ff870088e20bb0420bc3a5259e07202229ca3e0d9c4add00f569956ab18",
+   "instead": "node-quickjs 0.2.5-r2 wasm32-wasix",
+   "reason": "the package of the Wasmer registry: node made files under a wrong name when two of its threads used relative names, and could wait for a child process that had ended"
+  },
+  {
    "name": "openssl",
    "version": "3.0.17",
    "target": "wasm32-wasix",

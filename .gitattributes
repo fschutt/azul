@@ -11,3 +11,4 @@ libs/azci-tools/ruby/*.rb -text
 libs/azci-tools/go-wasip1/go.env -text
 # The certificate authorities of the guests of AzCI, known by their sha384 too.
 libs/azci-tools/ca-bundle/* -text
+libs/azci-tools/node/mend.py -text

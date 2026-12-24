@@ -17,7 +17,7 @@
     return Object.assign(new Error(`${code}: ${said}, chmod '${file}'`), { code, errno: code === "ENOENT" ? -2 : -1, syscall: "chmod", path: file });
   };
 
-  // spawnSync and not spawn: a loop of this node that has nothing else to do can miss the end of a program that it has started
+  // spawnSync and not spawn: what is asked for together goes to one program, which takes a few milliseconds
   const started = (mode, files) => {
     const { status, error } = require("child_process").spawnSync(PROGRAM, [mode.toString(8), ...files], { stdio: "ignore" });
     return error ? error.message : status === 0 ? null : "";
@@ -71,7 +71,7 @@
   const wanted = (path, flags, mode) => {
     if (mode === undefined || mode === null || typeof mode === "function" || (number(mode) & 0o111) === 0 || typeof path === "number" || !creates(flags)) return null;
     if (typeof path === "object" && !(path instanceof URL) && !Buffer.isBuffer(path)) return null;
-    // by its whole name: the C library makes a name whole in one place for all threads, and an open that runs there meanwhile would get this one
+    // by its whole name: the program chmod runs later, and the folder of this process may be another one then
     const file = named(path);
     return fs.existsSync(file) ? null : [file, number(mode) & ~(process.umask() || 0o022)];
   };

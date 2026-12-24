@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # node-tools/build.sh: npm, npx, corepack and yarn 1, which a runner of GitHub has beside node. They are JavaScript as published on registry.npmjs.org, and
 # nothing is compiled. The row mounts bin/ at /usr/local/bin and the rest at /node-tools; npm and npx are
-# the ones that lie in the package node: its own command `npm` is pnpm, which knows no `npm ci` and reads no package-lock.json.
+# the ones that lie in the package node.
 # Run in the folder that holds the two archives (they both unpack to package/, so ingest.sh leaves them packed).
 set -euo pipefail
 : "${AZCI_STAGE:?}"

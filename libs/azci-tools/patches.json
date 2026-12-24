@@ -116,7 +116,7 @@
       "change": {
         "entrypoint": "edge-npm-internal"
       },
-      "why": "Its \"npm\" is pnpm, and pnpm install hangs: its worker threads never start. edge-npm-internal is npm 11.8.0; it installed a package from the registry.",
+      "why": "The \"npm\" of the registry's package is pnpm. Inside the package lies npm 11.8.0, as edge-npm-internal; in our node 0.2.5-r2 the command npm is that one.",
       "warning": "npm and npx in a job are the real ones that lie inside the node package: the tool node-tools starts them."
     },
     {
