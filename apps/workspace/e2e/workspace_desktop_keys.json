@@ -1,9 +1,10 @@
 [
   {
-    "name": "azworkspace_desktop_ssh_agent",
-    "description": "SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), this computer's keys around mail1: the check of the keys, the key agent with its rules and its log, a sign request, the move of a key file into the keyring (backup, then the question before the file goes), and replacing a key on its hosts.",
+    "name": "azworkspace_desktop_keys",
+    "description": "The SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the list, one key with what can be done about it, replacing a key, the keys of one server, and the page while it looks and without a key.",
     "only_on": [
       "linux",
+      "windows",
       "macos"
     ],
     "steps": [
@@ -35,7 +36,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "ssh-audit"
+        "name": "keys"
       },
       {
         "op": "wait_frame"
@@ -56,15 +57,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-audit-run"
+        "selector": "#workspace-keys-row-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-audit-key-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-audit-finding-0"
+        "selector": "#workspace-keys-config"
       },
       {
         "op": "azworkspace_state"
@@ -76,14 +73,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do"
+        "text": "SHOT SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "ssh-agent"
+        "name": "keys-config"
       },
       {
         "op": "wait_frame"
@@ -100,19 +97,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-agent"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-agent-stop"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-agent-log-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-moved"
+        "selector": "#workspace-keys-config-0"
       },
       {
         "op": "azworkspace_state"
@@ -124,14 +109,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT Key agent: on, each key with its rules and wait, the signatures it gave, and the key moved into the keyring"
+        "text": "SHOT SSH keys: the notes about the ssh config, unfolded"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "azworkspace_scene",
-        "name": "ssh-agent-ask"
+        "name": "key-detail-file"
       },
       {
         "op": "wait_frame"
@@ -148,107 +133,31 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-agent-ask"
+        "selector": "#workspace-page-key"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-agent-allow-once"
+        "selector": "#workspace-key-todo"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-agent-deny"
+        "selector": "#workspace-key-replace"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-public"
       },
       {
         "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "ssh-agent-ask"
+        "path": "result.view",
+        "equals": "keys"
       },
       {
         "op": "print",
-        "text": "SHOT Sign request: which program and its parents, sign-in to mail1 as root, the key, with Allow once, Allow 10 minutes and Deny"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ssh-move-backup"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-paper"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "ssh-move"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Move to keyring: the backup, here the paper code with its QR code"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "ssh-move-delete"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-move-delete"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "ssh-move"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Move to keyring: the test sign-in to mail1 passed, the question before the file is deleted"
+        "text": "SHOT One key: what is wrong with it, where it is used, its public half to copy, and Replace key"
       },
       {
         "op": "take_screenshot"
@@ -288,7 +197,119 @@
       },
       {
         "op": "print",
-        "text": "SHOT Replace key: a new key on every host that uses the old one, the old one removed after the test"
+        "text": "SHOT Replace key: a new key on every host that uses the old one, and what is lost, before anything happens"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "server-keys"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-keys"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-key-0"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "servers"
+      },
+      {
+        "op": "print",
+        "text": "SHOT One server: its key, Add key with password and Turn off passwords"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "keys-looking"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-keys-looking"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT SSH keys: the list is there while this computer is still looked at"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "keys-none"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-keys-none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT SSH keys: no key yet"
       },
       {
         "op": "take_screenshot"

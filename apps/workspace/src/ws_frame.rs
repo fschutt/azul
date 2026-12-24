@@ -244,6 +244,7 @@ fn place(ws: &Ws) -> String {
             .as_deref()
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
+        (_, View::Keys) => crate::ws_keys_ui::open_name(ws).unwrap_or_else(|| t(ws.view().name())),
         (section, View::Mailboxes | View::Servers | View::Domains | View::Fleet | View::Storage) => t(section.def().name),
         (_, view) => t(view.name()),
     }
@@ -305,7 +306,8 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
     match ws.view() {
         View::Overview => crate::ws_overview::page(m, app, lines),
-        View::Servers | View::Keys | View::Activity => crate::ws_servers::page(m, app, lines),
+        View::Servers | View::Activity => crate::ws_servers::page(m, app, lines),
+        View::Keys => crate::ws_keys_ui::page(ws, app),
         View::Versions => crate::ws_versions::page(m, app),
         View::Domains | View::Names => crate::ws_domains::page(m, app, lines),
         View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),

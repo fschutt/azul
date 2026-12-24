@@ -59,3 +59,20 @@ fn moved_keys_are_capped_and_replaced_by_fingerprint() {
     // the saved form leaves out what is empty
     assert_eq!(serde_json::to_string(&SshVault::default()).unwrap(), "{\"agent_at_login\":false}");
 }
+
+#[test]
+fn the_day_of_a_key_is_kept_and_the_oldest_goes_first() {
+    let store = MemoryKeyStore::new();
+    let mut vault = SshVault::default();
+    let key = generate_in_store(&store, "k").unwrap();
+    vault.note_made(&KeyRef { fingerprint: None, ..key.clone() }, 5);
+    assert!(vault.is_empty());
+    for i in 0..=MAX_MADE {
+        vault.note_made(&KeyRef { fingerprint: Some(format!("SHA256:{i}")), ..key.clone() }, 100 + i as u64);
+    }
+    assert_eq!(vault.made.len(), MAX_MADE);
+    assert!(!vault.made.contains_key("SHA256:0") && vault.made.contains_key("SHA256:1"));
+    assert!(!vault.is_empty());
+    let read: SshVault = serde_json::from_str(&serde_json::to_string(&vault).unwrap()).unwrap();
+    assert_eq!(read, vault);
+}

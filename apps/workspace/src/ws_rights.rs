@@ -15,7 +15,7 @@ use crate::{
     ws::{Field, Ws}, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
-    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
 /// What an action needs.
@@ -188,13 +188,13 @@ fn secrets(act: &SecretsAct) -> Need {
     }
 }
 
-/// The agent and the keys are the ones of this computer: whoever sits at it has them. What changes a login on a server needs the right.
+/// The keys are the ones of this computer: whoever sits at it has them. What changes a login on a server needs the right.
 fn ssh(act: &SshAct) -> Need {
     match act {
-        SshAct::PickProvider(_) | SshAct::Audit | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
+        SshAct::PickProvider(_) | SshAct::OpenKey(_) | SshAct::CloseKey | SshAct::OpenServer(_) | SshAct::ConfigNotes | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
         SshAct::RemoveClassical(_) => servers(ANY),
-        SshAct::Agent(AgentAct::Rotate(_) | AgentAct::FirstLogin(_) | AgentAct::PasswordOff(_) | AgentAct::PasswordOn(_)) => servers(ANY),
-        SshAct::Agent(_) => Need::Person,
+        SshAct::Key(KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::PasswordOff(_) | KeyAct::PasswordOn(_)) => servers(ANY),
+        SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::PasswordOffAsk(_)) => Need::Person,
     }
 }
 

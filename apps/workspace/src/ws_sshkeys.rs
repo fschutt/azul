@@ -1,21 +1,23 @@
 //! SSH keys in the window: where to put a new key at a hosting company, the move of a server to the
-//! hybrid post-quantum key, the removal of its old Ed25519 line behind a confirmation, and the
-//! audit of the keys of this computer.
+//! hybrid post-quantum key, the removal of its old Ed25519 line behind a confirmation, and what the
+//! page of the keys knows of the keys of this computer.
 //!
 //! The keyring is touched only by work a press started: the key upgrade follows the look at a
-//! server (which the person started by adding or checking it), the removal needs its own press, and
-//! the audit reads files only (no keyring). A sample run reads no file of the computer: its audit is
-//! [`sample_audit`].
+//! server (which the person started by adding or checking it), and the removal needs its own press.
+//! The look at the keys of this computer starts by itself when the page of the keys is opened
+//! ([`opened`]), never with the window; it reads files only, no keyring. A sample run reads no file of
+//! the computer: its audit is [`sample_audit`].
 
 use std::{path::PathBuf, sync::Arc};
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     checks::{Check, Level},
+    key_list::{self, ListedKey},
     key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
     ssh::{SshTransport, Target},
-    ssh_audit::{self, AuditFix, AuditInput, AuditLimits, AuditReport, AuditedKey, Finding, RealFs},
+    ssh_audit::{self, AuditInput, AuditLimits, AuditReport, AuditedKey, ConfigIssue, KeyIssue, RealFs},
     ssh_keys::{is_post_quantum, openssh_takes_hybrid, KeyRef},
     ssh_upgrade,
     words::{Outcome, Words},
@@ -23,9 +25,10 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Services, Sheet, Ws},
-    ws_actions::{work, Effect},
+    ws_actions::{work, work_quietly, Act, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
+    ws_nav::{Section, View},
     ws_sign_out::Kind,
 };
 
@@ -34,14 +37,54 @@ use crate::{
 pub(crate) struct SshUi {
     /// The hosting company whose steps the form shows.
     pub(crate) provider: Option<String>,
-    /// What the last audit of this computer found.
+    /// What the last look at the keys of this computer found.
     pub(crate) audit: Option<AuditReport>,
+    /// A look is on its way.
+    pub(crate) looking: bool,
+    /// The key whose details are open.
+    pub(crate) open: Option<OpenKey>,
+    /// The notes about the config of ssh are unfolded.
+    pub(crate) config_open: bool,
     /// The servers whose key is being moved to the hybrid now.
     pub(crate) upgrading: Vec<String>,
-    /// The key agent, the moves into the keyring and their texts.
-    pub(crate) agent: crate::ws_sshagent::AgentUi,
+    /// The keys that are being replaced on their servers now, by their ids in the list.
+    pub(crate) replacing: Vec<String>,
+    pub(crate) drafts: crate::ws_key_work::SshDrafts,
     /// The public lines shown whole (by the line itself); every other long line is shortened.
     pub(crate) whole_keys: Vec<String>,
+}
+
+impl SshUi {
+    /// Work on a key was dropped before it began: the page does not wait for it.
+    pub(crate) fn never_began(&mut self, job: &crate::ws_key_work::KeyJob) {
+        match job {
+            crate::ws_key_work::KeyJob::Replace { key, .. } => self.replacing.retain(|id| id != key),
+            crate::ws_key_work::KeyJob::WriteBack { .. } | crate::ws_key_work::KeyJob::FirstLogin { .. } | crate::ws_key_work::KeyJob::Passwords { .. } => {}
+        }
+    }
+
+    /// The person signed out: what was typed and what was open goes, and the next opening of the page looks again.
+    pub(crate) fn signed_out(&mut self) {
+        self.drafts = crate::ws_key_work::SshDrafts::default();
+        self.open = None;
+        self.looking = false;
+    }
+}
+
+/// A key whose details are open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenKey {
+    /// Its id in the list.
+    pub(crate) id: String,
+    pub(crate) from: OpenedFrom,
+}
+
+/// Where a key was opened, and where "Back" goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpenedFrom {
+    List,
+    /// The page of this server.
+    Server(String),
 }
 
 /// A public line longer than this is shown shortened (a hybrid key is about 1,800 characters).
@@ -72,14 +115,20 @@ pub(crate) fn shown_key(line: &str, whole: bool) -> String {
 pub(crate) enum SshAct {
     /// The steps of this hosting company (`None`: no company chosen).
     PickProvider(Option<String>),
-    /// "Check this computer's keys".
-    Audit,
+    /// The details of a key, on the page of the keys.
+    OpenKey(OpenKey),
+    /// Back to where the key was opened.
+    CloseKey,
+    /// The page of a server that uses the open key.
+    OpenServer(String),
+    /// Unfolds the notes about the config of ssh, or folds them.
+    ConfigNotes,
     /// "Remove the Ed25519 key from the server": the question first.
     AskRemoveClassical(String),
     /// "Remove it": the person confirmed.
     RemoveClassical(String),
-    /// The agent, a move, a replace, a password.
-    Agent(crate::ws_sshagent::AgentAct),
+    /// What changes a key or a sign-in.
+    Key(crate::ws_key_work::KeyAct),
     /// "Show the whole key" / "Show less" for this public line.
     WholeKey(String),
 }
@@ -89,14 +138,14 @@ pub(crate) enum SshAct {
 pub(crate) enum SshSheet {
     /// "Remove the Ed25519 key from <server>?"
     RemoveClassical { server: String },
-    Agent(crate::ws_sshagent::AgentSheet),
+    Key(crate::ws_key_work::KeySheet),
 }
 
 /// The name of a sheet in the state of the scenarios.
 pub(crate) fn name(sheet: &SshSheet) -> &'static str {
     match sheet {
         SshSheet::RemoveClassical { .. } => "ssh-remove-classical",
-        SshSheet::Agent(sheet) => crate::ws_sshagent::name(sheet),
+        SshSheet::Key(sheet) => crate::ws_key_work::name(sheet),
     }
 }
 
@@ -109,7 +158,7 @@ pub(crate) enum SshJob {
     Upgrade { server: String, target: Target, current: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     /// Takes the line of `old` off `server`, signed in with `keep`, then forgets `old`.
     RemoveClassical { server: String, target: Target, old: KeyRef, keep: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
-    Agent(Box<crate::ws_sshagent::AgentJob>),
+    Key(Box<crate::ws_key_work::KeyJob>),
 }
 
 impl SshJob {
@@ -117,7 +166,7 @@ impl SshJob {
     pub(crate) const fn kind(&self) -> Kind {
         match self {
             SshJob::Audit { .. } => Kind::Looks,
-            SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } | SshJob::Agent(_) => Kind::Changes,
+            SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } | SshJob::Key(_) => Kind::Changes,
         }
     }
 }
@@ -128,7 +177,7 @@ pub(crate) enum SshAnswer {
     Audited(AuditReport),
     Upgraded { server: String, result: Result<KeyRef, Words> },
     Removed { server: String, result: Result<(), Words> },
-    Agent(crate::ws_sshagent::AgentAnswer),
+    Key(crate::ws_key_work::KeyAnswer),
 }
 
 /// The home folder of the person, from azul's file facade (the one reader of the environment).
@@ -143,15 +192,81 @@ fn key_store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
     }
 }
 
-/// Runs the work. `emit` carries the answers of a job that goes on (the agent).
-pub(crate) fn run(job: SshJob, limits: &Limits, emit: &mut dyn FnMut(SshAnswer)) -> SshAnswer {
+/// The keys as the page lists them: those of the workspace, and those of this computer as far as they were looked at.
+#[must_use]
+pub(crate) fn listed(ws: &Ws) -> Vec<ListedKey> {
+    key_list::keys(&ws.workspace, ws.ssh_ui.audit.as_ref())
+}
+
+/// The key with this id in the list.
+#[must_use]
+pub(crate) fn listed_key(ws: &Ws, id: &str) -> Option<ListedKey> {
+    listed(ws).into_iter().find(|key| key.id == id)
+}
+
+/// The place of the page of the keys among the views of its section.
+pub(crate) fn tab() -> usize {
+    PLACE.views().iter().position(|view| *view == View::Keys).unwrap_or(0)
+}
+
+/// The section that the page of the keys is in.
+pub(crate) const PLACE: Section = Section::Settings;
+
+/// The press that opens the page of the keys.
+#[must_use]
+pub(crate) fn open_page() -> Act {
+    Act::OpenView(PLACE, tab())
+}
+
+/// The page of the keys was opened: the list shows, and this computer is looked at beside it. What is wrong stands at its key when it is
+/// known.
+pub(crate) fn opened(ws: &mut Ws, out: &mut Vec<Effect>) {
+    ws.ssh_ui.open = None;
+    if let Some(job) = look_job(ws) {
+        work_quietly(ws, job, out);
+    }
+}
+
+/// One step back on a phone: from a key to where it was opened, from the list to the settings.
+pub(crate) fn step_back(ws: &mut Ws) {
+    match ws.ssh_ui.open.take().map(|key| key.from) {
+        Some(OpenedFrom::Server(server)) => {
+            ws.open_section(Section::Servers);
+            ws.server_open = ws.workspace.server(&server).map(|server| server.id.clone());
+        }
+        Some(OpenedFrom::List) => {}
+        None => ws.open_section(PLACE),
+    }
+}
+
+/// Goes to the page of a server; to the list of the servers when it is gone.
+fn open_server(ws: &mut Ws, server: String, out: &mut Vec<Effect>) {
+    ws.ssh_ui.open = None;
+    ws.open_section(Section::Servers);
+    if ws.workspace.server(&server).is_some() {
+        out.extend(crate::ws_actions::reduce(ws, Act::OpenServer(server)));
+    }
+}
+
+/// The look at the keys of this computer; `None` while one is on its way.
+#[must_use]
+pub(crate) fn look_job(ws: &mut Ws) -> Option<WsJob> {
+    if ws.ssh_ui.looking {
+        return None;
+    }
+    ws.ssh_ui.looking = true;
+    Some(WsJob::Ssh(Box::new(SshJob::Audit { sample: ws.services.sample_dns.is_some() })))
+}
+
+/// Runs the work.
+pub(crate) fn run(job: SshJob, limits: &Limits) -> SshAnswer {
     match job {
-        SshJob::Agent(job) => SshAnswer::Agent(crate::ws_sshagent::run(*job, limits, &mut |a| emit(SshAnswer::Agent(a)))),
+        SshJob::Key(job) => SshAnswer::Key(crate::ws_key_work::run(*job, limits)),
         SshJob::Audit { sample: true } => SshAnswer::Audited(sample_audit()),
         SshJob::Audit { sample: false } => {
             let Some(home) = home_dir() else { return SshAnswer::Audited(AuditReport::default()) };
             let caps = AuditLimits::default();
-            let input = AuditInput { ssh_dir: home.join(".ssh"), home, agent_lines: ssh_audit::agent_lines(caps.agent_keys), now: azul_appkit::update::unix_now() };
+            let input = AuditInput { ssh_dir: home.join(".ssh"), home, agent_lines: ssh_audit::agent_lines(caps.agent_keys) };
             SshAnswer::Audited(ssh_audit::audit(&RealFs, &input, &caps))
         }
         SshJob::Upgrade { server, target, current, services, keyring } => {
@@ -185,11 +300,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: SshAct, out: &mut Vec<Effect>) {
                 whole.push(line);
             }
         }
-        SshAct::Agent(a) => crate::ws_sshagent::reduce(ws, a, out),
-        SshAct::Audit => {
-            let sample = ws.services.sample_dns.is_some();
-            work(ws, "azworkspace-busy-audit", WsJob::Ssh(Box::new(SshJob::Audit { sample })), out);
+        SshAct::OpenKey(key) => {
+            if ws.view() != View::Keys {
+                out.extend(crate::ws_actions::reduce(ws, open_page()));
+            }
+            ws.ssh_ui.open = Some(key);
         }
+        SshAct::CloseKey => match ws.ssh_ui.open.take().map(|key| key.from) {
+            Some(OpenedFrom::Server(server)) => open_server(ws, server, out),
+            Some(OpenedFrom::List) | None => {}
+        },
+        SshAct::OpenServer(server) => open_server(ws, server, out),
+        SshAct::ConfigNotes => ws.ssh_ui.config_open = !ws.ssh_ui.config_open,
+        SshAct::Key(act) => crate::ws_key_work::reduce(ws, act, out),
         SshAct::AskRemoveClassical(server) => ws.sheet = Sheet::Ssh(SshSheet::RemoveClassical { server }),
         SshAct::RemoveClassical(server) => {
             ws.sheet = Sheet::None;
@@ -222,8 +345,9 @@ pub(crate) fn after_look(ws: &mut Ws, server: &str, openssh: &str) -> Option<WsJ
 /// An answer.
 pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
     match answer {
-        SshAnswer::Agent(answer) => crate::ws_sshagent::apply(ws, answer),
+        SshAnswer::Key(answer) => crate::ws_key_work::apply(ws, answer),
         SshAnswer::Audited(report) => {
+            ws.ssh_ui.looking = false;
             ws.ssh_ui.audit = Some(report);
             Next::default()
         }
@@ -234,8 +358,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
             match result {
                 Ok(new) => {
                     entry.checks.push(ssh_upgrade::auth_check(&new, &entry.openssh));
-                    entry.classical_key = entry.key.replace(new);
                     let name = entry.name.clone();
+                    entry.classical_key = entry.key.replace(new.clone());
+                    ws.workspace.ssh.note_made(&new, azul_appkit::update::unix_now());
                     ws.notice = Some(Words::new("azworkspace-ssh-upgraded").arg("server", &name));
                 }
                 Err(words) => entry.checks.push(Check::new("auth-key-classical", Level::Warn, words)),
@@ -257,35 +382,31 @@ pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
     }
 }
 
-/// The audit of the sample run: a computer with one key of each kind of trouble, made up here (no
-/// file is read, no key exists).
+/// The look of the sample run: a computer with three keys, made up here (no file is read, no key exists).
 #[must_use]
 pub(crate) fn sample_audit() -> AuditReport {
-    let key = |path: &str, algorithm: &str, bits: Option<u32>, encrypted: bool, mode: u32, hosts: &[&str]| AuditedKey {
-        path: path.to_string(),
-        algorithm: algorithm.to_string(),
-        bits,
-        fingerprint: Some(format!("SHA256:{}", "sAmPLe".repeat(7).chars().take(43).collect::<String>())),
-        encrypted: Some(encrypted),
-        mode: Some(mode),
-        modified: 1_700_000_000,
-        hosts: hosts.iter().map(|h| (*h).to_string()).collect(),
-        in_agent: false,
+    let key = |path: &str, algorithm: &str, bits: Option<u32>, hosts: &[&str], issues: &[KeyIssue]| {
+        let body: String = path.bytes().cycle().map(|b| char::from(b'A' + b % 26)).take(43).collect();
+        AuditedKey {
+            path: path.to_string(),
+            algorithm: algorithm.to_string(),
+            bits,
+            fingerprint: Some(format!("SHA256:{body}")),
+            public_line: Some(format!("{algorithm} AAAA{body} anna@laptop")),
+            comment: "anna@laptop".to_string(),
+            modified: 1_700_000_000,
+            hosts: hosts.iter().map(|h| (*h).to_string()).collect(),
+            in_agent: false,
+            issues: issues.to_vec(),
+        }
     };
-    let finding = |path: &str, level: Level, words: Words, fix: AuditFix| Finding { path: path.to_string(), level, words, fix };
-    let ed = "~/.ssh/id_ed25519";
-    let rsa = "~/.ssh/work_rsa";
-    let dsa = "~/.ssh/old_dsa";
     AuditReport {
-        keys: vec![key(ed, "ssh-ed25519", None, false, 0o600, &["*"]), key(rsa, "ssh-rsa", Some(2048), false, 0o644, &["vps"]), key(dsa, "ssh-dss", Some(1024), true, 0o600, &[])],
-        findings: vec![
-            finding(dsa, Level::Fail, Words::new("azworkspace-audit-dsa").arg("key", dsa).arg("type", "ssh-dss").arg("bits", 1024), AuditFix::Replace),
-            finding(rsa, Level::Fail, Words::new("azworkspace-audit-file-mode").arg("key", rsa).arg("mode", "644"), AuditFix::FixMode),
-            finding(rsa, Level::Warn, Words::new("azworkspace-audit-rsa-short").arg("key", rsa).arg("type", "ssh-rsa").arg("bits", 2048), AuditFix::Replace),
-            finding(ed, Level::Warn, Words::new("azworkspace-audit-unencrypted").arg("key", ed), AuditFix::MoveToKeyring),
-            finding("~/.ssh/config", Level::Warn, Words::new("azworkspace-audit-option").arg("option", "stricthostkeychecking").arg("value", "no").arg("host", "*"), AuditFix::LimitOption),
-            finding(ed, Level::Ok, Words::new("azworkspace-audit-pq-possible").arg("key", ed).arg("type", "ssh-ed25519").arg("bits", 0), AuditFix::Note),
+        keys: vec![
+            key("~/.ssh/id_ed25519", "ssh-ed25519", None, &["*"], &[KeyIssue::NoPassword]),
+            key("~/.ssh/old_dsa", "ssh-dss", Some(1024), &[], &[KeyIssue::Broken]),
+            key("~/.ssh/work_rsa", "ssh-rsa", Some(2048), &["build", "vps"], &[KeyIssue::Readable { mode: 0o644 }, KeyIssue::Short { bits: 2048 }]),
         ],
+        config: vec![ConfigIssue::HostsNotChecked { hosts: vec!["*".to_string()] }, ConfigIssue::KeyMissing { file: "~/.ssh/gone".to_string(), hosts: vec!["old-box".to_string()] }],
         configs: vec!["~/.ssh/config".to_string()],
         truncated: false,
     }

@@ -486,7 +486,7 @@ pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option
 /// certificate is asked for, or the install runs again.
 fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     if fix == Fix::AddKey {
-        ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::Agent(crate::ws_sshagent::AgentSheet::FirstLogin { server: server.to_string() }));
+        ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::Key(crate::ws_key_work::KeySheet::FirstLogin { server: server.to_string() }));
         return;
     }
     let (job, busy) = match fix {
@@ -819,6 +819,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::OpenView(section, index) => {
             ws.open_section(section);
             show_view(ws, index);
+            if ws.view() == crate::ws_nav::View::Keys {
+                crate::ws_sshkeys::opened(ws, &mut out);
+            }
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", section.name())));
             out.push(Effect::Say(format!("AZWORKSPACE_TAB {} {}", section.name(), ws.tab)));
         }
@@ -1378,7 +1381,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
         Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
-        Field::Ssh(field) => crate::ws_sshagent_ui::enter(*field),
+        Field::Ssh(field) => crate::ws_keys_ui::enter(*field),
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),

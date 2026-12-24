@@ -166,11 +166,12 @@ pub(crate) fn hold_back(ws: &mut Ws, next: &mut Next) {
 fn never_began(ws: &mut Ws, job: &WsJob) {
     match job {
         WsJob::Fleet(job) if job.changes() => ws.fleet_ui.never_began(),
-        WsJob::Ssh(job) => {
-            if let SshJob::Upgrade { server, .. } = &**job {
-                ws.ssh_ui.upgrading.retain(|id| id != server);
-            }
-        }
+        WsJob::Ssh(job) => match &**job {
+            SshJob::Upgrade { server, .. } => ws.ssh_ui.upgrading.retain(|id| id != server),
+            SshJob::Audit { .. } => ws.ssh_ui.looking = false,
+            SshJob::Key(job) => ws.ssh_ui.never_began(job),
+            SshJob::RemoveClassical { .. } => {}
+        },
         // the sheet of the new mailbox says that the mail is on its way
         WsJob::TestMail { .. } => ws.mail_test = None,
         WsJob::Requests(_) => ws.requests_ui.busy = false,

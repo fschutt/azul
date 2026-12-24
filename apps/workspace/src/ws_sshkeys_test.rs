@@ -72,6 +72,7 @@ fn a_moved_key_keeps_the_old_one_until_it_is_removed() {
     assert_eq!(ws.workspace.servers[0].key.as_ref(), Some(&hybrid));
     assert_eq!(ws.workspace.servers[0].classical_key.as_ref(), Some(&old));
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ssh-upgraded"));
+    assert!(ws.workspace.ssh.made.contains_key(hybrid.fingerprint.as_ref().unwrap()), "the day it was made is kept");
 
     let mut out = Vec::new();
     reduce(&mut ws, SshAct::AskRemoveClassical(id.clone()), &mut out);
@@ -96,15 +97,56 @@ fn a_failed_move_leaves_the_key_and_warns() {
 }
 
 #[test]
-fn the_sample_audit_reads_no_file() {
+fn the_computer_is_looked_at_when_the_page_opens_and_once_at_a_time() {
     let mut ws = window();
+    assert!(!ws.ssh_ui.looking && ws.ssh_ui.audit.is_none(), "nothing is looked at when the window starts");
+    let out = crate::ws_actions::reduce(&mut ws, open_page());
+    assert_eq!((ws.section, ws.view()), (Section::Settings, View::Keys));
+    let mut jobs: Vec<SshJob> = out
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Job(job) => match *job {
+                WsJob::Ssh(job) => Some(*job),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(jobs.len(), 1);
+    assert!(ws.ssh_ui.looking && ws.busy.is_none(), "it goes on beside the window");
+    // opened again while it runs: no second look
+    let again = crate::ws_actions::reduce(&mut ws, open_page());
+    assert!(!again.iter().any(|effect| matches!(effect, Effect::Job(_))));
+    // the sample reads no file of this computer
+    let job = jobs.remove(0);
+    assert!(matches!(job, SshJob::Audit { sample: true }));
+    let answer = run(job, &Limits::default());
+    let _next = apply(&mut ws, answer);
+    assert!(!ws.ssh_ui.looking);
+    assert_eq!(ws.ssh_ui.audit, Some(sample_audit()));
+}
+
+#[test]
+fn back_goes_to_where_the_key_was_opened() {
+    let mut ws = window();
+    let server = first(&ws);
     let mut out = Vec::new();
-    reduce(&mut ws, SshAct::Audit, &mut out);
-    let Some(crate::ws_actions::Effect::Job(job)) = out.pop() else { panic!("no job") };
-    let WsJob::Ssh(job) = *job else { panic!("another job") };
-    assert!(matches!(*job, SshJob::Audit { sample: true }));
-    let SshAnswer::Audited(report) = run(*job, &Limits::default(), &mut |_| {}) else { panic!("another answer") };
-    assert_eq!(report, sample_audit());
+    let of_server = OpenKey { id: "SHA256:a".to_string(), from: OpenedFrom::Server(server.clone()) };
+    reduce(&mut ws, SshAct::OpenKey(of_server.clone()), &mut out);
+    assert_eq!((ws.view(), ws.ssh_ui.open.as_ref()), (View::Keys, Some(&of_server)));
+    reduce(&mut ws, SshAct::CloseKey, &mut out);
+    assert_eq!((ws.view(), ws.server_open.as_deref(), ws.ssh_ui.open.is_none()), (View::Servers, Some(server.as_str()), true));
+    // from the list: back to the list, and on a phone from there to the settings
+    let _out = crate::ws_actions::reduce(&mut ws, open_page());
+    reduce(&mut ws, SshAct::OpenKey(OpenKey { id: "SHA256:a".to_string(), from: OpenedFrom::List }), &mut out);
+    assert!(ws.step_back());
+    assert_eq!((ws.view(), ws.ssh_ui.open.is_none()), (View::Keys, true));
+    assert!(ws.step_back());
+    assert_eq!((ws.section, ws.tab), (Section::Settings, 0));
+    // a server that is gone in the meantime
+    reduce(&mut ws, SshAct::OpenKey(OpenKey { id: "SHA256:a".to_string(), from: OpenedFrom::Server("gone".to_string()) }), &mut out);
+    reduce(&mut ws, SshAct::CloseKey, &mut out);
+    assert_eq!((ws.view(), ws.server_open.is_none()), (View::Servers, true));
 }
 
 #[test]
@@ -128,23 +170,6 @@ fn the_form_shows_the_qr_code_and_the_steps_with_their_day() {
     ws.ssh_ui.provider = Some("other".to_string());
     let other = crate::ws_sshkeys_ui::paste_help(&ws, &app, &line);
     assert!(has_id(&other, "workspace-paste-steps") && !has_id(&other, "workspace-paste-checked"));
-}
-
-#[test]
-fn the_audit_card_shows_each_key_and_each_finding() {
-    let _words = crate::l10n::in_english();
-    let app = RefAny::new(());
-    let mut ws = window();
-    assert!(has_id(&crate::ws_sshkeys_ui::audit_card(&ws, &app), "workspace-audit-run"));
-    ws.ssh_ui.audit = Some(sample_audit());
-    let dom = crate::ws_sshkeys_ui::audit_card(&ws, &app);
-    let report = sample_audit();
-    for i in 0..report.keys.len() {
-        assert!(has_id(&dom, &format!("workspace-audit-key-{i}")));
-    }
-    for i in 0..report.findings.len() {
-        assert!(has_id(&dom, &format!("workspace-audit-finding-{i}")));
-    }
 }
 
 #[test]

@@ -6,14 +6,14 @@
 //! formats the `.pub` file next to it is read). The bytes that were read are zeroed. Nothing of a
 //! private key is in the report, a log line or a problem.
 //!
-//! The report lists the keys with the hosts of `~/.ssh/config` that use each, and [`Finding`]s: what
-//! is weak or risky, how bad it is, and the fix ([`AuditFix`]): a button where the app can do it, a
-//! sentence where it cannot. The files are read through [`AuditFs`], so the tests run on folders they
-//! make; the app passes [`RealFs`] when the person presses the button. Every input is capped
-//! ([`AuditLimits`]): a larger folder or file is cut and the report says so.
+//! The report lists the keys with the hosts of `~/.ssh/config` that use each, and only what a person
+//! can do something about: at a key its [`KeyIssue`]s, and for the folder and the config the
+//! [`ConfigIssue`]s. What is fine is not in it. The files are read through [`AuditFs`], so the tests
+//! run on folders they make; the app passes [`RealFs`] when the person opens the page of the keys.
+//! Every input is capped ([`AuditLimits`]): a larger folder or file is cut and the report says so.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
     time::Duration,
@@ -21,14 +21,9 @@ use std::{
 
 use azlin_keyfind::{name_hint, scan, Kind, Limits as ScanLimits};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{
-    checks::Level,
-    ssh_keys::{blob_of_line, fingerprint},
-    words::Words,
-};
+use crate::ssh_keys::{blob_of_line, fingerprint};
 
 /// The caps of one audit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,41 +108,38 @@ pub struct AuditInput {
     pub ssh_dir: PathBuf,
     /// The lines of `ssh-add -L` (public keys only); empty when no agent runs.
     pub agent_lines: Vec<String>,
-    /// Seconds since 1970.
-    pub now: u64,
 }
 
-/// The fix of a finding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AuditFix {
-    /// Keep the key in the key store and let the app's agent sign with it.
-    MoveToKeyring,
-    /// Make a new key, put it on the hosts that use the old one, take the old one away.
-    Replace,
-    /// Make the file (or the folder) readable by its owner only.
-    FixMode,
-    /// The config names a key file that is not there: take the line out or point it at a key.
-    EditConfig,
-    /// The same key is in several files: keep one.
-    KeepOne,
-    /// An option that weakens every host: name the hosts that need it.
-    LimitOption,
-    /// Nothing to do now; a sentence says what to do later.
-    Note,
+/// What is wrong with a key, the worst first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyIssue {
+    /// A type whose signatures no longer hold (DSA).
+    Broken,
+    /// An RSA key below 2,048 bits.
+    TooShort { bits: u32 },
+    /// The file has permissions for others than its owner; ssh refuses such a key.
+    Readable { mode: u32 },
+    /// The private key is on the disk without a password.
+    NoPassword,
+    /// An RSA key below 3,072 bits.
+    Short { bits: u32 },
 }
 
-/// One thing the audit found, with its fix.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
-    /// The file it is about (a key or a config file); empty for the agent.
-    pub path: String,
-    pub level: Level,
-    pub words: Words,
-    pub fix: AuditFix,
+/// What is wrong in the folder of the keys or in the config of ssh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigIssue {
+    /// The folder has permissions for others than its owner.
+    FolderReadable { folder: String, mode: u32 },
+    /// The config names a key file that is not there.
+    KeyMissing { file: String, hosts: Vec<String> },
+    /// `StrictHostKeyChecking no`: a stranger's computer is taken for these hosts without a question.
+    HostsNotChecked { hosts: Vec<String> },
+    /// `ForwardAgent yes` for every host: whoever runs one of them can sign in with the keys.
+    ForwardedToAll,
 }
 
 /// A key the audit saw: in a file, in the agent, or both.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuditedKey {
     /// The private key file; empty for a key only the agent holds.
     pub path: String,
@@ -157,20 +149,24 @@ pub struct AuditedKey {
     pub bits: Option<u32>,
     /// `SHA256:...` of the public half, when it is known.
     pub fingerprint: Option<String>,
-    /// `Some(true)`: protected by a passphrase.
-    pub encrypted: Option<bool>,
-    pub mode: Option<u32>,
+    /// The public line, when the public half is known.
+    pub public_line: Option<String>,
+    /// The comment of the public line (`anna@laptop`); empty when it has none.
+    pub comment: String,
+    /// Seconds since 1970 of the last change of the file; 0 when it is not known.
     pub modified: u64,
     /// The `Host` patterns of the config whose `IdentityFile` names it; `*` for the default names.
     pub hosts: Vec<String>,
     pub in_agent: bool,
+    /// What is wrong with it, the worst first; empty when nothing is.
+    pub issues: Vec<KeyIssue>,
 }
 
 /// What the audit found.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuditReport {
     pub keys: Vec<AuditedKey>,
-    pub findings: Vec<Finding>,
+    pub config: Vec<ConfigIssue>,
     /// The config files that were read.
     pub configs: Vec<String>,
     /// A cap was reached: not everything was read.
@@ -197,7 +193,7 @@ pub struct Config {
 }
 
 /// The options whose value the audit judges.
-const JUDGED: [&str; 3] = ["stricthostkeychecking", "forwardagent", "identityagent"];
+const JUDGED: [&str; 2] = ["stricthostkeychecking", "forwardagent"];
 
 /// A path of the config with `~` and `%d` read as the home folder; a relative one is in `~/.ssh`.
 fn expand(path: &str, input: &AuditInput) -> PathBuf {
@@ -317,6 +313,8 @@ struct Public {
     algorithm: String,
     bits: Option<u32>,
     fingerprint: String,
+    line: String,
+    comment: String,
 }
 
 fn read_string(buf: &mut &[u8]) -> Option<Vec<u8>> {
@@ -347,11 +345,22 @@ fn public_of_blob(blob: &[u8]) -> Option<Public> {
         "ssh-dss" => Some(mpint_bits(&read_string(&mut rest)?)),
         _ => None,
     };
-    Some(Public { algorithm, bits, fingerprint: fingerprint(blob) })
+    let line = format!("{algorithm} {}", STANDARD.encode(blob));
+    Some(Public { algorithm, bits, fingerprint: fingerprint(blob), line, comment: String::new() })
 }
 
+/// The characters kept of a comment.
+const COMMENT_CHARS: usize = 120;
+
 fn public_of_line(line: &str) -> Option<Public> {
-    public_of_blob(&blob_of_line(line).ok()?)
+    let public = public_of_blob(&blob_of_line(line).ok()?)?;
+    // the comment is what stands behind the type and the key
+    let words = line.split_whitespace().skip_while(|word| *word != public.algorithm).skip(2);
+    let comment: String = words.collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(COMMENT_CHARS).collect();
+    if comment.is_empty() {
+        return Some(public);
+    }
+    Some(Public { line: format!("{} {comment}", public.line), comment, ..public })
 }
 
 /// The public half and the cipher of an OpenSSH private key text, read from the part in front of
@@ -376,23 +385,20 @@ fn not_a_key(name: &str) -> bool {
     name == "config" || name.starts_with("known_hosts") || name.starts_with("authorized_keys") || name.ends_with(".pub") || name == "environment" || name.ends_with(".sock")
 }
 
-/// The finding of the type and the size.
-fn strength(key: &AuditedKey) -> Option<(Level, &'static str, AuditFix)> {
-    let algorithm = key.algorithm.as_str();
-    let bits = key.bits.unwrap_or(0);
-    Some(match algorithm {
-        "ssh-dss" | "dsa" => (Level::Fail, "azworkspace-audit-dsa", AuditFix::Replace),
-        "ssh-rsa" | "rsa" if key.bits.is_some() && bits < 2048 => (Level::Fail, "azworkspace-audit-rsa-weak", AuditFix::Replace),
-        "ssh-rsa" | "rsa" if key.bits.is_some() && bits < 3072 => (Level::Warn, "azworkspace-audit-rsa-short", AuditFix::Replace),
-        a if a.starts_with("ecdsa-") || a == "ec" => (Level::Ok, "azworkspace-audit-ecdsa", AuditFix::Replace),
-        "ssh-mldsa44-ed25519" => (Level::Ok, "azworkspace-audit-hybrid", AuditFix::Note),
-        "ssh-ed25519" | "ssh-rsa" | "rsa" | "sk-ssh-ed25519@openssh.com" => (Level::Ok, "azworkspace-audit-pq-possible", AuditFix::Note),
-        _ => return None,
-    })
+/// What is wrong with the type or the size of a key.
+fn weakness(algorithm: &str, bits: Option<u32>) -> Option<KeyIssue> {
+    match (algorithm, bits) {
+        ("ssh-dss" | "dsa", _) => Some(KeyIssue::Broken),
+        ("ssh-rsa" | "rsa", Some(bits)) if bits < 2048 => Some(KeyIssue::TooShort { bits }),
+        ("ssh-rsa" | "rsa", Some(bits)) if bits < 3072 => Some(KeyIssue::Short { bits }),
+        (_, _) => None,
+    }
 }
 
-/// Two years, the age from which a key is worth renewing.
-const OLD_SECONDS: u64 = 2 * 365 * 24 * 3600;
+/// Whether others than the owner have any right on a file of this mode.
+const fn open_to_others(mode: u32) -> bool {
+    mode & 0o077 != 0
+}
 
 /// Audits the keys of `input`. Reads only; see the module.
 #[must_use]
@@ -401,14 +407,10 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
     let config = read_config(fs, input, limits);
     report.configs.clone_from(&config.files);
     report.truncated |= config.truncated;
-    let find = |path: &str, level: Level, words: Words, fix: AuditFix, findings: &mut Vec<Finding>| findings.push(Finding { path: path.to_string(), level, words, fix });
-    let mut findings = Vec::new();
 
     // the folder itself
-    if let Some(mode) = fs.meta(&input.ssh_dir).and_then(|m| m.mode) {
-        if mode & 0o077 != 0 {
-            find(&input.ssh_dir.to_string_lossy(), Level::Fail, Words::new("azworkspace-audit-dir-mode").arg("mode", format!("{mode:o}")), AuditFix::FixMode, &mut findings);
-        }
+    if let Some(mode) = fs.meta(&input.ssh_dir).and_then(|m| m.mode).filter(|mode| open_to_others(*mode)) {
+        report.config.push(ConfigIssue::FolderReadable { folder: input.ssh_dir.to_string_lossy().into_owned(), mode });
     }
 
     // which hosts name which file
@@ -419,14 +421,15 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
             let entry = hosts_of.entry(path.clone()).or_default();
             entry.extend(block.patterns.iter().cloned());
             if fs.meta(&path).is_none() && fs.meta(&PathBuf::from(format!("{}.pub", path.display()))).is_none() {
-                find(&block.file, Level::Warn, Words::new("azworkspace-audit-identity-missing").arg("file", file).arg("host", block.patterns.join(" ")), AuditFix::EditConfig, &mut findings);
+                report.config.push(ConfigIssue::KeyMissing { file: file.clone(), hosts: block.patterns.clone() });
             }
         }
         for (option, value) in &block.options {
-            let wide = block.patterns.iter().any(|p| p == "*");
-            let risky = (option == "stricthostkeychecking" && (value == "no" || value == "off")) || (option == "forwardagent" && value == "yes" && wide);
-            if risky {
-                find(&block.file, Level::Warn, Words::new("azworkspace-audit-option").arg("option", option).arg("value", value).arg("host", block.patterns.join(" ")), AuditFix::LimitOption, &mut findings);
+            if option == "stricthostkeychecking" && (value == "no" || value == "off") {
+                report.config.push(ConfigIssue::HostsNotChecked { hosts: block.patterns.clone() });
+            }
+            if option == "forwardagent" && value == "yes" && block.patterns.iter().any(|p| p == "*") {
+                report.config.push(ConfigIssue::ForwardedToAll);
             }
         }
     }
@@ -449,11 +452,16 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
         let Some(hit) = scanned.hits.first() else { continue };
         let text = Zeroizing::new(String::from_utf8_lossy(&bytes[..bytes.len().min(limits.file_bytes)]).into_owned());
         drop(bytes);
-        let public = match hit.kind {
+        // the public half in the key file counts; the file beside it adds the comment, when it is of the same key
+        let beside = fs.read(&PathBuf::from(format!("{}.pub", path.display())), 16 * 1024).and_then(|line| public_of_line(String::from_utf8_lossy(&line).trim()));
+        let inside = match hit.kind {
             Kind::OpenSsh => openssh_public(&text),
-            _ => None,
-        }
-        .or_else(|| fs.read(&PathBuf::from(format!("{}.pub", path.display())), 16 * 1024).and_then(|pubtext| public_of_line(String::from_utf8_lossy(&pubtext).trim())));
+            Kind::Pem(_) | Kind::Pkcs8 | Kind::Putty | Kind::Pgp => None,
+        };
+        let public = match (inside, beside) {
+            (Some(inside), Some(beside)) if inside.fingerprint != beside.fingerprint => Some(inside),
+            (inside, beside) => beside.or(inside),
+        };
         drop(text);
         let label = match &hit.kind {
             Kind::Pem(label) => label.to_ascii_lowercase(),
@@ -467,18 +475,27 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
             // ssh tries the default names for every host
             hosts.push("*".to_string());
         }
-        let key = AuditedKey {
+        let algorithm = public.as_ref().map_or(label, |p| p.algorithm.clone());
+        let bits = public.as_ref().and_then(|p| p.bits);
+        let mut issues: Vec<KeyIssue> = weakness(&algorithm, bits)
+            .into_iter()
+            .chain(meta.mode.filter(|mode| open_to_others(*mode)).map(|mode| KeyIssue::Readable { mode }))
+            // the file of a security key holds no private key, only the name of the one in the device
+            .chain((hit.encrypted == Some(false) && !algorithm.starts_with("sk-")).then_some(KeyIssue::NoPassword))
+            .collect();
+        issues.sort_unstable();
+        report.keys.push(AuditedKey {
             path: path.to_string_lossy().into_owned(),
-            algorithm: public.as_ref().map_or(label, |p| p.algorithm.clone()),
-            bits: public.as_ref().and_then(|p| p.bits),
-            fingerprint: public.map(|p| p.fingerprint),
-            encrypted: hit.encrypted,
-            mode: meta.mode,
+            algorithm,
+            bits,
+            fingerprint: public.as_ref().map(|p| p.fingerprint.clone()),
+            public_line: public.as_ref().map(|p| p.line.clone()),
+            comment: public.map(|p| p.comment).unwrap_or_default(),
             modified: meta.modified,
             hosts,
             in_agent: false,
-        };
-        report.keys.push(key);
+            issues,
+        });
     }
 
     // the agent
@@ -489,50 +506,9 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
     }
     agent.retain(|a| !report.keys.iter().any(|k| k.fingerprint.as_ref() == Some(&a.fingerprint)));
     for only in agent {
-        report.keys.push(AuditedKey { algorithm: only.algorithm, bits: only.bits, fingerprint: Some(only.fingerprint), in_agent: true, ..AuditedKey::default() });
+        let issues = weakness(&only.algorithm, only.bits).into_iter().collect();
+        report.keys.push(AuditedKey { algorithm: only.algorithm, bits: only.bits, fingerprint: Some(only.fingerprint), public_line: Some(only.line), comment: only.comment, in_agent: true, issues, ..AuditedKey::default() });
     }
-
-    // the findings of each key
-    let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for key in &report.keys {
-        if let Some(fp) = &key.fingerprint {
-            if !key.path.is_empty() {
-                seen.entry(fp.clone()).or_default().push(key.path.clone());
-            }
-        }
-        let shown = if key.path.is_empty() { key.fingerprint.clone().unwrap_or_default() } else { key.path.clone() };
-        if let Some((level, words, fix)) = strength(key) {
-            find(&key.path, level, Words::new(words).arg("key", &shown).arg("type", &key.algorithm).arg("bits", key.bits.unwrap_or(0)), fix, &mut findings);
-        }
-        if key.path.is_empty() {
-            find("", Level::Ok, Words::new("azworkspace-audit-agent-only").arg("key", &shown), AuditFix::Note, &mut findings);
-            continue;
-        }
-        if key.encrypted == Some(false) {
-            let fix = if matches!(key.algorithm.as_str(), "ssh-ed25519" | "ssh-mldsa44-ed25519") || key.algorithm.starts_with("ecdsa-") { AuditFix::MoveToKeyring } else { AuditFix::Replace };
-            find(&key.path, Level::Warn, Words::new("azworkspace-audit-unencrypted").arg("key", &shown), fix, &mut findings);
-        }
-        if let Some(mode) = key.mode {
-            if mode & 0o077 != 0 {
-                find(&key.path, Level::Fail, Words::new("azworkspace-audit-file-mode").arg("key", &shown).arg("mode", format!("{mode:o}")), AuditFix::FixMode, &mut findings);
-            }
-        }
-        if key.hosts.is_empty() && !key.in_agent {
-            find(&key.path, Level::Ok, Words::new("azworkspace-audit-unused").arg("key", &shown), AuditFix::Note, &mut findings);
-        }
-        if key.modified > 0 && input.now.saturating_sub(key.modified) > OLD_SECONDS {
-            let years = input.now.saturating_sub(key.modified) / (365 * 24 * 3600);
-            find(&key.path, Level::Ok, Words::new("azworkspace-audit-old").arg("key", &shown).arg("years", years), AuditFix::Replace, &mut findings);
-        }
-    }
-    for paths in seen.values().filter(|paths| paths.len() > 1) {
-        let unique: BTreeSet<&String> = paths.iter().collect();
-        let list: Vec<&str> = unique.iter().map(|s| s.as_str()).collect();
-        find(paths[0].as_str(), Level::Ok, Words::new("azworkspace-audit-duplicate").arg("files", list.join(", ")), AuditFix::KeepOne, &mut findings);
-    }
-    // the worst first, the order of the files within a level
-    findings.sort_by(|a, b| b.level.cmp(&a.level).then_with(|| a.path.cmp(&b.path)));
-    report.findings = findings;
     report
 }
 

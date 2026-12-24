@@ -12,10 +12,8 @@ use azworkspace_core::words::Words;
 
 use crate::{
     ws::Ws,
-    ws_jobs::{WsJob, WsResult},
+    ws_jobs::WsJob,
     ws_login::Stop,
-    ws_sshagent::AgentAnswer,
-    ws_sshkeys::SshAnswer,
 };
 
 /// The window waits for one job as long as this lives.
@@ -128,17 +126,6 @@ pub(crate) enum Word {
     Last(Claim),
     /// The job is over, and the window did not wait for it.
     Quiet,
-}
-
-/// The word of an answer that comes while its job goes on. The agent of the keys serves until the window closes: the window waits only
-/// until it has started.
-pub(crate) fn on_the_way(said: &WsResult, claim: &mut Option<Claim>) -> Word {
-    let has_started = matches!(said, WsResult::Ssh(answer) if matches!(&**answer, SshAnswer::Agent(AgentAnswer::Started(_))));
-    if has_started {
-        at_the_end(claim.take())
-    } else {
-        Word::Step
-    }
 }
 
 /// The word of the answer that ends a job.

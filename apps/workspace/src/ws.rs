@@ -376,7 +376,7 @@ pub(crate) enum Field {
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
     /// A text of the SSH keys (a passphrase, a password: in memory only, cleared when used).
-    Ssh(crate::ws_sshagent::SshField),
+    Ssh(crate::ws_key_work::SshField),
     /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
     PageConnect(crate::ws_connect::ConnectField),
     /// A text of "Advanced" of a domain (the Cloudflare token: in memory only; the fields of one DNS record).
@@ -1075,7 +1075,7 @@ impl Ws {
         self.site_ui.out.forget();
         self.vm.session = None;
         self.buy.session = None;
-        self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
+        self.ssh_ui.signed_out();
         crate::ws_secrets::signed_out(self);
         // a check that goes on is stopped, and the tab starts over at the next sign-in
         self.ci_ui = crate::ws_ci::CiUi::default();
@@ -1298,6 +1298,10 @@ impl Ws {
             return true;
         }
         if self.phone && self.view() == View::CiJobs && self.ci_ui.flow.take().is_some() {
+            return true;
+        }
+        if self.view() == View::Keys {
+            crate::ws_sshkeys::step_back(self);
             return true;
         }
         let elsewhere = self.section != Section::Overview;

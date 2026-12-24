@@ -8,7 +8,7 @@ use azul_appkit::{l10n::t, ui::general};
 
 use crate::{
     storage,
-    ws_look::{card, frame_page, heading, plain},
+    ws_look::{button, card, controls, frame_page, heading, plain},
     ws_nav::View,
     Manager,
 };
@@ -51,5 +51,6 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
         rows.push(heading(&t("azworkspace-account-title")));
         rows.push(card("workspace-services-account", account));
     }
+    rows.push(controls(vec![button(app, "azworkspace-view-keys", "workspace-settings-keys", crate::ws_sshkeys::open_page())]));
     frame_page("workspace-page-services", rows)
 }

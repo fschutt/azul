@@ -28,16 +28,17 @@ SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at H
 4. Remove old key: the question before mail1 opens only with the post-quantum key
 5. Turn off passwords on mail1, after the sign-in with the key worked
 
-## workspace_desktop_ssh_agent
+## workspace_desktop_keys
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), this computer's keys around mail1: the check of the keys, the key agent with its rules and its log, a sign request, the move of a key file into the keyring (backup, then the question before the file goes), and replacing a key on its hosts.
+The SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the list, one key with what can be done about it, replacing a key, the keys of one server, and the page while it looks and without a key.
 
-1. Keys on this computer: each key with its kind, its passphrase and its hosts, then what to do
-2. Key agent: on, each key with its rules and wait, the signatures it gave, and the key moved into the keyring
-3. Sign request: which program and its parents, sign-in to mail1 as root, the key, with Allow once, Allow 10 minutes and Deny
-4. Move to keyring: the backup, here the paper code with its QR code
-5. Move to keyring: the test sign-in to mail1 passed, the question before the file is deleted
-6. Replace key: a new key on every host that uses the old one, the old one removed after the test
+1. SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key
+2. SSH keys: the notes about the ssh config, unfolded
+3. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
+4. Replace key: a new key on every host that uses the old one, and what is lost, before anything happens
+5. One server: its key, Add key with password and Turn off passwords
+6. SSH keys: the list is there while this computer is still looked at
+7. SSH keys: no key yet
 
 ## workspace_desktop_versions
 
@@ -399,6 +400,14 @@ The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list 
 2. One server: what is set up on it and how it is, with Check now and Remove from the list
 3. Keys: the key of the server with its code and the public half to copy
 4. Activity: what was done, the newest first
+
+## workspace_phone_keys
+
+The SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the list, one key, and the keys of one server.
+
+1. SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key
+2. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
+3. One server: its key, Add key with password and Turn off passwords
 
 ## workspace_phone_ssh_keys
 

@@ -150,11 +150,10 @@ fn a_reader_that_is_gone_does_not_make_the_help_fail() {
 
 /// The program starts of the apps that open no console on Windows by themselves: another window program, a terminal FOR the person, or
 /// a tool of another system. (file, how many, why)
-static WITHOUT_THE_FLAG: [(&str, usize, &str); 6] = [
+static WITHOUT_THE_FLAG: [(&str, usize, &str); 5] = [
     ("apps/drive/src/actions.rs", 6, "a second AzDrive, AzTerm, `open`, the terminal the person asks for, `lp`"),
     ("apps/review/src/recorder_app.rs", 1, "`date`, on macOS and Linux"),
     ("apps/workspace/src/model.rs", 2, "`kill` on Unix, and the installed app itself"),
-    ("apps/workspace/src/ws_sshagent.rs", 1, "AzWorkspace itself, as the key agent"),
     ("libs/appkit/src/files.rs", 4, "`open`, `rundll32` and `explorer` (window programs), `xdg-open`"),
     ("libs/appkit/src/update/app.rs", 1, "the app itself, after its update"),
 ];

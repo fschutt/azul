@@ -1,0 +1,185 @@
+[
+  {
+    "name": "azworkspace_phone_keys",
+    "description": "The SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the list, one key, and the keys of one server.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "keys"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-keys"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-keys-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-keys-config"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "key-detail-file"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-key"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-todo"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-replace"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-key-public"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "keys"
+      },
+      {
+        "op": "print",
+        "text": "SHOT One key: what is wrong with it, where it is used, its public half to copy, and Replace key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "server-keys"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-keys"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-key-0"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "servers"
+      },
+      {
+        "op": "print",
+        "text": "SHOT One server: its key, Add key with password and Turn off passwords"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

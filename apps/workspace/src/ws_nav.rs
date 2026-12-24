@@ -28,7 +28,6 @@ pub(crate) enum View {
     Overview,
     Servers,
     Versions,
-    Keys,
     Activity,
     /// "Get a server": the last tab of the Servers section, so that the others keep their places.
     Order,
@@ -48,6 +47,8 @@ pub(crate) enum View {
     General,
     Storage,
     Services,
+    /// The SSH keys: a page of the settings that is opened from there and from the page of a server, without a row of its own.
+    Keys,
     People,
     Groups,
     Permissions,
@@ -120,7 +121,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-servers",
         icon: "dns",
         id: "workspace-nav-servers",
-        views: &[View::Servers, View::Versions, View::Keys, View::Activity, View::Order, View::Graphs],
+        views: &[View::Servers, View::Versions, View::Activity, View::Order, View::Graphs],
     },
     SectionDef {
         section: Section::Domains,
@@ -176,7 +177,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-settings",
         icon: "settings",
         id: "workspace-nav-settings",
-        views: &[View::General, View::Storage, View::Services],
+        views: &[View::General, View::Storage, View::Services, View::Keys],
     },
 ];
 
@@ -226,6 +227,11 @@ impl Section {
 }
 
 impl View {
+    /// Whether the sidebar has a row for it. A page without one is opened from another page, and the row of its section stands for it.
+    pub(crate) const fn has_row(self) -> bool {
+        !matches!(self, View::Keys)
+    }
+
     /// The key of its name.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -302,6 +308,7 @@ pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> 
             let subs = views(def.section)
                 .iter()
                 .enumerate()
+                .filter(|(_, view)| view.has_row())
                 .map(|(number, view)| Sub { number, label: say(view.name()) })
                 .filter(|sub| sub.number != 0 || sub.label != label)
                 .collect();
@@ -311,10 +318,11 @@ pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> 
         .collect()
 }
 
-/// The ids of the row of an open page, the closest first: its own, then the one of its section (all that a folded sidebar has).
+/// The ids of the row of an open page, the closest first: its own when it has one, then the one of its section (all that a folded sidebar has).
 pub(crate) fn row_ids(section: Section, tab: usize, say: impl Fn(&str) -> String) -> Vec<String> {
     let def = section.def();
-    let own = tab != 0 || def.views.first().is_some_and(|view| say(view.name()) != say(def.name));
+    let has_row = def.views.get(tab).is_none_or(|view| view.has_row());
+    let own = has_row && (tab != 0 || def.views.first().is_some_and(|view| say(view.name()) != say(def.name)));
     let mut ids = if own { vec![format!("{}-{tab}", def.id)] } else { Vec::new() };
     ids.push(def.id.to_string());
     ids

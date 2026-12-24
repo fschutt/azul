@@ -1,6 +1,6 @@
 //! Servers: the list of the company's servers with what each is used for and how it stands, what
-//! was installed on the open one and what its health lines say, the keys the app keeps for them,
-//! and the log of what was done. And the sheets that add a server by its key: the form, the key
+//! was installed on the open one, its keys and what its health lines say, and the log of what was
+//! done. And the sheets that add a server by its key: the form, the key
 //! (made or pasted), and the question "Is this your server?" with the key the server shows.
 //!
 //! The private key is never shown and never written to the workspace file: the form shows the
@@ -59,7 +59,6 @@ fn standing(server: &Server) -> (Level, String) {
 /// The page of the open view.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     match m.ws.view() {
-        View::Keys => keys(&m.ws, app),
         View::Activity => activity(&m.ws),
         _ => list(&m.ws, app, lines),
     }
@@ -184,6 +183,7 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
             ]),
             ended_here(ws, app, server),
             crate::ws_host_programs::card_of(ws, app, server),
+            crate::ws_keys_ui::server_keys(ws, app, server),
         ]
         .into_iter()
         .chain(steps)
@@ -217,47 +217,6 @@ pub(crate) fn step_row(step: StepId, status: &StepStatus) -> Dom {
             pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", words),
         ],
     )
-}
-
-// ---- the keys ----
-
-/// The keys the app keeps, which server uses which: the public half and the fingerprint, never the key.
-fn keys(ws: &Ws, app: &RefAny) -> Dom {
-    let mut children = Vec::new();
-    let with_key: Vec<&Server> = ws.workspace.servers.iter().filter(|server| server.key.is_some()).collect();
-    if with_key.is_empty() {
-        children.push(card("workspace-keys-none", vec![plain(&t("azworkspace-keys-none"))]));
-    }
-    for server in with_key {
-        let Some(key) = &server.key else {
-            continue;
-        };
-        let mut rows = vec![
-            heading(&server.name),
-            muted(&t_args(
-                "azworkspace-key-line",
-                &[("label", Arg::from(key.label.as_str())), ("algorithm", Arg::from(key.algorithm.as_str()))],
-            )),
-        ];
-        if let Some(fingerprint) = &key.fingerprint {
-            rows.push(code(fingerprint));
-        }
-        if let Some(public) = &key.public_line {
-            rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, public, &format!("-{}", server.id)));
-        }
-        rows.extend(crate::ws_sshkeys_ui::classical_rows(app, server));
-        rows.extend(crate::ws_sshagent_ui::server_rows(app, server));
-        children.push(card(&format!("workspace-key-{}", server.id), rows));
-    }
-    // a phone has no folder of SSH keys to look at
-    if !ws.phone {
-        if crate::ws_sshagent::RUNS_HERE {
-            children.push(crate::ws_sshagent_ui::agent_card(ws, app));
-        }
-        children.extend(crate::ws_sshagent_ui::moved_card(ws, app));
-        children.push(crate::ws_sshkeys_ui::audit_card(ws, app));
-    }
-    frame_page("workspace-page-keys", children)
 }
 
 // ---- the log ----

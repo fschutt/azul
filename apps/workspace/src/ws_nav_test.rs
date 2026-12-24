@@ -36,12 +36,14 @@ fn a_tag_of_none_or_out_of_range_is_no_section() {
 fn every_view_of_every_section_shows_in_the_sidebar_and_nothing_folds() {
     let rows = plan((Section::Overview, 0), false);
     let views: usize = SECTIONS.iter().map(|def| def.views.len()).sum();
-    // Overview, Servers, Domains, People, Runners, Pages and Databases begin with a view of their own name: their row stands for it
-    assert_eq!(rows.len(), SECTION_COUNT + views - 7);
+    // Overview, Servers, Domains, People, Runners, Pages and Databases begin with a view of their own name: their row stands for it.
+    // The keys are opened from the settings and from a server
+    assert_eq!(rows.len(), SECTION_COUNT + views - 7 - 1);
+    assert!(rows.iter().all(|row| row.label != "keys"));
     assert!(rows.iter().all(|row| row.disclosure.is_none()));
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels[..3], ["overview", "graphs", "alerts"]);
-    for word in ["versions", "keys", "names", "mailboxes", "setup", "groups", "permissions", "secrets", "links", "apps", "channel", "general", "storage", "services"] {
+    for word in ["versions", "names", "mailboxes", "setup", "groups", "permissions", "secrets", "links", "apps", "channel", "general", "storage", "services"] {
         assert!(labels.contains(&word), "{word} has a row");
     }
 }
@@ -60,9 +62,9 @@ fn a_first_view_of_another_name_has_a_row_of_its_own() {
 
 #[test]
 fn the_open_view_is_the_one_selected_row_and_on_the_rail_its_section_is() {
-    let rows = plan((Section::Servers, 2), false);
+    let rows = plan((Section::Servers, 1), false);
     let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
-    assert_eq!(selected, ["keys"]);
+    assert_eq!(selected, ["versions"]);
     let rows = plan((Section::Servers, 2), true);
     let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
     assert_eq!(selected, ["servers"]);
@@ -72,8 +74,8 @@ fn the_open_view_is_the_one_selected_row_and_on_the_rail_its_section_is() {
 #[test]
 fn a_row_says_which_section_and_view_it_opens() {
     let rows = plan((Section::Overview, 0), false);
-    let keys = rows.iter().find(|row| row.label == "keys").map(|row| of_tag(row.tag));
-    assert_eq!(keys, Some(Some((Section::Servers, Some(2)))));
+    let activity = rows.iter().find(|row| row.label == "activity").map(|row| of_tag(row.tag));
+    assert_eq!(activity, Some(Some((Section::Servers, Some(2)))));
     let mail = rows.iter().find(|row| row.label == "mail").map(|row| of_tag(row.tag));
     assert_eq!(mail, Some(Some((Section::Mail, None))));
     let services = rows.iter().find(|row| row.label == "services").map(|row| (of_tag(row.tag), row.dom_id.clone()));
@@ -108,9 +110,9 @@ fn the_databases_are_one_row_with_no_sub_page() {
 fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(0), View::Servers);
     assert_eq!(Section::Servers.view_at(1), View::Versions);
-    assert_eq!(Section::Servers.view_at(3), View::Activity);
-    assert_eq!(Section::Servers.view_at(4), View::Order);
-    assert_eq!(Section::Servers.view_at(5), View::Graphs, "the Servers section has a last tab, Graphs");
+    assert_eq!(Section::Servers.view_at(2), View::Activity);
+    assert_eq!(Section::Servers.view_at(3), View::Order);
+    assert_eq!(Section::Servers.view_at(4), View::Graphs, "the Servers section has a last tab, Graphs");
     assert_eq!(Section::Servers.view_at(99), View::Graphs);
     assert_eq!(Section::Overview.view_at(5), View::Alerts, "the Overview has three tabs now: Overview, Graphs, Alerts");
 }
@@ -142,7 +144,7 @@ fn the_graphs_tab_comes_last_in_each_section_that_has_numbers_and_no_old_tab_mov
         assert_eq!(section.views().last(), Some(&View::Graphs), "{}", section.name());
     }
     assert_eq!(Section::Overview.views(), &[View::Overview, View::Graphs, View::Alerts]);
-    assert_eq!(Section::Servers.views()[..4], [View::Servers, View::Versions, View::Keys, View::Activity]);
+    assert_eq!(Section::Servers.views()[..3], [View::Servers, View::Versions, View::Activity]);
     assert_eq!(Section::Domains.views()[..2], [View::Domains, View::Names]);
     assert_eq!(Section::Mail.views()[..4], [View::Mailboxes, View::Setup, View::Health, View::Sync]);
     assert!(Section::Updates.views().iter().chain(Section::Settings.views()).all(|v| *v != View::Graphs && *v != View::Alerts));
@@ -157,7 +159,18 @@ fn the_row_of_every_page_is_found_by_its_id() {
         for tab in 0..def.views.len() {
             let ids = row_ids(def.section, tab, last_word);
             assert!(rows.iter().any(|row| row.dom_id == ids[0]), "{ids:?}");
+            // a page without a row is found by the one of its section
+            assert_eq!(ids.len(), 1 + usize::from(def.views[tab].has_row() && (tab != 0 || last_word(def.views[tab].name()) != last_word(def.name))));
             assert!(folded.iter().any(|row| row.in_rail && ids.last() == Some(&row.dom_id)), "{ids:?}");
         }
     }
+}
+
+/// The keys are a page of the settings: the row of the settings is the open one while they show.
+#[test]
+fn a_page_without_a_row_marks_the_row_of_its_section() {
+    let keys = Section::Settings.views().iter().position(|view| *view == View::Keys).unwrap_or(usize::MAX);
+    let rows = plan((Section::Settings, keys), false);
+    let selected: Vec<&str> = rows.iter().filter(|row| row.selected).map(|row| row.label.as_str()).collect();
+    assert_eq!(selected, ["settings"]);
 }

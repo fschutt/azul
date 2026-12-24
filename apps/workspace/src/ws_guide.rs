@@ -87,7 +87,7 @@ impl Step {
     /// Where its flow starts: the section and the view.
     pub(crate) const fn place(self) -> (Section, View) {
         match self {
-            Step::Key => (Section::Servers, View::Keys),
+            Step::Key => (Section::Servers, View::Servers),
             Step::Runner => (Section::Runners, View::Runners),
             Step::Domain => (Section::Domains, View::Domains),
             Step::Mailbox => (Section::Mail, View::Mailboxes),

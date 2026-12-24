@@ -792,7 +792,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
-        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
+        WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },
@@ -946,6 +946,9 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             ws.drafts.key_text.clear();
             match result {
                 Ok(key) => {
+                    if key.generated {
+                        ws.workspace.ssh.note_made(&key, now());
+                    }
                     ws.pending_key = Some(key);
                     ws.notice = None;
                     // the first setup shows the key on its own page
@@ -1354,16 +1357,13 @@ pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, job: WsJob, limits: L
 }
 
 extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some(JobInit { job, limits, turn, mut claim }) = init.downcast_mut::<Option<JobInit>>().and_then(|mut init| init.take()) else {
+    let Some(JobInit { job, limits, turn, claim }) = init.downcast_mut::<Option<JobInit>>().and_then(|mut init| init.take()) else {
         return;
     };
     let mut say = |result: WsResult, word: Word| {
         let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Some(Said { turn, result, word })))));
     };
-    let result = run_with(job, &limits, &mut |said| {
-        let word = ws_claims::on_the_way(&said, &mut claim);
-        say(said, word);
-    });
+    let result = run_with(job, &limits, &mut |said| say(said, Word::Step));
     say(result, ws_claims::at_the_end(claim));
 }
 
