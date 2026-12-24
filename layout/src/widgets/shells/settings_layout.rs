@@ -677,9 +677,14 @@ pub(crate) fn build(layout: ShellSettingsLayout, look: &ShellLook) -> Dom {
                 || crate::widgets::dialog_kit::contains_ignore_case(s.keywords.as_str(), query)
         })
         .map(|s| {
-            Dom::create_node(NodeType::Section)
+            let section = Dom::create_node(NodeType::Section)
                 .with_class(AzString::from_const_str(SECTION_CLASS))
-                .with_css_props(part(COLUMN_BASE, &look.settings_section))
+                .with_css_props(part(COLUMN_BASE, &look.settings_section));
+            // content that brings its own heading
+            if s.title.as_str().is_empty() {
+                return section.with_child(s.content);
+            }
+            section
                 .with_accessibility_name(s.title.clone())
                 .with_children(DomVec::from_vec(alloc::vec![
                     text(s.title)
@@ -775,6 +780,18 @@ mod settings_layout_tests {
         assert_eq!(sections.len(), 2);
         assert!(matches!(sections[0].root.get_node_type(), NodeType::Section));
         assert!(tc::has_class(&sections[0].children.as_ref()[0], SECTION_TITLE_CLASS));
+    }
+
+    #[test]
+    fn a_section_without_a_title_is_its_content_and_a_search_finds_it_by_its_words() {
+        let kit = ShellSettingsSection::create(AzString::from_const_str(""), Dom::create_div()).with_keywords(AzString::from("Language Text size"));
+        let sections = |search: &str| {
+            let dom = settings_layout().with_section(kit.clone()).with_search(AzString::from(search)).with_theme(UiTheme::Flat).dom();
+            tc::find_all(&dom, SECTION_CLASS).len()
+        };
+        assert_eq!((sections(""), sections("text size"), sections("zzz")), (3, 1, 0));
+        let dom = settings_layout().with_section(kit.clone()).with_theme(UiTheme::Flat).dom();
+        assert_eq!(tc::find_all(&dom, SECTION_TITLE_CLASS).len(), 2, "no empty heading");
     }
 
     #[test]

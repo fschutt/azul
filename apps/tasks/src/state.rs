@@ -230,10 +230,8 @@ pub struct Tasks {
     /// once they did); writes that failed are said once, and the next close passes.
     pub close_hold: store::CloseHold,
     pub files: FileWork,
-    /// The appearance kept across restarts (`aztasks/settings.json`, `appearance.rs`).
-    pub appearance: azul_appkit::settings::AppSettings,
-    /// The language of the words now (`--language` for this run, else the file's).
-    pub language: azul_appkit::args::LanguagePref,
+    /// The kit: the look and the language, which hold for every Azlin app (Settings > General). No kit until the start makes it.
+    pub kit: azul::refany::RefAny,
     /// The Data settings' import path, and what the last import or export did.
     pub import_path: String,
     /// `import_path` is a file the picker gave: the field shows its name only. What the person types is shown as typed.
@@ -361,14 +359,6 @@ pub fn new_id() -> String {
 
 impl Tasks {
     /// An empty state over `drive`, before the files are read.
-    /// Keeps the appearance for the next start: its file goes to the write queue.
-    pub fn save_appearance(&mut self) {
-        self.queue.put(
-            crate::appearance::settings_key(),
-            self.appearance.to_json().into_bytes(),
-        );
-    }
-
     pub fn new(drive: Arc<dyn Drive>, root: PathBuf, view: View) -> Tasks {
         let clock = now();
         Tasks {
@@ -385,8 +375,7 @@ impl Tasks {
             doomed_files: Vec::new(),
             close_hold: store::CloseHold::default(),
             files: FileWork::default(),
-            appearance: azul_appkit::settings::AppSettings::default(),
-            language: azul_appkit::args::LanguagePref::System,
+            kit: azul::refany::RefAny::new(()),
             import_path: String::new(),
             import_arrived: false,
             io_message: String::new(),
@@ -563,7 +552,7 @@ impl Tasks {
         let count = tasks.len();
         let text = crate::vtodo::write(&tasks, name, to_utc(now), to_utc);
         let key = azul_appkit::data::app_key(
-            crate::appearance::APP_FOLDER,
+            crate::ABOUT.app_folder,
             &format!("exports/{}", crate::vtodo::file_name_for(name)),
         );
         self.queue.put(key.clone(), text.into_bytes());

@@ -1,6 +1,8 @@
 //! The command line (AzWriter's `args.rs` is the model).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use azul_appkit::args::{AppArgs, LanguagePref, ModePref, Theme};
 
 use crate::views::View;
 
@@ -27,14 +29,6 @@ impl Screen {
     ];
 }
 
-/// Light or dark, or whatever the OS says.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-    Light,
-    Dark,
-    System,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
     /// Fill an empty data folder with the sample lists and tasks.
@@ -43,13 +37,13 @@ pub struct Args {
     pub data: Option<PathBuf>,
     pub screen: Screen,
     /// `flat` or `flora`.
-    pub theme: Option<String>,
-    pub mode: Option<Mode>,
+    pub theme: Option<Theme>,
+    pub mode: Option<ModePref>,
     /// The list shown first.
     pub view: Option<View>,
     pub size: Option<(f32, f32)>,
     /// `--language`: the run's language over the settings file's.
-    pub language: Option<azul_appkit::args::LanguagePref>,
+    pub language: Option<LanguagePref>,
 }
 
 pub const HELP: &str = "\
@@ -75,6 +69,12 @@ OPTIONS:
 pub type ParseError = String;
 
 impl Args {
+    /// What the kit reads of them: the look and the size of this run, and `root`, the data folder.
+    #[must_use]
+    pub fn for_kit(&self, root: &Path) -> AppArgs {
+        AppArgs { theme: self.theme, mode: self.mode, language: self.language, size: self.size, data_dir: Some(root.to_path_buf()), ..AppArgs::default() }
+    }
+
     pub fn parse<I, S>(argv: I) -> Result<Self, ParseError>
     where
         I: IntoIterator<Item = S>,
@@ -114,19 +114,11 @@ impl Args {
                 }
                 "--theme" => {
                     let v = value("name")?;
-                    if !matches!(v.as_str(), "flat" | "flora") {
-                        return Err(format!("--theme: expected flat|flora, got {v:?}"));
-                    }
-                    a.theme = Some(v);
+                    a.theme = Some(Theme::parse(&v).ok_or_else(|| format!("--theme: expected flat|flora, got {v:?}"))?);
                 }
                 "--mode" => {
                     let v = value("name")?;
-                    a.mode = Some(match v.as_str() {
-                        "light" => Mode::Light,
-                        "dark" => Mode::Dark,
-                        "system" => Mode::System,
-                        other => return Err(format!("--mode: expected light|dark|system, got {other:?}")),
-                    });
+                    a.mode = Some(ModePref::parse(&v).ok_or_else(|| format!("--mode: expected light|dark|system, got {v:?}"))?);
                 }
                 "--view" => {
                     let v = value("name")?;
@@ -144,7 +136,7 @@ impl Args {
                 }
                 "--language" => {
                     let v = value("language")?;
-                    a.language = Some(azul_appkit::args::LanguagePref::parse(&v).ok_or_else(|| {
+                    a.language = Some(LanguagePref::parse(&v).ok_or_else(|| {
                         format!("--language: expected system, en or de, got {v:?}")
                     })?);
                 }
@@ -191,8 +183,11 @@ mod tests {
         assert!(a.sample);
         assert_eq!(a.data, Some(PathBuf::from("/tmp/x")));
         assert_eq!(a.screen, Screen::Settings);
-        assert_eq!(a.theme.as_deref(), Some("flora"));
-        assert_eq!(a.mode, Some(Mode::Dark));
+        assert_eq!(a.theme, Some(Theme::Flora));
+        assert_eq!(a.mode, Some(ModePref::Dark));
+        let kit = a.for_kit(Path::new("/tmp/x"));
+        assert_eq!((kit.theme, kit.mode, kit.size), (Some(Theme::Flora), Some(ModePref::Dark), Some((1280.0, 800.0))));
+        assert_eq!(kit.data_dir, Some(PathBuf::from("/tmp/x")));
         assert_eq!(a.view, Some(View::Smart(Smart::Upcoming)));
         assert_eq!(a.size, Some((1280.0, 800.0)));
     }

@@ -2,8 +2,8 @@
 //! General, Reminders, Appearance, Data), Keyboard shortcuts, About. A desktop shows the list of the pages and the one chosen beside
 //! it; a phone shows every page in one scroll, the settings' categories one under the other. Element ids for scripts: `#backstage`
 //! (the body), `#backstage-settings`, `#backstage-shortcuts`, `#backstage-about` (one page each), `#settings-default-list`,
-//! `#settings-week-start`, `#settings-reminder-time`, `#settings-sounds`, `#settings-notifications`, `#settings-theme`,
-//! `#settings-mode`.
+//! `#settings-week-start`, `#settings-reminder-time`, `#settings-sounds`, `#settings-notifications`; the kit's
+//! General brings its own (`#appkit-theme`, `#appkit-mode`).
 
 use std::path::PathBuf;
 
@@ -15,9 +15,8 @@ use azul::{
         SwitchOnToggleCallbackType, TextInputOnTextInputCallbackType,
         TimePickerOnChangeCallbackType,
     },
-    css::DarkLightMode,
     dialog::{FileDialog, FileOpenResult},
-    option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
+    option::{OptionFileTypeList, OptionString},
     prelude::*,
     shells::{ShellSettingsLayout, ShellSettingsSection},
     str::String as AzString,
@@ -29,12 +28,11 @@ use azul::{
 };
 use chrono::{NaiveTime, Timelike, Weekday};
 
-use azul_appkit::args::{LanguagePref, ModePref, Theme};
 use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
-use azul_appkit::pages_view::{found_pages, pages_view, Page as PageRow};
+use azul_appkit::pages_view::{found_pages, pages_view, Page as PageRow, SETTINGS_TERMS};
+use azul_appkit::{look, ui as kit};
 
 use crate::{
-    appearance,
     chrome::COMMANDS,
     ids,
     state::{Page, Tasks},
@@ -42,10 +40,9 @@ use crate::{
 };
 
 /// The settings' categories (keys of the resources).
-pub const CATEGORIES: [&str; 4] = [
+pub const CATEGORIES: [&str; 3] = [
     "aztasks-settings-general",
     "aztasks-settings-reminders",
-    "aztasks-group-appearance",
     "aztasks-settings-data",
 ];
 /// The week-start choices (the kit's weekday words).
@@ -61,16 +58,13 @@ const PAGE: &str = "display: flex; flex-direction: column; gap: 10px; flex-grow:
 const PAGE_BOX: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;";
 /// The titles of the sections of the settings (keys of the resources): with the categories they are the names a search of the pages
 /// finds the Settings page by.
-static SECTION_TITLES: [&str; 13] = [
+static SECTION_TITLES: [&str; 10] = [
     "aztasks-settings-default-list",
     "aztasks-settings-week-starts",
     "aztasks-settings-completed",
     "aztasks-settings-reminder-time",
     "aztasks-settings-sounds",
     "aztasks-settings-notifications",
-    "kit-general-theme",
-    "kit-general-mode",
-    "kit-general-language",
     "aztasks-settings-data-folder",
     "aztasks-settings-contents-title",
     "aztasks-settings-import-export",
@@ -89,15 +83,23 @@ fn line(text: impl Into<String>, css: &str) -> Dom {
     Dom::create_p_with_text(t_label(&text.into())).with_css(css)
 }
 
-/// A section of the settings: its title (a key of the resources) and what it holds. A desktop shows
-/// them as the sections of `ShellSettingsLayout`, a phone one under the other.
+/// A part of the settings, in the look of the kit's settings page, so that the kit's General and the others are one page to the eye. A
+/// desktop shows the parts of a category in `ShellSettingsLayout`, a phone all of them one under the other.
 struct Part {
-    title: &'static str,
+    /// What a search finds it by.
+    words: String,
     content: Dom,
 }
 
+/// A part of its own: its title (a key of the resources) over what it holds.
 fn section(title: &'static str, content: Dom) -> Part {
-    Part { title, content }
+    Part { words: t(title), content: look::section(title, content) }
+}
+
+/// What the settings of every Azlin app begin with: the kit's General, which brings its headings.
+fn kit_general(s: &Tasks) -> Vec<Part> {
+    let words = SETTINGS_TERMS.iter().map(|key| t(key)).collect::<Vec<String>>().join(" ");
+    kit::general(&s.kit).into_iter().map(|content| Part { words: words.clone(), content }).collect()
 }
 
 /// Whether the FILE pages are the body of the frame (a page is open): FILE is then the selected pill and the band's line searches
@@ -107,18 +109,18 @@ pub fn shown(s: &Tasks) -> bool {
     s.page.is_some()
 }
 
-/// The FILE pages as the body of the frame, `page` the one chosen; `theme` and `dark` are the window's. A desktop shows the list of the
+/// The FILE pages as the body of the frame, `page` the one chosen. A desktop shows the list of the
 /// pages and the page beside it; a phone every page under its name in one scroll (the settings' categories one under the other). While
 /// the band's line holds a word the list shows the pages the word finds, by their names and by the names of their settings.
-pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -> Dom {
+pub fn backstage(s: &Tasks, app: &RefAny, page: Page) -> Dom {
     // a phone has no keyboard to name keys for
     let shown: Vec<Page> = Page::ALL.into_iter().filter(|p| !(s.phone && *p == Page::Shortcuts)).collect();
     let rows: Vec<PageRow> = shown
         .iter()
         .map(|&p| {
             let content = match p {
-                Page::Settings if s.phone => settings_stacked(s, app, theme),
-                Page::Settings => settings(s, app, theme, dark),
+                Page::Settings if s.phone => settings_stacked(s, app),
+                Page::Settings => settings(s, app),
                 Page::Shortcuts => shortcuts(),
                 Page::About => about(s),
             };
@@ -131,7 +133,7 @@ pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -
                 on_page_row as ButtonOnClickCallbackType,
             );
             if p == Page::Settings {
-                let terms: Vec<&str> = CATEGORIES.iter().chain(SECTION_TITLES.iter()).copied().collect();
+                let terms: Vec<&str> = CATEGORIES.iter().chain(SECTION_TITLES.iter()).chain(SETTINGS_TERMS.iter()).copied().collect();
                 row.with_terms(&terms)
             } else {
                 row
@@ -145,20 +147,11 @@ pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -
 
 /// The settings on a phone: every category's sections, each under its title, in one column (the
 /// categories' list of the desktop has no room beside them).
-fn settings_stacked(s: &Tasks, app: &RefAny, theme: &str) -> Dom {
+fn settings_stacked(s: &Tasks, app: &RefAny) -> Dom {
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 10px;");
-    for parts in [
-        general(s, app),
-        reminder_settings(s, app),
-        appearance_settings(app, theme, s.appearance.mode, s.language),
-        data(s, app),
-    ] {
+    for parts in [kit_general(s), general(s, app), reminder_settings(s, app), data(s, app)] {
         for part in parts {
-            column.add_child(
-                Dom::create_h3_with_text(label(part.title))
-                    .with_css("font-size: 0.9375rem; font-weight: bold; margin: 8px 0px 0px 0px;"),
-            );
             column.add_child(part.content);
         }
     }
@@ -167,7 +160,7 @@ fn settings_stacked(s: &Tasks, app: &RefAny, theme: &str) -> Dom {
 
 // ==== Settings ====
 
-fn settings(s: &Tasks, app: &RefAny, theme: &str, _dark: bool) -> Dom {
+fn settings(s: &Tasks, app: &RefAny) -> Dom {
     let searching = !s.settings_search.trim().is_empty();
     let mut layout = ShellSettingsLayout::create(strings(&CATEGORIES))
         .with_active_category(s.settings_category)
@@ -176,14 +169,14 @@ fn settings(s: &Tasks, app: &RefAny, theme: &str, _dark: bool) -> Dom {
         .with_on_category(app.clone(), on_category as ShellSettingsLayoutOnCategoryCallbackType)
         .with_on_search(app.clone(), on_search as ShellSettingsLayoutOnSearchCallbackType);
     for (category, sections) in [
+        (0, kit_general(s)),
         (0, general(s, app)),
         (1, reminder_settings(s, app)),
-        (2, appearance_settings(app, theme, s.appearance.mode, s.language)),
-        (3, data(s, app)),
+        (2, data(s, app)),
     ] {
         if searching || category == s.settings_category {
             for part in sections {
-                layout = layout.with_section(ShellSettingsSection::create(label(part.title), part.content));
+                layout = layout.with_section(ShellSettingsSection::create(AzString::from(""), part.content).with_keywords(AzString::from(part.words)));
             }
         }
     }
@@ -268,44 +261,6 @@ fn reminder_settings(s: &Tasks, app: &RefAny) -> Vec<Part> {
                     .dom()
                     .with_id(ids::SETTINGS_NOTIFICATIONS))
                 .with_child(line(os_line, SOFT)),
-        ),
-    ]
-}
-
-fn appearance_settings(
-    app: &RefAny,
-    theme: &str,
-    mode: ModePref,
-    language: LanguagePref,
-) -> Vec<Part> {
-    let languages: Vec<&str> = LanguagePref::ALL.iter().map(|l| l.key()).collect();
-    vec![
-        section(
-            "kit-general-theme",
-            Segmented::create(strings(&["kit-theme-flat", "kit-theme-flora"]))
-                // Flora or a spin of it ("flora:green").
-                .with_selected_index(usize::from(Theme::parse(theme).is_some_and(Theme::is_flora)))
-                .with_on_change(app.clone(), on_theme as SegmentedOnChangeCallbackType)
-                .dom()
-                .with_id(ids::SETTINGS_THEME),
-        ),
-        section(
-            "kit-general-mode",
-            Segmented::create(strings(&["kit-mode-system", "kit-mode-light", "kit-mode-dark"]))
-                // The kept choice (System follows the OS), not only what is shown now.
-                .with_selected_index(appearance::mode_index(mode))
-                .with_on_change(app.clone(), on_mode as SegmentedOnChangeCallbackType)
-                .dom()
-                .with_id(ids::SETTINGS_MODE),
-        ),
-        // The words' language: the system's, English or German (appkit's words for them).
-        section(
-            "kit-general-language",
-            Segmented::create(strings(&languages))
-                .with_selected_index(language.index())
-                .with_on_change(app.clone(), on_language as SegmentedOnChangeCallbackType)
-                .dom()
-                .with_id(ids::SETTINGS_LANGUAGE),
         ),
     ]
 }
@@ -546,46 +501,6 @@ extern "C" fn on_notifications(mut data: RefAny, mut info: CallbackInfo, state: 
             info.request_notification_permission();
         }
         s.save_settings();
-    })
-}
-
-/// The theme: shown now and kept for the next start (`appearance.rs`).
-extern "C" fn on_theme(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
-    let theme = if state.selected_index == 1 {
-        Theme::Flora
-    } else {
-        Theme::Flat
-    };
-    info.set_theme(theme.name());
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        s.appearance.theme = theme;
-        s.save_appearance();
-    })
-}
-
-/// The mode: System (the OS's), Light or Dark, shown now and kept for the next start.
-extern "C" fn on_mode(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
-    let mode = appearance::mode_of_index(state.selected_index);
-    info.set_mode(match mode {
-        ModePref::Light => OptionDarkLightMode::Some(DarkLightMode::Light),
-        ModePref::Dark => OptionDarkLightMode::Some(DarkLightMode::Dark),
-        ModePref::System => OptionDarkLightMode::None,
-    });
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        s.appearance.mode = mode;
-        s.save_appearance();
-    })
-}
-
-/// The language of the words: in effect at once (every window), kept for the next start.
-extern "C" fn on_language(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
-    let language = LanguagePref::ALL[state.selected_index.min(LanguagePref::ALL.len() - 1)];
-    info.set_locale(language.tag());
-    println!("AZTASKS_LANGUAGE {}", language.name());
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        s.language = language;
-        s.appearance.set_language(language);
-        s.save_appearance();
     })
 }
 

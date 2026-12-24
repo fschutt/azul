@@ -1,14 +1,12 @@
 //! AzTasks' words in azul's localization: every key its source names is in resources/en.ftl
 //! and resources/de.ftl and both parse; the engine gets them with appkit's; a language switch
-//! changes a label; the language is `--language` for a run, else the settings file's (Options
-//! > Appearance > Language). No window.
+//! changes a label; the language of a run is `--language`'s, else the kit's (Settings > General). No window.
 
 use std::path::Path;
 
-use azul_appkit::{args::LanguagePref, l10n_check::check, settings::AppSettings};
+use azul_appkit::{args::LanguagePref, l10n_check::check};
 
 use crate::{
-    appearance,
     args::Args,
     l10n::{sources, DE, EN},
 };
@@ -33,23 +31,8 @@ fn the_engine_gets_aztasks_words_and_appkits_in_english_and_german() {
 }
 
 #[test]
-fn the_language_is_the_switchs_for_a_run_else_the_settings_files() {
+fn the_language_of_a_run_is_the_switchs() {
     let args = Args::parse(["--language", "de"]).unwrap();
-    assert_eq!(args.language, Some(LanguagePref::German));
+    assert_eq!(args.for_kit(Path::new("/tmp/x")).language, Some(LanguagePref::German));
     assert!(Args::parse(["--language", "klingon"]).is_err());
-    let mut saved = AppSettings::default();
-    assert_eq!(
-        appearance::language(&Args::default(), &saved),
-        LanguagePref::System
-    );
-    saved.set_language(LanguagePref::English);
-    assert_eq!(
-        appearance::language(&Args::default(), &saved),
-        LanguagePref::English
-    );
-    assert_eq!(
-        appearance::language(&args, &saved),
-        LanguagePref::German,
-        "the switch wins"
-    );
 }
