@@ -1057,6 +1057,7 @@ dependencies = [
  "azlin-pay-sandbox",
  "azlin-readcode",
  "azlin-secrets",
+ "azlin-service-parent",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1089,6 +1090,7 @@ version = "0.3.2"
 dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
+ "azlin-contain",
  "azlin-crypto",
  "azlin-drive-cli",
  "azlin-idtoken",
@@ -1098,6 +1100,7 @@ dependencies = [
  "azlin-metrics",
  "azlin-optimize",
  "azlin-sdt",
+ "azlin-service-parent",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1123,7 +1126,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "azlin-contain",
  "azlin-sdt",
+ "azlin-service-parent",
  "libc",
  "rustix 1.1.6",
  "serde_json",
@@ -2466,6 +2471,14 @@ dependencies = [
  "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
+]
+
+[[package]]
+name = "azlin-service-parent"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
