@@ -18,7 +18,7 @@
 //! real ones.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -683,6 +683,17 @@ fn strangers(top: &Path) -> Result<BTreeMap<PathBuf, Settings>, git::Trouble> {
     Ok(found)
 }
 
+/// The settings files that a command would see beside those of its own repository and that can hold a login: of repositories below the checkout `top` that
+/// git does not know, of submodules that no commit names any more, and of worktrees.
+fn logins(top: &Path, common: &Path, strangers: &BTreeMap<PathBuf, Settings>) -> Vec<PathBuf> {
+    let own = settings_of(common);
+    let worktrees = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path().join("config.worktree"));
+    let all = strangers.values().chain([&own]).flat_map(BTreeMap::keys).cloned().chain(worktrees).chain([top.join(".git/config.worktree")]);
+    let files = all.filter(|path| path.file_name().is_some_and(|name| name == "config" || name == "config.worktree") && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()));
+    // one that cannot be read here can still be read by the command
+    files.filter(|path| crate::fsio::read_text_capped(path, 1 << 20).map_or(true, |text| crate::own_sources::holds_a_login(&text))).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// Which file it is, and when it was changed last. No program can set that time.
 #[cfg(unix)]
 fn changed_at(path: &Path) -> Option<(u64, i64, i64)> {
@@ -1254,7 +1265,7 @@ impl Own {
                 place.on_branch(branch, sha)?;
             }
             let limits = own_limits::Limits::here(approved(&store.root, &let_in)?)?;
-            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, logins: Vec::new(), keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
             let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
@@ -1324,10 +1335,10 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
         let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs())?;
         let limits = own_limits::Limits::here(approved(&store.root, &let_in)?)?;
-        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let before = strangers(top).map_err(String::from)?;
+        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), logins: logins(top, common, &before), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
-        let before = strangers(top).map_err(String::from)?;
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
         let vars = crate::environment::variables();

@@ -1262,6 +1262,14 @@ fn a_native_step_gets_the_variables_of_the_list_and_not_the_rest() {
 }
 
 #[test]
+fn an_address_with_a_login_reaches_no_step_unless_the_machine_names_its_variable() {
+    let vars = [("AZCI_CACHE_REMOTE", "https://me:word@cache.example/a"), ("AZCI_TURSO_URL", "libsql://db.example"), ("GITHUB_SERVER_URL", "https://github.com")];
+    let vars = || vars.map(|(name, value)| (name.to_string(), value.to_string())).to_vec();
+    assert_eq!(step_environment(vars(), None, None), (vars()[1..].to_vec(), vec!["AZCI_CACHE_REMOTE".to_string()]));
+    assert_eq!(step_environment(vars(), Some("azci_cache_remote"), None), (vars(), Vec::new()));
+}
+
+#[test]
 fn a_native_step_gets_the_rustc_wrapper_that_names_this_program() {
     let own = std::env::current_exe().unwrap();
     let wrapper = |value: &str| vec![("RUSTC_WRAPPER".to_string(), value.to_string())];

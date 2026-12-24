@@ -97,8 +97,27 @@ pub enum NoBox {
     Cancelled,
     /// It stood, and is no more what it was.
     Lost(Lost),
+    /// The job would see something that no job sees.
+    NotShown { path: PathBuf, why: Hidden },
     /// Something went wrong while it was made.
     Made(String),
+}
+
+/// What no box shows ([`crate::own_sources`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hidden {
+    /// The home of the person, or a folder that holds it.
+    Home,
+    /// Keys or logins of the person at this place: the folder holds them or lies in them.
+    Keys(PathBuf),
+    /// The folder of azci at this place, with its keys and what other jobs left.
+    Azci(PathBuf),
+    /// A folder of the system.
+    System,
+    /// This link is in a folder where jobs write.
+    Link(PathBuf),
+    /// No regular file, or one of another user.
+    Strange,
 }
 
 /// What happened to a box that stood.
@@ -328,7 +347,21 @@ impl fmt::Display for NoBox {
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),
             NoBox::Cancelled => f.write_str("the job was cancelled while it waited for room on this machine"),
             NoBox::Lost(why) => why.fmt(f),
+            NoBox::NotShown { path, why } => write!(f, "the job gets no box, because it would see {}: {why}", path.display()),
             NoBox::Made(why) => f.write_str(why),
+        }
+    }
+}
+
+impl fmt::Display for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Hidden::Home => f.write_str("that is your home folder, or your home folder lies in it"),
+            Hidden::Keys(at) => write!(f, "your keys and logins are kept in {}", at.display()),
+            Hidden::Azci(at) => write!(f, "azci keeps its keys and the files of other jobs in {}", at.display()),
+            Hidden::System => f.write_str("that is a folder of the system"),
+            Hidden::Link(at) => write!(f, "{} is a link, and an earlier job can have put it there", at.display()),
+            Hidden::Strange => f.write_str("that is no regular file of you or of root"),
         }
     }
 }

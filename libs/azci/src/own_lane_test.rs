@@ -457,6 +457,33 @@ fn a_folder_of_any_depth_goes_and_a_link_in_it_is_not_followed() {
 }
 
 #[test]
+fn a_login_in_the_settings_of_another_repository_in_the_checkout_is_found() {
+    let base = folder("logins");
+    let repo = repository(&base);
+    let common = repo.join(".git");
+    let found = || logins(&repo, &common, &strangers(&repo).unwrap());
+    let header = "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic eA==\n";
+    let write = |path: PathBuf, text: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    for (name, address) in [("plain", "https://github.com/a/b"), ("with", "https://me:word@github.com/a/b")] {
+        fs::create_dir_all(repo.join(name)).unwrap();
+        in_git(&repo.join(name), &["init", "-q"]);
+        in_git(&repo.join(name), &["remote", "add", "origin", address]);
+    }
+    write(common.join("modules/kept/config"), "[core]\n\tbare = false\n");
+    write(repo.join("plain/.git/info/config"), header);
+    assert_eq!(found(), [repo.join("with/.git/config")]);
+    let more = [write(common.join("config.worktree"), header), write(common.join("modules/a/old/config"), header), write(common.join("worktrees/x/config.worktree"), "[credential]\n\thelper = store\n")];
+    assert_eq!(found(), more.into_iter().chain([repo.join("with/.git/config")]).collect::<Vec<_>>());
+    // the box covers the settings of the repository itself always
+    in_git(&repo, &["remote", "set-url", "origin", "https://word@github.com/a/b"]);
+    assert!(found().contains(&common.join("config")));
+}
+
+#[test]
 fn a_repository_that_a_job_can_have_made_runs_nothing() {
     let base = folder("planted");
     let repo = repository(&base);

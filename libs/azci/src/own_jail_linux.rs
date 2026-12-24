@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    ffi::CString,
+    ffi::{CStr, CString, OsStr},
     fs, io,
     io::{Read, Write},
     os::{
@@ -19,9 +19,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{own_end::{Answer, Emptied, Left}, own_filter};
+use crate::{own_end::{Answer, Emptied, Left}, own_filter, own_sources::{How, Mount}};
 
-use super::{Plan, How, Mount, Request, Step, STEP};
+use super::{Plan, Request, Step, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
@@ -52,8 +52,38 @@ struct How2 {
 /// A handle on `path` below `folder` that says where it is and reads nothing. With [`NO_LINKS`] a link is an error, also as the last part: with
 /// `O_NOFOLLOW` beside `O_PATH` the kernel would hand out a handle on the link itself.
 fn handle(folder: RawFd, path: &Path, resolve: u64) -> Done<OwnedFd> {
+    open2(folder, path, libc::O_PATH, resolve)
+}
+
+/// Opens a file for reading. A link on the way or in its place is an error, and a pipe in its place keeps nobody waiting.
+pub fn opened(path: &Path) -> Done<fs::File> {
+    open2(libc::AT_FDCWD, path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY, NO_LINKS).map(fs::File::from)
+}
+
+/// A second name for the file behind a handle. The system allows none on another disk, and none for a file of somebody else.
+pub fn second_name(file: &fs::File, to: &Path) -> Done {
+    let (from, to) = (words(format!("/proc/self/fd/{}", file.as_raw_fd()))?, words(to.as_os_str().as_bytes())?);
+    // SAFETY: both names live until the call returns.
+    checked("a second name", libc::c_long::from(unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) })).map(drop)
+}
+
+/// The home that the system has for this user, whatever the variables say.
+pub fn home_of_the_system() -> Option<PathBuf> {
+    let (mut entry, mut found) = (std::mem::MaybeUninit::<libc::passwd>::zeroed(), std::ptr::null_mut());
+    let mut texts: Vec<libc::c_char> = vec![0; 16 << 10];
+    // SAFETY: the call writes the entry and its texts into the two buffers, whose length it gets, and `found` is one of them or null.
+    unsafe {
+        let said = libc::getpwuid_r(libc::geteuid(), entry.as_mut_ptr(), texts.as_mut_ptr(), texts.len(), &raw mut found);
+        if said != 0 || found.is_null() || (*found).pw_dir.is_null() {
+            return None;
+        }
+        Some(PathBuf::from(OsStr::from_bytes(CStr::from_ptr((*found).pw_dir).to_bytes())))
+    }
+}
+
+fn open2(folder: RawFd, path: &Path, flags: libc::c_int, resolve: u64) -> Done<OwnedFd> {
     let name = words(path.as_os_str().as_bytes())?;
-    let how = How2 { flags: (libc::O_PATH | libc::O_CLOEXEC) as u64, mode: 0, resolve };
+    let how = How2 { flags: (flags | libc::O_CLOEXEC) as u64, mode: 0, resolve };
     // SAFETY: the name and the struct live until the call returns, and the size is that of the struct.
     let fd = checked(&path.display().to_string(), unsafe { libc::syscall(libc::SYS_openat2, folder, name.as_ptr(), &raw const how, size_of::<How2>()) })?;
     // SAFETY: the kernel has just made this handle, and nobody else has it.
@@ -141,12 +171,6 @@ fn place(root: &OwnedFd, to: &str, folder: bool) -> Done<OwnedFd> {
         return Err(format!("{to} in the box is of another kind than what belongs there"));
     }
     Ok(at)
-}
-
-/// What a mount shows in the box: `below` in `from`, and never the whole of `from` in its place.
-fn source(one: &Mount) -> Done<OwnedFd> {
-    let base = handle(libc::AT_FDCWD, &one.from, NO_LINKS)?;
-    if one.below.as_os_str().is_empty() { Ok(base) } else { handle(base.as_raw_fd(), &one.below, NO_LINKS | BENEATH) }
 }
 
 fn overlay(target: &str, lower: &[PathBuf], upper: &Path) -> Done {
@@ -297,18 +321,18 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
         devices.push((name, device));
     }
     // step 6
-    let mut mounts = plan.mounts.iter().map(|one| Ok((one, source(one)?))).collect::<Done<Vec<(&Mount, OwnedFd)>>>()?;
-    mounts.sort_by_key(|(one, _)| one.to.split('/').filter(|part| !part.is_empty()).count());
+    let mut mounts = plan.mounts.iter().map(|one| Ok((one, handle(libc::AT_FDCWD, one.from(), NO_LINKS)?))).collect::<Done<Vec<(&Mount, OwnedFd)>>>()?;
+    mounts.sort_by_key(|(one, _)| one.to().split('/').filter(|part| !part.is_empty()).count());
     overlay(plan.root.to_str().ok_or("the folder of the box is not UTF-8")?, &plan.layers, &plan.upper)?;
     let root = handle(libc::AT_FDCWD, &plan.root, NO_LINKS)?;
     own_files(&root, &devices, plan.shm_mb)?;
     for (one, source) in &mounts {
-        let target = place(&root, &one.to, is_folder(source)?)?;
-        match one.how {
+        let target = place(&root, one.to(), is_folder(source)?)?;
+        match one.how() {
             How::Write => bind(source, &target, NOSUID | NODEV),
             How::Read => bind(source, &target, NOSUID | NODEV | RDONLY),
-            How::Over => overlay(&by_handle(&target), &[PathBuf::from(by_handle(source))], &one.upper),
-        }.map_err(|why| format!("{}: {why}", one.to))?;
+            How::Over => overlay(&by_handle(&target), &[PathBuf::from(by_handle(source))], one.upper()),
+        }.map_err(|why| format!("{}: {why}", one.to()))?;
     }
     drop((mounts, devices));
     // step 8

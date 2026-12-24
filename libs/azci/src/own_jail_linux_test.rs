@@ -55,17 +55,23 @@ fn a_handle_is_never_one_of_a_link() {
 }
 
 #[test]
-fn a_mount_shows_the_folder_below_and_never_the_whole_or_what_a_link_names() {
-    let (folder, fd) = root("source");
-    for how in [How::Write, How::Read, How::Over] {
-        let of = |below: &str| source(&Mount { from: folder.clone(), below: PathBuf::from(below), to: "/there".to_string(), how, upper: PathBuf::new() });
-        let there = fs::canonicalize(folder.join("there")).unwrap();
-        assert_eq!(fs::read_link(by_handle(&of("there").unwrap())).unwrap(), there, "{how:?}");
-        assert_eq!(fs::read_link(by_handle(&of("").unwrap())).unwrap(), fs::read_link(by_handle(&fd)).unwrap(), "{how:?}");
-        for below in ["link", "link/file", "file", "inner", "../outside", "nothing"] {
-            assert!(of(below).is_err(), "{how:?} {below}");
-        }
+fn a_file_is_opened_by_no_link_and_a_pipe_keeps_nobody_waiting() {
+    let (folder, _fd) = root("opened");
+    let mut text = String::new();
+    opened(&folder.parent().unwrap().join("outside/file")).unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "of the machine");
+    for link in ["file", "link/file"] {
+        assert!(opened(&folder.join(link)).is_err(), "{link}");
     }
+    let pipe = folder.join("there/pipe");
+    // SAFETY: the name lives until the call returns.
+    assert_eq!(unsafe { libc::mkfifo(words(pipe.as_os_str().as_bytes()).unwrap().as_ptr(), 0o600) }, 0);
+    assert!(!opened(&pipe).unwrap().metadata().unwrap().is_file());
+    // a second name is one of the same file
+    let (file, second) = (opened(&folder.parent().unwrap().join("outside/file")).unwrap(), folder.join("there/second"));
+    second_name(&file, &second).unwrap();
+    assert_eq!(fs::read_to_string(&second).unwrap(), "of the machine");
+    assert!(second_name(&file, &second).is_err(), "the name is taken");
     fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
