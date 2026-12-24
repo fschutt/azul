@@ -8,7 +8,7 @@
 //! A text that was pasted, or came or went with undo and redo, stood in the field and the app heard nothing: "Paste the
 //! key first.", with the key in the field. A password that was pasted stood there readable.
 
-use azul_core::{callbacks::Update, window::VirtualKeyCode};
+use azul_core::{callbacks::Update, events::SystemChange, window::VirtualKeyCode};
 use azul_layout::{
     callbacks::{CallbackChange, CallbackInfo},
     managers::selection::ClipboardContent,
@@ -19,7 +19,7 @@ use azul_layout::{
 };
 
 use super::*;
-use crate::desktop::shell2::common::event::PlatformWindow;
+use crate::desktop::shell2::common::{clipboard::clipboard_content_to_payload, event::PlatformWindow};
 
 /// The app: a note, and every text its field told it.
 struct Note {
@@ -204,13 +204,39 @@ fn in_the_field(text: &str, layout: extern "C" fn(RefAny, LayoutCallbackInfo) ->
     (window, state)
 }
 
-/// `text` is pasted by the app's own menu, as `CallbackInfo::paste` and the step `paste` of a scene do it.
+/// The ways a text is pasted.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// `CallbackInfo::paste`, and the step `paste` of a scene.
+    Callback,
+    /// The menu of the phone's system.
+    Menu,
+    /// Ctrl+V, or Command+V.
+    Keys,
+}
+
+/// `text` is pasted by a callback.
 fn paste(window: &mut HeadlessWindow, text: &str) {
-    window.snapshot_window_state_baseline("test.paste");
+    paste_by(window, Way::Callback, text);
+}
+
+fn paste_by(window: &mut HeadlessWindow, way: Way, text: &str) {
     let content = ClipboardContent { plain_text: text.into(), ..ClipboardContent::default() };
-    let result = window.apply_user_change(&CallbackChange::Paste { content });
-    let result = window.finish_text_input(result);
-    window.service_frame(result);
+    let payload = clipboard_content_to_payload(&content).expect("a payload");
+    assert!(window.write_clipboard_payload(&payload));
+    window.snapshot_window_state_baseline("test.paste");
+    match way {
+        Way::Callback => {
+            let result = window.apply_user_change(&CallbackChange::Paste { content });
+            let result = window.finish_text_input(result);
+            window.service_frame(result);
+        }
+        Way::Menu => {
+            let result = window.run_edit_action(&SystemChange::PasteFromClipboard);
+            window.service_frame(result);
+        }
+        Way::Keys => press_with(window, VirtualKeyCode::V, &[primary_key()]),
+    }
 }
 
 /// The key that the shortcuts are held with.
@@ -245,11 +271,15 @@ fn an_app_hears_a_text_that_is_pasted_undone_redone_or_cut() {
 
 #[test]
 fn a_pasted_password_reaches_the_app_and_stands_there_as_dots() {
-    let (mut window, state) = in_the_field("password", form, "__azul-native-text-input-container");
-    paste(&mut window, "geheim\n");
-    assert_eq!(last_heard(&state).as_deref(), Some("geheim"));
-    let dots = shown(&window);
-    assert!(dots.chars().count() == 6 && !dots.contains(char::is_alphanumeric), "{dots}");
+    for way in [Way::Callback, Way::Menu, Way::Keys] {
+        let (mut window, state) = in_the_field("password", form, "__azul-native-text-input-container");
+        for (text, whole) in [("geheim\n", "geheim"), ("er", "geheimer")] {
+            paste_by(&mut window, way, text);
+            assert_eq!(last_heard(&state).as_deref(), Some(whole), "{way:?}");
+            let dots = shown(&window);
+            assert!(dots.chars().count() == whole.len() && !dots.contains(char::is_alphanumeric), "{way:?}: {dots}");
+        }
+    }
 }
 
 #[test]
