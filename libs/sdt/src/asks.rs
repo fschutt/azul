@@ -657,7 +657,7 @@ fn fields_text(fields: &[Field]) -> String {
 /// Everything that decides who gets what is in the words, so a change of it asks again. What is rendered when, the title, the icon and the
 /// languages open nothing.
 fn of_web(web: &Web, list: &mut Vec<Ask>) {
-    let Web { app: _, php, title: _, icon: _, languages: _, idle_controls: _, prerender: _, prerender_max: _, pages, functions, line } = web;
+    let Web { app: _, php, title: _, icon: _, languages: _, databases: _, idle_controls: _, prerender: _, prerender_max: _, pages, functions, line } = web;
     let Line { tcp, udp, mail } = line;
     if php.as_ref().is_some_and(|php| php.runs == Runs::Browser) || pages.iter().any(|page| page.runs == Some(Runs::Browser)) {
         list.push(Ask::new(Group::App, &["php-in-browser"], None));

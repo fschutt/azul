@@ -8,6 +8,7 @@ use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::{
     sitemeta::SiteMeta,
     sitemeta_run::{Mount, MountSource},
+    sitemeta_web::DatabaseKind,
 };
 
 use crate::{
@@ -109,6 +110,57 @@ impl Need {
         }
         said.extend(crate::deploykey::take::versions_of_the_site(site, now).into_iter().max().map(|name| Need::of_version(&site.versions_dir().join(name))));
         said.into_iter().max().unwrap_or_default()
+    }
+}
+
+/// Which kinds of database a site can use, as the file of its newest version says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Kinds {
+    /// It has no version here, or one that cannot be read. A proxy of an earlier version does not say it either.
+    #[default]
+    NotSaid,
+    /// These; none for a site that uses no database.
+    These(Vec<DatabaseKind>),
+}
+
+impl Kinds {
+    /// The newest version counts and not the live one: a site moves to another kind with a version that is a preview until it has its database.
+    #[must_use]
+    pub fn of_site(site: &Store, now: u64) -> Kinds {
+        let newest = crate::deploykey::take::versions_of_the_site(site, now).into_iter().max().map(|name| site.versions_dir().join(name));
+        let Some(dir) = newest.or_else(|| site.current().ok().flatten()) else { return Kinds::NotSaid };
+        crate::site::meta_if_any(&dir).map_or(Kinds::NotSaid, |meta| Kinds::These(meta.map(|meta| meta.databases()).unwrap_or_default()))
+    }
+
+    /// For the list of the sites: the words, or null when it is not said.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Kinds::NotSaid => serde_json::Value::Null,
+            Kinds::These(kinds) => kinds.iter().map(|kind| kind.word()).collect(),
+        }
+    }
+
+    /// Reads what [`Kinds::to_json`] wrote. A word that this program does not know is left out.
+    #[must_use]
+    pub fn from_json(value: Option<&serde_json::Value>) -> Kinds {
+        value.and_then(serde_json::Value::as_array).map_or(Kinds::NotSaid, |words| Kinds::These(words.iter().filter_map(|word| DatabaseKind::of_word(word.as_str()?)).collect()))
+    }
+
+    /// Refuses a kind that the site says it cannot use. A site that says nothing takes each one, and so does one without a database, whose next
+    /// version may have one.
+    ///
+    /// # Errors
+    ///
+    /// The refusal (`site-database-kind`).
+    pub fn allow(&self, host: &str, engine: BackendKind) -> Result<(), Failure> {
+        match self {
+            Kinds::These(kinds) if !kinds.is_empty() && kinds.iter().all(|kind| kind.word() != engine.word()) => {
+                let can = kinds.iter().map(|kind| kind.word()).collect::<Vec<_>>().join(" or ");
+                Err(Failure::new(azdrive_cli::tools::exit::REFUSED, "site-database-kind", format!("{host} works with {can} and not with {} (databases under site in its azproxy.json)", engine.word())))
+            }
+            Kinds::These(_) | Kinds::NotSaid => Ok(()),
+        }
     }
 }
 

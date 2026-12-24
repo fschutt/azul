@@ -31,7 +31,7 @@ fn since_stays_while_the_state_is_the_same_and_moves_when_it_changes() {
 #[test]
 fn a_failed_service_is_a_problem_of_the_site_and_a_starting_one_is_not() {
     let failed = ServiceState::new(1, Word::Failed, 2, "no socket");
-    let services = Services { app: Some(failed), relay: Some(ServiceState::new(1, Word::Starting, 0, "")), access: Some(ServiceState::new(1, Word::Ready, 4, "team")), functions: None, setup: None, jobs: Vec::new(), site: vec!["the certificate status is damaged".to_string()], database: crate::app_database::Need::Writes };
+    let services = Services { app: Some(failed), relay: Some(ServiceState::new(1, Word::Starting, 0, "")), access: Some(ServiceState::new(1, Word::Ready, 4, "team")), functions: None, setup: None, jobs: Vec::new(), site: vec!["the certificate status is damaged".to_string()], database: crate::app_database::Need::Writes, databases: crate::app_database::Kinds::These(vec![azlin_sdt::sitemeta_web::DatabaseKind::MySql]) };
     assert_eq!(services.problems(), vec!["the app does not answer: no socket".to_string()]);
     // A site whose database is off is not called one that nobody has set up.
     let closed = |word: Word| Services { app: Some(ServiceState::new(1, word, 2, "no answer")), ..Services::default() }.problems();

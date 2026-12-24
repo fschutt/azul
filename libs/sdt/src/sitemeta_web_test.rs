@@ -290,6 +290,19 @@ fn the_title_the_icon_and_the_languages() {
 }
 
 #[test]
+fn a_site_says_which_kinds_of_database_it_can_use() {
+    let site = |more: &str, tables: &str| format!("{{ \"format\": 3, \"site\": {{ \"name\": \"T\", \"hosts\": [\"t.test\"], \"kind\": \"static\"{more} }}{tables} }}");
+    let of = |text: &str| sitefile::parse(text, crate::pack::AZPROXY_VERSION).unwrap().meta.databases();
+    assert_eq!(of(&site(r#", "databases": ["libsql", "mysql"]"#, "")), [DatabaseKind::LibSql, DatabaseKind::MySql]);
+    assert!(of(&site("", "")).is_empty(), "no part of it uses a database");
+    assert_eq!(of(&site("", r#", "relay": {}"#)), DatabaseKind::ALL, "its pages take either");
+    assert_eq!(of(&site(r#", "databases": ["libsql"]"#, r#", "relay": {}"#)), [DatabaseKind::LibSql]);
+    refused(&site(r#", "databases": []"#, ""), "sdt-toml-value", "site.databases", "at least one");
+    refused(&site(r#", "databases": ["postgres"]"#, ""), "sdt-toml-value", "site.databases", "libsql (Turso)");
+    refused(&site(r#", "databases": ["mysql", "mysql"]"#, ""), "sdt-toml-value", "site.databases", "twice");
+}
+
+#[test]
 fn every_older_proxy_says_update_and_not_that_a_key_is_unknown() {
     let site = sitefile::parse(EXAMPLE, "0.3.0").unwrap();
     assert!(site.signed.starts_with("format = 2\nmin_azproxy = \"0.3.0\"\n"), "{}", site.signed);

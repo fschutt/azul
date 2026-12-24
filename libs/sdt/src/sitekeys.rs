@@ -87,13 +87,14 @@ static PHP: [Key; 2] = [
     key("env", "The names of run.env that PHP in the browser gets as well. Every visitor can read them; a value that comes from a secret is another one in each browser.", Shape::Texts("WP_HOME")),
 ];
 
-static SITE: [Key; 7] = [
+static SITE: [Key; 8] = [
     key("name", "The title of the site.", Shape::Text("Example Docs")).needed(),
     key("hosts", "1 to 8 host names in lower case, without https:// and without a path. The first one is the address of the site.", Shape::Texts("docs.example.org")).needed(),
     key("kind", "static: files only. php: a PHP site. wasix: another program that the app runner starts. app: an app that runs in the browser.", Shape::Word(&KINDS)).needed(),
     key("title", "The title of the start page, when it is another one than the name.", Shape::Text("Example")).web(),
     key("icon", "The path of the icon among the files of the site.", Shape::Text("/icon.png")).web(),
     key("languages", "The languages of the site. The first one is the one to start with.", Shape::Texts("en")).web(),
+    key("databases", "The kinds of database that the site can use: mysql (also MariaDB) and libsql (Turso). Without it an app and a server function get mysql, and the pages of a site with relay use either.", Shape::Words(&["mysql", "libsql"])).web(),
     key("php", "For the kind php.", Shape::Table(&PHP)).web(),
 ];
 

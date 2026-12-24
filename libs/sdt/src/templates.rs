@@ -10,7 +10,7 @@
 //! The text of a file may hold `@NAME@` (the title of the site), `@HOST@` (a placeholder host under example.org) and `@DIR@` (the folder
 //! the template is written to); [`render`] fills them in from the name of that folder.
 
-use crate::setups;
+use crate::{error::Result, pack::AZPROXY_VERSION, setups, sitefile, sitemeta_web::DatabaseKind};
 
 /// One file of a template.
 #[derive(Debug)]
@@ -262,6 +262,16 @@ pub static TEMPLATES: [Template; 22] = [
 #[must_use]
 pub fn find(name: &str) -> Option<&'static Template> {
     TEMPLATES.iter().find(|template| template.name == name)
+}
+
+/// The kinds of database that a site made of the template can use: what its `azproxy.json` says.
+///
+/// # Errors
+///
+/// What [`sitefile::parse`] says about the file of the template. The tests read each one.
+pub fn databases(template: &Template) -> Result<Vec<DatabaseKind>> {
+    let Some(file) = template.files.iter().find(|file| file.path == sitefile::FILE) else { return Ok(Vec::new()) };
+    Ok(sitefile::parse(&fill(file.text, "site", ""), AZPROXY_VERSION)?.meta.databases())
 }
 
 /// The names of the templates, in order.

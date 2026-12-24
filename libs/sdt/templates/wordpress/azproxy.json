@@ -1,6 +1,6 @@
 {
   "format": 3,
-  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "php", "php": { "runs": "server" } },
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "php", "databases": ["mysql"], "php": { "runs": "server" } },
   "package": {
     "root": "app",
     "exclude": [

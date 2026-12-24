@@ -266,4 +266,24 @@ fn a_new_site_says_it_while_it_is_a_preview_and_the_version_that_writes_counts()
     assert_eq!(Need::of_site(&bench.site, NOW), Need::Writes);
     let list = crate::sitelist::collect(&bench.proxy, NOW, Some(HOST)).unwrap();
     assert_eq!(list[0].to_json()["services"]["database"], list[0].services.database.word());
+    assert_eq!(list[0].to_json()["services"]["databases"], serde_json::json!(["mysql"]));
+}
+
+#[test]
+fn a_site_gets_no_database_of_a_kind_that_it_cannot_use() {
+    let bench = bench();
+    let kinds = Kinds::of_site(&bench.site, NOW);
+    assert_eq!(kinds, Kinds::NotSaid, "there is no version yet");
+    assert!(kinds.allow(HOST, BackendKind::LibSql).is_ok());
+    bench.put(1, NO_FILE, Put::AsSet);
+    let kinds = Kinds::of_site(&bench.site, NOW);
+    assert_eq!(kinds, Kinds::These(vec![DatabaseKind::MySql]), "an app gets its database as MySQL");
+    assert!(kinds.allow(HOST, BackendKind::MySql).is_ok());
+    let refused = kinds.allow(HOST, BackendKind::LibSql).unwrap_err();
+    assert!(refused.message.contains("works with mysql and not with libsql"), "{}", refused.message);
+    assert!(Kinds::These(Vec::new()).allow(HOST, BackendKind::LibSql).is_ok(), "its next version may have one");
+    for kinds in [Kinds::NotSaid, Kinds::These(Vec::new()), Kinds::These(DatabaseKind::ALL.to_vec())] {
+        assert_eq!(Kinds::from_json(Some(&kinds.to_json())), kinds);
+    }
+    assert_eq!(Kinds::from_json(None), Kinds::NotSaid);
 }

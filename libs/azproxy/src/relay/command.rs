@@ -271,7 +271,8 @@ fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path, engine: BackendKind) -> 
 
 /// `bind`: changes what is given and leaves the rest of a relay that is there. A new one needs `--engine`, `--url` and `--access`.
 /// Nothing is written here: the caller writes the configuration and the certificate of the authority.
-fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(RelayConfig, Option<Vec<u8>>), Failure> {
+fn bind(parsed: &Parsed, env: &Env, site: &Store, host: &str) -> Result<(RelayConfig, Option<Vec<u8>>), Failure> {
+    let relay_dir = &site.relay_dir();
     let there = relay_dir.join("config.toml").exists();
     let mut cfg = if there { store::load_config(relay_dir).map_err(|why| refused(format!("the relay of {host} has a damaged configuration and is left as it is: {why}")))? } else { RelayConfig::default() };
     let alias = parsed.value("alias").unwrap_or(if there { &cfg.alias } else { "main" }).to_string();
@@ -282,6 +283,7 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         Some("postgres" | "postgresql") => return Err(refused(format!("postgres is not built yet (engines: {})", ENGINES.join(", ")))),
         Some(word) if ENGINES.contains(&word) => {
             let engine = BackendKind::from_word(word).ok_or_else(|| refused("unknown engine"))?;
+            crate::app_database::Kinds::of_site(site, env.now).allow(host, engine)?;
             if there && engine != cfg.engine {
                 cfg.address = None;
             }
@@ -702,7 +704,7 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
         }
         "bind" => {
             let first = store::fs_missing(&relay_dir.join("config.toml"));
-            let (cfg, authority) = bind(parsed, env, &relay_dir, host)?;
+            let (cfg, authority) = bind(parsed, env, &site, host)?;
             if let Some(pem) = authority {
                 perm::make_private_dir(&relay_dir)?;
                 perm::write_file(&relay_dir.join(CA_FILE), &pem, 0o600, true)?;
