@@ -63,7 +63,7 @@ use azul_css::{
             LayoutJustifyContent, LayoutMinWidth, StyleTextOverflow,
         },
         property::{CssProperty, CssPropertyType, StyleTextOverflowValue},
-        style::{effects::StyleOpacity, StyleCursor, StyleUserSelect},
+        style::{effects::StyleOpacity, StyleUserSelect},
     },
     AzString,
 };
@@ -628,8 +628,7 @@ pub(crate) static COLUMN_BASE: &[Cond] = &[
 ];
 
 /// A row button - a command, a sub-command, a place's open button: its
-/// content from the left on the midline, the arrow pointer, nothing to
-/// select.
+/// content from the left on the midline, nothing to select.
 pub(crate) static ROW_BASE: &[Cond] = &[
     simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     display_flex(),
@@ -638,7 +637,6 @@ pub(crate) static ROW_BASE: &[Cond] = &[
     simple(CssProperty::const_justify_content(LayoutJustifyContent::Start)),
     grow(0),
     no_shrink(),
-    simple(CssProperty::const_cursor(StyleCursor::Default)),
     simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
 
@@ -651,7 +649,6 @@ pub(crate) static OPEN_BASE: &[Cond] = &[
     simple(CssProperty::const_justify_content(LayoutJustifyContent::Start)),
     grow(1),
     simple(CssProperty::const_min_width(LayoutMinWidth::const_px(0))),
-    simple(CssProperty::const_cursor(StyleCursor::Default)),
     simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
 
@@ -740,7 +737,6 @@ pub(crate) static PIN_BASE: &[Cond] = &[
     simple(CssProperty::const_justify_content(LayoutJustifyContent::Center)),
     grow(0),
     no_shrink(),
-    simple(CssProperty::const_cursor(StyleCursor::Default)),
     simple(CssProperty::user_select(StyleUserSelect::None)),
     simple(CssProperty::const_opacity(StyleOpacity {
         inner: PercentageValue::const_new(UNPINNED_OPACITY),

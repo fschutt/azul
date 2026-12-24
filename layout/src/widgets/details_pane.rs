@@ -330,7 +330,7 @@ pub(crate) fn build(pane: DetailsPane, look: &DetailsPaneLook) -> Dom {
                     )))
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(PANE_KEY_CLASS))
                     .with_css_props(part(PANE_KEY_BASE, &look.key)),
-                    crate::widgets::widget_p_with_text(pair.value.clone())
+                    crate::widgets::widget_p_content_with_text(pair.value.clone())
                         .with_ids_and_classes(IdOrClassVec::from_const_slice(PANE_VALUE_CLASS))
                         .with_css_props(part(PANE_VALUE_BASE, &look.value)),
                 ]))

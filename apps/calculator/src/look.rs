@@ -136,7 +136,7 @@ pub const MATH_DIM: &str = themed!(
 pub const KEY: &str = "display: flex; flex-direction: row; align-items: center; \
                        justify-content: center; min-width: 0px; min-height: 26px; \
                        border-radius: 3px; cursor: pointer; overflow: hidden; \
-                       white-space: nowrap; user-select: none; \
+                       white-space: nowrap; \
                        font-variant-numeric: tabular-nums lining-nums;";
 
 /// A digit (and the point, +/-, A-F): the brightest face, the biggest figures.
@@ -468,7 +468,7 @@ pub const FUNCTION_REMOVE: &str = themed!(
 pub const SMALL_BUTTON: &str = themed!(
     "display: flex; align-items: center; justify-content: center; padding: 2px 8px; \
      margin-left: 4px; border-radius: 3px; cursor: pointer; font-size: 11px; font-weight: 400; \
-     text-transform: none; letter-spacing: 0px; white-space: nowrap; user-select: none;",
+     text-transform: none; letter-spacing: 0px; white-space: nowrap;",
     "background: linear-gradient(to bottom, #FFFFFF, #E9EDF2); border: 1px solid #C2C9D2; \
      color: #1E1E1E; :hover { background: #FDE9A9; border-color: #E5C365; } \
      :active { background: #F9CE6D; border-color: #C2913C; }",

@@ -65,7 +65,8 @@ use azul_css::{
     css::Css,
     props::{
         basic::FontRef,
-        property::{CssProperty, CssPropertyVec},
+        property::{CssProperty, CssPropertyType, CssPropertyVec},
+        style::text::StyleUserSelect,
     },
     AzString, LayoutDebugMessage, OptionString,
 };
@@ -2175,6 +2176,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         e2e_commands: _,
         routes: _,
         node_identity: _,
+        user_select: _,
         // Transient CSS-diff staging — plain data, no Drop obligations.
         pending_css_dirty: _,
         css_dirty_waiting: _,
@@ -3336,6 +3338,9 @@ pub struct LayoutWindow {
     /// its root DOM's and its views', and the animation keys that follow a
     /// node across rebuilds go by it.
     pub node_identity: azul_core::diff::NodeIdentityConfig,
+    /// The `user-select` that this window's document inherits (`AppConfig::user_select`),
+    /// copied at window creation by [`Self::set_app_user_select`].
+    pub user_select: StyleUserSelect,
     /// ICU4X localizer handle for internationalized formatting (numbers, dates, lists, plurals)
     /// Initialized from system language at startup, can be overridden
     #[cfg(feature = "icu")]
@@ -5020,6 +5025,7 @@ impl LayoutWindow {
             e2e_commands: azul_core::events::E2eCommandVec::from_const_slice(&[]),
             routes: azul_core::resources::RouteVec::from_const_slice(&[]),
             node_identity: azul_core::diff::NodeIdentityConfig::default(),
+            user_select: StyleUserSelect::Auto,
             #[cfg(feature = "icu")]
             icu_localizer: IcuLocalizerHandle::default(),
         }
@@ -15655,22 +15661,12 @@ impl LayoutWindow {
     /// The system's text highlight colour (macOS's pale blue by default):
     /// what a metal reflects where no wallpaper is known.
     fn system_highlight_colour(&self) -> azul_css::props::basic::ColorU {
-        let fallback = azul_css::props::basic::ColorU {
-            r: 0xB3,
-            g: 0xD7,
-            b: 0xFF,
+        use azul_css::{props::basic::ColorU, system::WindowActivation};
+        // The highlight as such, without the page through it.
+        self.system_style.as_deref().map_or(ColorU { r: 0xB3, g: 0xD7, b: 0xFF, a: 255 }, |style| ColorU {
             a: 255,
-        };
-        self.system_style
-            .as_ref()
-            .and_then(|style| {
-                style
-                    .colors
-                    .text_selection_background
-                    .into_option()
-                    .or_else(|| style.colors.selection_background.into_option())
-            })
-            .unwrap_or(fallback)
+            ..style.text_selection(style.mode, WindowActivation::Active).background
+        })
     }
 
     /// The cursor's sheen on material node `node` of `dom`, eased 0..1;
@@ -27895,6 +27891,29 @@ impl LayoutWindow {
         self.node_identity = config.node_identity;
     }
 
+    /// Take the `user-select` that this window's document inherits from the app's config
+    /// (`AppConfig::user_select`). Every shell calls this beside
+    /// [`Self::set_app_node_identity`]; without it all text can be selected.
+    pub const fn set_app_user_select(&mut self, config: &azul_core::resources::AppConfig) {
+        self.user_select = config.user_select;
+    }
+
+    /// What the root of this window's own document inherits: nothing, but for what the app chose for all its
+    /// windows ([`Self::user_select`]).
+    fn inherited_by_the_document(&self) -> azul_core::prop_cache::InheritedFromHost {
+        use azul_core::prop_cache::{CssPropertyOrigin, CssPropertyWithOrigin};
+        match self.user_select {
+            StyleUserSelect::Auto => Vec::new(),
+            chosen @ (StyleUserSelect::Text | StyleUserSelect::None | StyleUserSelect::All) => vec![(
+                CssPropertyType::UserSelect,
+                CssPropertyWithOrigin {
+                    property: CssProperty::user_select(chosen),
+                    origin: CssPropertyOrigin::Inherited,
+                },
+            )],
+        }
+    }
+
     /// The language this window's text is in: the one the app chose with
     /// `CallbackInfo::set_locale` if it chose one, else the system's.
     ///
@@ -28145,7 +28164,7 @@ impl LayoutWindow {
     /// styles starts from.
     #[must_use]
     pub fn flatten_user_dom_for(&self, dom: Dom, window_state: &FullWindowState) -> StyledDom {
-        self.flatten_user_dom_inheriting(dom, window_state, FORM_SCOPE_ROOT, Vec::new())
+        self.flatten_user_dom_inheriting(dom, window_state, FORM_SCOPE_ROOT, self.inherited_by_the_document())
     }
 
     /// [`Self::style_user_dom_for`] for a DOM whose form controls live in
@@ -28169,7 +28188,7 @@ impl LayoutWindow {
         window_state: &FullWindowState,
         form_scope: u64,
     ) -> StyledDom {
-        self.style_user_dom_inheriting(dom, window_state, form_scope, Vec::new())
+        self.style_user_dom_inheriting(dom, window_state, form_scope, self.inherited_by_the_document())
     }
 
     /// [`Self::style_user_dom_in_scope`] for a DOM HOSTED by a node of another
@@ -28231,7 +28250,7 @@ impl LayoutWindow {
         // it fingerprinted the DOM; the pass is idempotent, a DOM made another way meets it here.
         // The menus the app opened belong to the window's own document, not to a view hosted in it.
         #[cfg(feature = "widgets")]
-        let _ = if form_scope == FORM_SCOPE_ROOT && inherited_from_host.is_empty() {
+        let _ = if form_scope == FORM_SCOPE_ROOT {
             self.present_root_overlays(&mut dom, window_state)
         } else {
             self.present_transient_windows(&mut dom, window_state)
@@ -36843,6 +36862,7 @@ impl LayoutWindow {
             e2e_commands: _,
             routes: _,
             node_identity: _,
+            user_select: _,
             #[cfg(feature = "icu")]
                 icu_localizer: _,
             // Lifecycle events carry NodeIds, but they are produced BY this very

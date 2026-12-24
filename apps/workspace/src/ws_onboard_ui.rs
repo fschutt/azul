@@ -186,7 +186,7 @@ fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
 fn notice_line(ws: &Ws) -> Option<Dom> {
     ws.notice
         .as_ref()
-        .map(|words| pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-ob-notice"))
+        .map(|words| pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), pieces::selectable(plain(&ws_look::say(words)))]).with_id("workspace-ob-notice"))
 }
 
 /// What a page holds.

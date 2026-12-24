@@ -493,6 +493,8 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
         .with_theme(theme.name())
         .with_mode(mode_option(mode))
         .with_trust_roots(azlin_app_identity::trust_roots(trust));
+    // `create_app` says it for every app; a program without an `app.toml` (AzCtl) is made without it.
+    config = azlin_app_identity::with_a_frame(config);
     add_kit_icons(&mut config);
     // Calmet UI is the app's typeface; the framework keeps its own default.
     crate::typeface::use_calmet(&mut config);

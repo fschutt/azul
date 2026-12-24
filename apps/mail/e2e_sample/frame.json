@@ -40,7 +40,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": ".__azul-native-app-frame-rail"
+        "selector": ".__azul-native-app-frame-bar"
       },
       {
         "op": "assert_exists",

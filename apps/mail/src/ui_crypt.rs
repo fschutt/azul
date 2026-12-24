@@ -853,7 +853,7 @@ fn line(text: &str, css: &str) -> Dom {
 
 /// A key's fingerprint, large enough to be compared digit by digit.
 fn fingerprint(value: &Fingerprint) -> Dom {
-    line(&value.groups(), "font-family: monospace; font-size: 0.875rem; padding: 2px 0px;")
+    line(&value.groups(), "font-family: monospace; user-select: text; font-size: 0.875rem; padding: 2px 0px;")
 }
 
 fn block(id: AzString) -> Dom {
@@ -971,7 +971,7 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
         children.push(
             block(ids::CRYPT_RECOVERY)
                 .with_child(line(&t("azmail-crypt-code-title"), "font-weight: 700;"))
-                .with_child(line(code.expose(), "font-family: monospace; font-size: 1rem; padding: 6px 0px;"))
+                .with_child(line(code.expose(), "font-family: monospace; user-select: text; font-size: 1rem; padding: 6px 0px;"))
                 .with_child(line(&t("azmail-crypt-code-once"), "font-size: 0.8125rem;"))
                 .with_child(buttons(app, &[Act::SaveRecovery, Act::RecoveryDone])),
         );

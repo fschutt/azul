@@ -116,7 +116,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     let mut home = RibbonTab::create(label("aznotes-tab-home"))
         .with_icon("home")
         .with_location(ui_location::band(s, app, strip.phone, strip.width));
-    // A phone's Home is the band alone: the page's commands are the long press sheet's and the formats the rail's.
+    // A phone's Home is the band alone: the page's commands are the long press sheet's and the formats the sidebar's.
     if !strip.phone {
         home = with_groups(
             home,

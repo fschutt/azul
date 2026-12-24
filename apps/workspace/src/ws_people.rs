@@ -213,7 +213,7 @@ fn person_row(ws: &Ws, app: &RefAny, person: &Person, index: usize, selected: bo
     let name = person_name(ws, &address);
     let lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(name.as_str())),
-        pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all;", pieces::text(address.as_str())),
+        pieces::address(address.as_str()),
     ];
     let mut row = vec![dot(level), pieces::column("gap: 1px; flex-grow: 1; min-width: 160px;", lines), role_label(person.role), muted(&group_names(ws, &address))];
     if ws.phone {

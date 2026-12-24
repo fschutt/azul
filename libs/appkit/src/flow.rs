@@ -31,7 +31,7 @@ use azul::{
     str::String as AzString,
     widgets::{
         RichAlign, RichBlockKind, RichCheck, RichFormat, RichTextCommand, RichTextEditorState,
-        Sidebar, SidebarQuickAction, SidebarQuickState,
+        Sidebar, SidebarQuickAction, SidebarQuickState, SidebarToolPlace,
     },
 };
 
@@ -220,19 +220,19 @@ pub fn with_redo(tools: &[Quick], redo: SidebarQuickState) -> Vec<Quick> {
     tools.iter().flat_map(|tool| [Some(*tool), (there && *tool == Quick::Undo).then_some(Quick::Redo)]).flatten().collect()
 }
 
-/// The sidebar with Undo as the last button of a phone's rail, and Redo behind it when there is a step to do again: nothing else on a phone's
-/// screen takes a slip back, and a phone has no keys for it. A desktop has both in the ribbon. `state`: what the buttons show.
+/// The sidebar with Undo as the last tool of a phone's bar, and Redo in its drawer: nothing else on a phone's screen takes a slip back, and
+/// a phone has no keys for it. Undo keeps its slot whether or not there is a step to do again, so that a second tap never lands on Redo. A
+/// desktop has both in the ribbon. `state`: what the buttons show.
 #[must_use]
 pub fn rail_with_undo(sidebar: Sidebar, phone: bool, state: impl Fn(Quick) -> SidebarQuickState) -> Sidebar {
     if !phone {
         return sidebar;
     }
     let mut buttons = sidebar.quick_access.as_slice().to_vec();
-    buttons.extend(
-        with_redo(&[Quick::Undo], state(Quick::Redo))
-            .into_iter()
-            .map(|tool| SidebarQuickAction::create(label(tool.key()), tool.icon()).with_tag(tool.tag()).with_state(state(tool))),
-    );
+    let places = [(Quick::Redo, SidebarToolPlace::Zone), (Quick::Undo, SidebarToolPlace::Rail)];
+    buttons.extend(places.into_iter().map(|(tool, place)| {
+        SidebarQuickAction::create(label(tool.key()), tool.icon()).with_tag(tool.tag()).with_state(state(tool)).with_place(place)
+    }));
     sidebar.with_quick_access(buttons)
 }
 

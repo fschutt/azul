@@ -150,19 +150,6 @@ fn a_phones_rail_has_undo() {
 }
 
 #[test]
-fn a_short_phone_keeps_every_tool_of_the_app() {
-    let _words = crate::l10n::in_english();
-    let mut st = state();
-    st.phone = true;
-    st.open.push(saved("a", "# Alpha\n"));
-    let note = azul_appkit::rail_budget_rules::RailNote::default();
-    for budget in [0, 1, 3, 5] {
-        let kept = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, budget, "AzWriter", &note);
-        assert_eq!(kept.quick_access.as_slice().len(), OWN_QUICK - 1, "with nothing to do again, a budget of {budget}");
-    }
-}
-
-#[test]
 fn the_view_switch_names_the_view_a_tap_goes_to_and_is_lit_while_the_pages_show() {
     let _words = crate::l10n::in_english();
     let mut st = state();

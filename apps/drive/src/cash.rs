@@ -593,7 +593,7 @@ pub(crate) fn posted_pieces(kept: Option<&PendingCheckout>, app: &RefAny) -> Vec
                 .with_id(ids::ADD_CASH_CLAIM_CODE)
                 .with_css(
                     "margin-top: 4px; padding: 6px; border: 1px solid #8A8A8A; border-radius: \
-                     4px; font-family: monospace; font-size: 12px;",
+                     4px; font-family: monospace; font-size: 12px; user-select: text;",
                 )
                 .with_child(Dom::create_span_with_text(AzString::from(
                     code.to_text().as_str(),

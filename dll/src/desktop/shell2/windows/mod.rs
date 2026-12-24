@@ -3815,6 +3815,7 @@ unsafe extern "system" fn window_proc(
     const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_SETTINGCHANGE: u32 = 0x001A;
     const WM_THEMECHANGED: u32 = 0x031A;
+    const WM_SYSCOLORCHANGE: u32 = 0x0015;
     const WM_SETCURSOR: u32 = 0x0020;
     const HTCLIENT: isize = 1;
     const WM_KEYDOWN: u32 = 0x0100;
@@ -6161,7 +6162,7 @@ unsafe extern "system" fn window_proc(
             0
         }
 
-        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
             // Sync ClearType subpixel orientation on font-smoothing setting changes, and filter
             // `WM_SETTINGCHANGE` to appearance-related broadcasts before running `discover_system_style`
             // (which spawns `reg query` subprocesses synchronously on the UI thread).

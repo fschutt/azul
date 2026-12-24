@@ -999,7 +999,7 @@ pub(crate) extern "C" fn hide_disabled_reason(_data: RefAny, mut info: CallbackI
 }
 
 /// A disabled button's face: `container` without its hover / pressed
-/// paint, dimmed. The focus ring stays: a disabled command keeps its
+/// paint, dimmed, under the arrow. The focus ring stays: a disabled command keeps its
 /// keyboard stop. Both themes apply it to the container they build, the
 /// caller's (a ribbon button's) included.
 pub(crate) fn disabled_style(container: &[CssPropertyWithConditions]) -> Vec<CssPropertyWithConditions> {
@@ -1017,6 +1017,7 @@ pub(crate) fn disabled_style(container: &[CssPropertyWithConditions]) -> Vec<Css
             inner: PercentageValue::const_new(40),
         },
     )));
+    out.push(CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)));
     out
 }
 

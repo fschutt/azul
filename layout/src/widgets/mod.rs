@@ -879,13 +879,13 @@ pub(crate) fn widget_p_margin_reset() -> azul_css::css::Css {
 /// NOT on [`widget_p`] itself: that is what `TextInput` and `TextArea` build their
 /// editable text on, and the user's own content is selectable by definition.
 pub(crate) fn widget_p_chrome_sheet() -> azul_css::css::Css {
-    use azul_css::{
-        css::CssDeclaration,
-        props::{property::CssProperty, style::text::StyleUserSelect},
-    };
-    widget_p_sheet(vec![CssDeclaration::Static(CssProperty::user_select(
-        StyleUserSelect::None,
-    ))])
+    widget_p_selectable_sheet(azul_css::props::style::text::StyleUserSelect::None)
+}
+
+/// [`widget_p_margin_reset`] and whether the text can be selected.
+fn widget_p_selectable_sheet(select: azul_css::props::style::text::StyleUserSelect) -> azul_css::css::Css {
+    use azul_css::{css::CssDeclaration, props::property::CssProperty};
+    widget_p_sheet(vec![CssDeclaration::Static(CssProperty::user_select(select))])
 }
 
 /// `width: fit-content`: a widget that hugs its content in a block parent as well as in a flex one. `align-self: start`
@@ -978,6 +978,15 @@ pub(crate) fn said_by(info: &crate::callbacks::CallbackInfo, text: azul_css::AzS
 #[must_use]
 pub(crate) fn widget_p_with_text<S: Into<azul_css::AzString>>(text: S) -> azul_core::dom::Dom {
     widget_p_chrome()
+        .with_child(azul_core::dom::Dom::create_text_do_not_use_without_block_level_wrapper(text))
+}
+
+/// [`widget_p_with_text`] for words a person copies out of a widget: what a message says went wrong, an address, the value
+/// of a property. They can be selected, also where the frame around them cannot.
+#[must_use]
+pub(crate) fn widget_p_content_with_text<S: Into<azul_css::AzString>>(text: S) -> azul_core::dom::Dom {
+    azul_core::dom::Dom::create_p()
+        .with_component_css(widget_p_selectable_sheet(azul_css::props::style::text::StyleUserSelect::Text))
         .with_child(azul_core::dom::Dom::create_text_do_not_use_without_block_level_wrapper(text))
 }
 
@@ -2783,6 +2792,19 @@ mod chrome_text_is_not_selectable {
             !selectable(&sd, NodeId::new(2)),
             "the glyphs under it are the thing a drag would highlight"
         );
+    }
+
+    /// Words one copies out of a widget are content, also in a window whose interface is a frame.
+    #[test]
+    fn the_words_of_a_message_can_be_selected_in_a_frame() {
+        let sd = styled(
+            Dom::create_div()
+                .with_css("user-select: none;")
+                .with_child(super::widget_p_content_with_text("The disk is full"))
+                .with_child(super::widget_p_with_text("Try again")),
+        );
+        let can: Vec<bool> = (1..6).map(|node| selectable(&sd, NodeId::new(node))).collect();
+        assert_eq!(can, [false, true, true, false, false], "div, message and its letters, button and its letters");
     }
 
     /// The other half: ordinary prose the APP wrote stays selectable, so the

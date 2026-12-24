@@ -5694,6 +5694,7 @@ fn run_e2e_tests_in_one_window_with_workers(
         Some((data, config)) => {
             runner.layout_window.set_app_e2e(config);
             runner.layout_window.set_app_node_identity(config);
+            runner.layout_window.set_app_user_select(config);
             data
         }
         None => scenario_state(),

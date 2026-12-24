@@ -88,9 +88,8 @@ const _: () = assert!(BAND_QUADRANT_HEIGHT_PX <= BAND_PX, "the two rows of cells
 const _: () = assert!(BAND_FACE_PX < BAND_CELL_PX, "the four faces stand apart");
 
 #[test]
-fn a_412_dp_phone_leaves_the_title_284_dp_the_rail_stands_under_the_band() {
+fn a_412_dp_phone_leaves_the_title_284_dp() {
     assert_eq!(band_text_room(412), 284, "a band as wide as the window, which a phone's now is");
-    assert_eq!(PHONE_RAIL_PX, 48);
     assert_eq!(phone_text_room(412), 284);
     assert_eq!(phone_text_room(360), 232, "a narrow phone");
     assert_eq!(band_text_room(100), 0, "a band narrower than the quadrant leaves nothing, and does not wrap around");

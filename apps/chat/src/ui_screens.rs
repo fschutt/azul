@@ -12,7 +12,7 @@ use azul_appkit::{
     help::with_help,
     l10n::{label, t, t_args, Arg},
     look::NARROW,
-    pieces::{block, clickable_as, text},
+    pieces::{self, block, clickable_as, text},
     ui as kit,
 };
 use azul_chat_core::space::SpaceKind;
@@ -258,7 +258,7 @@ fn invite(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     let note = if names.is_empty() { t("azchat-invite-note") } else { t_args("azchat-invite-send", &[("name", Arg::from(names.join(", ")))]) };
     vec![
         words("c-label", place),
-        div("c-input", vec![words("c-grow c-cut", link.as_str()).with_id(ids::MEMBERS_LINK)]),
+        div("c-input", vec![pieces::selectable(words("c-grow c-cut", link.as_str())).with_id(ids::MEMBERS_LINK)]),
         words("c-time", note).with_css("margin: 8px 0px 0px 0px;"),
         div(
             "c-answers",

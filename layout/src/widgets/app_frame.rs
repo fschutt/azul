@@ -2,16 +2,17 @@
 //! Preview and the footer line stand - once, so no app lays them out again.
 //!
 //! ```text
-//!  desktop                                  phone, the rail      phone, the drawer open
+//!  desktop                                  phone, closed        phone, the drawer open
 //! ┌────┬─────────────────────────────┐    ┌──────────────────┐    ┌─────────┬──────────────┐
-//! │ ●●●│ ^ tab ribbon: tabs, band    │    │ ^ pills (full)   │    │ sidebar │ pills │ (pushed
-//! │    ├────────────────┬────────────┤    ├─┬────────────────┤    │ as a    │ band  │  aside,
-//! │ the│ body           │ Preview    │    │r│ band, then the │    │ drawer  │ body  │  clipped)
-//! │side│                │ (right,    │    │a│ body           │    │ (full   │ pane  │
-//! │bar │                │  optional) │    │i├────────────────┤    │ height) │ footer│
-//! │    ├────────────────┴────────────┤    │l│ Preview (opt.) │    └─────────┴───────┘
-//! │    │ footer: the command bar     │    │ │ footer         │
-//! └────┴─────────────────────────────┘    └─┴────────────────┘
+//! │ ●●●│ ^ tab ribbon: tabs, band    │    │ ^ pills          │    │ sidebar │ pills │ (pushed
+//! │    ├────────────────┬────────────┤    ├──────────────────┤    │ as a    │ band  │  aside,
+//! │ the│ body           │ Preview    │    │ band, then the   │    │ drawer  │ body  │  clipped)
+//! │side│                │ (right,    │    │ body             │    │ (full   │ pane  │
+//! │bar │                │  optional) │    ├──────────────────┤    │ height) │ footer│
+//! │    ├────────────────┴────────────┤    │ Preview (opt.)   │    └─────────┴───────┘
+//! │    │ footer: the command bar     │    │ footer           │
+//! └────┴─────────────────────────────┘    │ ≡ Menu | the bar │
+//!                                         └──────────────────┘
 //! ```
 //!
 //! - The LEFT sidebar is full height on a desktop: it runs beside the tab ribbon and the footer,
@@ -20,10 +21,9 @@
 //!   the 18 px rail, the tab row starts after them.
 //! - The TAB RIBBON (`header`) runs over the full width of everything right of the sidebar, the
 //!   Preview included. Its band is as tall for every tab ([`crate::widgets::tabs::TAB_BAND_PX`]).
-//! - On a PHONE the tab row is the full width and the RAIL (36 pt wide) starts BELOW it, beside the tab
-//!   content, the body, the Preview and the footer (they keep [`AppFrame::rail_inset`] free at the
-//!   left; the app hands the same inset to the ribbon's content). The chevron of the tab row sits
-//!   above the rail.
+//! - On a PHONE everything is as wide as the window and nothing stands beside the body: the closed sidebar is
+//!   a BAR at the foot, the last line of the frame, below the footer (`ClosedSidebar`). A phone held sideways has
+//!   the desktop's forms and the same bar, lower.
 //! - The BODY is the app's main view; the PREVIEW (opt-in: an app that adds none has no dock, no
 //!   grip, no bottom pane) is docked beside it on a desktop (right, below the ribbon, down to the
 //!   footer) and under it on a phone (the bottom pane); never both.
@@ -43,36 +43,33 @@
 //!    its layout callback; the widgets own nothing.
 //! 2. Every widget reports through ONE callback (`SidebarOnEvent`, `PreviewOnEvent`,
 //!    `LocationOnEvent`, `ActionSheetOnEvent`): the app changes its model and returns
-//!    `Update::RefreshDom`. The toggle, the 16 px handle, a swipe from the rail and a tap on a
+//!    `Update::RefreshDom`. The toggle, the 16 px handle, a swipe inward and a tap on a
 //!    pushed-aside view all arrive as `SidebarEventKind::StateChanged` with the state asked for.
 //! 3. `sidebar_in_window` (appkit) hands the sidebar the window's width and the room of the OS's
 //!    window controls; the tab row keeps `Sidebar::header_left_pad()` clear at its left. The form
 //!    factor is `FormFactor::Auto` everywhere: a phone is a touch platform with a window under
 //!    600 dp, anything else is the desktop's layout.
-//! 4. On a phone the header (the tab row, the band and the gold line) spans the whole window and the
-//!    rail stands under it, beside the body and the footer, which keep [`AppFrame::rail_inset`]
-//!    clear at their left.
+//! 4. On a phone the header, the body and the footer span the whole window. An app that counts the height of its
+//!    body takes off the bar at the foot (56 pt, 48 pt held sideways).
 //! 5. The first tab is the location (`RibbonTab::with_location`); the Preview is opt-in: no
 //!    `with_preview`, no dock, no grip and no bottom pane.
 //! 6. SAFE AREA: the engine insets the window's root by the shell's insets (status bar, navigation
 //!    bar, camera housing) unless the app sets `WindowFlags::extend_into_safe_area`: the frame
 //!    then needs nothing. An app that extends into it (AzWriter puts its tab row into the status
-//!    bar's band) pads the frame itself from `get_safe_area_insets()`; the rail starts under its
-//!    header whatever the height of the band.
-//! 7. TOUCH SIZES: a row of the drawer is 44 pt, a slot of the rail 40 pt and a button of the
+//!    bar's band) pads the frame itself from `get_safe_area_insets()`, the foot included, where the bar stands.
+//! 7. TOUCH SIZES: a row of the drawer is 44 pt, a slot of the bar at least 48 by 48 pt and a button of the
 //!    location block 48 px tall on a touch platform (denser than Android's 48 dp on purpose: the
-//!    owner, 2026-12-05); the rail's WIDTH is the one deliberate
-//!    exception (18 px drawn and 36 px hit on a desktop, 48 pt drawn and 66 pt hit on a phone: the
-//!    wireframe's proportion).
+//!    owner, 2026-12-05); the WIDTH of a desktop's rail is the one deliberate
+//!    exception (18 px drawn and 36 px hit).
 //! 8. BACK AND ESCAPE: while a phone's drawer is open (the view pushed aside, the catcher over what is left of it) the Escape key,
 //!    which is what the engine's BACK runs after the popups and overlays, asks the app for the rail as a tap on the catcher does
 //!    (`SidebarEventKind::StateChanged`, `SidebarState::Rail`): the app needs no code of its own for it. A text field that has the
-//!    focus keeps its Escape (it clears itself or drops the focus first), so the next Escape closes the drawer. A closed drawer, a
-//!    rail, a handle and a desktop frame do nothing with it.
+//!    focus keeps its Escape (it clears itself or drops the focus first), so the next Escape closes the drawer. A closed drawer
+//!    and a desktop frame do nothing with it.
 //!
 //! Key types: [`AppFrame`].
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::vec::Vec;
 
 use azul_core::{
     callbacks::{CoreCallback, CoreCallbackData, Update},
@@ -86,7 +83,7 @@ use azul_css::AzString;
 use super::{
     preview::{Preview, OptionPreview},
     sidebar::{OptionSidebar, OptionSidebarOnEvent, Sidebar, SidebarEvent, SidebarEventKind, SidebarOnEvent, SIDEBAR_CLASS},
-    sidebar_layout::{pushes_main, sidebar_edge, Edge, FormFactor, SidebarState, BUILT_FOR},
+    sidebar_layout::{pushes_main, sidebar_edge, ClosedSidebar, Edge, FormFactor, SidebarState, BUILT_FOR},
 };
 use crate::callbacks::CallbackInfo;
 
@@ -104,8 +101,8 @@ pub const FRAME_BODY_CLASS: &str = "__azul-native-app-frame-body";
 pub const FRAME_FOOTER_CLASS: &str = "__azul-native-app-frame-footer";
 /// The catcher over a pushed-aside main view: a tap closes the drawer.
 pub const FRAME_CATCHER_CLASS: &str = "__azul-native-app-frame-catcher";
-/// The slot of a phone's rail: below the tab row, beside everything else.
-pub const FRAME_RAIL_CLASS: &str = "__azul-native-app-frame-rail";
+/// The slot of a phone's closed sidebar: the last line of the frame, below the footer.
+pub const FRAME_BAR_CLASS: &str = "__azul-native-app-frame-bar";
 
 /// The frame: a sidebar, the tab ribbon, the body with its Preview, the footer.
 #[derive(Debug, Clone)]
@@ -129,8 +126,7 @@ pub struct AppFrame {
     pub dom_id: AzString,
     /// Desktop or phone: `Auto` asks the window; handed to the sidebar and the Preview.
     pub form: FormFactor,
-    /// Kept for the apps that set it: a phone's rail starts under the whole header (the tab row, the band and the gold line),
-    /// whatever its height, so the frame no longer reads this.
+    /// Kept for the apps that set it; the frame does not read it (a phone's closed sidebar is a bar at the foot).
     pub rail_top: f32,
 }
 
@@ -220,7 +216,7 @@ impl AppFrame {
         self
     }
 
-    /// Kept for the apps that set it; the frame does not read it (a phone's rail starts under the whole header).
+    /// Kept for the apps that set it; the frame does not read it (a phone's closed sidebar is a bar at the foot).
     pub const fn set_rail_top(&mut self, rail_top: f32) {
         self.rail_top = rail_top;
     }
@@ -232,14 +228,10 @@ impl AppFrame {
         self
     }
 
-    /// Left horizontal inset in pixels the body and the footer keep for a phone rail (`48` px) or handle (`16` px) beside them (`0` on desktop, with no sidebar, or when the drawer is open). The header keeps none: it spans the window.
+    /// How far the body and the footer keep from the side of a phone's window: `0`. The closed sidebar is a bar at the foot.
     #[must_use]
     pub fn rail_inset(&self) -> f32 {
-        self.sidebar.as_ref().map_or(0.0, |sb| {
-            let mut sb = sb.clone();
-            sb.form = self.form;
-            sb.phone_content_inset()
-        })
+        self.sidebar.as_ref().map_or(0.0, Sidebar::phone_content_inset)
     }
 
     /// Desktop or phone: `Auto` (the default) asks the window.
@@ -365,9 +357,8 @@ fn build(frame: AppFrame) -> Dom {
     let catcher_on_event = sidebar.as_ref().map(|sb| sb.on_event.clone());
     // the edge the sidebar stands at (the one place that decides it, `sidebar_edge`)
     let edge = sidebar_edge(BUILT_FOR);
-    // a phone's closed sidebar (the rail, the handle) stands below the whole header, beside the body and the footer
-    let inset = sidebar.as_ref().map_or(0.0, Sidebar::phone_content_inset);
-    let inset_css = if inset > 0.0 { format!(" {}: {inset}px;", edge.margin_outer()) } else { String::new() };
+    // a phone's closed sidebar is a bar at the foot of the frame
+    let at_the_foot = sidebar.as_ref().and_then(Sidebar::closed).is_some_and(ClosedSidebar::is_bar);
 
     // ---- the middle: the body, with the Preview beside or under it ----
     let middle = match preview.into_option() {
@@ -380,14 +371,12 @@ fn build(frame: AppFrame) -> Dom {
     };
     let body_slot = styled(
         Dom::create_div().with_child(middle),
-        &format!(
-            "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-height: 0px; \
-             min-width: 0px; overflow: hidden; position: relative;{inset_css}"
-        ),
+        "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-height: 0px; \
+         min-width: 0px; overflow: hidden; position: relative;",
     )
     .with_ids_and_classes(classes(&[FRAME_BODY_CLASS]));
 
-    let mut main_kids: Vec<Dom> = Vec::with_capacity(4);
+    let mut main_kids: Vec<Dom> = Vec::with_capacity(5);
     main_kids.push(
         styled(
             Dom::create_div().with_child(header),
@@ -395,52 +384,31 @@ fn build(frame: AppFrame) -> Dom {
         )
         .with_ids_and_classes(classes(&[FRAME_HEADER_CLASS])),
     );
-    // what stands under the header: the body and the footer (and a phone's rail beside them)
-    let mut lower: Vec<Dom> = Vec::with_capacity(3);
-    lower.push(body_slot);
+    main_kids.push(body_slot);
     if let Some(f) = footer.into_option() {
-        lower.push(
+        main_kids.push(
             styled(
                 Dom::create_div().with_child(f),
-                &format!(
-                    "display: flex; flex-direction: column; flex-shrink: 0; width: {}; min-width: 0px;{inset_css}",
-                    if inset > 0.0 { format!("calc(100% - {inset}px)") } else { String::from("100%") }
-                ),
+                "display: flex; flex-direction: column; flex-shrink: 0; width: 100%; min-width: 0px;",
             )
             .with_ids_and_classes(classes(&[FRAME_FOOTER_CLASS])),
         );
     }
-    // the sidebar's column in the row of the frame: first at the left edge, last at the right one
+    // the sidebar: a phone's closed one is the last line of the frame, any other a column in the row of the frame
+    // (first at the left edge, last at the right one)
     let mut sidebar_column: Option<Dom> = None;
-    let mut phone_rail = false;
     if let Some(sb) = sidebar {
-        if inset > 0.0 {
-            // the phone's rail: out of the flow, over the left edge of what stands under the header, so it starts
-            // under the gold line whatever the header's height
-            phone_rail = true;
-            lower.push(
+        if at_the_foot {
+            main_kids.push(
                 styled(
                     Dom::create_div().with_child(sb.dom()),
-                    &format!(
-                        "position: absolute; {}: 0px; top: 0px; bottom: 0px; display: flex; \
-                         flex-direction: column; z-index: 6;",
-                        edge.offset()
-                    ),
+                    "display: flex; flex-direction: column; flex-shrink: 0; width: 100%; min-width: 0px;",
                 )
-                .with_ids_and_classes(classes(&[FRAME_RAIL_CLASS])),
+                .with_ids_and_classes(classes(&[FRAME_BAR_CLASS])),
             );
         } else {
             sidebar_column = Some(sb.dom());
         }
-    }
-    if phone_rail {
-        main_kids.push(styled(
-            Dom::create_div().with_children(DomVec::from_vec(lower)),
-            "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-height: 0px; \
-             min-width: 0px; position: relative; overflow: hidden;",
-        ));
-    } else {
-        main_kids.extend(lower);
     }
     // a phone's open drawer pushed the view aside: what is left of it closes the drawer instead
     // of reaching the controls under the finger (transparent: no dim)

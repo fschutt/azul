@@ -300,6 +300,7 @@ fn act_part(dom: Dom, app: &RefAny, act: Act, name: &str) -> Dom {
         })
     };
     dom.with_tab_index(TabIndex::Auto)
+        .with_css("cursor: pointer;")
         .with_accessibility_name(name)
         .with_callback(
             EventFilter::Hover(HoverEventFilter::Click),
