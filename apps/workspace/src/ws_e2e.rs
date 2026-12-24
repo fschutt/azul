@@ -535,6 +535,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
     ws.runs_ui = crate::ws_runs::RunsUi::default();
     ws.ci_ui = crate::ws_ci::CiUi::default();
+    ws.ci_server = crate::ws_ci_server::CiServerUi::default();
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
@@ -1545,6 +1546,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_secrets::add_state(&mut state, ws);
     crate::ws_runs::add_state(&mut state, ws);
     crate::ws_ci::add_state(&mut state, ws);
+    crate::ws_ci_server::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

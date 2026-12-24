@@ -35,7 +35,7 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState, NAME_CHARS},
     runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList, Stop},
-    ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport},
+    ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport, Target},
     words::Words,
 };
 use serde_json::Value;
@@ -271,6 +271,20 @@ impl AzciMesh {
         }
         let text = std::fs::read_to_string(store_root.join("nodes").join(id)).map_err(|_| no_machine(id))?;
         Node::parse(id, &text).ok_or_else(|| MeshError::Failed(format!("the file of node {id:?} is damaged")))
+    }
+
+    /// The way to the machine `id` and to the account that azci has on it. Its host key is the one that a person confirmed before: ssh takes no other.
+    pub(crate) fn way_to(&self, id: &str) -> Result<(Arc<dyn SshTransport>, Target), MeshError> {
+        let (store_root, _) = self.store_and_home()?;
+        let node = self.node(store_root, id)?;
+        let (user, host) = node.login.split_once('@').ok_or_else(|| no_machine(id))?;
+        let target = Target { host: host.to_string(), port: node.port, user: user.to_string(), key_path: node.key.clone(), known_hosts: store_root.join("known_hosts") };
+        Ok((self.transport_for(&node)?, target))
+    }
+
+    /// The folder of the network, with the keys of this computer out of `keys` for what a person allowed just now.
+    pub(crate) fn signing_home(&self, keys: Arc<dyn KeyringStore>) -> Result<Home, MeshError> {
+        Ok(Home::for_signing(self.store_and_home()?.1.to_path_buf(), keys))
     }
 
     /// The way to a machine whose host key a person confirmed, here (`host_key`) or before.

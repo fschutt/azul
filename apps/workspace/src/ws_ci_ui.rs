@@ -360,6 +360,23 @@ fn allow(app: &RefAny, ui: &ws_ci::CiUi) -> Option<Dom> {
         Approving::NotKnown(why) => return Some(plain(&t_args("azworkspace-ci-allow-not-known", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-allow-not-known")),
         Approving::Waits(proposal) => proposal,
     };
+    let label = "azworkspace-ci-allow-button";
+    let id = "workspace-ci-allow-button";
+    let allow = match ui.allowing {
+        Allowing::Going => ws_look::idle_button(app, label, id, act(CiAct::Allow), "azworkspace-ci-allowing-label"),
+        Allowing::Not | Allowing::Failed(_) => ws_look::primary(app, label, id, act(CiAct::Allow)),
+    };
+    let mut children = asked(proposal);
+    children.push(controls(vec![allow]));
+    children.extend(match &ui.allowing {
+        Allowing::Not | Allowing::Going => None,
+        Allowing::Failed(why) => Some(plain(&t_args("azworkspace-ci-allow-failed", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-allow-failed")),
+    });
+    Some(card("workspace-ci-allow", children))
+}
+
+/// What a repository opens, line by line, with the branch and the commit that it is of.
+pub(crate) fn asked(proposal: &Proposal) -> Vec<Dom> {
     let mut lines = vec![t_args("azworkspace-ci-allow-main-label", &[("name", Arg::from(proposal.main.as_str()))])];
     lines.extend(proposal.main_was.as_ref().map(|was| t_args("azworkspace-ci-allow-main-was-label", &[("name", Arg::from(was.as_str()))])));
     lines.extend(proposal.changed.as_ref().map(|(commit, who)| t_args("azworkspace-ci-allow-commit-label", &[("commit", Arg::from(commit.as_str())), ("name", Arg::from(who.as_str()))])));
@@ -374,23 +391,11 @@ fn allow(app: &RefAny, ui: &ws_ci::CiUi) -> Option<Dom> {
         asks.push(t("azworkspace-ci-ask-no-file"));
     }
     let row = |text: String| pieces::block("font-size: 13px; min-width: 0px; word-break: break-word;", pieces::text(text));
-    let label = "azworkspace-ci-allow-button";
-    let id = "workspace-ci-allow-button";
-    let allow = match ui.allowing {
-        Allowing::Going => ws_look::idle_button(app, label, id, act(CiAct::Allow), "azworkspace-ci-allowing-label"),
-        Allowing::Not | Allowing::Failed(_) => ws_look::primary(app, label, id, act(CiAct::Allow)),
-    };
-    let mut children = vec![
+    vec![
         heading(&question(proposal)),
         pieces::column("gap: 4px; min-width: 0px;", asks.into_iter().map(row).collect()).with_id("workspace-ci-allow-lines"),
         pieces::column("gap: 1px; min-width: 0px;", lines.iter().map(|line| muted(line)).collect()),
-        controls(vec![allow]),
-    ];
-    children.extend(match &ui.allowing {
-        Allowing::Not | Allowing::Going => None,
-        Allowing::Failed(why) => Some(plain(&t_args("azworkspace-ci-allow-failed", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-allow-failed")),
-    });
-    Some(card("workspace-ci-allow", children))
+    ]
 }
 
 /// The page of the CI jobs tab.

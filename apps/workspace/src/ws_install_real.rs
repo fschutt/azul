@@ -181,6 +181,9 @@ else
   useradd --create-home --user-group --shell /bin/bash {AZCI_USER}
   : > \"$note\"
 fi
+if ! command -v git >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  (apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q git) </dev/null >/dev/null 2>&1 || :
+fi
 if command -v loginctl >/dev/null 2>&1; then loginctl enable-linger {AZCI_USER}; fi
 folder=$(getent passwd {AZCI_USER} | cut -d: -f6)
 runuser -u {AZCI_USER} -- env HOME=\"$folder\" sh -s <<'AZCI-KEY'

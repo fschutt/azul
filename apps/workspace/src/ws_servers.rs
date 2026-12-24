@@ -264,6 +264,7 @@ fn state_tab(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Dom> {
     }));
     let on = uses(ws, server);
     let mut cards = vec![card("workspace-server-state", state)];
+    cards.extend(crate::ws_ci_server_ui::card_of(ws, app, server));
     if !on.is_empty() {
         let rows = on.into_iter().enumerate().map(|(i, one)| {
             let inside = pieces::flex_row("gap: 8px; padding: 4px 0px;", vec![pieces::block("flex-grow: 1; min-width: 0px; font-size: 14px;", pieces::text(one.name.as_str())), muted(&t(one.what))]);
@@ -287,7 +288,7 @@ fn uses(ws: &Ws, server: &Server) -> Vec<Use> {
     let mail = ws.workspace.on_server(&server.id).mail.into_iter().map(|name| Use { name, what: "azworkspace-section-mail", open: Act::Open(Section::Mail) });
     let sites = ws.workspace.pages.list.iter().filter(|page| page.mode == PageMode::Proxy && page.vms.contains(&server.id));
     let sites = sites.map(|page| Use { name: page.name.clone(), what: "azworkspace-section-pages", open: Act::Half(ws_half::HalfAct::Show(Thing::Website(page.id.clone()))) });
-    let jobs = ws.workspace.program_record(&server.id, Program::Azci).map(|_| Use { name: t("azworkspace-view-runs"), what: "azworkspace-section-runners", open: ws_half::page_act(ws, Section::Runners, View::Runs) });
+    let jobs = ws.workspace.program_record(&server.id, Program::Azci).map(|_| Use { name: t("azworkspace-view-runs"), what: "azworkspace-section-runners", open: Act::Ci(crate::ws_ci::CiAct::Server(crate::ws_ci_server::CiServerAct::Runs)) });
     mail.chain(sites).chain(jobs).collect()
 }
 

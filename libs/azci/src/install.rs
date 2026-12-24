@@ -652,15 +652,23 @@ pub fn run_in_process(
     let version = if reported.azci.is_empty() { "azci".to_string() } else { format!("azci {}", reported.azci) };
     let next = format!("azci run --node {name} -- 'ls'");
     // the same transport and the same target as every step before: a machine with another host key than the confirmed one gets nothing
-    let joined = over_ssh::bring(home, &name, over_ssh::address_of(host, ssh_port), &mut |words, text| {
-        let script = format!("{THERE_BIN} {} <<'AZCI-TEXT'\n{text}\nAZCI-TEXT\n", words.join(" "));
-        let out = ssh.run(&target, &script, SCRIPT_TIMEOUT).map_err(|words| NoReach::Lost(describe_ssh(&words)))?;
-        if out.code == 0 { Ok(out.stdout) } else { Err(NoReach::Ended(over_ssh::first_line(&out.stderr))) }
-    });
+    let joined = over_ssh::bring(home, &name, over_ssh::address_of(host, ssh_port), &mut |words, text| azci_there(ssh, &target, words, text));
     if let Err(why) = &joined {
         on(&Event::Note(format!("{name} did not join the network: {why}")));
     }
     Ok(Installed { name, login, ssh_port, version, changed, sha384: program.sha384, kvm_line, joined, next })
+}
+
+/// Runs azci on the machine with these words and one line of text on its standard input.
+fn azci_there(ssh: &dyn SshTransport, target: &Target, words: &[&str], text: &str) -> Result<String, NoReach> {
+    let script = format!("{THERE_BIN} {} <<'AZCI-TEXT'\n{text}\nAZCI-TEXT\n", words.join(" "));
+    let out = ssh.run(target, &script, SCRIPT_TIMEOUT).map_err(|words| NoReach::Lost(describe_ssh(&words)))?;
+    if out.code == 0 { Ok(out.stdout) } else { Err(NoReach::Ended(over_ssh::first_line(&out.stderr))) }
+}
+
+/// Hands the newest members and settings to the machine `name` over ssh: an approval that was given here counts there from now on.
+pub fn hand_over(ssh: &dyn SshTransport, target: &Target, home: &MeshHome, name: &str) -> Result<Brought, NotJoined> {
+    over_ssh::hand(home, name, over_ssh::address_of(&target.host, target.port), &mut |words, text| azci_there(ssh, target, words, text))
 }
 
 /// Why a connection that used a classical key exchange is refused. `None` when the node may use one, and when the transport names no exchange.

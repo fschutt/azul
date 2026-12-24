@@ -5,6 +5,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
+    commands::Choice,
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -139,11 +140,23 @@ fn run_detail(ws: &Ws, app: &RefAny, run: &Run) -> Dom {
 }
 
 /// The page of the Runs tab.
+/// Whose runs are shown, while a server has azci too.
+fn whose(ws: &Ws, app: &RefAny) -> Option<Dom> {
+    let servers: Vec<_> = ws.workspace.servers.iter().filter(|server| crate::ws_ci_server::node_of(ws, &server.id).is_some()).collect();
+    if servers.is_empty() {
+        return None;
+    }
+    let here = Choice::new("here", "azworkspace-settings-this-computer", act(RunsAct::At(None)));
+    let options: Vec<_> = std::iter::once(here).chain(servers.iter().map(|server| Choice::new(server.id.as_str(), server.name.as_str(), act(RunsAct::At(Some(server.id.clone())))))).collect();
+    let chosen = ws.runs_ui.at.as_deref().and_then(|id| servers.iter().position(|server| server.id == id)).map_or(0, |place| place + 1);
+    Some(controls(vec![crate::ws_commands::choice(app, "workspace-runs-at", "azworkspace-section-servers", &options, Some(chosen))]))
+}
+
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let ui = &ws.runs_ui;
     let open = ui.seen.open();
-    let mut children = Vec::new();
+    let mut children: Vec<Dom> = whose(ws, app).into_iter().collect();
     if let Some(words) = &ui.error {
         children.push(plain(&ws_look::say(words)).with_id("workspace-runs-error"));
     }

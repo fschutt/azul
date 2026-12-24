@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use azci::{
     job::Store,
-    runs_view::{self, JobRow, RunRow, Standing},
+    runs_view::{self, JobRow, RunRow, Standing, StepRow},
 };
 use azworkspace_core::runs::{Run, RunJob, RunState, RunStep, RunsBackend, RunsError};
 
@@ -63,7 +63,7 @@ fn job_of(job: JobRow) -> RunJob {
     RunJob { name: job.name, state: state_of(job.standing), code: job.code, node: job.node, seconds: job.seconds, reason: job.reason }
 }
 
-fn run_of(run: RunRow) -> Run {
+pub(crate) fn run_of(run: RunRow) -> Run {
     Run {
         code: run.code,
         title: run.title,
@@ -77,6 +77,10 @@ fn run_of(run: RunRow) -> Run {
     }
 }
 
+pub(crate) fn step_of(step: StepRow) -> RunStep {
+    RunStep { label: step.label, state: state_of(step.standing), seconds: step.ms / 1000, code: step.code, reason: step.reason }
+}
+
 impl RunsBackend for AzciRuns {
     fn runs(&self, most: usize) -> Result<Vec<Run>, RunsError> {
         let store = self.store()?;
@@ -85,7 +89,7 @@ impl RunsBackend for AzciRuns {
 
     fn steps(&self, code: &str) -> Result<Vec<RunStep>, RunsError> {
         let steps = runs_view::steps(&self.need()?, code);
-        Ok(steps.into_iter().map(|s| RunStep { label: s.label, state: state_of(s.standing), seconds: s.ms / 1000, code: s.code, reason: s.reason }).collect())
+        Ok(steps.into_iter().map(step_of).collect())
     }
 
     fn log(&self, code: &str, most: u64) -> Result<String, RunsError> {

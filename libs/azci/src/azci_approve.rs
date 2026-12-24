@@ -574,6 +574,11 @@ impl Proposal {
         &self.next.commit
     }
 
+    /// Whether the jobs may run on the machine itself, once this is approved.
+    pub fn is_native(&self) -> bool {
+        self.next.asks.iter().any(|ask| matches!(ask, Ask::Native(_)))
+    }
+
     pub fn has_file(&self) -> HasFile {
         if self.next.file.is_some() { HasFile::Yes } else { HasFile::No }
     }
@@ -661,6 +666,21 @@ fn propose_with(store: &Path, clone: &Path, holds: Holds, find: Find) -> Result<
         HasFile::No => None,
     };
     Ok(Proposal { main_was, changed, not_asked, new: counted.met.waiting, counts: counted.met.counts, freed, was, ..first })
+}
+
+/// The same for a repository that another machine cloned: `main`, `commit` and `text`, its azci.json, are what that machine read there. It says what is opened
+/// and approves nothing: the machine that runs the jobs holds its own clone against the approval.
+pub fn propose_there(repository: &str, main: &str, commit: &str, text: Option<&str>) -> Result<Proposal, String> {
+    if !approval::is_id(commit) || !crate::ci_watch::ref_name_is_fine(&format!("refs/heads/{main}")) {
+        return Err(format!("{repository}: that machine names no commit of a branch"));
+    }
+    let was = records::find(repository).map_err(|shut| shut.to_string())?;
+    let first = Proposal::first(repository, records::holds(repository)?, main, commit, text)?;
+    let Some(was) = was else { return Ok(first) };
+    let main_was = Some(was.main.clone()).filter(|was| was != main);
+    let (counts, new) = first.next.asks.iter().cloned().partition(|ask| main_was.is_none() && was.asks.contains(ask));
+    let freed = was.once.secrets.difference(&first.next.once.secrets).chain(was.once.keys.difference(&first.next.once.keys)).cloned().collect();
+    Ok(Proposal { main_was, new, counts, freed, was: Some(was), ..first })
 }
 
 /// Signs what was shown, and nothing else: when another approval was given meanwhile, none. Whoever calls this has the yes of a person.

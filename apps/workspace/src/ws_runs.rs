@@ -1,4 +1,4 @@
-//! The Runs tab of the Runners section: the runs of AzCI that this computer started, the jobs of the run that is open, the steps of
+//! The Runs tab of the Runners section: the runs of AzCI that this computer or one server started, the jobs of the run that is open, the steps of
 //! the job and a log. What the window holds of them while it runs, and what its buttons do.
 //!
 //! The seam is the core crate's (`runs`). A look reads the disk, so it goes to a worker, and one look brings everything the page
@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use azworkspace_core::{
+    admin_model::Id,
     runs::{job_to_show, log_lines, step_to_show, Run, RunStep, RunsBackend, LOG_BYTES, RUNS_SHOWN},
     words::Words,
 };
@@ -21,6 +22,8 @@ use crate::{
 /// How often the open tab looks by itself, in seconds: while a run goes, and when none does.
 const LOOK_GOING_SECS: u64 = 3;
 const LOOK_QUIET_SECS: u64 = 20;
+/// The same for a server, which is asked over ssh.
+const LOOK_SERVER_SECS: u64 = 10;
 
 /// What the buttons of the tab do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +40,8 @@ pub(crate) enum RunsAct {
     CloseRun,
     /// Stops the run with this code.
     Stop(String),
+    /// The runs of this server; none: of this computer.
+    At(Option<Id>),
 }
 
 /// What was picked. Nothing picked: the newest run, and in it what the core crate finds worth a look.
@@ -71,6 +76,8 @@ impl Seen {
 /// What the window knows of the runs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RunsUi {
+    /// The server whose runs are shown; none: the runs of this computer.
+    pub(crate) at: Option<Id>,
     pub(crate) picked: Picked,
     pub(crate) seen: Seen,
     /// When the last look ended (seconds since 1970; 0: none was made).
@@ -85,6 +92,7 @@ pub(crate) struct RunsUi {
 #[derive(Clone)]
 pub(crate) struct Job {
     backend: Arc<dyn RunsBackend>,
+    of: Option<Id>,
     picked: Picked,
     stop: Option<String>,
 }
@@ -92,7 +100,8 @@ pub(crate) struct Job {
 /// What the work found.
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
-    /// What it was asked for: an answer about a run that is not open any more is not shown.
+    /// What it was asked for: an answer about a run that is not open any more is not shown, nor one of another computer.
+    of: Option<Id>,
     picked: Picked,
     stopped: Option<(String, Result<(), Words>)>,
     seen: Result<Seen, Words>,
@@ -135,7 +144,7 @@ pub(crate) fn run(job: Job) -> Answer {
         (code, result)
     });
     let seen = look(backend, &job.picked);
-    Answer { picked: job.picked, stopped, seen, at: azul_appkit::update::unix_now() }
+    Answer { of: job.of, picked: job.picked, stopped, seen, at: azul_appkit::update::unix_now() }
 }
 
 /// The look the timer asks for: while the tab is open and nothing else runs.
@@ -144,12 +153,24 @@ pub(crate) fn due(ws: &Ws, now: u64) -> Option<RunsAct> {
         return None;
     }
     let going = ws.runs_ui.seen.runs.iter().any(|r| r.state.is_going());
-    let every = if going { LOOK_GOING_SECS } else { LOOK_QUIET_SECS };
+    let every = match (going, &ws.runs_ui.at) {
+        (true, None) => LOOK_GOING_SECS,
+        (true, Some(_)) => LOOK_SERVER_SECS,
+        (false, _) => LOOK_QUIET_SECS,
+    };
     (now.saturating_sub(ws.runs_ui.looked_at) >= every).then_some(RunsAct::Look)
 }
 
+/// The runs that are shown: of the server that was picked while it has azci, else of this computer.
+fn backend(ws: &Ws) -> Arc<dyn RunsBackend> {
+    match ws.runs_ui.at.as_deref().and_then(|id| crate::ws_ci_server::node_of(ws, id)) {
+        Some(node) => ws.services.backends.ci_servers.runs(&node),
+        None => ws.services.backends.runs.clone(),
+    }
+}
+
 fn start(ws: &mut Ws, stop: Option<String>, out: &mut Vec<Effect>) {
-    let job = Job { backend: ws.services.backends.runs.clone(), picked: ws.runs_ui.picked.clone(), stop };
+    let job = Job { backend: backend(ws), of: ws.runs_ui.at.clone(), picked: ws.runs_ui.picked.clone(), stop };
     ws.runs_ui.looking = true;
     out.push(Effect::Job(Box::new(WsJob::Runs(Box::new(job)))));
 }
@@ -158,6 +179,7 @@ fn start(ws: &mut Ws, stop: Option<String>, out: &mut Vec<Effect>) {
 pub(crate) fn reduce(ws: &mut Ws, act: RunsAct, out: &mut Vec<Effect>) {
     match act {
         RunsAct::Look => {}
+        RunsAct::At(at) => ws.runs_ui = RunsUi { at, ..RunsUi::default() },
         RunsAct::OpenRun(code) => ws.runs_ui.picked = Picked { run: Some(code), ..Picked::default() },
         RunsAct::OpenJob(index) => {
             let run = ws.runs_ui.seen.run.clone();
@@ -191,6 +213,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     ws.runs_ui.looked_at = answer.at;
     match answer.seen {
         // another run was opened while this look was on its way: its own look follows
+        Ok(_) | Err(_) if answer.of != ws.runs_ui.at => ws.runs_ui.looked_at = 0,
         Ok(_) if answer.picked != ws.runs_ui.picked => ws.runs_ui.looked_at = 0,
         Ok(seen) => {
             ws.runs_ui.seen = seen;
@@ -212,14 +235,21 @@ pub(crate) fn opened(ws: &mut Ws) {
 /// Opens the tab with the run `code`, which has just begun.
 pub(crate) fn open(ws: &mut Ws, code: String) {
     ws.open_view(Section::Runners, View::Runs);
+    ws.runs_ui.at = None;
     ws.runs_ui.picked = Picked { run: Some(code), ..Picked::default() };
+    opened(ws);
+}
+
+/// Opens the tab with the runs of this server.
+pub(crate) fn open_server(ws: &mut Ws, server: Id) {
+    ws.open_view(Section::Runners, View::Runs);
+    ws.runs_ui = RunsUi { at: Some(server), ..RunsUi::default() };
     opened(ws);
 }
 
 /// The first look of a sample run and of a scene, made at once: the stand-in answers without waiting.
 pub(crate) fn look_now(ws: &mut Ws) {
-    let backend = ws.services.backends.runs.clone();
-    let answer = run(Job { backend, picked: ws.runs_ui.picked.clone(), stop: None });
+    let answer = run(Job { backend: backend(ws), of: ws.runs_ui.at.clone(), picked: ws.runs_ui.picked.clone(), stop: None });
     let _next = apply(ws, answer);
 }
 

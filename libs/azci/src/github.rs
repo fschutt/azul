@@ -311,7 +311,12 @@ pub fn origin_as_written(checkout: &Path) -> Option<String> {
     if matches!(crate::ci_ref::git_folder(checkout), crate::ci_ref::GitFolder::NotFollowed) {
         return None;
     }
-    let (host, path) = place_of(&Repository::at(checkout).and_then(|repository| repository.address("origin")).ok()?)?;
+    written_name(&Repository::at(checkout).and_then(|repository| repository.address("origin")).ok()?)
+}
+
+/// What the repository at the address `url` is called here, with its letters where they matter: `github.com/owner/name`.
+pub fn written_name(url: &str) -> Option<String> {
+    let (host, path) = place_of(url)?;
     let host = host.to_ascii_lowercase();
     Some(if host == "github.com" { format!("{host}/{path}").to_ascii_lowercase() } else { format!("{host}/{path}") })
 }

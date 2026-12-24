@@ -55,6 +55,8 @@ pub(crate) enum CiAct {
     Results(Switch),
     /// Allows what the main branch of the open repository opens, as it is shown.
     Allow,
+    /// The repository on the server whose page is open.
+    Server(crate::ws_ci_server::CiServerAct),
 }
 
 /// The list of what was opened last, the newest first.
@@ -209,6 +211,8 @@ pub(crate) enum Job {
     Start(PathBuf),
     /// Switches the results of the repository `root`.
     Switch { root: PathBuf, to: Switch },
+    /// A repository on a server.
+    Server(crate::ws_ci_server::Job),
 }
 
 /// What the work found.
@@ -221,6 +225,7 @@ pub(crate) enum Answer {
     Switched { root: PathBuf, results: Results, kept: Kept },
     Looked { root: PathBuf, approving: Approving },
     Allowed { root: PathBuf, approved: Approved },
+    Server(crate::ws_ci_server::Answer),
 }
 
 fn read_list(list: &Path) -> Vec<PathBuf> {
@@ -241,6 +246,7 @@ fn program(sources: Sources) -> Program {
 pub(crate) fn run(job: Job) -> Answer {
     match job {
         Job::Last(list) => Answer::Last(read_list(&list)),
+        Job::Server(job) => Answer::Server(crate::ws_ci_server::run(job)),
         Job::Open { path, list } => {
             let opened = workflows_view::open(&path);
             let mut last = read_list(&list);
@@ -277,7 +283,7 @@ pub(crate) fn run(job: Job) -> Answer {
 }
 
 /// A look is no work the window counts: what waits for the end of the work (a server, an access that is taken away) does not wait for it.
-fn job(job: Job, out: &mut Vec<Effect>) {
+pub(crate) fn job(job: Job, out: &mut Vec<Effect>) {
     out.push(Effect::Job(Box::new(WsJob::Ci(Box::new(job)))));
 }
 
@@ -315,6 +321,7 @@ pub(crate) fn look_at_list(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// What the buttons of the tab do.
 pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
     match act {
+        CiAct::Server(act) => crate::ws_ci_server::reduce(ws, act, out),
         CiAct::PickFolder => out.push(Effect::PickRepository),
         CiAct::PickFile => out.push(Effect::PickWorkflow),
         CiAct::Open(path) => {
@@ -524,6 +531,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             Next::default()
         }
+        Answer::Server(answer) => crate::ws_ci_server::apply(ws, answer),
         Answer::Allowed { root, approved } => if is_open(ws, &root) { take_allowed(ws, approved) } else { Next::default() },
     }
 }

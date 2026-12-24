@@ -203,6 +203,15 @@ pub fn parse_log(answer: &str) -> Result<String, String> {
     value["log"].as_str().map(crate::terminal::plain).ok_or_else(|| "the answer has no log".to_string())
 }
 
+/// Whether the answer to `__runs stop CODE` says that it stopped.
+///
+/// # Errors
+///
+/// It is no such answer, or it says why the run goes on.
+pub fn parse_done(answer: &str) -> Result<(), String> {
+    read(answer).map(|_| ())
+}
+
 #[cfg(test)]
 #[path = "runs_answer_test.rs"]
 mod tests;

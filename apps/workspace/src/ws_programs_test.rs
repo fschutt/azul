@@ -108,7 +108,7 @@ fn a_program_is_put_on_a_server_and_the_server_joins_the_first_network_of_its_ki
     assert!(model.networks.list.is_empty());
     let mut st = ProgramsUi::default();
     let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
-    assert_eq!(shape(&cmds), ["save", "sync", "log"]);
+    assert_eq!(shape(&cmds), ["save", "sync"]);
     assert!(model.has_program(&server, Program::Azproxy));
     let run = st.run.as_ref().expect("the run");
     assert!(matches!(run.ended, Some(Ok(_))));
@@ -127,7 +127,7 @@ fn with_two_networks_the_server_is_left_for_the_person_to_place() {
     let server = mail_server(&mut model);
     let mut st = ProgramsUi::default();
     let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
-    assert_eq!(shape(&cmds), ["save", "log"]);
+    assert_eq!(shape(&cmds), ["save"]);
     let run = st.run.as_ref().expect("the run");
     assert!(matches!(run.ended, Some(Ok(_))));
     assert_eq!(run.joined, None);
@@ -142,7 +142,7 @@ fn a_program_that_ends_after_a_sign_out_joins_no_network() {
     stage.seat = Seat::Left;
     let mut st = ProgramsUi::default();
     let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
-    assert_eq!(shape(&cmds), ["save", "leave", "log"]);
+    assert_eq!(shape(&cmds), ["save", "leave"]);
     assert!(matches!(&cmds[1], Cmd::Out(Out::Leave(Left::Servers))));
     assert!(model.has_program(&server, Program::Azproxy) && model.networks.list.is_empty());
 }
@@ -155,14 +155,14 @@ fn both_programs_go_one_after_the_other() {
     let cmds = update(&mut st, &mut model, &stage.facts(), ProgramsAct::InstallMany { server: server.clone(), programs: Program::ALL.to_vec(), steps: StepsIn::Sheet });
     let first = job_of(cmds).expect("the first job");
     let after_first = apply(&mut st, &mut model, &stage.facts(), run(first, &mut |_| {}));
-    assert_eq!(shape(&after_first), ["save", "sync", "log", "job"], "the second starts when the first ended well");
+    assert_eq!(shape(&after_first), ["save", "sync", "job"], "the second starts when the first ended well");
     assert!(model.has_program(&server, Program::Azproxy));
     assert!(!model.has_program(&server, Program::Azci));
     assert_eq!(st.run.as_ref().map(|r| (r.index, r.total, r.plan.program)), Some((2, 2, Program::Azci)));
     assert!(st.install_running());
     let second = job_of(after_first).expect("the second job");
     let after_second = apply(&mut st, &mut model, &stage.facts(), run(second, &mut |_| {}));
-    assert_eq!(shape(&after_second), ["save", "sync", "log"]);
+    assert_eq!(shape(&after_second), ["save", "sync"]);
     assert!(model.has_program(&server, Program::Azci));
     let run = st.run.as_ref().expect("the run");
     assert_eq!(run.done.iter().map(|(program, _)| *program).collect::<Vec<_>>(), [Program::Azproxy, Program::Azci]);
@@ -203,7 +203,8 @@ fn an_install_that_stops_says_where_and_notes_nothing() {
     stage.backends.install = Arc::new(fake);
     let mut st = ProgramsUi::default();
     let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
-    assert_eq!(shape(&cmds), ["log", "log"], "the stop and what the program said are in the log, and nothing is saved");
+    assert_eq!(shape(&cmds), ["save"]);
+    assert_eq!(model.server(&server).expect("the server").history.len(), 2, "the stop and what the program said are in the history of the server");
     let run = st.run.as_ref().expect("the run");
     assert_eq!(run.failed_at, Some(3));
     assert!(matches!(&run.ended, Some(Err(words)) if words.key == "azworkspace-program-failed-at"));

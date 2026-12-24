@@ -1527,6 +1527,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Drive(field) => crate::ws_drive::enter(*field),
         Field::Rule(_) => Some(Act::Monitor(crate::ws_monitor::MonitorAct::Rule(crate::ws_rule_editor::RuleAct::Save))),
         Field::Vm(field) => Some(crate::ws_vm_picker::enter(*field)),
+        Field::CiRepository => Some(Act::Ci(crate::ws_ci::CiAct::Server(crate::ws_ci_server::CiServerAct::Find))),
         Field::Buy(field) => crate::ws_buy::enter(*field),
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),

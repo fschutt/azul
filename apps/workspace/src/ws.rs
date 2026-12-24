@@ -352,6 +352,8 @@ pub(crate) enum Field {
     Mail(crate::ws_mail_work::MailField),
     /// A text of "Add server".
     Vm(crate::ws_vm_picker::VmField),
+    /// The address of the repository that a server runs.
+    CiRepository,
     /// The name of the server that is to be ended, typed again.
     VmEndName,
     /// A text of the form of the copy to the drive.
@@ -488,7 +490,7 @@ impl Drafts {
             // the texts of the pages and of a new site are kept by their screens (`Ws::draft`)
             Field::Pages(_) | Field::File(_) | Field::NewSite(_) => "",
             // the texts of "Add server" are kept by its flow (`Ws::draft`)
-            Field::Vm(_) => "",
+            Field::Vm(_) | Field::CiRepository => "",
         }
     }
 
@@ -553,7 +555,7 @@ impl Drafts {
             // the texts of the pages and of a new site are kept by their screens (`Ws::keep_draft`)
             Field::Pages(_) | Field::File(_) | Field::NewSite(_) => return,
             // the texts of "Add server" are kept by its flow (`Ws::keep_draft`)
-            Field::Vm(_) => return,
+            Field::Vm(_) | Field::CiRepository => return,
         };
         *slot = text.to_string();
     }
@@ -924,6 +926,7 @@ pub(crate) struct Ws {
     pub(crate) runs_ui: crate::ws_runs::RunsUi,
     /// The repository or the workflow that is open on the CI jobs tab.
     pub(crate) ci_ui: crate::ws_ci::CiUi,
+    pub(crate) ci_server: crate::ws_ci_server::CiServerUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// A save runs on a worker, and the workspace changed since it started.
@@ -1110,6 +1113,7 @@ impl Ws {
         crate::ws_secrets::signed_out(self);
         // a check that goes on is stopped, and the tab starts over at the next sign-in
         self.ci_ui = crate::ws_ci::CiUi::default();
+        self.ci_server = crate::ws_ci_server::CiServerUi::default();
         crate::ws_team::locked(self);
         self.let_go();
         self.work_ends();
@@ -1286,6 +1290,7 @@ impl Ws {
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
             runs_ui: crate::ws_runs::RunsUi::default(),
             ci_ui: crate::ws_ci::CiUi::default(),
+            ci_server: crate::ws_ci_server::CiServerUi::default(),
             unreadable,
             saving: false,
             watch: crate::ws_suspend::Watch::default(),

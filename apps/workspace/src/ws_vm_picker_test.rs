@@ -343,7 +343,7 @@ fn a_server_with_a_password_is_added_without_a_look_at_a_key() {
     go(&mut ws, VmAct::Own);
     assert_eq!((ws.vm.step, sign_in_of(&ws, Place::Own)), (Step::Address(Place::Own), SignIn::Password));
     let before = ws.workspace.servers.len();
-    type_in(&mut ws, VmField::Address, "203.0.113.7");
+    type_in(&mut ws, VmField::Address, "203.0.113.47");
     go(&mut ws, VmAct::Add);
     assert_eq!((notice(&ws), ws.workspace.servers.len()), (Some("azworkspace-vmp-password-empty"), before));
     type_password(&mut ws, "kestrel-7");

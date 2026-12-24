@@ -130,6 +130,7 @@ impl Ws {
             Field::CfToken(owner) => crate::ws_cloudflare::type_key(self, owner, text),
             Field::Requests(field) => self.requests_ui.drafts.set(*field, text),
             Field::Vm(field) => self.vm.typed.set(*field, text),
+            Field::CiRepository => self.ci_server.address = text.chars().take(300).collect(),
             Field::Rule(field) => {
                 if let Some(editor) = &mut self.monitor.alerts.editor {
                     editor.set(*field, text);
@@ -158,6 +159,7 @@ impl Ws {
             Field::Zone(field) => self.zone_ui.text(*field),
             Field::Requests(field) => self.requests_ui.drafts.get(*field),
             Field::Vm(field) => self.vm.typed.get(*field),
+            Field::CiRepository => &self.ci_server.address,
             Field::Rule(field) => self.monitor.alerts.editor.as_ref().map_or("", |editor| editor.text(*field)),
             other => self.drafts.get(other),
         }

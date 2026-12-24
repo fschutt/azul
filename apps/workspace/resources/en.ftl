@@ -5416,6 +5416,21 @@ azworkspace-ci-allow-more-heading = { $count ->
     [one] Allow 1 change?
    *[other] Allow { $count } changes?
 }
+azworkspace-ci-server-title = CI
+azworkspace-ci-server-repository = Repository
+azworkspace-ci-server-repository-placeholder = https://github.com/company/project
+azworkspace-ci-server-connect = Connect
+azworkspace-ci-server-fetching = The server is fetching the repository …
+azworkspace-ci-server-key = Add this key to the repository { $name }
+azworkspace-ci-server-key-page = Open { $name }
+azworkspace-ci-server-no-workflows = The main branch has no workflows (.github/workflows).
+azworkspace-ci-server-allow = Allow and start
+azworkspace-ci-server-start = Start
+azworkspace-ci-server-other = Other repository
+azworkspace-ci-server-starting = Starting …
+azworkspace-ci-server-started = { $name } runs at every push.
+azworkspace-ci-server-address-wrong = That is no address of a repository.
+azworkspace-ci-server-failed = That did not work: { $why }
 azworkspace-ci-allow-button = Allow
 azworkspace-ci-allowing-label = Allowing…
 azworkspace-ci-allow-main-label = Main branch: { $name }
