@@ -32,7 +32,13 @@ impl Desk {
         let mut services = Services::sample();
         services.sample_dns = None;
         services.keyring = self.keys.clone();
-        Ws::open(self.dir.path().to_path_buf(), services)
+        services.secrets.system = Some(crate::ws_mac_test::somebody());
+        let mut ws = Ws::open(self.dir.path().to_path_buf(), services);
+        if ws.login.file.is_some() {
+            press(&mut ws, Act::Login(LoginAct::LogIn));
+            assert!(ws.login.signed_in(), "{:?}", ws.login.step);
+        }
+        ws
     }
 
     /// Writes both files, as the window does after each answer.

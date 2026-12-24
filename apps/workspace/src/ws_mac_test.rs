@@ -5,9 +5,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
-use azul::prelude::{Dom, RefAny};
+use azul::{
+    biometric::BiometricResult,
+    prelude::{Dom, RefAny},
+};
 use azul_storage::{
     keyring::{GatedKeyring, KeyringError, KeyringGate, KeyringStore, Remake},
     testing::TempDir,
@@ -19,6 +23,7 @@ use crate::{
     ws_actions::{reduce, Act, Effect},
     ws_jobs::WsJob,
     ws_keystore::OfAccount,
+    ws_person::SystemCheck,
     ws_recovery::{Proven, WithCopy, SHARED},
 };
 
@@ -41,6 +46,48 @@ pub(crate) enum Person {
     Mistypes,
 }
 
+/// What the person does with the dialog that this program opens before it uses a key ([`SystemCheck`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AtDialog {
+    /// The finger, or the password of the computer.
+    #[default]
+    ShowsHimself,
+    Closes,
+    /// Another finger, another password.
+    IsAnother,
+    /// Goes away, and the dialog stays open.
+    Leaves,
+    /// Nobody can be asked: a computer without a password.
+    CannotBeAsked,
+}
+
+/// Somebody sits at the computer and answers each dialog as `does` says, as long as the window is there.
+fn sits_there(mut does: impl FnMut() -> AtDialog + Send + 'static) -> Arc<SystemCheck> {
+    let system = Arc::new(SystemCheck::default());
+    let seen = Arc::downgrade(&system);
+    std::thread::spawn(move || {
+        while let Some(system) = seen.upgrade() {
+            if system.is_open() {
+                match does() {
+                    AtDialog::ShowsHimself => system.answered(BiometricResult::Authenticated),
+                    AtDialog::Closes => system.answered(BiometricResult::Cancelled),
+                    AtDialog::IsAnother => system.answered(BiometricResult::Failed),
+                    AtDialog::CannotBeAsked => system.answered(BiometricResult::Unavailable),
+                    AtDialog::Leaves => {}
+                }
+            }
+            drop(system);
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    });
+    system
+}
+
+/// The person whose computer it is: he answers each dialog with his finger.
+pub(crate) fn somebody() -> Arc<SystemCheck> {
+    sits_there(|| AtDialog::ShowsHimself)
+}
+
 #[derive(Default)]
 struct State {
     /// Service and entry, and what is in it.
@@ -54,6 +101,13 @@ struct State {
     /// An entry that goes, and an error is said all the same.
     complains: bool,
     questions: usize,
+    at_dialog: AtDialog,
+    /// How often the dialog of this program was answered.
+    dialogs: usize,
+    /// The program has a signature that lets it bind an entry to the person.
+    is_signed: bool,
+    /// The entries that the system hands out only to the person, each time.
+    bound: BTreeSet<(String, String)>,
     /// What another window does while the system stores a key once more.
     meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -83,8 +137,40 @@ impl Mac {
         Mac { service, ..self.clone() }
     }
 
+    /// The same keychain, read so that the system asks nobody.
+    pub(crate) fn quiet(&self) -> Mac {
+        Mac { is_quiet: true, ..self.clone() }
+    }
+
     pub(crate) fn person(&self, person: Person) {
         self.state().person = person;
+    }
+
+    pub(crate) fn at_dialog(&self, does: AtDialog) {
+        self.state().at_dialog = does;
+    }
+
+    /// The program is a signed one from now on: it can bind a key to the person.
+    pub(crate) fn is_signed(&self) {
+        self.state().is_signed = true;
+    }
+
+    /// How often the dialog of this program was answered.
+    pub(crate) fn dialogs(&self) -> usize {
+        self.state().dialogs
+    }
+
+    /// The person at this computer ([`Mac::at_dialog`]).
+    fn person_there(&self) -> Arc<SystemCheck> {
+        let mac = self.clone();
+        sits_there(move || {
+            let mut state = mac.state();
+            match state.at_dialog {
+                AtDialog::Leaves => {}
+                AtDialog::ShowsHimself | AtDialog::Closes | AtDialog::IsAnother | AtDialog::CannotBeAsked => state.dialogs += 1,
+            }
+            state.at_dialog
+        })
     }
 
     pub(crate) fn lock(&self, is_locked: bool) {
@@ -134,7 +220,7 @@ impl Mac {
     fn admits(&self, key: &str) -> Result<(), KeyringError> {
         let at = self.at(key);
         let mut state = self.state();
-        if !state.is_locked && !state.foreign.contains(&at) {
+        if !state.is_locked && !state.foreign.contains(&at) && !state.bound.contains(&at) {
             return Ok(());
         }
         if self.is_quiet {
@@ -156,11 +242,11 @@ impl Mac {
 
     /// The services of a real run of the program, behind a closed gate.
     pub(crate) fn services(&self, home: &Path) -> Services {
-        let mac = self.clone();
+        let (mac, person) = (self.clone(), self.person_there());
         let maker: Maker = Arc::new(move |gate, dir, entry| {
             let keyring = |service: &'static str, is_quiet: bool| -> Arc<dyn KeyringStore> {
-                let gated = GatedKeyring::new(Mac { is_quiet, ..mac.of(service) }, gate.clone());
-                gate.for_this_session(if is_quiet { Arc::new(gated) } else { Arc::new(gated.opening_for("a workspace action")) })
+                let gated = GatedKeyring::new(Mac { is_quiet, ..mac.of(service) }, gate.clone()).of_this_session();
+                if is_quiet { Arc::new(gated) } else { Arc::new(gated.opening_for("a workspace action")) }
             };
             let (proven, owner) = (Proven::default(), azproxy::keychain::OWNER_SERVICE);
             let with_copy = |keyring, service| WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone());
@@ -172,6 +258,7 @@ impl Mac {
                 timer_owner: keyring(owner, true),
                 gate: gate.clone(),
                 proven: proven.clone(),
+                secrets: crate::ws_secrets::SecretServices { check: person.clone(), system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
                 ..Services::sample()
             }
         });
@@ -185,6 +272,12 @@ impl Mac {
 }
 
 impl KeyringStore for Mac {
+    fn could_be_bound(&self, key: &str) -> bool {
+        let at = self.at(key);
+        let state = self.state();
+        state.is_signed && !state.bound.contains(&at)
+    }
+
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
         if !self.state().is_locked && self.peek(key).is_none() {
             return Ok(None);
@@ -212,14 +305,23 @@ impl KeyringStore for Mac {
         Ok(())
     }
 
-    fn remake(&self, key: &str, _secret: &str, _how: Remake) -> Result<(), KeyringError> {
+    fn remake(&self, key: &str, _secret: &str, how: Remake) -> Result<(), KeyringError> {
         self.admits(key)?;
+        if how.is_bound {
+            let at = self.at(key);
+            self.state().bound.insert(at);
+        }
         let does = self.state().meanwhile.take();
         if let Some(does) = does {
             does();
         }
         Ok(())
     }
+}
+
+/// Whether the next start of the program on this computer begins with the page that signs in.
+pub(crate) fn next_start_asks(mac: &Mac, home: &TempDir) -> bool {
+    mac.start(home).login.shown()
 }
 
 /// The page that signs in, and every text on it.

@@ -23,6 +23,7 @@ use crate::{
     ws_cloudflare::{self, Cf},
     ws_dns,
     ws_jobs::{self, WsJob},
+    ws_lock::Why,
     ws_look,
     ws_nav::Section,
     ws_people::Whose,
@@ -278,6 +279,8 @@ extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) 
     let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
     let Some(mut m) = data.downcast_mut::<Manager>() else { return Update::DoNothing };
     match (m.ws.browsing.take(), picked) {
+        // the window locked behind the dialog: what it answers is typed by nobody
+        (Some(field), Some(_)) if m.ws.login.shown() && field != Field::RecoveryPath => Update::DoNothing,
         (Some(field), Some(path)) => {
             m.ws.keep_draft(&field, path.inner.as_str());
             if field == Field::Deploy(crate::ws_deploy::DeployField::Path) {
@@ -316,6 +319,16 @@ pub(crate) enum Effect {
     HandOn(azworkspace_core::secret_stores::Zeroizing<String>),
     /// A line for scripts on stdout.
     Say(String),
+}
+
+impl Effect {
+    /// Whether it opens a dialog of the system for a file or a folder, or its share sheet.
+    const fn is_system_dialog(&self) -> bool {
+        match self {
+            Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::HandOn(_) => true,
+            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
+        }
+    }
 }
 
 /// Seconds since 1970.
@@ -876,10 +889,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         if !by_timer {
             ws.notice = Some(words);
         }
-        return out;
-    }
-    if crate::ws_rights::asks_key(ws, &act) {
-        crate::ws_host_login::prove(ws, act, &mut out);
         return out;
     }
     let page_before = ws.workspace.onboarding.page;
@@ -1563,29 +1572,19 @@ pub(crate) fn run_timed(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> 
     carry_out(app, info, act, true)
 }
 
-/// Whether the sleep of the computer or the end of the session signed the person out just now. The timer asks at every step, and
-/// every action before it is carried out: a press in the first seconds after the computer woke up is not the person's who left it.
-fn signed_out_by_time(ws: &mut Ws) -> bool {
+/// Whether the window locked just now, because the person was not at it. The timer asks at every step, and every action before it is carried
+/// out: a press in the first seconds after the computer woke up is not the person's who left it. The window hears of most of it by itself
+/// (`azul_appkit::suspend`, `azul_appkit::away`); this finds the rest, also a sign-in that came through while another program was in front.
+fn locked_by_time(ws: &mut Ws, info: &CallbackInfo) -> bool {
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let away = ws.watch.step(wall, ws.started.elapsed(), crate::ws_suspend::RUNS_ON);
-    if away && ws.suspended() {
-        return true;
+    if ws.watch.step(wall, ws.started.elapsed(), crate::ws_suspend::RUNS_ON) {
+        return ws.person_left(Why::Suspended);
     }
-    match ws.login.pass_time(&ws.dir, now(), ws.started.elapsed()) {
-        crate::ws_login::Session::Ended => {
-            ws.lock();
-            true
-        }
-        crate::ws_login::Session::Runs | crate::ws_login::Session::None => false,
-    }
+    azul_appkit::away::is_away(info, crate::ws_suspend::MOST_AWAY.as_secs()) && ws.person_left(Why::Away)
 }
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
 fn reduce_timed(ws: &mut Ws, act: Act) -> Vec<Effect> {
-    // no timer asks for a key
-    if crate::ws_rights::asks_key(ws, &act) {
-        return Vec::new();
-    }
     let person = ws.services.clone();
     ws.services = person.for_timer();
     let said = ws.notice.clone();
@@ -1621,7 +1620,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         return Update::DoNothing;
     };
     let ws = &mut guard.ws;
-    if signed_out_by_time(ws) {
+    if locked_by_time(ws, info) {
         let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
         drop(guard);
         if let Some(job) = save {
@@ -1643,6 +1642,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     guard.ws.team.changed |= changes;
     let save = if changes { guard.ws.take_save() } else { None };
     drop(guard);
+    let opens_dialog = effects.iter().any(Effect::is_system_dialog);
     for effect in effects {
         match effect {
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
@@ -1686,6 +1686,12 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     }
     if let Some(save) = save {
         ws_jobs::spawn(info, &handle, save, limits);
+    }
+    if opens_dialog {
+        if let Some(mut m) = app.downcast_mut::<Manager>() {
+            // Where the dialog holds the program until it is answered, no step of the timer came in that time. That is no sleep.
+            m.ws.watch = crate::ws_suspend::Watch::default();
+        }
     }
     Update::RefreshDom
 }
@@ -1771,7 +1777,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         return TimerCallbackReturn::terminate_unchanged();
     };
     let ws = &mut guard.ws;
-    if signed_out_by_time(ws) {
+    if locked_by_time(ws, &info.callback_info) {
         let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
         drop(guard);
         if let Some(job) = save {

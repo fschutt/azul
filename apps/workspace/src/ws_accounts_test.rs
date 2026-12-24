@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     has_id,
     ws_e2e::press,
+    ws_lock::Why,
     ws_login::LATE,
     ws_mac_test::{arrives, begin as begins, page, texts, Mac, Person},
 };
@@ -217,7 +218,7 @@ fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {
     login(&mut two.ws, LoginAct::ForgetNow);
     assert!(two.ws.login.shown() && !two.ws.services.gate.is_open() && !two.has_anna() && two.has_berta());
     assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
-    assert!(!two.home.path().join(account::ACCOUNT_FILE).exists() && !two.home.path().join(account::SIGNED_IN_FILE).exists());
+    assert!(!two.home.path().join(account::ACCOUNT_FILE).exists());
 }
 
 /// Berta's line is chosen, and under her entry lies the key of somebody else, or nothing: nobody showed that the account is his.
@@ -455,10 +456,10 @@ fn the_question_before_a_removal_does_not_outlast_a_sleep() {
     let mut two = two("accounts-slept");
     login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
     assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
-    assert!(two.ws.suspended());
+    assert!(two.ws.person_left(Why::Suspended));
     assert!(two.ws.accounts_ui.removal.is_none() && !two.ws.services.gate.is_open());
     login(&mut two.ws, LoginAct::ForgetNow);
-    assert!(two.has_berta() && !two.ws.suspended());
+    assert!(two.has_berta() && !two.ws.person_left(Why::Suspended));
 }
 
 /// A removal that was cut off, and in the entry of every first account lies a key that the system does not show: it stays.
@@ -544,8 +545,8 @@ fn a_typed_code_goes_with_cancel_and_with_a_sleep() {
     login(&mut two.ws, LoginAct::Cancel);
     assert!(two.ws.drafts.recovery_code.is_empty());
     two.ws.drafts.recovery_code = "1234".to_string();
-    assert!(two.ws.suspended(), "the page is drawn anew");
-    assert!(two.ws.drafts.recovery_code.is_empty() && !two.ws.suspended(), "once");
+    assert!(two.ws.person_left(Why::Suspended), "the page is drawn anew");
+    assert!(two.ws.drafts.recovery_code.is_empty() && !two.ws.person_left(Why::Suspended), "once");
 }
 
 /// The computer slept while the work with the code ran. "Again" would send an empty one, and the page would call it no recovery code.
@@ -556,7 +557,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     login(&mut two.ws, LoginAct::AskCode);
     two.ws.drafts.recovery_code = "1234".to_string();
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
-    assert!(two.ws.suspended());
+    assert!(two.ws.person_left(Why::Suspended));
     assert_eq!((two.ws.login.is_busy(), two.ws.running), (false, 0));
     assert!(arrives(&mut two.ws, work).is_none() && two.ws.login.shown());
 
@@ -566,7 +567,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     login(&mut two.ws, LoginAct::ForgetWithCode);
     two.ws.drafts.recovery_code = "1234".to_string();
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
-    assert!(two.ws.suspended());
+    assert!(two.ws.person_left(Why::Suspended));
     assert!(two.ws.accounts_ui.removal.is_none() && two.ws.running == 0);
     assert!(arrives(&mut two.ws, work).is_none() && two.has_berta());
 
@@ -577,5 +578,5 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     two.ws.drafts.recovery_code = "1234".to_string();
     login(&mut two.ws, LoginAct::Recover);
     assert!(matches!(stage(&two.ws), Stage::Refused(_)));
-    assert!(two.ws.suspended() && two.ws.accounts_ui.removal.is_none());
+    assert!(two.ws.person_left(Why::Suspended) && two.ws.accounts_ui.removal.is_none());
 }

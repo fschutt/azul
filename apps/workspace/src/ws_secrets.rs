@@ -154,6 +154,13 @@ impl SecretDrafts {
         slot.push_str(text);
     }
 
+    /// Wipes the token and the values; the names stay.
+    pub(crate) fn wipe_secrets(&mut self) {
+        for slot in [&mut self.store_token, &mut self.value, &mut self.new_value] {
+            secrets_flow::wipe(slot);
+        }
+    }
+
     /// Wipes every text: the token and the values are overwritten with zeros first.
     pub(crate) fn wipe(&mut self) {
         for slot in [&mut self.store_name, &mut self.store_address, &mut self.store_token, &mut self.name, &mut self.target, &mut self.value, &mut self.new_value] {
@@ -335,6 +342,14 @@ pub(crate) fn closed(ws: &mut Ws) {
 /// The person signed out: like [`closed`], and a value that is still on its way goes nowhere.
 pub(crate) fn signed_out(ws: &mut Ws) {
     closed(ws);
+    ws.secrets_ui.visit += 1;
+}
+
+/// The window locked by itself: like [`signed_out`], and the names that were typed stay.
+pub(crate) fn locked(ws: &mut Ws) {
+    ws.secrets_ui.shown = None;
+    ws.secrets_ui.conflict = None;
+    ws.drafts.secrets.wipe_secrets();
     ws.secrets_ui.visit += 1;
 }
 

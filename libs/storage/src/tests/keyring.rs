@@ -293,6 +293,92 @@ fn a_sign_out_before_the_first_operation_ends_the_session_too() {
     assert!(!gate.is_open());
 }
 
+const SSH: &str = "azlin-workspace-ssh-web-1";
+const ACCOUNT: &str = "azlin-workspace-account";
+const ANOTHER_ACCOUNT: &str = "azlin-workspace-account-0123";
+
+/// A keyring with the login of a server and two account keys, made for the session of `gate` that runs now.
+fn of_a_person(gate: &KeyringGate, inner: &Arc<MemoryKeyring>) -> GatedKeyring<Arc<MemoryKeyring>> {
+    for entry in [SSH, ACCOUNT, ANOTHER_ACCOUNT] {
+        inner.set(entry, "sesame").unwrap();
+    }
+    GatedKeyring::new(inner.clone(), gate.clone())
+        .opening_for("a click")
+        .of_this_session()
+}
+
+/// Somebody leaves while his work runs: the work has the login of the server, nobody gets the key of an account, and it ends for good.
+#[test]
+fn work_of_somebody_who_left_goes_on_without_the_key_of_the_account() {
+    let gate = KeyringGate::opened_for("log in");
+    let inner = Arc::new(MemoryKeyring::new());
+    let his = of_a_person(&gate, &inner);
+    assert!(his.get(SSH).is_ok() && his.get(ACCOUNT).is_ok());
+    assert!(gate.leave());
+    assert!(!gate.is_open());
+    assert_eq!(his.get(SSH).unwrap().as_deref(), Some("sesame"));
+    for account in [ACCOUNT, ANOTHER_ACCOUNT] {
+        assert_eq!(his.get(account), Err(KeyringError::Deferred), "also when it was read before");
+        assert_eq!(his.set(account, "x"), Err(KeyringError::Deferred));
+        assert_eq!(his.delete(account), Err(KeyringError::Deferred));
+    }
+    assert!(!gate.is_open(), "work opens the gate for nobody");
+    // whoever is here now has a session of his own, and the gate is closed in it
+    let next = of_a_person(&gate, &inner);
+    assert_eq!(next.get(SSH), Err(KeyringError::Deferred));
+    gate.open("log in");
+    assert!(next.get(SSH).is_ok() && next.get(ACCOUNT).is_ok());
+    assert_eq!(his.get(ACCOUNT), Err(KeyringError::Deferred), "the sign-in of somebody else is not his");
+    assert!(his.get(SSH).is_ok());
+    gate.work_is_over();
+    assert_eq!(his.get(SSH), Err(KeyringError::Deferred));
+    assert!(next.get(SSH).is_ok());
+}
+
+/// A sign-out leaves no work, and neither does a gate that nobody had opened.
+#[test]
+fn only_an_open_session_leaves_work_behind() {
+    let inner = Arc::new(MemoryKeyring::new());
+    let gate = KeyringGate::opened_for("log in");
+    let his = of_a_person(&gate, &inner);
+    gate.close();
+    assert_eq!(his.get(SSH), Err(KeyringError::Deferred));
+    assert!(!gate.leave(), "it was closed");
+    assert_eq!(his.get(SSH), Err(KeyringError::Deferred));
+    let gate = KeyringGate::closed();
+    let his = of_a_person(&gate, &inner);
+    assert!(!gate.leave());
+    assert_eq!(his.get(SSH), Err(KeyringError::Deferred));
+    // the strict keyring of a session has no work either
+    let gate = KeyringGate::opened_for("log in");
+    let strict = gate.for_this_session(inner);
+    assert!(strict.get(SSH).is_ok() && gate.leave());
+    assert_eq!(strict.get(SSH), Err(KeyringError::Deferred));
+}
+
+/// The system asks for the key of the account, and the person is gone when the answer comes.
+#[test]
+fn a_key_that_arrives_after_the_person_left_is_not_handed_out() {
+    struct LeavesMeanwhile(KeyringGate);
+    impl KeyringStore for LeavesMeanwhile {
+        fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
+            self.0.leave();
+            Ok(Some(String::from("sesame")))
+        }
+        fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+            Ok(())
+        }
+        fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+            Ok(())
+        }
+    }
+    for (entry, expected) in [(ACCOUNT, Err(KeyringError::Deferred)), (SSH, Ok(Some(String::from("sesame"))))] {
+        let gate = KeyringGate::opened_for("log in");
+        let his = GatedKeyring::new(LeavesMeanwhile(gate.clone()), gate).of_this_session();
+        assert_eq!(his.get(entry), expected, "{entry}");
+    }
+}
+
 /// A keyring whose read ends the session, as a sign-out while the system asks the person does.
 struct ClosesMeanwhile(crate::keyring::KeyringGate);
 

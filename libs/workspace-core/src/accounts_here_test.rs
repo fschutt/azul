@@ -30,6 +30,16 @@ fn a_name_is_kept_and_two_accounts_never_have_the_same() {
 }
 
 #[test]
+fn what_was_said_once_is_known_after_a_restart() {
+    let dir = azul_storage::testing::TempDir::new("accounts-here-told");
+    let mut list = AccountsHere::load(dir.path());
+    assert!(list.tells(Told::LocksByItself) && !list.tells(Told::LocksByItself));
+    list.save(dir.path(), &Limits::default()).expect("saved");
+    let mut list = AccountsHere::load(dir.path());
+    assert!(!list.tells(Told::LocksByItself) && list.tells(Told::NobodyAsks), "each is said by itself");
+}
+
+#[test]
 fn the_one_that_was_used_last_is_the_first() {
     let (anna, ben) = (made(), made());
     let mut list = AccountsHere::default();

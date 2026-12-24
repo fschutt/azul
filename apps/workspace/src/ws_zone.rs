@@ -157,6 +157,13 @@ impl ZoneUi {
         *self = ZoneUi { flow: self.flow + 1, ..ZoneUi::default() };
     }
 
+    /// The window locked by itself: the tokens and the records are gone from the memory, and what was typed about a record stays. An answer that
+    /// is on its way goes nowhere.
+    pub(crate) fn forget_keys(&mut self) {
+        let before = std::mem::take(self);
+        *self = ZoneUi { flow: before.flow + 1, open: before.open, draft: before.draft, search: before.search, ..ZoneUi::default() };
+    }
+
     /// Keeps `text` as it is typed. Another token than the checked one has to be checked first.
     pub(crate) fn set(&mut self, field: ZoneField, text: &str) {
         match field {

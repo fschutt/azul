@@ -174,9 +174,9 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let st = &ws.login;
     let waits = match &st.step {
         Step::Working(doing) => Some((*doing, Waits::Runs(Open::Work))),
-        Step::Asking(doing) => Some((*doing, Waits::Runs(Open::Question))),
+        Step::Asking(doing) => Some((*doing, Waits::Runs(Open::Question(st.wait.how)))),
         Step::NoAnswer(doing, open) => Some((*doing, Waits::NoAnswer(*open))),
-        Step::Idle | Step::Cancelled | Step::Refused(_) | Step::SignedIn(_) | Step::Remembered => None,
+        Step::Idle | Step::Cancelled | Step::Refused(_) | Step::SignedIn(_) => None,
     };
     if let Some((doing, waits)) = waits {
         let words = match doing {
@@ -198,6 +198,9 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         // that somebody signed out, or that an account went from this computer
         rows.push(muted(&say(words)).with_id("workspace-login-said"));
     }
+    if ws.works_on() {
+        rows.push(muted(&t("azworkspace-lock-work")).with_id("workspace-login-work"));
+    }
     rows.extend(buttons(ws, app));
     rows.extend(with_code(ws, app));
     rows
@@ -207,7 +210,7 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 fn buttons(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let st = &ws.login;
     let (create, log_in) = (("workspace-login-create", Act::Login(LoginAct::Create)), ("workspace-login-log-in", Act::Login(LoginAct::LogIn)));
-    let is_tried = st.refusal().is_some_and(|refusal| !matches!(refusal, Refusal::Expired | Refusal::Exists));
+    let is_tried = st.refusal().is_some_and(|refusal| !matches!(refusal, Refusal::Exists));
     let label = if is_tried && st.file.is_some() { "azworkspace-login-again" } else { ws_login::label(Doing::LogIn) };
     let mut rows = Vec::new();
     if let Some(chooser) = ws_accounts::chooser(ws, app) {

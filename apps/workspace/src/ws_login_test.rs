@@ -2,7 +2,7 @@
 
 use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 use azworkspace_core::{
-    account::{create_with_session_now, load_file, remembered_now, save_session, ACCOUNT_KEY_NAME, SESSION_MAX_SECONDS},
+    account::{create_now, load_file, ACCOUNT_KEY_NAME},
     key_store::MemoryKeyStore,
 };
 
@@ -17,7 +17,7 @@ fn required() -> LoginUi {
 
 fn job(doing: Doing, file: Option<AccountFile>, keyring: Arc<dyn KeyringStore>, dir: &TempDir) -> Job {
     let home = dir.path().to_path_buf();
-    Job { doing, file, quiet: keyring.clone(), asking: Asking::User, keyring, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, copy: None, going: Vec::new(), stop: Stop::default() }
+    Job { doing, file, quiet: keyring.clone(), question: Question::NotNeeded, keyring, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, copy: None, going: Vec::new(), stop: Stop::default() }
 }
 
 /// Who signed in by `job`, or why nobody did.
@@ -69,7 +69,7 @@ fn a_sample_run_starts_signed_in_and_a_real_start_on_the_screen() {
 fn a_start_with_an_account_file_leads_with_log_in() {
     let dir = TempDir::new("login-returning");
     let store = MemoryKeyStore::new();
-    let made = azworkspace_core::account::create_now(&store, NOW).expect("an account");
+    let made = create_now(&store, NOW).expect("an account");
     account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
     let st = LoginUi::at_start(dir.path(), false);
     assert_eq!(st.file.as_ref().map(AccountFile::key_id), Some(made.key_id.as_str()));
@@ -139,82 +139,72 @@ fn the_route_follows_the_form_of_the_window() {
     assert_eq!(Route::of(true, true), Route::Passkey);
 }
 
+/// Closed and started again: the screen, whatever the start before did. No file of the folder has the key or a sign-in.
 #[test]
-fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
-    let dir = TempDir::new("login-remember");
+fn no_file_keeps_a_sign_in_over_a_restart() {
+    let dir = TempDir::new("login-no-file");
     let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
-    let SignedIn { account, expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
-    assert_eq!(expires_at, NOW + SESSION_MAX_SECONDS);
-    let file = load_file(dir.path());
-    assert_eq!(remembered_now(dir.path(), file.as_ref(), NOW), Some(expires_at), "the sign-in is remembered");
-    let next = LoginUi::at_start_at(dir.path(), false, NOW);
-    assert_eq!(next.step, Step::Remembered);
-    assert_eq!(next.session_expires_at, Some(expires_at));
-    assert!(!next.shown(), "the next start opens signed in");
-    assert_eq!(next.signed_in_id(), Some(account.key_id.as_str()));
-    assert!(next.account().is_none(), "no key was proven in this run");
-    // Once expired, a fresh start rejects and deletes the marker and shows the login screen.
-    let expired = LoginUi::at_start_at(dir.path(), false, expires_at);
-    assert!(expired.shown());
-    assert_eq!(expired.step, Step::Idle);
-    assert_eq!(expired.session_expires_at, None);
-    assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
+    let _signed = came(job(Doing::Create, None, store.clone(), &dir)).expect("signed in");
+    let next = LoginUi::at_start(dir.path(), false);
+    assert!(next.shown() && next.signed_in_id().is_none() && next.leads() == Doing::LogIn);
+    let key = store.get(ACCOUNT_KEY_NAME).unwrap().expect("the key");
+    for file in std::fs::read_dir(dir.path()).unwrap().flatten().filter(|file| file.path().is_file()) {
+        assert!(!String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).contains(&key), "{}", file.path().display());
+        assert_ne!(file.file_name(), "signed-in.json");
+    }
 }
 
+/// The key lies in the keyring so that this program reads it in silence: it asks the person itself, and only a yes signs in.
 #[test]
-fn the_end_of_a_session_forgets_the_marker_and_shows_the_login_screen() {
-    let dir = TempDir::new("login-expire");
+fn a_key_that_is_read_in_silence_signs_nobody_in() {
+    use azul::biometric::BiometricResult;
+    use crate::ws_person::SystemCheck;
+    let dir = TempDir::new("login-silent");
     let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
-    let SignedIn { expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
-    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
-    let ran = Duration::from_secs(10);
-    assert_eq!(st.pass_time(dir.path(), expires_at - 1, ran), Session::Runs);
-    assert!(!st.shown());
-    assert_eq!(st.pass_time(dir.path(), expires_at, ran), Session::Ended);
-    assert!(st.shown());
-    assert_eq!(st.session_expires_at, None);
-    assert_eq!(st.step, Step::Refused(Refusal::Expired));
-    assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
-}
-
-/// The clock was five hours ahead at the sign-in and is right again now.
-#[test]
-fn a_clock_that_is_set_back_does_not_make_the_session_longer() {
-    let dir = TempDir::new("login-clock");
-    let store: Arc<dyn KeyringStore> = Arc::new(MemoryKeyring::new());
-    let SignedIn { expires_at, .. } = came(job(Doing::Create, None, store, &dir)).expect("signed in");
-    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
-    let (hour, start) = (3600, Duration::from_secs(60));
-    let signed_in = expires_at - 8 * hour;
-    assert_eq!(st.pass_time(dir.path(), signed_in, start), Session::Runs);
-    let right = |after: u64| signed_in - 5 * hour + after;
-    assert!(dir.path().join(account::SIGNED_IN_FILE).exists());
-    assert_eq!(st.pass_time(dir.path(), right(7 * hour), start + Duration::from_secs(7 * hour)), Session::Runs);
-    assert!(!dir.path().join(account::SIGNED_IN_FILE).exists(), "the next start would take the time of day for the truth");
-    assert_eq!(st.pass_time(dir.path(), right(8 * hour), start + Duration::from_secs(8 * hour)), Session::Ended, "whatever the clock says");
-    assert!(st.shown() && !dir.path().join(account::SIGNED_IN_FILE).exists());
-    assert_eq!(st.pass_time(dir.path(), right(8 * hour), start), Session::None);
-
-    // set back before the first look, while the system still asked for the key
-    let mut st = LoginUi { required: true, step: Step::Remembered, session_expires_at: Some(expires_at), ..LoginUi::default() };
-    assert_eq!(st.pass_time(dir.path(), right(0), start), Session::Runs);
-    assert_eq!(st.pass_time(dir.path(), right(8 * hour), start + Duration::from_secs(8 * hour)), Session::Ended, "never longer than the most");
+    let file = came(job(Doing::Create, None, store.clone(), &dir)).expect("an account").account.file;
+    let log_in = |question| run(Job { question, ..job(Doing::LogIn, Some(file.clone()), store.clone(), &dir) }, &Limits::default());
+    assert!(matches!(log_in(Question::NotYet).came, Came::HasToAsk(Guard::Nobody)));
+    let answers = [
+        (BiometricResult::Authenticated, None),
+        (BiometricResult::FellBackToPasscode, None),
+        (BiometricResult::Cancelled, Some(Refusal::Closed)),
+        (BiometricResult::Failed, Some(Refusal::WrongPassword)),
+        (BiometricResult::Error, Some(Refusal::WrongPassword)),
+        (BiometricResult::LockedOut, Some(Refusal::WrongPassword)),
+    ];
+    for (says, expected) in answers {
+        let system = Arc::new(SystemCheck::default());
+        let question = SystemCheck::question(Some(&system), &Guard::Nobody).expect("a dialog");
+        system.answered(says);
+        let refusal = match log_in(question).came {
+            Came::SignedIn(_) => None,
+            Came::Refused(refusal) => Some(refusal),
+            other @ (Came::HasToAsk(_) | Came::Stopped) => panic!("{says:?}: {other:?}"),
+        };
+        assert_eq!(refusal, expected, "{says:?}");
+    }
+    // a computer without a password: he comes in, and hears that everybody does
+    let system = Arc::new(SystemCheck::default());
+    let question = SystemCheck::question(Some(&system), &Guard::Nobody).expect("a dialog");
+    system.answered(BiometricResult::Unavailable);
+    let answer = log_in(question);
+    assert!(matches!(answer.came, Came::SignedIn(_)) && answer.said == Some(Words::new(NOBODY_ASKED)));
+    // a window without a dialog lets nobody in
+    assert_eq!(SystemCheck::question(None, &Guard::Nobody).err(), Some(Refusal::NotAsked));
 }
 
 #[test]
 fn sign_out_shows_the_screen_again_and_asks_the_host_to_forget() {
     let dir = TempDir::new("login-sign-out");
-    let store = MemoryKeyStore::new();
-    let (made, session) = create_with_session_now(&store, NOW, SESSION_MAX_SECONDS).expect("an account");
-    azworkspace_core::account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
-    save_session(dir.path(), &session, &Limits::default()).expect("remembered");
-    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
+    let made = create_now(&MemoryKeyStore::new(), NOW).expect("an account");
+    account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
+    let mut st = LoginUi { step: Step::SignedIn(made), ..LoginUi::at_start(dir.path(), false) };
+    assert!(!st.shown());
     let stage = Stage::new("anna@example.org");
     let cmds = update(&mut st, &stage.facts(), LoginAct::SignOut);
     assert!(cmds.iter().any(|c| matches!(c, Cmd::Out(Out::SignOut))));
     assert!(st.shown());
     assert_eq!(st.step, Step::Idle);
-    assert_eq!(st.session_expires_at, None);
     assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Log in leads");
     assert!(update(&mut st, &stage.facts(), LoginAct::SignOut).is_empty(), "signed out already: nothing to do");
     let mut sample = LoginUi::default();

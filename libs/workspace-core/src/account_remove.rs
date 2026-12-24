@@ -82,8 +82,8 @@ fn remove(path: &Path) -> Outcome<()> {
     gone.map_err(|_| failed(path))
 }
 
-/// Removes the files of the workspace of `known` in the home folder `home`. The sign-in goes first, the account file last: whenever this is
-/// cut off, calling it again goes on.
+/// Removes the files of the workspace of `known` in the home folder `home`. The account file goes last: whenever this is cut off, calling it
+/// again goes on.
 ///
 /// # Errors
 ///
@@ -93,7 +93,6 @@ pub fn remove_files(home: &Path, known: &Known) -> Outcome<()> {
     // whatever the list says: where the file of another account lies, the files are that one's
     let is_his = |file: &AccountFile| file.key_id() == known.id();
     let is_at_home = !known.is_apart && account::load_file(home).as_ref().is_none_or(is_his);
-    account::forget(if is_at_home { home } else { own.as_path() })?;
     if is_at_home {
         let is_of_him = |name: &str| recovery::load_named(home, name).ok().flatten().is_some_and(|file| file.is_of(&known.account.public));
         if is_of_him(recovery::FILE) {

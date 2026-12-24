@@ -69,6 +69,10 @@ pub struct Place {
     pub never_twice: bool,
 }
 
+/// The key of the first account of a computer; the one of every other account is called [`ACCOUNT_KEY_OF`] and its id.
+const ACCOUNT_KEY: &str = "azlin-workspace-account";
+const ACCOUNT_KEY_OF: &str = "azlin-workspace-account-";
+
 /// How the name of an entry is recognised.
 enum Name {
     Is(&'static str),
@@ -110,8 +114,8 @@ impl Row {
 
 /// The entries, the longer name before the shorter one it starts with.
 static ROWS: [Row; 28] = [
-    row(Name::Is("azlin-workspace-account"), Purpose::Workspace, "Azlin: account key").steady().never_twice(),
-    row(Name::Starts("azlin-workspace-account-"), Purpose::Workspace, "Azlin: account key {id}").steady().never_twice(),
+    row(Name::Is(ACCOUNT_KEY), Purpose::Workspace, "Azlin: account key").steady().never_twice(),
+    row(Name::Starts(ACCOUNT_KEY_OF), Purpose::Workspace, "Azlin: account key {id}").steady().never_twice(),
     row(Name::Is("azworkspace.recovery.newest"), Purpose::Workspace, "Azlin: date of your recovery code"),
     row(Name::Starts("azworkspace.recovery.newest-"), Purpose::Workspace, "Azlin: date of the recovery code of account {id}"),
     row(Name::Is("azlin-workspace-runner-settings-signing"), Purpose::Workspace, "Azlin: key that signs the settings of your servers").steady().never_twice(),
@@ -166,6 +170,12 @@ pub fn label_in(service: &str, entry: &str) -> String {
 #[must_use]
 pub fn is_steady(entry: &str) -> bool {
     ROWS.iter().find(|row| row.rest(entry).is_some()).is_some_and(|row| row.steady)
+}
+
+/// Whether `entry` is the key of an account: whoever holds it is signed in.
+#[must_use]
+pub fn is_account_key(entry: &str) -> bool {
+    entry == ACCOUNT_KEY || entry.starts_with(ACCOUNT_KEY_OF)
 }
 
 /// The label with the readable part of the name in it.

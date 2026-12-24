@@ -61,9 +61,19 @@ fn answer(place: Place, text: &str) -> Option<Words> {
 extern "C" fn on_place(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
     let Some(result) = SaveTargetResult::downcast(result).into_option() else { return Update::DoNothing };
     let Some((mut app, text)) = data.downcast_ref::<Request>().map(|request| (request.app.clone(), request.text.clone())) else { return Update::DoNothing };
-    let Some(words) = answer(place(result), &text) else { return Update::DoNothing };
+    let place = place(result);
+    let is_locked = app.downcast_ref::<Manager>().is_none_or(|m| m.ws.login.shown());
+    let words = match place {
+        // The window locked behind the dialog: whoever answers it now is not the person who asked for the file.
+        Place::File(path) if is_locked => Some(Words::new("azworkspace-save-failed").arg("path", path.display())),
+        place => answer(place, &text),
+    };
+    let Some(words) = words else { return Update::DoNothing };
     let Some(mut m) = app.downcast_mut::<Manager>() else { return Update::DoNothing };
     m.ws.notice = Some(words);
+    if m.ws.login.locked.is_some() {
+        m.ws.put_aside();
+    }
     Update::RefreshDom
 }
 

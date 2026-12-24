@@ -1,5 +1,6 @@
 //! Whether the computer slept, or the app was held, for more than [`MOST_AWAY`]: then the person may have left it, and the
-//! window signs out. A window without the cursor is not that: the app runs on.
+//! window locks (`ws_lock`). It locks after the same time behind another program too, which these clocks do not see: the app runs on
+//! there, and the window hears of it by its focus (`azul_appkit::away`).
 //!
 //! The system tells of most of it, a locked screen too (`azul_appkit::suspend`, in the window's layout). This is the second look,
 //! for a sleep nobody told of.
@@ -15,7 +16,7 @@
 
 use std::time::Duration;
 
-/// The longest time away that keeps the person signed in.
+/// The longest time away that keeps the person signed in: asleep, behind a locked screen, behind another program.
 pub(crate) const MOST_AWAY: Duration = Duration::from_secs(5);
 
 /// How often the timer of the window steps.

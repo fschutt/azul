@@ -27,6 +27,18 @@ fn a_failed_save_stands_over_the_page_until_one_succeeds() {
     assert_eq!(shows(&m), (false, false));
 }
 
+/// The sentence about the lock is the only one with a way into the settings.
+#[test]
+fn the_sentence_about_the_lock_leads_to_the_settings() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(());
+    for (key, expected) in [(crate::ws_lock::TOLD, true), ("azworkspace-file-no-servers", false)] {
+        let line = notice(&app, &Words::new(key));
+        assert_eq!(has_id(&line, "workspace-notice-settings"), expected, "{key}");
+        assert!(has_id(&line, "workspace-dismiss"));
+    }
+}
+
 /// A folder of AzDrive that came during the first setup was kept, and nothing said so.
 #[test]
 fn a_folder_that_waits_for_the_end_of_the_first_setup_is_named_below_it() {

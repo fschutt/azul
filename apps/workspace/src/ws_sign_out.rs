@@ -1,5 +1,5 @@
-//! What becomes of work when somebody signs out while it runs. What the work found is kept and written down. The next piece of it goes on
-//! only when it needs nobody ([`after_sign_out`]); what a page or the timer asks for anew is silent; everything else is written into the
+//! What becomes of work when somebody signs out while it runs, with the button. (When the window locks by itself, it goes on: `ws_lock`.) What
+//! the work found is kept and written down. The next piece of it goes on only when it needs nobody ([`after_sign_out`]); what a page or the timer asks for anew is silent; everything else is written into the
 //! activity and told with the next sign-in: nobody finds a half-done change by accident.
 
 use azworkspace_core::words::Words;
@@ -142,14 +142,16 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
     }
 }
 
-/// Somebody signed out while the work ran: what it found is kept and written down, and of what follows only that goes on which needs
-/// nobody.
+/// Nobody is signed in any more, and the work ran on: what it found is kept and written down. After "Sign out" only that follows which needs
+/// nobody. When the window locked by itself ([`crate::ws_lock`]), what the person started goes on to its end; a look waits for him.
 pub(crate) fn hold_back(ws: &mut Ws, next: &mut Next) {
+    let works_on = ws.works_on();
     let mut goes = Vec::new();
     for job in std::mem::take(&mut next.jobs) {
         match after_sign_out(&job) {
             AfterSignOut::Goes => goes.push(job),
             AfterSignOut::Resumes => never_began(ws, &job),
+            AfterSignOut::Dropped(_) if works_on => goes.push(job),
             AfterSignOut::Dropped(left) => {
                 never_began(ws, &job);
                 ws.leave(left);
@@ -160,7 +162,9 @@ pub(crate) fn hold_back(ws: &mut Ws, next: &mut Next) {
     next.open_urls.clear();
     next.copy.clear();
     next.act = None;
-    ws.let_go();
+    if !works_on {
+        ws.let_go();
+    }
 }
 
 /// What the screens wrote down of `job` before it was dropped: with it they would wait for it for ever.

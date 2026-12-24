@@ -4,11 +4,10 @@
 
 use std::time::{Duration, Instant};
 
-use azul_storage::keyring::Asking;
 use azworkspace_core::{
     account::{self, AccountFile},
     account_remove,
-    accounts_here::{folder_of, AccountsHere, Known},
+    accounts_here::{folder_of, AccountsHere, Known, Told},
     admin_model,
     words::Words,
 };
@@ -19,10 +18,19 @@ use crate::{
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_login::{self, Answer, Came, Doing, Folder, Going, Job, LoginAct, Out, Step, Way},
+    ws_person::{Guard, How, Question, SystemCheck},
 };
 
 /// How long the line about the question of the system is on the screen before the question comes.
-pub(crate) const SAID_BEFORE: Duration = Duration::from_millis(900);
+const SAID_BEFORE: Duration = Duration::from_millis(900);
+
+/// How long the work waits before it reads the key. The dialog that this program opens is there already.
+pub(crate) const fn pause_before(question: &Question) -> Duration {
+    match question {
+        Question::OnRead => SAID_BEFORE,
+        Question::NotYet | Question::InDialog(_) | Question::NotNeeded => Duration::ZERO,
+    }
+}
 
 /// Whether the home folder is free for the workspace of a new account: no account has it, and what lies there names nobody.
 fn is_home_free(ws: &Ws) -> bool {
@@ -35,9 +43,9 @@ fn going(ws: &Ws) -> Vec<Going> {
     ws.login.accounts.going().map(going).collect()
 }
 
-/// The work with the key of the account of `file`: the keyring's gate opens (it is the person's action). `asks`: the system may ask the person,
-/// and the screen says so already. `is_sure`: the person wants a new account although a key is here.
-fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, asks: bool, is_sure: bool) -> Job {
+/// The work with the key of the account of `file`: the keyring's gate opens (it is the person's action). `question`: how the person is asked, and
+/// the screen says so already. `is_sure`: the person wants a new account although a key is here.
+fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, question: Question, is_sure: bool) -> Job {
     let _opened = ws.services.gate.open(match doing {
         Doing::Create => "create an account",
         Doing::LogIn => "log in",
@@ -50,16 +58,17 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, asks: bool, is_sure
     if let Some(file) = &file {
         crate::ws_accounts::introduce(services.keyring.as_ref(), &ws.login.accounts, file.key_id());
     }
-    let stop = if asks { ws.login.wait.asks() } else { ws.login.wait.begin() };
+    // a sample run asks nobody
+    let question = if services.is_real() { question } else { Question::NotNeeded };
+    let stop = if question.is_said() { ws.login.wait.asks(question.how()) } else { ws.login.wait.begin() };
     Job {
         doing,
         file,
-        // a sample run asks nobody
         quiet: if services.is_real() { services.timer_keyring.clone() } else { services.keyring.clone() },
-        asking: if asks || !services.is_real() { Asking::User } else { Asking::Never },
+        pause: pause_before(&question),
+        question,
         keyring: services.keyring,
         entry,
-        pause: if asks { SAID_BEFORE } else { Duration::ZERO },
         home: ws.home.clone(),
         dir,
         now: azul_appkit::update::unix_now(),
@@ -74,18 +83,8 @@ fn job(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, asks: bool, is_sure
 
 /// Sends the work with the key to a worker.
 fn start(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, is_sure: bool, out: &mut Vec<Effect>) {
-    let job = job(ws, doing, file, false, is_sure);
+    let job = job(ws, doing, file, Question::NotYet, is_sure);
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
-}
-
-/// `act` needs the key of the account, and the sign-in is only remembered: the key is proven once, then `act` is done. While the system asks for
-/// the key a second press does nothing.
-pub(crate) fn prove(ws: &mut Ws, act: Act, out: &mut Vec<Effect>) {
-    if ws.proving.is_none() {
-        ws.proving = Some(Box::new(act));
-        let file = ws.login.file.clone();
-        start(ws, Doing::LogIn, file, false, out);
-    }
 }
 
 /// Whether a copy of a workspace may come to this computer: the home folder has none, or an empty one.
@@ -119,19 +118,14 @@ fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy && ws.saving {
         return;
     }
-    if ws.login.signed_in() {
-        // somebody without a role here: whatever comes of the code, the next start does not open as him
-        let dir = ws.dir.clone();
-        forget_sign_in(ws, &dir);
-    }
     ws.login.step = Step::Working(Doing::LogIn);
     ws.login.is_by_code = true;
-    let job = recovery_job(ws, false);
+    let job = recovery_job(ws, Question::NotYet);
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
 }
 
-/// The work with the code that was typed. `asks`: as in [`job`].
-fn recovery_job(ws: &mut Ws, asks: bool) -> Job {
+/// The work with the code that was typed. The code is the proof: nobody asks but the system, when a key is read or written.
+fn recovery_job(ws: &mut Ws, question: Question) -> Job {
     let _opened = ws.services.gate.open("recovery code");
     let code = azworkspace_core::secret_stores::Zeroizing::new(ws.drafts.recovery_code.to_string());
     let ways = ways(ws);
@@ -139,7 +133,7 @@ fn recovery_job(ws: &mut Ws, asks: bool) -> Job {
         crate::ws_recovery::Asks::Copy => Some(std::path::PathBuf::from(ws.drafts.recovery_path.trim())),
         crate::ws_recovery::Asks::Code | crate::ws_recovery::Asks::Nothing => None,
     };
-    Job { recover: Some((code, ways)), copy, ..job(ws, Doing::LogIn, None, asks, false) }
+    Job { recover: Some((code, ways)), copy, ..job(ws, Doing::LogIn, None, question, false) }
 }
 
 /// Nobody waits any more for the work that was started last: the window is as free as if its answer had come.
@@ -159,26 +153,11 @@ pub(crate) fn cancel(ws: &mut Ws) {
     }
 }
 
-/// The work that was asked for is not waited for any more. The keyring stays open: who is signed in stays, and his next press may go on
-/// with the key that a late answer brought.
-pub(crate) fn nobody_waits(ws: &mut Ws) {
-    ws.login.wait.end();
-    if ws.proving.take().is_some() {
-        leave_work(ws);
-    }
-}
-
 /// A step of the timer: whether a sentence about an answer that does not come is due now.
 pub(crate) fn tick(ws: &mut Ws, now: Instant) -> bool {
     let is_late = ws.login.wait.turns_late(now);
     if is_late {
-        if ws.proving.is_some() {
-            // the button that needs the key works again
-            nobody_waits(ws);
-            ws.notice = Some(Words::new("azworkspace-login-late-inside"));
-        } else {
-            ws.login.no_answer();
-        }
+        ws.login.no_answer();
     }
     crate::ws_accounts::tick(ws, now) || is_late
 }
@@ -199,16 +178,12 @@ pub(crate) fn choose(ws: &mut Ws, id: &str) {
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { doing, file, is_sure } => start(ws, doing, file, is_sure, out),
-        // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
             ws.lock();
             // whoever signs in next is asked anew
             ws.waiting.clear();
             if crate::ws_team::waits_untold(ws) {
                 out.push(Effect::Save);
-            }
-            if let Err(words) = account::forget(&ws.dir) {
-                ws.notice = Some(words);
             }
         }
     }
@@ -304,13 +279,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
     carry(ws, cmds, |()| Sheet::None, carry_out, out);
 }
 
-/// The file with which the next start would open signed in goes again. One that cannot be deleted is said: it would sign in whoever comes next.
-fn forget_sign_in(ws: &mut Ws, dir: &std::path::Path) {
-    if let Err(words) = account::forget(dir) {
-        ws.notice = Some(words);
-    }
-}
-
 /// The files of a copy lie in the folder of the window now: it reads them. Whoever is signed in was so in the workspace before. The code stays on
 /// the page until the account signed in, and the file is not needed any more.
 fn read_copy(ws: &mut Ws, back: azworkspace_core::recovery_copy::Back) {
@@ -344,9 +312,6 @@ pub(crate) fn thrown_away(ws: &mut Ws, answer: &Answer) {
         Came::SignedIn(_) => {}
         Came::HasToAsk(_) | Came::Refused(_) | Came::Stopped => return,
     }
-    if !(ws.login.signed_in() && ws.dir == answer.dir) {
-        forget_sign_in(ws, &answer.dir);
-    }
     ws.login.accounts = AccountsHere::load(&ws.home);
     let first = ws.login.accounts.all().next().map(|known| known.id().to_string());
     if let Some(first) = first.filter(|_| ws.login.shown() && !ws.login.is_busy() && ws.login.file.is_none()) {
@@ -354,23 +319,35 @@ pub(crate) fn thrown_away(ws: &mut Ws, answer: &Answer) {
     }
 }
 
-/// The system has to ask: the window says what comes, and the work is done once more with the question. Whoever does not wait any more is not
-/// asked.
-fn ask(ws: &mut Ws, doing: Doing) -> Next {
-    if ws.proving.is_some() {
-        ws.notice = Some(crate::ws_accounts::question());
-    } else if ws.login.is_busy() {
-        ws.login.step = Step::Asking(doing);
-    } else {
+/// The person has to be asked: the window says what comes, and the work is done once more with the question. `guard`: who asks him. Whoever does
+/// not wait any more is not asked.
+fn ask(ws: &mut Ws, doing: Doing, guard: &Guard) -> Next {
+    if !ws.login.is_busy() {
         return Next::nothing();
     }
-    let again = if ws.login.is_by_code && ws.proving.is_none() {
-        recovery_job(ws, true)
+    let is_by_code = ws.login.is_by_code;
+    // the code is the proof: only the system may have to ask
+    let question = if is_by_code { Ok(Question::OnRead) } else { SystemCheck::question(ws.services.secrets.system.as_ref(), guard) };
+    let question = match question {
+        Ok(question) => question,
+        Err(refusal) => {
+            let _no_commands = ws_login::apply(&mut ws.login, Err(refusal));
+            ws.close_keyring();
+            return Next::nothing();
+        }
+    };
+    let ask = match question.how() {
+        How::InDialog => Some(crate::ws_accounts::reason_to_log_in(&ws.login.accounts, ws.login.file.as_ref().map(AccountFile::key_id))),
+        How::OnRead => None,
+    };
+    ws.login.step = Step::Asking(doing);
+    let again = if is_by_code {
+        recovery_job(ws, question)
     } else {
         let file = ws.login.file.clone();
-        job(ws, doing, file, true, false)
+        job(ws, doing, file, question, false)
     };
-    Next { jobs: vec![WsJob::Login(Box::new(again))], ..Next::nothing() }
+    Next { jobs: vec![WsJob::Login(Box::new(again))], ask, ..Next::nothing() }
 }
 
 /// Puts an answer into the window. Signed in, the window goes on to the first setup or the workspace.
@@ -384,38 +361,23 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Folder::OfCopy(back) => read_copy(ws, back),
     }
     let came = match answer.came {
-        Came::HasToAsk(_) => return ask(ws, answer.doing),
+        Came::HasToAsk(guard) => return ask(ws, answer.doing, &guard),
         // the stop that ends the work is the one of `answer.stop`: whoever set it has the page already
         Came::Stopped => return Next::nothing(),
         Came::SignedIn(signed) => Ok(*signed),
         Came::Refused(refusal) => Err(refusal),
     };
-    if let Some(act) = ws.proving.take() {
-        let proof = match &came {
-            Ok(signed) => signed.proof.clone(),
-            // the workspace stays open for a look when the key is not there
-            Err(refusal) => {
-                ws.login.wait.is_over();
-                ws.notice = Some(refusal.words());
-                return Next::nothing();
-            }
-        };
-        ws.notice = None;
-        let _nothing = ws_login::apply(&mut ws.login, came);
-        return Next { act: Some(*act), jobs: proven(ws, proof), ..Next::nothing() };
-    }
     if !ws.login.is_busy() {
-        // somebody signed out while the key was proven: what the work wrote of the sign-in goes again
-        if !ws.login.signed_in() {
-            forget_sign_in(ws, &answer.dir);
-        }
         return Next::nothing();
     }
     let code_next = ws.accounts_ui.code_next;
     let mut proof = None;
+    let was_locked = ws.login.locked.take();
     if let Ok(signed) = &came {
         proof = signed.proof.clone();
-        if ws.services.is_real() && answer.dir != ws.dir {
+        // the page and the texts behind a locked window are for him who left it
+        let is_another = was_locked.is_some() && ws.login.file.as_ref().map(AccountFile::key_id) != Some(signed.account.key_id.as_str());
+        if ws.services.is_real() && (answer.dir != ws.dir || is_another) {
             // a new account, or one that the code brought back, has a workspace of its own
             let login = ws.login.with_chosen(signed.account.file.clone(), signed.accounts.clone());
             ws.go_to(login);
@@ -426,9 +388,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     if ws.login.signed_in() {
         ws.claim();
         ws.drafts.recovery_code.clear();
-        ws.accounts_ui = crate::ws_accounts::AccountsUi::default();
+        ws.accounts_ui.after_sign_in();
         ws.tell_left();
     } else {
+        // the window is locked as it was
+        ws.login.locked = was_locked;
         // the page holds no key between two presses
         ws.close_keyring();
     }
@@ -438,12 +402,19 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // he wanted a recovery code before the account goes from this computer
     next.act = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
     let back = if ws.login.signed_in() { ws.recovery.back.take() } else { None };
+    // a computer that has no way to ask says so once, and not at every sign-in
+    let said = answer.said.filter(|words| words.key != ws_login::NOBODY_ASKED || crate::ws_accounts::tell_once(ws, Told::NobodyAsks));
     let said = match back {
-        Some(back) => crate::ws_recovery::words_of_back(&back, answer.said),
-        None => answer.said,
+        Some(back) => crate::ws_recovery::words_of_back(&back, said),
+        None => said,
     };
     if said.is_some() {
         ws.notice = said;
+    }
+    if ws.login.signed_in() {
+        let mut out = Vec::new();
+        ws.comes_back(was_locked, &mut out);
+        next.jobs.extend(next_of(out).jobs);
     }
     next
 }

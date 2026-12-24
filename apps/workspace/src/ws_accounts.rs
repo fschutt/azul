@@ -28,7 +28,7 @@ use azul_storage::{
 use azworkspace_core::{
     account::{self, Account, AccountFile, ACCOUNT_KEY_NAME},
     account_remove,
-    accounts_here::{AccountsHere, Known},
+    accounts_here::{AccountsHere, Known, Told},
     checks::Level,
     limits::Limits,
     secret_stores::Zeroizing,
@@ -40,10 +40,11 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect},
-    ws_host_login::{leave_work, SAID_BEFORE},
+    ws_host_login::leave_work,
     ws_jobs::{Next, WsJob},
     ws_login::{Doing, Job as LoginJob, LoginAct, Open, Refusal, Step, Stop, Wait},
     ws_login_log as log,
+    ws_person::{Guard, How, Question, Said, SystemCheck},
     ws_look::{button, controls, danger, dot, field, muted, plain, primary, say},
     ws_recovery::{RecoveryAct, WayBack, NEWEST},
 };
@@ -62,6 +63,11 @@ pub(crate) struct AccountsUi {
 }
 
 impl AccountsUi {
+    /// Somebody signed in: nothing is left of the page that signs in. The field for the name of the account stays as he left it.
+    pub(crate) fn after_sign_in(&mut self) {
+        *self = AccountsUi { naming: self.naming, ..AccountsUi::default() };
+    }
+
     /// Whether an account is being removed: the steps of that have the page.
     pub(crate) fn removes(&self) -> bool {
         self.removal.is_some()
@@ -314,12 +320,25 @@ fn can_be_confirmed() -> bool {
 }
 
 /// What the system is about to ask, in one line.
-pub(crate) fn question() -> Words {
-    Words::new(match cfg!(target_os = "macos") {
-        true if can_be_confirmed() => "azworkspace-login-asks-confirm",
-        true => "azworkspace-login-asks-mac",
-        false => "azworkspace-login-asks",
+pub(crate) fn question(how: How) -> Words {
+    let is_mac = cfg!(target_os = "macos");
+    Words::new(match how {
+        How::InDialog if is_mac => "azworkspace-login-asks-confirm",
+        How::OnRead if is_mac && can_be_confirmed() => "azworkspace-login-asks-confirm",
+        How::OnRead if is_mac => "azworkspace-login-asks-mac",
+        How::InDialog => "azworkspace-login-asks-person",
+        How::OnRead => "azworkspace-login-asks",
     })
+}
+
+/// What the dialog of the system says the question is for: "log in as Anna". `id`: the account that is chosen; there is none when only a key is
+/// here.
+pub(crate) fn reason_to_log_in(accounts: &AccountsHere, id: Option<&str>) -> Words {
+    let Some(id) = id else { return Words::new("azworkspace-login-reason") };
+    match accounts.get(id).and_then(|known| known.name.clone()).filter(|name| !name.is_empty()) {
+        Some(name) => Words::new("azworkspace-login-reason-as").arg("name", name),
+        None => Words::new("azworkspace-login-reason-with").arg("id", letters(id)),
+    }
 }
 
 /// The system has not answered: its question may still be open somewhere.
@@ -333,15 +352,16 @@ pub(crate) fn signed_in(job: &LoginJob, signed: &Account, limits: &Limits) -> Ac
     let name = before.get(&signed.key_id).and_then(|known| known.name.clone());
     let is_named = before.get(&signed.key_id).is_none_or(|known| known.labelled == name);
     let mut is_labelled = false;
-    // A bound key is gone with the password of the computer and does not come along to a new one: it is bound when a code brings it back.
-    let has_code = || azworkspace_core::recovery::load(&job.dir).ok().flatten().is_some_and(|file| file.is_of(&signed.file.public));
-    // one that was made this moment has its label and its protection
-    let is_bound = !signed.made && job.keyring.could_be_bound(ACCOUNT_KEY_NAME) && has_code();
-    if !signed.made && !job.stop.is_set() && (!is_named || is_bound) {
-        job.keyring.called(ACCOUNT_KEY_NAME, name.as_deref().unwrap_or_default(), "");
+    let keyring = crate::ws_login::keyring_of(job);
+    // Where the system can, it hands out the key only to the person from now on. A key that is bound is gone with the password of the computer:
+    // the page of the settings asks for a recovery code until there is one.
+    let is_bound = keyring.could_be_bound(ACCOUNT_KEY_NAME);
+    // a new one that nobody waits for is in the keyring all the same
+    if (signed.made || !job.stop.is_set()) && (!is_named || is_bound) {
+        keyring.called(ACCOUNT_KEY_NAME, name.as_deref().unwrap_or_default(), "");
         // read a moment ago: the system is not asked again
-        if let Ok(Some(key)) = job.keyring.get(ACCOUNT_KEY_NAME).map(|key| key.map(Zeroizing::new)) {
-            is_labelled = job.keyring.remake(ACCOUNT_KEY_NAME, &key, Remake { is_bound, is_just_read: true }).is_ok();
+        if let Ok(Some(key)) = keyring.get(ACCOUNT_KEY_NAME).map(|key| key.map(Zeroizing::new)) {
+            is_labelled = keyring.remake(ACCOUNT_KEY_NAME, &key, Remake { is_bound, is_just_read: true }).is_ok();
         }
     }
     // The list as it is now, and written at once: another window may have marked an account in between, or taken a mark back.
@@ -387,8 +407,8 @@ pub(crate) struct Job {
     /// "The key of the account" is this account's in both. `quiet` asks the person nothing.
     keyring: Arc<dyn KeyringStore>,
     quiet: Arc<dyn KeyringStore>,
-    /// `keyring` may ask at once: the window said so.
-    asks: bool,
+    /// How the person is asked before the account counts as his.
+    question: Question,
     pause: Duration,
     account: AccountFile,
     /// The entry of its key, as the window knows it.
@@ -438,8 +458,8 @@ enum Came {
     Relabelled,
     /// The label follows the name at the next login.
     LabelWaits(LabelWaits),
-    /// The system has to ask the person, and this is what the quiet read said: the window says first what comes.
-    HasToAsk(KeyringError),
+    /// The person has to be asked, and this is by whom: the window says first what comes.
+    HasToAsk(Guard),
     /// The person showed that the account is his.
     IsHis(WayBack),
     Gone(Left),
@@ -454,7 +474,7 @@ impl Came {
         match self {
             Came::Relabelled => String::from("done"),
             Came::LabelWaits(why) => format!("the label of the key waits for the next login: {}", why.code()),
-            Came::HasToAsk(error) => format!("the system has to ask for the key: {error}"),
+            Came::HasToAsk(guard) => guard.code(),
             Came::Gone(left) => left.code(),
             Came::IsHis(way_back) => format!("the account is the person's; the recovery code: {way_back:?}"),
             Came::Refused(stays) => stays.code(),
@@ -521,20 +541,33 @@ fn relabel(job: &Job, limits: &Limits) -> Came {
     Came::Relabelled
 }
 
-/// Whether the system gives this person the key of the account.
+/// Whether the account is this person's: he answers the question of the computer, and its key is the account's.
 fn prove(job: &Job) -> Came {
     std::thread::sleep(job.pause);
     if job.stop.is_set() {
         return Came::Stopped;
     }
     let refused = |refusal| Came::Refused(Stays::NoLogin(refusal));
-    match holds(if job.asks { job.keyring.as_ref() } else { job.quiet.as_ref() }, job.account.key_id()) {
+    match job.question.wait() {
+        // a computer that cannot ask lets everybody log in too who sits at it
+        Said::Yes | Said::CannotAsk => {}
+        Said::No(refusal) => return refused(refusal),
+    }
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    let is_asked = match &job.question {
+        Question::NotYet => false,
+        Question::OnRead | Question::InDialog(_) | Question::NotNeeded => true,
+    };
+    match holds(if is_asked { job.keyring.as_ref() } else { job.quiet.as_ref() }, job.account.key_id()) {
+        // it came in silence: that is nobody's proof
+        Holds::His if !is_asked => Came::HasToAsk(Guard::Nobody),
         Holds::His => is_his(job),
         Holds::Nothing => refused(Refusal::KeyGone),
         Holds::Another => refused(Refusal::OtherKey),
         Holds::Damaged => refused(Refusal::KeyDamaged),
-        // whatever the reason is: the read that may ask is tried, and its answer counts
-        Holds::NotKnown(error) if !job.asks => Came::HasToAsk(error),
+        Holds::NotKnown(error) if !is_asked => Came::HasToAsk(Guard::of(error)),
         Holds::NotKnown(error) => refused(Refusal::of(error, Doing::LogIn)),
     }
 }
@@ -587,7 +620,8 @@ fn whose(job: &Job, known: &Known, by: By) -> Whose {
     let asked = |error: KeyringError| match by {
         By::Key => Whose::His,
         By::Code if is_own => Whose::His,
-        By::Code if !job.asks => Whose::NotKnown(Came::HasToAsk(error)),
+        // the code was the proof: only the system may have to ask, before it shows what lies there
+        By::Code if !job.question.is_said() => Whose::NotKnown(Came::HasToAsk(Guard::System)),
         By::Code => of(holds(job.keyring.as_ref(), id)).unwrap_or_else(|error| Whose::NotKnown(Came::Refused(Stays::NoLogin(Refusal::of(error, Doing::LogIn))))),
     };
     of(holds(job.quiet.as_ref(), id)).unwrap_or_else(asked)
@@ -725,7 +759,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
 
 /// "Remove this account from this computer": first the login, read anew from the system.
 fn begin(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
-    if ws.login.accounts.get(id).is_none() || ws.proving.is_some() {
+    if ws.login.accounts.get(id).is_none() {
         return;
     }
     ws.accounts_ui = AccountsUi { removal: Some(Removal { id: id.to_string(), stage: Stage::Runs(During::Proving), wait: Wait::default(), is_by_code: false }), ..AccountsUi::default() };
@@ -779,8 +813,6 @@ fn sign_out_first(ws: &mut Ws) {
     let ui = std::mem::take(&mut ws.accounts_ui);
     ws.sheet = Sheet::None;
     ws.lock();
-    let _it_goes_with_the_files = account::forget(&ws.dir);
-    ws.login.session_expires_at = None;
     ws.login.step = Step::Idle;
     ws.accounts_ui = ui;
 }
@@ -800,7 +832,7 @@ fn by_code(ws: &mut Ws, out: &mut Vec<Effect>) {
 }
 
 /// The job for the account that is being removed.
-fn job(ws: &Ws, what: What, asks: bool, stop: Stop) -> Option<Job> {
+fn job(ws: &Ws, what: What, question: Question, stop: Stop) -> Option<Job> {
     let known = ws.login.accounts.get(&ws.accounts_ui.removal.as_ref()?.id)?;
     let _opened = ws.services.gate.open("remove an account");
     match what {
@@ -811,13 +843,14 @@ fn job(ws: &Ws, what: What, asks: bool, stop: Stop) -> Option<Job> {
     let dir = known.dir_in(&ws.home);
     let services = ws.services.at(&dir, &known.entry);
     introduce(services.keyring.as_ref(), &ws.login.accounts, known.id());
-    Some(Job { what, asks, pause: if asks { SAID_BEFORE } else { Duration::ZERO }, account: known.account.clone(), entry: known.entry.clone(), home: ws.home.clone(), dir, stop, keyring: services.keyring, quiet: services.timer_keyring })
+    let question = if ws.services.is_real() { question } else { Question::NotNeeded };
+    Some(Job { what, pause: crate::ws_host_login::pause_before(&question), question, account: known.account.clone(), entry: known.entry.clone(), home: ws.home.clone(), dir, stop, keyring: services.keyring, quiet: services.timer_keyring })
 }
 
 fn send(ws: &mut Ws, what: What, during: During, out: &mut Vec<Effect>) {
     to(ws, Stage::Runs(during));
     let Some(stop) = ws.accounts_ui.removal.as_mut().map(|removal| removal.wait.begin()) else { return };
-    if let Some(job) = job(ws, what, false, stop) {
+    if let Some(job) = job(ws, what, Question::NotYet, stop) {
         work(ws, sentence(during), WsJob::Account(Box::new(job)), out);
     } else {
         to(ws, Stage::Code);
@@ -929,7 +962,7 @@ fn save_name(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
     introduce(ws.services.keyring.as_ref(), &ws.login.accounts, id);
     // The label of the key follows at once when it was read in this run, else at the next sign-in.
     if let Some(account) = ws.login.account().map(|account| account.file.clone()) {
-        let job = Job { what: What::Relabel, keyring: ws.services.keyring.clone(), quiet: ws.services.timer_keyring.clone(), asks: false, pause: Duration::ZERO, account, entry: ws.login.entry(), home: ws.home.clone(), dir: ws.dir.clone(), stop: Stop::default() };
+        let job = Job { what: What::Relabel, keyring: ws.services.keyring.clone(), quiet: ws.services.timer_keyring.clone(), question: Question::NotYet, pause: Duration::ZERO, account, entry: ws.login.entry(), home: ws.home.clone(), dir: ws.dir.clone(), stop: Stop::default() };
         crate::ws_actions::work_quietly(ws, WsJob::Account(Box::new(job)), out);
     }
 }
@@ -956,16 +989,23 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         return Next::nothing();
     };
     let stage = match answer.came {
-        Came::HasToAsk(_) => {
+        Came::HasToAsk(guard) => {
             // the proof with the key, or the look whose key goes
             let what = match removal.stage.during() {
                 Some(During::Going) => What::Remove(By::Code),
                 Some(During::Proving | During::Asking) | None => What::Prove,
             };
-            removal.stage = Stage::Runs(During::Asking);
-            let stop = removal.wait.asks();
-            let asked = job(ws, what, true, stop);
-            return Next { jobs: asked.map(|job| WsJob::Account(Box::new(job))).into_iter().collect(), ..Next::nothing() };
+            match SystemCheck::question(ws.services.secrets.system.as_ref(), &guard) {
+                Ok(question) => {
+                    let how = question.how();
+                    removal.stage = Stage::Runs(During::Asking);
+                    let stop = removal.wait.asks(how);
+                    let ask = (how == How::InDialog).then(|| Words::new("azworkspace-forget-reason").arg("name", title(&ws.login.accounts, &answer.id)));
+                    let asked = job(ws, what, question, stop);
+                    return Next { jobs: asked.map(|job| WsJob::Account(Box::new(job))).into_iter().collect(), ask, ..Next::nothing() };
+                }
+                Err(refusal) => Stage::Refused(Stays::NoLogin(refusal)),
+            }
         }
         Came::IsHis(way_back) => Stage::Sure(way_back),
         Came::Refused(stays) => Stage::Refused(stays),
@@ -1074,10 +1114,7 @@ fn reason(ws: &Ws) -> Option<String> {
         Some(Stage::Runs(_) | Stage::NoAnswer(_) | Stage::Code | Stage::Sure(_)) => return None,
         None => {}
     }
-    match ws.login.refusal()? {
-        Refusal::Expired => None,
-        refusal => Some(format!("log in: {}", refusal.code())),
-    }
+    ws.login.refusal().map(|refusal| format!("log in: {}", refusal.code()))
 }
 
 /// What went wrong, for whoever helps: the step and what the system said, the letters of the key, the file with the log.
@@ -1123,7 +1160,7 @@ pub(crate) enum Waits {
 pub(crate) fn waiting(app: &RefAny, words: &'static str, waits: Waits) -> Vec<Dom> {
     let (Waits::Runs(open) | Waits::NoAnswer(open) | Waits::NoAnswerYet(open)) = waits;
     let mut rows = vec![match open {
-        Open::Question => plain(&say(&question())).with_id("workspace-login-asks"),
+        Open::Question(how) => plain(&say(&question(how))).with_id("workspace-login-asks"),
         Open::Work => plain(&t(words)).with_id("workspace-login-works"),
     }];
     let late = || plain(&t(late_words())).with_id("workspace-login-late");
@@ -1152,12 +1189,12 @@ pub(crate) fn removal(ws: &Ws, app: &RefAny) -> Option<Vec<Dom>> {
     let mut rows = vec![pieces::block("font-size: 15px; font-weight: bold; min-width: 0px;", pieces::text(t_args("azworkspace-forget-line", &[("name", Arg::from(name.clone()))]))).with_id("workspace-forget-title")];
     match &removal.stage {
         Stage::Runs(during) => {
-            let open = if *during == During::Asking { Open::Question } else { Open::Work };
+            let open = if *during == During::Asking { Open::Question(removal.wait.how) } else { Open::Work };
             rows.extend(waiting(app, sentence(*during), Waits::Runs(open)));
         }
         Stage::NoAnswer(during) => rows.extend(waiting(app, sentence(*during), match during {
             During::Proving => Waits::NoAnswer(Open::Work),
-            During::Asking => Waits::NoAnswer(Open::Question),
+            During::Asking => Waits::NoAnswer(Open::Question(removal.wait.how)),
             During::Going => Waits::NoAnswerYet(Open::Work),
         })),
         Stage::Code => rows.extend([
@@ -1195,6 +1232,18 @@ pub(crate) fn removal(ws: &Ws, app: &RefAny) -> Option<Vec<Dom>> {
     Some(rows)
 }
 
+/// Whether `what` is said now for the first time on this computer. A list that cannot be written says it once more at the next time.
+pub(crate) fn tell_once(ws: &mut Ws, what: Told) -> bool {
+    // the list as it is now: another window may have written it
+    let mut accounts = AccountsHere::load(&ws.home);
+    let is_first = accounts.tells(what);
+    if is_first {
+        let _unwritten = accounts.save(&ws.home, &ws.limits);
+        ws.login.accounts = accounts;
+    }
+    is_first
+}
+
 /// The account on the page of the settings: its name, and that it can go from this computer. The other accounts of the computer stand below.
 pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let Some(id) = ws.login.signed_in_id().map(str::to_string) else { return Vec::new() };
@@ -1222,6 +1271,7 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             button(app, "azworkspace-forget", "workspace-account-forget", Act::Login(LoginAct::Forget(id.clone()))),
         ]));
     }
+    rows.push(muted(&t(crate::ws_lock::TOLD)).with_id("workspace-account-lock"));
     let others: Vec<&Known> = accounts.all().filter(|known| known.id() != id).collect();
     if !others.is_empty() {
         rows.push(muted(&t("azworkspace-login-others")));

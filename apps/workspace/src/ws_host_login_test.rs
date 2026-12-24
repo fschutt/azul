@@ -13,6 +13,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce as reduce_act, Act},
     ws_e2e::press,
+    ws_lock::Why,
     ws_login::{Refusal, Step},
 };
 
@@ -26,6 +27,7 @@ fn counted() -> (Services, KeyringGate, Arc<GatedKeyring<CountingKeyring>>, Arc<
     services.keyring = person.clone();
     services.timer_keyring = timer.clone();
     services.gate = gate.clone();
+    services.secrets.system = Some(crate::ws_mac_test::somebody());
     // a run that looks at the real world: the start path of a user's window
     services.sample_dns = None;
     (services, gate, person, timer)
@@ -71,11 +73,7 @@ fn create_new_account_opens_the_gate_keeps_the_key_and_signs_in() {
     assert!(!ws.login.shown());
     assert_eq!(account::load_file(dir.path()).map(|f| f.public.key_id), Some(signed.key_id.clone()));
     assert!(ws.notice.is_none(), "no sentence says who signed in: {:?}", ws.notice);
-    // the next start of the same device remembers the sign-in
-    let (services, _gate, _person, _timer) = counted();
-    assert!(!Ws::open(dir.path().to_path_buf(), services).login.shown());
-    // signed out, the next start shows the screen: the file says there is an account, Log in opens it
-    account::forget(dir.path()).expect("signed out");
+    // the next start shows the screen: the file says there is an account, Log in opens it
     let (mut services, _gate, _person, _timer) = counted();
     services.keyring = ws.services.keyring.clone();
     let mut next = Ws::open(dir.path().to_path_buf(), services);
@@ -113,59 +111,30 @@ fn a_sample_window_is_signed_in_from_the_start() {
 }
 
 #[test]
-fn a_remembered_start_opens_signed_in_and_asks_the_keyring_nothing() {
-    let dir = TempDir::new("login-start-remembered");
-    let now = azul_appkit::update::unix_now();
-    let (made, session) = account::create_with_session_now(
-        &azworkspace_core::key_store::MemoryKeyStore::new(),
-        now,
-        account::SESSION_MAX_SECONDS,
-    )
-    .expect("an account");
-    account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
-    account::save_session(dir.path(), &session, &Limits::default()).expect("remembered");
-    let (services, gate, person, timer) = counted();
-    let ws = Ws::open(dir.path().to_path_buf(), services);
-    assert!(!ws.login.shown(), "the device remembers the sign-in: the workspace opens");
-    assert_eq!(ws.login.step, Step::Remembered);
-    assert_eq!(ws.login.session_expires_at, Some(session.expires_at));
-    assert_eq!(ws.login.signed_in_id(), Some(made.key_id.as_str()));
-    assert_eq!(person.inner().operations(), 0, "the keyring of the person was not asked");
-    assert_eq!(timer.inner().operations(), 0, "the keyring of the timer was not asked");
-    assert_eq!((gate.refused(), gate.admitted()), (0, 0), "nothing reached the gate");
-    assert!(!gate.is_open());
-}
-
-#[test]
-fn sign_out_closes_the_gate_forgets_the_sign_in_and_the_next_start_shows_the_login() {
+fn sign_out_closes_the_gate_and_the_next_start_shows_the_login() {
     let dir = TempDir::new("login-sign-out-window");
-    let now = azul_appkit::update::unix_now();
     let (services, gate, _person, _timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::Create));
     assert!(gate.is_open(), "sign-in opened the keyring gate");
-    let file = account::load_file(dir.path());
-    assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_some(), "a sign-in is remembered");
     crate::ws_waiting::add(&mut ws, crate::wish::Wish::Deploy("/home/anna/blog".to_string()));
     press(&mut ws, Act::Login(LoginAct::SignOut));
     assert_eq!(ws.waiting, [], "a folder of this person does not open for the next one");
     assert!(!gate.is_open(), "sign-out closed the keyring gate");
     assert!(ws.login.shown(), "the screen is back");
-    assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_none(), "the device forgot the sign-in");
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-login-signed-out"));
-    assert!(account::path_in(dir.path()).exists(), "the account stays: only the sign-in is forgotten");
+    assert!(account::path_in(dir.path()).exists(), "the account stays");
     let (services, _gate, _person, _timer) = counted();
     assert!(Ws::open(dir.path().to_path_buf(), services).login.shown(), "the next start shows the login");
 }
 
-/// The system says that the app was away for more than five seconds (`crate::on_away`): the window asks for the sign-in, a save that
-/// runs is finished and the change after it is saved too, and what a server does goes on: nobody is asked twice.
+/// The person was away for more than five seconds (`crate::on_away`): the window asks for the sign-in, a save that runs is finished and the change after it is saved too, and what a server does goes on: nobody is asked twice.
 #[test]
-fn a_long_suspension_signs_out_once_and_loses_no_save() {
+fn a_long_absence_signs_out_once_and_loses_no_save() {
     let dir = TempDir::new("login-suspended");
     let (services, gate, _person, _timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
-    assert!(!ws.suspended(), "nobody is signed in: there is nothing to do");
+    assert!(!ws.person_left(Why::Suspended), "nobody is signed in: there is nothing to do");
     press(&mut ws, Act::Login(LoginAct::Create));
     ws.workspace.name = "one".to_string();
     let running = ws.take_save().expect("a save");
@@ -173,12 +142,10 @@ fn a_long_suspension_signs_out_once_and_loses_no_save() {
     assert!(ws.take_save().is_none(), "the first one runs");
     ws.vm.ending = Some(3);
 
-    assert!(ws.suspended());
+    assert!(ws.person_left(Why::Away));
     assert!(ws.login.shown() && !gate.is_open(), "the window asks for the sign-in");
-    let file = account::load_file(dir.path());
-    assert!(account::remembered_now(dir.path(), file.as_ref(), azul_appkit::update::unix_now()).is_none(), "the next start asks too");
     assert_eq!(ws.vm.ending, Some(3), "a delete on its way is still known: none is sent twice");
-    assert!(!ws.suspended(), "the app is back, and the same absence is told once more: its work is done");
+    assert!(!ws.person_left(Why::Away) && !ws.person_left(Why::Suspended), "the app is back, and the same absence is told once more: its work is done");
 
     let saved = crate::ws_jobs::run(running, &Limits::default());
     let next = crate::ws_jobs::apply(&mut ws, saved);
@@ -198,57 +165,22 @@ fn owner_of(dir: &TempDir) -> Services {
     ws.services
 }
 
-fn add(ws: &mut Ws, name: &str) {
-    ws.drafts.person_local = name.to_string();
-    press(ws, Act::AddPerson);
-}
-
-/// The files of a sign-in can be copied, the key cannot: whoever starts on a copy looks, and the first action that needs a right asks for the key.
+/// Everything of the folder can be copied, the key cannot: whoever starts on a copy sees nothing and changes nothing.
 #[test]
-fn a_remembered_sign_in_proves_the_key_before_the_first_change() {
-    let dir = TempDir::new("login-prove");
-    let with_key = owner_of(&dir);
-
-    // the copy: no key in the key store
+fn a_copy_of_the_folder_lets_nobody_in() {
+    let dir = TempDir::new("login-copy");
+    let _with_key = owner_of(&dir);
     let (services, _gate, person, _timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
-    assert_eq!(ws.login.step, Step::Remembered);
-    press(&mut ws, Act::Open(crate::ws_nav::Section::People));
-    assert_eq!(person.inner().operations(), 0, "a look asks for no key");
-    add(&mut ws, "anna");
-    assert!(ws.workspace.people.is_empty(), "nothing is changed without the key");
-    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-login-key-gone"));
-    assert_eq!((ws.login.step.clone(), ws.proving.is_none(), ws.running), (Step::Remembered, true, 0));
-
-    // the computer of the owner: the key is asked for once, and what was pressed is done
-    let mut ws = Ws::open(dir.path().to_path_buf(), with_key);
-    let effects = reduce_act(&mut ws, Act::AddServerSheet);
-    assert_eq!(effects.len(), 1, "the key first: {effects:?}");
-    let update = Act::Fleet(crate::ws_fleet::FleetAct::Update(None));
-    assert!(!crate::ws_rights::by_itself(&ws, &update), "no timer asks for a key");
-    assert!(reduce_act(&mut ws, Act::AddServerSheet).is_empty(), "one question at a time");
-    ws.proving = None;
-    ws.running = 0;
-    add(&mut ws, "anna");
-    assert!(matches!(ws.login.step, Step::SignedIn(_)));
-    assert_eq!(ws.workspace.people.len(), 1);
-    assert!(!crate::ws_rights::asks_key(&ws, &Act::AddPerson) && crate::ws_rights::by_itself(&ws, &update));
-}
-
-/// Somebody signs out while the system still asks for the key: the late answer signs nobody in, now or at the next start.
-#[test]
-fn a_late_answer_after_a_sign_out_signs_nobody_in() {
-    let dir = TempDir::new("login-late");
-    let services = owner_of(&dir);
-    let mut ws = Ws::open(dir.path().to_path_buf(), services);
-    let mut effects = reduce_act(&mut ws, Act::AddServerSheet);
-    let Some(crate::ws_actions::Effect::Job(job)) = effects.pop() else { panic!("no job") };
-    press(&mut ws, Act::Login(LoginAct::SignOut));
-    let answer = crate::ws_jobs::run(*job, &Limits::default());
-    let next = crate::ws_jobs::apply(&mut ws, answer);
-    assert!(next.act.is_none() && ws.login.shown());
-    let (services, _gate, _person, _timer) = counted();
-    assert!(Ws::open(dir.path().to_path_buf(), services).login.shown());
+    assert!(ws.login.shown() && ws.actor_role().is_none());
+    assert_eq!(person.inner().operations(), 0, "a start asks for no key");
+    let before = ws.workspace.clone();
+    ws.drafts.person_local = "anna".to_string();
+    assert!(reduce_act(&mut ws, Act::AddPerson).is_empty() && reduce_act(&mut ws, Act::AddServerSheet).is_empty());
+    assert_eq!(ws.workspace, before);
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert!(ws.login.shown(), "the key is not here");
+    assert_eq!(ws.login.refusal(), Some(&Refusal::KeyGone));
 }
 
 /// The file with the public half of the account was lost, the key was not: signing in brings it back, and the owner is the owner.
@@ -257,7 +189,6 @@ fn an_owner_whose_account_file_is_lost_signs_in_and_is_the_owner() {
     let dir = TempDir::new("login-file-lost");
     let services = owner_of(&dir);
     std::fs::remove_file(account::path_in(dir.path())).unwrap();
-    account::forget(dir.path()).unwrap();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     assert!(ws.login.shown());
     press(&mut ws, Act::Login(LoginAct::LogIn));
@@ -349,7 +280,6 @@ fn a_quiet_refusal_is_followed_by_the_read_that_may_ask() {
     let mut ws = Ws::open(dir.path().to_path_buf(), services.clone());
     press(&mut ws, Act::Login(LoginAct::Create));
     assert!(ws.login.signed_in());
-    account::forget(dir.path()).expect("the next start signs in");
 
     let services = Services { timer_keyring: Arc::new(Refusing), ..services };
     let mut ws = Ws::open(dir.path().to_path_buf(), services);

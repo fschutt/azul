@@ -27,7 +27,7 @@ impl Computer {
 
     /// The program as it starts for users on the folder `dir`, with the keyrings of this computer.
     fn start(&self, dir: &TempDir) -> Ws {
-        let (shared, owner, ci) = (self.shared.clone(), self.owner.clone(), self.ci.clone());
+        let (shared, owner, ci, person) = (self.shared.clone(), self.owner.clone(), self.ci.clone(), crate::ws_mac_test::somebody());
         let maker: Maker = Arc::new(move |gate, dir, entry| {
             let (proven, of_account) = (Proven::default(), OfAccount::new(shared.clone(), entry));
             let copy = |keyring, service| WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone());
@@ -41,6 +41,7 @@ impl Computer {
                 gate: gate.clone(),
                 proven: proven.clone(),
                 proxy_home: Some(dir.join("proxy")),
+                secrets: crate::ws_secrets::SecretServices { check: person.clone(), system: Some(person.clone()), ..crate::ws_secrets::SecretServices::sample() },
                 ..Services::sample()
             }
         });
@@ -91,7 +92,6 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     drop(ws);
 
     let other = Computer::new();
-    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
     let mut ws = other.start(&dir);
     assert!(ws.login.shown() && ws.recovery.is_there);
     press(&mut ws, Act::Login(LoginAct::AskCode));
@@ -149,7 +149,9 @@ fn one_file_and_the_code_bring_everything_back_on_an_empty_computer() {
     assert!(ws.recovery_line().is_none());
     // and it is so after a restart
     drop(ws);
-    assert_eq!(other.start(&home).actor_role(), Some(Role::Owner));
+    let mut ws = other.start(&home);
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert_eq!(ws.actor_role(), Some(Role::Owner));
 }
 
 /// He made an account on the new computer and looked around before he thought of the copy: its key stays, and it is on the list.
@@ -189,7 +191,6 @@ fn somebody_who_made_another_account_comes_back_with_the_code() {
     let before = ws.login.signed_in_id().unwrap().to_string();
     let code = write_down(&mut ws);
     drop(ws);
-    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
     let other = Computer::new();
     let mut ws = other.start(&dir);
     press(&mut ws, Act::Login(LoginAct::Create));
@@ -227,10 +228,12 @@ fn a_code_that_was_not_typed_again_is_none() {
     press(&mut ws, Act::CloseSheet);
     write_down(&mut ws);
     assert!(!ws.lines().iter().any(is_code));
-    // after a restart too, and before the key is proven
+    // after a restart too, on the page that signs in and behind it
     drop(ws);
-    let ws = mac.start(&dir);
-    assert!(matches!(ws.login.step, Step::Remembered) && ws.recovery_line().is_none());
+    let mut ws = mac.start(&dir);
+    assert!(ws.login.shown() && ws.recovery_line().is_none());
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert!(ws.login.signed_in() && ws.recovery_line().is_none());
 }
 
 /// The key that signs the websites was made with the first one. It is an open point until a backup has it.
@@ -273,13 +276,13 @@ fn the_keys_of_the_servers_are_an_open_point_until_they_are_in_a_backup() {
     assert!(open(&mut ws));
 }
 
-/// The sign-in is remembered from the start before: the key is asked for, and what was typed is still there.
+/// The code is made at a later start than the account.
 #[test]
-fn a_code_is_saved_at_once_after_a_remembered_sign_in() {
-    let (mac, dir) = (Computer::new(), TempDir::new("recovery-remembered"));
+fn a_code_is_saved_at_once_after_the_next_sign_in() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-next-start"));
     drop(anna(&mac, &dir));
     let mut ws = mac.start(&dir);
-    assert!(matches!(ws.login.step, Step::Remembered));
+    press(&mut ws, Act::Login(LoginAct::LogIn));
     write_down(&mut ws);
     assert!(ws.recovery.problem.is_none() && matches!(ws.login.step, Step::SignedIn(_)));
 }
@@ -323,7 +326,6 @@ fn a_damaged_copy_is_made_again() {
         kept.sealed = "AAAA".to_string();
     }
     recovery::save(dir.path(), &file).unwrap();
-    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
     let mut ws = mac.start(&dir);
     press(&mut ws, Act::Login(LoginAct::LogIn));
     let opened = recovery::load(dir.path()).unwrap().unwrap().open(&code, (SHARED, ACCOUNT_KEY_NAME)).unwrap();
@@ -395,7 +397,6 @@ fn an_account_file_that_the_workspace_does_not_name_shuts_nobody_out() {
     press(&mut ws, Act::Login(LoginAct::LogIn));
     assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
     // one that the workspace names is another thing
-    std::fs::remove_file(elsewhere.path().join(account::SIGNED_IN_FILE)).unwrap();
     let mut ws = mac.start(&elsewhere);
     press(&mut ws, Act::Login(LoginAct::LogIn));
     assert!(matches!(&ws.login.step, Step::Refused(Refusal::OtherKey)));
