@@ -67,7 +67,7 @@ fn stop_ends_the_run_and_says_so_or_why_not() {
 fn an_answer_about_a_run_that_is_not_open_any_more_is_not_shown() {
     let (mut ws, _fake) = window();
     let backend = ws.services.backends.runs.clone();
-    let late = run(Job { backend, picked: Picked { run: Some("3k8-syc9-3mq".to_string()), ..Picked::default() }, stop: None });
+    let late = run(Job { backend, of: None, picked: Picked { run: Some("3k8-syc9-3mq".to_string()), ..Picked::default() }, stop: None });
     let before = ws.runs_ui.seen.clone();
     let _next = apply(&mut ws, late);
     assert_eq!(ws.runs_ui.seen, before);
