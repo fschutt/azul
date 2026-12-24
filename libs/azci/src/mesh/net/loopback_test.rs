@@ -296,6 +296,8 @@ async fn join_serving(founder: &Node, name: &str) -> (Node, crate::scratch::Scra
     let (joined, ()) = tokio::join!(joiner, person);
     joined.unwrap().keep(&home).unwrap();
     let node = serve_on(home, name, ShellExecutor::new(&format!("{name}-exec")), Duration::from_secs(60), bound).await;
+    // It asks the others for a newer list before it answers anybody. A test that changes a list or an address next would meet that question half way.
+    caller_of(&founder.home).await.call(&target_of(&node)).await.unwrap().close();
     (node, keep)
 }
 
