@@ -1,0 +1,58 @@
+LLVM 23.1.7: one program answers to the names of a compiler and a linker on Linux.
+
+llvm-driver: cc, gcc, gcc-13, c++, g++, cpp and TRIPLE-gcc start clang, ld and TRIPLE-ld start lld. llvm-strings becomes a part of the program
+(GENERATE_DRIVER), as the other binary tools are.
+
+diff --git a/llvm/tools/llvm-driver/llvm-driver.cpp b/llvm/tools/llvm-driver/llvm-driver.cpp
+index 14ce162..8c750ea 100644
+--- a/llvm/tools/llvm-driver/llvm-driver.cpp
++++ b/llvm/tools/llvm-driver/llvm-driver.cpp
+@@ -73,6 +73,13 @@ static int findTool(int Argc, char **Argv, const char *Argv0) {
+     return entry##_main(Argc, Argv, MakeDriverArgs());
+ #include "LLVMDriverTools.def"
+ 
++  // The names of a compiler and a linker on Linux: cc, gcc-13, c++,
++  // aarch64-linux-gnu-g++, ld. clang and lld read the rest of the name.
++  if (Is("cc") || Is("++") || Is("cpp"))
++    return clang_main(Argc, Argv, MakeDriverArgs());
++  if (Is("ld"))
++    return lld_main(Argc, Argv, MakeDriverArgs());
++
+   if (Is("llvm") || Argv0 == Argv[0])
+     return findTool(Argc - 1, Argv + 1, Argv0);
+ 
+diff --git a/llvm/tools/llvm-strings/CMakeLists.txt b/llvm/tools/llvm-strings/CMakeLists.txt
+index 95dd69c..8cba9ad 100644
+--- a/llvm/tools/llvm-strings/CMakeLists.txt
++++ b/llvm/tools/llvm-strings/CMakeLists.txt
+@@ -13,6 +13,7 @@ add_llvm_tool(llvm-strings
+   llvm-strings.cpp
+   DEPENDS
+   StringsOptsTableGen
++  GENERATE_DRIVER
+   )
+ 
+ if(LLVM_INSTALL_BINUTILS_SYMLINKS)
+diff --git a/llvm/tools/llvm-strings/llvm-strings.cpp b/llvm/tools/llvm-strings/llvm-strings.cpp
+index 9979b93..08377c8 100644
+--- a/llvm/tools/llvm-strings/llvm-strings.cpp
++++ b/llvm/tools/llvm-strings/llvm-strings.cpp
+@@ -20,7 +20,7 @@
+ #include "llvm/Support/CommandLine.h"
+ #include "llvm/Support/Error.h"
+ #include "llvm/Support/Format.h"
+-#include "llvm/Support/InitLLVM.h"
++#include "llvm/Support/LLVMDriver.h"
+ #include "llvm/Support/MemoryBuffer.h"
+ #include "llvm/Support/Program.h"
+ #include "llvm/Support/WithColor.h"
+@@ -125,8 +125,7 @@ static void strings(raw_ostream &OS, StringRef FileName, StringRef Contents) {
+     print(S - B, StringRef(S, E - S));
+ }
+ 
+-int main(int argc, char **argv) {
+-  InitLLVM X(argc, argv);
++int llvm_strings_main(int argc, char **argv, const llvm::ToolContext &) {
+   BumpPtrAllocator A;
+   StringSaver Saver(A);
+   StringsOptTable Tbl;
