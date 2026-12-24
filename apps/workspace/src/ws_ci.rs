@@ -95,7 +95,6 @@ pub(crate) enum Allowing {
     #[default]
     Not,
     Going,
-    NotInstalled,
     /// Nothing was allowed, and why.
     Failed(String),
 }
@@ -267,7 +266,7 @@ pub(crate) fn run(job: Job) -> Answer {
         Job::Start(path) => Answer::Started { started: workflows_view::start(&path), path },
         Job::Look(root) => Answer::Looked { approving: workflows_view::approving(&root), root },
         Job::Allow { root, proposal, keys } => {
-            let approved = keys.map_or_else(|| Approved::No("this window has no keyring".to_string()), |keys| workflows_view::approve(&root, &proposal, keys));
+            let approved = keys.map_or_else(|| Approved::No("this window has no keyring".to_string()), |keys| workflows_view::approve(&proposal, keys));
             Answer::Allowed { root, approved }
         }
         Job::Switch { root, to } => {
@@ -463,7 +462,6 @@ fn take_allowed(ws: &mut Ws, approved: Approved) -> Next {
             ws.ci_ui.approving = Approving::Nothing;
             Allowing::Not
         }
-        Approved::NotInstalled => Allowing::NotInstalled,
         Approved::No(why) => Allowing::Failed(why),
     };
     if ws.ci_ui.allowing != Allowing::Not {

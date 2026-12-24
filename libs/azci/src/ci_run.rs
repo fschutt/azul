@@ -1896,10 +1896,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         None if !options.inputs.is_empty() || options.dispatch => (named_files.clone(), Event::from_args(Some("workflow_dispatch"), &options.inputs)?, options.files.join(", ")),
         None => (named_files.clone(), None, options.files.join(", ")),
     };
+    let mut repo_of_lane = String::new();
     let native = if options.native {
         let event = event.as_ref().map(|e| e.name.as_str());
         own_lane::takes_event(event, at.map(RunRef::full))?;
-        own_lane::admitted(&store.root, root)?;
+        repo_of_lane = own_lane::admitted(&store.root, root)?.repo;
         let sha = own_lane::head_of(root)?;
         own_lane::own_commit(root, &sha)?;
         Some(sha)
@@ -1924,8 +1925,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     // a workflow that the commit does not have like this is one of somebody else, whatever the files beside it are
     let has_flows = |sha: &str| files.iter().all(|file| own_lane::is_of_commit(root, &read_from(root, file, options, word), sha));
     let files_are = match (&head, &changed) {
-        // an agent can still write to the files of a folder after this look at them; nobody writes to those of `--ref`
-        (Ok(sha), Ok(0)) if (options.reference.is_some() || native.is_some() || !agent) && has_flows(sha) => Files::Of(sha.clone()),
+        // nobody writes to the files of `--ref`; an agent can still write to those of a folder after this look at them
+        (Ok(sha), Ok(0)) if (options.reference.is_some() || native.is_some()) && has_flows(sha) => Files::Of(sha.clone()),
+        (Ok(sha), Ok(0)) if !agent && has_flows(sha) => Files::InFolder(sha.clone()),
         _ => Files::Other,
     };
     let (mut opened, stands) = crate::azci_approve::for_run(&store.root, root, pull.then_some(at), &files_are)?;
@@ -1937,6 +1939,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let given = crate::azci_approve::give(&mut opened, &stands, &options.wanted.names, by_person, &from_names);
     let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
+    if native.is_some() {
+        own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
+    }
     let own_door = native.is_some() && crate::door_guest::native_has_one();
     if native.is_none() && !doors {
         eprintln!("AzCI: the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet");

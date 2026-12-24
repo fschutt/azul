@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Makes a Linux machine run the CI of a repository by itself: a clone, the line on azci's list, the service that looks for new commits, and the
-# nightly run in the crontab of this user. Run it again to change something or to take a new azci; it says what it did. It needs no root.
+# Makes a Linux machine run the CI of a repository by itself: a clone, the service that looks for new commits, and the nightly run in the crontab of
+# this user. Run it again to change something or to take a new azci; it says what it did. It needs no root. The first job starts once a person has
+# approved the azci.json of the repository at a terminal of the machine, or in its network: the last line says how.
 #
 #   scripts/ci/own_machine.sh AZCI FOLDER [BRANCHES]
 #
@@ -50,7 +51,7 @@ command -v crontab > /dev/null || stop "no crontab on this machine"
 if [ ! -f "$FOLDER/machine.env" ]; then
   cat > "$FOLDER/machine.env" <<END
 # Settings of this machine for its CI: NAME=VALUE, read by the service of azci and by the nightly run. After a change run own_machine.sh again.
-# The folder of azci: its list, its places and its runs.
+# The folder of azci: its approvals, its places and its runs.
 AZCI_HOME=${AZCI_HOME:-$FOLDER/home}
 # How far the jobs give way to everything else here (0 to 19), and how many compilers run at once.
 AZCI_NATIVE_NICE=19
@@ -77,7 +78,6 @@ fi
 [ -d "$CLONE/.git" ] || git clone -q "https://github.com/$REPOSITORY" "$CLONE"
 [ "$AZCI" -ef "$FOLDER/azci" ] || ln -sfn "$AZCI" "$FOLDER/azci"
 [ "$0" -ef "$FOLDER/own_machine.sh" ] || cp "$0" "$FOLDER/own_machine.sh"
-"$AZCI" native allow repo "$REPOSITORY" --yes
 cd "$CLONE"
 # an older one of these scripts made one service for all files: each commit would run twice
 if [ -f ~/.config/systemd/user/azci-watch-"$NAME"-origin-ci-push.service ]; then "$AZCI" uninstall --watcher ci:push; fi
@@ -93,3 +93,8 @@ fi
 rm -f "$said"
 { printf '%s\n' "$table" | awk -v end="$mark" 'NF && substr($0, length($0) - length(end) + 1) != end'; echo "30 1 * * * /bin/bash $FOLDER/own_machine.sh --night $FOLDER $NAME $mark"; } | crontab -
 echo "every push to $BRANCHES runs here, and the nightly run at 01:30. Its runs: azci status, or AzWorkspace > Runners > Runs"
+# only a person approves, once: this script has no way to do it
+if ! "$AZCI" config check > /dev/null; then
+  echo "next, a person types once at a terminal of this machine:"
+  echo "  cd $CLONE && AZCI_HOME=$AZCI_HOME $FOLDER/azci config approve"
+fi

@@ -8,7 +8,7 @@ use std::{fmt, num::NonZeroU8, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{git::Trouble, system};
+use crate::{azci_approve::NotNative, git::Trouble, system};
 
 /// How a step of a native job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,8 +65,8 @@ pub enum Refused {
     /// azci runs as root.
     Root,
     NoRepository { remote: String },
-    /// `note`: why the list could not be read whole.
-    NotListed { repo: String, note: Option<String> },
+    /// Its line `native` is not approved.
+    NotApproved { repo: String, why: NotNative },
     /// A job can have made it.
     OfAJob { made: PathBuf, inside: PathBuf },
     /// The repository at `made` says that its files, or its history, lie somewhere else.
@@ -316,11 +316,8 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refused::Root => f.write_str("a native job does not start as root: run azci as a user of its own on this machine"),
-            Refused::NoRepository { remote } => write!(f, "--native runs the jobs of a repository on the list of this machine, and the remote {remote} of this checkout names none on github.com"),
-            Refused::NotListed { repo, note } => {
-                let note = note.as_ref().map(|note| format!(" ({note})")).unwrap_or_default();
-                write!(f, "{repo} is not on the list of this machine{note}. Its jobs run natively after: azci native allow repo {repo}")
-            }
+            Refused::NoRepository { remote } => write!(f, "--native runs the jobs of a repository on github.com, and the remote {remote} of this checkout names none"),
+            Refused::NotApproved { repo, why } => write!(f, "{repo} runs no native jobs here: {why}. The azci.json of its main branch needs the line \"native\" (azci config generate), and a person approves it (azci config approve)"),
             Refused::OfAJob { made, inside } => {
                 write!(f, "{} is a repository inside of {} and no submodule or worktree of it: a job there could have made it, so nothing runs natively from it", made.display(), inside.display())
             }

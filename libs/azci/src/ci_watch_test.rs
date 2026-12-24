@@ -1608,3 +1608,19 @@ fn two_watchers_of_one_repository_run_a_file_each_and_do_not_share_a_service_or_
     assert!(parse(&words("ci:push --file ../x.yml")).is_err());
     assert!(ci_run::named_by(&whole.files(), Path::new("/r/.github/workflows/whole.yml")) && !ci_run::named_by(&whole.files(), Path::new("/r/.github/workflows/push.yml")));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_native_watcher_starts_no_run_until_the_line_of_its_repository_is_approved() {
+    let root = scratch("unapproved");
+    let (store, work) = (Store { root: root.join("store") }, root.join("work"));
+    [&store.root, &work].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
+    for words in [&["init", "-q", "-b", "main"][..], &["remote", "add", "origin", "https://github.com/azci-test/never-approved"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&work).args(words).status().unwrap().success());
+    }
+    let of = |text: &str| parse(&text.split(' ').map(str::to_string).collect::<Vec<_>>()).unwrap().0;
+    assert!(may_run(&store, &of("ci:push"), &work).is_ok(), "the WASM lane asks for no approval");
+    let why = may_run(&store, &of("ci:push --native"), &work).unwrap_err();
+    assert!(matches!(&why, NotNow::Refused(Refused::NotApproved { repo, .. }) if repo == "azci-test/never-approved"), "{why:?}");
+    assert!(String::from(why).contains("azci config approve"));
+}

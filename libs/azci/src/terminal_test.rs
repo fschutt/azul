@@ -5,6 +5,7 @@ fn text_without_control_is_kept_as_it_is() {
     assert_eq!(plain("build (linux, x64)\n\tstep 3 cargo test: exit 101"), "build (linux, x64)\n\tstep 3 cargo test: exit 101");
     assert_eq!(plain("Gr\u{f6}\u{df}e \u{65e5}\u{672c}"), "Gr\u{f6}\u{df}e \u{65e5}\u{672c}");
     assert_eq!(plain(""), "");
+    assert_eq!(plain("reach a.example\u{202e}elpmaxe.b\nyes"), "reach a.example?elpmaxe.b\nyes");
 }
 
 #[test]

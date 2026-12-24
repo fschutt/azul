@@ -6,7 +6,7 @@
 //! allow macos` here. It waits until the machine has CPU and memory to spare.
 //!
 //! The steps of a Linux node (`@linux PROGRAM ...`) run programs of the system: `native_linux.rs`.
-//! A system program runs natively only when the person at the node put it, or the repository of its job, on that node's own list, or in the built-in kvm self-test
+//! A system program runs natively only when the person at the node put it on that node's own list, or approved the native line of the repository of its job, or in the built-in kvm self-test
 //! with its fixed argv.
 
 use std::{
@@ -18,7 +18,6 @@ use std::{
 };
 
 use crate::{
-    azci_approve::{Added, Yes},
     job::Store,
     native_linux, native_setup,
     split::Outcome,
@@ -102,33 +101,7 @@ fn own_node(store: &Store, place: &native_linux::Place) -> Result<native_linux::
     Ok(entry)
 }
 
-/// Asks on the terminal of this process. Only `y` and `yes` are a yes: an empty answer opens nothing.
-fn yes_on_terminal(text: &str) -> bool {
-    use std::io::{BufRead, Write};
-    eprint!("{text}");
-    let _ = std::io::stderr().flush();
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer).is_ok() && is_yes(&answer)
-}
-
-fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-}
-
-/// The question before a repository goes on the list. Without a terminal nobody can answer it: a script says `--yes`.
-fn allow_repo(repo: &str, terminal: bool, confirm: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
-    let sentence = format!("Who can push to {repo} can run any program on this machine as this user.");
-    if !terminal {
-        return Err(format!("{sentence}\nNothing was changed: confirm in a terminal, or add --yes"));
-    }
-    if confirm(&format!("{sentence} Allow it? [y/N] ")) {
-        Ok(())
-    } else {
-        Err("nothing was changed".to_string())
-    }
-}
-
-/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | allow repo OWNER/NAME [--yes] | forbid repo OWNER/NAME | setup --print [--user NAME]]`
+/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | setup --print [--user NAME]]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -168,37 +141,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             crate::say(&said);
         }
         ["setup", rest @ ..] => native_setup::command(store, rest)?,
-        [verb @ ("allow" | "forbid"), "repo", name, rest @ ..] if rest.is_empty() || (*verb == "allow" && *rest == ["--yes"]) => {
-            let repo = native_linux::valid_repo(name)?;
-            // in a checkout of it, what its azci.json opens is approved with it
-            let checkout = crate::runner::checkout_root().ok().filter(|root| *verb == "allow" && crate::azci_approve::name_of(root).is_ok_and(|name| name == format!("github.com/{repo}")));
-            if *verb == "allow" && rest.is_empty() {
-                allow_repo(&repo, std::io::IsTerminal::is_terminal(&std::io::stdin()), &mut yes_on_terminal)?;
-            }
-            let (mut list, why) = native_linux::read(&store.root);
-            if let Some(why) = why {
-                return Err(format!("the list of this node is refused: {why}"));
-            }
-            list.repos.retain(|known| *known != repo);
-            if *verb == "allow" {
-                list.repos.push(repo.clone());
-            }
-            if let Some(root) = checkout {
-                let mut ask = crate::secrets::ask_on_the_terminal;
-                let yes = if rest.is_empty() { Yes::Asked(&mut ask) } else { Yes::Said };
-                match crate::azci_approve::add(store, &root, yes) {
-                    Added::Approved => {}
-                    Added::Refused => return Err("nothing was changed".to_string()),
-                    Added::Waits(why) => crate::say(&format!("not approved: {why}")),
-                }
-            }
-            native_linux::write(&store.root, &list)?;
-            crate::say(&if *verb == "allow" {
-                format!("the jobs of {repo} run on this machine itself with --native")
-            } else {
-                format!("{repo} is off the list of this node")
-            });
-        }
         ["forbid", "linux", name] => {
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {

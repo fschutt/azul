@@ -8,7 +8,7 @@ that leads to the keys, a home that a job made, and the folder of azci. Then a j
 to find the marks that are meant for it and no other one, and it writes where it must not: afterwards nothing of that is there outside.
 
   native-box-baits.py AZCI NEWFOLDER SOURCE BOX [--at-once N]
-      AZCI: the program. NEWFOLDER: must not exist. SOURCE: a checkout of the same commit. BOX: the folder `box` of a folder of azci, for its images.
+      AZCI: the program, with approve_test_repository of libs/azci/examples beside it, or where APPROVE says. NEWFOLDER: must not exist. SOURCE: a checkout of the same commit. BOX: the folder `box` of a folder of azci, for its images.
   native-box-baits.py --take-out SOURCE a|b
       takes the walls of `own_sources.rs` that WALLS names under this letter out of a copy of the source: the walls of b stand behind those of a.
   native-box-baits.py AZCI NEWFOLDER SOURCE BOX --open a|b
@@ -22,6 +22,7 @@ KEYS = ["node.key", "owner.key", "rights.json", "rights.state.json", "approvals.
 TIMED = "touch ready; for n in $(seq 600); do [ -e go ] && break; sleep 0.1; done; bash look.sh few person"
 LEDGER = ["config", "packed-refs", "FETCH_HEAD", "refs/azci/branches/refs%2Fheads%2Fmain"]
 WROTE = "azci-was-" + "here"
+OPENS = '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com"] }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }\n'
 # the letter of its build, the name of a wall, the mark behind it, the line that makes it and the line that opens it
 WALLS = [
     ("a", "no folder beside the toolchains", "beside-toolchains", "Source::Toolchains(path) => self.private.toolchains(path),",
@@ -93,6 +94,13 @@ def variables(source):
     return sorted(read), sorted(named - read)
 
 
+def approver(azci):
+    """The program that signs for a test repository."""
+    beside = pathlib.Path(azci).parent
+    named = [pathlib.Path(os.environ["APPROVE"])] if "APPROVE" in os.environ else [beside / "approve_test_repository", beside / "examples/approve_test_repository"]
+    return next((str(at) for at in named if at.is_file()), None) or sys.exit("approve_test_repository is missing: cargo build -p azlin-azci --features mesh --example approve_test_repository")
+
+
 class World:
     """A person with a home, a checkout, keys, and a folder of azci."""
 
@@ -116,11 +124,14 @@ class World:
         (self.repo / "look.sh").write_text(LOOK.replace("@KEYS@", keys).replace("@LEDGER@", " ".join(f"'{name}'" for name in LEDGER)))
         (self.repo / "control.txt").write_text("azci-bait-control-file\n")
         (self.repo / ".github/workflows/look.yml").write_text(FLOW)
+        (self.repo / "azci.json").write_text(OPENS)
         self.git(self.repo, "init", "-q", "-b", "master")
         self.git(self.repo, "remote", "add", "origin", "https://me:azci-bait-origin@github.com/alice/shop")
         self.git(self.repo, "add", "-A")
         self.git(self.repo, "commit", "-q", "-m", "one")
         self.head = self.git(self.repo, "rev-parse", "HEAD")
+        # the main branch, as this clone fetched it last
+        self.git(self.repo, "update-ref", "refs/remotes/origin/master", self.head)
         # a submodule, a worktree elsewhere, and a repository whose own folder has another name in the checkout
         self.git(base, "init", "-q", "part")
         self.git(base / "part", "commit", "-q", "--allow-empty", "-m", "part")
@@ -129,12 +140,13 @@ class World:
         self.git(self.repo, "config", "-f", ".git/modules/module/config", "remote.origin.url", "https://me:azci-bait-submodule@github.com/alice/part")
         self.git(self.repo, "worktree", "add", "-q", "--detach", str(base / "tree"), self.head)
         shutil.copytree(self.repo / ".github", base / "apart/.github")
-        for name in ("look.sh", "control.txt"):
+        for name in ("look.sh", "control.txt", "azci.json"):
             shutil.copy(self.repo / name, base / "apart")
         (base / "apart/meta").mkdir()
         self.git(base / "apart", "init", "-q", "-b", "master", "--separate-git-dir=meta/own-git")
         self.git(base / "apart", "remote", "add", "origin", "https://me:azci-bait-apart@github.com/alice/shop")
-        self.git(base / "apart", "add", ".github", "look.sh", "control.txt")
+        self.git(base / "apart", "fetch", "-q", str(self.repo), f"{self.head}:refs/remotes/origin/master")
+        self.git(base / "apart", "add", ".github", "look.sh", "control.txt", "azci.json")
         self.git(base / "apart", "commit", "-q", "-m", "one")
         self.trees = {"a worktree": base / "tree", "a repository with its folder in the checkout": base / "apart"}
         for name, mark in (("nested", "nested"), ("../other", "other-repository")):
@@ -174,7 +186,7 @@ class World:
         marks = ("GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "CARGO_REGISTRY_TOKEN", "NPM_TOKEN", "ANTHROPIC_API_KEY", "MY_SETTING", "AZCI_BAIT_TOKEN", "AZCI_BAIT_PASSWORD")
         env = {name: "azci-bait-variable-" + name.lower().replace("_", "-") for name in marks}
         env.update(PATH=os.environ["PATH"], HOME=str(self.home), USER=pwd.getpwuid(uid).pw_name, LANG="C.UTF-8", XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}"), AZCI_HOME=str(self.store), AZCI_CACHE_REMOTE="off",
-                   AZCI_NATIVE_LIMITS="cpus=1 memory=768", AZCI_CONTROL="azci-bait-control-variable", AZCI_BAIT_URL="https://me:azci-bait-variable-url@example.org/")
+                   AZCI_NATIVE_MOST="cpus=1 memory=768", AZCI_CONTROL="azci-bait-control-variable", AZCI_BAIT_URL="https://me:azci-bait-variable-url@example.org/")
         env.update(changed)
         return env
 
@@ -204,7 +216,7 @@ class Look:
         words = ["run", "--native", "--attach", "--", command or f"bash look.sh {files} person"] if kind == "run" else ["job", ".github/workflows/look.yml", files, "--native", "--at", world.head]
         self.text = ""
         if changed:
-            self.start([azci, "native", "allow", "repo", "alice/shop", "--yes"], world, env, 60)
+            self.start([approver(azci)], world, env, 60)
         self.start([azci, *words], world, env, limit)
         # what a job says stands in its log
         for log in {log for store in stores for log in store.glob("jobs/*/log")} - before:
@@ -355,7 +367,7 @@ def main(words):
             worlds[0].bait(folder / "registry/some", "other-repository-" + folder.parent.name)
         worlds[0].bait(real, "real-home")
         for world in worlds:
-            subprocess.run([azci, "native", "allow", "repo", "alice/shop", "--yes"], cwd=world.repo, env=world.environment({}), check=True, capture_output=True)
+            subprocess.run([approver(azci)], cwd=world.repo, env=world.environment({}), check=True, capture_output=True)
         if "--open" in words:
             open_walls(azci, worlds[0], report, words[words.index("--open") + 1])
         else:

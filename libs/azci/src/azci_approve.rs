@@ -42,7 +42,7 @@ mod records {
 }
 
 const LARGEST: u64 = 4 << 20;
-const USAGE: &str = "usage: azci config [show [--secrets] | approve [--yes [--at COMMIT]] | forget | check | generate [--check | --yes] | schema]";
+const USAGE: &str = "usage: azci config [show [--secrets] | generate [--check | --yes] | approve | forget | check | schema]";
 
 static MISSING: &str = "azci.json is missing: run azci config generate";
 
@@ -209,19 +209,26 @@ enum Fetch {
 
 /// The rules for a look at the checkout `root`. `pull` is set for a pull request, with the ref when it is known.
 pub fn load(store: &Path, root: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
-    load_of(store, root, root, pull)
+    load_of(store, root, root, pull, &recorded)
 }
 
-/// [`load`] for a checkout whose repository is the one that git finds in the folder `clone`.
-pub fn load_of(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
-    look(store, root, clone, pull, Fetch::No, &records::find).map(|(loaded, _)| loaded)
+/// [`load`] for a checkout whose repository is the one that git finds in the folder `clone`, with the approvals that `find` gives ([`recorded`]).
+pub fn load_of(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>, find: Find) -> Result<Loaded, String> {
+    look(store, root, clone, pull, Fetch::No, find).map(|(loaded, _)| loaded)
+}
+
+/// What was approved for a repository, as it counts on this machine.
+pub fn recorded(repository: &str) -> Result<Option<Approval>, Shut> {
+    records::find(repository)
 }
 
 /// What the files of a run are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Files {
-    /// Those of this commit, with no change.
+    /// Those of this commit, which azci has put there itself.
     Of(String),
+    /// A folder of the person, which git calls unchanged since this commit. Every file is read before a secret goes there.
+    InFolder(String),
     /// Something else: a change that no commit has, or files that somebody can still write to.
     Other,
 }
@@ -233,7 +240,7 @@ pub fn for_run(store: &Path, root: &Path, pull: Option<Option<&RunRef>>, files: 
 
 fn for_run_with(store: &Path, root: &Path, pull: Option<Option<&RunRef>>, files: &Files, find: Find) -> Result<(Loaded, Stands), String> {
     let (loaded, seen) = look(store, root, root, pull, Fetch::Now, find)?;
-    let stands = seen.stands(pull.is_some(), files, &loaded)?;
+    let stands = seen.stands(root, pull.is_some(), files, &loaded)?;
     Ok((loaded, stands))
 }
 
@@ -246,7 +253,8 @@ struct Seen {
 }
 
 impl Seen {
-    fn stands(&self, pull: bool, files: &Files, loaded: &Loaded) -> Result<Stands, String> {
+    /// `root`: the folder of the files.
+    fn stands(&self, root: &Path, pull: bool, files: &Files, loaded: &Loaded) -> Result<Stands, String> {
         if pull {
             return Ok(Stands::Pull);
         }
@@ -255,11 +263,13 @@ impl Seen {
             (_, Some(shut)) => return Ok(Stands::Shut(shut.clone())),
             (None, None) => return Ok(Stands::Shut(Shut::NoRecord)),
         };
-        let (Files::Of(commit), Some(branches)) = (files, &self.branches) else { return Ok(Stands::Files) };
+        let (Files::Of(commit) | Files::InFolder(commit), Some(branches)) = (files, &self.branches) else { return Ok(Stands::Files) };
         if let Some(Err(why)) = &self.fetched {
             return Ok(Stands::NotKnown(why.clone()));
         }
-        branches.stands(commit, main, &loaded.rules.branches())
+        let stands = branches.stands(commit, main, &loaded.rules.branches())?;
+        let is_whole = !stands.gives_secrets() || !matches!(files, Files::InFolder(_)) || branches.keeps_files_of(root, commit)?;
+        Ok(if is_whole { stands } else { Stands::Files })
     }
 }
 
@@ -477,7 +487,7 @@ fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], fin
             }
             _ => Files::Of(sent.commit.clone()),
         };
-        let stands = seen.stands(false, &files, &loaded)?;
+        let stands = seen.stands(root, false, &files, &loaded)?;
         let named: Vec<String> = sent.by_person.iter().filter(|name| secrets.contains(name)).cloned().collect();
         give(&mut loaded, &stands, &named, true, secrets);
         loaded.withheld.retain(|one| secrets.contains(&one.secret));
@@ -486,6 +496,36 @@ fn for_sent_with(store: &Path, root: &Path, sent: &Sent, secrets: &[String], fin
         }
     }
     Ok(loaded)
+}
+
+/// Why the jobs of a repository may not run on the machine itself (`own_lane.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NotNative {
+    /// The owner approved an azci.json without the line `native`.
+    NoLine,
+    /// It is approved and does not count for this commit: the commit lacks it, or the main branch took it out.
+    Gone,
+    /// Nothing is approved, or nothing of it counts.
+    Shut(Shut),
+}
+
+impl std::fmt::Display for NotNative {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotNative::NoLine => write!(f, "the approved azci.json lacks the line \"native\""),
+            NotNative::Gone => write!(f, "the azci.json of this commit, or the one of the main branch now, lacks the approved line \"native\""),
+            NotNative::Shut(Shut::NoRecord) => write!(f, "nobody has approved it"),
+            NotNative::Shut(shut) => write!(f, "{shut}"),
+        }
+    }
+}
+
+/// Whether the owner has approved the line `native` for `owner/name` on github.com. It is the one gate of the native lane, and `azci config forget` shuts it.
+/// A run asks more: the line counts for the commit that it runs ([`Rules::limits`]).
+pub fn native_lane(repository: &str, find: Find) -> Result<(), NotNative> {
+    let approval = find(&format!("github.com/{}", repository.to_ascii_lowercase())).map_err(NotNative::Shut)?.ok_or(NotNative::Shut(Shut::NoRecord))?;
+    if approval.asks.iter().any(|ask| matches!(ask, Ask::Native(_))) { Ok(()) } else { Err(NotNative::NoLine) }
 }
 
 /// What a yes would approve: the azci.json that the main branch has now, held against what counts.
@@ -532,12 +572,6 @@ impl Proposal {
     /// The commit of the main branch that is approved.
     pub fn commit(&self) -> &str {
         &self.next.commit
-    }
-
-    /// The commit, and a short sum of everything that is shown: a yes to this one is no yes to another one.
-    pub fn mark(&self) -> String {
-        let shown = json!([self.repository, self.main, self.main_was, self.next.file, self.new, self.counts, self.freed, self.was]).to_string();
-        format!("{}/{}", self.commit(), hex(&sha256_parts(&[shown.as_bytes()])[..16]))
     }
 
     pub fn has_file(&self) -> HasFile {
@@ -629,13 +663,12 @@ fn propose_with(store: &Path, clone: &Path, holds: Holds, find: Find) -> Result<
     Ok(Proposal { main_was, changed, not_asked, new: counted.met.waiting, counts: counted.met.counts, freed, was, ..first })
 }
 
-/// Signs what was shown. Whoever calls this has the yes of a person.
+/// Signs what was shown, and nothing else: when another approval was given meanwhile, none. Whoever calls this has the yes of a person.
 #[cfg(feature = "mesh")]
 pub fn accept(store: &Store, home: &crate::mesh::net::util::Home, proposal: &Proposal) -> Result<records::Kept, String> {
     records::keep(store, home, &proposal.repository, proposal.was.as_ref(), Some(&proposal.next))
 }
 
-/// Asks the person once and signs. `yes`: the command line says it (`--yes`). An agent never does it.
 #[cfg(feature = "mesh")]
 fn accept_here(store: &Store, proposal: &Proposal) -> Result<(), String> {
     let home = crate::mesh::net::util::Home::open()?;
@@ -653,13 +686,8 @@ fn accept_here(_: &Store, _: &Proposal) -> Result<(), String> {
     Err(Shut::NoKeys.to_string())
 }
 
-/// How the yes comes.
-pub enum Yes<'a> {
-    /// `--yes` on the command line.
-    Said,
-    /// A person is asked.
-    Asked(&'a mut dyn FnMut(&str) -> Option<bool>),
-}
+/// Shows a question and gives the answer; `None`: nobody is there to ask.
+pub type Confirm<'a> = &'a mut dyn FnMut(&str) -> Option<bool>;
 
 /// What a person answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -671,19 +699,17 @@ pub enum Answered {
     Nobody,
 }
 
-/// The one question before a repository is approved, with what it opens. An agent answers nothing.
-fn answered(proposal: &Proposal, agent: bool, yes: Yes) -> Answered {
+/// The one question before a repository is approved, with what it opens. There is no other way on a command line: no word on it, no variable and no pipe
+/// says yes.
+fn answered(proposal: &Proposal, agent: bool, confirm: Confirm) -> Answered {
     // an agent can make itself a terminal and type into it: it is not asked
     if agent {
         return Answered::Nobody;
     }
-    match yes {
-        Yes::Said => Answered::Yes,
-        Yes::Asked(confirm) => match confirm(&format!("{}\nAllow this? Type yes:", proposal.sheet())) {
-            Some(true) => Answered::Yes,
-            Some(false) => Answered::No,
-            None => Answered::Nobody,
-        },
+    match confirm(&format!("{}\nAllow this? Type yes:", proposal.sheet())) {
+        Some(true) => Answered::Yes,
+        Some(false) => Answered::No,
+        None => Answered::Nobody,
     }
 }
 
@@ -700,7 +726,7 @@ pub enum Added {
 }
 
 /// Whoever adds the repository of `clone` to this machine approves with it what its main branch opens.
-pub fn add(store: &Store, clone: &Path, yes: Yes) -> Added {
+pub fn add(store: &Store, clone: &Path, confirm: Confirm) -> Added {
     let proposal = match propose(&store.root, clone) {
         Ok(proposal) => proposal,
         Err(why) => return Added::Waits(why),
@@ -708,7 +734,7 @@ pub fn add(store: &Store, clone: &Path, yes: Yes) -> Added {
     if proposal.waits() == Waits::No {
         return Added::Approved;
     }
-    match answered(&proposal, crate::agent::strict_caller().is_agent(), yes) {
+    match answered(&proposal, crate::agent::strict_caller().is_agent(), confirm) {
         Answered::Yes => accept_here(store, &proposal).map_or_else(Added::Waits, |()| Added::Approved),
         Answered::No => Added::Refused,
         Answered::Nobody => Added::Waits(format!("a person approves it (azci config approve)\n{}", proposal.sheet())),
@@ -765,7 +791,7 @@ enum Offered {
     Nobody,
 }
 
-fn offered(is_person: bool, ask: &mut dyn FnMut(&str) -> Option<bool>) -> Offered {
+fn offered(is_person: bool, ask: Confirm) -> Offered {
     if !is_person {
         return Offered::Nobody;
     }
@@ -812,31 +838,21 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if let ["generate", rest @ ..] = &words[..] {
         return crate::azci_generate::command(&crate::runner::checkout_root()?, rest, &mut crate::secrets::ask_on_the_terminal);
     }
-    if !matches!(words[..], [] | ["show"] | ["--secrets"] | ["show", "--secrets"] | ["check"] | ["forget"] | ["approve"] | ["approve", "--yes"] | ["approve", "--yes", "--at", _]) {
+    if !matches!(words[..], [] | ["show"] | ["--secrets"] | ["show", "--secrets"] | ["check"] | ["forget"] | ["approve"]) {
         return Err(USAGE.to_string());
     }
     let root = crate::runner::checkout_root()?;
     match words[..] {
-        ["forget"] => forget(store, &root, &mut crate::secrets::ask_on_the_terminal),
-        ["approve", ref rest @ ..] => {
+        ["forget"] => forget_here(store, &root),
+        ["approve"] => {
             let proposal = propose(&store.root, &root)?;
-            // AzWorkspace says with the commit what it has shown
-            if let ["--yes", "--at", at] = rest {
-                if *at != proposal.commit() && *at != proposal.mark() {
-                    return Err(format!("{} or its approval changed meanwhile: look at the new lines and approve them", proposal.main));
-                }
-            }
             match proposal.waits() {
                 Waits::No => crate::say(&format!("every line is approved: {}", proposal.repository)),
-                Waits::New | Waits::More => {
-                    let mut ask = crate::secrets::ask_on_the_terminal;
-                    let yes = if rest.is_empty() { Yes::Asked(&mut ask) } else { Yes::Said };
-                    match answered(&proposal, crate::agent::strict_caller().is_agent(), yes) {
-                        Answered::Yes => accept_here(store, &proposal)?,
-                        Answered::No => return Err("the approval stays as it was".to_string()),
-                        Answered::Nobody => return Err(format!("a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
-                    }
-                }
+                Waits::New | Waits::More => match answered(&proposal, crate::agent::strict_caller().is_agent(), &mut crate::secrets::ask_on_the_terminal) {
+                    Answered::Yes => accept_here(store, &proposal)?,
+                    Answered::No => return Err("the approval stays as it was".to_string()),
+                    Answered::Nobody => return Err(format!("a person approves this at a terminal (azci config approve)\n{}", proposal.sheet())),
+                },
             }
             Ok(0)
         }
@@ -858,12 +874,22 @@ fn switched_line(switch: Switch) -> String {
     format!("the results beside the commits are {} (switched in AzWorkspace)", switch.word())
 }
 
-/// Takes the approval of the repository away, and what was switched for it here.
 #[cfg(feature = "mesh")]
-fn forget(store: &Store, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bool>) -> Result<u8, String> {
+fn forget_here(store: &Store, root: &Path) -> Result<u8, String> {
+    forget(store, root, crate::agent::strict_caller().is_agent(), &recorded, &crate::mesh::net::util::Home::open, &mut crate::secrets::ask_on_the_terminal)
+}
+
+#[cfg(not(feature = "mesh"))]
+fn forget_here(_: &Store, _: &Path) -> Result<u8, String> {
+    Err(Shut::NoKeys.to_string())
+}
+
+/// Takes the approval of the repository away, and what was switched for it here. Its native jobs end with it.
+#[cfg(feature = "mesh")]
+fn forget(store: &Store, root: &Path, agent: bool, find: Find, home: &dyn Fn() -> Result<crate::mesh::net::util::Home, String>, confirm: Confirm) -> Result<u8, String> {
     let switches = Switches::of(&store.root, root)?;
     let repository = &switches.repository;
-    let found = records::find(repository);
+    let found = find(repository);
     let list: Vec<String> = match &found {
         Ok(approval) => approval.iter().flat_map(|approval| std::iter::once(format!("the main branch {}", approval.main)).chain(approval.asks.iter().map(Ask::to_string))).chain(switches.commit_status.map(switched_line)).collect(),
         // a record that cannot be read any more holds nothing that could be shown
@@ -873,7 +899,7 @@ fn forget(store: &Store, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bo
         crate::say(&format!("{repository} waits for its first approval"));
         return Ok(0);
     }
-    if crate::agent::strict_caller().is_agent() {
+    if agent {
         return Err("a person takes the approval back at a terminal (azci config forget)".to_string());
     }
     let lines: Vec<String> = list.iter().map(|line| format!("  {line}")).collect();
@@ -882,7 +908,7 @@ fn forget(store: &Store, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bo
         Some(false) => return Err("the approval stays as it was".to_string()),
         None => return Err("a person takes the approval back at a terminal (azci config forget)".to_string()),
     }
-    let home = crate::mesh::net::util::Home::open()?;
+    let home = home()?;
     match found {
         Ok(Some(was)) => match records::keep(store, &home, repository, Some(&was), None)? {
             records::Kept::Here => {}
@@ -899,11 +925,6 @@ fn forget(store: &Store, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bo
     }
     crate::say(&format!("forgotten: {repository}"));
     Ok(0)
-}
-
-#[cfg(not(feature = "mesh"))]
-fn forget(_: &Store, _: &Path, _: &mut dyn FnMut(&str) -> Option<bool>) -> Result<u8, String> {
-    Err(Shut::NoKeys.to_string())
 }
 
 #[cfg(all(test, unix))]

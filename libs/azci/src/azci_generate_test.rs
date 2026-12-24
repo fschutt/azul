@@ -72,7 +72,36 @@ fn a_secret_goes_where_the_command_that_reads_it_goes() {
     let text = found.json();
     let file = azci_json::read(&text).unwrap();
     assert_eq!(found.lacking(&file), Vec::<String>::new(), "{text}");
-    assert!(text.contains("\"in_job\": [\"PASS\"]") && text.contains("\"ODD\": []") && text.contains("\"comments\": \"local\""), "{text}");
+    assert!(text.contains("\"in_job\": [\n      \"PASS\"\n    ]") && text.contains("\"ODD\": []") && text.contains("\"comments\": \"local\""), "{text}");
+}
+
+#[test]
+fn the_file_has_one_entry_a_line_and_the_line_native_for_the_jobs_that_need_it() {
+    let jobs = concat!(
+        "on: push\njobs:\n",
+        "  window:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get update && sudo apt-get install -y xvfb curl\n",
+        "  tests:\n    runs-on: ubuntu-latest\n    env: { AZCI_PLACE: tests }\n    steps:\n      - run: npm ci\n",
+        // a service has no native run, and a compiler is in the store of the tools
+        "  served:\n    runs-on: ubuntu-latest\n    services: { db: { image: 'postgres:16' } }\n    env: { AZCI_PLACE: served }\n    steps:\n      - run: sort a\n",
+        "  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get install -y clang\n",
+    );
+    let root = repository("native", &[(".github/workflows/build.yml", jobs)]);
+    let found = read(&root).unwrap();
+    assert_eq!(found.native.iter().map(NeedsNative::told).collect::<Vec<_>>(), ["tests in build.yml names its place (AZCI_PLACE)", "window in build.yml installs xvfb"]);
+    assert!(found.sheet().contains("on the machine itself:\n  tests in build.yml"), "{}", found.sheet());
+    let text = found.json();
+    let file = azci_json::read(&text).unwrap();
+    assert!(file.asks.contains(&Ask::Native(crate::own_limits::Limits::small())) && found.lacking(&file).is_empty(), "{text}");
+    let mut hosts: Vec<String> = found.hosts.keys().map(|host| format!("      {}", json!(host))).collect();
+    hosts.sort();
+    let native = "  \"native\": {\n    \"cpus\": 2,\n    \"disk\": 10,\n    \"memory\": 4,\n    \"minutes\": 60\n  }";
+    assert_eq!(text, format!("{{\n  \"$schema\": \"https://azul.rs/schemas/azci-1.json\",\n  \"version\": 1,\n  \"network\": {{\n    \"allow\": [\n{}\n    ]\n  }},\n{native}\n}}\n", hosts.join(",\n")));
+    // a file without the line lacks it for the job that names its place
+    let without = azci_json::read(&json!({"version": 1, "network": {"allow": found.hosts.keys().collect::<Vec<_>>()}}).to_string()).unwrap();
+    assert_eq!(found.lacking(&without), ["native is missing: tests in build.yml names its place (AZCI_PLACE)"]);
+    // no job that needs it, no line
+    let plain = repository("no-native", &[(".github/workflows/build.yml", &flow("      - run: npm ci\n"))]);
+    assert!(!read(&plain).unwrap().json().contains("native"));
 }
 
 #[test]
@@ -117,7 +146,7 @@ fn the_file_is_written_after_a_yes_and_never_over_another() {
     assert_eq!(command(&root, &[], &mut |text| { asked = text.to_string(); Some(true) }).unwrap(), 0);
     assert!(asked.contains("proxy.golang.org: go build ./... in build.yml:6"), "{asked}");
     let written = fs::read_to_string(root.join("azci.json")).unwrap();
-    assert!(written.contains("\"allow\": [\"proxy.golang.org\", \"sum.golang.org\"]"), "{written}");
+    assert!(written.contains("    \"allow\": [\n      \"proxy.golang.org\",\n      \"sum.golang.org\"\n    ]"), "{written}");
     assert_eq!(command(&root, &["--yes"], &mut |_| None).unwrap(), 0);
     assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), written);
 }

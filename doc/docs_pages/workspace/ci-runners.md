@@ -27,7 +27,7 @@ Save signs the change and sends it to the machines. One that does not answer tak
 
 Rename or Remove a secret name on the sub-page Secrets. The secret itself stays in its store. On the sub-page Stores, New secret keeps a value, Show asks for Touch ID or the password of the computer and shows it, Edit replaces it, New value makes a random one, and Delete removes it. [Secrets](/ci/docs/secrets) explains how a job gets one.
 
-Open a repository under CI jobs to run its workflows. The first time, and when a commit on its main branch opens more than before, a card shows the new hosts, the secrets with the places they go to, and the size of a job, with the commit and who made it. Allow signs the approval for every machine of the network. Until then the lines of before go on. See [azci.json](/ci/docs/azci-json).
+Open a repository under CI jobs to run its workflows. The first time, and when a commit on its main branch opens more than before, a card shows the new hosts, the secrets with the places they go to, and what its jobs may take of the computer itself, with the commit and who made it. Allow signs the approval for every machine of the network. In a terminal, `azci config approve` asks the same. Until then the lines of before go on. See [azci.json](/ci/docs/azci-json).
 
 The sub-page Runs lists the runs `azci` started from this computer, here or on a runner. Open a run to see its jobs, the steps of a job and the log. Stop ends a run that goes.
 

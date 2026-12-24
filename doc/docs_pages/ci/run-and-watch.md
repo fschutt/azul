@@ -82,7 +82,7 @@ Pull requests of the repository owner and of your own account run. `--accept ali
 
 ## Results on GitHub, GitLab and Forgejo
 
-The service can tell the server of the repository about each run. Ask for it with a line in [azci.json](/ci/docs/azci-json) on the main branch, and approve it with `azci config approve`:
+The service can tell the server of the repository about each run. Ask for it with a line in [azci.json](/ci/docs/azci-json) on the main branch, and approve it at a terminal with `azci config approve`:
 
 ```json
 { "version": 1, "commit_status": true }

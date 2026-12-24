@@ -97,7 +97,7 @@ impl fmt::Display for Stands {
             Stands::Named(name) => write!(f, "the commit is on {name}"),
             Stands::Side(names) => write!(f, "the commit is not on {}", names.join(" or ")),
             Stands::Pull => write!(f, "it is a pull request"),
-            Stands::Files => write!(f, "the files are not those of a commit"),
+            Stands::Files => write!(f, "the files are not those of a commit (--ref HEAD runs the commit itself)"),
             Stands::Shut(why) => write!(f, "{why}"),
             Stands::NotKnown(why) => write!(f, "{why}"),
         }
@@ -509,6 +509,16 @@ impl Branches {
 
     /// Whether the files of `folder`, all of them, are those of the commit. Every one is read. A submodule has no files there.
     pub fn has_files_of(&self, address: Option<&str>, folder: &Path, commit: &str) -> Result<bool, String> {
+        self.compare(address, folder, commit, Others::Count)
+    }
+
+    /// Whether `folder` has every file of the commit as the commit has it; what else lies there is not asked. Every one is read: the index of the folder
+    /// can say that a file is unchanged when it is another one (`git update-index --assume-unchanged`).
+    pub fn keeps_files_of(&self, folder: &Path, commit: &str) -> Result<bool, String> {
+        self.compare(None, folder, commit, Others::Overlook)
+    }
+
+    fn compare(&self, address: Option<&str>, folder: &Path, commit: &str, others: Others) -> Result<bool, String> {
         let links = self.repository.out(&["ls-tree", "-r", "-z", "--full-tree", commit])?;
         let links = links.split(|b| *b == 0).filter_map(|line| std::str::from_utf8(line).ok()?.strip_prefix("120000 blob ")?.split('\t').next().map(str::to_string)).collect();
         self.need(address, &links)?;
@@ -529,8 +539,18 @@ impl Branches {
                 return Ok(false);
             }
         }
-        Ok(git::out(&mut git(&["ls-files", "--others", "-z"]))?.is_empty())
+        match others {
+            Others::Count => Ok(git::out(&mut git(&["ls-files", "--others", "-z"]))?.is_empty()),
+            Others::Overlook => Ok(true),
+        }
     }
+}
+
+/// Whether a file that the commit does not have makes a folder another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Others {
+    Count,
+    Overlook,
 }
 
 /// A folder that goes with this value.

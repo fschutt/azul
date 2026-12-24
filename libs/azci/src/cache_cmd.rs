@@ -311,7 +311,7 @@ fn stats(args: &[String]) -> Result<u8, String> {
     };
     if args.iter().any(|a| a == "--json") {
         let skips: Value = tally.skip_reasons.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>().into();
-        say(&json!({
+        crate::say_json(&json!({
             "dir": config.dir.display().to_string(),
             "release_key": cache_trust::release_key_line(),
             "pool_list": pool_line(&config),
@@ -327,8 +327,7 @@ fn stats(args: &[String]) -> Result<u8, String> {
             "verified_ok": tally.verified_ok, "verified_bad": tally.verified_bad, "bad_keys": tally.bad_keys,
             "skip_reasons": skips,
             "crates": cache_meta::crates_json(&crates),
-        })
-        .to_string());
+        }));
         return Ok(0);
     }
     say(&format!("cache folder {}", config.dir.display()));
@@ -628,7 +627,7 @@ fn suggest_command(args: &[String]) -> Result<u8, String> {
         }
     }
     if json_out {
-        say(&Value::Array(documents).to_string());
+        crate::say_json(&Value::Array(documents));
     }
     Ok(0)
 }

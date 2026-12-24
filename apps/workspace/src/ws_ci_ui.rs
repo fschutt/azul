@@ -312,6 +312,8 @@ fn results(app: &RefAny, results: &Results) -> Option<Dom> {
 
 /// A line of azci.json that opens something, in words.
 fn ask_words(ask: &Ask) -> Words {
+    // free text of the file is quoted: it cannot pass for words of the window
+    let beside = |text: &str, more: &Option<String>| more.as_ref().map_or_else(|| text.to_string(), |more| format!("{text} ({more:?})"));
     match ask {
         Ask::Open => Words::new("azworkspace-ci-ask-open"),
         Ask::Allow { host, classical: false } => Words::new("azworkspace-ci-ask-host").arg("host", host),
@@ -320,7 +322,7 @@ fn ask_words(ask: &Ask) -> Words {
         Ask::Github(Answer::Local) => Words::new("azworkspace-ci-ask-github-here"),
         Ask::Github(Answer::GitHub) => Words::new("azworkspace-ci-ask-github"),
         Ask::MayGo { secret, host } => Words::new("azworkspace-ci-ask-secret-to").arg("name", secret).arg("host", host),
-        Ask::From { secret, store, name } => Words::new("azworkspace-ci-ask-secret-from").arg("name", secret).arg("store", store).arg("other", name),
+        Ask::From { secret, store, name } => Words::new("azworkspace-ci-ask-secret-from").arg("name", secret).arg("store", format!("{store:?}")).arg("other", name),
         Ask::InJob(secret) => Words::new("azworkspace-ci-ask-secret-in-job").arg("name", secret),
         Ask::Deploy(to) => {
             let words = Words::new(match to.how {
@@ -328,7 +330,7 @@ fn ask_words(ask: &Ask) -> Words {
                 How::Ask => "azworkspace-ci-ask-pages-ask",
                 How::Live => "azworkspace-ci-ask-pages-live",
             });
-            words.arg("site", &to.site).arg("name", &to.secret)
+            words.arg("site", beside(&to.site, &to.network)).arg("name", &to.secret)
         }
         Ask::Branch(name) => Words::new("azworkspace-ci-ask-branch").arg("name", name),
         Ask::Native(limits) => Words::new("azworkspace-ci-ask-native")
@@ -337,7 +339,7 @@ fn ask_words(ask: &Ask) -> Words {
             .arg("disk", (limits.disk >> 10).to_string())
             .arg("minutes", limits.minutes.to_string()),
         Ask::CommitStatus => Words::new("azworkspace-ci-ask-results"),
-        Ask::Without { step, .. } => Words::new("azworkspace-ci-ask-without").arg("step", step),
+        Ask::Without { step, job, .. } => Words::new("azworkspace-ci-ask-without").arg("step", beside(&format!("{step:?}"), job)),
     }
 }
 
@@ -376,7 +378,7 @@ fn allow(app: &RefAny, ui: &ws_ci::CiUi) -> Option<Dom> {
     let id = "workspace-ci-allow-button";
     let allow = match ui.allowing {
         Allowing::Going => ws_look::idle_button(app, label, id, act(CiAct::Allow), "azworkspace-ci-allowing-label"),
-        Allowing::Not | Allowing::NotInstalled | Allowing::Failed(_) => ws_look::primary(app, label, id, act(CiAct::Allow)),
+        Allowing::Not | Allowing::Failed(_) => ws_look::primary(app, label, id, act(CiAct::Allow)),
     };
     let mut children = vec![
         heading(&question(proposal)),
@@ -386,7 +388,6 @@ fn allow(app: &RefAny, ui: &ws_ci::CiUi) -> Option<Dom> {
     ];
     children.extend(match &ui.allowing {
         Allowing::Not | Allowing::Going => None,
-        Allowing::NotInstalled => Some(plain(&t("azworkspace-ci-allow-not-installed-label")).with_id("workspace-ci-allow-failed")),
         Allowing::Failed(why) => Some(plain(&t_args("azworkspace-ci-allow-failed", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-allow-failed")),
     });
     Some(card("workspace-ci-allow", children))

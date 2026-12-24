@@ -69,8 +69,8 @@ def back(node):
 def network(node):
     code, out = azci(node, "network --json", 60)
     try:
-        return json.loads(out.strip().splitlines()[-1])
-    except (ValueError, IndexError):
+        return json.JSONDecoder().raw_decode(out[out.index("{"):])[0]
+    except ValueError:
         return {"error": out.strip()[-300:]}
 
 

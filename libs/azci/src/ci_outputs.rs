@@ -494,7 +494,7 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path) -> Result<
         return Err(format!("run {run} has no artifact {name}"));
     }
     if asked.json {
-        crate::say(&json!({"v": 1, "ok": missing.is_empty(), "run": run.to_string(), "files": count, "to": to.name(), "missing": missing}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": missing.is_empty(), "run": run.to_string(), "files": count, "to": to.name(), "missing": missing}));
     } else {
         crate::say(&format!("{count} files of run {run} are in {}", to.name()));
         missing.iter().for_each(|line| eprintln!("AzCI: {}", crate::terminal::plain(line)));

@@ -309,12 +309,12 @@ impl Keeper {
     }
 
     /// The door of a command of the native lane, which has no workflow and no secret.
-    pub fn for_a_command(store: &Store, of: &crate::own_lane::Admitted, job: &crate::job::Job, seconds: u64) -> Result<Keeper, String> {
+    pub fn for_a_command(store: &Store, of: &crate::own_lane::Admitted, job: &crate::job::Job, seconds: u64, find: crate::azci_approve::Find) -> Result<Keeper, String> {
         let mut facts = Facts::of_job(&of.top);
         facts.set("repository", of.repo.clone());
         let (name, text) = (job.code.to_string(), job.spec().command);
         let opening = Opening { store, root: &of.top, clone: &of.common, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
-        let loaded = crate::azci_approve::load_of(&store.root, &of.top, &of.common, None)?;
+        let loaded = crate::azci_approve::load_of(&store.root, &of.top, &of.common, None, find)?;
         Keeper::open(&opening, loaded, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
     }
 

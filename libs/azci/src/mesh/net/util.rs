@@ -41,7 +41,7 @@ pub struct Home {
     moves: bool,
     /// A new key goes into the keyring: where the rule says so.
     stores: bool,
-    /// A key that is not there is made: azci, and no other program.
+    /// A key that is not there is made: azci, and the approval in AzWorkspace.
     makes: bool,
 }
 
@@ -98,6 +98,12 @@ impl Home {
     /// and moves none, because the azci of this computer may have no keyring.
     pub fn for_reading(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
         Home { moves: false, makes: false, ..Home::with_keys(dir, crate::keychain::keys_for_another_program(keys)) }
+    }
+
+    /// [`Home::for_reading`] for the button that approves: a computer that has no key yet gets one, in a file for this user alone, where the azci of the
+    /// computer finds it.
+    pub fn for_signing(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
+        Home { makes: true, stores: false, ..Home::for_reading(dir, keys) }
     }
 
     pub(super) fn moves_keys(&self) -> bool {

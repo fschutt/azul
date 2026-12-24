@@ -130,7 +130,7 @@ pub fn discover_text(found: &[Found], nodes: &[Node], json: bool, waited_s: u64)
                 json!({"name": a.name, "address": f.address.to_string(), "ssh": a.ssh_port, "program": a.program, "version": a.version, "node": added(f, nodes)})
             })
             .collect();
-        return serde_json::to_string(&list).unwrap_or_default();
+        return format!("{:#}", Value::Array(list));
     }
     if found.is_empty() {
         let mac = if cfg!(target_os = "macos") { ". A Mac asks once for the permission Local Network for the terminal (System Settings, Privacy & Security)" } else { "" };

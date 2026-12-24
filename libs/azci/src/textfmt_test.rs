@@ -65,6 +65,12 @@ fn the_first_line_of_a_command_marks_the_rest_of_the_command() {
 }
 
 #[test]
+fn a_mark_that_turns_the_text_is_a_space_like_a_control_character() {
+    assert_eq!(one_line("Ann\u{202e}moc.elpmaxe\u{2069} \u{7}", 60), "Ann moc.elpmaxe");
+    assert!(turns('\u{61c}') && !turns('\u{5d0}') && !turns(' '));
+}
+
+#[test]
 fn a_command_that_ends_with_a_line_break_is_shown_whole() {
     assert_eq!(first_line("ls\n", 60), "ls");
     assert_eq!(first_line("ls\n\n  \n", 60), "ls");

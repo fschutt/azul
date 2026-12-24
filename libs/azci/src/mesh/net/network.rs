@@ -274,7 +274,7 @@ pub fn check_selected_in(asked: &str, own: Option<(String, String)>) -> Result<(
 }
 
 fn json_line(value: &Value) {
-    crate::say(&value.to_string());
+    crate::say_json(value);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

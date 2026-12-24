@@ -2,8 +2,42 @@
   "$schema": "https://azul.rs/schemas/azci-1.json",
   "version": 1,
   "network": {
-    "allow": ["archive.ubuntu.com", "azul.rs", "beta.quicklisp.org", "ci.azlin.io", "cpanmin.us", "crates.io", "downloads.dlang.org", "files.pythonhosted.org", "github.com", "index.crates.io", "index.rubygems.org", "objects.githubusercontent.com", "plugins-artifacts.gradle.org", "plugins.gradle.org", "proxy.golang.org", "pypi.org", "registry.npmjs.org", "release-assets.githubusercontent.com", "repo.maven.apache.org", "rubygems.org", "security.ubuntu.com", "services.gradle.org", "static.crates.io", "static.rust-lang.org", "sum.golang.org", "tools.azlin.io", "ziglang.org"],
-    "github": { "comments": "local", "default": "local", "pull_requests": "local", "releases": "local", "runs": "local" }
+    "allow": [
+      "archive.ubuntu.com",
+      "azul.rs",
+      "beta.quicklisp.org",
+      "ci.azlin.io",
+      "cpanmin.us",
+      "crates.io",
+      "downloads.dlang.org",
+      "files.pythonhosted.org",
+      "github.com",
+      "index.crates.io",
+      "index.rubygems.org",
+      "objects.githubusercontent.com",
+      "plugins-artifacts.gradle.org",
+      "plugins.gradle.org",
+      "proxy.golang.org",
+      "pypi.org",
+      "registry.npmjs.org",
+      "release-assets.githubusercontent.com",
+      "repo.maven.apache.org",
+      "rubygems.org",
+      "security.ubuntu.com",
+      "services.gradle.org",
+      "static.crates.io",
+      "static.rust-lang.org",
+      "sum.golang.org",
+      "tools.azlin.io",
+      "ziglang.org"
+    ],
+    "github": {
+      "comments": "local",
+      "default": "local",
+      "pull_requests": "local",
+      "releases": "local",
+      "runs": "local"
+    }
   },
   "secrets": {
     "may_go_to": {
@@ -18,29 +52,50 @@
       "AZLIN_IMPRINT_TOML": [],
       "AZUL_APK_SIGN_KEY": [],
       "AZUL_APT_GPG_KEY": [],
-      "AZUL_GO_PAT": ["github.com"],
+      "AZUL_GO_PAT": [
+        "github.com"
+      ],
       "AZUL_PACMAN_GPG_KEY": [],
       "AZUL_RPM_GPG_KEY": [],
-      "AZUL_TAP_PUSH_TOKEN": ["github.com"],
-      "CARGO_REGISTRY_TOKEN": ["crates.io"],
-      "CHOCO_API_KEY": ["push.chocolatey.org"],
+      "AZUL_TAP_PUSH_TOKEN": [
+        "github.com"
+      ],
+      "CARGO_REGISTRY_TOKEN": [
+        "crates.io"
+      ],
+      "CHOCO_API_KEY": [
+        "push.chocolatey.org"
+      ],
       "CLOUDFLARE_ACCOUNT_ID": [],
       "CLOUDFLARE_API_TOKEN": [],
       "DOCS_LOCK_HASH": [],
       "LUAROCKS_API_KEY": [],
       "MAVEN_GPG_PASSPHRASE": [],
       "MAVEN_GPG_PRIVATE_KEY": [],
-      "NPM_TOKEN": ["registry.npmjs.org"],
-      "NUGET_API_KEY": ["api.nuget.org"],
+      "NPM_TOKEN": [
+        "registry.npmjs.org"
+      ],
+      "NUGET_API_KEY": [
+        "api.nuget.org"
+      ],
       "OSSRH_TOKEN": [],
       "OSSRH_USERNAME": [],
-      "PYPI_API_TOKEN": ["upload.pypi.org"],
-      "RUBYGEMS_API_KEY": ["rubygems.org"],
+      "PYPI_API_TOKEN": [
+        "upload.pypi.org"
+      ],
+      "RUBYGEMS_API_KEY": [
+        "rubygems.org"
+      ],
       "TOOL_STORE_READ_TOKEN": [],
       "TOOL_STORE_READ_URL": [],
       "WASIX_TOOL_STORE_APIKEY": [],
       "WASIX_TOOL_STORE_URL": []
     }
   },
-  "native": { "cpus": 6, "memory": 7, "disk": 14, "minutes": 240 }
+  "native": {
+    "cpus": 6,
+    "memory": 7,
+    "disk": 14,
+    "minutes": 240
+  }
 }

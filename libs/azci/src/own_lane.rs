@@ -1,9 +1,10 @@
-//! The own lane: the jobs of a repository that the person at this machine put on its list run on the machine itself, with its own compilers
-//! and its warm build folders.
+//! The own lane: the jobs of a repository whose line `native` is approved run on the machine itself, with its own compilers and its warm build
+//! folders.
 //!
-//! `azci native allow repo OWNER/NAME` puts the repository there. Then `azci run ci:push --native` runs the jobs of its workflows here, and
-//! `azci run --native -- 'COMMAND'` one command. What is on the list is the repository that the `origin` of the checkout names; a repository
-//! that is not there, a pull request and a job that came from another machine stay in the WASM lane.
+//! The line stands in the azci.json of the main branch, and a person approves it with everything else there (`azci config approve`, or AzWorkspace).
+//! Then `azci run ci:push --native` runs the jobs of its workflows here, and `azci run --native -- 'COMMAND'` one command. The repository is the one that
+//! the `origin` of the checkout names. One without that line, a pull request and a job that came from another machine stay in the WASM lane. When the line
+//! goes from the main branch, or the approval does (`azci config forget`), the lane is shut again.
 //!
 //! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
 //! everything goes that is not a file of the commit, but for the folders that a build tool marks as a cache (`CACHEDIR.TAG`, as cargo does for
@@ -26,6 +27,9 @@ use std::{
 };
 
 use crate::{
+    approval::Shut,
+    azci_approve::{native_lane, recorded, Find, NotNative},
+    azci_json::Rules,
     ci_run::Fate,
     dircache::Listing,
     end::{Cause, Full},
@@ -86,27 +90,34 @@ pub struct Admitted {
     pub common: PathBuf,
 }
 
-/// The checkout that `folder` is in when the person at this machine put its repository on the list, else the line to type.
+/// Says whether the line `native` of a repository, `owner/name` in small letters, is approved ([`native_lane`]).
+type May<'a> = &'a dyn Fn(&str) -> Result<(), NotNative>;
+
+/// The checkout that `folder` is in when the line `native` of its repository is approved, else what is missing. Whether the line counts for the commit
+/// that runs is asked again with the commit ([`in_its_box`]).
 pub fn admitted(root: &Path, folder: &Path) -> Result<Admitted, Refused> {
     admitted_from(root, folder, "origin")
 }
 
 /// [`admitted`] for the repository that the remote `remote` of the checkout names: what a watcher follows is what runs.
 pub fn admitted_from(root: &Path, folder: &Path, remote: &str) -> Result<Admitted, Refused> {
+    admitted_with(root, folder, remote, &|repo| native_lane(repo, &recorded))
+}
+
+fn admitted_with(root: &Path, folder: &Path, remote: &str, may: May) -> Result<Admitted, Refused> {
     if native_linux::current_uid() == 0 {
         return Err(Refused::Root);
     }
     let (top, below) = checkout_with(folder)?;
-    let (list, why) = native_linux::read(root);
-    let listed = |at: &Path| -> Result<String, Refused> {
+    let approved = |at: &Path| -> Result<String, Refused> {
         let url = git::Repository::at(at).and_then(|repository| repository.address(remote)).ok();
         let repo = url.and_then(|url| crate::github::repository(&url)).ok_or_else(|| Refused::NoRepository { remote: remote.to_string() })?.to_ascii_lowercase();
-        if list.repos.contains(&repo) { Ok(repo) } else { Err(Refused::NotListed { repo, note: why.clone() }) }
+        may(&repo).map(|()| repo.clone()).map_err(|why| Refused::NotApproved { repo, why })
     };
-    let repo = listed(&top)?;
-    let (repo, common) = match not_of_a_job(root, &list.repos, &top)? {
+    let repo = approved(&top)?;
+    let (repo, common) = match not_of_a_job(root, may, &top)? {
         Stands::Alone => (repo, common_folder(&top)),
-        Stands::WorktreeOf(outer) => (listed(&outer)?, common_folder(&outer)),
+        Stands::WorktreeOf(outer) => (approved(&outer)?, common_folder(&outer)),
     };
     let common = common.and_then(|common| fs::canonicalize(common).ok()).ok_or_else(|| Refused::NoCheckout(format!("{}: its repository is not known", top.display())))?;
     Ok(Admitted { repo, top, below, common })
@@ -123,7 +134,12 @@ enum Stands {
 /// A repository inside of a checkout where native jobs run can be the work of a job: its address, its settings and its list of objects are then the
 /// words of that job. Only what the outer repository knows runs from there: a submodule of it and a worktree of it. In the folders of azci where jobs write
 /// everything is the work of a job.
-fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<Stands, Refused> {
+fn not_of_a_job(root: &Path, may: May, top: &Path) -> Result<Stands, Refused> {
+    // where azci cannot say whether jobs run in a repository, they may have
+    let has_jobs = |name: String| match may(&name.to_ascii_lowercase()) {
+        Err(NotNative::NoLine | NotNative::Shut(Shut::NoRecord)) => false,
+        Ok(()) | Err(NotNative::Gone | NotNative::Shut(_)) => true,
+    };
     if let Some(store) = fs::canonicalize(root).ok().filter(|store| store.starts_with(top)) {
         return Err(Refused::HoldsStore { top: top.to_path_buf(), store });
     }
@@ -144,7 +160,7 @@ fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<Stands, Ref
             continue;
         }
         let url = repository.address("origin").map_err(|why| not_known(above, why))?;
-        if !crate::github::repository(&url).is_some_and(|name| repos.contains(&name.to_ascii_lowercase())) {
+        if !crate::github::repository(&url).is_some_and(has_jobs) {
             continue;
         }
         if is_worktree(top, above) {
@@ -914,13 +930,14 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> Vec<Stri
     said
 }
 
-/// The line for `azci check` on a machine that has a repository on its list: what this lane may hold on the disk, and what it holds.
+/// The line for `azci check` on a machine where native jobs have run: what this lane may hold on the disk, and what it holds.
 pub fn room_line(root: &Path) -> Option<String> {
-    if native_linux::read(root).0.repos.is_empty() {
+    let there = all_places(&root.join(PLACES));
+    if there.is_empty() {
         return None;
     }
     let (room, size) = (Room::here(root), crate::textfmt::size);
-    let places = all_places(&root.join(PLACES)).iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
+    let places = there.iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
     let cache = bytes_of(&cache_folder(root));
     Some(format!("disk: native jobs may hold {} (AZCI_DISK_MAX_MB, or [disk] max_mb of ci.toml); now checkouts and build folders {} of {}, compile cache {} of {}", size(room.all), size(places), size(room.places), size(cache), size(room.cache)))
 }
@@ -1307,9 +1324,10 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_b
     Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()? })
 }
 
-/// The limits of the line `native` of azci.json for a command, as far as they are approved. It is read before the box of the command is there.
-fn approved(store: &Path, of: &Admitted) -> Result<Option<own_limits::Limits>, String> {
-    Ok(crate::azci_approve::load_of(store, &of.top, &of.common, None)?.rules.limits())
+/// The size of the box, out of the rules of a run: the line `native` as far as it is approved, as the main branch still has it, and as the commit of the run
+/// has it. Without one the lane is shut for this commit, whatever was approved before.
+pub fn in_its_box(repo: &str, rules: &Rules) -> Result<own_limits::Limits, Refused> {
+    rules.limits().ok_or_else(|| Refused::NotApproved { repo: repo.to_string(), why: NotNative::Gone })
 }
 
 /// The branch that origin names as its own, else master or main, whichever is there.
@@ -1324,12 +1342,12 @@ fn of_the_default(clone: &Path, sha: &str) -> bool {
 }
 
 impl Own {
-    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `limits`: what the owner approved for
-    /// the box, as the run has worked it out.
+    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
     #[allow(clippy::too_many_arguments)]
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, limits: Option<own_limits::Limits>) -> Result<Own, String> {
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
         let Admitted { repo, top: checkout, .. } = &let_in;
+        let line = in_its_box(repo, rules)?;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
         let keeps = branch.map_or_else(|| of_the_default(checkout, sha), |branch| branch == default_branch(checkout));
         let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
@@ -1342,7 +1360,7 @@ impl Own {
             if let Some(branch) = branch {
                 place.on_branch(branch, sha)?;
             }
-            let limits = own_limits::Limits::here(limits)?;
+            let limits = own_limits::Limits::here(line)?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
@@ -1404,15 +1422,19 @@ pub fn is_native(job: &Job) -> bool {
 
 /// Runs the command of the job in its folder. How it ended: its status, exit code and signal.
 pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
+    supervise_by(store, job, &recorded)
+}
+
+fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
     let ran = (|| -> Result<BoxEnd, NotStarted> {
         let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
-        // the list is read again: a repository that was taken off it runs nothing more
-        let let_in = admitted(&store.root, &folder)?;
+        // asked again: a repository whose approval was taken back runs no command more
+        let let_in = admitted_with(&store.root, &folder, "origin", &|repo| native_lane(repo, find))?;
         let Admitted { repo, top, below, common } = &let_in;
         let temporary = job.dir.join("tmp");
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
-        let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs())?;
-        let limits = own_limits::Limits::here(approved(&store.root, &let_in)?)?;
+        let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs(), find)?;
+        let limits = own_limits::Limits::here(in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?)?;
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };

@@ -210,6 +210,29 @@ fn the_switch_for_the_results_is_there_for_a_repository_on_a_known_server_only()
     assert_eq!(results_in(&store, &root), at(Switch::On));
 }
 
+#[cfg(all(feature = "mesh", unix))]
+#[test]
+fn the_button_signs_in_this_process_and_an_agent_presses_it_in_vain() {
+    use crate::{agent::strict_from, approval::Holds, azci_approve::{native_lane, NotNative}, mesh::net::{approved::find_in, util::Home}};
+    use azul_storage::key_file::NoKeyring;
+    let root = repository("button", &[]);
+    let store = Store::open_at(root.join("azci")).expect("a store");
+    let node = store.root.join("node");
+    let (name, text) = ("github.com/acme/site", r#"{"version": 1, "native": {}}"#);
+    let shown = Proposal::first(name, Holds::Here, "main", &"a".repeat(40), Some(text)).expect("a proposal");
+    let press = |who: &str| approve_by(&strict_from(&|name| (name == "AZCI_AGENT").then(|| who.to_string())), &store, &Home::for_signing(node.clone(), Arc::new(NoKeyring)), &shown);
+    let kept = || find_in(&Home::at(node.clone()), name).expect("the approvals can be read");
+    assert!(press("on").expect_err("an agent").contains("an agent opened this program"));
+    assert!(kept().is_none() && !node.exists(), "not even a key was made for it");
+    assert_eq!(press("off"), Ok(Approved::Yes { silent: Vec::new() }));
+    // the azci of this computer finds it, with the key that the window made
+    assert_eq!(kept().map(|approval| (approval.commit, approval.asks.len())), Some(("a".repeat(40), 1)));
+    assert_eq!(native_lane("acme/site", &|name| find_in(&Home::at(node.clone()), name)), Ok(()));
+    assert!(matches!(native_lane("acme/other", &|name| find_in(&Home::at(node.clone()), name)), Err(NotNative::Shut(_))));
+    // what was shown is no longer what counts: it is not signed over that
+    assert!(press("off").expect_err("it changed meanwhile").contains("meanwhile"));
+}
+
 #[test]
 fn a_key_that_reads_as_the_job_of_a_called_file_is_refused() {
     let root = repository("key", &[(".github/workflows/ci.yml", "on: push\njobs:\n  \"a / b\":\n    runs-on: ubuntu-latest\n    steps:\n      - run: sort a\n")]);

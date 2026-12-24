@@ -10,7 +10,7 @@ use std::{
 };
 
 use azlin_lookalike::{is_like, Known};
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use serde_yaml::Value as Yaml;
 
 use crate::{
@@ -186,6 +186,25 @@ static ACTION_LOGINS: [(&str, &str, &[&str]); 7] = [
 /// Programs that work with a key themselves: no stand-in helps them.
 static HOLDERS: [&str; 7] = ["gpg", "gpg2", "openssl", "ssh-add", "minisign", "signify", "age"];
 
+/// Why a job needs the machine itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NeedsNative {
+    /// It names its place there (`env: AZCI_PLACE`), which only a native job has.
+    Place { job: String, file: String },
+    /// It installs these packages of Ubuntu, which only a native machine runs or links (`apt-packages.toml`, `native`).
+    Packages { job: String, file: String, packages: BTreeSet<String> },
+}
+
+impl NeedsNative {
+    /// `json`: how a reader of the file names it.
+    fn told(&self) -> String {
+        match self {
+            NeedsNative::Place { job, file } => format!("{job} in {file} names its place ({})", crate::own_lane::PLACE_VARIABLE),
+            NeedsNative::Packages { job, file, packages } => format!("{job} in {file} installs {}", some(packages)),
+        }
+    }
+}
+
 /// Where a secret goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Goes {
@@ -203,6 +222,8 @@ pub struct Found {
     pub hosts: BTreeMap<String, BTreeSet<String>>,
     pub kinds: BTreeMap<String, BTreeSet<String>>,
     pub secrets: BTreeMap<String, Goes>,
+    /// The jobs that need the machine itself.
+    pub native: BTreeSet<NeedsNative>,
     /// Names that only look like a well-known host, a sentence for each.
     pub fakes: BTreeSet<String>,
     /// What the reading does not say.
@@ -657,6 +678,23 @@ impl Reader<'_> {
         self.steps(&crate::fsio::read_text_capped(path, 4 << 20)?, shown)
     }
 
+    /// The jobs of the file that need the machine itself.
+    fn native(&mut self, read: &workflow::Workflow, report: &check::Report, shown: &str) {
+        let table = crate::apt::Table::builtin();
+        let is_native = |package: &str| table.lookup(package).0 == crate::apt::Class::Native;
+        // a job with services or a container has no native run
+        for job in read.jobs.iter().filter(|job| job.platform.os == workflow::Os::Linux && crate::own_lane::unmet(job).is_none()) {
+            let (key, file) = (job.key.clone(), shown.to_string());
+            if job.env.iter().any(|(name, _)| name == crate::own_lane::PLACE_VARIABLE) {
+                self.found.native.insert(NeedsNative::Place { job: key.clone(), file: file.clone() });
+            }
+            let packages: BTreeSet<String> = report.packages.iter().filter(|one| one.cell == job.id && !one.dynamic && is_native(&one.package)).map(|one| one.package.clone()).collect();
+            if !packages.is_empty() {
+                self.found.native.insert(NeedsNative::Packages { job: key, file, packages });
+            }
+        }
+    }
+
     /// Reads the text of a workflow file.
     fn steps(&mut self, text: &str, shown: &str) -> Result<(), String> {
         let options = workflow::Options { root: Some(self.root.to_path_buf()), ..workflow::Options::default() };
@@ -674,6 +712,7 @@ impl Reader<'_> {
                 }
             }
         }
+        self.native(&read, &report, shown);
         let yaml = yaml_read::read(text)?;
         self.found.uses.read(&yaml, false);
         let of_all = holding(field(&yaml, "env"));
@@ -757,26 +796,31 @@ pub fn read_files(root: &Path, files: &[PathBuf], origin: Option<&str>) -> Resul
 }
 
 impl Found {
-    /// The file, as text.
+    /// The file, as text: two spaces for each level, one entry a line, the parts in the order of the pages about it and the names in the one of the alphabet.
     pub fn json(&self) -> String {
-        let mut network = vec![format!("    \"allow\": [{}]", list(self.hosts.keys()))];
+        let mut network = json!({"allow": self.hosts.keys().collect::<Vec<_>>()});
         if !self.kinds.is_empty() {
-            let kinds: Vec<String> = self.kinds.keys().map(|kind| format!("{}: \"local\"", json!(kind))).collect();
-            network.push(format!("    \"github\": {{ {} }}", kinds.join(", ")));
+            network["github"] = self.kinds.keys().map(|kind| (kind.clone(), json!("local"))).collect::<Map<_, _>>().into();
         }
-        let mut parts = vec!["  \"$schema\": \"https://azul.rs/schemas/azci-1.json\"".to_string(), "  \"version\": 1".to_string(), format!("  \"network\": {{\n{}\n  }}", network.join(",\n"))];
-        let mut secrets = Vec::new();
-        let goes: Vec<String> = self.secrets.iter().filter(|(_, goes)| !goes.is_held()).map(|(name, goes)| format!("      {}: [{}]", json!(name), list(goes.hosts.iter()))).collect();
+        let mut parts = vec![("$schema", json!("https://azul.rs/schemas/azci-1.json")), ("version", json!(1)), ("network", network)];
+        let mut secrets = Map::new();
+        let goes: Map<String, Value> = self.secrets.iter().filter(|(_, goes)| !goes.is_held()).map(|(name, goes)| (name.clone(), json!(goes.hosts))).collect();
         if !goes.is_empty() {
-            secrets.push(format!("    \"may_go_to\": {{\n{}\n    }}", goes.join(",\n")));
+            secrets.insert("may_go_to".to_string(), goes.into());
         }
         let held: Vec<&String> = self.secrets.iter().filter(|(_, goes)| goes.is_held()).map(|(name, _)| name).collect();
         if !held.is_empty() {
-            secrets.push(format!("    \"in_job\": [{}]", list(held.into_iter())));
+            secrets.insert("in_job".to_string(), json!(held));
         }
         if !secrets.is_empty() {
-            parts.push(format!("  \"secrets\": {{\n{}\n  }}", secrets.join(",\n")));
+            parts.push(("secrets", secrets.into()));
         }
+        if !self.native.is_empty() {
+            let small = crate::own_limits::Limits::small();
+            parts.push(("native", json!({"cpus": small.cpus, "memory": small.memory >> 10, "disk": small.disk >> 10, "minutes": small.minutes})));
+        }
+        // each part is one level deeper in the file than alone
+        let parts: Vec<String> = parts.into_iter().map(|(name, part)| format!("  {}: {}", json!(name), format!("{part:#}").replace('\n', "\n  "))).collect();
         format!("{{\n{}\n}}\n", parts.join(",\n"))
     }
 
@@ -792,6 +836,10 @@ impl Found {
             })
         };
         out.extend(self.hosts.iter().filter(|(host, _)| !opens(host)).map(|(host, why)| format!("network.allow lacks {}: {}", json!(host), some(why))));
+        // a job with such packages may run elsewhere; one that names its place there runs natively or with cold build folders
+        if !file.asks.iter().any(|ask| matches!(ask, Ask::Native(_))) {
+            out.extend(self.native.iter().filter(|needs| matches!(needs, NeedsNative::Place { .. })).map(|needs| format!("native is missing: {}", needs.told())));
+        }
         for (name, goes) in &self.secrets {
             let held = file.asks.contains(&Ask::InJob(name.clone()));
             let said = held || file.stand_ins.contains(name);
@@ -839,6 +887,7 @@ impl Found {
         part("hosts:", self.hosts.iter().map(|(host, why)| format!("{host}: {}", some(why))).collect());
         let place = |goes: &Goes| if goes.is_held() { "stays in the job, without a network".to_string() } else if goes.hosts.is_empty() { "nowhere".to_string() } else { goes.hosts.iter().cloned().collect::<Vec<_>>().join(", ") };
         part("secrets:", self.secrets.iter().map(|(name, goes)| format!("{name}: {} ({})", place(goes), some(&goes.at))).collect());
+        part("on the machine itself:", self.native.iter().map(NeedsNative::told).collect());
         part("GitHub, answered by azci:", self.kinds.iter().map(|(kind, at)| format!("{kind}: {}", some(at))).collect());
         part("not read:", self.unread.iter().chain(&self.open).cloned().collect());
         part("not written:", self.fakes.iter().cloned().collect());

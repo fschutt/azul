@@ -9,6 +9,9 @@
 # rustup has here. The last line is `VERDICT ok` or `VERDICT red`. Needs git, cargo, rustup, cc, ar and the tool list of tools.azlin.io.
 set -uo pipefail
 AZCI=$(realpath "${1:?usage: native-cache-smoke.sh AZCI WORK [OTHER_TOOLCHAIN]}"); WORK=${2:?}; OTHER=${3:-}
+# the program that signs for a test repository (libs/azci/examples): beside azci, in the folder of the examples of cargo, or where APPROVE says
+APPROVE=${APPROVE:-$(dirname "$AZCI")/approve_test_repository}; [ -x "$APPROVE" ] || APPROVE=$(dirname "$AZCI")/examples/approve_test_repository
+[ -x "$APPROVE" ] || { echo "approve_test_repository is missing: cargo build -p azlin-azci --features mesh --example approve_test_repository"; exit 2; }
 [ ! -e "$WORK" ] || { echo "$WORK is there already"; exit 2; }
 mkdir -p "$WORK/repo" && chmod 700 "$WORK" && WORK=$(realpath "$WORK") || exit 2
 REPO=$WORK/repo; BAD=0; N=0
@@ -91,12 +94,13 @@ jobs:
       - run: cargo test --workspace --no-fail-fast
 Y
 printf 'target/\n' > .gitignore
-cargo generate-lockfile -q; git add -A; git commit -qm base; BASE=$(git rev-parse HEAD)
+echo '{ "version": 1, "native": {} }' > azci.json
+cargo generate-lockfile -q; git add -A; git commit -qm base; BASE=$(git rev-parse HEAD); git update-ref refs/remotes/origin/master "$BASE"
 
 # one run of HEAD in the home $1: EXIT, and the line about rustc in LINE
 run() {
   mkdir -p "$1" && chmod 700 "$1"
-  AZCI_HOME=$1 "$AZCI" native allow repo alice/shop --yes > /dev/null || { echo "allow failed"; exit 2; }
+  AZCI_HOME=$1 "$APPROVE" > /dev/null || { echo "the approval failed"; exit 2; }
   AZCI_HOME=$1 "$AZCI" run .github/workflows/push.yml --native --ref HEAD --json > "$1/run.json" 2> "$1/run.err"; EXIT=$?
   local job; job=$(sed -n 's/.*"job": "\([a-z0-9-]*\)".*/\1/p' "$1/run.json" | head -1)
   LINE=$([ -n "$job" ] && grep -h '^== rustc: ' "$1/jobs/$job/log" | tail -1); LINE=${LINE#== rustc: }

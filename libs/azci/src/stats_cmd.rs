@@ -151,7 +151,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
     let found = jobs(store, &options.which, options.days, clock::now_s())?;
     if options.json {
-        say(&found.to_json().to_string());
+        crate::say_json(&found.to_json());
     } else if options.csv {
         // `say` ends the lines itself.
         say(found.csv().replace("\r\n", "\n").trim_end());

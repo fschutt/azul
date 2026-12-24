@@ -2949,7 +2949,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), loaded.rules.limits())?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules)?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
@@ -3062,7 +3062,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
-        fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        fs::write(file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
     }
     if as_json {
         crate::say(&serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?);

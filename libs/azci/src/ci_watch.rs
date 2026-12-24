@@ -39,6 +39,7 @@ use crate::{
     forge_status::{self, Around, Book, Open, Story},
     git::Repository,
     job::{Code, Store},
+    own_end::Refused,
     service::{self, Manager, Unit},
     textfmt::id8,
 };
@@ -1465,11 +1466,17 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         return once(store, &arguments, &repo, &exe);
     }
     if !arguments.remove {
-        may_run(store, &arguments, &repo)?;
-        match crate::azci_approve::add(store, &repo, crate::azci_approve::Yes::Asked(&mut crate::secrets::ask_on_the_terminal)) {
+        takes_jobs()?;
+        match crate::azci_approve::add(store, &repo, &mut crate::secrets::ask_on_the_terminal) {
             Added::Approved => {}
             Added::Refused => return Err("nothing was installed".to_string()),
             Added::Waits(why) => eprintln!("AzCI: not approved: {why}"),
+        }
+        match may_run(store, &arguments, &repo) {
+            Ok(()) => {}
+            // the service asks at every look: it begins by itself once a person has approved the line
+            Err(NotNow::Refused(why @ Refused::NotApproved { .. })) => eprintln!("AzCI: the service starts no run until then: {why}"),
+            Err(why) => return Err(why.into()),
         }
         if arguments.comment && !crate::azci_approve::load(&store.root, &repo, None)?.commit_status.is_on() {
             return Err("--comment goes with the results beside the commits, and nobody asked for those: \"commit_status\": true in azci.json and azci config approve, or the switch in AzWorkspace (CI jobs)".to_string());
@@ -1631,14 +1638,36 @@ fn begin(store: &Store, arguments: &Arguments, repo: &Path) -> (RealGit, Option<
     }
 }
 
-/// With `--native` the repository that is followed has to be on the list of this machine: its commits are what runs here, not those of origin.
-/// The settings of this machine are asked too, before a commit is fetched: a machine that takes no job looks for none.
-fn may_run(store: &Store, arguments: &Arguments, repo: &Path) -> Result<(), String> {
-    if let Some(applied) = crate::rights::here()? {
-        applied.takes(&crate::rights::Kinds::default(), crate::rights::Origin::Here, crate::rights::Size::here())?;
+/// Why a watcher starts no run now.
+#[derive(Debug)]
+enum NotNow {
+    /// The settings of this machine.
+    Settings(String),
+    Refused(Refused),
+}
+
+impl From<NotNow> for String {
+    fn from(why: NotNow) -> String {
+        match why {
+            NotNow::Settings(why) => why,
+            NotNow::Refused(why) => why.into(),
+        }
     }
+}
+
+/// The settings of this machine are asked before a commit is fetched: a machine that takes no job looks for none.
+fn takes_jobs() -> Result<(), String> {
+    match crate::rights::here()? {
+        Some(applied) => applied.takes(&crate::rights::Kinds::default(), crate::rights::Origin::Here, crate::rights::Size::here()).map_err(Into::into),
+        None => Ok(()),
+    }
+}
+
+/// With `--native` the line `native` of the repository that is followed has to be approved: its commits are what runs here, not those of origin.
+fn may_run(store: &Store, arguments: &Arguments, repo: &Path) -> Result<(), NotNow> {
+    takes_jobs().map_err(NotNow::Settings)?;
     if arguments.extra.iter().any(|word| word == "--native") {
-        crate::own_lane::admitted_from(&store.root, repo, &arguments.remote)?;
+        crate::own_lane::admitted_from(&store.root, repo, &arguments.remote).map_err(NotNow::Refused)?;
     }
     Ok(())
 }
@@ -1733,8 +1762,8 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
         state.tells(server.as_ref().and_then(|server| telling(store, arguments.comment, &repo, server, &mut told)));
-        // asked at every look: a repository that was taken off the list starts nothing more
-        match may_run(store, &arguments, &repo).and_then(|()| round(&watch, &mut state, &file)) {
+        // asked at every look: a repository whose approval was taken back starts no run more
+        match may_run(store, &arguments, &repo).map_err(String::from).and_then(|()| round(&watch, &mut state, &file)) {
             Ok(done) => {
                 last_failure.clear();
                 if let Some(why) = done.save_failed {

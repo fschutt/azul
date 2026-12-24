@@ -43,31 +43,11 @@ fn a_native_step_runs_only_files_of_its_folder() {
 }
 
 #[test]
-fn a_repository_goes_on_the_list_only_after_a_yes_to_the_sentence_that_says_what_it_opens() {
-    let mut asked = Vec::new();
-    assert!(allow_repo("alice/shop", true, &mut |text| {
-        asked.push(text.to_string());
-        true
-    })
-    .is_ok());
-    assert_eq!(asked, ["Who can push to alice/shop can run any program on this machine as this user. Allow it? [y/N] "]);
-    assert!(allow_repo("alice/shop", true, &mut |_| false).is_err());
-    let why = allow_repo("alice/shop", false, &mut |_| panic!("nobody is there to ask")).unwrap_err();
-    assert!(why.contains("can run any program") && why.contains("--yes"), "{why}");
-    assert!(is_yes("Y\n") && is_yes(" yes ") && !is_yes("\n") && !is_yes("") && !is_yes("no") && !is_yes("yo"));
-}
-
-#[test]
-fn a_script_allows_and_forbids_a_repository_with_its_words() {
+fn no_command_puts_a_repository_on_a_list_of_this_machine() {
     let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-native-repo-{}", std::process::id())));
     let store = Store { root: root.to_path_buf() };
-    let run = |words: &[&str]| command(&store, &words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());
-    run(&["allow", "repo", "Alice/Shop", "--yes"]).unwrap();
-    run(&["allow", "repo", "alice/shop", "--yes"]).unwrap();
-    assert_eq!(native_linux::read(&store.root).0.repos, ["alice/shop"]);
-    assert!(run(&["allow", "repo", "alice", "--yes"]).is_err());
-    assert!(run(&["allow", "repo", "alice/shop", "--force"]).is_err());
-    assert!(run(&["forbid", "repo", "alice/shop", "--yes"]).is_err());
-    run(&["forbid", "repo", "alice/shop"]).unwrap();
-    assert!(native_linux::read(&store.root).0.repos.is_empty());
+    for words in [&["allow", "repo", "alice/shop"][..], &["allow", "repo", "alice/shop", "--yes"], &["forbid", "repo", "alice/shop"]] {
+        assert!(command(&store, &words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>()).is_err(), "{words:?}");
+    }
+    assert!(!native_linux::list_path(&store.root).exists());
 }

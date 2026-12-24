@@ -46,7 +46,7 @@ fn the_hidden_word_takes_a_port_only_and_a_network_has_one_verb() {
     assert!(why.contains("azci network create NAME") && why.contains("not `network wat`"), "{why}");
     let why = command(&store, "network", &words("create a b")).unwrap_err();
     assert!(why.contains("usage: azci network create"), "{why}");
-    // asked for JSON, a refusal is one line of JSON and exit code 1
+    // asked for JSON, a refusal is JSON too, with exit code 1
     assert_eq!(command(&store, "network", &words("create a b --json")), Ok(1));
 }
 

@@ -16,7 +16,7 @@ use crate::{
 
 /// What a command that was asked for JSON says when it fails.
 fn failure(why: &str) -> Result<u8, String> {
-    crate::say(&json!({"v": 1, "ok": false, "error": why}).to_string());
+    crate::say_json(&json!({"v": 1, "ok": false, "error": why}));
     Ok(1)
 }
 
@@ -56,7 +56,7 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
             Ok(lines) => (Some(lines.clone()), None),
             Err(why) => (None, Some(why.clone())),
         };
-        crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": lines, "join_error": why}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": true, "kind": "ssh", "name": node.name, "login": node.login, "port": node.port, "next": next, "joined": lines, "join_error": why}));
     } else {
         match &joined {
             Ok(lines) => lines.iter().for_each(|line| crate::say(&format!("{}: {line}", node.name))),
@@ -194,7 +194,7 @@ fn list(store: &Store, args: &[String]) -> Result<u8, String> {
         #[cfg(not(feature = "mesh"))]
         let (machines, header): (Vec<Value>, Option<Value>) = (ssh, None);
         // version 1: {"v":1,"machines":[...],"mesh":{founder,epoch,owner_fingerprint}|null,"mesh_error":string|null}
-        crate::say(&json!({"v": 1, "machines": machines, "mesh": header, "mesh_error": mesh_error}).to_string());
+        crate::say_json(&json!({"v": 1, "machines": machines, "mesh": header, "mesh_error": mesh_error}));
         return Ok(0);
     }
 
@@ -276,7 +276,7 @@ pub fn forget_ssh_quiet(store: &Store, name: &str) -> Result<(), String> {
 fn forget_ssh(store: &Store, name: &str, json_out: bool) -> Result<u8, String> {
     forget_ssh_quiet(store, name)?;
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "kind": "ssh", "removed": name}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": true, "kind": "ssh", "removed": name}));
     } else {
         crate::say(&format!("removed {name:?} from this machine's list; AzCI stays on it (~/.local/bin/azci there)"));
     }

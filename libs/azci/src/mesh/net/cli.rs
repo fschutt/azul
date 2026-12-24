@@ -92,7 +92,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     match result {
         // a command that was asked for JSON answers an error in JSON too: one line, exit code 1
         Err(why) if json_out => {
-            crate::say(&json!({"v": 1, "ok": false, "error": why}).to_string());
+            crate::say_json(&json!({"v": 1, "ok": false, "error": why}));
             Ok(1)
         }
         other => other,
@@ -348,7 +348,7 @@ fn requests_command(rest: &[String]) -> Result<u8, String> {
     let open = open_requests(&home);
     if json_out {
         // the shape AzWorkspace reads: version 1; every field is text except `founder`, `asked` and `expires`
-        crate::say(&serde_json::to_string(&json!({"v": 1, "requests": open})).map_err(s)?);
+        crate::say_json(&json!({"v": 1, "requests": open}));
         return Ok(0);
     }
     if open.is_empty() {
@@ -437,7 +437,7 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
         None => (false, answer),
     };
     if json_out {
-        crate::say(&serde_json::to_string(&json!({"v": 1, "ok": ok, "decision": verb, "request": handle, "message": message})).map_err(s)?);
+        crate::say_json(&json!({"v": 1, "ok": ok, "decision": verb, "request": handle, "message": message}));
         return Ok(if ok { 0 } else { 1 });
     }
     if ok {
@@ -660,7 +660,7 @@ fn ls_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     };
     if json_out {
         // version 1: {"v":1,"mesh":{...},"machines":[...]}; a machine that did not answer has "online":false and "why"
-        crate::say(&json!({"v": 1, "mesh": view_header(&view), "machines": view.machines}).to_string());
+        crate::say_json(&json!({"v": 1, "mesh": view_header(&view), "machines": view.machines}));
         return Ok(0);
     }
     print_view(&view);
@@ -683,7 +683,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             settings::set(store, "disk", "max_mb", &mb.to_string())?;
             if json_out {
-                crate::say(&json!({"v": 1, "ok": true, "key": "disk-max", "mb": mb, "changed_by": note, "file": settings::file(store).display().to_string()}).to_string());
+                crate::say_json(&json!({"v": 1, "ok": true, "key": "disk-max", "mb": mb, "changed_by": note, "file": settings::file(store).display().to_string()}));
             } else {
                 crate::say(&format!("disk maximum: {mb} MiB (written to {}; the variable AZCI_CACHE_MAX_MB, when set, still wins)", settings::file(store).display()));
             }
@@ -700,7 +700,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
                 return Err("a relay is an https:// address, or `off`".to_string());
             };
             if json_out {
-                crate::say(&json!({"v": 1, "ok": true, "key": "relay", "relay": shown}).to_string());
+                crate::say_json(&json!({"v": 1, "ok": true, "key": "relay", "relay": shown}));
             } else {
                 match &shown {
                     Some(value) => crate::say(&format!("relay: {value} (every member must name it)")),
@@ -714,7 +714,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             settings::set(store, "mesh", "port", &port.to_string())?;
             let restarted = listener::restart_if_installed(store, Some(mode));
             if json_out {
-                crate::say(&json!({"v": 1, "ok": true, "key": "port", "port": port, "restarted": restarted, "file": settings::file(store).display().to_string()}).to_string());
+                crate::say_json(&json!({"v": 1, "ok": true, "key": "port", "port": port, "restarted": restarted, "file": settings::file(store).display().to_string()}));
             } else {
                 crate::say(&format!("listener port: UDP {port} (written to {})", settings::file(store).display()));
                 crate::say(&restarted.unwrap_or_else(|| "the listener uses it when it starts: `azci join NAME` installs it".to_string()));
@@ -738,7 +738,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             let state = custody::state(&home);
             if json_out {
                 let shown = state.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence}));
-                crate::say(&json!({"v": 1, "ok": true, "key": "keys", "value": place.name(), "keys": shown, "file": settings::file(store).display().to_string()}).to_string());
+                crate::say_json(&json!({"v": 1, "ok": true, "key": "keys", "value": place.name(), "keys": shown, "file": settings::file(store).display().to_string()}));
             } else {
                 crate::say(&format!("keys: {} (written to {})", place.name(), settings::file(store).display()));
                 if let Some((_, sentence)) = &state {
@@ -753,7 +753,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             settings::set(store, "tools", "compiled_modules", &format!("\"{value}\""))?;
             if json_out {
-                crate::say(&json!({"v": 1, "ok": true, "key": "compiled-modules", "value": value, "file": settings::file(store).display().to_string()}).to_string());
+                crate::say_json(&json!({"v": 1, "ok": true, "key": "compiled-modules", "value": value, "file": settings::file(store).display().to_string()}));
             } else {
                 crate::say(&format!("compiled modules: {value} (written to {})", settings::file(store).display()));
             }
@@ -835,7 +835,7 @@ fn set_plain(store: &Store, json_out: bool, key: &str, (table, name): (&str, &st
     settings::set(store, table, name, written)?;
     let file = settings::file(store).display().to_string();
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "key": key, "value": shown, "file": file}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": true, "key": key, "value": shown, "file": file}));
     } else {
         crate::say(&format!("{key}: {} (written to {file})", written.replace('"', "")));
     }
@@ -885,7 +885,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             let owner_fingerprint = pair::owner_fingerprint(&view.owner);
             json!({"founder": founder, "role": role, "members": view.members.len(), "epoch": view.serial, "owner_fingerprint": owner_fingerprint})
         });
-        crate::say(&json!({
+        crate::say_json(&json!({
             "v": 1, "folder": home.dir.display().to_string(), "id": id, "dial": dial, "mesh": mesh,
             "settings": view.is_some().then(|| super::rights::status_json(&home)),
             "keys": custody.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
@@ -894,7 +894,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port, "lets_nobody_in": l.lets_in.trouble()})),
             "firewall": listener::firewall_json(store),
             "storage": storage, "logs": logs,
-        }).to_string());
+        }));
         return Ok(0);
     }
     crate::say(&format!("folder of the mesh:  {}", home.dir.display()));
@@ -974,7 +974,7 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
         let prev = release::rollback(&exe)?;
         if json_out {
-            crate::say(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}).to_string());
+            crate::say_json(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}));
         } else {
             crate::say(&format!("went back: {} is the file that was {}; the one that ran is {} now", exe.display(), prev.display(), prev.display()));
         }
@@ -989,7 +989,7 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let states = release::states(&view.machines);
     if json_out {
         // version 1: {"v":1,"mesh":{...},"machines":[{name,azci,target,latest,state,why,this_machine}]}
-        crate::say(&json!({"v": 1, "mesh": view_header(&view), "machines": states}).to_string());
+        crate::say_json(&json!({"v": 1, "mesh": view_header(&view), "machines": states}));
         return Ok(0);
     }
     let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
@@ -1020,7 +1020,7 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
     };
     let (_, published) = release::publish(&home, &owner, &file, &version, &target)?;
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "published": {"version": published.version, "target": published.target, "id": published.id, "size": published.size}}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": true, "published": {"version": published.version, "target": published.target, "id": published.id, "size": published.size}}));
     } else {
         crate::say(&format!(
             "published azci {} for {} ({} bytes, {}). A member gets it from any member that holds it, with `azci update --apply`.",
@@ -1119,7 +1119,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     }
     let Some((found, envelope, from, prev)) = got else {
         if json_out {
-            crate::say(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}).to_string());
+            crate::say_json(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}));
         } else {
             crate::say(&format!("azci {current} ({mine}) is the newest that a member of the mesh holds for this machine"));
         }
@@ -1132,7 +1132,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
     let restarted = if crate::update::running_here(store) == 0 { listener::restart_after_update(store, &exe) } else { None };
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}));
     } else {
         crate::say(&format!("updated azci {current} -> {} (from {from}): {}", found.version, exe.display()));
         crate::say(&format!("the old file is {}; `azci update --rollback` puts it back.", prev.display()));

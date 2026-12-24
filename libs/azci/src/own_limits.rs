@@ -73,13 +73,13 @@ impl Limits {
         self
     }
 
-    /// The limits of a job on this machine: the small ones, or those of an approved line, within what the machine gives.
-    pub fn here(line: Option<Limits>) -> Result<Limits, String> {
+    /// The limits of a job on this machine: those of the approved line, at least the small ones, within what the machine gives.
+    pub fn here(line: Limits) -> Result<Limits, String> {
         let set = |name: &str| std::env::var(name).unwrap_or_default();
         let memory = memory_mb().ok_or("the memory of this machine is not known, so a native job gets no limit and does not start")?;
         let most = Limits::most(std::thread::available_parallelism().map_or(1, |n| n.get() as u64), memory).with(&set("AZCI_NATIVE_MOST")).map_err(|why| format!("AZCI_NATIVE_MOST: {why}"))?;
         let small = Limits::small().with(&set("AZCI_NATIVE_LIMITS")).map_err(|why| format!("AZCI_NATIVE_LIMITS: {why}"))?;
-        Ok(line.map_or(small, |line| line.at_least(small)).within(most))
+        Ok(line.at_least(small).within(most))
     }
 
     fn at_least(mut self, mut small: Limits) -> Limits {

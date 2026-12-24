@@ -604,12 +604,12 @@ fn a_comma_in_the_folder_of_the_store_is_refused_before_a_guest_starts() {
 
 #[cfg(unix)]
 #[test]
-fn the_report_is_one_json_line_with_what_was_measured() {
+fn the_report_is_a_json_document_with_what_was_measured() {
     let root = work("json");
     let path = stand_in::program(&root, BOOTS);
     let report = stand_in::run(&root, &path, &stand_in::fake(&root, true), false, Duration::from_secs(10));
     let text = report.json();
-    assert!(!text.contains('\n'), "{text}");
+    assert!(text.starts_with("{\n  \"") && text.ends_with("\n}"), "{text}");
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["measured"], true);
     assert_eq!((value["device"].clone(), value["opens"].clone(), value["usable"].clone()), (json!(true), json!(true), json!(true)));

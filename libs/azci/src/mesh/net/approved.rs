@@ -132,7 +132,7 @@ fn sign_own(home: &Home, mut own: Own, seen: u64) -> Result<(), String> {
     }
     let signature = keys::sign(&me, DOMAIN_APPROVALS, &body)?;
     write_private(&home.approvals_floor_file(), own.epoch.to_string())?;
-    write_private(&home.approvals_file(), json!({"v": 1, "body": hex(&body), "sig": hex(&signature)}).to_string())
+    write_private(&home.approvals_file(), format!("{:#}\n", json!({"v": 1, "body": hex(&body), "sig": hex(&signature)})))
 }
 
 /// Where a change was kept.

@@ -542,7 +542,7 @@ impl Report {
             Boot::Booted { .. } => String::new(),
             Boot::NotRun(why) | Boot::Failed(why) => why.clone(),
         };
-        json!({
+        let report = json!({
             "measured": true,
             "device": p.device,
             "opens": p.opens,
@@ -555,8 +555,8 @@ impl Report {
             "boot": {"state": self.boot.state(), "ms": ms, "why": why},
             "swept": self.swept,
             "kept": self.kept.as_ref().map(|k| k.display().to_string()),
-        })
-        .to_string()
+        });
+        format!("{report:#}")
     }
 }
 

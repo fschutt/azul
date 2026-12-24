@@ -12,11 +12,11 @@ Without the file azci reads the hosts from your workflows at the start of each r
 
 A secret stays outside of the job. The job holds a stand-in of the same shape, and azci puts the value into the login header of a request to a host of `may_go_to`. A request that carries the stand-in to another host is stopped, and the step fails with the name of the secret and of the host.
 
-You approve the file when you add the repository, in AzWorkspace or with `azci native allow repo OWNER/NAME`. The same step shows what the main branch opens: the hosts, the secrets with the places they go to, and the size of a job. A later commit on the main branch that opens less counts at once. A line that opens more waits for Allow in AzWorkspace or for `azci config approve`. Until then the lines of before go on, and the run names the new one. A line that the main branch took out waits again when it comes back.
+You approve the file once, with Allow in AzWorkspace or with `azci config approve` at a terminal. The question shows what the main branch opens: the hosts, the secrets with the places they go to, and what a job may take that runs on the machine itself. A later commit on the main branch that opens less counts at once. A line that opens more waits for Allow in AzWorkspace or for `azci config approve`. Until then the lines of before go on, and the run names the new one. A line that the main branch took out waits again when it comes back.
 
 A line counts for a run when you approved it, when the main branch has it now, and when the commit of the run has it too. So another branch or a pull request opens nothing by its own file. One that has no file while the main branch has one reaches no host. For a pull request, the file of the branch it goes to counts.
 
-The approval is a signed record: the repository, its main branch, the commit, the hash of the file and its lines. The key of the network signs it, and it holds on every machine of the network. A machine in no network signs with its own key. azci works out what counts before the first job starts and reads none of it again. A machine that takes a job from another one holds the files that came against the record itself.
+The approval is a signed record: the repository, its main branch, the commit, the hash of the file and its lines. The key of the network signs it, and it holds on every machine of the network. A machine in no network signs with its own key: approve there once. azci works out what counts before the first job starts and reads none of it again. A machine that takes a job from another one holds the files that came against the record itself.
 
 ### Which commits get secrets
 
@@ -26,7 +26,7 @@ At a terminal you can give a secret to one run by its name, on any branch: `azci
 
 ## Set up
 
-1. Let azci write the file. It reads the workflows, the scripts that they start, `.npmrc` and the lock files, shows each host with the command that needs it, and writes after your yes (`--yes` writes at once):
+1. Let azci write the file. It reads the workflows, the scripts that they start, `.npmrc` and the lock files, shows each host with the command that needs it and each job that needs the machine itself, and writes after your yes (`--yes` writes at once):
 
 ```bash
 azci config generate
@@ -82,13 +82,12 @@ azci run ci:push
 - `secrets.branches`: the branches whose commits get the secrets besides the main one: a name, or how it begins and a `*`.
 - `pages.deploy`: the site, the secret with its [deploy key](/pages/proxy/docs/deploy-keys), and `preview`, `ask` or `live`. After the jobs, azci hands the artifact of `actions/upload-pages-artifact` to `azproxy deploy`, which signs it on your machine. No job gets the key. A commit deploys when it may have the secrets, so a pull request deploys nothing. `ask` and `live` take a commit, in a run by its event (`azci run ci:push`). The folder holds the `azproxy.json` of the site.
 - `network.github`: `local`, where azci answers the calls to GitHub, or `github`, where GitHub does with your token. An object names the kinds: `{ "releases": "local", "comments": "local" }`.
-- `native`: more of the machine for the jobs that run as programs of Linux, `{ "cpus": 6, "memory": 7, "disk": 25, "minutes": 240 }` with memory and disk in GB. A job gets 2 processors, 4 GB, 10 GB and 60 minutes without it.
+- `native`: lets the jobs of the repository run as programs of Linux, see [Native jobs](/ci/docs/native). It says how much one may take, `{ "cpus": 6, "memory": 7, "disk": 25, "minutes": 240 }` with memory and disk in GB. `{}` means 2 processors, 4 GB, 10 GB and 60 minutes.
 - `pass_without`: the steps that a job passes without, `[{ "file": "release.yml", "job": "publish", "step": "Publish to npm" }]`. It counts for a step that only sends something out, by its name; `job` and `file` can be left away. The run says `passed without` with the names, and ends with 0.
 - `commit_status`: `true` writes the result of each run beside its commit, see [Run and watch](/ci/docs/run-and-watch). Nothing is written without it.
 - `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
 - `hooks`: scripts of the repository that run when a job ends: `on_finish`, `on_fail`, `on_cancel`, `on_timeout`, `on_lost`, and `on_check` at each look of azci at a job that runs. One runs once you trust it (`azci hooks trust SCRIPT`).
-- `azci config`: the new lines and the approved ones, and how many secrets stay closed (`azci config show --secrets` names them). Where `azci.json` is missing it offers to generate it. `approve` asks about what the main branch opens now, `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes the approval of the repository back, `schema` prints the schema.
-- `azci config approve --yes --at COMMIT`: approves without a question when the main branch is at this commit. An agent cannot approve.
+- `azci config`: the new lines and the approved ones, and how many secrets stay closed (`azci config show --secrets` names them). Where `azci.json` is missing it offers to generate it. `approve` asks a person at the terminal about what the main branch opens now, `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes the approval of the repository back and ends its native jobs, `schema` prints the schema.
 
 ## Limits
 

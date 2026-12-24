@@ -593,22 +593,29 @@ pub(crate) fn ask_y_or_n(question: &str) -> Option<bool> {
     typed_on_the_terminal(question).map(|answer| matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
+/// The files of the terminal: where a question goes, and where the answer comes from. A pipe in front of azci is neither.
+#[cfg(unix)]
+static TERMINAL: (&str, &str) = ("/dev/tty", "/dev/tty");
+#[cfg(not(unix))]
+static TERMINAL: (&str, &str) = ("CONOUT$", "CONIN$");
+
 fn typed_on_the_terminal(question: &str) -> Option<String> {
+    let open = |name: &str| fs::OpenOptions::new().read(true).write(true).open(name).ok();
+    let (mut out, tty) = (open(TERMINAL.0)?, open(TERMINAL.1)?);
+    // what was typed or pasted before the question was there is no answer to it
     #[cfg(unix)]
     {
-        let tty = fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
-        let mut out = tty.try_clone().ok()?;
-        write!(out, "{question} ").ok()?;
-        out.flush().ok()?;
-        let mut line = String::new();
-        BufReader::new(tty).read_line(&mut line).ok()?;
-        Some(line.trim().to_string())
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor belongs to `tty`, which lives longer than the call
+        if unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) } != 0 {
+            return None;
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = question;
-        None
-    }
+    write!(out, "{} ", crate::terminal::plain(question)).ok()?;
+    out.flush().ok()?;
+    let mut line = String::new();
+    BufReader::new(tty).read_line(&mut line).ok()?;
+    Some(line.trim().to_string())
 }
 
 /// The secrets of a job on `runner`, from the stores in `root` with the keyring that is given.

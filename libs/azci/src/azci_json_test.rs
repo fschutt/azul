@@ -47,9 +47,9 @@ fn the_whole_file_is_read_and_each_line_that_opens_something_is_one_a_person_can
             "reach registry.npmjs.org",
             "send githubstorage.com to https://worker.example.com/gh",
             "send the secret NPM_TOKEN to registry.npmjs.org",
-            "take the secret NPM_TOKEN from the store team, where it is CI_NPM",
+            "take the secret NPM_TOKEN from the store \"team\", where it is CI_NPM",
             "give the job the value of the secret GPG_KEY; its steps have no network",
-            "publish the pages to docs.example.com on team, signed with AZPROXY_DEPLOY, as a preview",
+            "publish the pages to docs.example.com on \"team\", signed with AZPROXY_DEPLOY, as a preview",
         ]
     );
     assert_eq!(file.stand_ins.iter().map(String::as_str).collect::<Vec<_>>(), ["NOWHERE", "NPM_TOKEN"]);
@@ -208,10 +208,10 @@ fn the_key_of_the_pages_is_known_also_when_its_line_does_not_count() {
 }
 
 #[test]
-fn more_of_the_machine_is_a_line_that_waits_for_a_yes() {
+fn the_machine_itself_is_a_line_that_waits_for_a_yes() {
     let file = read(r#"{"version": 1, "native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240}}"#).unwrap();
     let line = file.asks.iter().next().unwrap().to_string();
-    assert_eq!(line, "give a native job 6 processors, 7168 MB of memory, 25600 MB of disk and 240 minutes");
+    assert_eq!(line, "run native jobs on the machine itself, with 6 processors, 7168 MB of memory, 25600 MB of disk and 240 minutes for each");
     assert_eq!(unapproved(Some(&file)).limits(), None);
     let got = rules(&file, Some(&file)).limits().unwrap();
     assert_eq!((got.cpus, got.memory, got.disk, got.minutes, got.processes), (6, 7168, 25_600, 240, 1536));
@@ -386,4 +386,13 @@ fn the_limits_of_a_native_job_come_back_from_the_record_as_they_were() {
     assert_eq!(serde_json::from_str::<Ask>(&written).unwrap(), Ask::Native(limits));
     // a record without its limits is no record
     assert!(serde_json::from_str::<Ask>(r#"{"ask":"native"}"#).is_err());
+}
+
+#[test]
+fn a_text_that_a_terminal_would_show_in_another_order_is_refused() {
+    let with = |mark: &str| format!(r#"{{"version": 1, "pass_without": [{{"step": "Send{mark} it"}}]}}"#);
+    assert!(read(&with("")).is_ok());
+    for mark in ["\u{202e}", "\u{2066}", "\u{200f}", "\\u202e"] {
+        assert!(read(&with(mark)).unwrap_err().contains("one line of text"), "{mark:?}");
+    }
 }

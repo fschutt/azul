@@ -530,38 +530,33 @@ pub fn approving(root: &Path) -> Approving {
 pub enum Approved {
     /// It counts. `silent`: the machines of the network that did not answer. They take it from the next one that they talk to.
     Yes { silent: Vec<String> },
-    /// This computer has no azci, whose key signs for it alone.
-    NotInstalled,
     /// Nothing was approved, and why.
     No(String),
 }
 
-/// Signs what a person was shown for the repository `root`: only a button calls this. For a network the owner key in the keyring `keys` of this program
-/// signs. For this computer alone its own key does, and only azci reads that one: it approves what was shown, or nothing.
+/// Signs what a person was shown, in this process: only the button calls this that the person presses. For a network the owner key signs, for this computer
+/// alone its own key: both out of their files or the keyring `keys`. When the approval changed meanwhile, nothing is signed.
 #[cfg(feature = "mesh")]
-pub fn approve(root: &Path, proposal: &Proposal, keys: Arc<dyn azul_storage::keyring::KeyringStore>) -> Approved {
-    use crate::mesh::net::{approved::Kept, util::Home};
-    let signed = || -> Result<Kept, String> {
-        let home = Home::for_reading(Home::dir_in(&|name| std::env::var(name).ok())?, keys);
-        crate::azci_approve::accept(&Store::open_at(Store::default_root()?)?, &home, proposal)
+pub fn approve(proposal: &Proposal, keys: Arc<dyn azul_storage::keyring::KeyringStore>) -> Approved {
+    use crate::mesh::net::util::Home;
+    let signed = || {
+        let home = Home::for_signing(Home::dir_in(&|name| std::env::var(name).ok())?, keys);
+        approve_by(&crate::agent::strict_caller(), &Store::open_at(Store::default_root()?)?, &home, proposal)
     };
-    let by_azci = |exe: &Path| -> Result<(), String> {
-        let mut command = std::process::Command::new(exe);
-        command.args(["config", "approve", "--yes", "--at", &proposal.mark()]).current_dir(root).stdin(std::process::Stdio::null());
-        let scratch = Store::default_root()?.join("branches").join("scratch");
-        crate::ci_watch::limited_text(&mut command, &scratch, crate::clock::now_ms(), LIMIT, Duration::from_secs(5), "azci config approve").map(|_| ())
-    };
-    let done = match proposal.holds {
-        Holds::Network => signed().map(|kept| match kept {
-            Kept::Here => Vec::new(),
-            Kept::Network { silent } => silent,
-        }),
-        Holds::Here => match program() {
-            Program::At(exe) => by_azci(&exe).map(|()| Vec::new()),
-            Program::NotInstalled => return Approved::NotInstalled,
-        },
-    };
-    done.map_or_else(|why| Approved::No(short(&why)), |silent| Approved::Yes { silent })
+    signed().unwrap_or_else(|why| Approved::No(short(&why)))
+}
+
+#[cfg(feature = "mesh")]
+fn approve_by(caller: &crate::agent::Caller, store: &Store, home: &crate::mesh::net::util::Home, proposal: &Proposal) -> Result<Approved, String> {
+    use crate::mesh::net::approved::Kept;
+    // an agent that opened the window can press its buttons too
+    if caller.is_agent() {
+        return Err("an agent opened this program: open it yourself and allow it there".to_string());
+    }
+    Ok(match crate::azci_approve::accept(store, home, proposal)? {
+        Kept::Here => Approved::Yes { silent: Vec::new() },
+        Kept::Network { silent } => Approved::Yes { silent },
+    })
 }
 
 /// Reads the workflow file at `path` again and says of each job where it runs. `stop`: nobody waits for the answer any more.

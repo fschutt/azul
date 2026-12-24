@@ -310,7 +310,7 @@ pub fn show(store: &Store, json_out: bool) -> Result<u8, String> {
     let standing = standing(&here, &newest)?;
     if json_out {
         // version 1: as in a network, `mesh` is null and `source` names the host
-        crate::say(&json!({"v": 1, "mesh": Value::Null, "source": source.base, "machines": [machine(&here, &newest, standing)]}).to_string());
+        crate::say_json(&json!({"v": 1, "mesh": Value::Null, "source": source.base, "machines": [machine(&here, &newest, standing)]}));
     } else {
         crate::say(&standing.sentence(&here, &newest));
     }
@@ -323,7 +323,7 @@ pub fn take(store: &Store, json_out: bool) -> Result<u8, String> {
     let (source, here) = (Source::of_this_computer(&fetched.folder), Here::this_computer()?);
     let applied = apply(&source, &here)?;
     if json_out {
-        crate::say(&answer(&source.base, &here, &applied).to_string());
+        crate::say_json(&answer(&source.base, &here, &applied));
         return Ok(0);
     }
     match applied {

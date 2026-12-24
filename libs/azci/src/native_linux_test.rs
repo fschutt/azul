@@ -206,7 +206,7 @@ fn a_line_of_the_list_is_read_back_and_a_bad_line_is_left_out() {
 
 #[test]
 fn the_list_keeps_the_mac_lines_first_and_the_linux_lines_after_them() {
-    let list = List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: vec![entry("qemu-img"), entry("qemu-system-x86_64")], repos: Vec::new() };
+    let list = List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: vec![entry("qemu-img"), entry("qemu-system-x86_64")] };
     let text = list.to_text();
     assert!(text.starts_with("macos\n"), "{text}");
     assert_eq!(List::parse(&text), list);
@@ -215,7 +215,7 @@ fn the_list_keeps_the_mac_lines_first_and_the_linux_lines_after_them() {
     assert_eq!(old.macos, Some(Allowed { busy_load: 1.5, free_memory: 5 }));
     assert!(old.linux.is_empty());
     // with the Mac lane off the file begins with a Linux line, and the Mac lane reads it as empty
-    let only = List { macos: None, linux: vec![entry("qemu-img")], repos: Vec::new() };
+    let only = List { macos: None, linux: vec![entry("qemu-img")] };
     assert!(only.to_text().starts_with("linux "));
     assert_eq!(Allowed::parse(&only.to_text()), None);
     assert_eq!(List::parse(&only.to_text()), only);
@@ -233,7 +233,7 @@ fn a_program_twice_in_the_file_counts_once_and_the_later_line_wins() {
 
 #[test]
 fn the_text_of_the_list_says_the_rule_and_the_line_to_type() {
-    let text = list_text(&List { macos: None, linux: vec![entry("qemu-img")], repos: Vec::new() }, None);
+    let text = list_text(&List { macos: None, linux: vec![entry("qemu-img")] }, None);
     assert!(text.contains(SENTENCE), "{text}");
     assert!(text.contains("azci native allow linux PROGRAM"), "{text}");
     assert!(text.contains("qemu-img is /usr/bin/qemu-img (123456 bytes)"), "{text}");
@@ -244,7 +244,7 @@ fn the_text_of_the_list_says_the_rule_and_the_line_to_type() {
 #[test]
 fn a_list_with_bits_of_group_or_others_counts_as_empty_and_the_message_has_the_chmod_line() {
     let base = folder("list-mode");
-    let list = List { macos: None, linux: vec![entry("qemu-img")], repos: Vec::new() };
+    let list = List { macos: None, linux: vec![entry("qemu-img")] };
     write(&base, &list).unwrap();
     let file = list_path(&base);
     assert_eq!(mode_of(&file), 0o600);
@@ -292,7 +292,7 @@ fn writing_the_list_makes_a_file_with_mode_0600_and_replaces_a_link_by_a_file() 
     let elsewhere = base.join("elsewhere");
     fs::write(&elsewhere, "kept").unwrap();
     std::os::unix::fs::symlink(&elsewhere, list_path(&base)).unwrap();
-    write(&base, &List { macos: None, linux: vec![entry("qemu-img")], repos: Vec::new() }).unwrap();
+    write(&base, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
     assert_eq!(mode_of(&list_path(&base)), 0o600);
     assert!(!fs::symlink_metadata(list_path(&base)).unwrap().file_type().is_symlink());
     assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "kept");
@@ -411,7 +411,7 @@ fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_na
     let root = sub(&base, "store");
     let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
     let line = Entry { name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1 };
-    write(&root, &List { macos: None, linux: vec![line], repos: Vec::new() }).unwrap();
+    write(&root, &List { macos: None, linux: vec![line] }).unwrap();
     let why = place.admit(&Step::parse("@linux sh -c x").unwrap()).unwrap_err();
     assert!(why.contains("may not be on the list"), "{why}");
 }
@@ -424,7 +424,7 @@ fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
     assert!(why.contains("qemu-system-x86_64 is not on the list of native programs of this node"), "{why}");
     assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64"), "{why}");
     // a list that is refused says why
-    write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")], repos: Vec::new() }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")] }).unwrap();
     set_mode(&list_path(&place.root), 0o660);
     let why = place.admit(&Step::parse("@linux qemu-system-x86_64").unwrap()).unwrap_err();
     assert!(why.contains("the file has mode 0660") && why.contains("azci native allow linux qemu-system-x86_64"), "{why}");
@@ -434,7 +434,7 @@ fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
 fn a_node_that_runs_as_root_refuses_a_native_step() {
     let base = folder("root");
     let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0, cgroup: None };
-    write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")], repos: Vec::new() }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
     let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap()).unwrap_err();
     assert!(why.contains("does not start as root"), "{why}");
 }
@@ -657,7 +657,7 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     copy_of("true", &bin.join("true"));
     let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid(), cgroup: None };
     let found = resolve("true", &place.folders, place.me).unwrap();
-    write(&place.root, &List { macos: None, linux: vec![found], repos: Vec::new() }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
     let log = base.join("log");
     fs::write(&log, "").unwrap();
     let (work, home) = (sub(&base, "work"), sub(&base, "home"));
@@ -675,7 +675,7 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     // another file of the same size in its place: another inode
     copy_of("true", &bin.join("true.new"));
     let again = resolve("true", &place.folders, place.me).unwrap();
-    write(&place.root, &List { macos: None, linux: vec![again], repos: Vec::new() }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![again] }).unwrap();
     fs::rename(bin.join("true.new"), bin.join("true")).unwrap();
     let why = ask(&place).unwrap_err();
     assert!(why.contains("changed since it was allowed"), "{why}");
@@ -924,7 +924,7 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
     set_mode(&bin.join("broken"), 0o755);
     let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None };
     let found = resolve("broken", &place.folders, place.me).unwrap();
-    write(&place.root, &List { macos: None, linux: vec![found], repos: Vec::new() }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
     let log = base.join("log");
     fs::write(&log, "").unwrap();
     let step = Step::parse("@linux broken").unwrap();
@@ -943,7 +943,7 @@ fn allow_and_forbid_write_the_list_and_keep_the_lines_of_the_other_lane() {
     let base = folder("verbs");
     let store = Store::open_at(base.join("store")).unwrap();
     let say = |words: &[&str]| crate::native::command(&store, &strings(words));
-    write(&store.root, &List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: Vec::new(), repos: Vec::new() }).unwrap();
+    write(&store.root, &List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: Vec::new() }).unwrap();
     say(&["allow", "linux", "echo"]).unwrap();
     let (list, why) = read(&store.root);
     assert_eq!(why, None);
@@ -1075,7 +1075,7 @@ fn the_notes_name_the_program_and_the_line_to_type() {
 fn the_names_of_a_store_are_the_names_of_its_list_and_a_refused_list_gives_an_empty_set() {
     let base = folder("names");
     let (a, b) = (entry("qemu-img"), entry("qemu-nbd"));
-    write(&base, &List { macos: None, linux: vec![b.clone(), a.clone()], repos: Vec::new() }).unwrap();
+    write(&base, &List { macos: None, linux: vec![b.clone(), a.clone()] }).unwrap();
     assert_eq!(names(&base).into_iter().collect::<Vec<_>>(), ["qemu-img", "qemu-nbd"]);
     set_mode(&list_path(&base), 0o664);
     assert!(names(&base).is_empty());
@@ -1117,7 +1117,7 @@ fn the_node_of_the_folder_node22_is_the_one_node_that_a_list_holds_and_only_with
     // the entry of the allow command: the name node and the resolved path of the program of the folder
     let own = resolve_own_node(&store, &pin, current_uid()).unwrap();
     assert_eq!((own.name.as_str(), own.path.clone()), ("node", program.canonicalize().unwrap()));
-    write(&store, &List { macos: None, linux: vec![own.clone()], repos: Vec::new() }).unwrap();
+    write(&store, &List { macos: None, linux: vec![own.clone()] }).unwrap();
     assert_eq!(place.admit_with(&step, Ok(pin.clone())).unwrap(), own);
     // the digest of the tree is read at every start: a changed file, a changed mode and an added file each refuse the step
     let header = store.join("node22").join(pin.top()).join("include/node.h");
@@ -1161,7 +1161,7 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
         ("node22", own.path.clone()),
         ("node18", own.path.clone()),
     ] {
-        write(&store, &List { macos: None, linux: vec![line(name, &path)], repos: Vec::new() }).unwrap();
+        write(&store, &List { macos: None, linux: vec![line(name, &path)] }).unwrap();
         let step = Step::parse(&format!("@linux {name} x")).unwrap();
         let why = place.admit_with(&step, Ok(pin.clone())).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name} {}: {why}", path.display());

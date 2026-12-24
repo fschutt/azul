@@ -3,7 +3,8 @@
 use std::{iter::Peekable, str::Chars};
 
 /// `text` as plain text: an escape sequence is dropped (CSI, the string forms OSC, DCS, SOS, PM and APC up to BEL or ST, and the short
-/// forms of two characters), and any other control character except the newline and the tab becomes `?`. A sequence ends at the end
+/// forms of two characters), and any other control character except the newline and the tab becomes `?`, as does a mark that turns the direction of
+/// the text. A sequence ends at the end
 /// of its line at the latest, so one that is never closed does not take the lines after it.
 pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -12,7 +13,7 @@ pub fn plain(text: &str) -> String {
         match c {
             '\u{1b}' => skip_sequence(&mut chars, &mut out),
             '\n' | '\t' => out.push(c),
-            c if c.is_control() => out.push('?'),
+            c if c.is_control() || crate::textfmt::turns(c) => out.push('?'),
             c => out.push(c),
         }
     }

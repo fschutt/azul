@@ -994,8 +994,10 @@ fn settings_for_git(real: &Settings, person: &Settings, files: Files, whose: Who
 
 /// What every repository of azci is told. Nothing tidies up: what only another worktree uses would look unused from here. For the refs of a repository
 /// whose objects are read too, git would start another git in that one, with the settings there: `true` answers in its place.
-static NO_PROGRAMS: [(&str, &str, &str); 12] = [
+static NO_PROGRAMS: [(&str, &str, &str); 13] = [
     ("core", "hookspath", "/dev/null"),
+    // that file says without the commits which one comes before which: whoever writes it could put a commit into the main branch
+    ("core", "commitgraph", "false"),
     ("core", "fsmonitor", "false"),
     ("core", "alternaterefscommand", "true"),
     ("core", "logallrefupdates", "false"),

@@ -1,4 +1,4 @@
-//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it, or the repository of its job, on that node's own list, or in the built-in kvm self-test with its fixed argv.
+//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it on that node's own list, or approved the native line of the repository of its job, or in the built-in kvm self-test with its fixed argv.
 //! Without arguments it opens a window; with arguments it is a command line.
 
 #[cfg(feature = "gui")]
@@ -279,6 +279,12 @@ const MOST_AT_ONCE: usize = 64;
 /// Prints a line as plain text (escape sequences from a workflow or a job are dropped). A closed pipe (`azci files 3 | head`) is an ordinary end.
 pub fn say(line: &str) {
     let _ = writeln!(io::stdout(), "{}", terminal::plain(line));
+}
+
+/// Prints a JSON document as a person reads it: two spaces for each level, one entry a line, the keys in their order. What follows a job (`run`, `wait`
+/// and `watch`) prints one object a line instead.
+pub fn say_json(value: &serde_json::Value) {
+    say(&format!("{value:#}"));
 }
 
 #[cfg(feature = "gui")]

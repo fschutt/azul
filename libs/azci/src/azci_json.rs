@@ -124,7 +124,7 @@ pub enum Ask {
     Deploy(Deploy),
     /// The secrets also go to the commits of this branch: its name, or how it begins and a `*`.
     Branch(String),
-    /// More of the machine for a native job than the little that every one gets.
+    /// The jobs may run on the machine itself (`own_lane.rs`), each in a box of this size.
     #[serde(with = "limits_text")]
     Native(Limits),
     /// The result of each run beside its commit, on the server of the repository.
@@ -143,10 +143,10 @@ impl fmt::Display for Ask {
             Ask::Github(Answer::Local) => write!(f, "azci answers for GitHub"),
             Ask::Github(Answer::GitHub) => write!(f, "GitHub itself answers, with your token"),
             Ask::MayGo { secret, host } => write!(f, "send the secret {secret} to {host}"),
-            Ask::From { secret, store, name } => write!(f, "take the secret {secret} from the store {store}, where it is {name}"),
+            Ask::From { secret, store, name } => write!(f, "take the secret {secret} from the store {store:?}, where it is {name}"),
             Ask::InJob(secret) => write!(f, "give the job the value of the secret {secret}; its steps have no network"),
             Ask::Deploy(to) => {
-                let on = to.network.as_ref().map(|network| format!(" on {network}")).unwrap_or_default();
+                let on = to.network.as_ref().map(|network| format!(" on {network:?}")).unwrap_or_default();
                 let how = match to.how {
                     How::Preview => "as a preview",
                     How::Ask => "where a version waits for a yes",
@@ -155,7 +155,7 @@ impl fmt::Display for Ask {
                 write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
             }
             Ask::Branch(name) => write!(f, "give the secrets to the commits of the branch {name} too"),
-            Ask::Native(limits) => write!(f, "give a native job {} processors, {} MB of memory, {} MB of disk and {} minutes", limits.cpus, limits.memory, limits.disk, limits.minutes),
+            Ask::Native(limits) => write!(f, "run native jobs on the machine itself, with {} processors, {} MB of memory, {} MB of disk and {} minutes for each", limits.cpus, limits.memory, limits.disk, limits.minutes),
             Ask::CommitStatus => write!(f, "write the result of each run beside its commit, on the server of the repository"),
             Ask::Without { step, job, file } => {
                 let job = job.as_ref().map_or_else(|| "of any job".to_string(), |job| format!("of the job {job}"));
@@ -404,7 +404,7 @@ fn object<'a>(value: &'a Value, place: &str, known: &[&str]) -> Result<&'a Map<S
 }
 
 fn text<'a>(value: &'a Value, place: &str) -> Result<&'a str, String> {
-    value.as_str().filter(|text| !text.is_empty() && text.len() <= 1000 && !text.contains(char::is_control)).ok_or_else(|| format!("{place} is one line of text"))
+    value.as_str().filter(|text| !text.is_empty() && text.len() <= 1000 && !text.contains(|c: char| c.is_control() || crate::textfmt::turns(c))).ok_or_else(|| format!("{place} is one line of text"))
 }
 
 fn needed<'a>(map: &'a Map<String, Value>, key: &str, place: &str) -> Result<&'a str, String> {

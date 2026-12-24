@@ -38,8 +38,18 @@ fn commit(dir: &Path) -> String {
     head_of(dir).unwrap()
 }
 
-fn allow(root: &Path) {
-    native_linux::write(root, &native_linux::List { repos: vec![REPO.to_string()], ..Default::default() }).unwrap();
+/// The approved line `native` of these repositories, and of no other one.
+fn of(names: &'static [&'static str]) -> impl Fn(&str) -> Result<(), NotNative> {
+    move |repo| if names.contains(&repo) { Ok(()) } else { Err(NotNative::Shut(Shut::NoRecord)) }
+}
+
+/// [`super::admitted`] where the line of `REPO` is approved.
+fn admitted(root: &Path, folder: &Path) -> Result<Admitted, Refused> {
+    admitted_with(root, folder, "origin", &of(&[REPO]))
+}
+
+fn not_approved(repo: &str) -> Refused {
+    Refused::NotApproved { repo: repo.to_string(), why: NotNative::Shut(Shut::NoRecord) }
 }
 
 fn take(base: &Path, repo: &Path, sha: &str) -> Result<Place, String> {
@@ -48,34 +58,33 @@ fn take(base: &Path, repo: &Path, sha: &str) -> Result<Place, String> {
 }
 
 #[test]
-fn a_repository_runs_natively_only_when_it_is_on_the_list_also_from_a_linked_worktree() {
+fn a_repository_runs_natively_only_when_its_line_is_approved_also_from_a_linked_worktree() {
     let base = folder("list");
     let repo = repository(&base);
-    let why = admitted(&base, &repo).unwrap_err();
-    assert_eq!(why, Refused::NotListed { repo: REPO.to_string(), note: None });
-    assert!(why.to_string().contains("azci native allow repo alice/shop"), "{why}");
-    allow(&base);
+    let why = admitted_with(&base, &repo, "origin", &of(&[])).unwrap_err();
+    assert_eq!(why, not_approved(REPO));
+    assert!(why.to_string().contains("alice/shop runs no native jobs here: nobody has approved it") && why.to_string().contains("azci config approve"), "{why}");
     assert_eq!(admitted(&base, &repo).unwrap().repo, REPO);
     assert_eq!(admitted(&base, &repo.join("src")).unwrap().repo, REPO);
     let linked = base.join("linked");
     in_git(&repo, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
     assert_eq!(admitted(&base, &linked).unwrap().repo, REPO);
-    // another repository of the same owner is another line
+    // the approval of another repository of the same owner is another one
     in_git(&repo, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
-    assert_eq!(admitted(&base, &repo).unwrap_err(), Refused::NotListed { repo: "alice/other".to_string(), note: None });
+    assert_eq!(admitted(&base, &repo).unwrap_err(), not_approved("alice/other"));
     // a name that only looks like it: another host
     in_git(&repo, &["remote", "set-url", "origin", "https://example.org/alice/shop"]);
     assert_eq!(admitted(&base, &repo).unwrap_err(), Refused::NoRepository { remote: "origin".to_string() });
 }
 
 #[test]
-fn the_list_keeps_its_repositories_and_takes_no_other_text_for_one() {
-    let list = native_linux::List { repos: vec![REPO.to_string(), "bob/x.y-z_1".to_string()], ..Default::default() };
-    assert_eq!(native_linux::List::parse(&list.to_text()), list);
-    for bad in ["alice", "alice/", "/shop", "alice/shop/more", "a b/c", "../x", "alice/..", "-a/b"] {
-        assert!(native_linux::valid_repo(bad).is_err(), "{bad}");
-    }
-    assert_eq!(native_linux::valid_repo("Alice/Shop").unwrap(), REPO);
+fn a_list_of_an_older_azci_lets_no_repository_in() {
+    let base = folder("older");
+    native_linux::write(&base, &native_linux::List::default()).unwrap();
+    let file = native_linux::list_path(&base);
+    let text = fs::read_to_string(&file).unwrap() + "repo alice/shop\n";
+    fs::write(&file, text).unwrap();
+    assert_eq!(native_linux::read(&base).0, native_linux::List::default());
 }
 
 #[test]
@@ -173,11 +182,14 @@ fn command(base: &Path, folder: &Path, text: &str) -> (Store, Job) {
 fn a_command_runs_in_a_box_or_not_at_all() {
     let base = folder("command");
     let repo = repository(&base);
-    allow(&base);
+    fs::write(repo.join("azci.json"), r#"{"version": 1, "native": {}}"#).unwrap();
+    let head = commit(&repo);
+    in_git(&repo, &["update-ref", "refs/remotes/origin/master", &head]);
+    let approval = crate::approval::Approval::of("github.com/alice/shop", "master", &head, Some(r#"{"version": 1, "native": {}}"#)).unwrap();
     let (store, job) = command(&base, &repo, "touch ran");
     assert!(is_command(&job));
     let boxed = own_box::possible(&base);
-    let ended = supervise(&store, &job);
+    let ended = supervise_by(&store, &job, &|_| Ok(Some(approval.clone())));
     match boxed {
         Ok(()) => assert_eq!((ended.status, ended.exit, ended.full), (Status::Passed, Some(0), None)),
         Err(why) => {
@@ -187,10 +199,15 @@ fn a_command_runs_in_a_box_or_not_at_all() {
             assert!(!repo.join("ran").exists(), "it ran on the machine itself");
         }
     }
-    // off the list again: nothing runs
-    native_linux::write(&base, &native_linux::List::default()).unwrap();
+    // the approval was taken back between the start of azci and the start of the command: nothing runs
     let (store, job) = command(&base, &repo, "touch ran-too");
-    assert_eq!(supervise(&store, &job).exit, Some(127));
+    assert_eq!(supervise_by(&store, &job, &|_| Ok(None)).exit, Some(127));
+    // the azci.json of the checkout lacks the line
+    fs::write(repo.join("azci.json"), r#"{"version": 1}"#).unwrap();
+    let (store, job) = command(&base, &repo, "touch ran-too");
+    assert_eq!(supervise_by(&store, &job, &|_| Ok(Some(approval.clone()))).exit, Some(127));
+    let log = fs::read_to_string(job.log_path()).unwrap();
+    assert!(log.contains("lacks the approved line \"native\""), "{log}");
     assert!(!repo.join("ran-too").exists());
 }
 
@@ -327,15 +344,14 @@ fn a_job_that_is_cancelled_while_it_waits_for_its_place_ends() {
 }
 
 #[test]
-fn a_watcher_of_another_remote_needs_that_repository_on_the_list() {
+fn a_watcher_of_another_remote_needs_the_approval_of_that_repository() {
     let base = folder("remote");
     let repo = repository(&base);
-    allow(&base);
     in_git(&repo, &["remote", "add", "fork", "https://github.com/mallory/shop"]);
-    assert_eq!(admitted_from(&base, &repo, "origin").unwrap().repo, REPO);
-    let why = admitted_from(&base, &repo, "fork").unwrap_err();
-    assert_eq!(why, Refused::NotListed { repo: "mallory/shop".to_string(), note: None });
-    assert_eq!(admitted_from(&base, &repo, "--all").unwrap_err(), Refused::NoRepository { remote: "--all".to_string() });
+    let from = |remote: &str| admitted_with(&base, &repo, remote, &of(&[REPO]));
+    assert_eq!(from("origin").unwrap().repo, REPO);
+    assert_eq!(from("fork").unwrap_err(), not_approved("mallory/shop"));
+    assert_eq!(from("--all").unwrap_err(), Refused::NoRepository { remote: "--all".to_string() });
 }
 
 #[test]
@@ -511,7 +527,6 @@ fn a_command_reads_the_folders_of_repositories_and_no_login_in_them() {
 fn a_repository_that_a_job_can_have_made_runs_nothing() {
     let base = folder("planted");
     let repo = repository(&base);
-    allow(&base);
     assert!(strangers(&repo).unwrap().is_empty());
     let planted = repo.join("sub");
     fs::create_dir_all(planted.join("below")).unwrap();
@@ -546,9 +561,11 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     assert_eq!(common_folder(&tree).map(|path| fs::canonicalize(path).unwrap()), Some(repo.join(".git")), "git takes it for one, or this shows nothing");
     assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
     // a repository of another name around it, such as the one of a home folder, says nothing about it
-    native_linux::write(&base, &native_linux::List { repos: vec!["alice/other".to_string()], ..Default::default() }).unwrap();
     in_git(&planted, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
-    assert_eq!(admitted(&base, &planted).unwrap().repo, "alice/other");
+    assert_eq!(admitted_with(&base, &planted, "origin", &of(&["alice/other"])).unwrap().repo, "alice/other");
+    // where azci cannot say whether jobs run in the one around it, they may have made this one
+    let unclear = |repo: &str| if repo == "alice/other" { Ok(()) } else { Err(NotNative::Shut(Shut::NoKeys)) };
+    assert_eq!(admitted_with(&base, &planted, "origin", &unclear).unwrap_err(), Refused::OfAJob { made: planted.clone(), inside: repo.clone() });
     // its settings were changed since the first look; a repository without files is one too
     in_git(&repo, &["init", "-q", "--bare", "store"]);
     let after = strangers(&repo).unwrap();
@@ -568,13 +585,13 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     fs::write(planted.join(".git/modules/a/b/config"), "[core]\n").unwrap();
     assert_ne!(written[&planted], strangers(&repo).unwrap()[&planted]);
     // one around it that cannot be read is no reason to run, and one without a remote says nothing
-    native_linux::write(&base, &native_linux::List { repos: vec![REPO.to_string(), "alice/other".to_string()], ..Default::default() }).unwrap();
+    let both = |folder: &Path| admitted_with(&base, folder, "origin", &of(&[REPO, "alice/other"]));
     let settings = fs::read_to_string(repo.join(".git/config")).unwrap();
     fs::write(repo.join(".git/config"), "[core").unwrap();
-    assert!(matches!(admitted(&base, &planted), Err(Refused::OuterNotKnown { ref made, ref outer, .. }) if *made == planted && *outer == repo));
+    assert!(matches!(both(&planted), Err(Refused::OuterNotKnown { ref made, ref outer, .. }) if *made == planted && *outer == repo));
     assert!(strangers(&repo).is_err() && submodules(&repo).is_err() && changed_files(&repo).is_err());
     fs::write(repo.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
-    assert_eq!(admitted(&base, &planted).unwrap().repo, "alice/other");
+    assert_eq!(both(&planted).unwrap().repo, "alice/other");
     fs::write(repo.join(".git/config"), settings).unwrap();
     assert_eq!(changed_files(&repo).unwrap(), 0);
     // two files are enough for git to take a folder for a repository
@@ -587,7 +604,6 @@ fn a_checkout_that_holds_the_folder_of_azci_runs_nothing() {
     let repo = repository(&base);
     let store = repo.join("below/azci");
     fs::create_dir_all(&store).unwrap();
-    allow(&store);
     assert_eq!(admitted(&store, &repo).unwrap_err(), Refused::HoldsStore { top: repo.clone(), store });
 }
 
@@ -595,7 +611,6 @@ fn a_checkout_that_holds_the_folder_of_azci_runs_nothing() {
 fn a_repository_that_points_to_another_folder_opens_none() {
     let base = folder("points");
     let repo = repository(&base);
-    allow(&base);
     // another checkout of the same person, and one that a job left in the first
     let other = base.join("other");
     in_git(&repo, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
@@ -619,7 +634,7 @@ fn a_repository_that_points_to_another_folder_opens_none() {
     // what lies in the folders where jobs write is the work of a job, also a place itself
     let place = take(&base, &repo, &head_of(&repo).unwrap()).unwrap();
     assert!(matches!(admitted(&base, &place.dir), Err(Refused::OfAJob { .. })));
-    assert!(matches!(admitted(&base, &base), Err(Refused::NoCheckout(_)) | Err(Refused::NotListed { .. }) | Err(Refused::NoRepository { .. })));
+    assert!(matches!(admitted(&base, &base), Err(Refused::NoCheckout(_)) | Err(Refused::NotApproved { .. }) | Err(Refused::NoRepository { .. })));
 }
 
 /// A path that is longer than any call takes: what is below it cannot be counted.

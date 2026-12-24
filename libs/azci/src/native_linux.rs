@@ -39,10 +39,6 @@ use crate::{
 pub const MARK: &str = "@linux";
 /// The kind of the lines of the list that belong to this lane.
 const KIND: &str = "linux";
-/// The kind of the lines that name a repository: its jobs may use the own lane (`own_lane.rs`).
-const REPO_KIND: &str = "repo";
-/// The most repositories of the list.
-const MOST_REPOS: usize = 100;
 /// The list, in the folder of the store.
 const LIST: &str = "native-allow";
 /// What was started natively, one line each start and one line each end, in the folder of the store.
@@ -52,7 +48,7 @@ const AUDIT_OLD: &str = "native-audit.1";
 
 /// The sentence that says when a system program runs natively. It is the one sentence of the first line of main.rs, of the description
 /// of the crate, of the help and of this file.
-pub static SENTENCE: &str = "a system program runs natively only when the person at the node put it, or the repository of its job, on that node's own list";
+pub static SENTENCE: &str = "a system program runs natively only when the person at the node put it on that node's own list, or approved the native line of the repository of its job";
 
 /// The folders a program of the list is looked for in, in this order. The program is found in these folders only.
 pub static FOLDERS: [&str; 3] = ["/usr/local/bin", "/usr/bin", "/bin"];
@@ -167,17 +163,6 @@ impl Entry {
 pub struct List {
     pub macos: Option<Allowed>,
     pub linux: Vec<Entry>,
-    /// The repositories, `owner/name` in small letters, whose jobs run on this machine itself with `--native`.
-    pub repos: Vec<String>,
-}
-
-/// `owner/name` as the list keeps it, or why the text is none.
-pub fn valid_repo(text: &str) -> Result<String, String> {
-    let part = |part: &str| !part.is_empty() && part.len() <= 100 && !part.starts_with(['.', '-']) && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    match text.split_once('/') {
-        Some((owner, name)) if part(owner) && part(name) => Ok(text.to_ascii_lowercase()),
-        _ => Err(format!("{text:?}: a repository is named OWNER/NAME")),
-    }
 }
 
 impl List {
@@ -187,9 +172,7 @@ impl List {
             linux.retain(|known| known.name != entry.name);
             linux.push(entry);
         }
-        let mut repos: Vec<String> = text.lines().filter_map(|line| valid_repo(line.strip_prefix(REPO_KIND)?.strip_prefix(' ')?).ok()).take(MOST_REPOS).collect();
-        repos.dedup();
-        List { macos: Allowed::parse(text), linux, repos }
+        List { macos: Allowed::parse(text), linux }
     }
 
     pub fn to_text(&self) -> String {
@@ -197,9 +180,6 @@ impl List {
         for entry in &self.linux {
             text.push_str(&entry.to_line());
             text.push('\n');
-        }
-        for repo in &self.repos {
-            text.push_str(&format!("{REPO_KIND} {repo}\n"));
         }
         text
     }
@@ -984,8 +964,7 @@ pub fn list_text(list: &List, why: Option<&str>) -> String {
     for entry in &list.linux {
         lines.push(format!("{} is {} ({} bytes)", entry.name, entry.path.display(), entry.size));
     }
-    let repos = if list.repos.is_empty() { "none".to_string() } else { list.repos.join(", ") };
-    lines.push(format!("repositories whose jobs run on this machine itself with --native: {repos} (azci native allow repo OWNER/NAME)"));
+    lines.push("jobs of a repository with --native: after its line \"native\" is approved (azci config approve, in a checkout of it)".to_string());
     lines.join("\n")
 }
 

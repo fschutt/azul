@@ -11,6 +11,9 @@
 set -euo pipefail
 HERE=$(dirname "$(realpath "$0")")
 AZCI=$(realpath "${1:?usage: native-box-smoke.sh AZCI NEWFOLDER [BOX]}"); W=${2:?}; BOX=${3:-}
+# the program that signs for a test repository (libs/azci/examples): beside azci, in the folder of the examples of cargo, or where APPROVE says
+APPROVE=${APPROVE:-$(dirname "$AZCI")/approve_test_repository}; [ -x "$APPROVE" ] || APPROVE=$(dirname "$AZCI")/examples/approve_test_repository
+[ -x "$APPROVE" ] || { echo "approve_test_repository is missing: cargo build -p azlin-azci --features mesh --example approve_test_repository"; exit 2; }
 [ ! -e "$W" ] || { echo "$W is there already"; exit 2; }
 mkdir -p "$W/repo/.github/workflows" "$W/home"; W=$(realpath "$W"); chmod 700 "$W/home"
 if [ -n "$BOX" ]; then mkdir -p "$BOX"; ln -s "$(realpath "$BOX")" "$W/home/box"; fi
@@ -20,7 +23,7 @@ export AZCI_HOME=$W/home
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 systemctl --user list-units --plain --no-legend 'azci-*.scope' > /dev/null || { echo "the systemd of this user does not answer: nobody can say whether a box stays"; exit 2; }
 # small boxes, so that they stand beside the job of a machine that works
-export AZCI_NATIVE_LIMITS="cpus=1 memory=768"
+export AZCI_NATIVE_MOST="cpus=1 memory=768"
 MARK="azci-box-smoke-$$"
 # the compile cache of the person's own builds: no job comes near it
 export AZCI_CACHE_DIR=$W/persons-cache; mkdir "$AZCI_CACHE_DIR"
@@ -35,7 +38,7 @@ for _ in $(seq 50); do PORT=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$W/port" 2>
 [ -n "$PORT" ] || { echo "the server of the test did not start"; exit 2; }
 
 # every job begins without a network: these hosts are open, and no other
-echo '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] } }' > azci.json
+echo '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] }, "native": { "cpus": 1, "memory": 1, "disk": 10, "minutes": 60 } }' > azci.json
 cat > try.sh <<'T'
 #!/bin/bash
 # try.sh NAME refused|works COMMAND: the line of one try; `bad` exists when one went the wrong way
@@ -137,8 +140,10 @@ git init -q -b master "$W/other"; git -C "$W/other" -c user.name=t -c user.email
 cp "$HERE/native-box-tries.sh" tries.sh
 git init -q -b master; git config user.name t; git config user.email t@localhost; git remote add origin https://nobody:not-a-login@github.com/alice/shop
 git add -A; git commit -qm one; git update-ref refs/remotes/origin/master HEAD
-"$AZCI" native allow repo alice/shop --yes > /dev/null
-"$AZCI" config check > /dev/null || { echo "the hosts of azci.json were not approved with the repository"; exit 2; }
+if "$AZCI" job .github/workflows/hostile.yml after --native --at "$(git rev-parse HEAD)" > "$W/before.txt" 2>&1; then echo "a native job ran before anybody approved it"; exit 2; fi
+grep -q 'nobody has approved it' "$W/before.txt" || { cat "$W/before.txt"; echo "it does not say that nobody has approved it"; exit 2; }
+"$APPROVE" > "$W/approve.txt" || exit 2
+"$AZCI" config check > /dev/null || { cat "$W/approve.txt"; echo "azci.json is not approved"; exit 2; }
 for round in first second; do
   began=$(date +%s)
   if "$AZCI" job .github/workflows/hostile.yml hostile --native --at "$(git rev-parse HEAD)" > "$W/$round.txt" 2>&1; then code=0; else code=$?; fi
@@ -209,7 +214,7 @@ one "a repository in the folder of a submodule" 0 '! mkdir third/never/.git 2>/d
 says "$([ -z "$(find "$W/home/jobs" -mindepth 2 -maxdepth 2 \( -name tmp -o -name seen \))" ] && echo yes)" "no file of a job stays in its own folder"
 if pgrep -f "$MARK-stays" > /dev/null; then echo "WRONG  a program of the job outlives it"; bad=1; else echo "ok     nothing of the job outlives it"; fi
 if [ "${EATERS:-}" = yes ]; then
-  export AZCI_NATIVE_LIMITS="cpus=1 memory=512 processes=128 disk=1500 files=20000 log=5 minutes=1"
+  export AZCI_NATIVE_MOST="cpus=1 memory=512 processes=128 disk=1500 files=20000 log=5 minutes=1"
   # the longest that a small command on the machine takes while the boxes run, in milliseconds
   ( most=0; while [ ! -e "$W/probe.stop" ]; do a=$(date +%s%N); /bin/ls / > /dev/null; b=$(( ($(date +%s%N) - a) / 1000000 )); [ $b -gt $most ] && { most=$b; echo $most > "$W/probe"; }; sleep 0.5; done ) & PROBE=$!
   eat() { # NAME green|red WORDS-IN-THE-LOG

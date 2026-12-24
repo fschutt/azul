@@ -374,7 +374,7 @@ pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<
         Ok((line, firewall::close(&sys, mode, &mut firewall::confirm_on_terminal)))
     })?;
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME), "firewall": closed.json()}).to_string());
+        crate::say_json(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME), "firewall": closed.json()}));
     } else {
         crate::say(&line);
         for line in &closed.lines {

@@ -185,6 +185,25 @@ fn files_that_are_no_commit_and_pull_requests_get_no_secret() {
     assert_eq!(run(None, &Files::Other), Stands::Files);
     let head = Files::Of(desk.bed.in_work(&["rev-parse", "HEAD"]));
     assert_eq!((run(None, &head), run(Some(None), &head)), (Stands::Main, Stands::Pull), "also when its commit is on main");
+    // a folder that git calls unchanged is read: git was told not to look at a file of it
+    let Files::Of(commit) = head else { panic!("the head is a commit") };
+    let folder = Files::InFolder(commit);
+    assert_eq!(run(None, &folder), Stands::Main);
+    let file = desk.bed.work().join("count");
+    let before = fs::read_to_string(&file).unwrap();
+    for hides in ["--assume-unchanged", "--skip-worktree"] {
+        desk.bed.in_work(&["update-index", hides, "count"]);
+        fs::write(&file, "changed").unwrap();
+        assert_eq!(desk.bed.in_work(&["status", "--porcelain"]), "", "{hides} hides nothing, so this shows nothing");
+        assert_eq!(run(None, &folder), Stands::Files, "{hides}");
+        fs::write(&file, &before).unwrap();
+        desk.bed.in_work(&["update-index", &hides.replace("--", "--no-"), "count"]);
+    }
+    assert_eq!(run(None, &folder), Stands::Main);
+    // a file that nobody committed is not of the commit either
+    fs::write(desk.bed.work().join("more"), "x").unwrap();
+    fs::write(desk.bed.work().join(".git/info/exclude"), "more\n").unwrap();
+    assert_eq!(run(None, &folder), Stands::Main, "a build folder and other ignored files are the person's own");
 }
 
 #[test]
@@ -315,19 +334,72 @@ fn a_machine_that_cannot_fetch_takes_no_job_with_a_secret() {
 fn only_a_person_says_yes() {
     let desk = Desk::new("who", Some(&json(&["a.example"])));
     let proposal = desk.propose();
-    let asked = |answer: Option<bool>| answered(&proposal, false, Yes::Asked(&mut |sheet| {
+    let asked = |answer: Option<bool>| answered(&proposal, false, &mut |sheet| {
         assert!(sheet.contains("reach a.example"));
         answer
-    }));
+    });
     assert_eq!((asked(Some(true)), asked(Some(false)), asked(None)), (Answered::Yes, Answered::No, Answered::Nobody));
-    assert_eq!((answered(&proposal, false, Yes::Said), answered(&proposal, true, Yes::Said)), (Answered::Yes, Answered::Nobody));
-    let typed = answered(&proposal, true, Yes::Asked(&mut |_| panic!("an agent can type into a terminal that it made")));
+    let typed = answered(&proposal, true, &mut |_| panic!("an agent can type into a terminal that it made"));
     assert_eq!(typed, Answered::Nobody);
-    // what a window showed is another thing when the approval has changed, although the commit is the same
-    let before = proposal.mark();
-    assert!(before == desk.propose().mark() && before.starts_with(&format!("{}/", proposal.commit())));
+    // no word on the command line says yes
+    let store = Store { root: desk.bed.store() };
+    for words in [["approve", "--yes"], ["approve", "--at"], ["approve", "yes"], ["forget", "--yes"]] {
+        assert_eq!(command(&store, &strings(&words)).unwrap_err(), USAGE, "{words:?}");
+    }
+}
+
+#[test]
+fn the_native_lane_is_open_with_the_approved_line_and_while_main_has_it() {
+    let (with, without) = (r#"{"version": 1, "native": {}}"#, r#"{"version": 1, "network": {"allow": ["a.example"]}}"#);
+    let desk = Desk::new("native", Some(without));
+    let lane = || native_lane("Acme/Shop", &|name| Ok(desk.kept.borrow().clone().filter(|_| name == "github.com/acme/shop")));
+    let size = || crate::own_lane::in_its_box("acme/shop", &desk.run().0.rules).map(|limits| limits.cpus);
+    let gone = || Err(crate::own_end::Refused::NotApproved { repo: "acme/shop".to_string(), why: NotNative::Gone });
+    assert_eq!((lane(), size()), (Err(NotNative::Shut(Shut::NoRecord)), gone()));
     desk.accept();
-    assert_ne!(desk.propose().mark(), before);
+    assert_eq!((lane(), size()), (Err(NotNative::NoLine), gone()));
+    // the line is in main and waits
+    desk.bed.commit(Some(with));
+    desk.pull();
+    assert_eq!((lane(), size()), (Err(NotNative::NoLine), gone()));
+    assert!(desk.propose().sheet().contains("new:\n  run native jobs on the machine itself, with 2 processors"), "{}", desk.propose().sheet());
+    desk.accept();
+    assert_eq!((lane(), size()), (Ok(()), Ok(2)));
+    // main takes it out, and the files of the run still have it
+    desk.bed.commit(Some(without));
+    assert_eq!(size(), gone());
+    // it comes back, and nobody has said yes to that
+    desk.bed.commit(Some(with));
+    assert_eq!(size(), gone());
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn forget_takes_the_approval_back_and_the_native_lane_with_it() {
+    use crate::mesh::net::util::Home;
+    let text = r#"{"version": 1, "native": {}}"#;
+    let desk = Desk::new("forget", Some(text));
+    let commit = desk.bed.in_work(&["rev-parse", "HEAD"]);
+    desk.bed.in_work(&["remote", "set-url", "origin", "https://github.com/Acme/Shop.git"]);
+    let (store, work, name) = (Store { root: desk.bed.store() }, desk.bed.work(), "github.com/acme/shop");
+    let home = || Home::at(desk.bed.root.join("node"));
+    let find = |repository: &str| records::find_in(&home(), repository);
+    let lane = || native_lane("acme/shop", &find);
+    assert_eq!(lane(), Err(NotNative::Shut(Shut::NoRecord)));
+    let approval = Approval::of(name, "main", &commit, Some(text)).unwrap();
+    assert_eq!(records::keep(&store, &home(), name, None, Some(&approval)), Ok(records::Kept::Here));
+    assert_eq!(lane(), Ok(()));
+    let answer = |agent: bool, confirm: Confirm| forget(&store, &work, agent, &find, &|| Ok(home()), confirm);
+    assert!(answer(true, &mut |_| panic!("an agent is not asked")).is_err());
+    assert!(answer(false, &mut |_| None).is_err() && answer(false, &mut |_| Some(false)).is_err());
+    assert_eq!(lane(), Ok(()));
+    let mut shown = String::new();
+    let done = answer(false, &mut |question| {
+        shown = question.to_string();
+        Some(true)
+    });
+    assert!(done == Ok(0) && shown.contains("  run native jobs on the machine itself"), "{done:?} {shown}");
+    assert_eq!(lane(), Err(NotNative::Shut(Shut::NoRecord)));
 }
 
 #[test]

@@ -34,15 +34,21 @@ It says each change: a profile of AppArmor for this azci (Ubuntu 24.04 and newer
 
 `sudo ~/.local/bin/azci native box --undo` takes the same changes back. What was there before, and what somebody changed since, stays and is named.
 
-2. Put the repository on the list of the machine, in its folder:
+2. Give the `azci.json` of the repository the line `native`. azci writes it when a job needs the machine itself:
 
 ```bash
-azci native allow repo alice/shop
+azci config generate
 ```
 
-azci shows what the `azci.json` of the main branch opens, and asks once for both.
+3. Commit the file to the main branch, push it, and approve it at a terminal:
 
-3. Run the jobs of a push:
+```bash
+azci config approve
+```
+
+azci shows what the file opens, with the size of a job, and asks once. On the machines of one network a single yes counts for all of them.
+
+4. Run the jobs of a push:
 
 ```bash
 azci run ci:push --native
@@ -56,7 +62,7 @@ One command in a box, with the files of this folder:
 azci run --native -- 'cargo test'
 ```
 
-A job that needs more than a small box has a line in `azci.json`. It counts once it is [approved](/ci/docs/azci-json):
+A job that needs more than a small box gets it from the line `native`. A larger size counts once it is [approved](/ci/docs/azci-json):
 
 ```json
 {
@@ -69,7 +75,7 @@ A job that needs more than a small box has a line in `azci.json`. It counts once
 
 ## Reference
 
-- `azci native allow repo OWNER/NAME`, `azci native forbid repo OWNER/NAME`, `azci native list`
+- `azci config approve` starts the native jobs of a repository, and `azci config forget` ends them.
 - `AZCI_NATIVE_MOST`: the most that this machine gives one box, for example `cpus=6 memory=7168`.
 - `AZCI_NATIVE_NICE`: how far native jobs give way, 0 to 19.
 - `AZCI_DISK_MAX_MB`: what the places of the jobs and the compile cache may hold. The place that was used longest ago goes first.
@@ -85,7 +91,7 @@ A job that needs more than a small box has a line in `azci.json`. It counts once
 ## Works with
 
 - [Workflows](/ci/docs/workflows): the files that both lanes run.
-- [azci.json](/ci/docs/azci-json): the hosts and the larger box.
+- [azci.json](/ci/docs/azci-json): the hosts and the size of a box.
 - [Cache](/ci/docs/cache): compiles go from job to job.
 
 ## More

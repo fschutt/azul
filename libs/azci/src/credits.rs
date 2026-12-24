@@ -169,8 +169,8 @@ pub fn run(args: &Args, ctx: &mut Ctx) -> Result<u8, String> {
         Verb::Show => {
             let status = status(ctx)?;
             if args.json {
-                let line = serde_json::to_string(&status).map_err(|e| e.to_string())?;
-                (ctx.say)(&line);
+                let text = serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?;
+                (ctx.say)(&text);
             } else {
                 for line in status_lines(&status, args.project.as_deref()) {
                     (ctx.say)(&line);

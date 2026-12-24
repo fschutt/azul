@@ -30,9 +30,14 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.1} {}", units[unit])
 }
 
-/// The first `most` characters of `text` on one line: a control character is a space and the ends are trimmed.
+/// Whether the character is a mark that turns the direction of the text around it. With one a line can be shown in another order than it is read.
+pub fn turns(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The first `most` characters of `text` on one line: a control character and a mark that turns the text are a space, and the ends are trimmed.
 pub fn one_line(text: &str, most: usize) -> String {
-    let line: String = text.chars().take(most).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line: String = text.chars().take(most).map(|c| if c.is_control() || turns(c) { ' ' } else { c }).collect();
     line.trim().to_string()
 }
 
