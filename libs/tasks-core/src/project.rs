@@ -15,6 +15,8 @@ use crate::{
 pub const NAME: usize = 120;
 /// The most columns of a board.
 pub const COLUMNS: usize = 50;
+/// The most sprints of a project, the closed ones too: one for each week of twenty years.
+pub const SPRINTS: usize = 1_000;
 
 /// What a column means for the work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

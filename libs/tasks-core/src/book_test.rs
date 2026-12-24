@@ -222,3 +222,33 @@ fn what_is_too_long_or_too_much_is_refused() {
     assert_eq!(book.set(uid, label(LABELS, Is::There), NOW), Edit::Done);
     assert_eq!(book.set(Uid(1), TaskCell::Title("t".into()), NOW), Edit::NotThere);
 }
+
+#[test]
+fn a_board_has_only_so_many_columns() {
+    let anna = Computer::new("anna");
+    begin(&anna);
+    let mut book = locked(&anna.book);
+    let column = |n: usize, set| ProjectCell::Column { id: Uid(n as u128 + 1), set };
+    for n in 0..COLUMNS {
+        assert_eq!(book.set_project(column(n, ColumnCell::Name(format!("{n}"))), NOW), Edit::Done);
+    }
+    assert_eq!(book.set_project(column(COLUMNS, ColumnCell::Name("x".into())), NOW), Edit::TooMany(COLUMNS));
+    // One that is there can be changed all the same, and one that goes away makes room.
+    assert_eq!(book.set_project(column(0, ColumnCell::Name("first".into())), NOW), Edit::Done);
+    assert_eq!(book.set_project(column(0, ColumnCell::Is(Is::Gone)), NOW), Edit::Done);
+    assert_eq!(book.set_project(column(COLUMNS, ColumnCell::Name("x".into())), NOW), Edit::Done);
+    let sprint = |n: usize| ProjectCell::Sprint { id: Uid(n as u128), set: SprintCell::Name(format!("{n}")) };
+    for n in 0..SPRINTS {
+        book.put_project(sprint(n), NOW);
+    }
+    assert_eq!(book.set_project(sprint(SPRINTS), NOW), Edit::TooMany(SPRINTS));
+}
+
+#[test]
+fn a_project_with_a_name_that_is_too_long_is_not_begun() {
+    let anna = Computer::new("anna");
+    let mut book = locked(&anna.book);
+    let long = ProjectCell::Name("ä".repeat(NAME + 1));
+    assert_eq!(book.begin(Key::read("WEB").unwrap(), vec![long], NOW), Edit::TooLong(NAME));
+    assert!(book.project().is_none());
+}

@@ -14,7 +14,7 @@ use crate::{
     ground::{Care, Etag, Shelf, ShelfTrouble, When},
     ids::{Address, Dice, Key, ProjectId, Tag, Uid},
     numbers::{Desk, Given},
-    project::{ColumnCell, Project, ProjectCell, SprintCell, NAME},
+    project::{ColumnCell, Project, ProjectCell, SprintCell, COLUMNS, NAME, SPRINTS},
     sheet::{Cell, Change, Merged, Person, Sheet},
     stamp::Clock,
     task::{Born, Is, Task, TaskCell, Words, COMMENTS, FOREIGN, LABEL, LABELS, TEXT, TIES, TITLE},
@@ -257,16 +257,17 @@ impl Book {
 
     /// Begins a project. It is on the drive after the next exchange.
     pub fn begin(&mut self, key: Key, cells: Vec<ProjectCell>, now: u64) -> Edit {
-        if let Some(wrong) = cells.iter().map(check_project).find(|check| *check != Edit::Done) {
-            return wrong;
+        let born = Born { at: self.clock.tick(now), by: self.me.clone() };
+        let mut project = Project { id: self.id, key, born, sheet: Sheet::default() };
+        for cell in cells {
+            match check_project(&project, &cell) {
+                Edit::Done => project.sheet.add(change(&mut self.clock, &self.me, &project.sheet, cell, now)),
+                wrong @ (Edit::Same | Edit::TooLong(_) | Edit::TooMany(_) | Edit::NotThere) => return wrong,
+            }
         }
-        let at = self.clock.tick(now);
-        self.project = Some(Project { id: self.id, key, born: Born { at, by: self.me.clone() }, sheet: Sheet::default() });
+        self.project = Some(project);
         self.project_known.ahead();
         self.unsaved.project = true;
-        for cell in cells {
-            self.put_project(cell, now);
-        }
         Edit::Done
     }
 
@@ -480,7 +481,7 @@ impl Book {
     /// Changes a field of the project.
     pub fn set_project(&mut self, cell: ProjectCell, now: u64) -> Edit {
         let Some(project) = self.project.as_ref() else { return Edit::NotThere };
-        match check_project(&cell) {
+        match check_project(project, &cell) {
             Edit::Done if project.sheet.newest(&cell.field()).is_some_and(|before| before.set == cell) => Edit::Same,
             Edit::Done => {
                 self.put_project(cell, now);
@@ -889,9 +890,14 @@ fn length(text: &str, most: usize) -> Edit {
     if text.chars().count() > most { Edit::TooLong(most) } else { Edit::Done }
 }
 
+/// Room for one more, or for a change of one that is there: that is possible also when there are too many already.
+fn room(has_it: bool, count: usize, most: usize) -> Edit {
+    if has_it || count < most { Edit::Done } else { Edit::TooMany(most) }
+}
+
 /// Whether a value is within the limits of a project.
-fn check_project(cell: &ProjectCell) -> Edit {
-    match cell {
+fn check_project(project: &Project, cell: &ProjectCell) -> Edit {
+    let length = match cell {
         ProjectCell::Name(name)
         | ProjectCell::Column { set: ColumnCell::Name(name), .. }
         | ProjectCell::Sprint { set: SprintCell::Name(name), .. } => length(name, NAME),
@@ -900,13 +906,24 @@ fn check_project(cell: &ProjectCell) -> Edit {
         | ProjectCell::Fate(_)
         | ProjectCell::Column { set: ColumnCell::Stage(_) | ColumnCell::Place(_) | ColumnCell::Is(_), .. }
         | ProjectCell::Sprint { set: SprintCell::From(_) | SprintCell::To(_) | SprintCell::Stage(_), .. } => Edit::Done,
+    };
+    match (length, cell) {
+        (Edit::Done, ProjectCell::Column { set: ColumnCell::Is(Is::Gone), .. }) => Edit::Done,
+        (Edit::Done, ProjectCell::Column { id, .. }) => {
+            let columns = project.facts().columns;
+            room(columns.iter().any(|(column, _)| column == id), columns.len(), COLUMNS)
+        }
+        (Edit::Done, ProjectCell::Sprint { id, .. }) => {
+            let sprints = project.facts().sprints;
+            room(sprints.contains_key(id), sprints.len(), SPRINTS)
+        }
+        (Edit::Done, ProjectCell::Name(_) | ProjectCell::Text(_) | ProjectCell::Unit(_) | ProjectCell::Fate(_)) => Edit::Done,
+        (wrong @ (Edit::Same | Edit::TooLong(_) | Edit::TooMany(_) | Edit::NotThere), _) => wrong,
     }
 }
 
 /// Whether a value is within the limits of a task.
 fn check(task: &Task, cell: &TaskCell) -> Edit {
-    // What is there already can be changed, also when there is no room for another one.
-    let room = |has_it: bool, count: usize, most: usize| if has_it || count < most { Edit::Done } else { Edit::TooMany(most) };
     match cell {
         TaskCell::Title(text) => length(text, TITLE),
         TaskCell::Text(text) => length(text, TEXT),
