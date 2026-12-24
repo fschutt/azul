@@ -14,7 +14,7 @@ use azworkspace_core::{
         audit::{self, Event},
         fake::FakeSystems,
         model::{Place, Ref, Seen},
-        plan::{is_nobodys, places, plan_change, plan_hours, plan_lost, plan_removal, strangers, wanted, Choice, Looks, Plan, Sites},
+        plan::{is_nobodys, places, plan_change, plan_hours, plan_lost, plan_removal, strangers, wanted_who, Choice, Looks, Plan, Sites},
         seam::{AccessSystems, Off},
         work::{Came, DayStep, Removal, Start, StartWhat},
     },
@@ -406,7 +406,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             let book = &ws.workspace.access;
             if let (Ok(found), false) = (&seen, book.gone.is_empty() && book.kept.is_empty()) {
                 let (today, lists) = (sure_day(ws), ws.workspace.clone());
-                back = ws.workspace.access.recheck(&|who, at| lists.person_who(who).is_some_and(|person| wanted(&lists, &lists.access, &person.id, at, today)), &|who| lists.person_who(who).is_some(), &place, found, now);
+                back = ws.workspace.access.recheck(&|who, at| wanted_who(&lists, &lists.access, who, at, today), &|who| lists.person_who(who).is_some(), &place, found, now);
             }
             ws.access_ui.looks.insert(place, seen);
             if back {

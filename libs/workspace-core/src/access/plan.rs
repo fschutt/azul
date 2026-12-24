@@ -77,6 +77,18 @@ pub fn wanted(ws: &Workspace, book: &Book, person: &str, place: &Place, today: u
     }
 }
 
+/// [`wanted`] for the one a piece of work was about, who may have left. A place that knows people by their mail address means whoever has it now. A
+/// key, a machine or a login is the one person's it was taken from: somebody new with the address of an administrator who left does not bring back
+/// the key of that administrator.
+#[must_use]
+pub fn wanted_who(ws: &Workspace, book: &Book, who: &Who, place: &Place, today: u32) -> bool {
+    let person = match place {
+        Place::Mail { .. } | Place::Site { .. } | Place::Pages | Place::Drive { .. } => ws.person_who(who),
+        Place::Shell { .. } | Place::MailAdmin { .. } | Place::Previews { .. } | Place::Mesh | Place::DeployKeys { .. } => ws.person(&who.id),
+    };
+    person.is_some_and(|person| wanted(ws, book, &person.id, place, today))
+}
+
 /// The address of the system mailbox of a domain: no person, and no way in for one.
 const POSTMASTER: &str = "postmaster@";
 

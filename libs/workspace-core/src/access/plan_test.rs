@@ -249,3 +249,18 @@ fn the_deploy_keys_of_a_person_are_decided_on_and_never_taken_by_themselves() {
     assert_eq!((ws.access.left_name("ac-ben"), ws.access.left_name("ac-clara")), (Some(name.as_str()), None));
     assert!(ws.access.log.iter().any(|event| event.act == crate::access::audit::Act::Spared && event.items.iter().any(|item| item.id == "k1")));
 }
+
+/// Ben, an administrator, left, and somebody new has his address and the same role: the mailbox under it is the new one's, the key that comes back
+/// with an old copy of a server is still Ben's.
+#[test]
+fn a_new_person_with_an_old_address_does_not_bring_back_the_key_of_the_one_before() {
+    let mut ws = sample_with_groups();
+    let ben = ws.people.iter().position(|person| person.id == id(&ws, "ben")).unwrap();
+    ws.people[ben].role = Role::Admin;
+    let left = ws.people[ben].who();
+    let places = [Place::Mail { server: "s".into() }, Place::Shell { server: "s".into() }];
+    let now = |ws: &Workspace| places.each_ref().map(|place| wanted_who(ws, &ws.access, &left, place, TODAY));
+    assert_eq!(now(&ws), [true, true], "as long as Ben is there");
+    ws.people[ben].id = "person-99".to_string();
+    assert_eq!(now(&ws), [true, false]);
+}
