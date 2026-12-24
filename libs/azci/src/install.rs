@@ -474,7 +474,7 @@ fn local_pinned_wasmer(store_root: &Path, os: &str, cpu: &str) -> Option<(PathBu
     }
 }
 
-fn smoke_script() -> String {
+pub(crate) fn smoke_script() -> String {
     format!(
         "set -eu\n\
          SMOKE=$(mktemp -d /tmp/azci-smoke.XXXXXX)\n\

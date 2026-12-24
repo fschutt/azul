@@ -818,7 +818,7 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     wasmer().map_err(undo)?;
 
     eprintln!("[4/4] a smoke job");
-    smoke(store, &node).map_err(undo)?;
+    smoke(&node).map_err(undo)?;
     crate::update::prove(&node);
     eprintln!("{}", kvm_line(&node.name, facts(&node).as_deref()));
 
@@ -836,17 +836,13 @@ pub(crate) fn kvm_line(name: &str, facts: Option<&str>) -> String {
     }
 }
 
-/// A job that prints a line, on the node: the program there starts, takes a job and answers.
-pub(crate) fn smoke(store: &Store, node: &Node) -> Result<(), String> {
-    let folder = store.root.join("smoke");
-    fs::create_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-    fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| crate::fsio::io_error(&folder.join("hello.txt"), &e))?;
-    let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
-    let job = send(node, &spec, &[], &folder, &["hello.txt".to_string()])?;
-    let waited = forward_to_stderr(node, &["wait".to_string(), job.clone()])?;
-    let log = output(&mut node.azci(&["logs".to_string(), job.clone()]))?;
-    if waited != 0 || !log.contains("hello from AzCI") {
-        return Err(format!("the smoke job failed; its log:\n{log}"));
+/// A job that prints a line, on the node: the program there starts, takes a job from its own bash and coreutils and answers.
+pub(crate) fn smoke(node: &Node) -> Result<(), String> {
+    let script = format!("sh -c {}", crate::shell::quote(&crate::install::smoke_script()));
+    let out = node.ssh(&script).stdin(Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
+    let log = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || !log.contains("hello from AzCI") {
+        return Err(format!("the smoke job failed; its log:\n{log}{}", String::from_utf8_lossy(&out.stderr)));
     }
     Ok(())
 }

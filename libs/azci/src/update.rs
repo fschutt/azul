@@ -956,7 +956,7 @@ impl Fleet for SshFleet<'_> {
     fn smoke(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
         node.check_cli_key()?;
-        node::smoke(self.store, &node)
+        node::smoke(&node)
     }
 
     fn store_check(&self, name: &str) -> Result<(), String> {
