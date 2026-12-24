@@ -138,7 +138,7 @@ fn the_areas_stand_in_the_order_in_which_one_sets_things_up() {
     assert_eq!(names, ["overview", "domains", "mail", "pages", "people", "databases", "servers", "runners", "updates", "settings"]);
     assert_eq!(Section::Databases.views(), &[View::Databases]);
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
-    assert_eq!(Section::Runners.views(), &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Stores, View::Times, View::CiJobs]);
+    assert_eq!(Section::Runners.views(), &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Stores, View::Times]);
     assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
 }
 
@@ -171,9 +171,9 @@ fn the_row_of_every_page_is_found_by_its_id() {
 #[test]
 fn every_section_is_for_somebody_and_every_answer_has_its_list() {
     let list = |who: Who| Section::all().filter(|section| section.is_for().fits(who)).map(Section::name).collect::<Vec<_>>();
-    assert_eq!(list(Who::NotSaid), ["overview", "updates", "settings"]);
-    assert_eq!(list(Who::Business), ["overview", "domains", "mail", "pages", "people", "updates", "settings"]);
-    assert_eq!(list(Who::Team), ["overview", "mail", "people", "updates", "settings"]);
+    assert_eq!(list(Who::NotSaid), ["overview", "domains", "settings"]);
+    assert_eq!(list(Who::Business), ["overview", "domains", "mail", "pages", "people", "settings"]);
+    assert_eq!(list(Who::Team), ["overview", "domains", "mail", "people", "updates", "settings"]);
     assert_eq!(list(Who::Builder), ["overview", "domains", "pages", "databases", "servers", "runners", "updates", "settings"]);
     assert_eq!(list(Who::Experienced).len(), SECTION_COUNT);
     for section in Section::all() {
@@ -199,8 +199,8 @@ fn a_shop_and_a_team_see_no_view_of_an_administrator() {
         let of = |section: Section| section.views().iter().filter(|view| view.is_for().fits(who)).copied().collect::<Vec<_>>();
         Section::all().filter(|section| section.is_for().fits(who)).flat_map(of).collect::<Vec<View>>()
     };
-    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::Pages, View::SiteVisitors, View::People, View::Updates, View::Apps, View::Services, View::Language]);
-    assert_eq!(views(Who::Team), [View::Overview, View::Mail, View::Mailboxes, View::People, View::Groups, View::Updates, View::Apps, View::Services, View::Language]);
+    assert_eq!(views(Who::Business), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::Pages, View::SiteVisitors, View::People, View::Services, View::Language]);
+    assert_eq!(views(Who::Team), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::People, View::Groups, View::Updates, View::Apps, View::Services, View::Language]);
 }
 
 #[test]

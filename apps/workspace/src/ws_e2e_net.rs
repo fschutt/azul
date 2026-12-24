@@ -196,11 +196,11 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Programs(ProgramsAct::Install { server, program: Program::Azproxy }));
         }
         "net-runners" => {
-            start(ws, Section::Runners, 0);
+            start(ws, Section::Runners, crate::ws_monitor::tab_of(Section::Runners, crate::ws_nav::View::Runners).unwrap_or(0));
             press(ws, Act::Mesh(MeshAct::Look));
         }
         "net-sheet-request" => {
-            start(ws, Section::Runners, 0);
+            start(ws, Section::Runners, crate::ws_monitor::tab_of(Section::Runners, crate::ws_nav::View::Runners).unwrap_or(0));
             press(ws, Act::Mesh(MeshAct::Look));
             if let Some(id) = ws.mesh_ui.requests.first().map(|r| r.id.clone()) {
                 press(ws, Act::Mesh(MeshAct::OpenRequest(id)));

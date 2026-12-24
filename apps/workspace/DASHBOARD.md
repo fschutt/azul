@@ -43,7 +43,7 @@ No subtitles, no explanations. A string is a label.
 | Files | a group exists | People > Groups |
 | People | somebody else is in the workspace | People |
 | Join team | anything is in the workspace | the code of the invitation |
-| CI jobs | a server for CI jobs exists | Runners > CI jobs |
+| CI jobs | a server for CI jobs exists | CI > CI jobs |
 | Server | a server exists | Servers, the Add server sheet |
 | Domain | a domain exists | Domains |
 | Database | a database is in the list | Databases, the Add database sheet |
@@ -52,8 +52,8 @@ No subtitles, no explanations. A string is a label.
 | --- | --- |
 | A shop or a business | Website, Email, People, Files |
 | A team | People, Files, Email, Join team |
-| Websites and software | Website, CI jobs, Database, Server |
-| Experienced | all but Join team |
+| Websites and software | Website, Database, Server, CI jobs |
+| Experienced | all but Join team, in the order of the sidebar |
 
 - No row asks for something that another one needs first. The website asks for its server when
   it needs one.
@@ -85,6 +85,12 @@ Code: `libs/workspace-core/src/databases.rs` (the model), `ws_databases.rs` (the
 AzWorkspace has no tab ribbon. The sidebar lists the sections that fit the person with their
 views under them, "Show all" below them, and the account at its foot
 (`libs/appkit/src/sidebar.rs`).
+
+The order is the one in which things are set up: Overview, Domains, Mail, Websites, People,
+Databases, Servers, CI, Updates, Settings (`SECTIONS` in `ws_nav.rs`). A press on a section
+opens the page of the area: how it stands in one line, the next step, the main button. Mail
+and Updates have such a page of their own (`ws_mail.rs`, `ws_area.rs`); the list of the
+others is that page. The graphs stand once, under the Overview.
 
 ## Scenes
 

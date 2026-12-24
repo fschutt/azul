@@ -39,9 +39,9 @@ fn sections(ws: &Ws) -> Vec<&'static str> {
 /// The table: what each answer finds in the sidebar of an empty workspace.
 #[test]
 fn an_empty_workspace_lists_what_fits_the_person() {
-    assert_eq!(sections(&new_one(Who::NotSaid)), ["overview", "updates", "settings"]);
-    assert_eq!(sections(&new_one(Who::Business)), ["overview", "domains", "mail", "pages", "people", "updates", "settings"]);
-    assert_eq!(sections(&new_one(Who::Team)), ["overview", "mail", "people", "updates", "settings"]);
+    assert_eq!(sections(&new_one(Who::NotSaid)), ["overview", "domains", "settings"]);
+    assert_eq!(sections(&new_one(Who::Business)), ["overview", "domains", "mail", "pages", "people", "settings"]);
+    assert_eq!(sections(&new_one(Who::Team)), ["overview", "domains", "mail", "people", "updates", "settings"]);
     assert_eq!(sections(&new_one(Who::Builder)), ["overview", "domains", "pages", "databases", "servers", "runners", "updates", "settings"]);
     assert_eq!(sections(&new_one(Who::Experienced)).len(), SECTION_COUNT);
 }
@@ -49,7 +49,7 @@ fn an_empty_workspace_lists_what_fits_the_person() {
 #[test]
 fn a_shop_has_a_short_sidebar() {
     let rows = rows(&new_one(Who::Business));
-    assert!(rows.len() <= 16, "{rows:?}");
+    assert!(rows.len() <= 14, "{rows:?}");
     assert!(rows.iter().any(|row| row == "all"));
     for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitekeys", "settings.storage"] {
         assert!(!rows.iter().any(|row| row == quiet), "{quiet} in {rows:?}");
@@ -73,6 +73,14 @@ fn an_area_with_something_in_it_is_always_listed() {
             assert!(listed.contains(&area), "{area} for {}", who.name());
         }
     }
+}
+
+#[test]
+fn a_shop_finds_updates_in_its_sidebar_when_there_are_some() {
+    let mut ws = new_one(Who::Business);
+    assert!(!sections(&ws).contains(&"updates"));
+    ws.updates_ready = 2;
+    assert!(sections(&ws).contains(&"updates"));
 }
 
 #[test]

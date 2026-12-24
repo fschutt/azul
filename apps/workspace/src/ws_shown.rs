@@ -48,7 +48,9 @@ impl Listed {
 pub(crate) fn holds(ws: &Ws, section: Section) -> bool {
     let workspace = &ws.workspace;
     match section {
-        Section::Overview | Section::Updates | Section::Settings => true,
+        Section::Overview | Section::Settings => true,
+        // something newer is there for this computer or for a server
+        Section::Updates => ws.updates_ready > 0 || crate::ws_fleet::outdated_servers(&ws.fleet_ui, workspace).is_some_and(|count| count > 0),
         Section::Servers => !workspace.servers.is_empty() || !ws.vm.made.is_empty(),
         Section::Domains => !workspace.domains.is_empty(),
         Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(|person| person.mailbox == Mailbox::Yes),
@@ -95,7 +97,8 @@ const fn view_of(place: &Place) -> Option<View> {
         Place::Alerts => Some(View::Alerts),
         Place::Fleet => Some(View::Fleet),
         Place::Domain(_) => Some(View::Names),
-        Place::Server(_) | Place::Mail | Place::Updates | Place::Page(_) | Place::Runners | Place::People | Place::Network(_) => None,
+        Place::Runners => Some(View::Runners),
+        Place::Server(_) | Place::Mail | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) => None,
     }
 }
 

@@ -25,7 +25,7 @@ fn every_scene_of_the_runners_is_in_the_list_of_all_scenes_and_can_be_shown() {
 
 #[test]
 fn the_scenes_open_the_tab_their_names_say() {
-    for (name, tab, view) in [("runners", 0, "runners"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("agents", 3, "agents"), ("ci-jobs", 6, "ci-jobs")] {
+    for (name, tab, view) in [("ci-jobs", 0, "ci-jobs"), ("runs", 1, "runs"), ("secrets", 2, "secrets"), ("runners", 3, "runners"), ("agents", 4, "agents")] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
         assert_eq!(ws.tab, tab, "{name}");

@@ -62,7 +62,7 @@ pub(crate) enum View {
     Times,
     /// The workflows of a repository that a person opened, and where their jobs run.
     CiJobs,
-    /// The stores of secrets and what is kept in them: the last tab of the Runners section, so that the others keep their places.
+    /// The stores of secrets and what is kept in them.
     Stores,
     Pages,
     PagesVms,
@@ -164,7 +164,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-runners",
         icon: "memory",
         id: "workspace-nav-runners",
-        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Stores, View::Times, View::CiJobs],
+        views: &[View::CiJobs, View::Runs, View::Secrets, View::Runners, View::Agents, View::Stores, View::Times],
     },
     SectionDef {
         section: Section::Updates,
@@ -205,6 +205,7 @@ const EXPERIENCED: For = For::These(&[]);
 const BUILDER: For = For::These(&[Who::Builder]);
 const TEAM: For = For::These(&[Who::Team]);
 const BUSINESS_OR_TEAM: For = For::These(&[Who::Business, Who::Team]);
+const TEAM_OR_BUILDER: For = For::These(&[Who::Team, Who::Builder]);
 const BUSINESS_OR_BUILDER: For = For::These(&[Who::Business, Who::Builder]);
 
 impl Section {
@@ -213,13 +214,13 @@ impl Section {
         match self {
             Section::Overview => For::Everybody,
             Section::Servers => BUILDER,
-            Section::Domains => BUSINESS_OR_BUILDER,
+            Section::Domains => For::Everybody,
             Section::Mail => BUSINESS_OR_TEAM,
             Section::People => BUSINESS_OR_TEAM,
             Section::Runners => BUILDER,
             Section::Pages => BUSINESS_OR_BUILDER,
             Section::Databases => BUILDER,
-            Section::Updates => For::Everybody,
+            Section::Updates => TEAM_OR_BUILDER,
             Section::Settings => For::Everybody,
         }
     }
@@ -293,7 +294,7 @@ impl View {
             View::Permissions => EXPERIENCED,
             View::Runners => For::Everybody,
             View::Runs => BUILDER,
-            View::CiJobs => BUILDER,
+            View::CiJobs => For::Everybody,
             View::Secrets => BUILDER,
             View::Stores => EXPERIENCED,
             View::Agents => EXPERIENCED,

@@ -776,7 +776,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             ws.open_section(Section::Overview);
             ws.tab = crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0);
         }
-        crate::ws_lines::Place::Runners => ws.open_section(Section::Runners),
+        crate::ws_lines::Place::Runners => ws.open_view(Section::Runners, crate::ws_nav::View::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
         crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),

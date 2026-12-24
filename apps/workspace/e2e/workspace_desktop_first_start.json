@@ -86,7 +86,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview updates settings"
+        "equals": "overview domains settings"
       },
       {
         "op": "assert_exists",
@@ -175,7 +175,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview domains mail pages people updates settings"
+        "equals": "overview domains mail pages people settings"
       },
       {
         "op": "azworkspace_state"
@@ -285,7 +285,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview domains mail pages people updates settings"
+        "equals": "overview domains mail pages people settings"
       },
       {
         "op": "azworkspace_scene",
@@ -421,7 +421,7 @@
       {
         "op": "assert_response",
         "path": "result.sidebar",
-        "equals": "overview mail people updates settings"
+        "equals": "overview domains mail people updates settings"
       },
       {
         "op": "azworkspace_state"

@@ -10,6 +10,8 @@ AzWorkspace | azlin-workspace | apps/workspace/e2e/*.json | | | -
 
 AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/crypt.json | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop AZMAIL_SAMPLE_CRYPT=1 TZ=UTC | -
 AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/crypt_phone.json | --sample --size 411x760 --mode light --language en | AZMAIL_FORM=phone AZMAIL_SAMPLE_CRYPT=1 TZ=UTC | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/fraud.json | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop AZMAIL_SAMPLE_FRAUD=1 TZ=UTC | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/fraud_phone.json | --sample --size 411x760 --mode light --language en | AZMAIL_FORM=phone AZMAIL_SAMPLE_FRAUD=1 TZ=UTC | -
 AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/list_scroll_phone_text_2.json | --sample --size 360x640 --mode light --language en | AZMAIL_FORM=phone AZMAIL_SAMPLE_MESSAGES=2000 | -
 AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/list_scroll*.json | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop AZMAIL_SAMPLE_MESSAGES=2000 TZ=UTC | -
 AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/text_size_*.json | --sample --size 360x640 --mode light --language en | AZMAIL_FORM=phone | -
