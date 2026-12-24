@@ -1,7 +1,7 @@
 use std::{cell::RefCell, fs};
 
 use super::*;
-use crate::branches::tests::{json, strings, Bed};
+use crate::{azci_json::File, branches::tests::{json, strings, Bed}};
 
 fn hosts(asks: &BTreeSet<Ask>) -> Vec<&str> {
     asks.iter().map(|ask| if let Ask::Allow { host, .. } = ask { host.as_str() } else { "another line" }).collect()

@@ -186,10 +186,12 @@ fn a_command_runs_in_a_box_or_not_at_all() {
     let head = commit(&repo);
     in_git(&repo, &["update-ref", "refs/remotes/origin/master", &head]);
     let approval = crate::approval::Approval::of("github.com/alice/shop", "master", &head, Some(r#"{"version": 1, "native": {}}"#)).unwrap();
+    // the checkout of azul around this folder has no approval
+    let held = |name: &str| Ok(Some(approval.clone()).filter(|approval| approval.repository == name));
     let (store, job) = command(&base, &repo, "touch ran");
     assert!(is_command(&job));
     let boxed = own_box::possible(&base);
-    let ended = supervise_by(&store, &job, &|_| Ok(Some(approval.clone())));
+    let ended = supervise_by(&store, &job, &held);
     match boxed {
         Ok(()) => assert_eq!((ended.status, ended.exit, ended.full), (Status::Passed, Some(0), None)),
         Err(why) => {
@@ -205,7 +207,7 @@ fn a_command_runs_in_a_box_or_not_at_all() {
     // the azci.json of the checkout lacks the line
     fs::write(repo.join("azci.json"), r#"{"version": 1}"#).unwrap();
     let (store, job) = command(&base, &repo, "touch ran-too");
-    assert_eq!(supervise_by(&store, &job, &|_| Ok(Some(approval.clone()))).exit, Some(127));
+    assert_eq!(supervise_by(&store, &job, &held).exit, Some(127));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("lacks the approved line \"native\""), "{log}");
     assert!(!repo.join("ran-too").exists());

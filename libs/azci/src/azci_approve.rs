@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     approval::{self, Approval, HasFile, Holds, Hosts, Loaded, Shut, Withheld},
-    azci_json::{self, Ask, File, Rules},
+    azci_json::{self, Ask, Rules},
     branches::{Branches, Stands, Unseen},
     ci_ref::RunRef,
     git::{Repository, Trouble},
