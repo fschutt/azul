@@ -18,7 +18,7 @@ fn line(id: &str, level: Level, fix: Option<Fix>) -> Line {
         id: id.to_string(),
         level,
         source: "web-1".to_string(),
-        words: Words::new("azworkspace-line-install-open"),
+        words: Words::new("azworkspace-recovery-dead"),
         fix,
         place: Place::Server("srv-1".to_string()),
     }
@@ -34,7 +34,7 @@ fn one_thing_is_said_by_itself_and_several_are_counted_at_the_bell() {
     let fine = line("a", Level::Ok, None);
     let warns = line("b", Level::Warn, None);
     let fails = line("c", Level::Fail, Some(Fix::RestartService));
-    let begun = line("server:srv-1:install", Level::Warn, Some(Fix::InstallAgain));
+    let begun = line("domain:example.org:waiting", Level::Warn, Some(Fix::AddDnsRecords));
     let of = View::Domains;
     assert_eq!(open_of(&[], of), Open::Nothing);
     assert_eq!(open_of(&[fine.clone()], of), Open::Nothing);
@@ -71,7 +71,7 @@ fn the_foot_is_there_only_when_it_has_something_to_say() {
 #[test]
 fn every_line_has_a_button_that_says_what_it_does() {
     let _words = crate::l10n::in_english();
-    assert_eq!(sentence(&line("a", Level::Warn, None)), format!("web-1: {}", azul_appkit::l10n::t("azworkspace-line-install-open")));
+    assert_eq!(sentence(&line("a", Level::Warn, None)), format!("web-1: {}", azul_appkit::l10n::t("azworkspace-recovery-dead")));
     assert_eq!(line("a", Level::Warn, None).button(), "azworkspace-open-server");
     assert_eq!(line("a", Level::Fail, Some(Fix::RestartService)).button(), "azworkspace-fix-restart");
     // only the company of the server can do it: the page of the server says how
@@ -81,8 +81,8 @@ fn every_line_has_a_button_that_says_what_it_does() {
 /// The first walk of a new person: her own unfinished setup was shown as a fault, in yellow, at three places.
 #[test]
 fn what_was_only_begun_is_no_fault() {
-    let begun = line("server:srv-1:install", Level::Warn, Some(Fix::InstallAgain));
-    assert_eq!((begun.kind(), begun.button()), (Kind::Begun, "azworkspace-line-install-continue"));
+    let begun = line("domain:example.org:waiting", Level::Warn, Some(Fix::AddDnsRecords));
+    assert_eq!(begun.kind(), Kind::Begun);
     assert!(crate::ws_lines::section_levels(&[begun]).iter().all(|level| *level == Level::Ok), "no mark at its section");
     let stopped = line("server:srv-1:install", Level::Fail, Some(Fix::InstallAgain));
     assert_eq!((stopped.kind(), stopped.button()), (Kind::Fault, "azworkspace-fix-install-again"));

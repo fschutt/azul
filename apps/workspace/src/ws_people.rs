@@ -226,7 +226,7 @@ fn person_row(ws: &Ws, app: &RefAny, person: &Person, index: usize, selected: bo
 fn people(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let mut children = vec![controls(vec![
-        primary(app, "azworkspace-person-add-title", "workspace-people-add", Act::Open(Section::Mail)),
+        primary(app, "azworkspace-person-add-title", "workspace-people-add", crate::ws_half::page_act(ws, Section::Mail, crate::ws_nav::View::Mailboxes)),
         ws_look::button(app, "azworkspace-access-check", "workspace-access-check", Act::Access(crate::ws_access::AccessAct::Look)),
         ws_look::button(app, "azworkspace-access-sheet-log", "workspace-access-log", Act::Access(crate::ws_access::AccessAct::ShowLog)),
     ])];

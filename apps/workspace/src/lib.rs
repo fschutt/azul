@@ -112,6 +112,7 @@ mod ws_groups;
 mod ws_groups_file;
 mod ws_groups_ui;
 mod ws_guide;
+mod ws_half;
 mod ws_graphs;
 mod ws_host;
 mod ws_host_connect;

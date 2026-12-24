@@ -5,11 +5,12 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, Page, Person, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
+    half::{self, Stand, Thing},
     presets,
     stalwart_plan::{Secret, StepId},
     words::{Outcome, Words},
@@ -44,6 +45,8 @@ pub(crate) enum Act {
     Wanted,
     /// "Advanced" of the key of a new server.
     KeyMore,
+    /// A thing that waits for another one: the way there, and back ([`crate::ws_half`]).
+    Half(crate::ws_half::HalfAct),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     /// Goes on with a flow, or leaves it for good ([`crate::ws_flow`]).
@@ -531,7 +534,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
             let mine = ws.workspace.person(&ws.actor()).filter(|person| person.mail.is_none()).map(|person| person.id.clone());
             let added = match mine {
                 Some(person) => ws.workspace.give_mail(&person, &local, domain.as_str(), &ws.limits).map(|()| None),
-                None => add_whose(ws, Whose::Mine, "", &local, &domain).map(|added| added.notes.into_iter().next()),
+                None => add_whose(ws, Whose::Mine, "", &local, MailDomain::Of(domain.clone())).map(|added| added.notes.into_iter().next()),
             };
             match added {
                 Ok(note) => ws.notice = note,
@@ -549,7 +552,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Adds a person. Whoever is added is a member; only the one who made the workspace gets the entry of an owner, their own, and only when the form says
 /// that it is theirs. `unless` is what the form says before anything was picked.
-fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: &str) -> Outcome<Added> {
+fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: MailDomain) -> Outcome<Added> {
     match crate::ws_people::whose(ws, unless) {
         Whose::Mine => ws.workspace.add_maker_with_mail(name, local, domain, &ws.limits),
         Whose::SomebodyElse => ws.workspace.add_person_with_mail(name, local, domain, Role::Member, &ws.limits),
@@ -575,6 +578,14 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
     }
     if before != crate::ws_cloudflare::company_of(ws, domain) {
         crate::ws_cloudflare::company_changed(ws, domain);
+    }
+}
+
+/// Starts the job that makes the mailbox of a person (the id or the address) whose address has its domain.
+fn mailbox_of(ws: &mut Ws, person: &str, out: &mut Vec<Effect>) {
+    let mail = ws.workspace.people.iter().find(|one| one.is(person)).and_then(|one| one.mail.as_ref());
+    if let Some((domain, local)) = mail.and_then(|mail| Some((mail.domain.name()?.to_string(), mail.local_part.clone()))) {
+        make_mailbox(ws, &domain, &local, None, out);
     }
 }
 
@@ -649,6 +660,7 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
             ws.notice = added.notes.into_iter().next();
+
             out.push(Effect::Save);
             work(ws, "azworkspace-busy-server", WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, out);
         }
@@ -923,6 +935,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.close_sheet();
         }
         Act::Flow(act) => crate::ws_flow::reduce(ws, act, &mut out),
+        Act::Half(act) => crate::ws_half::reduce(ws, act, &mut out),
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),
@@ -972,12 +985,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     ws.domain_view(&added.id);
                     ws.tab = 1;
                     ws.notice = added.notes.into_iter().next();
-                    // a domain of a company with a mail server gets its lines at once
-                    if let Some(server) = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()) {
-                        let _planned = ws.workspace.plan_mail_records(&added.id, &server);
-                    }
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id, services }, &mut out);
+                    work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id.clone(), services }, &mut out);
+                    let _led = crate::ws_half::arrived(ws, &crate::ws_half::Supply::Domain(added.id), &mut out); // drop: without an errand its own page stays
                     out.push(Effect::Save);
                 }
                 Err(words) => ws.notice = Some(words),
@@ -1266,31 +1276,33 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::PickPersonDomain(name) => ws.drafts.person_domain = Some(name),
         Act::PickWhose(whose) => ws.drafts.whose = Some(whose),
         Act::AddMyself => {
-            ws.open_section(Section::Mail);
+            crate::ws_half::open_page(ws, Section::Mail, crate::ws_nav::View::Mailboxes);
             ws.drafts.whose = Some(Whose::Mine);
             out.push(Effect::Say(format!("AZWORKSPACE_SECTION {}", Section::Mail.name())));
         }
         Act::AddPerson => {
-            let domain = person_domain(ws).unwrap_or_default();
-            let (name, local) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
-            match add_whose(ws, Whose::SomebodyElse, &name, &local, &domain) {
+            let (name, typed) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
+            // a whole address says its domain itself; without a domain it waits for one (`ws_half`)
+            let (local, domain) = match MailDomain::typed(&typed) {
+                (local, MailDomain::NotChosen) => (local, person_domain(ws).map_or(MailDomain::NotChosen, MailDomain::Of)),
+                whole => whole,
+            };
+            match add_whose(ws, Whose::SomebodyElse, &name, local, domain) {
                 Ok(added) => {
                     ws.drafts.person_name.clear();
                     ws.drafts.person_local.clear();
                     ws.drafts.whose = None;
-                    let local = local.trim().to_ascii_lowercase();
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);
-                    make_mailbox(ws, &domain, &local, None, &mut out);
+                    // the press asked for a mailbox: where all is ready for one, it is made
+                    if let Some(Stand::Asks(half::Press::MakeMailbox(person))) = ws.workspace.stand(&Thing::Address(added.id)) {
+                        mailbox_of(ws, &person, &mut out);
+                    }
                 }
                 Err(words) => ws.notice = Some(words),
             }
         }
-        Act::MakeMailbox(address) => {
-            if let Some((local, domain)) = address.split_once('@').filter(|_| ws.workspace.person(&address).is_some()) {
-                make_mailbox(ws, domain, local, None, &mut out);
-            }
-        }
+        Act::MakeMailbox(person) => mailbox_of(ws, &person, &mut out),
         Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),
         Act::CheckServer(id) => {
             let job = ws_jobs::check_job(ws, &id);

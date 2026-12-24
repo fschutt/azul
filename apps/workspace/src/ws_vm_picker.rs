@@ -36,6 +36,7 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, Act, Effect},
     ws_flow::Flow,
+    ws_half,
     ws_jobs::{Next, WsJob},
     ws_nav::Section,
     ws_vm_jobs::{Answer, Env, Job, MadeAt, Pending, Sweep},
@@ -635,12 +636,15 @@ fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     let id = added(ws).map(|server| server.id.clone());
     ended(ws);
-    // HALF: arrived(server)
+    let led = match &id {
+        Some(id) => ws_half::arrived(ws, &ws_half::Supply::Server(id.clone()), out),
+        None => ws_half::Led::Nowhere,
+    };
     out.push(Effect::Save);
     match back_to_setup(ws, id.as_deref()) {
         OpenedFrom::Setup => {}
         OpenedFrom::App => {
-            if let (Some(id), None) = (id, ws.flows.shown()) {
+            if let (Some(id), None, ws_half::Led::Nowhere) = (id, ws.flows.shown(), led) {
                 show_server(ws, id);
             }
         }
@@ -650,6 +654,7 @@ fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// The person left the flow for good (Cancel). The key stays for the next one: it may be at a vendor already.
 pub(crate) fn left(ws: &mut Ws, out: &mut Vec<Effect>) {
     ended(ws);
+    ws.errand = None;
     let _from = back_to_setup(ws, None); // drop: the page under the flow is shown again in both cases
     start(ws, "azworkspace-vmp-busy-key", Job::Leave { dir: ws.dir.clone() }, out);
 }

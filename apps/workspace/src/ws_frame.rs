@@ -292,6 +292,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
+    column.extend(crate::ws_half::strip(ws, app));
     if ws.waits_for_keys() && ws.flows.shown().is_none() {
         column.push(keys_waiting(app));
     }

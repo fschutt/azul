@@ -83,9 +83,12 @@ fn an_install_that_stopped_is_a_red_line_with_its_reason() {
 }
 
 #[test]
-fn a_person_without_a_mailbox_and_updates_waiting_are_lines_of_their_own() {
+fn a_mailbox_that_failed_and_updates_waiting_are_lines_of_their_own() {
     let mut ws = sample();
-    ws.people[1].mail.as_mut().expect("mail").mailbox = Mailbox::No;
+    let set = |ws: &mut Workspace, mailbox: Mailbox| ws.people[1].mail.as_mut().expect("the sample has addresses").mailbox = mailbox;
+    set(&mut ws, Mailbox::No);
+    assert!(lines(&ws, 0).is_empty(), "not made yet is an open point and no fault");
+    set(&mut ws, Mailbox::Failed(Words::new("azworkspace-check-no-answer")));
     let found = lines(&ws, 3);
     assert_eq!(found.len(), 2);
     assert!(found.iter().any(|l| l.place == Place::Mail));
@@ -164,17 +167,23 @@ fn the_status_of_the_mail_is_explained_by_the_worst_line_about_the_mail_and_neve
     assert!(worst_for_mail(&only_updates).is_none());
 }
 
-/// Nobody looked at the server yet, and the Overview said "Everything is fine".
+/// What was never there is no fault: a line is for something that worked or that failed.
 #[test]
-fn a_server_nobody_looked_at_is_not_fine() {
+fn what_is_not_done_yet_is_no_line() {
     let mut ws = sample();
     assert_eq!(oldest_look(&ws), Some(1_800_000_000));
     ws.domains[0].checked_at = 1_700_000_000;
     assert_eq!(oldest_look(&ws), Some(1_700_000_000), "the oldest one");
     ws.servers[0].checked_at = 0;
-    let found = lines(&ws, 0);
-    assert_eq!(found.iter().map(|line| (line.id.clone(), line.level)).collect::<Vec<_>>(), [(format!("server:{}:not-looked", ws.servers[0].id), Level::Warn)]);
-    // a mail server that is not set up yet says that, and only that
     ws.servers[0].install = azworkspace_core::admin_model::Install::default();
-    assert_eq!(lines(&ws, 0).iter().filter(|line| line.id.starts_with("server:")).count(), 1);
+    assert!(lines(&ws, 0).is_empty());
+    // the records of a domain at which nobody has a mailbox yet are to be added; once somebody has one they are missing
+    ws.domains[0].records[0].state = State::Missing;
+    assert_eq!(lines(&ws, 0).len(), 1);
+    for person in &mut ws.people {
+        person.mail = None;
+    }
+    assert!(lines(&ws, 0).is_empty());
+    ws.domains[0].mail_server = None;
+    assert!(lines(&ws, 0).is_empty(), "a domain without a mail server is no fault");
 }

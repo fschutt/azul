@@ -575,7 +575,6 @@ fn the_pages_of_a_member_have_their_buttons_off() {
         for (page, id) in &pages {
             assert_eq!(is_off(page, id), member, "{id}");
         }
-        assert!(find(&pages[0].0, "workspace-person-and-then").is_some());
     }
 }
 

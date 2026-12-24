@@ -13,7 +13,7 @@ use azworkspace_core::{admin_model::Action, words::Words};
 
 use crate::{
     ws::{Field, Ws}, ws_guide::Step, ws_login, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
-    ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
+    ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_half::HalfAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_key_work::KeyAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
@@ -62,6 +62,13 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Open(_) | Act::OpenView(..) | Act::Want(_) | Act::Wanted | Act::KeyMore | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
         Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
         Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) | Act::PickWhose(_) | Act::AddMyself => Need::Person,
+        Act::Half(HalfAct::Show(_) | HalfAct::Back) => Need::Person,
+        Act::Half(HalfAct::Get { need, .. }) => match need {
+            azworkspace_core::half::Need::WhichDomain => people(),
+            azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => servers(ANY),
+        },
+        Act::Half(HalfAct::Choose { .. }) => people(),
+        Act::Half(HalfAct::MailAt(_)) => servers(ANY),
         // opens what a line is about; one that repairs a server needs more ([`need`])
         Act::Fix(_) => Need::Person,
         // the names, the servers, and the first setup, which makes both
@@ -278,6 +285,11 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
+        // it leads to a form; the flow of a server makes a key for it
+        Act::Half(HalfAct::Get { need, .. }) => match need {
+            azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::WhichDomain => true,
+            azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => false,
+        },
         Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest | crate::ws_recovery::RecoveryAct::SaveCopy) => false,
         // a form is filled in before anything is asked: AzDrive opens one, and a start asks the keyring nothing
         Act::Deploy(act) if only_fills_in(act) => true,

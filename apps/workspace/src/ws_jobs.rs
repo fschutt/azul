@@ -461,19 +461,14 @@ pub(crate) fn target_of(ws: &Ws, server: &str) -> Option<Target> {
     })
 }
 
-/// The domain the mail of `server` is for: the one of the first setup, else the first domain that
-/// has this server for its mail, else the first domain.
+/// The domain the mail of `server` is for: the one of the first setup, else the one it is set up for
+/// ([`azworkspace_core::half`]), else the first domain.
 pub(crate) fn mail_domain_of(ws: &Ws, server: &str) -> Option<String> {
     let setup = &ws.workspace.onboarding;
     if setup.server.as_deref() == Some(server) && !setup.domain.is_empty() {
         return Some(setup.domain.clone());
     }
-    ws.workspace
-        .domains
-        .iter()
-        .find(|d| d.mail_server.as_deref() == Some(server))
-        .or_else(|| ws.workspace.domains.first())
-        .map(|d| d.name.clone())
+    ws.workspace.domain_to_set_up(server).or_else(|| ws.workspace.domains.first()).map(|d| d.name.clone())
 }
 
 /// The job that sets up the mail program on `server`, once it has a key and its code was confirmed.

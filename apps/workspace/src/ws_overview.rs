@@ -45,12 +45,15 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     }
     let level = ws_lines::overall(lines);
     let count = ws_lines::to_look_at(lines);
-    // without a server and a domain there is nothing to look at, and nothing is fine yet
-    let empty = lines.iter().all(|line| line.kind() != Kind::Fault) && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
+    let open = crate::ws_half::on_overview(m, app);
+    // without a server and a domain there is nothing to look at, and as long as something is left to do nothing is fine yet
+    let is_sound = lines.iter().all(|line| line.kind() != Kind::Fault);
+    let empty = is_sound && ws.workspace.servers.is_empty() && ws.workspace.domains.is_empty();
+    let is_quiet = empty || (is_sound && open.is_some());
     // what this person may not do is not offered
     let left = ws_guide::left_for(ws);
     let mut children = Vec::new();
-    if !empty {
+    if !is_quiet {
         children.extend(status(ws, app, level, count, left.is_empty()));
     }
     let begun = ws.flows.begun();
@@ -61,6 +64,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if let Some(page) = setup {
         children.push(cards("workspace-setup", vec![setup_card(app, page)]));
     }
+    children.extend(open);
     let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || setup.is_none()).collect();
     // a computer with no Azlin app can have them installed (a phone installs none)
     let installs = crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !begun.contains(&crate::ws_flow::Flow::Apps);

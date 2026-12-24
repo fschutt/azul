@@ -595,9 +595,6 @@ azworkspace-mail-state-not-set = Mail is not set up
 azworkspace-mail-state-setting-up = Mail is being set up
 azworkspace-mail-state-works = Mail works
 azworkspace-mail-state-trouble = The mail server has an error
-azworkspace-line-no-mail-server = The DNS records have no mail server to point to yet.
-azworkspace-line-install-open = The mail server is not installed yet.
-azworkspace-line-install-continue = Continue setup
 azworkspace-line-dns-missing = { $count ->
     [one] One DNS record is missing or wrong.
    *[other] { $count } DNS records are missing or wrong.
@@ -610,7 +607,6 @@ azworkspace-line-dns-advised = { $count ->
     [one] One more DNS record is recommended.
    *[other] { $count } more DNS records are recommended.
 }
-azworkspace-line-mailbox-open = The mailbox { $address } does not exist yet.
 azworkspace-line-keys-backup = The keys of your servers and websites are only on this computer.
 azworkspace-line-updates = { $count ->
     [one] One app has an update.
@@ -651,7 +647,6 @@ azworkspace-domain-look = { $count ->
 }
 azworkspace-names-back = Back to domains
 azworkspace-names-no-lines = Add a mail server first. Then the DNS records are listed here.
-azworkspace-names-add-server = Add server
 azworkspace-who-title = DNS at { $provider }
 azworkspace-who-found = { $provider } can add the DNS records. Sign in there and approve them.
 azworkspace-who-at = The DNS is managed at { $provider }.
@@ -814,16 +809,11 @@ azworkspace-step-running = Running
 azworkspace-step-pending = Waiting
 
 ## Mail
-azworkspace-people-none = Nobody yet. Add the first person below.
 azworkspace-person-add-title = Add person
 azworkspace-person-then-share = The person becomes a member and gets a mailbox. Share the workspace on the page People so that they can open it.
 azworkspace-person-then-invite = The person becomes a member and gets a mailbox. Invite them on the page People to let them open the workspace.
-azworkspace-person-needs-domain = Add a domain first.
 azworkspace-person-name = Name
 azworkspace-person-name-placeholder = Anna Meyer
-azworkspace-person-local = Address before the @
-azworkspace-person-local-placeholder = anna
-azworkspace-person-add = Add
 azworkspace-person-whose = Whose address?
 azworkspace-person-whose-mine = Mine
 azworkspace-person-whose-other = Somebody else's
@@ -4268,9 +4258,9 @@ azworkspace-guide-server = Add server
 azworkspace-guide-domain = Add domain
 azworkspace-tile-open = Open
 azworkspace-tile-people = { $count ->
-    [0] No team yet
-    [one] One team
-   *[other] { $count } teams
+    [0] Nobody yet
+    [one] One person
+   *[other] { $count } people
 }
 azworkspace-tile-pages = { $count ->
     [0] No website yet
@@ -4388,7 +4378,6 @@ azworkspace-overview-empty = Nothing set up yet
 azworkspace-server-change = Change server
 azworkspace-server-change-title = Change server
 azworkspace-model-server-programs = azproxy or azci runs on { $name } with its present address. Remove the server from the list and add it again with the new one.
-azworkspace-model-domain-people = { $count } people have an address at { $name }. Remove them first.
 azworkspace-domain-open = Open
 azworkspace-domain-remove = Remove from list
 azworkspace-ask-domain-title = Remove domain?
@@ -5517,3 +5506,32 @@ azworkspace-connect-cert-not-seen = { $server } holds a certificate that this co
 azworkspace-connect-serves-unknown = { $servers } did not say whether { $host } is there: { $why }
 azworkspace-pageconnect-updated-too = Will also be updated: { $servers }
 azworkspace-pageconnect-replace-deletes = “Replace” deletes these records.
+
+## Half done things: what each still needs, and the list of what is left
+
+azworkspace-half-title = Open points
+azworkspace-half-for = For { $name }
+azworkspace-half-waits = Waits for { $name }
+azworkspace-half-unused = Not used yet
+azworkspace-half-no-mail-there = This domain has no DNS records for mail.
+azworkspace-half-use-for-mail = Use for mail
+azworkspace-half-reads-dns = Checking DNS
+azworkspace-half-sets-up = Being set up
+azworkspace-half-needs-domain = Needs a domain
+azworkspace-half-needs-this-domain = Needs the domain { $name }
+azworkspace-half-needs-mail-server = Needs a mail server
+azworkspace-half-needs-web-server = Needs a web server
+azworkspace-half-which-domain = Choose domain
+azworkspace-half-get-this-domain = Add domain { $name }
+azworkspace-half-get-mail-server = Add mail server
+azworkspace-half-do-key = Add server key
+azworkspace-half-do-mail = Set up mail server
+azworkspace-half-do-web = Set up web server
+azworkspace-half-do-runner = Set up runner
+azworkspace-half-do-address = Set website address
+azworkspace-half-do-server = Choose web server
+azworkspace-half-do-link = Paste share link
+azworkspace-address-add-title = Add address
+azworkspace-address-add = Add address
+azworkspace-address-label = Email address
+azworkspace-address-placeholder = anna@example.com

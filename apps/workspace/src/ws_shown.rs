@@ -4,7 +4,6 @@
 
 use azul_appkit::{l10n::t, sidebar_rules::Row};
 use azworkspace_core::{
-    admin_model::Person,
     checks::Level,
     groups::GroupKind,
     networks::NetworkKind,
@@ -53,7 +52,7 @@ pub(crate) fn holds(ws: &Ws, section: Section) -> bool {
         Section::Updates => ws.updates_ready > 0 || crate::ws_fleet::outdated_servers(&ws.fleet_ui, workspace).is_some_and(|count| count > 0),
         Section::Servers => !workspace.servers.is_empty() || !ws.vm.made.is_empty(),
         Section::Domains => !workspace.domains.is_empty(),
-        Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(Person::has_mailbox),
+        Section::Mail => ws_lines::mail_state(workspace) != MailState::NotSet || workspace.people.iter().any(|person| person.mail.is_some()),
         Section::People => has_others(ws) || has_groups(ws) || ws.team.file.is_some(),
         Section::Runners => !workspace.runner_servers().is_empty() || !workspace.runners.secrets.is_empty(),
         Section::Pages => !workspace.pages.list.is_empty() || !workspace.networks_of_kind(NetworkKind::Pages).is_empty() || ws.requests_ui.open_count() > 0,

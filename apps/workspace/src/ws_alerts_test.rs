@@ -162,7 +162,7 @@ fn what_a_look_found_and_no_rule_watches_is_on_the_pane_and_what_is_only_not_don
     let _words = crate::l10n::in_english();
     let mut m = manager_in("monitor-empty");
     let line = |id: &str, level: Level| Line { id: id.to_string(), level, source: "Mail server".to_string(), words: azworkspace_core::words::Words::new("azworkspace-alerts-none"), fix: None, place: Place::Server("srv-1".to_string()) };
-    let lines = vec![line("server:srv-1:ptr", Level::Fail), line("server:srv-1:not-looked", Level::Warn), line("server:srv-1:install", Level::Warn), line("server:srv-1:fine", Level::Ok)];
+    let lines = vec![line("server:srv-1:ptr", Level::Fail), line("domain:example.org:waiting", Level::Warn), line("server:srv-1:fine", Level::Ok)];
     let found = faults(&m.ws, &lines);
     assert_eq!(found.iter().map(|fault| fault.id.as_str()).collect::<Vec<_>>(), ["server-srv-1-ptr"]);
     assert_eq!(found[0].severity, Severity::Critical);

@@ -181,9 +181,9 @@ pub(crate) fn left(wants: &Wants, has: &Has, may: impl Fn(Step) -> bool) -> Vec<
     offered(wants).into_iter().filter(|step| !step.done(has) && may(*step)).take(shown).collect()
 }
 
-/// What is left of the offers for the person at the window.
+/// What is left of the offers for the person at the window. What was begun goes on in the list of the open points (`ws_half`).
 pub(crate) fn left_for(ws: &Ws) -> Vec<Step> {
-    left(&ws.workspace.wants, &Has::of(ws), |step| crate::ws_rights::refused(ws, &Act::Start(step)).is_none())
+    left(&ws.workspace.wants, &Has::of(ws), |step| !crate::ws_half::has_begun(ws, step) && crate::ws_rights::refused(ws, &Act::Start(step)).is_none())
 }
 
 #[cfg(test)]
