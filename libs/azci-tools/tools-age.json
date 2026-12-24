@@ -1,5 +1,5 @@
 {
- "about": "What an address in tools.json cannot say about the age of a program; read by tools_age.py. projects: url finds the address of a release, its groups are the version; git and tag, or listing, or registry (a package of the Wasmer registry), say where newer ones are; line is the line of versions that we follow, line_ends the day its makers stop; cpe is vendor:product in NVD; old_on_purpose says why nobody asks. tools: the versions inside of a package that somebody else has built, read from the files themselves, with a line of their own where it is another one. mended: an advisory and the patch of the row that mends it. not_asked: tools that are our own or data.",
+ "about": "What an address in tools.json cannot say about the age of a program; read by tools_age.py. projects: url finds the address of a release, its groups are the version; git and tag, or listing, or registry (a package of the Wasmer registry), say where newer ones are; line is the line of versions that we follow, line_ends the day its makers stop; cpe is vendor:product in NVD, cpe_whole says that NVD has a version like 7.1.2-37 as one number; old_on_purpose says why nobody asks. tools: the versions inside of a package that somebody else has built, read from the files themselves, with a line of their own where it is another one. mended: an advisory and the patch of the row that mends it. not_asked: tools that are our own or data.",
  "projects": [
   {
    "name": "OpenSSL",
@@ -279,11 +279,6 @@
    "tag": "wasi-sdk-(\\d+)"
   },
   {
-   "name": "PHP package of the registry",
-   "url": "cdn\\.wasmer\\.io/webcimages/",
-   "old_on_purpose": "the tool php names the version of PHP itself"
-  },
-  {
    "name": "wasmerio/wasmer",
    "line": "7.6",
    "cpe": "wasmer:wasmer"
@@ -355,6 +350,71 @@
   {
    "name": "gawk",
    "cpe": "fossies:gawk"
+  },
+  {
+   "name": "imagick",
+   "url": "/imagick-(\\d+\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/Imagick/imagick",
+   "tag": "(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "php:imagick"
+  },
+  {
+   "name": "igbinary",
+   "url": "/igbinary-(\\d+\\.\\d+\\.\\d+)\\.tgz",
+   "git": "https://github.com/igbinary/igbinary",
+   "tag": "(\\d+\\.\\d+\\.\\d+)"
+  },
+  {
+   "name": "libpng",
+   "url": "/libpng-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/pnggroup/libpng",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "libpng:libpng"
+  },
+  {
+   "name": "libwebp",
+   "url": "/libwebp-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/webmproject/libwebp",
+   "tag": "v(\\d+\\.\\d+\\.\\d+)",
+   "cpe": "webmproject:libwebp"
+  },
+  {
+   "name": "FreeType",
+   "url": "/freetype-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/freetype/freetype",
+   "tag": "VER-(\\d+)-(\\d+)-(\\d+)",
+   "cpe": "freetype:freetype"
+  },
+  {
+   "name": "libsodium",
+   "url": "/libsodium-(\\d+\\.\\d+\\.\\d+)\\.tar",
+   "git": "https://github.com/jedisct1/libsodium",
+   "tag": "(\\d+\\.\\d+\\.\\d+)-RELEASE",
+   "cpe": "libsodium:libsodium"
+  },
+  {
+   "name": "ImageMagick",
+   "url": "ImageMagick/archive/refs/tags/(\\d+\\.\\d+\\.\\d+-\\d+)\\.tar",
+   "git": "https://github.com/ImageMagick/ImageMagick",
+   "tag": "(\\d+\\.\\d+\\.\\d+-\\d+)",
+   "cpe": "imagemagick:imagemagick",
+   "cpe_whole": true
+  },
+  {
+   "name": "kkos/oniguruma",
+   "cpe": "oniguruma_project:oniguruma"
+  },
+  {
+   "name": "libjpeg-turbo/libjpeg-turbo",
+   "cpe": "libjpeg-turbo:libjpeg-turbo"
+  },
+  {
+   "name": "nih-at/libzip",
+   "cpe": "libzip:libzip"
+  },
+  {
+   "name": "unicode-org/icu",
+   "cpe": "icu-project:international_components_for_unicode"
   }
  ],
  "tools": {
@@ -410,20 +470,6 @@
    {
     "project": "OpenSSL",
     "version": "3.5.8"
-   }
-  ],
-  "php": [
-   {
-    "project": "PHP",
-    "version": "8.3.21"
-   },
-   {
-    "project": "SQLite",
-    "version": "3.48.0"
-   },
-   {
-    "project": "composer",
-    "version": "2.11.4"
    }
   ],
   "coreutils": [
@@ -535,6 +581,12 @@
    "project": "nasm",
    "version": "3.02",
    "why": "NVD names 3.02rc5; the report 217 was closed on 2026-06-27, and 3.02 is of 2026-06-29"
+  },
+  {
+   "id": "CVE-2017-5506",
+   "project": "ImageMagick",
+   "version": "7.1.2-37",
+   "why": "NVD names no version; the commit 6235f1f7a9f7 mended it in January 2017, and Debian has it as mended from 6.9.7-4 on"
   }
  ],
  "not_asked": {

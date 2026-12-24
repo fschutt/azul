@@ -2058,26 +2058,188 @@
     },
     {
       "name": "php",
-      "version": "8.3.2102",
-      "revision": 2,
-      "license": "PHP-3.01 AND MIT",
-      "needed_by": "PHP projects such as WordPress, and composer (133 of 7624 surveyed workflows): the package php/php-64 8.3.2102 of the Wasmer registry with one repair and composer 2.11.4. The package traps with \"uninitialized element\" on every SQLite temp file on disk (SQLite 3.48 fchmod NULL slot, fixed upstream in 3.51.0 check-in 4a27581f14, wasix-org/php issue 22). libs/azci-tools/php/build.sh unpacks it, points that slot (aSyscall[14]) at a function (i32, i32) -> i32 that returns 0 (php/patch_fchmod.py, 4 bytes of data), adds composer.phar and packs it again with fixed file times",
+      "version": "8.3.38",
+      "needs_engine": "7.6.0-p101",
+      "license": {
+        "spdx": "PHP-3.01 AND Zend-2.0 AND LGPL-2.1 AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0 AND MIT AND curl AND Zlib AND Unicode-3.0 AND PostgreSQL AND ImageMagick AND FTL AND libpng-2.0 AND ISC",
+        "files": "the package holds the licence of every part at /usr/share/licenses/php",
+        "sha256": {}
+      },
+      "needed_by": "PHP sites (WordPress, Laravel, own files) on azproxy, PHP steps of CI jobs, and composer 2.11.4: PHP 8.3.38 with its libraries, all from the releases of their publishers (libs/azci-tools/php/sources.tsv), built by libs/azci-tools/php/build.sh. It has the 45 extensions of php/php-64 8.3.2102 of the Wasmer registry, which it replaces, and soap; PHP's own memory manager is on, fibers work, and flock holds inside one process. ImageMagick reads and writes GIF, JPEG, PNG and WebP and has limits (libs/azci-tools/php/magick). A SQLite database is locked by a folder NAME.lock beside it",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
-        "url": "https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc",
-        "sha256": "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407",
+        "url": "https://www.php.net/distributions/php-8.3.38.tar.xz",
+        "sha256": "c66ae4a604629c44af9a702a60961053cbc989c3b1796c5d8f525a5a8f0ea415",
         "unpack": false
       },
       "deps": [
+        {
+          "url": "https://pecl.php.net/get/imagick-3.8.1.tgz",
+          "sha256": "3a3587c0a524c17d0dad9673a160b90cd776e836838474e173b549ed864352ee",
+          "unpack": false
+        },
+        {
+          "url": "https://pecl.php.net/get/igbinary-3.2.16.tgz",
+          "sha256": "8bf25d465abc7973d9e2c9a3039a5f8eea635b23bc1477017ff3999ff95836da",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+          "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+          "unpack": false
+        },
+        {
+          "url": "https://curl.se/download/curl-8.24.0.tar.gz",
+          "sha256": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4",
+          "unpack": false
+        },
+        {
+          "url": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+          "sha256": "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e",
+          "unpack": false
+        },
+        {
+          "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz",
+          "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz",
+          "sha256": "06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz",
+          "sha256": "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05",
+          "unpack": false
+        },
+        {
+          "url": "https://download.sourceforge.net/libpng/libpng-1.6.59.tar.xz",
+          "sha256": "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz",
+          "sha256": "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f",
+          "unpack": false
+        },
+        {
+          "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+          "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+          "unpack": false
+        },
+        {
+          "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz",
+          "sha256": "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz",
+          "sha256": "c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913",
+          "unpack": false
+        },
+        {
+          "url": "https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz",
+          "sha256": "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
+          "unpack": false
+        },
+        {
+          "url": "https://github.com/ImageMagick/ImageMagick/archive/refs/tags/7.1.2-37.tar.gz",
+          "sha256": "197726f9d5834a74efcf31846edcada92ff9a939045916c1a2b267d5830fadb0",
+          "unpack": false
+        },
+        {
+          "url": "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2",
+          "sha256": "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd",
+          "unpack": false
+        },
+        {
+          "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
+          "sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66",
+          "unpack": false
+        },
+        {
+          "url": "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz",
+          "sha256": "9fd672b1c8425fac2fa67fa0477b990987268b90ff36d5f016dae57be0d6b52e",
+          "unpack": false
+        },
+        {
+          "url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz",
+          "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2",
+          "unpack": false
+        },
         {
           "url": "https://getcomposer.org/download/2.11.4/composer.phar",
           "sha256": "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de",
           "unpack": false
         }
       ],
-      "build": [
-        "bash \"$AZCI_TOOLS_DIR/php/build.sh\" f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc"
+      "build_patches": [
+        {
+          "file": "libs/azci-tools/php/patches/0001-wasix.patch",
+          "sha384": "b7626c96adf6fb86b4d6f455796b27cd6b22eb65e4fb0b33c9c92ef04030c80ea9e8c1fd8c943881b35ab685f2e0927d",
+          "upstream": "https://github.com/wasix-org/php/commit/f6ba99e6907d28158ac8f1681e2b81ceb24efc1f",
+          "why": "PHP as a WASIX program: opcache inside the program, no fork, no users and groups, connections that wait until they stand, integers of 64 bits with pointers of 32"
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0002-long64.patch",
+          "sha384": "77651d29b251ce6eaf6da50bc16db3ca078da1461cd4139130727cc2c24cb5304c0cd8067e7467cdab89e4c0d561e4fd",
+          "upstream": null,
+          "why": "An offset or a length over 4 GiB was cut to its lower half: str_repeat, substr and others worked with a wrong small number. It is refused now."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0003-fibers.patch",
+          "sha384": "b00af3b9f083b022814383f85b7166c625a773981c0bd2630a832800be012f836ac8aa7c9042630c24191f8ad9e85420",
+          "upstream": null,
+          "why": "Fiber::start() did nothing and said nothing. Each fiber has a stack of its own now."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0004-empty-path.patch",
+          "sha384": "510b95b12f8a610ffdf8ec371030773feb96acf355b6d39144ae7ca712be019578b2bf6df9a0f70a8ca8dc80de7ecc1b",
+          "upstream": null,
+          "why": "chmod('', mode) changed the rights of the current folder. It says now that there is no such file."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0005-offsets.patch",
+          "sha384": "2f0ffc730965520a1ff84d78e4ad158feb51c53468ea8b1f180153502c3038fc705c7324e4955d163314aff781e5e2bb",
+          "upstream": null,
+          "why": "A position in php://memory over 4 GiB wrote in front of the buffer, and ftruncate() to more than 2 GiB cut the file to 2 GiB. Both are refused now."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0006-stack-limit.patch",
+          "sha384": "e82636d509cab8dbd59e67268c45160d61630056fa5f344ae002e80aa37ebf29eb0354b844daec12b08e7569e50cf93b",
+          "upstream": null,
+          "why": "PHP's own check of the stack was off, so a deep recursion ended the process. It is an error of the script now, as on Linux, also for a message to a SOAP server that is nested too deep."
+        },
+        {
+          "file": "libs/azci-tools/php/patches/0007-hard-limit.patch",
+          "sha384": "f213d5b4fed8c20d7d2607f9fc8834ccff2ddb7a44d65b7ff6e3ec7f902a93bba965d6d97a6fde2dc4f03236c584b2be",
+          "upstream": null,
+          "why": "PHP 8.3.38 ends its process when a script asks for more than twice its memory_limit, which is the site here. The request gets an error instead, and the site goes on."
+        },
+        {
+          "file": "libs/azci-tools/php/sodium/argon2-simd.patch",
+          "sha384": "bafa939d35b60f8f63cc20d09d6ee29b156265c5576b45d8e9ba807a946a27b75ee216b2b664aaef99502a50447c2b48",
+          "upstream": null,
+          "why": "libsodium 1.0.22 with the SIMD of WebAssembly made wrong Argon2 hashes: passwords stored by another PHP were refused."
+        },
+        {
+          "file": "libs/azci-tools/php/magick/limits.patch",
+          "sha384": "c6261e402cb4d4184f158e2fd61adafb072509eac36f65e0bfca77c7a732bfb7cc969cc057e10844d7a0d95ce152ff8c",
+          "upstream": null,
+          "why": "ImageMagick: a picture takes a bounded part of the memory of a site, a process does not grow with each picture, and the memory of pixels is cleared before it is handed out."
+        }
       ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/php/build.sh\" ingest"
+      ],
+      "build_timeout": 7200,
       "binary": "php.webc",
       "commands": [
         "php",
@@ -2086,7 +2248,7 @@
       "smoke": {
         "entrypoint": "php",
         "args": [
-          "/src/libs/azci-tools/php/repro.php"
+          "/src/libs/azci-tools/php/smoke.php"
         ],
         "expect": "done",
         "mount_source": true

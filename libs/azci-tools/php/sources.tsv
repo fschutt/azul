@@ -1,0 +1,22 @@
+# What build.sh takes: file, SHA-256, address, folder after unpacking, licence, the licence file that goes into the package
+php-8.3.38.tar.xz	c66ae4a604629c44af9a702a60961053cbc989c3b1796c5d8f525a5a8f0ea415	https://www.php.net/distributions/php-8.3.38.tar.xz	php-8.3.38	PHP-3.01	LICENSE
+imagick-3.8.1.tgz	3a3587c0a524c17d0dad9673a160b90cd776e836838474e173b549ed864352ee	https://pecl.php.net/get/imagick-3.8.1.tgz	imagick-3.8.1	PHP-3.01	LICENSE
+igbinary-3.2.16.tgz	8bf25d465abc7973d9e2c9a3039a5f8eea635b23bc1477017ff3999ff95836da	https://pecl.php.net/get/igbinary-3.2.16.tgz	igbinary-3.2.16	BSD-3-Clause	COPYING
+zlib-1.4.tar.gz	02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584	https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz	zlib-1.4	Zlib	LICENSE
+openssl-3.5.10.tar.gz	809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03	https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz	openssl-3.5.10	Apache-2.0	LICENSE.txt
+curl-8.24.0.tar.gz	879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4	https://curl.se/download/curl-8.24.0.tar.gz	curl-8.24.0	curl	COPYING
+sqlite-autoconf-3540100.tar.gz	926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e	https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz	sqlite-autoconf-3540100	blessing	-
+libxml2-2.15.4.tar.xz	98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821	https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz	libxml2-2.15.4	MIT	Copyright
+icu4c-79.1-sources.tgz	06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99	https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz	icu	Unicode-3.0	LICENSE
+onig-6.9.10.tar.gz	2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05	https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz	onig-6.9.10	BSD-2-Clause	COPYING
+libpng-1.6.59.tar.xz	d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389	https://download.sourceforge.net/libpng/libpng-1.6.59.tar.xz	libpng-1.6.59	libpng-2.0	LICENSE
+libjpeg-turbo-3.2.1.tar.gz	c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f	https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz	libjpeg-turbo-3.2.1	IJG AND BSD-3-Clause	LICENSE.md
+libwebp-1.6.0.tar.gz	e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564	https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz	libwebp-1.6.0	BSD-3-Clause	COPYING
+freetype-2.15.0.tar.xz	93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5	https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz	freetype-2.15.0	FTL	docs/FTL.TXT
+libzip-1.12.1.tar.xz	c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913	https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz	libzip-1.12.1	BSD-3-Clause	LICENSE
+libsodium-1.0.22.tar.gz	adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349	https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz	libsodium-1.0.22	ISC	LICENSE
+ImageMagick-7.1.2-37.tar.gz	197726f9d5834a74efcf31846edcada92ff9a939045916c1a2b267d5830fadb0	https://github.com/ImageMagick/ImageMagick/archive/refs/tags/7.1.2-37.tar.gz	ImageMagick-7.1.2-37	ImageMagick	LICENSE
+postgresql-18.7.tar.bz2	441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd	https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2	postgresql-18.7	PostgreSQL	COPYRIGHT
+m4-1.4.21.tar.xz	f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66	https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz	m4-1.4.21	GPL-3.0-or-later (only used to build)	-
+autoconf-2.73.tar.xz	9fd672b1c8425fac2fa67fa0477b990987268b90ff36d5f016dae57be0d6b52e	https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz	autoconf-2.73	GPL-3.0-or-later (only used to build)	-
+bison-3.8.2.tar.xz	9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2	https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz	bison-3.8.2	GPL-3.0-or-later (only used to build)	-

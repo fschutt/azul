@@ -1,0 +1,189 @@
+flock: first handle takes it                true
+flock: second handle has to wait            true
+flock: free again                           true
+flock: free after close                     true
+flock: shared against exclusive waits       true
+file_put_contents with LOCK_EX              3
+sqlite: 5000 rows                           [5000,132230]
+sqlite: second writer                       SQLSTATE[HY000]: General error: 5 database is locked, waited
+sqlite: after commit                        5002
+sqlite: journal                             delete
+sqlite: check                               ok
+sqlite: files beside                        ["a.db"]
+sqlite: fts5, json, math                    [true,2,1.414]
+session: count                              3
+session: file is locked while open          true
+session: free after                         true
+mail()                                      [false,"mail(): Could not execute mail delivery program '\/usr\/sbin\/sendmail -t -i'"]
+exec()                                      [false,-1,"exec(): Unable to fork [ls \/]"]
+proc_open(php)                              ["42",0]
+curl: good certificate, localhost           ["hello",0,0]
+https wrapper: good certificate, localhost  hello
+curl: good certificate, 127.0.0.1           ["refused",60,1]
+https wrapper: good certificate, 127.0.0.1  refused
+curl: bad certificate, localhost            ["refused",60,20]
+https wrapper: bad certificate, localhost   refused
+curl: bad certificate, 127.0.0.1            ["refused",60,20]
+https wrapper: bad certificate, 127.0.0.1   refused
+curl: sends 64 MB as a form                 67109068 bytes
+curl: default authorities                   ["\/etc\/ssl\/cacert.pem","\/etc\/ssl\/cacert.pem"]
+openssl: default authorities                /etc/ssl/cert.pem /etc/ssl/cacert.pem
+time zone                                   2026-07-01T12:00:00+02:00 CEST
+intl                                        ["1.234,50\u00a0\u20ac","jeudi 1 janvier 1970",1]
+64 bits                                     [8,9223372036854775807,9007199254740995,3074457345618258602,30064771065,9223372036854775807,-5,2208988800,2363233923]
+floats                                      [0.30000000000000004,true,3,"0.10000000000000000555",1.0e-7]
+passwords stored elsewhere                  [true,true,true,true,true,false]
+sodium: a known answer                      ["bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319","cd93d246b0e7863938dbfbc832725d6cdb7d96325e700c2103841aa62e107d14",true]
+password                                    [true,true,9]
+openssl                                     ["uw==","eea4887a8c5200c96c8aaa7ea935be6e",true]
+fibers                                      [8,11]
+fibers: 2000 one after the other, 50 at once4675
+deep recursion                              20000
+regex                                       [false,"Backtrack limit exhausted","_b_"]
+memory limit is kept                        true
+start, suspend, resume, return                      [false,8,true,null,true,11]
+runs inside, not outside                            [null,true]
+throw into it, caught inside                        inside: a
+finally
+throw into it, comes out again                      LogicException: b
+an error inside comes out                           DivisionByZeroError: Division by zero
+resume after the end                                FiberError: Cannot resume a fiber that is not suspended
+suspend outside                                     FiberError: Cannot suspend outside of a fiber
+start twice                                         FiberError: Cannot start a fiber that has already been started
+a fiber in a fiber in a fiber                       ["3 2 1 bottom",null,32]
+taking turns                                        a0 b0 c0 a1 b1 c1 a2 b2 c2 
+through calls of PHP itself                         [[1,2,3,"cb",null],61]
+through a generator                                 ["in","in 2",null,[5,6]]
+a buffer of output inside                           x
+deep calls on both sides                            [7,300,null,201]
+thrown away in the middle                           ["in","finally"]
+exit inside ends the program, 1000 fibers first     [5000,true]
+exit
+at the end: one is still waiting                    [true,"abc"]
+the waiting one is cleaned up
+php://memory beyond 4 GiB: [-1,32,0,true,-1,-1,-1,-1,-1,-1,0,20,1,"65660000000059"]
+php://temp beyond 4 GiB: [-1,32,0,true,-1,-1,-1,-1,-1,-1,0,20,1,"65660000000059"]
+ftruncate to 3 GB: [false,"ftruncate(): Cannot set a size of 2 GiB or more, the file stays as it is",12]
+ftruncate to 6: [true,6]
+SplFileObject to 5 GB: [false,true,6]
+array_map in itself: ["Error Maximum call stack size of N bytes (zend.max_allowed_stack_size ","deep enough"]
+usort in itself: ["Error Maximum call stack size of N bytes (zend.max_allowed_stack_size ","deep enough"]
+serialize in itself: ["Error Maximum call stack size reached. Infinite recursion?","deep enough"]
+in a fiber: ["Error Maximum call stack size of N bytes (zend.max_allowed_stack_size -","deep enough"]
+in a fiber, caught there: ["Error Maximum call stack size of N bytes (zend.max_allowed_stack_size -","deep enough"]
+fibers after it: 3725
+100000 calls of PHP alone: 100000
+1000 deep through array_map: [1000,"end"]
+a pattern that backtracks: [false,"Backtrack limit exhausted"]
+json 600 deep: [null,"Maximum stack depth exceeded"]
+ok   gd writes jpeg
+ok   getimagesize reads jpeg
+     216,31,39,1
+ok   imagick reads, scales and writes jpeg 
+ok   gd reads it
+ok   gd writes png
+ok   getimagesize reads png
+     200,40,30,1
+ok   imagick reads, scales and writes png 
+ok   gd reads it
+ok   gd writes gif
+ok   getimagesize reads gif
+     204,42,28,1
+ok   imagick reads, scales and writes gif 
+ok   gd reads it
+ok   gd writes webp
+ok   getimagesize reads webp
+     201,41,31,1
+ok   imagick reads, scales and writes webp 
+ok   gd reads it
+ok   imagick draws on a new picture 
+ok   imagick writes a moving gif 
+ok   refused: x.svg (NotAuthorized `SVG' @ error/delegate.c/InvokeDelegate/1849)
+ok   refused: x.svg (NotAuthorized `SVG' @ error/delegate.c/InvokeDelegate/1849)
+ok   refused: svg that calls itself png
+ok   refused: svg from memory
+ok   refused: x.mvg (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.mvg' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.mvg (NoDecodeDelegateForThisImageFormat `mvg:/tmp/pic/x.mvg' @ error/constitute.c/ReadImageInte)
+ok   refused: mvg that calls itself png
+ok   refused: mvg from memory
+ok   refused: x.msl (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.msl' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.msl (NoDecodeDelegateForThisImageFormat `msl:/tmp/pic/x.msl' @ error/constitute.c/ReadImageInte)
+ok   refused: msl that calls itself png
+ok   refused: msl from memory
+ok   refused: x.eps (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.eps' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.eps (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.eps' @ error/constitute.c/ReadImageInternal)
+ok   refused: eps that calls itself png
+ok   refused: eps from memory
+ok   refused: x.pdf (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.pdf' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.pdf (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.pdf' @ error/constitute.c/ReadImageInternal)
+ok   refused: pdf that calls itself png
+ok   refused: pdf from memory
+ok   refused: x.txt (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.txt' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.txt (NoDecodeDelegateForThisImageFormat `txt:/tmp/pic/x.txt' @ error/constitute.c/ReadImageInte)
+ok   refused: txt that calls itself png
+ok   refused: txt from memory
+ok   refused: x.pict (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.pict' @ error/constitute.c/ReadImageInterna)
+ok   refused: x.pict (NoDecodeDelegateForThisImageFormat `pict:/tmp/pic/x.pict' @ error/constitute.c/ReadImageIn)
+ok   refused: pict that calls itself png
+ok   refused: pict from memory
+ok   refused: x.hdr (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.hdr' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.hdr (NoDecodeDelegateForThisImageFormat `hdr:/tmp/pic/x.hdr' @ error/constitute.c/ReadImageInte)
+ok   refused: hdr that calls itself png
+ok   refused: hdr from memory
+ok   refused: x.tiff (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.tiff' @ error/constitute.c/ReadImageInterna)
+ok   refused: x.tiff (NoDecodeDelegateForThisImageFormat `tiff:/tmp/pic/x.tiff' @ error/constitute.c/ReadImageIn)
+ok   refused: tiff that calls itself png
+ok   refused: tiff from memory
+ok   refused: x.bmp (NoDecodeDelegateForThisImageFormat `/tmp/pic/x.bmp' @ error/constitute.c/ReadImageInternal)
+ok   refused: x.bmp (NoDecodeDelegateForThisImageFormat `bmp:/tmp/pic/x.bmp' @ error/constitute.c/ReadImageInte)
+ok   refused: bmp that calls itself png
+ok   refused: bmp from memory
+ok   refused: https://example.org/a.png (Failed to read the file)
+ok   refused: @/etc/passwd (NoDecodeDelegateForThisImageFormat `@/etc/passwd' @ error/constitute.c/ReadImage)
+ok   refused: label:@/etc/ssl/openssl.cnf (The path is a directory: label:@/etc/ssl/openssl.cnf)
+ok   refused: /etc/ssl/cacert.pem (NoDecodeDelegateForThisImageFormat `/etc/ssl/cacert.pem' @ error/constitute.c/Re)
+ok   refused: |ls (NoDecodeDelegateForThisImageFormat `|ls' @ error/constitute.c/ReadImageInternal/)
+ok   ephemeral: deletes no file
+ok   refused: 20000 x 20000 pixels (WidthOrHeightExceedsLimit `' (20000x20000) > (16000x16000) @ error/cache.c/OpenP)
+limit memory 436207616
+limit disk 0
+limit area 51000000
+limit map 0
+CANVAS CAPTION FRACTAL GIF GIF87 GRADIENT JNG JPE JPEG JPG JPS LABEL MNG MPO NULL PATTERN PJPEG PLASMA PNG PNG00 PNG24 PNG32 PNG48 PNG64 PNG8 RADIAL-GRADIENT WEBP XC
+PICTURES ok
+cut-off pictures, imagick: {"whole":22,"part of a picture":24,"no picture":108}, gd: {"picture":82,"no picture":72}
+no picture shows the memory before
+upload of 150 MB: [0,150000000,"808ef564d55ff122d4b6bd4de0e51b4ef39ee0befd11b797e7991dd717fc8426",true,150000000]
+session after 40 at once: 41
+above the memory limit: 1
+too deep and too large, twice in the server: 3 recursions end with an error
+claims-16000.jpg: refused
+claims-16383.webp: refused
+claims-50000.png: refused
+claims-65500.jpg: refused
+frames-300.gif: refused
+laced-50.png: refused
+one-colour-134.png: refused
+photo-24.png: 6000 x 4000, sizes 1024 x 683, 300 x 200, empty
+photo-48.jpg: 8064 x 6048, sizes 1024 x 768, 300 x 225, 150 x 113
+photo-50.jpg: 8192 x 6144, sizes 1024 x 768, 300 x 225, 150 x 113
+progressive-24.jpg: refused
+progressive-48.jpg: refused
+memory for pictures: under 520 MiB
+far too much memory, sprintf: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, random_bytes: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, openssl: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, hash_pbkdf2: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, serialize: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, sqlite: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, fgetcsv: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, str_repeat: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, gd: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, many small ones: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, while an error is handled: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, in a buffer: , then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, in a session: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+far too much memory, at the end: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+10 requests with 1000 fibers: 10 2000 small, little memory
+far too much memory, in a fiber: Allowed memory size of 134217728 bytes exhausted, then right fd86e2512ff4036f6df45f8c84175c88 200000 little memory | the end ran
+the server lives: ["no file","GET"]

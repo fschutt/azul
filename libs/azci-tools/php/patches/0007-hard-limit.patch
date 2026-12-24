@@ -1,0 +1,98 @@
+PHP 8.3.38 ends its process when a script asks for more than twice its memory_limit at once in a function that cannot be told, or when no memory
+is left at all. At PHP's makers that is one worker of many, here it is the site. The request gets the error of before instead. Ours.
+--- a/Zend/zend_alloc.c
++++ b/Zend/zend_alloc.c
+@@ -382,6 +382,39 @@
+ 
+ static ZEND_COLD ZEND_NORETURN void zend_out_of_memory(void);
+ 
++#ifdef __wasi__
++/* One process answers all visitors of a site here. To end it, as PHP does where it has one worker of many, would end the
++ * site. The request ends instead, with the error at once and the jump out of the function, as in PHP before the hard limit. */
++ZEND_ATTRIBUTE_FORMAT(printf, 2, 3)
++static ZEND_COLD ZEND_NORETURN void zend_mm_request_error(zend_mm_heap *heap, const char *format, ...)
++{
++	zend_oom_info *info = &EG(delayed_oom);
++	char buf[256];
++	va_list args;
++
++	va_start(args, format);
++	vsnprintf(buf, sizeof(buf), format, args);
++	va_end(args);
++
++	/* The error that waits for the end of this function, if there is one, says the same */
++	zend_mm_oom_info_dtor(info);
++	info->state = ZEND_OOM_STATE_HANDLING;
++	heap->overflow = 1;
++	/* The jump leaves the one that set this without its turn to take it back */
++	heap->fallible = false;
++	/* An exception on its way would keep the shutdown functions from running */
++	EG(exception) = NULL;
++	zend_try {
++		zend_error_noreturn(E_ERROR, "%s", buf);
++	} zend_catch {
++	} zend_end_try();
++	heap->overflow = 0;
++	info->state = ZEND_OOM_STATE_HANDLED;
++	zend_bailout();
++	exit(255);
++}
++#endif
++
+ static ZEND_COLD void zend_mm_delayed_verror(const char *format, va_list args)
+ {
+ 	if (ZEND_HAS_OOM()) {
+@@ -437,6 +470,12 @@
+ 	} else {
+ 		char buf[1024];
+ 		vsnprintf(buf, sizeof(buf), format, args);
++#ifdef __wasi__
++		zend_mm_heap *heap = zend_mm_get_heap();
++		if (!heap->overflow) {
++			zend_mm_request_error(heap, "%s", buf);
++		}
++#endif
+ 		zend_mm_panic(buf);
+ 	}
+ 
+@@ -521,9 +560,16 @@
+ 			}
+ 		}
+ 		ZEND_ASSERT(heap->hard_limit >= heap->limit && heap->hard_limit >= heap->real_size);
++#ifdef __wasi__
++		/* The text of an error may go beyond the limit, as before */
++		if (!heap->fallible && !heap->overflow && (heap->hard_limit < heap->real_size || add_size > heap->hard_limit - heap->real_size)) {
++			zend_mm_request_error(heap, "Allowed memory size of %zu bytes exhausted (tried to allocate %zu bytes)", heap->limit, add_size);
++		}
++#else
+ 		if (!heap->fallible && add_size > heap->hard_limit - heap->real_size) {
+ 			zend_mm_hard_limit_error(heap, add_size ZEND_FILE_LINE_RELAY_CC);
+ 		}
++#endif
+ 		/* Check soft limit again as gc may have reduced memory usage */
+ 		if (!gc || (heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
+ 			if (!ZEND_HAS_OOM()) {
+@@ -1170,6 +1216,11 @@
+ 					    (chunk = (zend_mm_chunk*)zend_mm_chunk_alloc(heap, ZEND_MM_CHUNK_SIZE, ZEND_MM_CHUNK_SIZE)) != NULL) {
+ 						/* pass */
+ 					} else {
++#ifdef __wasi__
++						if (!heap->overflow) {
++							zend_mm_request_error(heap, "Out of memory (allocated %zu bytes) (tried to allocate %zu bytes)", heap->real_size, (size_t)ZEND_MM_PAGE_SIZE * pages_count);
++						}
++#endif
+ 						zend_out_of_memory();
+ 						return NULL;
+ 					}
+@@ -1994,6 +2045,11 @@
+ 		    (ptr = zend_mm_chunk_alloc(heap, new_size, ZEND_MM_CHUNK_SIZE)) != NULL) {
+ 			/* pass */
+ 		} else {
++#ifdef __wasi__
++			if (!heap->overflow) {
++				zend_mm_request_error(heap, "Out of memory (allocated %zu bytes) (tried to allocate %zu bytes)", heap->real_size, size);
++			}
++#endif
+ 			zend_out_of_memory();
+ 			return NULL;
+ 		}

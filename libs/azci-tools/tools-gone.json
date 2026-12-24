@@ -146,6 +146,14 @@
    "reason": "the package of the Wasmer registry; 2.8.1 is built by us from pinned sources"
   },
   {
+   "name": "php",
+   "version": "8.3.2102",
+   "target": "wasm32-wasix",
+   "digest": "sha384:f4938ad589262648368e01827313fc6e04a567abba294247f8016457f0035c1381756e69229a88dea9a65cb984485725",
+   "instead": "php 8.3.38 wasm32-wasix-e101",
+   "reason": "the PHP of the Wasmer registry, 8.3.21 with the memory manager off"
+  },
+  {
    "name": "rsync",
    "version": "3.4.1",
    "target": "wasm32-wasix",
@@ -264,6 +272,14 @@
    "digest": "sha384:2a61ba807ed4400f1c7109e6079f9b40430febc4e856b6d1d4ea4bd3198baeacdc10240f48004752627ffaa0284ebfc1",
    "instead": "wasix-nasm 3.02-r2 wasm32-wasix-e83",
    "reason": "our build before 3.02-r2, which has the newer C library"
+  },
+  {
+   "name": "wasix-php",
+   "version": "8.3.2102",
+   "target": "wasm32-wasix",
+   "digest": "sha384:eb8eba27fc4d859af241b5b1078306f8d96721b020ed5b06a345d04a39148c36b68d898132891d09057d7030b3fb61c7",
+   "instead": "php 8.3.38 wasm32-wasix-e101",
+   "reason": "the PHP of the Wasmer registry under its older name"
   },
   {
    "name": "wasix-re2c",
