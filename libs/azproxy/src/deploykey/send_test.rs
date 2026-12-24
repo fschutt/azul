@@ -137,7 +137,9 @@ fn a_job_with_a_key_deploys_a_folder_and_makes_a_preview() {
 
 #[test]
 fn a_job_deploys_a_project_that_has_no_site_file_for_the_site_of_its_key() {
-    let bed = Bed::new();
+    // The owner's version has no rule of what a page may load, as the file that is written for the project has none: a key asks for nothing new.
+    let bed = Bed::empty();
+    bed.owner_puts(1, "");
     let secret = bed.key("GitHub", May::Live).to_text().to_string();
     let docs = bed.dir.path().join("docs");
     fs::create_dir_all(docs.join("site")).unwrap();
@@ -266,8 +268,9 @@ fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked
         sent
     };
     let sent = run(&good, &good).unwrap();
-    assert!(sent.servers.all_done().is_some(), "{:?}", sent.servers);
     assert_eq!((sent.did, sent.version, live_on(&bed.site)), (Done::Live, 2, 2));
+    // The listener of this test runs without `azproxy serve`, which tells what visitors get. So the version is taken, and nobody is said to get it.
+    assert!(matches!(sent.servers.rows(), [(_, outcome::Answer::Partly { did: Done::Live, left })] if matches!(&left[..], [Left::Undone(reason)] if reason.why == Cause::NoServer)), "{:?}", sent.servers);
     // The certificate of another name, and one of an authority that nobody trusts.
     assert_eq!(run(&other, &other).unwrap_err().code, "deploy-connection");
     assert_eq!(run(&good, &pki::make(&[HOST], pki::LONG, 40)).unwrap_err().code, "deploy-connection");

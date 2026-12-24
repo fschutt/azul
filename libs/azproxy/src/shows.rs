@@ -102,14 +102,17 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
     if !missing.is_empty() {
         return Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server, so it goes on with {now}", missing.join(", "))));
     }
+    // The server says itself what comes next. That counts before what its list lets one think.
+    if let (Some((_, next)), Some(root)) = (&gives.next, &want.everybody) {
+        if next == root {
+            return Look::AtWork(Reason::new(Cause::Preparing, format!("it makes {} ready and goes live with it then; until then visitors get {now}", name_of(row, want, root))));
+        }
+    }
     let waits_for_a_share = |root: &[u8; 32]| row.mode == "staged" && row.rollout.is_none() && row.staged.iter().any(|one| one.root == hex(root));
     if let Some(root) = want.everybody.as_ref().filter(|root| waits_for_a_share(root)) {
         return Look::Never(Reason::new(Cause::NotYet, format!("the site is in the mode staged there, so {} waits for a share and visitors get {now} (azproxy deploy --percent 100 --site {})", name_of(row, want, root), want.host)));
     }
-    match (&gives.next, &want.everybody) {
-        (Some((_, next)), Some(root)) if next == root => Look::AtWork(Reason::new(Cause::Preparing, format!("it makes {} ready and goes live with it then; until then visitors get {now}", name_of(row, want, root)))),
-        _ => Look::Waits(Reason::new(Cause::NotYet, format!("it took the order and still gives {now}"))),
-    }
+    Look::Waits(Reason::new(Cause::NotYet, format!("it took the order and still gives {now}")))
 }
 
 /// Looks at every server that did what `answers` is about until it gives its visitors what `want` says, and puts what is left into its row. `ask`

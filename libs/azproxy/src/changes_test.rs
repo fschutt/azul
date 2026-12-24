@@ -177,8 +177,8 @@ fn the_logs_of_two_servers_are_one_list_and_a_file() {
     assert_eq!(joined(&logs).iter().map(|(server, entry)| (*server, entry.name.as_str())).collect::<Vec<_>>(), [("web1", "=B"), ("web2", "C"), ("web1", "A")]);
     let text = csv(&logs);
     assert_eq!(text.lines().nth(1), Some("2027-01-15T08:00:09Z,web1,wp.example.org,secret,\"'=B\",login ada,,2,ab"));
-    let said = table(&logs, &["web3".to_string()]);
-    assert!(said.contains("web2: the log was changed by somebody else: line 3\nno answer: web3\n"), "{said}");
+    let said = table(&logs, &["web3: not reached, nothing was sent: it is off".to_string()]);
+    assert!(said.contains("web2: the log was changed by somebody else: line 3\nweb3: not reached, nothing was sent: it is off\n"), "{said}");
     for log in &logs {
         assert_eq!(Log::of_json(&log.to_json()).as_ref(), Some(log));
     }
