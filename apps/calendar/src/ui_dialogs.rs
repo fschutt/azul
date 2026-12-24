@@ -21,14 +21,14 @@ const DIALOG_BODY: &str = "display: flex; flex-direction: column; width: 100%; m
                            min-width: 0px; max-height: 640px; overflow-y: auto;";
 
 /// The dialog of the page that is open, when one is.
-pub(crate) fn file_dialog(s: &CalState, app: &RefAny, phone: bool, now: chrome::Shown) -> Option<Dom> {
+pub(crate) fn file_dialog(s: &CalState, app: &RefAny, phone: bool) -> Option<Dom> {
     let page = s.backstage?;
     let content = match page {
         BackstagePage::Info => chrome::info_page(s, app),
         BackstagePage::Open => chrome::open_page(s, app, phone),
         BackstagePage::Print => print_ui::print_page(s, app),
         BackstagePage::Calendars => chrome::calendars_page(s, app),
-        BackstagePage::Options => chrome::options_page(s, app, phone, now),
+        BackstagePage::Options => chrome::options_page(s, app, phone),
         BackstagePage::About => chrome::about_page(phone || crate::ui_frame::touch_platform()),
     };
     let body = Dom::create_div()

@@ -11,10 +11,9 @@ use azul::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, ResumeCallbackType,
         RibbonOnTabClickCallbackType, TextInputOnFocusLostCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
-    css::DarkLightMode,
     dialog::{FileDialog, FileOpenResult},
     dom::VirtualKeyCode,
-    option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
+    option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
     widgets::{
@@ -24,10 +23,10 @@ use azul::{
     },
 };
 use azul_appkit::{
-    args::LanguagePref,
     l10n::{label, t, t_args, t_text, Arg},
     pieces::{self, flex_row},
     ribbon::callback_button,
+    ui as kit,
 };
 use chrono::NaiveDate;
 
@@ -36,7 +35,7 @@ use crate::{
     calendars::{self, Calendar, Colour},
     editor_ui, event, ics, ids, meet_rooms, print, settings, tasks, ui_frame, ui_location,
     views::ViewKind,
-    CalState, ERROR, LABEL, PAGE, SECONDARY,
+    CalState, ERROR, PAGE, SECONDARY,
 };
 
 // ==== Ribbon ====
@@ -464,24 +463,8 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
     page.with_child(crate::server_events::accounts(s, app))
 }
 
-/// The theme and the mode of the window now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Shown {
-    pub flora: bool,
-    pub dark: bool,
-}
-
-/// One of several choices side by side: the one that is on is a primary button.
-fn choice(on: bool, text: &str, id: AzString, app: &RefAny, cb: ButtonOnClickCallbackType) -> Dom {
-    if on {
-        primary(text, id, app, cb)
-    } else {
-        button(text, id, app, cb)
-    }
-}
-
-/// Options: the meeting server, and the look.
-pub(crate) fn options_page(s: &CalState, app: &RefAny, phone: bool, now: Shown) -> Dom {
+/// Options: what every Azlin app's settings begin with (the kit's General), the meeting server, and what the window shows.
+pub(crate) fn options_page(s: &CalState, app: &RefAny, phone: bool) -> Dom {
     let mut server = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(line(vec![crate::text_field(
@@ -508,15 +491,8 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny, phone: bool, now: Shown) 
             Dom::create_span_with_text(label(text)).with_css("margin-left: 6px;"),
         ])
     };
-    let look = Dom::create_div()
+    let view = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
-        .with_child(Dom::create_span_with_text(label("azcalendar-theme-mode")).with_css(LABEL))
-        .with_child(line(vec![
-            choice(!now.flora, "kit-theme-flat", ids::SETTINGS_FLAT, app, on_flat),
-            choice(now.flora, "kit-theme-flora", ids::SETTINGS_FLORA, app, on_flora),
-            choice(!now.dark, "kit-mode-light", ids::SETTINGS_LIGHT, app, on_light),
-            choice(now.dark, "kit-mode-dark", ids::SETTINGS_DARK, app, on_dark),
-        ]))
         .with_child(check(
             s.show_preview,
             "azcalendar-show-preview",
@@ -524,10 +500,10 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny, phone: bool, now: Shown) 
             on_preview_checked,
         ));
     // a phone has a drawer and no window to close
-    let look = if phone {
-        look
+    let view = if phone {
+        view
     } else {
-        look.with_child(check(
+        view.with_child(check(
             s.sidebar == azul::widgets::SidebarState::Expanded,
             "azcalendar-show-navigation-pane",
             ids::SETTINGS_NAVIGATION,
@@ -540,54 +516,15 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny, phone: bool, now: Shown) 
             on_keep_running_checked,
         ))
     };
-    let look = look
-        // The language of the words: the system's, English, Deutsch (appkit's words).
-        .with_child(Dom::create_span_with_text(label("kit-general-language")).with_css(LABEL))
-        .with_child(line(vec![
-            language_button(s, LanguagePref::System, ids::SETTINGS_LANGUAGE_SYSTEM, app),
-            language_button(s, LanguagePref::English, ids::SETTINGS_LANGUAGE_ENGLISH, app),
-            language_button(s, LanguagePref::German, ids::SETTINGS_LANGUAGE_GERMAN, app),
-        ]));
-    // the two sections one under the other: the page is a dialog, a sheet on a phone
-    Dom::create_div()
-        .with_css(PAGE)
-        .with_child(heading("azcalendar-meeting-server"))
+    // the sections one under the other: the page is a dialog, a sheet on a phone
+    let mut page = Dom::create_div().with_css(PAGE);
+    for part in kit::general(&s.kit) {
+        page.add_child(part);
+    }
+    page.with_child(heading("azcalendar-meeting-server"))
         .with_child(server)
-        .with_child(heading("azcalendar-appearance"))
-        .with_child(look)
-}
-
-/// A language of Options > Appearance > Language: the chosen one a primary button.
-fn language_button(s: &CalState, language: LanguagePref, id: AzString, app: &RefAny) -> Dom {
-    let cb: ButtonOnClickCallbackType = match language {
-        LanguagePref::System => on_language_system,
-        LanguagePref::English => on_language_english,
-        LanguagePref::German => on_language_german,
-    };
-    choice(s.language == language, language.key(), id, app, cb)
-}
-
-/// A language chosen: kept in the settings file, the windows' words switch at once.
-fn choose_language(data: &mut RefAny, info: &mut CallbackInfo, language: LanguagePref) -> Update {
-    with_state(data, |s| {
-        s.language = language;
-        s.save_setting(&settings::language_line(language));
-        println!("AZCAL_LANGUAGE {}", language.name());
-        info.set_locale(language.tag());
-        Update::RefreshDom
-    })
-}
-
-extern "C" fn on_language_system(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    choose_language(&mut data, &mut info, LanguagePref::System)
-}
-
-extern "C" fn on_language_english(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    choose_language(&mut data, &mut info, LanguagePref::English)
-}
-
-extern "C" fn on_language_german(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    choose_language(&mut data, &mut info, LanguagePref::German)
+        .with_child(heading("azcalendar-tab-view"))
+        .with_child(view)
 }
 
 /// About: what this is, and its keys.
@@ -949,28 +886,6 @@ pub(crate) fn undo(s: &mut CalState) {
         }
     }
 }
-
-extern "C" fn on_flat(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.set_theme("flat");
-    Update::DoNothing
-}
-
-extern "C" fn on_flora(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.set_theme("flora");
-    Update::DoNothing
-}
-
-extern "C" fn on_light(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light));
-    Update::DoNothing
-}
-
-extern "C" fn on_dark(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark));
-    Update::DoNothing
-}
-
-
 
 // ==== Callbacks: Open & Export ====
 

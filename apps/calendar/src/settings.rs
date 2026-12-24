@@ -75,23 +75,6 @@ pub const PREVIEW_KEY: &str = "preview=";
 pub const NAVIGATION_FOLDED_KEY: &str = "navigation_folded=";
 /// Whether a closed window leaves AzCalendar running to ring (`1` / `0`).
 pub const KEEP_RUNNING_KEY: &str = "keep_running=";
-/// The language of the words (`system`, `en`, `de`: appkit's `LanguagePref::name`).
-pub const LANGUAGE_KEY: &str = "language=";
-
-/// The language the settings file keeps; the system's without one (or an unknown one).
-#[must_use]
-pub fn language(text: &str) -> azul_appkit::args::LanguagePref {
-    value(text, LANGUAGE_KEY)
-        .and_then(azul_appkit::args::LanguagePref::parse)
-        .unwrap_or(azul_appkit::args::LanguagePref::System)
-}
-
-/// The settings line keeping `language`.
-#[must_use]
-pub fn language_line(language: azul_appkit::args::LanguagePref) -> String {
-    line(LANGUAGE_KEY, language.name())
-}
-
 /// The value of the settings file's last line with `key` (the key with its `=`), trimmed;
 /// `None` without one.
 pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {

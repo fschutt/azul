@@ -72,9 +72,7 @@ azcalendar-navigation-pane-label = Navigationsbereich
 azcalendar-date-navigator = Datumsnavigator
 azcalendar-my-calendars = Meine Kalender
 azcalendar-into = In
-azcalendar-theme-mode = Design und Modus
 azcalendar-remove = Entfernen
-azcalendar-appearance = Darstellung
 azcalendar-status-sending = { $count ->
     [one] 1 Besprechungslink wird gesendet…
    *[other] { $count } Besprechungslinks werden gesendet…

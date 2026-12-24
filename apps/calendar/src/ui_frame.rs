@@ -260,7 +260,7 @@ pub(crate) fn window(s: &CalState, app: &RefAny, info: &LayoutCallbackInfo) -> D
         .with_child(frame.dom());
     // Ctrl / Cmd + F, the one key of the search and command bar, from anywhere in the window.
     let mut column = azul_appkit::command_bar::attach_shortcut::<CalState>(column, app);
-    if let Some(dialog) = ui_dialogs::file_dialog(s, app, phone, chrome::Shown { flora: info.get_theme().as_str() == "flora", dark }) {
+    if let Some(dialog) = ui_dialogs::file_dialog(s, app, phone) {
         column.add_child(dialog);
     }
     column

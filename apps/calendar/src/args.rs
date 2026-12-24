@@ -1,11 +1,12 @@
 //! AzCalendar's command line, as AzWriter's: `--screen <name>` opens a view, a FILE (backstage)
 //! page or the event editor (for scripts and screenshots), `--theme flat|flora` and
-//! `--mode light|dark` pick the app theme and the mode, `--sample` puts sample events into an
+//! `--mode system|light|dark` pick the app theme and the mode, `--sample` puts sample events into an
 //! empty calendar, `--date YYYY-MM-DD` opens on that day, `--data <dir>` is the data folder
 //! (as `AZCAL_DATA`), `--worker <url>` the meeting server for this run (AzMeet's switch).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use azul_appkit::args::{AppArgs, LanguagePref, ModePref, Theme};
 use chrono::NaiveDate;
 
 use crate::views::ViewKind;
@@ -85,26 +86,18 @@ pub enum Screen {
     Editor,
 }
 
-/// Light or dark, when the command line says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Light,
-    Dark,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Args {
     pub screen: Option<Screen>,
-    /// "flat" or "flora".
-    pub theme: Option<String>,
-    pub mode: Option<Mode>,
+    pub theme: Option<Theme>,
+    pub mode: Option<ModePref>,
     pub sample: bool,
     pub date: Option<NaiveDate>,
     pub data: Option<PathBuf>,
     /// `--worker <url>`: the meeting server for this run (AzMeet's switch).
     pub worker: Option<String>,
     /// `--language system|en|de`: the language of the words for this run (else Options').
-    pub language: Option<azul_appkit::args::LanguagePref>,
+    pub language: Option<LanguagePref>,
 }
 
 pub const HELP: &str = "\
@@ -118,7 +111,7 @@ OPTIONS:
                         backstage-info | backstage-open | backstage-print |
                         backstage-calendars | backstage-options | backstage-about
     --theme <NAME>      flat | flora (the app theme)
-    --mode <MODE>       light | dark (else the system's)
+    --mode <MODE>       system | light | dark
     --sample            put sample events into an empty calendar
     --date <DATE>       open on this day (YYYY-MM-DD)
     --data <DIR>        the data folder (else AZCAL_DATA, else calendar in the Azlin data root)
@@ -143,6 +136,12 @@ fn screen_of(name: &str) -> Option<Screen> {
 }
 
 impl Args {
+    /// What the kit reads of them: the look of this run, and `folder`, the calendar's own one when it was named.
+    #[must_use]
+    pub fn for_kit(&self, folder: Option<&Path>) -> AppArgs {
+        AppArgs { theme: self.theme, mode: self.mode, language: self.language, data_dir: folder.map(Path::to_path_buf), ..AppArgs::default() }
+    }
+
     /// Reads the arguments after the program's name. `Err` holds what to print: the help, or
     /// what is wrong and the help.
     pub fn parse<I, S>(argv: I) -> Result<Args, String>
@@ -179,20 +178,11 @@ impl Args {
                 }
                 "--theme" => {
                     let v = value("theme")?;
-                    if !matches!(v.as_str(), "flat" | "flora") {
-                        return Err(format!("--theme: expected flat or flora, got {v:?}"));
-                    }
-                    a.theme = Some(v);
+                    a.theme = Some(Theme::parse(&v).ok_or_else(|| format!("--theme: expected flat or flora, got {v:?}"))?);
                 }
                 "--mode" => {
                     let v = value("mode")?;
-                    a.mode = Some(match v.as_str() {
-                        "light" => Mode::Light,
-                        "dark" => Mode::Dark,
-                        other => {
-                            return Err(format!("--mode: expected light or dark, got {other:?}"))
-                        }
-                    });
+                    a.mode = Some(ModePref::parse(&v).ok_or_else(|| format!("--mode: expected system, light or dark, got {v:?}"))?);
                 }
                 "--sample" => a.sample = true,
                 "--date" => {
@@ -206,7 +196,7 @@ impl Args {
                 "--worker" => a.worker = Some(value("meeting server")?),
                 "--language" => {
                     let v = value("language")?;
-                    a.language = Some(azul_appkit::args::LanguagePref::parse(&v).ok_or_else(|| {
+                    a.language = Some(LanguagePref::parse(&v).ok_or_else(|| {
                         format!("--language: expected system, en or de, got {v:?}")
                     })?);
                 }
@@ -267,11 +257,14 @@ mod tests {
             "/tmp/cal",
         ])
         .unwrap();
-        assert_eq!(a.theme.as_deref(), Some("flora"));
-        assert_eq!(a.mode, Some(Mode::Dark));
+        assert_eq!(a.theme, Some(Theme::Flora));
+        assert_eq!(a.mode, Some(ModePref::Dark));
         assert_eq!(a.date, NaiveDate::from_ymd_opt(2026, 9, 30));
         assert!(a.sample);
         assert_eq!(a.data, Some(PathBuf::from("/tmp/cal")));
+        let kit = a.for_kit(a.data.as_deref());
+        assert_eq!((kit.theme, kit.mode, kit.language), (Some(Theme::Flora), Some(ModePref::Dark), None));
+        assert_eq!(kit.data_dir, Some(PathBuf::from("/tmp/cal")));
         assert!(parse(&["--theme", "neon"]).is_err());
         assert!(parse(&["--mode", "dim"]).is_err());
         assert!(parse(&["--date", "30.09.2026"]).is_err());

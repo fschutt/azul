@@ -68,16 +68,9 @@ names! {
     SETTINGS_SERVER = "settings-server";
     SETTINGS_SYNC = "settings-sync";
     SETTINGS_SAVE = "settings-save";
-    SETTINGS_FLAT = "settings-flat";
-    SETTINGS_FLORA = "settings-flora";
-    SETTINGS_LIGHT = "settings-light";
-    SETTINGS_DARK = "settings-dark";
     SETTINGS_PREVIEW = "settings-preview";
     SETTINGS_NAVIGATION = "settings-navigation";
     SETTINGS_KEEP_RUNNING = "settings-keep-running";
-    SETTINGS_LANGUAGE_SYSTEM = "settings-language-system";
-    SETTINGS_LANGUAGE_ENGLISH = "settings-language-english";
-    SETTINGS_LANGUAGE_GERMAN = "settings-language-german";
     // ---- the calendar pane ----
     /// The calendar pane's content (the lines over the view, the header, the view).
     CALENDAR = "calendar";
@@ -221,7 +214,7 @@ mod tests {
 
     #[test]
     fn every_name_carries_the_app_prefix() {
-        for name in [ROOT, CALENDAR, WEEK_SCROLL, DRAFT_SAVE, EDITOR_SAVE, SETTINGS_DARK] {
+        for name in [ROOT, CALENDAR, WEEK_SCROLL, DRAFT_SAVE, EDITOR_SAVE, SETTINGS_SAVE] {
             assert!(name.as_str().starts_with(PREFIX), "{}", name.as_str());
         }
         let day = NaiveDate::from_ymd_opt(2026, 10, 3).unwrap();

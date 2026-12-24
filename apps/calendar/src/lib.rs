@@ -142,22 +142,24 @@ use std::{
 
 use azul::{
     callbacks::CallbackType,
-    css::DarkLightMode,
     dom::{ClipboardContent, DomId, VirtualKeyCode},
     error::HttpError,
     file::FilePath,
     http::{HttpGetResult, HttpMethod, HttpRequestConfig},
     menu::{Menu, MenuItem, StringMenuItem},
-    option::OptionDarkLightMode,
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     time::SystemTimeDiff,
     vec::{StyledTextRunVec, U8Vec},
-    window::WindowDecorations,
 };
-use azul_appkit::args::LanguagePref;
-use azul_appkit::shared_folder::SharedFolder;
+use azul_appkit::{
+    args::{AppSpec, LanguagePref},
+    at_login,
+    login_item::Names,
+    shared_folder::SharedFolder,
+    ui as kit, AboutInfo,
+};
 use azul_pim::write_queue::{CloseHold, MainClose, WriteQueue};
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 
@@ -170,6 +172,21 @@ use crate::{
     timegrid::{Draft, Press},
     views::{Occurrence, ViewKind},
 };
+
+/// The app's facts, for the kit (azlin-appkit).
+const SPEC: AppSpec = AppSpec { name: "AzCalendar", binary: "azcalendar", summary: "a calendar with meeting links", screens: &[], files_help: "" };
+const ABOUT: AboutInfo = AboutInfo {
+    name: "AzCalendar",
+    version: env!("CARGO_PKG_VERSION"),
+    summary: "A calendar with meeting links",
+    license: "MIT",
+    // the kit's file; the calendar itself lies in `calendar`, which is shared
+    app_folder: "azcalendar",
+};
+/// What the item is called that starts AzCalendar at login.
+const LOGIN_ITEM: Names = Names { label: "io.azlin.calendar", entry: "io.azlin.calendar", script: "AzCalendar" };
+/// The smallest main window.
+const MIN_WINDOW: (f32, f32) = (360.0, 480.0);
 
 /// The data folder's variable.
 const DATA_VAR: &str = "AZCAL_DATA";
@@ -321,8 +338,8 @@ pub(crate) struct CalState {
     pub(crate) undo: Option<Undo>,
     /// The notice the undo belongs to: another notice offers none ([`CalState::undo_offered`]).
     pub(crate) undo_says: azul_appkit::l10n::Text,
-    /// The language of the words (`--language`, else Options', else the system's).
-    pub(crate) language: LanguagePref,
+    /// The kit: the look and the language, which hold for every Azlin app (Options > General).
+    pub(crate) kit: RefAny,
     pub(crate) ribbon_tab: usize,
     /// FILE is open on this page.
     pub(crate) backstage: Option<BackstagePage>,
@@ -1037,14 +1054,19 @@ pub(crate) enum Undo {
     Skipped(Event, NaiveDate),
 }
 
+/// The main window is made: the language and the size of the text, and what is chosen in another Azlin app from now on.
+extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(kit) = data.downcast_ref::<CalState>().map(|s| s.kit.clone()) else {
+        return Update::DoNothing;
+    };
+    kit::on_window_created(&kit, &mut info);
+    at_login::offer(&kit, &mut info, LOGIN_ITEM);
+    Update::RefreshDom
+}
+
 /// The window is up: pending meeting links start being sent (now and every
 /// `AZCAL_SYNC_SECONDS`), reminders are looked for, and `--screen editor` opens the editor.
 extern "C" fn on_app_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    // The language of the words: Options' or `--language` (the system's needs nothing).
-    let language = data.downcast_ref::<CalState>().map(|s| s.language);
-    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
-        info.set_locale(language.tag());
-    }
     // The files the system asks the app to open ("Open with AzCalendar", an invitation in a mail):
     // `share::on_open`. Installed with no borrow of the state held, a request that started the app is
     // delivered to it; installing it again is the same handler.
@@ -1713,13 +1735,16 @@ pub fn start() {
         std::env::var(azul_appkit::data::DATA_VAR).ok().as_deref(),
         user_data_dir(),
     );
+    let kit = kit::create_kit(SPEC, ABOUT, &[], &[], args.for_kit(named_dir.as_deref()));
+    let mut kit_now = kit.clone();
+    let language = kit_now.downcast_ref::<kit::Kit>().map_or(LanguagePref::System, |k| k.language());
     let today = chrono::Local::now().date_naive();
     // The data folder's drive: what the start reads and `--sample` writes through, the same
     // drive the file threads write the changes through (`writes.rs`) - a `LocalDrive` on the
     // data folder today, the user's bucket later.
     let drive = azul_storage::LocalDrive::new(&data_dir);
     if args.sample {
-        match sample::write(&drive, today, args.language.unwrap_or_default().tag()) {
+        match sample::write(&drive, today, language.tag()) {
             Ok(0) => eprintln!("[azcalendar] --sample: the calendar has events, nothing added"),
             Ok(n) => eprintln!("[azcalendar] --sample: {n} sample events written"),
             Err(e) => eprintln!("[azcalendar] --sample: {e}"),
@@ -1770,7 +1795,6 @@ pub fn start() {
         .unwrap_or_else(|| ui_frame::default_view_for(phone_start));
     let show_preview = settings::flag(text, settings::PREVIEW_KEY).unwrap_or(true);
     let nav_folded = settings::flag(text, settings::NAVIGATION_FOLDED_KEY).unwrap_or(false);
-    let language = args.language.unwrap_or_else(|| settings::language(text));
     let keep_running = settings::flag(text, settings::KEEP_RUNNING_KEY).unwrap_or(true);
     let memory = azul_storage::Drive::get(&drive, reminders::FILE_NAME)
         .map(|bytes| reminders::Memory::read(&bytes))
@@ -1828,7 +1852,7 @@ pub fn start() {
         jump_draft: None,
         undo: None,
         undo_says: azul_appkit::l10n::Text::default(),
-        language,
+        kit: kit.clone(),
         // File, the location, is the first tab and the one the window starts on
         ribbon_tab: 0,
         backstage,
@@ -1896,21 +1920,8 @@ pub fn start() {
         state.server,
     );
     state.announce_view();
-    // Every Az app starts in flora; `--theme` wins.
-    let mut config = AppConfig::create().with_theme("flora");
-    if let Some(theme) = &args.theme {
-        config = config.with_theme(theme.as_str());
-    }
-    if let Some(mode) = args.mode {
-        config = config.with_mode(OptionDarkLightMode::Some(match mode {
-            args::Mode::Light => DarkLightMode::Light,
-            args::Mode::Dark => DarkLightMode::Dark,
-        }));
-    }
-    // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
-    azul_appkit::ui::add_kit_icons(&mut config);
-    // Calmet UI, the typeface of every Azlin app.
-    azul_appkit::typeface::use_calmet(&mut config);
+    // The look that was chosen in any Azlin app, the kit's icons and the typeface; flora when nobody chose.
+    let mut config = kit::app_config(&kit);
     // AzCalendar's words and appkit's, the engine's locale deciding.
     let _words = l10n::register(&mut config);
     // The data a phone cannot be started with (it has no command line for `--sample`): the scenario
@@ -1920,16 +1931,14 @@ pub fn start() {
     // A click on a reminder, also the one that starts AzCalendar.
     config.set_notification_handler(state.clone(), ringing::on_notification as CallbackType);
     let app = azlin_app_identity::this_app!().create_app(state, config);
-    let mut window = WindowCreateOptions::create(layout);
     let size = if form == azul::widgets::FormFactor::Phone {
         ui_frame::PHONE_WINDOW
     } else {
         (1280.0, 900.0)
     };
-    window.window_state.size.dimensions = LogicalSize::create(size.0, size.1);
-    window.window_state.title = AzString::from("AzCalendar");
+    // where and as big as the person left it
+    let mut window = kit::window_options(&kit, layout, size, MIN_WINDOW, on_window_created);
     window.window_state.window_id = AzString::from(MAIN_WINDOW_ID);
-    window.window_state.flags.decorations = WindowDecorations::NoTitle;
     app.run(window);
 }
 

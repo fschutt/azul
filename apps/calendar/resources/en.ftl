@@ -72,9 +72,7 @@ azcalendar-navigation-pane-label = Navigation pane
 azcalendar-date-navigator = Date navigator
 azcalendar-my-calendars = My calendars
 azcalendar-into = Into
-azcalendar-theme-mode = Theme and mode
 azcalendar-remove = Remove
-azcalendar-appearance = Appearance
 azcalendar-status-sending = { $count ->
     [one] Sending 1 meeting link…
    *[other] Sending { $count } meeting links…
