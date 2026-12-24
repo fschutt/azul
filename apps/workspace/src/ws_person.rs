@@ -25,11 +25,14 @@ use azul::{
 use azul_storage::keyring::KeyringError;
 use azworkspace_core::{
     local_account::{Checked, Nobody, OfTheSystem, Passwords, Way as PasswordWay},
-    secret_stores::{CheckError, UserCheck, Zeroizing},
+    secret_stores::{CheckError, Zeroizing},
     words::Words,
 };
 
-use crate::{ws_login::Refusal, ws_look, Manager};
+use crate::{
+    ws_login::{Person, Refusal},
+    ws_look, Manager,
+};
 
 /// How long the work waits for the person. The dialog of the system closes by itself before that.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
@@ -72,20 +75,9 @@ pub(crate) enum PasswordField {
 }
 
 
-/// Whether the system has a way to ask.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Way {
-    /// It was not asked yet.
-    #[default]
-    NotKnown,
-    Yes,
-    No,
-}
-
 #[derive(Debug, Default)]
 struct Slot {
     dialog: Dialog,
-    way: Way,
     /// The number of the last question.
     last: u64,
 }
@@ -124,6 +116,13 @@ pub(crate) fn check_password(job: &PasswordJob) {
 pub(crate) struct Asked {
     system: Arc<SystemCheck>,
     number: u64,
+}
+
+impl Asked {
+    /// Blocking: a worker waits for the person.
+    pub(crate) fn answer(&self) -> Result<(), CheckError> {
+        self.system.wait(self.number, PATIENCE)
+    }
 }
 
 impl Drop for Asked {
@@ -212,7 +211,7 @@ impl Question {
     pub(crate) fn wait(&self) -> Said {
         match self {
             Question::NotYet | Question::OnRead | Question::NotNeeded => Said::Yes,
-            Question::InDialog(asked) => match asked.system.wait(asked.number, PATIENCE) {
+            Question::InDialog(asked) => match asked.answer() {
                 Ok(()) => Said::Yes,
                 Err(CheckError::Unavailable) => Said::No(Refusal::NobodyAsks),
                 Err(CheckError::Cancelled) => Said::No(Refusal::Closed),
@@ -227,6 +226,14 @@ impl Question {
         match self {
             Question::InDialog(_) => How::InDialog,
             Question::NotYet | Question::OnRead | Question::NotNeeded => How::OnRead,
+        }
+    }
+
+    /// What a yes to this question says about the person.
+    pub(crate) const fn person(&self) -> Person {
+        match self {
+            Question::InDialog(_) => Person::Showed,
+            Question::NotYet | Question::OnRead | Question::NotNeeded => Person::NotSeen,
         }
     }
 
@@ -297,7 +304,6 @@ impl SystemCheck {
         };
         if has_password {
             slot.dialog = Dialog::Typing(number, Typing { since: Instant::now(), wrong: 0, field: PasswordField::Waits });
-            slot.way = Way::Yes;
             drop(slot);
             // the work has the whole time again
             self.said.notify_all();
@@ -307,10 +313,6 @@ impl SystemCheck {
     }
 
     fn has_answer(&self, mut slot: MutexGuard<'_, Slot>, number: u64, answer: Result<(), CheckError>) {
-        slot.way = match answer {
-            Ok(()) | Err(CheckError::Denied | CheckError::Cancelled | CheckError::NotNow) => Way::Yes,
-            Err(CheckError::Unavailable) => Way::No,
-        };
         slot.dialog = Dialog::Answered(number, answer);
         drop(slot);
         self.said.notify_all();
@@ -423,31 +425,6 @@ impl SystemCheck {
     #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.slot.lock().unwrap_or_else(PoisonError::into_inner).dialog, Dialog::Open(_) | Dialog::Left)
-    }
-
-    fn has_a_way(&self) -> bool {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner).way != Way::No
-    }
-}
-
-/// Whether this computer can ask. A yes comes only through a question of its own ([`Asked`]).
-impl UserCheck for SystemCheck {
-    fn confirm(&self, _why: &Words) -> Result<(), CheckError> {
-        Err(CheckError::Cancelled)
-    }
-
-    fn can_ask(&self) -> bool {
-        self.has_a_way()
-    }
-}
-
-impl UserCheck for Asked {
-    fn confirm(&self, _why: &Words) -> Result<(), CheckError> {
-        self.system.wait(self.number, PATIENCE)
-    }
-
-    fn can_ask(&self) -> bool {
-        self.system.has_a_way()
     }
 }
 

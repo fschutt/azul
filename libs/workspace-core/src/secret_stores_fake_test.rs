@@ -455,6 +455,4 @@ fn a_build_without_the_library_says_so_for_every_call_and_cannot_ask() {
     assert_eq!(none.put(&org("NPM_TOKEN"), "x-value"), Err(StoreError::NotBuilt));
     assert_eq!(none.delete_secret(&org("NPM_TOKEN")), Err(StoreError::NotBuilt));
     assert_eq!(NoCheck.confirm(&Words::new("x")), Err(CheckError::Unavailable));
-    assert!(!NoCheck.can_ask());
-    assert!(FakeCheck::allow().can_ask());
 }

@@ -169,9 +169,7 @@ fn edit(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         return vec![muted(&t("azworkspace-kept-gone")), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)])];
     };
     let mut rows = vec![who(&current.key, current.version)];
-    if current.value.is_empty() {
-        rows.push(muted(&t("azworkspace-kept-edit-blind")));
-    } else {
+    if !current.value.is_empty() {
         rows.push(code_block("workspace-kept-value-shown", current.value.as_str()));
     }
     rows.extend(said(ws));

@@ -75,6 +75,7 @@ fn window_writing(dir: &TempDir) -> (Ws, Arc<Wire>) {
     let (mut ws, wire) = window();
     ws.dir = dir.0.clone();
     ws.services.sample_dns = None;
+    ws.proof.given();
     (ws, wire)
 }
 
@@ -543,6 +544,7 @@ fn a_setting_that_cannot_be_written_is_told_after_the_relay_is_on() {
     let (mut ws, _) = window();
     ws.dir = blocker;
     ws.services.sample_dns = None;
+    ws.proof.given();
     fill(&mut ws, "example.org", Some("mailgun"));
     press(&mut ws, RelayAct::SwitchOn);
     assert_eq!(notice(&ws), Some("azworkspace-relay-not-saved"));

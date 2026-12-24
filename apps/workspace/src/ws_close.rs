@@ -69,6 +69,7 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
         | WsJob::LookInstall { .. }
         | WsJob::Login(_)
         | WsJob::Password(_)
+        | WsJob::Proof(_)
         | WsJob::Runs(_)
         | WsJob::Ci(_)
         | WsJob::Times(_) => false,
@@ -87,7 +88,8 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
 
 /// Whether the last thing that was told is that all went well: then the window may go without somebody reading it.
 pub(crate) fn went_well(key: &str) -> bool {
-    let of_pages = ["azworkspace-pages-done-", "azworkspace-databases-done-"].iter().any(|start| key.starts_with(start));
+    let own = key.strip_prefix("azworkspace-").unwrap_or(key);
+    let of_pages = ["pages-done-", "databases-done-"].iter().any(|start| own.starts_with(start));
     of_pages || key.ends_with("-done") || key.contains("-fix-done-") || (key.ends_with("-saved") && !key.ends_with("-not-saved"))
 }
 

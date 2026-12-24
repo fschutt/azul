@@ -654,6 +654,7 @@ fn behind_a_gate(ws: &mut Ws) -> Arc<CountingKeyring> {
     let person: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a workspace action"));
     let timer: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()));
     ws.services = Services { sample_dns: None, keyring: person, timer_keyring: timer, gate, ..ws.services.clone() };
+    ws.proof.given();
     counting
 }
 

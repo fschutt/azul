@@ -5,7 +5,7 @@ use azworkspace_core::{
     limits::Limits,
     runners_sample::sample_with_runners,
     secret_stores::StoreKind,
-    secret_stores_fake::{FakeCheck, FakeStores, NoCheck},
+    secret_stores_fake::{FakeCheck, FakeStores},
 };
 
 use super::*;
@@ -184,15 +184,6 @@ fn a_member_sees_the_stores_and_the_names_but_no_button_that_changes_or_shows_an
     );
     // the add button is there, but cannot be pressed: its press says why
     assert!(has_id(&dom, "workspace-store-add"));
-}
-
-#[test]
-fn where_the_check_cannot_be_asked_the_row_still_has_its_show_and_edit_buttons() {
-    let _words = crate::l10n::in_english();
-    let (mut m, _fake) = manager(true);
-    m.ws.services.secrets.check = Arc::new(NoCheck);
-    let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-kept-show-0", "workspace-kept-edit-0"], &[]);
 }
 
 #[test]

@@ -775,10 +775,6 @@ impl UserCheck for NoCheck {
     fn confirm(&self, _why: &Words) -> Result<(), CheckError> {
         Err(CheckError::Unavailable)
     }
-
-    fn can_ask(&self) -> bool {
-        false
-    }
 }
 
 #[cfg(test)]

@@ -250,7 +250,7 @@ impl Refusal {
             Refusal::LockedOut => Words::new("azworkspace-login-locked-out"),
             Refusal::StillOpen => Words::new("azworkspace-kept-check-open"),
             Refusal::NotAsked => Words::new("azworkspace-login-not-asked"),
-            Refusal::NobodyAsks => Words::new("azworkspace-login-nobody-asks"),
+            Refusal::NobodyAsks => Words::new("azworkspace-kept-check-unavailable"),
             Refusal::Denied | Refusal::NoKeyring | Refusal::Broken(_) => Words::new("azworkspace-login-not-read"),
             Refusal::NoAccount => Fault::NoKey.words(),
             Refusal::KeyGone => Words::new("azworkspace-login-key-gone"),
@@ -551,6 +551,17 @@ pub(crate) struct SignedIn {
     pub(crate) accounts: AccountsHere,
     /// For the copies of the keys. `None`: no key is copied in this run, and [`Answer::said`] says why.
     pub(crate) proof: Option<crate::ws_recovery::Proof>,
+    pub(crate) person: Person,
+}
+
+/// Whether the person showed himself at this sign-in. Only that opens what is secret for a while ([`crate::ws_proof`]).
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Person {
+    /// He said yes to the question of this computer.
+    Showed,
+    /// The recovery code, the key of the first account, or the question of the keyring, which this program does not see.
+    NotSeen,
 }
 
 /// What the work of a press came to.
@@ -794,8 +805,9 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     if job.stop.is_set() {
         return Came::Stopped;
     }
+    let mut person = Person::NotSeen;
     match job.question.wait() {
-        Said::Yes => {}
+        Said::Yes => person = job.question.person(),
         // he did not say no: the code of his own account lets him in
         Said::No(refusal @ (Refusal::NotAsked | Refusal::NobodyAsks)) => {
             if !leaves_his_ways(job) {
@@ -845,7 +857,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             None
         }
     };
-    Came::SignedIn(Box::new(SignedIn { account, accounts, proof }))
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof, person }))
 }
 
 /// The keyring of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.

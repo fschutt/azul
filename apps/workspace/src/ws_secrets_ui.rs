@@ -76,14 +76,8 @@ fn secret_row(ws: &Ws, app: &RefAny, store: &str, info: &SecretInfo, index: usiz
     lines.push(code(&job_line(store, true, info)));
     let mut cells = vec![icon_in("password", "#8a8a8a"), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines)];
     if may {
-        let show = act(SecretsAct::Show(key.clone()));
-        let show = if ws.services.secrets.check.can_ask() {
-            button(app, "azworkspace-kept-show", &row_id("kept", "show", index), show)
-        } else {
-            idle_button(app, "azworkspace-kept-show", &row_id("kept", "show", index), show, "azworkspace-kept-check-unavailable")
-        };
         cells.push(controls(vec![
-            show,
+            button(app, "azworkspace-kept-show", &row_id("kept", "show", index), act(SecretsAct::Show(key.clone()))),
             button(app, "azworkspace-kept-edit", &row_id("kept", "edit", index), act(SecretsAct::EditOpen(key.clone()))),
             button(app, "azworkspace-kept-rotate", &row_id("kept", "rotate", index), act(SecretsAct::Sheet(SecretSheet::Rotate(key.clone())))),
             button(app, "azworkspace-kept-delete", &row_id("kept", "delete", index), act(SecretsAct::AskDelete(key))),
