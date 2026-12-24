@@ -177,7 +177,7 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn node(&self, node: NodeId) -> &NodeData {
-        &self.styled.node_data.as_container()[node]
+        &self.styled.node_data.as_container().internal[node.index()]
     }
 
     fn parent(&self, node: NodeId) -> Option<NodeId> {
