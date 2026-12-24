@@ -15232,7 +15232,7 @@
     "php"
    ],
    "stdout": "255\n",
-   "gap": "the php of the registry has an old libc",
+   "gap": "set_time_limit and max_execution_time end no script in this PHP",
    "today_code": 1,
    "today": "0"
   },
@@ -15689,10 +15689,7 @@
     "php",
     "stat"
    ],
-   "stdout": "750\n600\nbool(false)\n600\n",
-   "gap": "the php of the registry has an old libc",
-   "today_code": 0,
-   "today": "750"
+   "stdout": "750\n600\nbool(false)\n600\n"
   },
   {
    "id": "linux-umask-of-mkdir-and-touch",
