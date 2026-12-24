@@ -182,6 +182,9 @@
 //! direct calls (`direct_call.rs`) and chat over the peers (`peer_chat.rs`) are modules of their
 //! own that read this one with `use super::*`.
 
+/// What the item is called that starts AzMeet at login (Settings, General).
+pub(crate) const LOGIN_ITEM: azul_appkit::login_item::Names =
+    azul_appkit::login_item::Names { label: "io.azlin.meet", entry: "io.azlin.meet", script: "AzMeet" };
 /// What AzMeet's About says (azlin-appkit's facts, azul's AboutDialog shows them).
 pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
     name: "AzMeet",

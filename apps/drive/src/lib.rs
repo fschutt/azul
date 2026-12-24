@@ -566,6 +566,9 @@ pub(crate) fn save_settings_merged(
 }
 /// The data tree's drive id (the data root, a `LocalDrive` now, the user's bucket later).
 pub(crate) const DATA_ID: &str = "azlin";
+/// What the item is called that starts AzDrive at login (Settings, General).
+pub(crate) const LOGIN_ITEM: azul_appkit::login_item::Names =
+    azul_appkit::login_item::Names { label: "io.azlin.drive", entry: "io.azlin.drive", script: "AzDrive" };
 /// What the About page and azlin-appkit say about AzDrive.
 pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
     name: "AzDrive",
@@ -4497,6 +4500,10 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         // (`unlock.rs`), and the keyring's gate stays closed.
         s.unlocks.gathering = true;
         azul_appkit::ui::on_window_created(&s.kit, info);
+        // A picker is another program's window: only AzDrive itself can start with the computer.
+        if s.picker.is_none() {
+            azul_appkit::at_login::offer(&s.kit, info, LOGIN_ITEM);
+        }
         // The size the window opened at (a window manager may have changed it).
         let size = info.get_current_window_state().size.dimensions;
         if size.width > 0.0 && size.height > 0.0 {

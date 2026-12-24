@@ -208,6 +208,9 @@ use sync::{Progress, SyncError, SyncOptions, SyncReport};
 
 pub(crate) use imap_actions::ImapAction;
 
+/// What the item is called that starts AzMail at login (Settings, General).
+pub(crate) const LOGIN_ITEM: azul_appkit::login_item::Names =
+    azul_appkit::login_item::Names { label: "io.azlin.mail", entry: "io.azlin.mail", script: "AzMail" };
 /// The main window's id (the debug server addresses a window by it).
 pub(crate) const MAIN_WINDOW_ID: &str = "azmail-main";
 

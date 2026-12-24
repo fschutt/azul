@@ -79,6 +79,10 @@ pub const SPEC: AppSpec = AppSpec {
     files_help: "",
 };
 
+/// What the item is called that starts AzChat at login (Settings, General).
+pub(crate) const LOGIN_ITEM: azul_appkit::login_item::Names =
+    azul_appkit::login_item::Names { label: "io.azlin.chat", entry: "io.azlin.chat", script: "AzChat" };
+
 pub const ABOUT: AboutInfo = AboutInfo {
     name: "AzChat",
     version: env!("CARGO_PKG_VERSION"),
@@ -1180,6 +1184,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     }
     kit::on_window_created(&s.kit, &mut info);
     azul_appkit::background::offer(&s.kit, &mut info);
+    azul_appkit::at_login::offer(&s.kit, &mut info, LOGIN_ITEM);
     if s.sample {
         load_sample(&mut s);
         apply_start_screen(&mut s);

@@ -258,6 +258,7 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
     // ends (`AzMeet --screen waiting --test-pattern --shot waiting.png`).
     if let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) {
         kit::on_window_created(&kit_ref, &mut info);
+        azul_appkit::at_login::offer(&kit_ref, &mut info, LOGIN_ITEM);
     }
     if let Some(holder) = data.downcast_mut::<MeetState>().and_then(|mut s| s.holder.take()) {
         one_program::watch(holder, &mut info);

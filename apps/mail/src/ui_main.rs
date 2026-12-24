@@ -314,6 +314,7 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
         // the window's clock: marks set on the server, Send / Receive by itself
         crate::ui_tick::start(&mut info, &app);
         azul_appkit::background::offer(&s.kit, &mut info);
+        azul_appkit::at_login::offer(&s.kit, &mut info, crate::LOGIN_ITEM);
         azul_appkit::spelling::attach(&s.spelling, &mut info, &app, ui_compose::spelling::HOOKS);
         // Here and not at the start: before the app exists the library reads no test switch, and the sample's keys
         // would be asked of the system's own keyring.
