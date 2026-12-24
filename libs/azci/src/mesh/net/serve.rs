@@ -912,7 +912,7 @@ impl Server {
             Err(_) => return,
             Ok(Question::Mesh(words)) => match self.answer_list(&member, words.clone()).await {
                 Ok(Some((first, body))) => talk.reply_mesh(first, &body).await.map_err(s),
-                Ok(None) => session.giving.piece(&mut talk, words).await,
+                Ok(None) => session.giving.pieces(&mut talk, words).await,
                 Err(why) => Err(why),
             },
             Ok(Question::Ask(ask, body)) => self.answer(&session, &member, &mut talk, ask, body).await,

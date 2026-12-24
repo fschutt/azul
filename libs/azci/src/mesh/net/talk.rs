@@ -7,7 +7,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::refusal::{Fault, Refusal};
+use crate::{
+    job::Status,
+    refusal::{Fault, Refusal},
+};
 
 /// A question. What is long goes in the body behind it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,28 +85,34 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
-    pub const fn word(self) -> &'static str {
+    /// The state of a job of the store, which has the words. `None`: no state that this azci can believe.
+    const fn status(self) -> Option<Status> {
         match self {
-            JobStatus::Running => "running",
-            JobStatus::Passed => "passed",
-            JobStatus::Partly => "partly",
-            JobStatus::Failed => "failed",
-            JobStatus::Cancelled => "cancelled",
-            JobStatus::Lost => "lost",
-            JobStatus::NotKnown => "not known",
+            JobStatus::Running => Some(Status::Running),
+            JobStatus::Passed => Some(Status::Passed),
+            JobStatus::Partly => Some(Status::Partly),
+            JobStatus::Failed => Some(Status::Failed),
+            JobStatus::Cancelled => Some(Status::Cancelled),
+            JobStatus::Lost => Some(Status::Lost),
+            JobStatus::NotKnown => None,
         }
+    }
+
+    pub fn word(self) -> &'static str {
+        self.status().map_or("not known", Status::name)
     }
 
     /// The word of the runner of this machine.
     pub fn of_word(word: &str) -> JobStatus {
-        match word {
-            "running" => JobStatus::Running,
-            "passed" => JobStatus::Passed,
-            "partly" => JobStatus::Partly,
-            "failed" => JobStatus::Failed,
-            "cancelled" => JobStatus::Cancelled,
-            "lost" => JobStatus::Lost,
-            _ => JobStatus::NotKnown,
+        match Status::parse(word) {
+            Some(Status::Running) => JobStatus::Running,
+            Some(Status::Passed) => JobStatus::Passed,
+            Some(Status::Partly) => JobStatus::Partly,
+            Some(Status::Failed) => JobStatus::Failed,
+            Some(Status::Cancelled) => JobStatus::Cancelled,
+            Some(Status::Lost) => JobStatus::Lost,
+            // the runner of a machine says a word only about a job that it started
+            Some(Status::Preparing) | None => JobStatus::NotKnown,
         }
     }
 }
