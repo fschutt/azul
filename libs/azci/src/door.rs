@@ -119,8 +119,8 @@ impl Drop for OnLoopback {
     fn drop(&mut self) {
         self.ended.store(true, Ordering::Release);
         // the listener looks at the flag when somebody comes
-        let _ = std::os::unix::net::UnixStream::connect(&self.socket);
-        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket); // drop: it only wakes the listener, which may have ended
+        let _ = std::fs::remove_file(&self.socket); // drop: a socket that is gone is what is wanted
     }
 }
 
@@ -723,7 +723,7 @@ impl Visit<'_> {
         }
         let Some((host, path)) = named else {
             self.refused("a host", &head.method, "", "only https to a public name is let through");
-            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(400, "azci: a request here names its whole address, https://HOST/PATH with a public name"), false);
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(400, "azci: a request here names its whole address, https://HOST/PATH with a public name"), false); // drop: a guest that went away reads no answer
             return false;
         };
         head.target = path;
@@ -823,7 +823,7 @@ impl Visit<'_> {
         if let Some(secret) = guarded.found().map(str::to_string) {
             self.stopped(&Stop { secret, why: "it is in what the request sends".to_string() }, host, &head.method, head.path());
             body.skip(MOST_REFUSED);
-            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false);
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false); // drop: a guest that went away reads no answer
             return Some(false);
         }
         let keep = head.keep && body.skip(1 << 20);
