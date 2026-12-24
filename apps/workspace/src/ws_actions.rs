@@ -678,13 +678,14 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
         Ok(added) => {
             let known_hosts = ws.known_hosts();
             let services = ws.services.clone();
-            let (host, port) = match ws.workspace.server_mut(&added.id) {
+            let (host, port, name) = match ws.workspace.server_mut(&added.id) {
                 Some(entry) => {
-                    entry.key = Some(key);
-                    (entry.host.clone(), entry.port)
+                    entry.key = Some(key.clone());
+                    (entry.host.clone(), entry.port, entry.name.clone())
                 }
                 None => return,
             };
+            crate::ws_sshkeys::server_has(ws, &key, &name);
             ws.pending_key = None;
             // what was typed stays: a wrong address is corrected on the page before
             ws.sheet = Sheet::None;
@@ -1168,7 +1169,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.sheet = Sheet::None;
             ws.pending_key = None;
             ws.workspace.onboarding.typed.key = None;
-            make_key(ws, &mut out);
+            // "Add server" has the key of its flow
+            if ws.onboarding_open {
+                make_key(ws, &mut out);
+            }
         }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),

@@ -61,18 +61,51 @@ fn moved_keys_are_capped_and_replaced_by_fingerprint() {
 }
 
 #[test]
-fn the_day_of_a_key_is_kept_and_the_oldest_goes_first() {
+fn a_key_is_in_the_list_once_and_a_name_that_a_person_gave_stays() {
     let store = MemoryKeyStore::new();
     let mut vault = SshVault::default();
-    let key = generate_in_store(&store, "k").unwrap();
-    vault.note_made(&KeyRef { fingerprint: None, ..key.clone() }, 5);
-    assert!(vault.is_empty());
-    for i in 0..=MAX_MADE {
-        vault.note_made(&KeyRef { fingerprint: Some(format!("SHA256:{i}")), ..key.clone() }, 100 + i as u64);
-    }
-    assert_eq!(vault.made.len(), MAX_MADE);
-    assert!(!vault.made.contains_key("SHA256:0") && vault.made.contains_key("SHA256:1"));
+    let key = generate_in_store(&store, "azlin-server").unwrap();
+    let id = id_of(&key);
+    // made for a server that is not there yet: it has the name that the key has at the provider
+    assert_eq!(vault.keep(&key, Name::ForNow(String::new()), Some(5)), Listed::New);
+    assert_eq!(vault.kept_key(&id).unwrap().name, Name::ForNow("azlin-server".to_string()));
+    // the first server gives it its name, the second one does not
+    assert_eq!(vault.keep(&key, Name::Fixed("web".to_string()), Some(9)), Listed::Known);
+    assert_eq!(vault.keep(&key, Name::Fixed("mail".to_string()), None), Listed::Known);
+    let kept = vault.kept_key(&id).unwrap();
+    assert_eq!((kept.name.text(), kept.made, vault.kept.len()), ("web", Some(5), 1));
     assert!(!vault.is_empty());
     let read: SshVault = serde_json::from_str(&serde_json::to_string(&vault).unwrap()).unwrap();
     assert_eq!(read, vault);
+}
+
+#[test]
+fn a_full_list_takes_no_key_and_loses_none() {
+    let store = MemoryKeyStore::new();
+    let mut vault = SshVault::default();
+    let key = generate_in_store(&store, "k").unwrap();
+    let numbered = |i: usize| KeyRef { fingerprint: Some(format!("SHA256:{i}")), ..key.clone() };
+    for i in 0..MAX_KEPT {
+        assert_eq!(vault.keep(&numbered(i), Name::Fixed(format!("k{i}")), None), Listed::New);
+    }
+    assert_eq!(vault.keep(&numbered(MAX_KEPT), Name::Fixed("one more".to_string()), None), Listed::NoRoom);
+    assert_eq!(vault.keep(&numbered(0), Name::Fixed("k0".to_string()), None), Listed::Known);
+    assert!(vault.kept.len() == MAX_KEPT && !vault.has_room());
+    vault.forget("SHA256:0");
+    assert!(vault.has_room() && vault.kept_key("SHA256:0").is_none());
+}
+
+#[test]
+fn a_replaced_key_and_a_server_that_is_gone_open_nothing_more() {
+    let store = MemoryKeyStore::new();
+    let mut vault = SshVault::default();
+    let key = generate_in_store(&store, "k").unwrap();
+    let id = id_of(&key);
+    assert_eq!(vault.keep(&key, Name::Fixed("k".to_string()), None), Listed::New);
+    vault.note_put(&id, "srv-1");
+    vault.note_put(&id, "srv-2");
+    vault.forget_server("srv-1");
+    assert_eq!(vault.put_on[&id].iter().collect::<Vec<_>>(), ["srv-2"]);
+    vault.note_replaced(&id);
+    assert_eq!((vault.kept[0].standing, vault.put_on.is_empty()), (Standing::Replaced, true));
 }

@@ -34,6 +34,7 @@ use azworkspace_core::{
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, KeyRef},
+    ssh_vault::Name,
     stalwart_approved::Approved,
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
@@ -926,7 +927,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             match result {
                 Ok(key) if key.generated => {
                     ws.key_work = crate::ws_servers::KeyWork::Idle;
-                    ws.workspace.ssh.note_made(&key, now());
+                    crate::ws_sshkeys::note_key(ws, &key, Name::ForNow(String::new()));
                     // whoever pasted a key of their own meanwhile keeps it, and the sheet they type in stays as it is
                     if ws.pending_key.is_none() {
                         ws.pending_key = Some(key);
@@ -941,12 +942,15 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     // back to the page that asked
                     if ws.sheet == Sheet::Key {
                         ws.notice = None;
-                        ws.sheet = Sheet::None;
+                        ws.close_sheet();
                     }
+                    // in the list by the name that it has in the keychain, wherever it is used
+                    let name = Name::Fixed(key.label.clone());
+                    crate::ws_sshkeys::note_key(ws, &key, name);
                     // outside the first setup it is for "Add server"
                     if !ws.onboarding_open {
-                        ws.vm.pasted = Some(key);
-                        return Next::nothing();
+                        crate::ws_vm_picker::take_own(ws, key);
+                        return Next::save();
                     }
                     ws.pending_key = Some(key);
                     return Next::save();

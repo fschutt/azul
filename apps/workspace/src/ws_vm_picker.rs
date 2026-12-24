@@ -21,6 +21,7 @@
 use azworkspace_core::{
     admin_model::{Action, NewServer, Page, Server, ServerRole},
     ssh_keys::KeyRef,
+    ssh_vault::{id_of, Listed, Name},
     vm::{
         address::{parse_server_address, SSH_PORT},
         lights::{Direction, Role},
@@ -321,6 +322,31 @@ pub(crate) fn key_of(ws: &Ws, place: Place) -> Option<&KeyRef> {
     }
 }
 
+/// A server of the person's own gets `key`: one that he gave, or one of the list. The key that the flow made is that anyway.
+pub(crate) fn take_own(ws: &mut Ws, key: KeyRef) {
+    let is_made = matches!(&ws.vm.key, KeyState::Ready(pending) if id_of(&pending.key) == id_of(&key));
+    ws.vm.pasted = (!is_made).then_some(key);
+}
+
+/// Whether the key with this id is the one for the server that the flow is about.
+pub(crate) fn waits(ws: &Ws, id: &str) -> bool {
+    let is_made = matches!(&ws.vm.key, KeyState::Ready(pending) if id_of(&pending.key) == id);
+    is_made || ws.vm.pasted.as_ref().is_some_and(|key| id_of(key) == id)
+}
+
+/// The key with this id was deleted: the flow offers it no more, and its note goes. An open page of the flow says so, with the button that
+/// makes another one.
+pub(crate) fn key_is_gone(ws: &mut Ws, id: &str) -> Option<WsJob> {
+    if ws.vm.pasted.as_ref().is_some_and(|key| id_of(key) == id) {
+        ws.vm.pasted = None;
+    }
+    if !matches!(&ws.vm.key, KeyState::Ready(pending) if id_of(&pending.key) == id) {
+        return None;
+    }
+    ws.vm.key = if ws.vm.step == Step::default() { KeyState::NotMade } else { KeyState::Failed(Words::new("azworkspace-key-deleted")) };
+    Some(job(Job::ForgetKey { dir: ws.dir.clone() }))
+}
+
 /// Whether leaving the flow loses something that was typed.
 pub(crate) fn loses(ws: &Ws) -> bool {
     !ws.vm.typed.is_empty()
@@ -535,10 +561,12 @@ fn typed_server(ws: &Ws, place: Place) -> Result<(NewServer, KeyRef), Words> {
 fn add(ws: &mut Ws, out: &mut Vec<Effect>) {
     let Step::Address(place) = ws.vm.step else { return };
     let added = typed_server(ws, place).and_then(|(new, key)| {
+        let name = new.name.clone();
         let added = ws.workspace.add_server(new, &ws.limits)?;
         if let Some(entry) = ws.workspace.server_mut(&added.id) {
-            entry.key = Some(key);
+            entry.key = Some(key.clone());
         }
+        crate::ws_sshkeys::server_has(ws, &key, &name);
         Ok(added)
     });
     let added = match added {
@@ -751,6 +779,11 @@ fn go_on(ws: &mut Ws, pending: Pending) {
     }
 }
 
+/// The key of the flow goes into the list of the keys. Answers whether that is new.
+fn note(ws: &mut Ws, pending: &Pending) -> bool {
+    crate::ws_sshkeys::note_key(ws, &pending.key, Name::ForNow(String::new())) == Listed::New
+}
+
 /// Puts an answer into the state.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
@@ -759,7 +792,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             say_swept(ws, sweep);
             keep_list(ws, file);
             match pending {
-                Ok(Some(pending)) => go_on(ws, pending),
+                Ok(Some(pending)) => {
+                    // the app may have ended between the making of the key and the save of the list
+                    next.save |= note(ws, &pending);
+                    go_on(ws, pending);
+                }
                 Ok(None) => {}
                 Err(words) => ws.notice = Some(words),
             }
@@ -771,12 +808,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             if !ws.flows.is_begun(Flow::Server) {
                 next.jobs.push(job(Job::Leave { dir: ws.dir.clone() }));
             }
-            // the list of the keys says when a key was made; one that waited has its day
-            let known = pending.key.fingerprint.as_ref().is_some_and(|fingerprint| ws.workspace.ssh.made.contains_key(fingerprint));
-            if !known {
-                ws.workspace.ssh.note_made(&pending.key, azul_appkit::update::unix_now());
-                next.save = true;
-            }
+            // in the list from now on, whether a server gets it or not
+            next.save |= note(ws, &pending);
             // a server that was added meanwhile has the key already
             if !matches!(ws.vm.step, Step::Look(_)) {
                 ws.vm.key = KeyState::Ready(Box::new(pending));

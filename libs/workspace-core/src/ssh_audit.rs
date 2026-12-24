@@ -400,6 +400,59 @@ const fn open_to_others(mode: u32) -> bool {
     mode & 0o077 != 0
 }
 
+/// The key in this file with what is wrong with it; `None` when the file holds no private key. Where it is used is not looked at.
+#[must_use]
+pub fn look_at(fs: &dyn AuditFs, path: &Path, limits: &AuditLimits) -> Option<AuditedKey> {
+    let meta = fs.meta(path)?;
+    if meta.is_dir {
+        return None;
+    }
+    let bytes = fs.read(path, limits.file_bytes)?;
+    let scanned = scan(&bytes, &ScanLimits { max_bytes: limits.file_bytes, max_hits: 4 });
+    let hit = scanned.hits.first()?;
+    let text = Zeroizing::new(String::from_utf8_lossy(&bytes[..bytes.len().min(limits.file_bytes)]).into_owned());
+    drop(bytes);
+    // the public half in the key file counts; the file beside it adds the comment, when it is of the same key
+    let beside = fs.read(&PathBuf::from(format!("{}.pub", path.display())), 16 * 1024).and_then(|line| public_of_line(String::from_utf8_lossy(&line).trim()));
+    let inside = match hit.kind {
+        Kind::OpenSsh => openssh_public(&text),
+        Kind::Pem(_) | Kind::Pkcs8 | Kind::Putty | Kind::Pgp => None,
+    };
+    let public = match (inside, beside) {
+        (Some(inside), Some(beside)) if inside.fingerprint != beside.fingerprint => Some(inside),
+        (inside, beside) => beside.or(inside),
+    };
+    drop(text);
+    let label = match &hit.kind {
+        Kind::Pem(label) => label.to_ascii_lowercase(),
+        Kind::Pkcs8 => "pkcs8".to_string(),
+        Kind::Putty => "putty".to_string(),
+        Kind::Pgp => "pgp".to_string(),
+        Kind::OpenSsh => "openssh".to_string(),
+    };
+    let algorithm = public.as_ref().map_or(label, |p| p.algorithm.clone());
+    let bits = public.as_ref().and_then(|p| p.bits);
+    let mut issues: Vec<KeyIssue> = weakness(&algorithm, bits)
+        .into_iter()
+        .chain(meta.mode.filter(|mode| open_to_others(*mode)).map(|mode| KeyIssue::Readable { mode }))
+        // the file of a security key holds no private key, only the name of the one in the device
+        .chain((hit.encrypted == Some(false) && !algorithm.starts_with("sk-")).then_some(KeyIssue::NoPassword))
+        .collect();
+    issues.sort_unstable();
+    Some(AuditedKey {
+        path: path.to_string_lossy().into_owned(),
+        algorithm,
+        bits,
+        fingerprint: public.as_ref().map(|p| p.fingerprint.clone()),
+        public_line: public.as_ref().map(|p| p.line.clone()),
+        comment: public.map(|p| p.comment).unwrap_or_default(),
+        modified: meta.modified,
+        hosts: Vec::new(),
+        in_agent: false,
+        issues,
+    })
+}
+
 /// Audits the keys of `input`. Reads only; see the module.
 #[must_use]
 pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> AuditReport {
@@ -440,62 +493,18 @@ pub fn audit(fs: &dyn AuditFs, input: &AuditInput, limits: &AuditLimits) -> Audi
         entries.truncate(limits.files);
         report.truncated = true;
     }
-    let scan_limits = ScanLimits { max_bytes: limits.file_bytes, max_hits: 4 };
     for path in entries {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let Some(meta) = fs.meta(&path) else { continue };
-        if meta.is_dir || not_a_key(&name) {
+        if not_a_key(&name) {
             continue;
         }
-        let Some(bytes) = fs.read(&path, limits.file_bytes) else { continue };
-        let scanned = scan(&bytes, &scan_limits);
-        let Some(hit) = scanned.hits.first() else { continue };
-        let text = Zeroizing::new(String::from_utf8_lossy(&bytes[..bytes.len().min(limits.file_bytes)]).into_owned());
-        drop(bytes);
-        // the public half in the key file counts; the file beside it adds the comment, when it is of the same key
-        let beside = fs.read(&PathBuf::from(format!("{}.pub", path.display())), 16 * 1024).and_then(|line| public_of_line(String::from_utf8_lossy(&line).trim()));
-        let inside = match hit.kind {
-            Kind::OpenSsh => openssh_public(&text),
-            Kind::Pem(_) | Kind::Pkcs8 | Kind::Putty | Kind::Pgp => None,
-        };
-        let public = match (inside, beside) {
-            (Some(inside), Some(beside)) if inside.fingerprint != beside.fingerprint => Some(inside),
-            (inside, beside) => beside.or(inside),
-        };
-        drop(text);
-        let label = match &hit.kind {
-            Kind::Pem(label) => label.to_ascii_lowercase(),
-            Kind::Pkcs8 => "pkcs8".to_string(),
-            Kind::Putty => "putty".to_string(),
-            Kind::Pgp => "pgp".to_string(),
-            Kind::OpenSsh => "openssh".to_string(),
-        };
-        let mut hosts = hosts_of.get(&path).cloned().unwrap_or_default();
-        if name.starts_with("id_") && name_hint(&name).is_some() && hosts.is_empty() {
+        let Some(mut key) = look_at(fs, &path, limits) else { continue };
+        key.hosts = hosts_of.get(&path).cloned().unwrap_or_default();
+        if name.starts_with("id_") && name_hint(&name).is_some() && key.hosts.is_empty() {
             // ssh tries the default names for every host
-            hosts.push("*".to_string());
+            key.hosts.push("*".to_string());
         }
-        let algorithm = public.as_ref().map_or(label, |p| p.algorithm.clone());
-        let bits = public.as_ref().and_then(|p| p.bits);
-        let mut issues: Vec<KeyIssue> = weakness(&algorithm, bits)
-            .into_iter()
-            .chain(meta.mode.filter(|mode| open_to_others(*mode)).map(|mode| KeyIssue::Readable { mode }))
-            // the file of a security key holds no private key, only the name of the one in the device
-            .chain((hit.encrypted == Some(false) && !algorithm.starts_with("sk-")).then_some(KeyIssue::NoPassword))
-            .collect();
-        issues.sort_unstable();
-        report.keys.push(AuditedKey {
-            path: path.to_string_lossy().into_owned(),
-            algorithm,
-            bits,
-            fingerprint: public.as_ref().map(|p| p.fingerprint.clone()),
-            public_line: public.as_ref().map(|p| p.line.clone()),
-            comment: public.map(|p| p.comment).unwrap_or_default(),
-            modified: meta.modified,
-            hosts,
-            in_agent: false,
-            issues,
-        });
+        report.keys.push(key);
     }
 
     // the agent

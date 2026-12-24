@@ -113,6 +113,20 @@ pub fn test_sign_in(ssh: &dyn SshTransport, target: &Target, limits: &Limits) ->
     }
 }
 
+/// Puts the public line of a key into the `authorized_keys` of the user that `ssh` signs in as. A line that is there already stays as it is.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-invalid` for a line that is no public key, the words of the transport, or `azworkspace-ssh-key-add-failed`.
+pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, limits: &Limits) -> Outcome<()> {
+    let added = ssh.run(target, &add_line_script(line)?, timeout(limits))?;
+    if added.code == 0 && added.stdout.contains("AZ-KEY=") {
+        Ok(())
+    } else {
+        Err(Words::new("azworkspace-ssh-key-add-failed").arg("host", &target.host).arg("code", added.code))
+    }
+}
+
 /// Moves the sign-in of a server to a new hybrid key: made in `store`, its line added over `old`
 /// (the transport of the key the server has now), then a sign-in with the new key alone through
 /// `connect`. The new key is returned only when that sign-in worked; on any failure the new key is
@@ -137,10 +151,7 @@ pub fn upgrade_to_hybrid(
         words
     };
     let line = new.public_line.clone().ok_or_else(|| undo_store(Words::new("azworkspace-ssh-key-invalid")))?;
-    let added = old.run(target, &add_line_script(&line).map_err(undo_store)?, timeout(limits)).map_err(undo_store)?;
-    if added.code != 0 || !added.stdout.contains("AZ-KEY=") {
-        return Err(undo_store(Words::new("azworkspace-ssh-key-add-failed").arg("host", &target.host).arg("code", added.code)));
-    }
+    put_line(old, target, &line, limits).map_err(undo_store)?;
     let tested = connect(&new).and_then(|ssh| test_sign_in(ssh.as_ref(), target, limits));
     match tested {
         Ok(()) => Ok(new),

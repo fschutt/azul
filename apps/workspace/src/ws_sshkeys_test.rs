@@ -72,7 +72,7 @@ fn a_moved_key_keeps_the_old_one_until_it_is_removed() {
     assert_eq!(ws.workspace.servers[0].key.as_ref(), Some(&hybrid));
     assert_eq!(ws.workspace.servers[0].classical_key.as_ref(), Some(&old));
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ssh-upgraded"));
-    assert!(ws.workspace.ssh.made.contains_key(hybrid.fingerprint.as_ref().unwrap()), "the day it was made is kept");
+    assert!(ws.workspace.ssh.kept_key(&id_of(&hybrid)).is_some_and(|kept| kept.made.is_some()), "it is in the list, with its day");
 
     let mut out = Vec::new();
     reduce(&mut ws, SshAct::AskRemoveClassical(id.clone()), &mut out);
@@ -81,7 +81,7 @@ fn a_moved_key_keeps_the_old_one_until_it_is_removed() {
     reduce(&mut ws, SshAct::RemoveClassical(id.clone()), &mut out);
     assert_eq!(ws.sheet, Sheet::None);
     assert_eq!(out.len(), 1, "one job after the confirmation");
-    apply(&mut ws, SshAnswer::Removed { server: id.clone(), result: Ok(()) });
+    apply(&mut ws, SshAnswer::Removed { server: id.clone(), result: Ok(OldKey::Deleted) });
     assert!(ws.workspace.servers[0].classical_key.is_none());
 }
 

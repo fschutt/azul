@@ -317,7 +317,7 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
         let own = button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet);
         // one that was pasted gives way to one that the app makes
         let made = ws.pending_key.as_ref().filter(|key| !key.generated).map(|_| button(app, "azworkspace-key-make", "workspace-key-other", Act::Ask(Box::new(Act::DropKey))));
-        rows.push(controls(made.into_iter().chain([own]).collect()));
+        rows.push(controls(made.into_iter().chain([own]).chain(crate::ws_keys_ui::existing_keys(ws, app)).collect()));
     }
     pieces::column("gap: 6px;", rows)
 }
@@ -351,7 +351,7 @@ fn key_form(ws: &Ws, app: &RefAny) -> Dom {
             .chain([
                 area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
                 controls(vec![
-                    button(app, "azworkspace-cancel", "workspace-key-cancel", Act::AddServerSheet),
+                    button(app, "azworkspace-cancel", "workspace-key-cancel", Act::CloseSheet),
                     primary(app, "azworkspace-key-use", "workspace-key-use", Act::UseKey),
                 ]),
             ])

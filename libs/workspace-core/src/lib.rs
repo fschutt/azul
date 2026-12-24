@@ -211,6 +211,7 @@ pub mod ssh_agent_peer;
 #[cfg(all(unix, feature = "russh"))]
 pub mod ssh_agent_server;
 pub mod ssh_audit;
+pub mod key_files;
 pub mod key_list;
 pub mod ssh_move;
 pub mod ssh_password;

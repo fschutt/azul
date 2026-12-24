@@ -119,7 +119,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-key-replace"
+        "selector": "#workspace-key-commands"
       },
       {
         "op": "assert_exists",

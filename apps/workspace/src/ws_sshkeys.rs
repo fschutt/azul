@@ -13,13 +13,14 @@ use std::{path::PathBuf, sync::Arc};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     checks::{Check, Level},
-    key_list::{self, ListedKey},
+    key_list::{self, ListedKey, UsedOn},
     key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
     ssh::{SshTransport, Target},
     ssh_audit::{self, AuditInput, AuditLimits, AuditReport, AuditedKey, ConfigIssue, KeyIssue, RealFs},
     ssh_keys::{is_post_quantum, openssh_takes_hybrid, KeyRef},
     ssh_upgrade,
+    ssh_vault::{id_of, Listed, Name},
     words::{Outcome, Words},
 };
 
@@ -59,7 +60,13 @@ impl SshUi {
     pub(crate) fn never_began(&mut self, job: &crate::ws_key_work::KeyJob) {
         match job {
             crate::ws_key_work::KeyJob::Replace { key, .. } => self.replacing.retain(|id| id != key),
-            crate::ws_key_work::KeyJob::WriteBack { .. } | crate::ws_key_work::KeyJob::FirstLogin { .. } | crate::ws_key_work::KeyJob::Passwords { .. } => {}
+            crate::ws_key_work::KeyJob::Make { .. }
+            | crate::ws_key_work::KeyJob::Put { .. }
+            | crate::ws_key_work::KeyJob::Delete { .. }
+            | crate::ws_key_work::KeyJob::Protect { .. }
+            | crate::ws_key_work::KeyJob::WriteBack { .. }
+            | crate::ws_key_work::KeyJob::FirstLogin { .. }
+            | crate::ws_key_work::KeyJob::Passwords { .. } => {}
         }
     }
 
@@ -156,12 +163,26 @@ pub(crate) enum SshJob {
     Audit { sample: bool },
     /// Moves `server` from `current` to a hybrid key.
     Upgrade { server: String, target: Target, current: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
-    /// Takes the line of `old` off `server`, signed in with `keep`, then forgets `old`.
-    RemoveClassical { server: String, target: Target, old: KeyRef, keep: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
+    /// Takes the line of `old` off `server`, signed in with `keep`.
+    RemoveClassical { server: String, target: Target, old: KeyRef, keep: KeyRef, then: OldKey, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     Key(Box<crate::ws_key_work::KeyJob>),
 }
 
+/// What becomes of an old key when its server no longer lets it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OldKey {
+    /// Nothing else is known to use it: it goes out of the keychain.
+    Deleted,
+    /// It stays: another server lets it in, or it is a file.
+    Stays,
+}
+
 impl SshJob {
+    /// Whether it only looks at this computer. No page waits for it.
+    pub(crate) const fn is_look(&self) -> bool {
+        matches!(self, SshJob::Audit { .. })
+    }
+
     /// What it does, as far as a sign-out goes.
     pub(crate) const fn kind(&self) -> Kind {
         match self {
@@ -176,7 +197,7 @@ impl SshJob {
 pub(crate) enum SshAnswer {
     Audited(AuditReport),
     Upgraded { server: String, result: Result<KeyRef, Words> },
-    Removed { server: String, result: Result<(), Words> },
+    Removed { server: String, result: Result<OldKey, Words> },
     Key(crate::ws_key_work::KeyAnswer),
 }
 
@@ -190,6 +211,24 @@ fn key_store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
         Some(keyring) => Box::new(KeyringKeys::new(keyring)),
         None => Box::new(MemoryKeyStore::new()),
     }
+}
+
+/// Every key that the app makes, or takes into the keychain, comes through here, whatever page asked for it: from then on it is in the
+/// list, also when that page is closed or its server is gone again. A key in a file is found by the look at this computer.
+pub(crate) fn note_key(ws: &mut Ws, key: &KeyRef, name: Name) -> Listed {
+    if key.store_name().is_none() {
+        return Listed::Known;
+    }
+    let listed = ws.workspace.ssh.keep(key, name, key.generated.then(azul_appkit::update::unix_now));
+    if listed == Listed::NoRoom {
+        ws.notice = Some(crate::ws_key_work::too_many());
+    }
+    listed
+}
+
+/// A server got this key. One that has no name yet is called like the server.
+pub(crate) fn server_has(ws: &mut Ws, key: &KeyRef, name: &str) {
+    note_key(ws, key, Name::Fixed(name.to_string()));
 }
 
 /// The keys as the page lists them: those of the workspace, and those of this computer as far as they were looked at.
@@ -275,14 +314,20 @@ pub(crate) fn run(job: SshJob, limits: &Limits) -> SshAnswer {
         SshJob::Upgrade { server, target, current, services, keyring } => {
             let store = key_store(keyring);
             let connect = |key: &KeyRef| -> Outcome<Arc<dyn SshTransport>> { Ok(services.for_key(Some(key)).ssh) };
-            let result = ssh_upgrade::upgrade_to_hybrid(services.ssh.as_ref(), &target, &current, store.as_ref(), &connect, limits);
+            let result = ssh_upgrade::upgrade_to_hybrid(services.ssh.as_ref(), &target, &current, store.as_ref(), &connect, limits).inspect(|new| {
+                // the old key opens the server until the person takes it off, and that asks for the records again
+                let _later = crate::ws_key_work::records_follow(services.proxy_home.as_deref(), &current, new);
+            });
             SshAnswer::Upgraded { server, result }
         }
-        SshJob::RemoveClassical { server, target, old, keep, services, keyring } => {
-            let result = ssh_upgrade::remove_line(services.ssh.as_ref(), &target, &old, &keep, limits).and_then(|()| match old.store_name() {
-                Some(name) => key_store(keyring).remove(&name),
-                None => Ok(()),
-            });
+        SshJob::RemoveClassical { server, target, old, keep, then, services, keyring } => {
+            let result = crate::ws_key_work::records_follow(services.proxy_home.as_deref(), &old, &keep)
+                .and_then(|()| ssh_upgrade::remove_line(services.ssh.as_ref(), &target, &old, &keep, limits))
+                .and_then(|()| match (then, old.store_name()) {
+                    (OldKey::Deleted, Some(name)) => key_store(keyring).remove(&name),
+                    (OldKey::Deleted, None) | (OldKey::Stays, _) => Ok(()),
+                })
+                .map(|()| then);
             SshAnswer::Removed { server, result }
         }
     }
@@ -322,7 +367,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: SshAct, out: &mut Vec<Effect>) {
             let Some(entry) = ws.workspace.server(&server) else { return };
             let (Some(old), Some(keep)) = (entry.classical_key.clone(), entry.key.clone()) else { return };
             let Some(target) = target_of(ws, &server) else { return };
-            let job = SshJob::RemoveClassical { server: server.clone(), target, old, keep, services: ws.services_for(&server), keyring: ws.services.keyring_for_jobs() };
+            let elsewhere = |used: &UsedOn| !matches!(used, UsedOn::Server { id, .. } if *id == server);
+            let is_used = listed_key(ws, &id_of(&old)).is_some_and(|key| key.used_on.iter().any(elsewhere) || key.file().is_some());
+            let then = if is_used { OldKey::Stays } else { OldKey::Deleted };
+            let job = SshJob::RemoveClassical { server: server.clone(), target, old, keep, then, services: ws.services_for(&server), keyring: ws.services.keyring_for_jobs() };
             work(ws, "azworkspace-busy-key", WsJob::Ssh(Box::new(job)), out);
         }
     }
@@ -362,9 +410,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
                 Ok(new) => {
                     entry.checks.push(ssh_upgrade::auth_check(&new, &entry.openssh));
                     let name = entry.name.clone();
-                    entry.classical_key = entry.key.replace(new.clone());
-                    ws.workspace.ssh.note_made(&new, azul_appkit::update::unix_now());
+                    let old = entry.key.replace(new.clone());
+                    entry.classical_key.clone_from(&old);
+                    let called = old.and_then(|old| ws.workspace.ssh.kept_key(&id_of(&old)).map(|kept| kept.name.clone())).unwrap_or_else(|| Name::Fixed(name.clone()));
                     ws.notice = Some(Words::new("azworkspace-ssh-upgraded").arg("server", &name));
+                    note_key(ws, &new, called);
                 }
                 Err(words) => entry.checks.push(Check::new("auth-key-classical", Level::Warn, words)),
             }
@@ -372,9 +422,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
         }
         SshAnswer::Removed { server, result } => {
             match result {
-                Ok(()) => {
-                    if let Some(entry) = ws.workspace.server_mut(&server) {
-                        entry.classical_key = None;
+                Ok(then) => {
+                    let old = ws.workspace.server_mut(&server).and_then(|entry| entry.classical_key.take());
+                    if let (OldKey::Deleted, Some(old)) = (then, old) {
+                        ws.workspace.ssh.forget(&id_of(&old));
                     }
                     ws.notice = Some(Words::new("azworkspace-ssh-classical-removed"));
                 }

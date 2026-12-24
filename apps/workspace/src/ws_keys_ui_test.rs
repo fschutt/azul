@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use azul_appkit::commands::offered;
 use azworkspace_core::{admin_model, key_store::MemoryKeyStore, limits::Limits, ssh_audit::AuditReport, ssh_keys::generate_in_store};
 
 use super::*;
@@ -91,14 +92,18 @@ fn a_key_opens_to_its_details_and_goes_back_to_where_it_was_opened() {
     ws.ssh_ui.open = Some(OpenKey { id: rsa.id, from: OpenedFrom::List });
     let dom = page(&ws, &app);
     assert_eq!(open_name(&ws).as_deref(), Some("work_rsa"));
-    for id in ["workspace-page-key", "workspace-key-back", "workspace-key-todo-0", "workspace-key-todo-1", "workspace-key-used-0", "workspace-key-public", "workspace-key-replace"] {
+    for id in ["workspace-page-key", "workspace-key-back", "workspace-key-todo-0", "workspace-key-todo-1", "workspace-key-used-0", "workspace-key-public"] {
         assert!(has_id(&dom, id), "{id}");
     }
-    // the key of a server has no button that would replace it on other hosts only
+    let everything = ["workspace-key-put", "workspace-key-copy-line", "workspace-key-replace", "workspace-key-protect", "workspace-key-delete"];
+    assert_eq!(offered(&dom), everything);
     let kept = listed(&ws).into_iter().find(|key| key.name == "web-key").unwrap();
     ws.ssh_ui.open = Some(OpenKey { id: kept.id, from: OpenedFrom::List });
     let dom = page(&ws, &app);
-    assert!(!has_id(&dom, "workspace-key-replace") && !has_id(&dom, "workspace-key-todo"));
+    assert!(!has_id(&dom, "workspace-key-todo"));
+    // nothing is closed off that is closed already; the rest stands there, and what cannot be done now says why
+    assert_eq!(offered(&dom), everything.into_iter().filter(|id| *id != "workspace-key-protect").collect::<Vec<_>>());
+    assert!(delete_held(&listed_key(&ws, &ws.ssh_ui.open.as_ref().unwrap().id).unwrap()).is_some_and(|why| why.contains("web")), "it names the server");
     // a key that is gone leaves the list
     ws.ssh_ui.open = Some(OpenKey { id: "SHA256:gone".to_string(), from: OpenedFrom::List });
     assert!(has_id(&page(&ws, &app), "workspace-page-keys") && open_name(&ws).is_none());
@@ -113,11 +118,12 @@ fn a_server_shows_its_own_keys_only() {
     let server = ws.workspace.servers[0].clone();
     let dom = server_keys(&ws, &app, &server);
     assert!(has_id(&dom, "workspace-server-key-0") && !has_id(&dom, "workspace-server-key-1"));
-    assert!(has_id(&dom, &format!("workspace-first-login-{}", server.id)) && has_id(&dom, &format!("workspace-password-off-{}", server.id)));
+    // the menu of the title, then the one of the key
+    assert_eq!(&offered(&dom)[..2], ["workspace-server-first-login", "workspace-server-password-off"]);
     ws.workspace.servers[0].key = None;
     let server = ws.workspace.servers[0].clone();
     let without = server_keys(&ws, &app, &server);
-    assert!(!has_id(&without, "workspace-server-key-0") && !has_id(&without, &format!("workspace-first-login-{}", server.id)));
+    assert!(!has_id(&without, "workspace-server-key-0") && offered(&without).is_empty());
 }
 
 #[test]
@@ -130,5 +136,19 @@ fn the_question_before_a_key_is_replaced_names_the_hosts_and_what_is_lost() {
     let (title, body) = sheet(&ws, &app, &KeySheet::Replace { key: rsa.id });
     assert_eq!(title, "azworkspace-rotate-title");
     let words = said(&body).join(" ");
-    assert!(words.contains("work_rsa") && words.contains("build, vps") && words.contains("deleted"), "{words}");
+    assert!(words.contains("work_rsa") && words.contains("build, vps") && words.contains("until you delete it"), "{words}");
+}
+
+#[test]
+fn the_question_before_a_key_is_deleted_names_the_servers() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(());
+    let mut ws = window();
+    ws.ssh_ui.audit = Some(crate::ws_sshkeys::sample_audit());
+    let of = |name: &str| listed(&ws).into_iter().find(|key| key.name == name).unwrap().id;
+    let (_title, body) = sheet(&ws, &app, &KeySheet::Delete { key: of("work_rsa") });
+    assert!(has_id(&body, "workspace-key-delete-yes") && said(&body).join(" ").contains("build, vps"));
+    // one that ssh offers to every server, and one that nothing names
+    assert!(said(&sheet(&ws, &app, &KeySheet::Delete { key: of("id_ed25519") }).1).join(" ").contains("every other server"));
+    assert!(said(&sheet(&ws, &app, &KeySheet::Delete { key: of("old_dsa") }).1).join(" ").contains("does not know"));
 }

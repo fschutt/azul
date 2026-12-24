@@ -214,7 +214,8 @@ fn names(workspace: &Workspace) -> Vec<(String, String)> {
     names.push((OWNER.to_string(), azproxy::keychain::CONTROL_ITEM.to_string()));
     let logins = workspace.servers.iter().filter_map(|server| server.key.as_ref()?.store_name());
     let moved = workspace.ssh.moved.iter().filter_map(|moved| moved.key.store_name());
-    names.extend(logins.chain(moved).map(shared));
+    let kept = workspace.ssh.kept.iter().filter_map(|kept| kept.key.store_name());
+    names.extend(logins.chain(moved).chain(kept).map(shared));
     names.extend(workspace.pages.list.iter().map(|page| shared(azworkspace_core::page_link::share_store_name(&page.id))));
     names.extend(workspace.domains.iter().flat_map(|domain| [azworkspace_core::connect::zone_token_entry(&domain.name), azworkspace_core::mail_relay::secret_entry(&domain.name)]).map(shared));
     names.extend(azworkspace_core::providers::ALL_PROVIDERS.map(|provider| shared(provider.entry_name())));

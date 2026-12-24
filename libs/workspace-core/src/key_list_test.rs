@@ -7,7 +7,7 @@ use crate::{
     ssh_audit::AuditedKey,
     ssh_keys::generate_in_store,
     ssh_move::Progress,
-    ssh_vault::MovedKey,
+    ssh_vault::{Listed, MovedKey, Name},
 };
 
 fn no_keys() -> Workspace {
@@ -40,7 +40,7 @@ fn a_key_that_is_known_from_two_sides_is_one_line() {
     let mut ws = no_keys();
     let key = generate_in_store(&store, "web").unwrap();
     ws.servers[0].key = Some(key.clone());
-    ws.ssh.note_made(&key, 1_600_000_000);
+    assert_eq!(ws.ssh.keep(&key, Name::Fixed("web".to_string()), Some(1_600_000_000)), Listed::New);
     let report = AuditReport { keys: vec![seen("/home/a/.ssh/web_key", &key, &["WEB", "web.example.com", "build", "*.lan", "*"], &[])], ..AuditReport::default() };
 
     let list = keys(&ws, Some(&report));
@@ -51,9 +51,11 @@ fn a_key_that_is_known_from_two_sides_is_one_line() {
     assert_eq!(line.made, Made::At(1_600_000_000), "the day it was made here, not the day of a copy");
     // the config names the server by its name and by its address: that is the server, once
     let id = ws.servers[0].id.clone();
-    assert_eq!(line.used_on, vec![UsedOn::Server { id, name: "web".to_string() }, UsedOn::Host("build".to_string()), UsedOn::Rule("*.lan".to_string()), UsedOn::AnyHost]);
-    // a server of the workspace signs in with it: its file is not changed for the other hosts alone
-    assert_eq!(line.replaced_on(), None);
+    let shown: Vec<UsedOn> = line.shown_on().cloned().collect();
+    assert_eq!(shown, vec![UsedOn::Server { id, name: "web".to_string(), role: Role::SignsIn }, UsedOn::Host("build".to_string()), UsedOn::Rule("*.lan".to_string()), UsedOn::AnyHost]);
+    // replaced in one place, the other one would still have the old key
+    assert_eq!(line.replaced_on(), Err(NotReplaced::TwoPlaces));
+    assert_eq!(line.may_be_deleted(), Err(NotDeleted::SignsIn(vec!["web".to_string()])));
     assert!(line.opens(&ws.servers[0].id) && !line.opens("another"));
     assert_eq!(line.todo, vec![]);
 }
@@ -69,6 +71,7 @@ fn an_old_key_of_a_server_says_which_server_it_still_opens() {
     assert_eq!(list.len(), 2);
     let line = list.iter().find(|line| line.fingerprint == old.fingerprint).unwrap();
     assert_eq!(line.todo, vec![Todo::StillOn { server: ws.servers[0].id.clone(), name: "web".to_string() }]);
+    assert_eq!((line.may_be_deleted(), line.replaced_on()), (Err(NotDeleted::StillOn("web".to_string())), Err(NotReplaced::HasNewer)));
     assert_eq!(list.iter().find(|line| line.fingerprint == new.fingerprint).unwrap().todo, vec![]);
     assert_eq!(line.made, Made::NotKnown);
 }
@@ -92,7 +95,8 @@ fn a_key_of_the_disk_is_named_by_its_file_and_one_of_a_program_by_its_comment() 
     assert_eq!(list[0].places, vec![Place::OtherProgram]);
     assert_eq!(list[1].todo, vec![Todo::Issue(KeyIssue::NoPassword)]);
     assert_eq!(list[1].file(), Some("/home/a/.ssh/id_ed25519"));
-    assert_eq!(list[1].replaced_on(), None, "no host is named");
+    assert_eq!(list[1].replaced_on(), Err(NotReplaced::NoServer), "no host is named");
+    assert_eq!((list[1].may_be_deleted(), list[0].may_be_deleted()), (Ok(()), Err(NotDeleted::OtherProgram)));
     assert_eq!(list[2].id, r"C:\Users\a\.ssh\old", "a key without a known public half is known by its file");
 }
 
@@ -122,7 +126,44 @@ fn a_key_file_is_replaced_on_the_hosts_that_name_it() {
     let key = generate_in_store(&store, "k").unwrap();
     let hosts = ["build", "*.lan", "Match user ci", "vps"];
     let there = AuditReport { keys: vec![seen("/home/a/.ssh/k", &key, &hosts, &[])], ..AuditReport::default() };
-    assert_eq!(keys(&ws, Some(&there))[0].replaced_on(), Some(vec!["build".to_string(), "vps".to_string()]), "a pattern and a Match block are no host");
+    assert_eq!(keys(&ws, Some(&there))[0].replaced_on(), Ok(vec![Spot::Host("build".to_string()), Spot::Host("vps".to_string())]), "a pattern and a Match block are no host");
     let held = AuditReport { keys: vec![seen("", &key, &hosts, &[])], ..AuditReport::default() };
-    assert_eq!(keys(&ws, Some(&held))[0].replaced_on(), None, "it is no file");
+    assert_eq!(keys(&ws, Some(&held))[0].replaced_on(), Err(NotReplaced::OtherProgram), "it is no file");
+}
+
+#[test]
+fn a_key_of_the_keychain_is_in_the_list_before_and_after_it_has_a_server() {
+    let store = MemoryKeyStore::new();
+    let mut ws = no_keys();
+    let key = generate_in_store(&store, "azlin-server").unwrap();
+    assert_eq!(ws.ssh.keep(&key, Name::ForNow(String::new()), Some(7)), Listed::New);
+    let list = keys(&ws, None);
+    assert_eq!((list.len(), list[0].name.as_str(), list[0].made), (1, "azlin-server", Made::At(7)));
+    assert_eq!((list[0].may_be_deleted(), list[0].replaced_on()), (Ok(()), Err(NotReplaced::NoServer)));
+
+    let server = ws.servers[0].id.clone();
+    ws.servers[0].key = Some(key.clone());
+    assert_eq!(keys(&ws, None)[0].may_be_deleted(), Err(NotDeleted::SignsIn(vec!["web".to_string()])));
+    // the server goes, its key is still in the keychain: it stands there, by the name of its server, and can be deleted
+    assert!(ws.remove_server(&server));
+    let list = keys(&ws, None);
+    assert_eq!((list.len(), list[0].name.as_str(), list[0].may_be_deleted()), (1, "web", Ok(())));
+}
+
+#[test]
+fn a_key_is_put_only_where_the_app_signs_in() {
+    let store = MemoryKeyStore::new();
+    let mut ws = no_keys();
+    let (own, laptop) = (generate_in_store(&store, "web").unwrap(), generate_in_store(&store, "laptop").unwrap());
+    assert_eq!(ws.ssh.keep(&laptop, Name::Fixed("laptop".to_string()), Some(7)), Listed::New);
+    let line = |ws: &Workspace| keys(ws, None).into_iter().find(|line| line.name == "laptop").unwrap();
+    assert_eq!(can_be_put(&line(&ws), &ws.servers[0]), Err(NotPut::NoSignIn));
+    ws.servers[0].key = Some(own);
+    assert_eq!(can_be_put(&line(&ws), &ws.servers[0]), Ok(()));
+    let server = ws.servers[0].id.clone();
+    ws.ssh.note_put(&id_of(&laptop), &server);
+    let there = line(&ws);
+    assert!(there.opens(&server));
+    // the person's own way in: the app does not need it, so it can be deleted
+    assert_eq!((there.used_on.clone(), there.may_be_deleted()), (vec![UsedOn::Server { id: server, name: "web".to_string(), role: Role::Opens }], Ok(())));
 }

@@ -959,6 +959,12 @@ impl Workspace {
     /// made on it are to be made again where the mail goes next.
     pub fn remove_server(&mut self, id: &str) -> bool {
         let before = self.servers.len();
+        // its keys stay in the keyring: they go into the list, where they can be deleted
+        let left: Vec<(crate::ssh_keys::KeyRef, String)> = self.servers.iter().filter(|s| s.id == id).flat_map(|s| s.key.iter().chain(&s.classical_key).filter(|key| key.store_name().is_some()).map(|key| (key.clone(), s.name.clone()))).collect();
+        for (key, name) in left {
+            // a full list has room again as soon as a key is deleted; the server goes in any case
+            let _in_the_list = self.ssh.keep(&key, crate::ssh_vault::Name::Fixed(name), None);
+        }
         self.servers.retain(|s| s.id != id);
         for domain in self.domains.iter_mut().filter(|domain| domain.mail_server.as_deref() == Some(id)) {
             (domain.mail_server, domain.checked_at) = (None, 0);
@@ -972,6 +978,7 @@ impl Workspace {
             self.onboarding.server = None;
         }
         self.forget_server_in_pages(id);
+        self.ssh.forget_server(id);
         self.servers.len() != before
     }
 

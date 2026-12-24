@@ -20,6 +20,7 @@ use azworkspace_core::{
     domain_connect::Route,
     ssh::HostKey,
     ssh_keys::KeyRef,
+    ssh_vault::Name,
     stalwart_plan::{CheckReport, CheckState, StepId, StepState},
     wants::{Depth, Want, Wants},
     words::Words,
@@ -60,6 +61,9 @@ pub(crate) static SCENES: &[&str] = &[
     "server-keys",
     "ssh-upgraded",
     "ssh-remove-classical",
+    "ssh-new-key",
+    "ssh-put-key",
+    "ssh-delete-key",
     "ssh-rotate",
     "ssh-first-login",
     "ssh-password-off",
@@ -909,7 +913,7 @@ fn upgraded(ws: &mut Ws) {
     if let Ok(pair) = azworkspace_core::ssh_keys::generate_as("azlin-workspace", azworkspace_core::ssh_keys::strongest_for("OpenSSH_10.6p1")) {
         let hybrid = KeyRef { label: "mail1".to_string(), path: String::new(), algorithm: "ssh-mldsa44-ed25519".to_string(), public_line: Some(pair.public_line), fingerprint: Some(pair.fingerprint), key_id: None, generated: true };
         server.checks.push(azworkspace_core::ssh_upgrade::auth_check(&hybrid, "OpenSSH_10.6p1"));
-        ws.workspace.ssh.note_made(&hybrid, 1_797_000_000);
+        let _listed = ws.workspace.ssh.keep(&hybrid, Name::Fixed("mail1".to_string()), Some(1_797_000_000)); // drop: the sample has room
         server.key = Some(hybrid);
     }
     server.classical_key = Some(KeyRef { label: "mail1-old".to_string(), path: String::new(), ..workspace_key() });
@@ -936,7 +940,7 @@ fn keys_scene(ws: &mut Ws, name: &str) {
         _ => {
             if let Some(server) = ws.workspace.servers.first_mut() {
                 let kept = KeyRef { path: String::new(), key_id: Some("5a3p1e".to_string()), ..workspace_key() };
-                ws.workspace.ssh.note_made(&kept, 1_790_000_000);
+                let _listed = ws.workspace.ssh.keep(&kept, Name::ForNow(String::new()), Some(1_790_000_000)); // drop: the sample has room
                 server.key = Some(kept);
             }
             if name != "keys-looking" {
@@ -959,6 +963,9 @@ fn keys_scene(ws: &mut Ws, name: &str) {
         "key-detail-file" => ws.ssh_ui.open = Some(OpenKey { id: of(ws, "work_rsa"), from: OpenedFrom::List }),
         "ssh-remove-classical" => ws.sheet = Sheet::Ssh(SshSheet::RemoveClassical { server }),
         "ssh-rotate" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Replace { key: of(ws, "work_rsa") })),
+        "ssh-new-key" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::New)),
+        "ssh-put-key" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Put { key: of(ws, "work_rsa") })),
+        "ssh-delete-key" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Delete { key: of(ws, "work_rsa") })),
         "ssh-first-login" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::FirstLogin { server })),
         "ssh-password-off" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::PasswordOff { server })),
         _ => {}
@@ -1115,7 +1122,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Servers);
             ws.server_open = ws.workspace.servers.first().map(|s| s.id.clone());
         }
-        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => keys_scene(ws, name),
+        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-new-key" | "ssh-put-key" | "ssh-delete-key" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => keys_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
         "activity" => {

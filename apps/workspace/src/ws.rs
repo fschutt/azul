@@ -1001,6 +1001,11 @@ impl Ws {
             Sheet::ForgetAccount => crate::ws_accounts::closed(self),
             Sheet::Team(_) => crate::ws_team::closed(self),
             Sheet::Rule => self.monitor.alerts.editor = None,
+            // a private key, or its password, does not wait behind a closed sheet
+            Sheet::Key | Sheet::Ssh(_) => {
+                self.drafts.key_text.clear();
+                self.ssh_ui.drafts = crate::ws_key_work::SshDrafts::default();
+            }
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {

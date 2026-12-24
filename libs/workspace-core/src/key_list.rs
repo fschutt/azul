@@ -7,9 +7,11 @@
 //! audit, no file and no keychain.
 
 use crate::{
-    admin_model::Workspace,
+    admin_model::{Server, Workspace},
     ssh_audit::{AuditReport, KeyIssue},
-    ssh_keys::KeyRef,
+    ssh_keys::{is_post_quantum, openssh_takes_hybrid, KeyRef},
+    ssh_rotate::{Spot, MAX_SPOTS},
+    ssh_vault::{id_of, Standing},
 };
 
 /// Where a key lies.
@@ -31,13 +33,24 @@ pub enum Made {
     NotKnown,
 }
 
+/// What a key is for a server of the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The app signs in with it.
+    SignsIn,
+    /// It opens the server, and the app signs in with another one.
+    Opens,
+}
+
 /// Where a key is used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsedOn {
     /// A server of the workspace.
-    Server { id: String, name: String },
+    Server { id: String, name: String, role: Role },
     /// A host of the config of ssh.
     Host(String),
+    /// A host of the config of ssh that is a server of the workspace, which is in the list too. A person is shown the server.
+    SameServer(String),
     /// A rule of the config of ssh that is no single host (`*.example.com`, a `Match` block).
     Rule(String),
     /// ssh tries it on every host: it has one of the names ssh looks for.
@@ -55,6 +68,45 @@ pub enum Todo {
     FileStillThere,
     /// The key is in the keychain only: a terminal cannot use it.
     NotForTerminal,
+    /// A newer key took its place on the servers.
+    Replaced,
+}
+
+/// Why a key cannot be replaced from here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotReplaced {
+    /// No server is known that it opens.
+    NoServer,
+    /// It lies in more than one place: what uses the other one would be left with the old key.
+    TwoPlaces,
+    /// It is in the keychain, and hosts of the config of ssh want it too, where nothing can use it now.
+    NotForTerminal,
+    /// Another program holds it.
+    OtherProgram,
+    /// A newer key took its place already.
+    HasNewer,
+    /// More servers than one replace goes to.
+    TooMany,
+}
+
+/// Why a key cannot be deleted from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotDeleted {
+    /// The app signs in to these servers with it: it would be locked out.
+    SignsIn(Vec<String>),
+    /// This server still has its line, and the old key goes with the button that takes it off.
+    StillOn(String),
+    /// Another program holds it.
+    OtherProgram,
+}
+
+/// Why a key cannot be put on a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPut {
+    /// The app has no key of its own for the server yet.
+    NoSignIn,
+    /// The ssh of the server does not know this type of key.
+    TypeNotTaken,
 }
 
 /// One key of the page.
@@ -75,36 +127,102 @@ pub struct ListedKey {
 }
 
 impl ListedKey {
-    /// The file it lies in, when it does.
-    #[must_use]
-    pub fn file(&self) -> Option<&str> {
-        self.places.iter().find_map(|place| match place {
+    /// The files it lies in: one most of the time, more when it was copied.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.places.iter().filter_map(|place| match place {
             Place::File(path) => Some(path.as_str()),
             Place::Keychain | Place::OtherProgram => None,
         })
     }
 
-    /// The hosts of the config of ssh on which this key file can be replaced with the person's own ssh. `None` when it is no file, when no
-    /// host is named, and when a server of the workspace signs in with it: the file is changed at the end, and that server would be left
-    /// with a key that nobody has.
+    /// The first file it lies in.
     #[must_use]
-    pub fn replaced_on(&self) -> Option<Vec<String>> {
-        self.file()?;
-        let mut hosts = Vec::new();
-        for used in &self.used_on {
-            match used {
-                UsedOn::Host(host) => hosts.push(host.clone()),
-                UsedOn::Server { .. } => return None,
-                UsedOn::Rule(_) | UsedOn::AnyHost => {}
-            }
-        }
-        (!hosts.is_empty()).then_some(hosts)
+    pub fn file(&self) -> Option<&str> {
+        self.files().next()
     }
 
-    /// Whether this server of the workspace signs in with it.
+    /// Where it is used, each place once: what a person is shown.
+    pub fn shown_on(&self) -> impl Iterator<Item = &UsedOn> {
+        self.used_on.iter().filter(|used| !matches!(used, UsedOn::SameServer(_)))
+    }
+
+    /// Whether the app keeps it in the keychain.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.places.contains(&Place::Keychain)
+    }
+
+    /// The servers on which a new key can take its place.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be replaced from here.
+    pub fn replaced_on(&self) -> Result<Vec<Spot>, NotReplaced> {
+        if self.todo.iter().any(|todo| matches!(todo, Todo::StillOn { .. } | Todo::Replaced)) {
+            return Err(NotReplaced::HasNewer);
+        }
+        let is_kept = self.is_kept();
+        match self.files().count() + usize::from(is_kept) {
+            0 => return Err(NotReplaced::OtherProgram),
+            1 => {}
+            _ => return Err(NotReplaced::TwoPlaces),
+        }
+        let mut spots = Vec::new();
+        for used in &self.used_on {
+            match used {
+                UsedOn::Server { id, name, .. } => spots.push(Spot::Server { id: id.clone(), name: name.clone() }),
+                UsedOn::Host(_) if is_kept => return Err(NotReplaced::NotForTerminal),
+                // the config may sign in as another user than the app: that login gets the new key too
+                UsedOn::Host(host) | UsedOn::SameServer(host) if !is_kept => spots.push(Spot::Host(host.clone())),
+                UsedOn::Host(_) | UsedOn::SameServer(_) | UsedOn::Rule(_) | UsedOn::AnyHost => {}
+            }
+        }
+        match spots.len() {
+            0 => Err(NotReplaced::NoServer),
+            1..=MAX_SPOTS => Ok(spots),
+            _ => Err(NotReplaced::TooMany),
+        }
+    }
+
+    /// Whether it can be deleted from this computer.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot: the app would be locked out of a server, or it is not the app's to delete.
+    pub fn may_be_deleted(&self) -> Result<(), NotDeleted> {
+        let signs_in: Vec<String> = self.used_on.iter().filter_map(|used| if let UsedOn::Server { name, role: Role::SignsIn, .. } = used { Some(name.clone()) } else { None }).collect();
+        if !signs_in.is_empty() {
+            return Err(NotDeleted::SignsIn(signs_in));
+        }
+        if let Some(name) = self.todo.iter().find_map(|todo| if let Todo::StillOn { name, .. } = todo { Some(name.clone()) } else { None }) {
+            return Err(NotDeleted::StillOn(name));
+        }
+        if self.is_kept() || self.file().is_some() {
+            Ok(())
+        } else {
+            Err(NotDeleted::OtherProgram)
+        }
+    }
+
+    /// Whether it opens this server of the workspace.
     #[must_use]
     pub fn opens(&self, server: &str) -> bool {
         self.used_on.iter().any(|used| matches!(used, UsedOn::Server { id, .. } if id == server))
+    }
+}
+
+/// Whether the key can be put on this server with the key that the app signs in with.
+///
+/// # Errors
+///
+/// Why it cannot.
+pub fn can_be_put(key: &ListedKey, server: &Server) -> Result<(), NotPut> {
+    if server.key.is_none() {
+        Err(NotPut::NoSignIn)
+    } else if is_post_quantum(&key.algorithm) && !openssh_takes_hybrid(&server.openssh) {
+        Err(NotPut::TypeNotTaken)
+    } else {
+        Ok(())
     }
 }
 
@@ -135,7 +253,7 @@ impl List<'_> {
     fn at(&mut self, id: String, name: &str) -> &mut ListedKey {
         let found = self.keys.iter().position(|key| key.id == id);
         let index = found.unwrap_or_else(|| {
-            let made = self.ws.ssh.made.get(&id).map_or(Made::NotKnown, |at| Made::At(*at));
+            let made = self.ws.ssh.kept_key(&id).and_then(|kept| kept.made).map_or(Made::NotKnown, Made::At);
             self.keys.push(ListedKey { id, name: name.to_string(), algorithm: String::new(), bits: None, fingerprint: None, public_line: None, places: Vec::new(), made, used_on: Vec::new(), todo: Vec::new() });
             self.keys.len() - 1
         });
@@ -144,8 +262,9 @@ impl List<'_> {
 
     /// The line of a key of the workspace, with its place.
     fn kept(&mut self, key: &KeyRef) -> &mut ListedKey {
-        let id = key.fingerprint.clone().unwrap_or_else(|| if key.path.is_empty() { key.label.clone() } else { key.path.clone() });
-        let line = self.at(id, &key.label);
+        let id = id_of(key);
+        let name = self.ws.ssh.kept_key(&id).map_or(key.label.as_str(), |kept| kept.name.text());
+        let line = self.at(id, name);
         line.algorithm.clone_from(&key.algorithm);
         line.fingerprint.clone_from(&key.fingerprint);
         if key.public_line.is_some() {
@@ -168,14 +287,21 @@ fn add<T: PartialEq>(list: &mut Vec<T>, one: T) {
 pub fn keys(ws: &Workspace, report: Option<&AuditReport>) -> Vec<ListedKey> {
     let mut list = List { ws, keys: Vec::new() };
     for server in &ws.servers {
-        let used = UsedOn::Server { id: server.id.clone(), name: server.name.clone() };
+        let used = |role| UsedOn::Server { id: server.id.clone(), name: server.name.clone(), role };
         if let Some(key) = &server.key {
-            add(&mut list.kept(key).used_on, used.clone());
+            add(&mut list.kept(key).used_on, used(Role::SignsIn));
         }
         if let Some(old) = &server.classical_key {
             let line = list.kept(old);
-            add(&mut line.used_on, used);
+            add(&mut line.used_on, used(Role::Opens));
             add(&mut line.todo, Todo::StillOn { server: server.id.clone(), name: server.name.clone() });
+        }
+    }
+    for kept in &ws.ssh.kept {
+        let line = list.kept(&kept.key);
+        match kept.standing {
+            Standing::InUse => {}
+            Standing::Replaced => add(&mut line.todo, Todo::Replaced),
         }
     }
     for moved in ws.ssh.moved.iter().filter(|moved| moved.progress.kept) {
@@ -217,12 +343,20 @@ pub fn keys(ws: &Workspace, report: Option<&AuditReport>) -> Vec<ListedKey> {
     }
     let mut keys = list.keys;
     for key in &mut keys {
+        for server in ws.ssh.put_on.get(&key.id).into_iter().flatten().filter_map(|id| ws.server(id)) {
+            if !key.opens(&server.id) {
+                key.used_on.insert(0, UsedOn::Server { id: server.id.clone(), name: server.name.clone(), role: Role::Opens });
+            }
+        }
         // a server of the workspace that the config of ssh names too is one place, not two
-        let servers: Vec<&crate::admin_model::Server> = key.used_on.iter().filter_map(|used| if let UsedOn::Server { id, .. } = used { ws.server(id) } else { None }).collect();
-        key.used_on.retain(|used| match used {
-            UsedOn::Host(host) => !servers.iter().any(|server| server.name.eq_ignore_ascii_case(host) || server.host.eq_ignore_ascii_case(host)),
-            UsedOn::Server { .. } | UsedOn::Rule(_) | UsedOn::AnyHost => true,
-        });
+        let servers: Vec<&Server> = key.used_on.iter().filter_map(|used| if let UsedOn::Server { id, .. } = used { ws.server(id) } else { None }).collect();
+        for used in &mut key.used_on {
+            if let UsedOn::Host(host) = used {
+                if servers.iter().any(|server| server.name.eq_ignore_ascii_case(host) || server.host.eq_ignore_ascii_case(host)) {
+                    *used = UsedOn::SameServer(std::mem::take(host));
+                }
+            }
+        }
         // the keychain has it, so the file is what is left of the move: that says it, not the file's own faults
         if key.todo.contains(&Todo::FileStillThere) {
             key.todo.retain(|todo| *todo != Todo::Issue(KeyIssue::NoPassword));
