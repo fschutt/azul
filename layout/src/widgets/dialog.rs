@@ -140,21 +140,106 @@ pub(crate) const DIALOG_CLOSE_CLASS: &str = "__azul-native-dialog-close";
 enum OwnHeading {
     /// It does not: the panel's title row does.
     Missing,
-    /// It is a message named by a heading of its own ([`AccessibilityRole::Alert`]): a title row
-    /// over it would be a second heading.
-    Message,
+    /// It is a message named by a heading of its own ([`AccessibilityRole::Alert`]), or its first line
+    /// is the title with something beside it: a title row over it would be a second heading.
+    Stands,
 }
 
-fn own_heading(content: &Dom) -> OwnHeading {
+/// Looks how `content` begins. A heading that stands alone and says exactly the `title` is taken out:
+/// the title row says it, and that one stays in sight while the content scrolls.
+fn own_heading(content: &mut Dom, title: &str) -> OwnHeading {
     let named_alert = content.root.get_accessibility_info().is_some_and(|info| {
         info.role == AccessibilityRole::Alert && info.accessibility_name.is_some()
     });
     if named_alert {
-        OwnHeading::Message
-    } else {
-        OwnHeading::Missing
+        return OwnHeading::Stands;
+    }
+    if title.trim().is_empty() {
+        return OwnHeading::Missing;
+    }
+    match first_words(content, title.trim(), 0) {
+        FirstWords::Repeated => OwnHeading::Stands,
+        FirstWords::TakenOut => {
+            content.fixup_children_estimated();
+            OwnHeading::Missing
+        }
+        FirstWords::None | FirstWords::Others => OwnHeading::Missing,
     }
 }
+
+/// What the first words in a part of a dialog's content are, against its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstWords {
+    /// It has no words.
+    None,
+    /// Something else than the title.
+    Others,
+    /// The title, in one line with something else.
+    Repeated,
+    /// They were the title, and are gone.
+    TakenOut,
+}
+
+fn first_words(dom: &mut Dom, title: &str, depth: usize) -> FirstWords {
+    if depth > DEEPEST_CONTENT || !is_plain_box(dom) {
+        return FirstWords::Others;
+    }
+    dom.expand_flat();
+    let side_by_side = lays_its_children_side_by_side(dom);
+    let mut children = core::mem::take(&mut dom.children).into_library_owned_vec();
+    let mut found = FirstWords::None;
+    for i in 0..children.len() {
+        children[i].expand_flat();
+        let words = crate::form_controls::text_content(&children[i]);
+        found = if words.trim() == title && is_words(&mut children[i]) {
+            if side_by_side && children.len() > 1 {
+                FirstWords::Repeated
+            } else {
+                drop(children.remove(i));
+                FirstWords::TakenOut
+            }
+        } else {
+            first_words(&mut children[i], title, depth + 1)
+        };
+        if found != FirstWords::None {
+            break;
+        }
+    }
+    dom.children = DomVec::from_vec(children);
+    found
+}
+
+/// A box that only holds other things: nothing to press, to type into or to look at.
+fn is_plain_box(dom: &Dom) -> bool {
+    matches!(
+        dom.root.get_node_type(),
+        NodeType::Div | NodeType::Section | NodeType::Header | NodeType::Main | NodeType::Article
+    ) && dom.root.get_callbacks().as_ref().is_empty()
+}
+
+/// Whether `dom` is words and the boxes round them, with nothing to press in it.
+fn is_words(dom: &mut Dom) -> bool {
+    let words = matches!(
+        dom.root.get_node_type(),
+        NodeType::Text(_)
+            | NodeType::Span
+            | NodeType::P
+            | NodeType::H1
+            | NodeType::H2
+            | NodeType::H3
+            | NodeType::H4
+            | NodeType::H5
+            | NodeType::H6
+    ) && dom.root.get_callbacks().as_ref().is_empty();
+    if !words && !is_plain_box(dom) {
+        return false;
+    }
+    dom.expand_flat();
+    dom.children.as_mut().iter_mut().all(is_words)
+}
+
+/// Deeper than any dialog nests its heading or its buttons.
+const DEEPEST_CONTENT: usize = 32;
 
 /// What a part of a dialog's content holds, as far as the row of its buttons goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,11 +289,8 @@ const DIALOG_BUTTONS_CSS: &str = "position: sticky; bottom: 0px; display: flex; 
 /// The row is the last thing of the content that holds buttons and nothing else; content that ends
 /// in something else, or that is nothing but buttons, scrolls as a whole.
 fn keep_buttons_in_sight(content: &mut Dom, background: &[CssPropertyWithConditions]) {
-    /// Deeper than any dialog nests its buttons.
-    const DEEPEST: usize = 32;
-
     fn last_row(dom: &mut Dom, depth: usize) -> Option<&mut Dom> {
-        if depth > DEEPEST {
+        if depth > DEEPEST_CONTENT {
             return None;
         }
         dom.expand_flat();
@@ -1227,11 +1309,12 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
     };
     // The panel is the whole of its window: the system draws no title bar, so the title and the
     // close box are the panel's, whether the dialog is modal or not.
-    let title_row = match own_heading(&content) {
-        OwnHeading::Missing => !title.as_str().is_empty(),
-        OwnHeading::Message => false,
-    };
     let width_asked_by_content = width_asked_by(&content);
+    let mut content = content;
+    let title_row = match own_heading(&mut content, title.as_str()) {
+        OwnHeading::Missing => !title.as_str().is_empty(),
+        OwnHeading::Stands => false,
+    };
     let mut content = content_without_edge_margins(content);
     if fits_the_window {
         keep_buttons_in_sight(&mut content, &background_of(&skin_panel));
@@ -2252,6 +2335,37 @@ mod tests {
         assert!(tc::find(panel, DIALOG_TITLE_CLASS).is_none());
         assert!(tc::find(panel, DIALOG_CLOSE_ROW_CLASS).is_some());
         assert!(tc::find(panel, DIALOG_CLOSE_CLASS).is_some());
+    }
+
+    /// Content that begins with the title as its heading is not titled twice:
+    /// the title row says it. A heading with something beside it stays, and
+    /// the title row goes.
+    #[test]
+    fn a_heading_that_repeats_the_title_is_said_once() {
+        let said = |content: Dom| {
+            let dom = Dialog::create(content)
+                .with_title("Add server".into())
+                .show_modal()
+                .dom();
+            let panel = &dom.children.as_ref()[0].children.as_ref()[0];
+            (
+                crate::form_controls::text_content(panel).matches("Add server").count(),
+                tc::find(panel, DIALOG_TITLE_CLASS).is_some(),
+            )
+        };
+        let heading = || Dom::create_div().with_child(Dom::create_span_with_text("Add server"));
+        let text = || Dom::create_p_with_text("A sentence.");
+        let column = |first: Dom| Dom::create_div().with_child(first).with_child(text());
+        assert_eq!(said(column(heading())), (1, true));
+        assert_eq!(said(Dom::create_div().with_child(column(heading()))), (1, true), "deeper down");
+        assert_eq!(said(column(text()).with_child(heading())), (2, true), "not the first words");
+        let line = Dom::create_div()
+            .with_css("display: flex; flex-direction: row;")
+            .with_child(heading())
+            .with_child(Dom::create_span_with_text("?"));
+        assert_eq!(said(column(line)), (1, false), "the line is the heading");
+        let button = crate::widgets::button::Button::create("Add server".into()).dom();
+        assert_eq!(said(Dom::create_div().with_child(button)), (2, true), "a button is no heading");
     }
 
     /// The last thing of the content that holds buttons and nothing else is
