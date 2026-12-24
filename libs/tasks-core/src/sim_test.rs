@@ -90,6 +90,9 @@ struct World {
     was_set_back: Mutex<bool>,
     /// Every number that somebody has seen, and the task that he saw under it.
     shown: Mutex<BTreeSet<(usize, u64, Uid)>>,
+    /// The numbers of `shown` that no disk and no drive knew after a folder came back from a backup: they lead to nothing, and must never
+    /// lead to another task.
+    lost: Mutex<BTreeSet<(usize, u64, Uid)>>,
     /// Every change that must be there at the end.
     must: Mutex<Vec<Mark>>,
     wrong: Mutex<Vec<String>>,
@@ -139,6 +142,7 @@ impl World {
             was_copied: Mutex::new(false),
             was_set_back: Mutex::new(false),
             shown: Mutex::new(BTreeSet::new()),
+            lost: Mutex::new(BTreeSet::new()),
             must: Mutex::new(Vec::new()),
             wrong: Mutex::new(Vec::new()),
             log: Mutex::new(String::new()),
@@ -455,6 +459,8 @@ impl World {
 
     /// After a loss that nobody can prevent: only what is still on a disk or on the drive has to be there at the end.
     fn forget_what_is_lost(&self) {
+        let shown = locked(&self.shown).clone();
+        let mut known: BTreeSet<(usize, u64, Uid)> = BTreeSet::new();
         let mut there: BTreeSet<(usize, Uid, String)> = BTreeSet::new();
         let mut add = |at: usize, task: &Task| {
             there.extend(task.sheet.changes().iter().map(|change| (at, task.uid, format!("{change:?}"))));
@@ -462,12 +468,17 @@ impl World {
         for device in &self.devices {
             let copy = Disk(Mutex::new(Files { is_dying: false, is_full: false, ..locked(&device.disk.0).clone() }));
             for at in 0..2 {
-                open(at, device.who, &copy, &mut Roll(1)).tasks().for_each(|task| add(at, task));
+                let book = open(at, device.who, &copy, &mut Roll(1));
+                book.tasks().for_each(|task| add(at, task));
+                let leads = |number: u64, uid: Uid| matches!(book.find(number, Some(uid.tag())), Found::Task(found) if found == uid);
+                known.extend(shown.iter().filter(|(p, number, uid)| *p == at && leads(*number, *uid)));
             }
         }
-        for (at, _, slot) in slots(&locked(&self.bucket)) {
+        for (at, there, slot) in slots(&locked(&self.bucket)) {
             slot.task.iter().for_each(|task| add(at, task));
+            known.extend(shown.iter().filter(|(p, number, _)| (*p, *number) == (at, there)));
         }
+        locked(&self.lost).extend(shown.difference(&known));
         locked(&self.must).retain(|(at, uid, change)| there.contains(&(*at, *uid, format!("{change:?}"))));
     }
 
@@ -610,10 +621,9 @@ impl World {
             // Every task has one number.
             let mut homes: BTreeMap<Uid, u64> = BTreeMap::new();
             for (number, slot) in there {
-                for task in &slot.task {
-                    if let Some(other) = homes.insert(task.uid, *number) {
-                        self.complain(format!("{} has the numbers {other} and {number}", task.uid.tag()));
-                    }
+                let other = slot.task.as_ref().and_then(|task| Some((task.uid, homes.insert(task.uid, *number)?)));
+                if let Some((uid, other)) = other {
+                    self.complain(format!("{} has the numbers {other} and {number}", uid.tag()));
                 }
             }
             // Every number that somebody has seen leads to the task that he saw there, or to a page that names it.
@@ -624,11 +634,12 @@ impl World {
                 tasks_of.entry(number).or_default().insert(uid);
                 numbers_of.entry(uid).or_default().insert(number);
                 let is_there = homes.contains_key(&uid);
+                let is_lost = locked(&self.lost).contains(&(at, number, uid));
                 let typed = book.find(number, None);
                 let is_right = match &typed {
                     Found::Task(found) => *found == uid,
                     Found::Several(tasks) => is_set_back && tasks.contains(&uid),
-                    Found::NotKnown => !is_there,
+                    Found::NotKnown => !is_there || is_lost,
                     Found::NotThatOne(_) => false,
                 };
                 // Of a task that is lost on every disk nobody can know that it had this number.
@@ -638,7 +649,7 @@ impl World {
                 let followed = book.find(number, Some(uid.tag()));
                 let is_right = match &followed {
                     Found::Task(found) => *found == uid,
-                    Found::NotKnown => !is_there,
+                    Found::NotKnown => !is_there || is_lost,
                     Found::NotThatOne(_) => !is_there && is_set_back,
                     Found::Several(_) => false,
                 };
