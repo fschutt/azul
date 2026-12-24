@@ -100,6 +100,13 @@ class ToolsAgeTest(unittest.TestCase):
             with mock.patch.object(mod, "ask", return_value=no_score):
                 self.assertIn("CVE-3 (no score yet)", judged([])[0][1])
 
+    def test_a_number_behind_a_dash_is_a_part_of_the_version_only_where_the_table_says_so(self):
+        for more, asked in (({}, "cpe:2.3:a:x:a:9.9:37:*"), ({"cpe_whole": True}, "cpe:2.3:a:x:a:9.9-37:*:*")):
+            with mock.patch.object(mod, "ask", return_value='{"vulnerabilities": [{"cve": {"id": "CVE-1"}}]}') as ask:
+                mod.advisories({"name": "a", "version": "9.9-37", "cpe": "x:a", **more}, 7.0)
+            self.assertIn(asked, mod.urllib.parse.unquote(ask.call_args.args[0]))
+        self.assertTrue(next(p for p in TABLE["projects"] if p["name"] == "ImageMagick")["cpe_whole"])
+
     def test_a_program_that_nvd_does_not_know_is_named(self):
         project = {"name": "a", "version": "1.0", "cpe": "x:a", "tools": ["a"]}
         for total, said in ((0, [("NO NAME", "a")]), (3, [])):
