@@ -5,7 +5,7 @@ use azlin_metrics::{Query, Range};
 use super::{
     dashboard::{Panel, PanelKind, Title},
     num::Num,
-    saved::{Monitor, Move, Settings, LIMITS},
+    saved::{Monitor, Move, Settings, Spot, LIMITS},
 };
 use crate::{
     admin_model::{load, sample, save},
@@ -186,4 +186,59 @@ fn a_dashboard_that_was_imported_gets_new_ids_and_stays_the_users() {
     assert!(!got.shipped && id.starts_with("user-"));
     let ids: Vec<&str> = got.rows.iter().flat_map(|r| r.panels.iter().map(|p| p.id.as_str())).collect();
     assert!(ids.iter().all(|i| i.starts_with("p-")), "{ids:?}");
+}
+
+/// A dashboard of the user's with the rows "a.one b.two" and "c.three".
+fn two_rows() -> (Monitor, String, Vec<String>) {
+    let mut m = Monitor::default();
+    let d = m.add_dashboard("Mine").unwrap();
+    let a = m.add_panel(&d, None, panel("a.one")).unwrap();
+    let b = m.add_panel(&d, Some(0), panel("b.two")).unwrap();
+    let c = m.add_panel(&d, None, panel("c.three")).unwrap();
+    (m, d, vec![a, b, c])
+}
+
+#[test]
+fn a_panel_is_put_down_before_or_after_another_or_in_a_row_of_its_own() {
+    let (mut m, d, p) = two_rows();
+    m.place_panel(&d, &p[0], &Spot::After(p[1].clone())).unwrap();
+    assert_eq!(ids(&m, &d), vec![vec!["b.two", "a.one"], vec!["c.three"]]);
+    m.place_panel(&d, &p[2], &Spot::Before(p[1].clone())).unwrap();
+    assert_eq!(ids(&m, &d), vec![vec!["c.three", "b.two", "a.one"]], "the row that is empty goes");
+    m.place_panel(&d, &p[0], &Spot::Row(0)).unwrap();
+    assert_eq!(ids(&m, &d), vec![vec!["a.one"], vec!["c.three", "b.two"]]);
+    m.place_panel(&d, &p[0], &Spot::Row(99)).unwrap();
+    assert_eq!(ids(&m, &d), vec![vec!["c.three", "b.two"], vec!["a.one"]], "behind the last row");
+    // onto itself: nothing happens
+    m.place_panel(&d, &p[1], &Spot::Before(p[1].clone())).unwrap();
+    assert_eq!(ids(&m, &d), vec![vec!["c.three", "b.two"], vec!["a.one"]]);
+    assert_eq!(m.place_panel(&d, "nope", &Spot::Row(0)).unwrap_err().key, "azworkspace-monitor-no-panel");
+    assert_eq!(m.place_panel(&d, &p[1], &Spot::After("nope".to_string())).unwrap_err().key, "azworkspace-monitor-no-panel");
+    assert_eq!(ids(&m, &d), vec![vec!["c.three", "b.two"], vec!["a.one"]], "a refused move takes nothing away");
+}
+
+#[test]
+fn a_full_row_takes_no_more_panels() {
+    let (mut m, d, p) = two_rows();
+    for name in ["d.four", "e.five"] {
+        m.add_panel(&d, Some(0), panel(name)).unwrap();
+    }
+    assert_eq!(m.place_panel(&d, &p[2], &Spot::After(p[0].clone())).unwrap_err().key, "azworkspace-monitor-limit-panels-row");
+    assert_eq!(ids(&m, &d).iter().map(Vec::len).sum::<usize>(), 5);
+}
+
+#[test]
+fn whoever_changes_a_shipped_dashboard_gets_a_copy_and_a_second_change_goes_to_the_same() {
+    let mut m = Monitor::default();
+    let own = m.own_copy("servers", "Servers (customized)").unwrap();
+    let copy = m.dashboard(&own).unwrap();
+    assert!(!copy.shipped);
+    assert_eq!(copy.from.as_deref(), Some("servers"));
+    assert_eq!(copy.rows, m.dashboard("servers").unwrap().rows, "the panels keep their ids");
+    assert_eq!(m.own_copy(&own, "whatever").unwrap(), own);
+    // another one of the same name gets a number
+    let second = m.own_copy("servers", "Servers (customized)").unwrap();
+    assert_eq!(m.dashboard(&second).unwrap().title, Title::Text("Servers (customized) 2".to_string()));
+    let third = m.duplicate(&own, "Third").unwrap();
+    assert_eq!(m.dashboard(&third).unwrap().from.as_deref(), Some("servers"), "a copy of a copy is still of the same");
 }

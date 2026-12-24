@@ -7,13 +7,16 @@
 //! (a click on a point, a click on a legend entry, a field being typed in) write into the state
 //! directly, as the fields of the other pages do.
 //!
-//! A desktop shows the panels of a row side by side; a phone shows one column, rows of 48 dp, the
-//! chips in a strip that scrolls.
+//! One line of tools is at the top: the open dashboard (its menu has the others), how far back the
+//! numbers go, and a "...". A panel has no buttons: its "..." shows when the pointer or the keyboard is
+//! on it, and it is the context menu too. The panels are put into another order in a mode of its own
+//! ([`Arranging`]). A desktop shows the panels of a row side by side, a phone one column.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azul::{
     callbacks::{ChartOnSelectCallbackType, DropDownOnChoiceChangeCallbackType, TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType},
+    dom::{AttributeType, DropEffect},
     prelude::*,
     str::String as AzString,
     vec::StringVec,
@@ -23,6 +26,7 @@ use azul::{
     },
 };
 use azul_appkit::{
+    commands::{self, Choice, Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -31,11 +35,11 @@ use azworkspace_core::{
     limits::cap_text,
     metrics::{
         alerts::Rule,
-        dashboard::{Dashboard, Panel, PanelKind, Threshold, Title},
+        dashboard::{Dashboard, Panel, PanelKind, Threshold},
         export,
         model::{words_key, CATALOG},
         query::Line as Series,
-        saved::Move,
+        saved::{Move, Spot},
         source::Part,
         Agg, Answer, Key, Query, Range, Time, Unit,
     },
@@ -44,9 +48,10 @@ use azworkspace_core::{
 use crate::{
     ws::Ws,
     ws_actions::Act,
+    ws_commands::{again, choice, page_bar, row_dots, with_menu},
     ws_lines::Line,
-    ws_look::{self, button, button_text, card, controls, frame_page, heading, icon_button, muted, plain, primary, primary_text},
-    ws_monitor::{self, By, Editor, MonitorAct, Picked},
+    ws_look::{self, button, card, controls, frame_page, heading, muted, primary},
+    ws_monitor::{self, title_text, Arranging, By, Editor, MonitorAct, Picked},
     Manager,
 };
 
@@ -155,14 +160,6 @@ fn legend(ws: &Ws, key: &Key) -> String {
         t(&words_key(&key.name))
     } else {
         values.join(" \u{b7} ")
-    }
-}
-
-/// The text of a panel's title.
-fn title_text(title: &Title) -> String {
-    match title {
-        Title::Key(key) => t(key),
-        Title::Text(text) => text.clone(),
     }
 }
 
@@ -350,123 +347,314 @@ fn chart_width(ws: &Ws, per_row: usize) -> f32 {
     ((room - 14.0 * (per_row - 1.0)) / per_row - 26.0).clamp(240.0, 1600.0)
 }
 
-// ---- chips ----
-
-/// A button of a row of choices: the chosen one is the main button. The theme gives a phone's buttons their size.
-fn chip(app: &RefAny, text: &str, id: &str, a: MonitorAct, on: bool) -> Dom {
-    if on { primary_text(app, text, id, act(a)) } else { button_text(app, text, id, act(a)) }
-}
-
-/// A row of chips. It wraps on a desktop and on a phone, so no bar for scrolling is drawn over the page.
-fn chips(id: &str, children: Vec<Dom>) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;")
-        .with_children(DomVec::from_vec(children))
-        .with_id(s(id))
-}
-
 // ---- the page ----
 
-/// The page of the Graphs view of the open section.
+/// The page of the Graphs view of the open section: one line of tools, then the panels.
 pub(crate) fn page(m: &Manager, app: &RefAny, _lines: &[Line]) -> Dom {
     let ws = &m.ws;
     let mon = &ws.monitor;
-    let open = ws_monitor::open_dashboard(ws);
-    let mut children: Vec<Dom> = Vec::new();
-
-    // the dashboards
-    let ids = ws_monitor::dashboard_ids(ws);
-    let all = ws.workspace.monitor.all_dashboards();
-    let open_id = ws_monitor::open_id(ws);
-    if ids.len() > 1 || ws.section == crate::ws_nav::Section::Overview {
-        let mut row: Vec<Dom> = Vec::new();
-        for id in &ids {
-            if let Some(dash) = all.iter().find(|d| d.id == *id) {
-                row.push(chip(app, &title_text(&dash.title), &format!("workspace-graphs-dash-{id}"), MonitorAct::Dashboard(id.clone()), *id == open_id));
-            }
-        }
-        if ws.section == crate::ws_nav::Section::Overview {
-            row.push(chip(app, &t("azworkspace-graphs-new"), "workspace-graphs-new", MonitorAct::NewDashboard, false));
-            row.push(chip(app, &t("azworkspace-graphs-import"), "workspace-graphs-import", MonitorAct::ImportOpen, false));
-        }
-        children.push(chips("workspace-graphs-dashboards", row));
-    }
-
-    // the range, the refresh
-    let mut row: Vec<Dom> = Vec::new();
-    for range in Range::ALL {
-        row.push(chip(app, &t(&format!("azworkspace-range-{}", range.code())), &format!("workspace-graphs-range-{}", range.code()), MonitorAct::Range(range), mon.range == range));
-    }
-    row.push(chip(app, &t("azworkspace-graphs-refresh"), "workspace-graphs-refresh", MonitorAct::Refresh, false));
-    children.push(chips("workspace-graphs-ranges", row));
-    let mut row: Vec<Dom> = vec![pieces::block("font-size: 12px; flex-shrink: 0;", pieces::text(t("azworkspace-graphs-auto")))];
-    for seconds in azworkspace_core::metrics::saved::REFRESH_CHOICES {
-        let label = if seconds == 0 { t("azworkspace-graphs-auto-off") } else if seconds < 60 { t_args("azworkspace-graphs-auto-seconds", &[("count", Arg::from(u64::from(seconds)))]) } else { t_args("azworkspace-graphs-auto-minutes", &[("count", Arg::from(u64::from(seconds / 60)))]) };
-        row.push(chip(app, &label, &format!("workspace-graphs-auto-{seconds}"), MonitorAct::AutoRefresh(seconds), ws.workspace.monitor.settings.refresh_seconds == seconds));
-    }
-    children.push(chips("workspace-graphs-auto", row));
-
-    // the forms
+    // a panel that is made or changed has the page for itself
     if let Some(editor) = &mon.editor {
-        children.push(editor_card(ws, app, editor));
-        return frame_page("workspace-page-graphs", children);
+        return frame_page("workspace-page-graphs", vec![editor_card(ws, app, editor)]);
     }
-    if let Some(text) = &mon.import {
-        children.push(import_card(app, text));
-    }
-    if let Some(name) = &mon.rename {
-        children.push(rename_card(app, name));
-    }
-    if let Some(shown) = &mon.export {
-        children.push(export_card(app, shown));
-    }
-
+    let now = ws_monitor::now();
+    let open = ws_monitor::open_dashboard(ws);
+    let answers: BTreeMap<String, Answer> = open
+        .iter()
+        .flat_map(|dashboard| dashboard.rows.iter().flat_map(|row| &row.panels))
+        .map(|panel| (panel.id.clone(), mon.engine.answer(&query_of(panel, mon.range), now)))
+        .collect();
+    let mut children: Vec<Dom> = vec![tools(ws, app, open.as_ref(), answers.values().any(|answer| !answer.is_empty()), now)];
+    children.extend(mon.import.as_ref().map(|text| import_card(app, text)));
+    children.extend(mon.rename.as_ref().map(|name| rename_card(app, name)));
+    children.extend(mon.export.as_ref().map(|shown| export_card(app, shown)));
     let Some(dashboard) = open else {
         children.push(card("workspace-graphs-none", vec![muted(&t("azworkspace-monitor-no-dashboard"))]));
         return frame_page("workspace-page-graphs", children);
     };
-
-    // the dashboard: its name, what can be done with it
-    children.push(header(app, &dashboard));
-    // what could not be measured, and why
-    if let Some(card) = gaps_card(ws, app, &dashboard) {
-        children.push(card);
-    }
-    // the panels
     if dashboard.rows.is_empty() {
-        children.push(card("workspace-graphs-empty", vec![muted(&t("azworkspace-graphs-no-panels"))]));
+        let mut rows = vec![muted(&t("azworkspace-graphs-no-panels"))];
+        if mon.arranging == Arranging::Off {
+            rows.push(controls(vec![button(app, "azworkspace-graphs-add-panel", "workspace-graphs-add-panel", act(MonitorAct::PanelNew))]));
+        }
+        children.push(card("workspace-graphs-empty", rows));
     }
-    let now = ws_monitor::now();
-    for (r, row) in dashboard.rows.iter().enumerate() {
-        let per_row = row.panels.len();
-        let cells: Vec<Dom> = row.panels.iter().map(|panel| panel_card(ws, app, &dashboard, panel, per_row, now)).collect();
-        let css = if ws.phone {
-            "display: flex; flex-direction: column; gap: 14px; flex-shrink: 0; min-width: 0px;"
-        } else {
-            "display: flex; flex-direction: row; flex-wrap: wrap; gap: 14px; flex-shrink: 0; min-width: 0px;"
-        };
-        children.push(Dom::create_div().with_css(css).with_children(DomVec::from_vec(cells)).with_id(s(&format!("workspace-graphs-row-{r}"))));
+    match mon.arranging {
+        Arranging::On => children.push(arrange_board(ws, app, &dashboard)),
+        Arranging::Off => {
+            children.extend(gaps_card(ws, app, &dashboard));
+            children.extend(panels(ws, app, &dashboard, &answers, now));
+            children.push(muted(&t("azworkspace-graphs-history-note")).with_id(s("workspace-graphs-note")));
+        }
     }
-    children.push(muted(&t("azworkspace-graphs-history-note")).with_id(s("workspace-graphs-note")));
     frame_page("workspace-page-graphs", children)
 }
 
-/// The dashboard's name and its buttons.
-fn header(app: &RefAny, dashboard: &Dashboard) -> Dom {
-    let mut tools: Vec<Dom> = Vec::new();
-    if dashboard.shipped {
-        tools.push(icon_button(app, "azworkspace-graphs-duplicate", "content_copy", "workspace-graphs-copy", act(MonitorAct::CopyDashboard)));
-    } else {
-        tools.push(icon_button(app, "azworkspace-graphs-add-panel", "add", "workspace-graphs-add-panel", act(MonitorAct::PanelNew)));
-        tools.push(icon_button(app, "azworkspace-graphs-rename", "edit", "workspace-graphs-rename", act(MonitorAct::RenameOpen)));
-        tools.push(icon_button(app, "azworkspace-graphs-duplicate", "content_copy", "workspace-graphs-copy", act(MonitorAct::CopyDashboard)));
-        tools.push(icon_button(app, "azworkspace-graphs-delete", "delete", "workspace-graphs-delete", act(MonitorAct::DeleteDashboard)));
+// ---- the line at the top ----
+
+/// The one line of tools: which dashboard, how far back, and the "..." with the rest. While panels are put into another order: a new panel,
+/// and Done.
+fn tools(ws: &Ws, app: &RefAny, open: Option<&Dashboard>, has_data: bool, now: Time) -> Dom {
+    let mon = &ws.monitor;
+    let ids = ws_monitor::dashboard_ids(ws);
+    let mut parts: Vec<Dom> = Vec::new();
+    if ids.len() > 1 {
+        let name = open.map_or_else(|| t("azworkspace-graphs-dashboard"), |dashboard| ws_monitor::title_text(&dashboard.title));
+        parts.push(commands::picker::<Manager>(app, &name, &dashboards(ws, &ids, open)));
     }
-    tools.push(icon_button(app, "azworkspace-graphs-export", "download", "workspace-graphs-export", act(MonitorAct::ExportDashboard)));
-    pieces::column(
-        "gap: 6px; flex-shrink: 0;",
-        vec![pieces::block("font-weight: bold; font-size: 16px;", pieces::text(title_text(&dashboard.title))).with_id(s("workspace-graphs-title")), controls(tools)],
+    let space = || Dom::create_div().with_css("flex-grow: 1; flex-basis: 0px; min-width: 0px;");
+    match mon.arranging {
+        Arranging::On => {
+            parts.push(space());
+            parts.push(button(app, "azworkspace-graphs-add-panel", "workspace-graphs-add-panel", act(MonitorAct::PanelNew)));
+            let done = Command::new("workspace-graphs-done", "azworkspace-graphs-done", "check", act(MonitorAct::Arrange(Arranging::Off)));
+            parts.push(page_bar(app, &Commands::of("workspace-graphs", t("azworkspace-view-graphs")).main(done)));
+        }
+        Arranging::Off => {
+            let ranges: Vec<Choice<Act>> = Range::ALL.iter().map(|range| Choice::new(format!("workspace-graphs-range-{}", range.code()), format!("azworkspace-range-{}", range.code()), act(MonitorAct::Range(*range)))).collect();
+            parts.push(choice(app, "workspace-graphs-ranges", "azworkspace-graphs-range", &ranges, Range::ALL.iter().position(|range| *range == mon.range)));
+            parts.push(space());
+            let looked_at = mon.engine.looked_at;
+            if looked_at > 0 && now.saturating_sub(looked_at) > STALE {
+                parts.push(muted(&measured(now.saturating_sub(looked_at))).with_id(s("workspace-graphs-age")));
+            }
+            parts.push(row_dots(app, &more(ws, has_data)));
+        }
+    }
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; flex-shrink: 0; min-width: 0px;")
+        .with_children(DomVec::from_vec(parts))
+        .with_id(s("workspace-graphs-tools"))
+}
+
+/// Numbers that are older than this many seconds say how old they are.
+const STALE: u64 = 600;
+
+fn measured(seconds: u64) -> String {
+    t_args("azworkspace-graphs-as-of", &[("ago", Arg::from(ws_look::ago_seconds(seconds)))])
+}
+
+/// The menu of the dashboard's name: the dashboards, a new one, and what can be done with an open one of the user's.
+fn dashboards(ws: &Ws, ids: &[String], open: Option<&Dashboard>) -> Commands<Act> {
+    let all = ws.workspace.monitor.all_dashboards();
+    let list = ids.iter().filter_map(|id| all.iter().find(|dashboard| dashboard.id == *id)).fold(Commands::of("workspace-graphs-dash", "azworkspace-graphs-dashboard"), |list, dashboard| {
+        let is_open = open.is_some_and(|open| open.id == dashboard.id);
+        list.with(Command::new(format!("workspace-graphs-dash-{}", dashboard.id), ws_monitor::title_text(&dashboard.title), "dashboard", act(MonitorAct::Dashboard(dashboard.id.clone()))).marked(is_open))
+    });
+    let list = list
+        .line()
+        .with(Command::new("workspace-graphs-new", "azworkspace-graphs-new", "add", act(MonitorAct::NewDashboard)))
+        .with(Command::new("workspace-graphs-import", "azworkspace-graphs-import", "upload", act(MonitorAct::ImportOpen)));
+    if open.is_none_or(|open| open.shipped) {
+        return list;
+    }
+    list.line()
+        .with(Command::new("workspace-graphs-rename", "azworkspace-graphs-rename", "edit", act(MonitorAct::RenameOpen)))
+        .with(Command::new("workspace-graphs-copy", "azworkspace-graphs-duplicate", "content_copy", act(MonitorAct::CopyDashboard)))
+        .danger(Command::new("workspace-graphs-delete", "azworkspace-graphs-delete-dashboard", "delete", Act::Ask(Box::new(act(MonitorAct::DeleteDashboard)))))
+}
+
+/// The "..." of the page: another order, the numbers as files, and how often the page renews itself.
+fn more(ws: &Ws, has_data: bool) -> Commands<Act> {
+    let every = |seconds: u32| match seconds {
+        0 => t("azworkspace-graphs-auto-off"),
+        1..60 => t_args("azworkspace-graphs-auto-seconds", &[("count", Arg::from(u64::from(seconds)))]),
+        _ => t_args("azworkspace-graphs-auto-minutes", &[("count", Arg::from(u64::from(seconds / 60)))]),
+    };
+    let renewals = azworkspace_core::metrics::saved::REFRESH_CHOICES
+        .iter()
+        .map(|seconds| Command::new(format!("workspace-graphs-auto-{seconds}"), every(*seconds), "refresh", act(MonitorAct::AutoRefresh(*seconds))).marked(ws.workspace.monitor.settings.refresh_seconds == *seconds))
+        .collect();
+    Commands::of("workspace-graphs", t("azworkspace-view-graphs"))
+        .with(Command::new("workspace-graphs-arrange", "azworkspace-graphs-arrange", "edit", act(MonitorAct::Arrange(Arranging::On))))
+        .with(again("workspace-graphs-refresh", "azworkspace-graphs-refresh", act(MonitorAct::Refresh)))
+        .line()
+        .with(Command::new("workspace-graphs-export", "azworkspace-graphs-export", "download", act(MonitorAct::ExportDashboard)))
+        .with(Command::new("workspace-graphs-csv", "azworkspace-graphs-export-all", "table_chart", act(MonitorAct::CsvAll)).held_while(!has_data, "azworkspace-graphs-no-data"))
+        .group("azworkspace-graphs-auto", renewals)
+}
+
+// ---- which panels are drawn where ----
+
+/// Whether a panel is one number: several of them share a line.
+fn is_number(panel: &Panel) -> bool {
+    panel.kind == PanelKind::Stat
+}
+
+/// The rows as the page draws them. A panel without data is in none of them (the second list). Numbers that follow each other share one line,
+/// and two charts that lost their neighbours stand side by side.
+fn drawn<'a>(dashboard: &'a Dashboard, has_data: impl Fn(&Panel) -> bool) -> (Vec<Vec<&'a Panel>>, Vec<&'a Panel>) {
+    struct Drawn<'a> {
+        panels: Vec<&'a Panel>,
+        lost: bool,
+    }
+    let mut rows: Vec<Drawn<'a>> = Vec::new();
+    let mut empty = Vec::new();
+    for row in &dashboard.rows {
+        let (panels, without): (Vec<&Panel>, Vec<&Panel>) = row.panels.iter().partition(|panel| has_data(panel));
+        let lost = !without.is_empty();
+        empty.extend(without);
+        if panels.is_empty() {
+            continue;
+        }
+        let numbers = panels.iter().all(|panel| is_number(panel));
+        match rows.last_mut() {
+            Some(before) if numbers && before.panels.iter().all(|panel| is_number(panel)) => before.panels.extend(panels),
+            Some(before) if lost && before.lost && !numbers && before.panels.len() == 1 && panels.len() == 1 && !is_number(before.panels[0]) => before.panels.extend(panels),
+            _ => rows.push(Drawn { panels, lost }),
+        }
+    }
+    (rows.into_iter().map(|row| row.panels).collect(), empty)
+}
+
+/// The panels with their numbers, and one line for those that have none yet.
+fn panels(ws: &Ws, app: &RefAny, dashboard: &Dashboard, answers: &BTreeMap<String, Answer>, now: Time) -> Vec<Dom> {
+    let (rows, empty) = drawn(dashboard, |panel| answers.get(&panel.id).is_some_and(|answer| !answer.is_empty()));
+    let mut out: Vec<Dom> = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        let numbers = row.iter().all(|panel| is_number(panel));
+        let cells: Vec<Dom> = row.iter().filter_map(|panel| answers.get(&panel.id).map(|answer| panel_card(ws, app, panel, answer, row.len(), now))).collect();
+        // numbers are small: two of them have room beside each other on a phone too
+        let css = if ws.phone && !numbers { "flex-direction: column;" } else { "flex-direction: row; flex-wrap: wrap;" };
+        out.push(Dom::create_div().with_css(format!("display: flex; {css} gap: 14px; flex-shrink: 0; min-width: 0px;")).with_children(DomVec::from_vec(cells)).with_id(s(&format!("workspace-graphs-row-{r}"))));
+    }
+    if !empty.is_empty() {
+        out.push(without_data(ws, app, &empty));
+    }
+    out
+}
+
+/// "No data yet": the names of the panels that have none, in one line. No zero is drawn, and no empty box.
+fn without_data(ws: &Ws, app: &RefAny, empty: &[&Panel]) -> Dom {
+    let mut words = vec![pieces::block("font-size: 12px; font-weight: bold; flex-shrink: 0;", pieces::text(t("azworkspace-graphs-no-data")))];
+    words.extend(empty.iter().map(|panel| {
+        let name = pieces::block("font-size: 12px; padding: 2px 8px; border-radius: 9px; background: rgba(127, 127, 127, 0.16);", pieces::text(title_text(&panel.title)));
+        with_menu(name.with_id(s(&format!("workspace-panel-empty-{}", panel.id))), app, &panel_commands(panel, false))
+    }));
+    let mut rows = vec![Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0px;").with_children(DomVec::from_vec(words))];
+    if ws.monitor.invented {
+        rows.push(muted(&t("azworkspace-graphs-no-data-invented")));
+    }
+    pieces::column("gap: 4px; flex-shrink: 0; min-width: 0px;", rows).with_id(s("workspace-graphs-no-data"))
+}
+
+/// What can be done with a panel. Whoever changes one of a built-in dashboard gets a copy of that dashboard.
+fn panel_commands(panel: &Panel, has_data: bool) -> Commands<Act> {
+    let id = &panel.id;
+    Commands::of(format!("workspace-panel-{id}"), title_text(&panel.title))
+        .with(Command::new(format!("workspace-panel-edit-{id}"), "azworkspace-graphs-edit", "edit", act(MonitorAct::PanelEdit(id.clone()))))
+        .with(Command::new(format!("workspace-panel-csv-{id}"), "azworkspace-graphs-csv", "table_chart", act(MonitorAct::Csv(id.clone()))).held_while(!has_data, "azworkspace-graphs-no-data"))
+        .danger(Command::new(format!("workspace-panel-delete-{id}"), "azworkspace-graphs-remove", "delete", Act::Ask(Box::new(act(MonitorAct::PanelDelete(id.clone()))))))
+}
+
+// ---- another order ----
+
+/// What a place in the board tells the window: what is dragged away from it, or where something is put down.
+struct PlaceRef {
+    app: RefAny,
+    /// The panel that lies there; none for the gap between two rows.
+    panel: Option<String>,
+    /// The number of the row it is in, or the row that a gap is before.
+    row: usize,
+}
+
+/// The kind of what is dragged, so that no other thing is put down here.
+const DRAG_MIME: &str = "application/x-azul-panel";
+
+extern "C" fn on_drag_start(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, Some(panel))) = data.downcast_ref::<PlaceRef>().map(|place| (place.app.clone(), place.panel.clone())) else {
+        return Update::DoNothing;
+    };
+    info.set_drag_data(s(DRAG_MIME), panel.clone().into_bytes());
+    if let Some(mut m) = app.downcast_mut::<Manager>() {
+        m.ws.monitor.dragged = Some(panel);
+    }
+    Update::DoNothing
+}
+
+/// The panel that is being dragged over a place of `data`.
+fn dragged(data: &mut RefAny) -> Option<(RefAny, String)> {
+    let app = data.downcast_ref::<PlaceRef>().map(|place| place.app.clone())?;
+    let panel = app.clone().downcast_ref::<Manager>().and_then(|m| m.ws.monitor.dragged.clone())?;
+    Some((app, panel))
+}
+
+extern "C" fn on_drag_over(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if dragged(&mut data).is_some() {
+        info.accept_drop();
+        info.set_drop_effect(DropEffect::Move);
+    }
+    Update::DoNothing
+}
+
+extern "C" fn on_drop(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, panel)) = dragged(&mut data) else {
+        return Update::DoNothing;
+    };
+    info.stop_propagation();
+    let is_right_half = || match (info.get_cursor_relative_to_node().into_option(), info.get_hit_node_rect().into_option()) {
+        (Some(at), Some(rect)) => at.x > rect.size.width / 2.0,
+        (None, _) | (_, None) => false,
+    };
+    let spot = match data.downcast_ref::<PlaceRef>().map(|place| (place.panel.clone(), place.row)) {
+        Some((Some(onto), _)) if is_right_half() => Spot::After(onto),
+        Some((Some(onto), _)) => Spot::Before(onto),
+        Some((None, row)) => Spot::Row(row),
+        None => return Update::DoNothing,
+    };
+    crate::ws_actions::run(&mut app, &mut info, act(MonitorAct::PanelPlace(panel, spot)))
+}
+
+/// `dom` as a place where a panel is put down.
+fn droppable(dom: Dom, app: &RefAny, panel: Option<&str>, row: usize) -> Dom {
+    let place = RefAny::new(PlaceRef { app: app.clone(), panel: panel.map(str::to_string), row });
+    dom.with_callback(EventFilter::Hover(HoverEventFilter::DragOver), place.clone(), on_drag_over).with_callback(EventFilter::Hover(HoverEventFilter::Drop), place, on_drop)
+}
+
+/// The dashboard as a board of small tiles, all of them at once: a tile is dragged onto another one, or between two rows. The "..." of a tile
+/// has the same moves for the keyboard.
+fn arrange_board(ws: &Ws, app: &RefAny, dashboard: &Dashboard) -> Dom {
+    let gap = |row: usize| {
+        let strip = Dom::create_div().with_css("height: 14px; border-radius: 4px; flex-shrink: 0; :drag-over { background: system:accent; }").with_id(s(&format!("workspace-graphs-gap-{row}")));
+        droppable(strip, app, None, row)
+    };
+    let mut rows = vec![gap(0)];
+    for (r, row) in dashboard.rows.iter().enumerate() {
+        let tiles: Vec<Dom> = row.panels.iter().enumerate().map(|(c, panel)| tile(ws, app, dashboard, panel, (r, c))).collect();
+        rows.push(Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; flex-shrink: 0; min-width: 0px;").with_children(DomVec::from_vec(tiles)).with_id(s(&format!("workspace-graphs-row-{r}"))));
+        rows.push(gap(r + 1));
+    }
+    pieces::column("flex-shrink: 0; min-width: 0px;", rows).with_id(s("workspace-graphs-board"))
+}
+
+fn tile(ws: &Ws, app: &RefAny, dashboard: &Dashboard, panel: &Panel, (row, column): (usize, usize)) -> Dom {
+    let id = &panel.id;
+    let to = |way: Move, name: &str, label: &str, icon: &'static str| Command::new(format!("workspace-panel-{name}-{id}"), label, icon, act(MonitorAct::PanelMove(id.clone(), way)));
+    let in_row = dashboard.rows.get(row).map_or(0, |row| row.panels.len());
+    let list = panel_commands(panel, true)
+        .with(Command::new(format!("workspace-panel-copy-{id}"), "azworkspace-graphs-duplicate", "content_copy", act(MonitorAct::PanelCopy(id.clone()))))
+        .line()
+        .with_some((column > 0).then(|| to(Move::Left, "left", "azworkspace-graphs-move-left", "arrow_back")))
+        .with_some((column + 1 < in_row).then(|| to(Move::Right, "right", "azworkspace-graphs-move-right", "arrow_forward")))
+        .with_some((row > 0 || in_row > 1).then(|| to(Move::Up, "up", "azworkspace-graphs-move-up", "arrow_upward")))
+        .with_some((row + 1 < dashboard.rows.len() || in_row > 1).then(|| to(Move::Down, "down", "azworkspace-graphs-move-down", "arrow_downward")));
+    let words = pieces::column(
+        "gap: 2px; flex-grow: 1; min-width: 0px;",
+        vec![pieces::block("font-weight: bold; font-size: 13px;", pieces::text(title_text(&panel.title))), muted(&t(&panel.kind.words_key()))],
+    );
+    let width = if ws.phone { "flex: 1 1 100%;" } else { "flex: 1 1 200px;" };
+    let tile = pieces::flex_row(
+        &format!(
+            "gap: 10px; align-items: center; padding: 8px 10px; min-height: 44px; {width} box-sizing: border-box; cursor: grab; border: 1px solid system:separator; border-radius: 8px; \
+             background: system:control-background; -azul-user-select: none; :drag-over {{ border-color: system:accent; }}"
+        ),
+        vec![Dom::create_icon(s("drag_indicator")), words, row_dots(app, &list)],
     )
+    .with_id(s(&format!("workspace-panel-{id}")))
+    .with_attributes(vec![AttributeType::draggable(true)]);
+    let place = RefAny::new(PlaceRef { app: app.clone(), panel: Some(id.clone()), row });
+    let tile = tile.with_callback(EventFilter::Hover(HoverEventFilter::DragStart), place, on_drag_start);
+    with_menu(droppable(tile, app, Some(id), row), app, &list)
 }
 
 // ---- what could not be measured ----
@@ -650,85 +838,53 @@ pub(crate) fn export_card(app: &RefAny, shown: &ws_monitor::Export) -> Dom {
     // The first lines; Copy and Save take the whole text.
     let first = shown.text.lines().take(EXPORT_LINES).collect::<Vec<_>>().join("\n");
     children.push(ws_look::code_block("workspace-export-text", &first));
-    children.push(controls(vec![
-        primary(app, "azworkspace-adv-copy-again", "workspace-export-copy", act(MonitorAct::ExportCopy)),
-        button(app, "azworkspace-adv-save", "workspace-export-save", act(MonitorAct::ExportSave)),
-        button(app, "azworkspace-close", "workspace-export-close", act(MonitorAct::ExportClose)),
-    ]));
+    let list = Commands::of("workspace-export", t(shown.title))
+        .main(Command::new("workspace-export-save", "azworkspace-adv-save", "save", act(MonitorAct::ExportSave)))
+        .sign(Command::new("workspace-export-copy", "azworkspace-copy", "content_copy", act(MonitorAct::ExportCopy)));
+    children.push(controls(vec![page_bar(app, &list), button(app, "azworkspace-close", "workspace-export-close", act(MonitorAct::ExportClose))]));
     card("workspace-graphs-export-card", children)
 }
 
 // ---- a panel ----
 
-/// The buttons under a panel: its values as CSV, and (on a dashboard of the user's) the changes.
-fn panel_tools(app: &RefAny, dashboard: &Dashboard, panel: &Panel) -> Dom {
-    let id = &panel.id;
-    let mut tools = vec![icon_button(app, "azworkspace-graphs-csv", "table_chart", &format!("workspace-panel-csv-{id}"), act(MonitorAct::Csv(id.clone())))];
-    if !dashboard.shipped {
-        tools.push(icon_button(app, "azworkspace-graphs-edit", "edit", &format!("workspace-panel-edit-{id}"), act(MonitorAct::PanelEdit(id.clone()))));
-        tools.push(icon_button(app, "azworkspace-graphs-duplicate", "content_copy", &format!("workspace-panel-copy-{id}"), act(MonitorAct::PanelCopy(id.clone()))));
-        tools.push(icon_button(app, "azworkspace-graphs-delete", "delete", &format!("workspace-panel-delete-{id}"), act(MonitorAct::PanelDelete(id.clone()))));
-        for (way, label, icon, name) in [
-            (Move::Left, "azworkspace-graphs-move-left", "arrow_back", "left"),
-            (Move::Right, "azworkspace-graphs-move-right", "arrow_forward", "right"),
-            (Move::Up, "azworkspace-graphs-move-up", "arrow_upward", "up"),
-            (Move::Down, "azworkspace-graphs-move-down", "arrow_downward", "down"),
-        ] {
-            tools.push(icon_button(app, label, icon, &format!("workspace-panel-{name}-{id}"), act(MonitorAct::PanelMove(id.clone(), way))));
-        }
-    }
-    controls(tools)
-}
+/// The class of the "..." of a panel.
+const PANEL_TOOLS: &str = "workspace-panel-tools";
 
-/// One panel in its card: what it draws, and its buttons.
-fn panel_card(ws: &Ws, app: &RefAny, dashboard: &Dashboard, panel: &Panel, per_row: usize, now: Time) -> Dom {
-    let mon = &ws.monitor;
-    let answer = mon.engine.answer(&query_of(panel, mon.range), now);
+/// One panel with data in its card: what it draws. Its "..." stands in the corner while the pointer is over the panel or the keyboard is in
+/// it; a phone, which has no pointer, always shows it.
+fn panel_card(ws: &Ws, app: &RefAny, panel: &Panel, answer: &Answer, per_row: usize, now: Time) -> Dom {
     let title = title_text(&panel.title);
-    let mut children: Vec<Dom> = Vec::new();
-    let id = format!("workspace-panel-{}", panel.id);
-    if answer.is_empty() {
-        children.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(title.as_str())));
-        children.push(no_data(ws).with_id(s(&format!("workspace-panel-empty-{}", panel.id))));
-    } else {
-        match panel.kind {
-            PanelKind::Line | PanelKind::Area | PanelKind::Bar => children.push(chart_of(ws, app, panel, &answer, &title, per_row)),
-            PanelKind::Gauge => {
-                children.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(title.as_str())));
-                children.push(gauges(ws, panel, &answer));
-            }
-            PanelKind::Stat => {
-                children.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(title.as_str())));
-                children.push(stats(ws, panel, &answer, now));
-            }
-            PanelKind::StateTimeline => {
-                children.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(title.as_str())));
-                children.push(strips(ws, &answer));
-            }
-        }
-        if let Some(text) = picked_text(ws, panel, &answer) {
-            children.push(muted(&text).with_id(s(&format!("workspace-panel-picked-{}", panel.id))));
-        }
-        if answer.lines.len() > SERIES_MAX {
-            children.push(muted(&t_args("azworkspace-graphs-more-series", &[("count", Arg::from(answer.lines.len() - SERIES_MAX))])));
-        }
+    let heading = || pieces::block("font-weight: bold; font-size: 13px; padding-right: 40px;", pieces::text(title.as_str()));
+    let mut children: Vec<Dom> = match panel.kind {
+        PanelKind::Line | PanelKind::Area | PanelKind::Bar => vec![chart_of(ws, app, panel, answer, &title, per_row)],
+        PanelKind::Gauge => vec![heading(), gauges(ws, panel, answer)],
+        PanelKind::Stat => vec![heading(), stats(ws, panel, answer, now)],
+        PanelKind::StateTimeline => vec![heading(), strips(ws, answer)],
+    };
+    if let Some(text) = picked_text(ws, panel, answer) {
+        children.push(muted(&text).with_id(s(&format!("workspace-panel-picked-{}", panel.id))));
     }
-    children.push(panel_tools(app, dashboard, panel));
-    let flex = if ws.phone { "" } else { "flex: 1 1 320px;" };
-    pieces::column(
-        &format!("gap: 8px; padding: 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px; {flex}"),
+    if answer.lines.len() > SERIES_MAX {
+        children.push(muted(&t_args("azworkspace-graphs-more-series", &[("count", Arg::from(answer.lines.len() - SERIES_MAX))])));
+    }
+    let list = panel_commands(panel, true);
+    let corner = Dom::create_div().with_css("position: absolute; top: 6px; right: 6px;").with_class(s(PANEL_TOOLS)).with_child(row_dots(app, &list));
+    children.push(corner);
+    let width = if is_number(panel) {
+        "flex: 1 1 150px;"
+    } else if ws.phone {
+        ""
+    } else {
+        "flex: 1 1 320px;"
+    };
+    // `>`: a rule for a child of the panel; the tokenizer loses a descendant in a nested rule
+    let tools = if ws.phone { String::new() } else { format!(".{PANEL_TOOLS} {{ opacity: 0; }} :hover > .{PANEL_TOOLS} {{ opacity: 1; }} :focus-within > .{PANEL_TOOLS} {{ opacity: 1; }}") };
+    let panel = pieces::column(
+        &format!("position: relative; gap: 8px; padding: 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px; box-sizing: border-box; {width} {tools}"),
         children,
     )
-    .with_id(s(&id))
-}
-
-/// "No data yet": a plain state, no zero drawn.
-fn no_data(ws: &Ws) -> Dom {
-    let mut rows = vec![plain(&t("azworkspace-graphs-no-data"))];
-    if ws.monitor.invented {
-        rows.push(muted(&t("azworkspace-graphs-no-data-invented")));
-    }
-    pieces::column("gap: 2px; padding: 14px 0px;", rows)
+    .with_id(s(&format!("workspace-panel-{}", panel.id)));
+    with_menu(panel, app, &list)
 }
 
 /// What the point the user picked says.
@@ -909,10 +1065,11 @@ fn stats(ws: &Ws, panel: &Panel, answer: &Answer, now: Time) -> Dom {
         if name != title_text(&panel.title) {
             lines.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(name)));
         }
-        if now.saturating_sub(at) > 600 {
-            lines.push(muted(&t_args("azworkspace-graphs-as-of", &[("ago", Arg::from(ws_look::ago_seconds(now.saturating_sub(at))))])));
+        // the line at the top says how old the last look is; a number that is older than that one says so itself
+        if ws.monitor.engine.looked_at.max(at) - at > STALE || (ws.monitor.engine.looked_at == 0 && now.saturating_sub(at) > STALE) {
+            lines.push(muted(&measured(now.saturating_sub(at))));
         }
-        tiles.push(pieces::column("gap: 2px; min-width: 120px; flex-shrink: 0;", lines));
+        tiles.push(pieces::column("gap: 2px; min-width: 90px; flex-shrink: 0;", lines));
     }
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 20px; padding: 4px 0px;")

@@ -14,6 +14,7 @@ use crate::{
     ws_flow::FlowAct,
     ws_groups::PeopleAct,
     ws_look::{self, button, controls, danger, plain},
+    ws_monitor::MonitorAct,
     ws_outside::OutAct,
     ws_pages::PagesAct,
     ws_site::SiteAct,
@@ -47,6 +48,14 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         Act::Team(TeamAct::StartAnew) => ("azworkspace-ask-team-title", Words::new("azworkspace-ask-team"), "azworkspace-ask-team-go"),
         Act::Zone(crate::ws_zone::ZoneAct::RemoveToken) => ("azworkspace-ask-zone-token-title", Words::new("azworkspace-ask-zone-token"), "azworkspace-zone-remove"),
         Act::Flow(FlowAct::Discard(_)) => ("azworkspace-ask-flow-title", Words::new("azworkspace-ask-flow"), "azworkspace-ask-flow-go"),
+        Act::Monitor(MonitorAct::DeleteDashboard) => {
+            let name = crate::ws_monitor::open_dashboard(ws).map(|dashboard| crate::ws_monitor::title_text(&dashboard.title)).unwrap_or_default();
+            ("azworkspace-ask-dashboard-title", Words::new("azworkspace-ask-dashboard").arg("name", name), "azworkspace-graphs-delete-dashboard")
+        }
+        Act::Monitor(MonitorAct::PanelDelete(id)) => {
+            let name = crate::ws_monitor::open_dashboard(ws).and_then(|dashboard| dashboard.panel(id).map(|panel| crate::ws_monitor::title_text(&panel.title))).unwrap_or_default();
+            ("azworkspace-ask-panel-title", Words::new("azworkspace-ask-panel").arg("name", name), "azworkspace-graphs-remove")
+        }
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }

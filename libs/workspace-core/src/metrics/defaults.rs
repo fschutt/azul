@@ -61,7 +61,7 @@ fn row(panels: Vec<Panel>) -> Row {
 }
 
 fn dash(id: &str, rows: Vec<Row>) -> Dashboard {
-    Dashboard { id: id.to_string(), title: Title::Key(format!("azworkspace-dash-{id}")), rows, shipped: true }
+    Dashboard { id: id.to_string(), title: Title::Key(format!("azworkspace-dash-{id}")), rows, shipped: true, from: None }
 }
 
 fn overview() -> Dashboard {

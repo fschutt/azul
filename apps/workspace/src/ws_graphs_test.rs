@@ -99,11 +99,12 @@ fn every_panel_of_a_dashboard_with_history_is_on_the_page_and_none_says_no_data(
         let dom = page(&m, &RefAny::new(0u8), &[]);
         assert!(has_id(&dom, "workspace-page-graphs"), "{scene}");
         assert!(has_id(&dom, "workspace-graphs-ranges"), "{scene}");
+        let offered = commands::offered(&dom);
         let panels: Vec<&Panel> = dashboard.rows.iter().flat_map(|r| r.panels.iter()).collect();
         assert!(!panels.is_empty(), "{scene}");
         for panel in panels {
             assert!(has_id(&dom, &format!("workspace-panel-{}", panel.id)), "{scene} {}", panel.id);
-            assert!(has_id(&dom, &format!("workspace-panel-csv-{}", panel.id)), "{scene} {}", panel.id);
+            assert!(offered.contains(&format!("workspace-panel-csv-{}", panel.id)), "{scene} {}", panel.id);
         }
     }
 }
@@ -119,26 +120,84 @@ fn a_dashboard_without_history_says_so_and_draws_no_zero() {
     }
 }
 
+/// How many buttons with words the page has.
+fn buttons_with_words(dom: &Dom) -> usize {
+    let is_button = dom.root.has_class("__azul-native-button");
+    let says = |dom: &Dom| dom.children.as_slice().iter().any(|child| child.root.node_type.get_text().into_option().is_some_and(|text| !text.as_str().is_empty()));
+    let own = usize::from(is_button && (says(dom) || dom.children.as_slice().iter().any(|child| says(child))));
+    own + dom.children.as_slice().iter().map(buttons_with_words).sum::<usize>()
+}
+
+/// Every command of the page before its buttons went into menus: where it is found now.
 #[test]
-fn a_shipped_dashboard_can_be_copied_but_not_changed_and_a_copy_can_be_changed() {
+fn every_button_the_page_had_is_a_command_now_and_the_page_has_one_line_of_tools() {
     let _words = crate::l10n::in_english();
     let mut m = manager_in("monitor-overview");
-    let dom = page(&m, &RefAny::new(0u8), &[]);
-    assert!(has_id(&dom, "workspace-graphs-copy"));
-    assert!(!has_id(&dom, "workspace-graphs-add-panel"));
-    let panel = ws_monitor::open_dashboard(&m.ws).and_then(|d| d.rows.first().and_then(|r| r.panels.first().cloned())).expect("a panel");
-    assert!(!has_id(&dom, &format!("workspace-panel-edit-{}", panel.id)));
-    // after "Duplicate" the copy is open and can be changed
-    let mut out = Vec::new();
-    ws_monitor::reduce(&mut m.ws, MonitorAct::CopyDashboard, &mut out);
-    let dom = page(&m, &RefAny::new(0u8), &[]);
-    assert!(has_id(&dom, "workspace-graphs-add-panel"));
-    assert!(has_id(&dom, "workspace-graphs-delete"));
-    let copy = ws_monitor::open_dashboard(&m.ws).expect("the copy");
-    assert!(!copy.shipped);
-    let first = copy.rows[0].panels[0].id.clone();
-    assert!(has_id(&dom, &format!("workspace-panel-edit-{first}")));
-    assert!(has_id(&dom, &format!("workspace-panel-left-{first}")));
+    let app = RefAny::new(0u8);
+    let dom = page(&m, &app, &[]);
+    assert!(buttons_with_words(&dom) <= 2, "{} buttons with words", buttons_with_words(&dom));
+    let mut offered = commands::offered(&dom);
+    // a dashboard of the user's, while it is put into another order
+    ws_monitor::reduce(&mut m.ws, MonitorAct::CopyDashboard, &mut Vec::new());
+    let own = page(&m, &app, &[]);
+    assert_eq!(buttons_with_words(&own), buttons_with_words(&dom), "a copy brings no buttons");
+    offered.extend(commands::offered(&own));
+    ws_monitor::reduce(&mut m.ws, MonitorAct::Arrange(Arranging::On), &mut Vec::new());
+    let board = page(&m, &app, &[]);
+    offered.extend(commands::offered(&board));
+    assert!(has_id(&board, "workspace-graphs-add-panel") && offered.contains(&"workspace-graphs-done".to_string()));
+    let dashboard = ws_monitor::open_dashboard(&m.ws).expect("the copy");
+    let (first, below) = (dashboard.rows[0].panels[0].id.clone(), dashboard.rows[1].panels[0].id.clone());
+    let mut before: Vec<String> = ["new", "import", "refresh", "rename", "copy", "delete", "export"].iter().map(|name| format!("workspace-graphs-{name}")).collect();
+    before.extend(["overview", "servers", "mail", "drive", "domains", "pages", "runners", "storage"].iter().map(|id| format!("workspace-graphs-dash-{id}")));
+    before.extend(Range::ALL.iter().map(|range| format!("workspace-graphs-range-{}", range.code())));
+    before.extend(azworkspace_core::metrics::saved::REFRESH_CHOICES.iter().map(|seconds| format!("workspace-graphs-auto-{seconds}")));
+    before.extend(["csv", "edit", "copy", "delete", "down"].iter().map(|name| format!("workspace-panel-{name}-{first}")));
+    before.push(format!("workspace-panel-up-{below}"));
+    if dashboard.rows[0].panels.len() > 1 {
+        before.push(format!("workspace-panel-right-{first}"));
+        before.push(format!("workspace-panel-left-{}", dashboard.rows[0].panels[1].id));
+    }
+    for command in before {
+        assert!(offered.contains(&command), "{command} is nowhere");
+    }
+}
+
+#[test]
+fn what_takes_a_panel_or_a_dashboard_away_asks_first() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager_in("monitor-overview");
+    ws_monitor::reduce(&mut m.ws, MonitorAct::CopyDashboard, &mut Vec::new());
+    let open = ws_monitor::open_dashboard(&m.ws).expect("the copy");
+    let lists = [dashboards(&m.ws, &ws_monitor::dashboard_ids(&m.ws), Some(&open)), panel_commands(&open.rows[0].panels[0], true)];
+    for list in lists {
+        let dangers: Vec<&Command<Act>> = list.all().filter(|(weight, _)| *weight == commands::Weight::Danger).map(|(_, command)| command).collect();
+        assert_eq!(dangers.len(), 1);
+        let Act::Ask(act) = &dangers[0].act else { panic!("{} does not ask", dangers[0].id) };
+        assert_ne!(crate::ws_question::words(&m.ws, act).0, "azworkspace-ask-title", "the question says what goes");
+    }
+}
+
+#[test]
+fn numbers_share_a_line_and_panels_without_data_take_no_room() {
+    let of = |rows: &[&[(&str, PanelKind)]]| {
+        let panel = |(id, kind): &(&str, PanelKind)| Panel { id: (*id).to_string(), title: azworkspace_core::metrics::dashboard::Title::Text((*id).to_string()), query: Query::of("server.cpu.pct", Range::H24), kind: *kind, thresholds: Vec::new(), unit: None };
+        Dashboard { id: "d".to_string(), title: azworkspace_core::metrics::dashboard::Title::Text("D".to_string()), rows: rows.iter().map(|row| azworkspace_core::metrics::dashboard::Row { panels: row.iter().map(panel).collect() }).collect(), shipped: false, from: None }
+    };
+    let names = |dashboard: &Dashboard, empty: &[&str]| {
+        let (rows, without) = drawn(dashboard, |panel| !empty.contains(&panel.id.as_str()));
+        let id = |panel: &&Panel| panel.id.clone();
+        (rows.iter().map(|row| row.iter().map(id).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(), without.iter().map(id).collect::<Vec<_>>().join(" "))
+    };
+    let (n, l) = (PanelKind::Stat, PanelKind::Line);
+    let overview = of(&[&[("servers", n), ("domains", n)], &[("people", n)], &[("reach", l), ("faults", l)], &[("cpu", l), ("disk", l)]]);
+    assert_eq!(names(&overview, &[]), (vec!["servers domains people".to_string(), "reach faults".to_string(), "cpu disk".to_string()], String::new()));
+    assert_eq!(names(&overview, &["reach", "faults"]), (vec!["servers domains people".to_string(), "cpu disk".to_string()], "reach faults".to_string()));
+    // two charts that lost their neighbours stand side by side
+    assert_eq!(names(&overview, &["reach", "disk"]).0, ["servers domains people", "faults cpu"]);
+    // a chart that is alone in its row by choice stays alone
+    let alone = of(&[&[("a", l)], &[("b", l)]]);
+    assert_eq!(names(&alone, &[]).0, ["a", "b"]);
 }
 
 #[test]

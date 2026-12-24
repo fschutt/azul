@@ -27,7 +27,7 @@ use azworkspace_core::{
         gather::{self, Env},
         model::CATALOG,
         num::Num,
-        saved::{Monitor, Move},
+        saved::{Monitor, Move, Spot},
         source::{collect_parallel, Collected, Context, Source},
         source_domains::{Expiry, NoExpiry, RdapExpiry},
         source_other::NoStorage,
@@ -211,11 +211,22 @@ pub(crate) struct Export {
     pub(crate) note: Option<Words>,
 }
 
+/// Whether the panels of the open dashboard are looked at or put into another order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Arranging {
+    #[default]
+    Off,
+    On,
+}
+
 /// What the monitor holds while the window runs.
 pub(crate) struct MonitorState {
     pub(crate) engine: Engine,
-    /// The id of the open dashboard.
+    /// The id of the dashboard that was chosen; empty while none was ([`open_id`]).
     pub(crate) dashboard: String,
+    pub(crate) arranging: Arranging,
+    /// The panel that is being dragged.
+    pub(crate) dragged: Option<String>,
     pub(crate) range: Range,
     /// The series the user turned off in a legend: (panel, the series' name).
     pub(crate) hidden: BTreeSet<(String, String)>,
@@ -256,7 +267,9 @@ impl MonitorState {
         let expiry: Arc<dyn Expiry> = if real { Arc::new(RdapExpiry::new(http)) } else { Arc::new(NoExpiry) };
         MonitorState {
             engine,
-            dashboard: "overview".to_string(),
+            dashboard: String::new(),
+            arranging: Arranging::Off,
+            dragged: None,
             range: Range::H24,
             hidden: BTreeSet::new(),
             picked: None,
@@ -565,10 +578,15 @@ pub(crate) enum MonitorAct {
     PanelCopy(String),
     PanelDelete(String),
     PanelMove(String, Move),
+    /// A panel was dragged to another place.
+    PanelPlace(String, Spot),
+    Arrange(Arranging),
     EditorSave,
     EditorCancel,
     /// The values of one panel as CSV.
     Csv(String),
+    /// The values of every panel of the open dashboard as CSV.
+    CsvAll,
     /// The open dashboard as JSON.
     ExportDashboard,
     ImportOpen,
@@ -585,7 +603,7 @@ pub(crate) enum MonitorAct {
     InstallTimer(String),
 }
 
-/// The dashboards the open section offers: the Overview all of them, the others their own.
+/// The dashboards the open section offers: the Overview all of them, the others their own and what the user made of them.
 pub(crate) fn dashboard_ids(ws: &Ws) -> Vec<String> {
     let only: &[&str] = match ws.section {
         Section::Servers => &["servers"],
@@ -593,23 +611,53 @@ pub(crate) fn dashboard_ids(ws: &Ws) -> Vec<String> {
         Section::Domains => &["domains"],
         _ => return ws.workspace.monitor.all_dashboards().into_iter().map(|d| d.id).collect(),
     };
-    only.iter().map(|id| (*id).to_string()).collect()
+    let is_of = |dashboard: &&Dashboard| dashboard.from.as_deref().is_some_and(|from| only.contains(&from));
+    only.iter().map(|id| (*id).to_string()).chain(ws.workspace.monitor.dashboards.iter().filter(is_of).map(|dashboard| dashboard.id.clone())).collect()
 }
 
-/// The id of the dashboard that is open: the one that was chosen when the section offers it, else
-/// the first it offers.
+/// The id of the dashboard that is open: the one that was chosen when the section offers it, else the first it offers, or what the user
+/// made of that one.
 pub(crate) fn open_id(ws: &Ws) -> String {
     let ids = dashboard_ids(ws);
     if ids.contains(&ws.monitor.dashboard) {
-        ws.monitor.dashboard.clone()
-    } else {
-        ids.into_iter().next().unwrap_or_else(|| "overview".to_string())
+        return ws.monitor.dashboard.clone();
     }
+    let first = ids.into_iter().next().unwrap_or_else(|| "overview".to_string());
+    let own = ws.workspace.monitor.dashboards.iter().rev().find(|dashboard| dashboard.from.as_deref() == Some(first.as_str()));
+    own.map_or(first, |dashboard| dashboard.id.clone())
 }
 
 /// The dashboard that is open (a shipped one, or one of the user's).
 pub(crate) fn open_dashboard(ws: &Ws) -> Option<Dashboard> {
     ws.workspace.monitor.dashboard(&open_id(ws))
+}
+
+/// The text of the title of a dashboard or a panel.
+pub(crate) fn title_text(title: &Title) -> String {
+    match title {
+        Title::Key(key) => crate::ws_look::say(&Words::new(key)),
+        Title::Text(text) => text.clone(),
+    }
+}
+
+/// The dashboard that a change goes to: the open one when it is the user's, else a copy of it, which is open then.
+fn own_dashboard(ws: &mut Ws) -> Outcome<String> {
+    let open = open_dashboard(ws).ok_or_else(|| Words::new("azworkspace-monitor-no-dashboard"))?;
+    let title = crate::ws_look::say(&Words::new("azworkspace-graphs-own-title").arg("name", title_text(&open.title)));
+    let id = ws.workspace.monitor.own_copy(&open.id, &title)?;
+    ws.monitor.dashboard = id.clone();
+    Ok(id)
+}
+
+/// Changes the open dashboard, or the copy the user gets of it.
+fn change(ws: &mut Ws, out: &mut Vec<Effect>, how: impl FnOnce(&mut Monitor, &str) -> Outcome<()>) {
+    match own_dashboard(ws).and_then(|dashboard| how(&mut ws.workspace.monitor, &dashboard)) {
+        Ok(()) => {
+            ws.monitor.picked = None;
+            kept(ws, out);
+        }
+        Err(words) => failed(ws, words),
+    }
 }
 
 fn kept(ws: &mut Ws, out: &mut Vec<Effect>) {
@@ -654,6 +702,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         MonitorAct::Dashboard(id) => {
             if ws.workspace.monitor.dashboard(&id).is_some() {
                 ws.monitor.dashboard = id;
+                ws.monitor.arranging = Arranging::Off;
                 ws.monitor.picked = None;
                 ws.monitor.editor = None;
                 ws.monitor.rename = None;
@@ -664,6 +713,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
             match ws.workspace.monitor.add_dashboard(&title) {
                 Ok(id) => {
                     ws.monitor.dashboard = id;
+                    // it is empty: what comes next is a panel
+                    ws.monitor.arranging = Arranging::On;
                     kept(ws, out);
                 }
                 Err(words) => failed(ws, words),
@@ -671,11 +722,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         }
         MonitorAct::CopyDashboard => {
             let Some(open) = open_dashboard(ws) else { return };
-            let name = match &open.title {
-                Title::Text(text) => text.clone(),
-                Title::Key(key) => crate::ws_look::say(&Words::new(key)),
-            };
-            let title = crate::ws_look::say(&Words::new("azworkspace-graphs-copy-title").arg("name", name));
+            let title = crate::ws_look::say(&Words::new("azworkspace-graphs-copy-title").arg("name", title_text(&open.title)));
             match ws.workspace.monitor.duplicate(&open.id, &title) {
                 Ok(id) => {
                     ws.monitor.dashboard = id;
@@ -688,7 +735,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
             let id = open_id(ws);
             match ws.workspace.monitor.delete(&id) {
                 Ok(()) => {
-                    ws.monitor.dashboard = "overview".to_string();
+                    ws.monitor.dashboard = String::new();
+                    ws.monitor.arranging = Arranging::Off;
                     ws.monitor.editor = None;
                     kept(ws, out);
                 }
@@ -696,11 +744,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
             }
         }
         MonitorAct::RenameOpen => {
-            let current = match open_dashboard(ws).map(|d| d.title) {
-                Some(Title::Text(text)) => text,
-                _ => String::new(),
-            };
-            ws.monitor.rename = Some(current);
+            ws.monitor.rename = open_dashboard(ws).map(|dashboard| title_text(&dashboard.title));
         }
         MonitorAct::RenameCancel => ws.monitor.rename = None,
         MonitorAct::RenameSave => {
@@ -725,37 +769,30 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
             }
         }
         MonitorAct::PanelCopy(id) => {
-            let dashboard = open_id(ws);
-            match ws.workspace.monitor.duplicate_panel(&dashboard, &id) {
-                Ok(_) => kept(ws, out),
-                Err(words) => failed(ws, words),
-            }
+            change(ws, out, |monitor, dashboard| monitor.duplicate_panel(dashboard, &id).map(|_| ()));
         }
-        MonitorAct::PanelDelete(id) => {
-            let dashboard = open_id(ws);
-            match ws.workspace.monitor.delete_panel(&dashboard, &id) {
-                Ok(()) => {
-                    ws.monitor.picked = None;
-                    kept(ws, out);
-                }
-                Err(words) => failed(ws, words),
-            }
+        MonitorAct::PanelDelete(id) => change(ws, out, |monitor, dashboard| monitor.delete_panel(dashboard, &id)),
+        MonitorAct::PanelMove(id, way) => change(ws, out, |monitor, dashboard| monitor.move_panel(dashboard, &id, way)),
+        MonitorAct::PanelPlace(id, spot) => {
+            ws.monitor.dragged = None;
+            change(ws, out, |monitor, dashboard| monitor.place_panel(dashboard, &id, &spot));
         }
-        MonitorAct::PanelMove(id, way) => {
-            let dashboard = open_id(ws);
-            match ws.workspace.monitor.move_panel(&dashboard, &id, way) {
-                Ok(()) => kept(ws, out),
-                Err(words) => failed(ws, words),
-            }
+        MonitorAct::Arrange(arranging) => {
+            ws.monitor.arranging = arranging;
+            ws.monitor.dragged = None;
         }
         MonitorAct::EditorCancel => ws.monitor.editor = None,
         MonitorAct::EditorSave => {
             let Some(mut editor) = ws.monitor.editor.take() else { return };
-            let made = editor.build().and_then(|panel| match &editor.panel {
-                Some(_) => ws.workspace.monitor.edit_panel(&editor.dashboard, panel),
-                None => {
-                    let row = ws.workspace.monitor.dashboard(&editor.dashboard).as_ref().and_then(room_row);
-                    ws.workspace.monitor.add_panel(&editor.dashboard, row, panel).map(|_| ())
+            // the copy of a built-in dashboard is made when there is something to keep, not when the form opens
+            let made = editor.build().and_then(|panel| {
+                let dashboard = own_dashboard(ws)?;
+                match &editor.panel {
+                    Some(_) => ws.workspace.monitor.edit_panel(&dashboard, panel),
+                    None => {
+                        let row = ws.workspace.monitor.dashboard(&dashboard).as_ref().and_then(room_row);
+                        ws.workspace.monitor.add_panel(&dashboard, row, panel).map(|_| ())
+                    }
                 }
             });
             match made {
@@ -768,6 +805,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
             }
         }
         MonitorAct::Csv(id) => csv(ws, &id),
+        MonitorAct::CsvAll => csv_all(ws),
         MonitorAct::ExportDashboard => {
             if let Some(open) = open_dashboard(ws) {
                 ws.monitor.export = Some(Export { title: "azworkspace-graphs-export-dashboard", text: export::dashboard_json(&open), file: format!("dashboard-{}.json", open.id), note: None });
@@ -839,6 +877,31 @@ fn csv(ws: &mut Ws, id: &str) {
     let note = made.cut.then(|| Words::new("azworkspace-graphs-csv-cut").arg("rows", made.rows));
     let file = format!("{}-{}.csv", query.name, query.range.code());
     ws.monitor.export = Some(Export { title: "azworkspace-graphs-export-csv", text: made.text, file, note });
+}
+
+/// The values of every panel of the open dashboard as one CSV. A series that two panels show is in it once.
+fn csv_all(ws: &mut Ws) {
+    let Some(open) = open_dashboard(ws) else { return };
+    let mut text = String::new();
+    let mut seen = BTreeSet::new();
+    let mut cut = false;
+    for panel in open.rows.iter().flat_map(|row| &row.panels) {
+        let mut query = panel.query.clone();
+        query.range = ws.monitor.range;
+        let made = export::csv(&ws.monitor.engine.answer(&query, now()), panel.unit());
+        cut |= made.cut;
+        for (at, line) in made.text.lines().enumerate() {
+            // the head stands once
+            let is_new = if at == 0 { text.is_empty() } else { seen.insert(line.to_string()) };
+            if is_new {
+                text.push_str(line);
+                text.push_str("\r\n");
+            }
+        }
+    }
+    let note = cut.then(|| Words::new("azworkspace-graphs-csv-cut").arg("rows", seen.len()));
+    let file = format!("dashboard-{}-{}.csv", open.id, ws.monitor.range.code());
+    ws.monitor.export = Some(Export { title: "azworkspace-graphs-export-csv", text, file, note });
 }
 
 /// Puts the history timer on `server`.

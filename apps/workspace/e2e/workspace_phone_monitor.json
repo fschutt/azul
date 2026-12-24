@@ -75,7 +75,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-graphs-dashboards"
+        "selector": "#workspace-graphs-dash-more"
       },
       {
         "op": "assert_exists",
@@ -83,7 +83,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-graphs-auto"
+        "selector": ".offers-workspace-graphs-auto-30"
       },
       {
         "op": "assert_exists",
@@ -143,14 +143,15 @@
       },
       {
         "op": "print",
-        "text": "SHOT The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing"
+        "text": "SHOT The Graphs tab of the Overview: one line with the dashboard, the range and the menu, then the machines' numbers over 24 hours with their limits, and what is missing"
       },
       {
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "selector": "#workspace-graphs-range-7d"
+        "op": "azworkspace_command",
+        "place": "workspace-graphs-ranges",
+        "command": "workspace-graphs-range-7d"
       },
       {
         "op": "wait_frame"
@@ -181,8 +182,9 @@
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "selector": "#workspace-graphs-dash-servers"
+        "op": "azworkspace_command",
+        "place": "workspace-graphs-dash-commands",
+        "command": "workspace-graphs-dash-servers"
       },
       {
         "op": "wait_frame"
@@ -525,7 +527,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A workspace that was not looked at yet: every panel says No data yet and draws no zero"
+        "text": "SHOT A workspace that was not looked at yet: one line names the panels that have no data, and no zero is drawn"
       },
       {
         "op": "take_screenshot"
@@ -679,6 +681,289 @@
         "op": "assert_response",
         "path": "result.monitor.export",
         "equals": false
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-overview"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-graphs-more"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The menu of the page on a phone: a sheet from below"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-graphs-commands",
+        "command": "workspace-graphs-refresh"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-arrange"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-board"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-add-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-done"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-gap-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".offers-workspace-panel-left-queue"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-graphs-ranges"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.own",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The panels are put into another order: a tile is dragged, and its menu has the same moves"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-panel-queue-commands",
+        "command": "workspace-panel-left-queue"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.own",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.monitor.arranging",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT A built-in dashboard was changed: the change is in a dashboard of your own"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_command",
+        "place": "workspace-panel-queue-commands",
+        "command": "workspace-panel-delete-queue"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-question"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A panel is only removed after a question"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-question-go"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-panel-queue"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-graphs-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-ranges"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".offers-workspace-graphs-delete"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "monitor-fresh"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-panel-servers"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-panel-domains"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-panel-members"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-no-data"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-panel-empty-reach"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-age"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-panel-reach"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Somebody who began today: three small numbers in one line, and one line that names what has no data yet"
+      },
+      {
+        "op": "take_screenshot"
       }
     ]
   }

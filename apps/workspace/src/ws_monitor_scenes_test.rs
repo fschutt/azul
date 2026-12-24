@@ -46,6 +46,8 @@ fn each_scene_opens_the_tab_it_is_named_for() {
         ("monitor-alerts", Section::Overview, View::Alerts),
         ("monitor-editor", Section::Overview, View::Graphs),
         ("monitor-export", Section::Overview, View::Graphs),
+        ("monitor-arrange", Section::Overview, View::Graphs),
+        ("monitor-fresh", Section::Overview, View::Graphs),
     ] {
         let mut ws = window();
         scene(&mut ws, name).expect("a scene");
