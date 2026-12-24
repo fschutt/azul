@@ -443,7 +443,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         // what `run --node` calls on the node: on stdin the job's secrets, then its files
         // as a tar stream
         "__receive" => {
-            let run = parse_run(rest)?;
+            let mut run = parse_run(rest)?;
             let secrets = Zeroizing::new(runner::read_stdin_start(run.secret_bytes)?);
             // the variables come over stdin as well: another account on this machine sees the command line in `ps`
             let mut spec = run.spec.clone();
@@ -457,6 +457,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 native_linux::Place::of(&store).admit(&native_linux::Step::parse(&spec.command)?)?;
             } else {
                 runner::find_wasmer(&store)?;
+                match run.base {
+                    BaseFrom::Sender => {}
+                    BaseFrom::ThisMachine => spec.tools.extend(tool_use::fetch_for_job(&store, &[], &mut run.wanted)?),
+                }
                 tool_use::judge_handed(&store, &spec.tools)?;
             }
             let job = runner::start_from(&store, &spec, &secrets, rights::Origin::Ssh, runner::unpack_stdin)?;
@@ -586,6 +590,14 @@ fn tool_named(args: &[String]) -> Result<Used, String> {
     used.ok_or_else(|| "that is not a tool".to_string())
 }
 
+/// Whose bash and coreutils a received job runs from.
+enum BaseFrom {
+    /// The sender put them into the store of this machine and names them, each with `--tool-file`.
+    Sender,
+    /// This machine takes the ones of its own azci: the smoke job of an install has no sender with a store.
+    ThisMachine,
+}
+
 /// What `run` was asked for.
 struct Run {
     spec: Spec,
@@ -596,6 +608,8 @@ struct Run {
     secret_bytes: usize,
     /// `--var-bytes N`, of `__receive` only: so much of stdin, after the secrets, is the job's variables.
     var_bytes: usize,
+    /// `--own-base`, of `__receive` only: whose bash and coreutils the job runs from.
+    base: BaseFrom,
     /// `--json`: print the estimate as one JSON line, not the code.
     json: bool,
     /// `--and-wait`: wait for the job and print the answer of `wait`.
@@ -629,6 +643,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut wanted = secrets::Wanted::default();
     let mut secret_bytes = 0;
     let mut var_bytes = 0;
+    let mut base = BaseFrom::Sender;
     let (mut json, mut and_wait, mut attach, mut timeout, mut out) = (false, false, false, None, None);
     let mut native = false;
     let mut flags = jobhook::Flags::default();
@@ -667,6 +682,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
                 let used = args.next().and_then(|text| Used::parse(text));
                 spec.tools.push(used.ok_or(USAGE)?);
             }
+            Some("--own-base") => base = BaseFrom::ThisMachine,
             Some("--var") => {
                 let (name, value) = args
                     .next()
@@ -687,7 +703,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
         return Err(sentence);
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native })
+    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, base, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.

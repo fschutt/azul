@@ -329,6 +329,7 @@ fn happy_path_four_steps_wasmer_present_and_setup_fallback() {
     assert!(st.copies[0].1.starts_with("/tmp/azlin-stage.azci-") && st.copies[0].1.ends_with("/azci"), "{:?}", st.copies[0].1);
     assert!(!st.runs.iter().any(|r| r.contains("__setup")), "wasmer already present");
     assert!(st.runs.iter().any(|r| r.contains("tar -C \"$SMOKE\"")), "smoke uses remote tar");
+    assert!(st.runs.iter().any(|r| r.contains("__receive") && r.contains("--own-base")), "no sender brings the base of the smoke job");
     drop(st);
 
     let saved = fs::read_to_string(store_root.join("nodes/box1")).unwrap();

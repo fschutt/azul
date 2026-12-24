@@ -480,7 +480,7 @@ fn smoke_script() -> String {
          SMOKE=$(mktemp -d /tmp/azci-smoke.XXXXXX)\n\
          trap 'rm -rf \"$SMOKE\"' EXIT\n\
          printf 'hello from AzCI\\n' > \"$SMOKE/hello.txt\"\n\
-         JOB=$(tar -C \"$SMOKE\" -cf - hello.txt | {THERE_BIN} __receive --engine wasmer:cranelift -- 'cat hello.txt')\n\
+         JOB=$(tar -C \"$SMOKE\" -cf - hello.txt | {THERE_BIN} __receive --engine wasmer:cranelift --own-base -- 'cat hello.txt')\n\
          {THERE_BIN} wait \"$JOB\" >&2\n\
          LOG=$({THERE_BIN} logs \"$JOB\")\n\
          printf '%s\\n' \"$LOG\"\n\
