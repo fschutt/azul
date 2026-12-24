@@ -939,11 +939,16 @@ fn code_first(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         out.extend(crate::ws_actions::reduce(ws, Act::Recovery(RecoveryAct::Open)));
         return;
     }
+    let goes = ws.login.file.as_ref().is_none_or(|file| file.key_id() != id);
+    if let Some(words) = crate::ws_host_login::stays_for(ws).filter(|_| goes) {
+        ws.notice = Some(words);
+        return;
+    }
     if ws.login.signed_in() {
         // the one that is signed in makes way
         crate::ws_host_login::reduce(ws, LoginAct::SignOut, out);
     }
-    if ws.login.file.as_ref().is_none_or(|file| file.key_id() != id) {
+    if goes {
         crate::ws_host_login::choose(ws, id);
     }
     ws.accounts_ui.code_next = true;

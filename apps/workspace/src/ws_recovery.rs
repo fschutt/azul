@@ -482,6 +482,15 @@ pub(crate) fn words_of_back(back: &Back, said: Option<Words>) -> Option<Words> {
     Some(Words::new("azworkspace-copy-back").arg("stays", listed(&back.stays)).arg("aside", listed(&back.aside)).arg("keys", keys))
 }
 
+/// Whether `code` opens the file in `dir`, and the key of the account in it is the one that lies in the keyring here: then the code is the one
+/// of the person whose account this computer has, and not one that somebody brought with him. `quiet` asks nobody. Blocking.
+pub(crate) fn is_of_the_key_here(dir: &std::path::Path, code: &str, quiet: &Keyrings) -> bool {
+    let Ok(Some(file)) = recovery::load(dir) else { return false };
+    let Ok(opened) = file.open(code, (SHARED, ACCOUNT_KEY_NAME)) else { return false };
+    let there = quiet.shared.get(ACCOUNT_KEY_NAME).ok().flatten().map(Zeroizing::new);
+    there.is_some_and(|there| there.as_str() == opened.account.expose())
+}
+
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
 /// signed in, and the code is asked for again. Another account's key that is there is put aside under its own name. Answers what the person has to know.
 /// The system is asked about the entry of the account only, and only when `asking` says that the page announced it; `quiet` are the same keyrings and

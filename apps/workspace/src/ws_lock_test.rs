@@ -14,7 +14,7 @@ use crate::{
     ws_cloudflare::PastedKey,
     ws_e2e::press,
     ws_flow::Flow,
-    ws_login::{LoginAct, Step},
+    ws_login::{LoginAct, Refusal, Step},
     ws_mac_test::{arrives, begin, next_start_asks, page, AtDialog, Mac},
     ws_nav::Section,
     ws_recovery::RecoveryAct,
@@ -41,6 +41,16 @@ fn signed_in(name: &str) -> (Mac, TempDir, Ws, String) {
     login(&mut ws, LoginAct::Create);
     let id = ws.login.signed_in_id().expect("signed in").to_string();
     (mac, home, ws, id)
+}
+
+/// Makes a recovery code and keeps it.
+fn write_down(ws: &mut Ws) -> String {
+    press(ws, Act::Recovery(RecoveryAct::Open));
+    let code = ws.recovery.code.as_ref().expect("a code").to_string();
+    ws.drafts.recovery_code = code.clone();
+    press(ws, Act::Recovery(RecoveryAct::Save));
+    assert_eq!(ws.recovery.is_made, Some(true));
+    code
 }
 
 fn said(ws: &Ws) -> Option<&str> {
@@ -82,10 +92,7 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     let _english = crate::l10n::in_english();
     let (mac, home, mut ws, id) = signed_in("lock-beside");
     assert_eq!(mac.dialogs(), 0, "the first account of a computer is nobody's yet");
-    press(&mut ws, Act::Recovery(RecoveryAct::Open));
-    let code = ws.recovery.code.as_ref().expect("a code").to_string();
-    ws.drafts.recovery_code = code.clone();
-    press(&mut ws, Act::Recovery(RecoveryAct::Save));
+    let code = write_down(&mut ws);
     assert!(ws.person_left(Why::Away));
 
     mac.at_dialog(AtDialog::IsAnother);
@@ -101,6 +108,42 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     mac.at_dialog(AtDialog::ShowsHimself);
     ws.drafts.recovery_code = code;
     login(&mut ws, LoginAct::Recover);
+    assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
+}
+
+/// The reader for a finger is broken, so nobody can be asked: the person comes in with the code of his account. "Log in", a new account and the
+/// code of somebody else do not let anybody in, and neither does the right code after a no.
+#[test]
+fn where_the_question_does_not_work_the_code_is_the_way_in() {
+    let _english = crate::l10n::in_english();
+    let (mac, home, mut ws, id) = signed_in("lock-broken");
+    let code = write_down(&mut ws);
+    let (_other_mac, other_home, mut other, _other_id) = signed_in("lock-broken-other");
+    let other_code = write_down(&mut other);
+    let file = |home: &TempDir| home.path().join(azworkspace_core::recovery::FILE);
+    let (his, key) = (std::fs::read(file(&home)).unwrap(), mac.peek(ACCOUNT_KEY_NAME));
+    assert!(ws.person_left(Why::Away));
+    let with_code = |ws: &mut Ws, code: &str| {
+        login(ws, LoginAct::AskCode);
+        ws.drafts.recovery_code = code.to_string();
+        login(ws, LoginAct::Recover);
+    };
+
+    for no in [AtDialog::IsAnother, AtDialog::Closes] {
+        mac.at_dialog(no);
+        with_code(&mut ws, &code);
+        assert!(ws.login.shown(), "{no:?}");
+    }
+    mac.at_dialog(AtDialog::IsBroken);
+    for act in [LoginAct::LogIn, LoginAct::Create] {
+        login(&mut ws, act.clone());
+        assert_eq!(ws.login.refusal(), Some(&Refusal::NotAsked), "{act:?}");
+    }
+    std::fs::copy(file(&other_home), file(&home)).unwrap();
+    with_code(&mut ws, &other_code);
+    assert!(ws.login.shown() && mac.peek(ACCOUNT_KEY_NAME) == key, "a file that somebody brought");
+    std::fs::write(file(&home), his).unwrap();
+    with_code(&mut ws, &code);
     assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
 }
 
@@ -157,7 +200,7 @@ fn a_secret_on_the_clipboard_is_one() {
     let (_mac, _home, mut ws, _id) = signed_in("lock-clipboard");
     let secret = |text: &str| Effect::CopySecret(Zeroizing::new(text.to_string()));
     press(&mut ws, Act::Recovery(RecoveryAct::Open));
-    let code = ws.recovery.code.as_ref().expect("a code").to_string();
+    let code = ws.recovery.code.as_ref().expect("a code on the page").to_string();
     assert!(reduce(&mut ws, Act::Recovery(RecoveryAct::Copy)).contains(&secret(&code)));
     ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: SECRET.to_string(), ended: None };
     assert!(reduce(&mut ws, Act::CopyPassword).contains(&secret(SECRET)));

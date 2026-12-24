@@ -21,7 +21,8 @@
 //!
 //! "Create new account" and the recovery code ask the person too, as soon as this computer knows an account ([`needs_person`]): the keyring
 //! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. Only the first account
-//! of a computer is made without a question.
+//! of a computer is made without a question. Where the question does not work (a broken reader), the recovery code of the account whose key is
+//! here is the way in ([`leaves_his_ways`]).
 //!
 //! No answer of the system holds the person up ([`Wait`]): "Cancel" goes back to the buttons at any time, and after
 //! [`LATE`] a sentence says that nothing came ([`Step::NoAnswer`]). What the work finds after "Cancel" is thrown away.
@@ -650,6 +651,14 @@ fn needs_person(job: &Job) -> bool {
     }
 }
 
+/// This computer could not ask the person: whether the code that was typed is the one of an account whose key lies here. The other places, where
+/// somebody may have put a file of his own, and a copy are no way in then.
+fn leaves_his_ways(job: &mut Job) -> bool {
+    let Some((code, ways)) = &mut job.recover else { return false };
+    ways.retain(|way| crate::ws_recovery::is_of_the_key_here(&way.dir, code.as_str(), &way.quiet));
+    !ways.is_empty() && job.copy.is_none()
+}
+
 /// The key pair of a new account, in the entry and the folder that are free for it. `is_shown`: whoever has to show himself did.
 fn create(job: &mut Job, store: &dyn KeyStore, why: &Why, is_shown: bool) -> Proven {
     // The look and the new key are one step: another window may make the first account of this computer in the same moment.
@@ -783,6 +792,12 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     match job.question.wait() {
         Said::Yes => {}
         Said::CannotAsk => *said = Some(Words::new(NOBODY_ASKED)),
+        // he did not say no: the code of his own account lets him in
+        Said::No(Refusal::NotAsked) => {
+            if !leaves_his_ways(job) {
+                return Came::Refused(Refusal::NotAsked);
+            }
+        }
         Said::No(refusal) => return Came::Refused(refusal),
     }
     if job.stop.is_set() {
