@@ -1347,9 +1347,10 @@ impl Ws {
         self.services.for_key(self.workspace.server(server).and_then(|s| s.key.as_ref()))
     }
 
-    /// The lines to look at now.
+    /// The lines to look at now, the worst first.
     pub(crate) fn lines(&self) -> Vec<Line> {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        lines.extend(self.recovery_line());
         lines.extend(crate::ws_versions::lines(self));
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_host_pages::lines(self));
@@ -1360,6 +1361,7 @@ impl Ws {
         lines.extend(crate::ws_host_mesh::lines(self));
         lines.extend(crate::ws_host_fleet::lines(self));
         lines.extend(crate::ws_access::lines(self));
+        lines.sort_by_key(|line| std::cmp::Reverse(line.rank()));
         lines
     }
 

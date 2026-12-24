@@ -4,15 +4,22 @@ The Overview answers two questions: what do I do next, and how does it all stand
 
 ## The page, top to bottom
 
-1. **Status line.** A dot, one sentence ("Everything is fine." or "3 things to look at"),
-   and Check now.
+1. **State.** A dot, "No problems found" or the number of open points, and Check now.
 2. **Guide.** "Set up your first ..." One card per thing the workspace does not have yet.
    A card is a title and Start. Start opens the page where the flow begins, and the sheet
    when the flow begins with one (a key, a runner, a database).
 3. **Cards.** One per section that holds things to count: Servers, Domains, Mail, Updates,
    People, Pages. A card is a title, one status or number with its dot, and Open.
-4. **Things to look at.** The lines that need a look, each with the button that deals with
-   it. No lines, no heading.
+4. **Open points.** Each says the thing itself ("web-1: The mail server is not installed yet."),
+   with the button that settles it. No points, no heading.
+
+## The foot of the window
+
+The foot (`ws_foot.rs`) is the one place outside the Overview that says what is open: one
+point in its own words with its button, or the bell with the number, the worst point and its
+button. The bell opens the list on the Overview. Nothing open and nothing running: no foot.
+The sidebar repeats none of it; it only marks the section. No sentence that counts or hints
+("needs attention", "3 things to look at"): it says nothing of the thing.
 
 No subtitles, no explanations. A string is a label.
 
