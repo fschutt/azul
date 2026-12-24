@@ -782,3 +782,12 @@ fn the_line_that_the_window_shows_is_one_that_azci_takes() {
     assert_eq!(args.target, "me@box.example:2222");
     assert_eq!((args.key.as_deref(), args.name.as_deref(), args.host_key.as_deref()), (Some("/home/me/a key"), Some("box"), Some(FP)));
 }
+
+#[test]
+fn root_runs_its_own_copy_of_the_program_and_only_after_the_digest() {
+    let script = box_script("azci", &"a".repeat(96));
+    let runs: Vec<&str> = script.lines().filter(|line| line.contains("native box")).collect();
+    assert_eq!(runs, [r#"SUDO_USER="$ACCOUNT" SUDO_UID="$USER_ID" "$OWN/azci" native box --for "$PROGRAM" </dev/null"#]);
+    let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("{text} is missing"));
+    assert!(at("cp \"$PROGRAM\"") < at("\"$GOT\" != \"$WANT\"") && at("\"$GOT\" != \"$WANT\"") < at("native box"));
+}

@@ -12,7 +12,7 @@
 
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -470,17 +470,33 @@ fn exit_of(all: &[(Change, Taken)]) -> u8 {
     if all.iter().any(|(_, taken)| stays(taken)) { crate::end::LEFT_OUT_EXIT } else { 0 }
 }
 
+/// The program whose jobs run in boxes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum For {
+    /// The one that runs now.
+    This,
+    /// The one at this path: root runs a copy of its own, since the user may write the file there. The path is taken as it stands, so that a link that
+    /// the user puts there gives no right to another program.
+    At(PathBuf),
+}
+
 /// What the arguments ask for, if it is this: the command opens no folder of azci, since it runs as root for somebody else.
-pub fn asked(args: &[String]) -> Option<Way> {
-    match args {
-        [native, word] if native == "native" && word == "box" => Some(Way::Make),
-        [native, word, undo] if native == "native" && word == "box" && undo == "--undo" => Some(Way::TakeBack),
+pub fn asked(args: &[String]) -> Option<(Way, For)> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["native", "box"] => Some((Way::Make, For::This)),
+        ["native", "box", "--for", path] => Some((Way::Make, For::At(PathBuf::from(path)))),
+        ["native", "box", "--undo"] => Some((Way::TakeBack, For::This)),
         _ => None,
     }
 }
 
-pub fn command(way: Way) -> Result<u8, String> {
-    let own = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("where this program is: {e}"))?;
+pub fn command(way: Way, program: For) -> Result<u8, String> {
+    let own = match program {
+        For::This => std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("where this program is: {e}"))?,
+        For::At(path) if path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) => path,
+        For::At(path) => return Err(format!("{}: --for takes the whole path of the program", path.display())),
+    };
     if !cfg!(target_os = "linux") {
         return Err("only Linux makes these boxes".to_string());
     }

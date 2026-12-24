@@ -206,8 +206,9 @@ fn a_path_that_means_more_to_apparmor_is_refused() {
 #[test]
 fn only_these_words_ask_for_it() {
     let words = |text: &str| asked(&text.split(' ').map(str::to_string).collect::<Vec<_>>());
-    assert_eq!((words("native box"), words("native box --undo")), (Some(Way::Make), Some(Way::TakeBack)));
-    for other in ["native box more", "native", "box native", "native box --undo now", "native --undo box"] {
+    assert_eq!((words("native box"), words("native box --undo")), (Some((Way::Make, For::This)), Some((Way::TakeBack, For::This))));
+    assert_eq!(words("native box --for /home/azci/.local/bin/azci"), Some((Way::Make, For::At(PathBuf::from("/home/azci/.local/bin/azci")))));
+    for other in ["native box more", "native box --for", "native", "box native", "native box --undo now", "native --undo box"] {
         assert_eq!(words(other), None, "{other}");
     }
 }

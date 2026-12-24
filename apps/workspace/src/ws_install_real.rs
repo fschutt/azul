@@ -144,22 +144,13 @@ impl AzproxyInstall {
 }
 
 /// Makes the account of azci on a server whose root account the person has: it opens with the keys that open root, and its services go on without a login.
+/// The account may have been there before, so root writes nothing into its folder: a link in it could lead anywhere. The account itself takes the keys.
 static ACCOUNT_SCRIPT: &str = "set -eu
 id azci >/dev/null 2>&1 || useradd --create-home --shell /bin/bash azci
 folder=$(getent passwd azci | cut -d: -f6)
-install -d -m 700 -o azci -g azci \"$folder/.ssh\"
-install -m 600 -o azci -g azci \"$HOME/.ssh/authorized_keys\" \"$folder/.ssh/authorized_keys\"
+runuser -u azci -- env HOME=\"$folder\" sh -c 'set -eu; umask 077; mkdir -p \"$HOME/.ssh\"; cat > \"$HOME/.ssh/authorized_keys.new\"; mv -f \"$HOME/.ssh/authorized_keys.new\" \"$HOME/.ssh/authorized_keys\"' < \"$HOME/.ssh/authorized_keys\"
 command -v loginctl >/dev/null 2>&1 && loginctl enable-linger azci
 exit 0
-";
-
-/// What `sudo azci native box` does for the account: once, right after the program was put there. Programs of the account can write that file later, and root runs
-/// none of theirs.
-static BOX_SCRIPT: &str = "set -eu
-user=$(id -u azci)
-[ ! -e \"/var/lib/azci-native-box/$user\" ] || exit 0
-folder=$(getent passwd azci | cut -d: -f6)
-SUDO_USER=azci SUDO_UID=$user \"$folder/.local/bin/azci\" native box
 ";
 
 /// The root account of the server of `plan`, with the host keys that azci keeps.
@@ -245,7 +236,7 @@ impl InstallBackend for AzproxyInstall {
             return match done {
                 Ok(installed) => {
                     // jobs that run on the machine itself need this once, from root
-                    let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, BOX_SCRIPT).err());
+                    let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, &azci::install::box_script(AZCI_USER, &installed.sha384)).err());
                     match installed.joined {
                         Ok(over_ssh::Brought { listens: over_ssh::Listens::On(_), .. }) => {
                             Ok(Installed { version: installed.version, changed: installed.changed, answers_on: None, next: Some(installed.next), in_the_way })

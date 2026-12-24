@@ -374,8 +374,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_box::TRY) => return own_jail::try_it(),
         _ => {}
     }
-    if let Some(way) = own_box_setup::asked(args) {
-        return own_box_setup::command(way);
+    if let Some((way, program)) = own_box_setup::asked(args) {
+        return own_box_setup::command(way, program);
     }
     let given = &secrets::Given::take(args);
     let store = open_folders()?;

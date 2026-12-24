@@ -117,6 +117,8 @@ pub struct Installed {
     pub version: String,
     /// Whether the remote binary changed.
     pub changed: bool,
+    /// The signed program of this install, by its digest. A newer one may have stayed on the machine.
+    pub sha384: String,
     /// Human-readable `/dev/kvm` summary from `node::kvm_line`.
     pub kvm_line: String,
     /// Whether the machine is in the network of this computer now, or why not. Without it azci is there, and takes jobs over ssh only.
@@ -362,6 +364,31 @@ fn stage_dir(ssh: &dyn SshTransport, target: &Target) -> Result<String, Failure>
 
 fn cleanup_stage(ssh: &dyn SshTransport, target: &Target, stage: &str) {
     let _ = ssh.run(target, &format!("rm -rf {}\n", sh_quote(stage)), SCRIPT_TIMEOUT);
+}
+
+/// What root runs once for `account`, after the program was put into its folder: `azci native box`. The account can write that folder, so root runs
+/// nothing out of it: it takes a copy into a folder that only root opens, and runs the copy when its digest is the one of the signed program.
+pub fn box_script(account: &str, want_sha384: &str) -> String {
+    format!(
+        "set -eu\n\
+         ACCOUNT={account_q}\n\
+         WANT={want_q}\n\
+         USER_ID=$(id -u \"$ACCOUNT\")\n\
+         if [ -e \"/var/lib/azci-native-box/$USER_ID\" ]; then exit 0; fi\n\
+         PROGRAM=$(getent passwd \"$ACCOUNT\" | cut -d: -f6)/.local/bin/azci\n\
+         OWN=$(mktemp -d /root/azci-box.XXXXXXXX)\n\
+         trap 'rm -rf \"$OWN\"' EXIT\n\
+         if [ ! -f \"$PROGRAM\" ]; then echo 'azci is not there' >&2; exit 41; fi\n\
+         cp \"$PROGRAM\" \"$OWN/azci\"\n\
+         RAW=$({digest})\n\
+         GOT=$(printf '%s\\n' \"$RAW\" | tr ' \\t=' '\\n\\n\\n' | grep -E '^[0-9a-fA-F]{{96}}$' | head -n 1 | tr 'A-F' 'a-f')\n\
+         if [ \"$GOT\" != \"$WANT\" ]; then echo 'azci there is not the signed program' >&2; exit 41; fi\n\
+         chmod 0700 \"$OWN/azci\"\n\
+         SUDO_USER=\"$ACCOUNT\" SUDO_UID=\"$USER_ID\" \"$OWN/azci\" native box --for \"$PROGRAM\" </dev/null\n",
+        account_q = sh_quote(account),
+        want_q = sh_quote(want_sha384),
+        digest = update::digest_script("\"$OWN/azci\""),
+    )
 }
 
 fn install_binary_script(stage: &str, want_sha384: &str) -> String {
@@ -634,7 +661,7 @@ pub fn run_in_process(
     if let Err(why) = &joined {
         on(&Event::Note(format!("{name} did not join the network: {why}")));
     }
-    Ok(Installed { name, login, ssh_port, version, changed, kvm_line, joined, next })
+    Ok(Installed { name, login, ssh_port, version, changed, sha384: program.sha384, kvm_line, joined, next })
 }
 
 /// Why a connection that used a classical key exchange is refused. `None` when the node may use one, and when the transport names no exchange.
