@@ -594,7 +594,7 @@ fn editor_card(ws: &Ws, app: &RefAny, editor: &Editor) -> Dom {
         ]),
     ];
     if let Some(problem) = &editor.problem {
-        children.push(pieces::block("font-size: 13px; color: #d03a3a;", pieces::text(ws_look::say(problem))).with_id(s("workspace-editor-problem")));
+        children.push(pieces::block("font-size: 13px; color: system:danger;", pieces::text(ws_look::say(problem))).with_id(s("workspace-editor-problem")));
     }
     children.push(controls(vec![
         button(app, "azworkspace-graphs-cancel", "workspace-editor-cancel", act(MonitorAct::EditorCancel)),
@@ -900,8 +900,8 @@ fn stats(ws: &Ws, panel: &Panel, answer: &Answer, now: Time) -> Dom {
         let Some((at, value)) = newest(line) else { continue };
         let ink = match level_of(&panel.thresholds, value) {
             Level::Ok => "",
-            Level::Warn => "color: #d9a400;",
-            Level::Fail => "color: #d03a3a;",
+            Level::Warn => "color: system:warning;",
+            Level::Fail => "color: system:danger;",
         };
         let mut lines = vec![pieces::block(&format!("font-size: 28px; font-weight: bold; {ink}"), pieces::text(unit.format(value)))];
         // the name of the number, when the title of the card is not the same word

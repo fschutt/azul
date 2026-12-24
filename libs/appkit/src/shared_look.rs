@@ -21,7 +21,7 @@ use azul::{
 };
 
 use crate::{
-    args::{Choice, LanguagePref, ModePref, TextSize},
+    args::{Choice, LanguagePref, ModePref, TextSize, Theme},
     azlin_config::{AzlinConfig, ConfigState},
     ui::{save_with, Kit},
 };
