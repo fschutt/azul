@@ -22,10 +22,15 @@ fn bed() -> Bed {
 }
 
 fn bed_as(version: &'static str) -> Bed {
+    bed_with(version, 4)
+}
+
+/// With a word of the owner about the number of connections.
+fn bed_with(version: &'static str, most: usize) -> Bed {
     let (dir, db, answers) = (TempDir::new("everybody"), db_as(version), Arc::new(Answers::new(1 << 20)));
     let dialer = Dialer::new("127.0.0.1", db.port, "real-user", Zeroizing::new("real password".into()), Some("wp"), &TlsMode::Disabled, Duration::from_secs(2)).unwrap();
     let told = Arc::clone(&answers);
-    let target = Arc::new(Target::new(dialer, false, 4, Duration::from_secs(2), Box::new(move |text| told.ran(text))).answering(Arc::clone(&answers)));
+    let target = Arc::new(Target::new(dialer, false, most, Duration::from_secs(2), Box::new(move |text| told.ran(text))).answering(Arc::clone(&answers)));
     attend(&target);
     let front = Front::open(&dir.path().join("relay").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(Arc::clone(&target))).unwrap();
     until("what stands behind the tables is known", || answers.may_keep(&[]));
@@ -47,6 +52,12 @@ fn until(what: &str, mut check: impl FnMut() -> bool) {
 const OPTIONS: &str = "SELECT option_value FROM wp_options WHERE option_name = 'blogname' LIMIT 1";
 const POSTS: &str = "SELECT SQL_CALC_FOUND_ROWS ID FROM wp_posts LIMIT 0, 10";
 
+fn signed_in(front: &Front, user: &str) -> App {
+    let (app, said) = App::login(front, user, PASSWORD, Some("wp"), "mysql_native_password");
+    assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+    app
+}
+
 impl Bed {
     fn says(&self, start: &'static str, value: &'static str) {
         let mut says = self.db.says.lock().unwrap();
@@ -55,9 +66,7 @@ impl Bed {
     }
 
     fn app(&self, user: &str) -> App {
-        let (app, said) = App::login(&self.front, user, PASSWORD, Some("wp"), "mysql_native_password");
-        assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
-        app
+        signed_in(&self.front, user)
     }
 
     /// What a page of WordPress asks, and the answers.
@@ -709,6 +718,53 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     own.query("SELECT a FROM wp_y", 5);
     let (_visitor, said) = App::login(&bed.front, APP_USER, PASSWORD, Some("wp"), "mysql_native_password");
     assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+}
+
+/// The background gets no place here at all: the visitor holds the only one.
+#[test]
+fn what_a_visitor_asks_makes_the_kept_answer_new_for_everybody() {
+    let bed = bed_with("11.4.2-MariaDB-test", 1);
+    bed.says("SELECT option_value", "before");
+    for _ in 0..2 {
+        bed.page(EVERYBODY);
+    }
+    let (_running, user) = guest(&bed, "0a1b2c3d4e5f60718294", Guest::Visitor);
+    let mut visitor = bed.app(&user);
+    visitor.query("SET NAMES utf8mb4", 1);
+    visitor.query("SET SESSION sql_mode='NO_ZERO_DATE'", 1);
+    visitor.query("SELECT a FROM wp_y", 5);
+    bed.says("SELECT option_value", "after");
+    bed.answers.ran("UPDATE wp_options SET option_value = 'after'");
+    assert!(text_of(&visitor.query(OPTIONS, 5)).contains("after"));
+    let mut page = bed.app(EVERYBODY);
+    page.query("SET NAMES utf8mb4", 1);
+    page.query("SET SESSION sql_mode='NO_ZERO_DATE'", 1);
+    assert!(text_of(&page.query(OPTIONS, 5)).contains("after"), "the page has it without a connection");
+    assert_eq!(bed.answers.missed(), 0);
+}
+
+/// Else a few pages could hold every connection, and none is left for the question that they all wait for.
+#[test]
+fn a_page_that_waits_for_an_answer_on_its_way_holds_no_connection() {
+    const SLOW: &str = "SELECT SLOW FROM wp_x WHERE id = 1";
+    let bed = bed_with("11.4.2-MariaDB-test", 1);
+    bed.db.slow.store(500, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..2 {
+        let mut app = bed.app(EVERYBODY);
+        app.query(SLOW, 5);
+        app.send(COM_QUIT, b"");
+    }
+    let mut page = bed.app(EVERYBODY);
+    page.query("SELECT a FROM wp_y", 5);
+    bed.answers.ran("UPDATE wp_x SET a = 1");
+    let old = bed.answers.old(1).remove(0);
+    let tick = bed.answers.begins(&old).unwrap();
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| page.query(SLOW, 5).len());
+        drop(signed_in(&bed.front, APP_USER));
+        bed.answers.came_again(&old.key, tick, Again::NoAnswer);
+        assert_eq!(waits.join().unwrap(), 5, "it takes a connection again and asks itself");
+    });
 }
 
 fn blog_name(bed: &Bed) -> String {

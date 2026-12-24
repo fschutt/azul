@@ -148,7 +148,7 @@ fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_aske
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "blog.example.org".to_string() }, version: 1, staged: false, smaller: None };
     let before = keyring.counts();
     match pages.deploy(&plan, &DeploySource::Project { folder: path.clone(), framework: Framework::Hugo, output: OutputFolder::Named("public".to_string()) }) {
-        Err(PagesError::Refused(words)) => assert_eq!(words.key, "azworkspace-pages-deploy-not-built"),
+        Err(PagesError::Refused(words)) => assert_eq!((words.key.as_str(), words.get("build")), ("azworkspace-pages-deploy-not-built-one", Some("hugo build --gc --minify"))),
         other => panic!("{other:?}"),
     }
     assert_eq!(keyring.counts(), before);
@@ -550,4 +550,31 @@ fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
     assert_eq!(std::fs::read_to_string(own.join("azproxy.json")).unwrap(), site_file);
     // the folder with azproxy's keys in it is no site
     assert!(matches!(pages.take_folder(dir.path(), "shop.kestrel.test", &sites), Err(PagesError::Failed(_))));
+}
+
+/// "The servers did not do it. The log has the reason." was all that a new website of AzDrive said that nobody had built.
+#[test]
+fn a_new_website_that_is_not_built_says_the_commands_before_a_key_is_asked_for() {
+    let (dir, _home, keyring, pages) = bench("pages-real-not-built", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let shop = dir.path().join("sites/shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::write(shop.join("azproxy.json"), r#"{"format": 3, "site": {"name": "Shop", "hosts": ["shop.example.org"], "kind": "static"}, "package": {"root": "dist"}}"#).unwrap();
+    std::fs::write(shop.join("package.json"), r#"{"scripts": {"build": "astro build"}, "dependencies": {"astro": "5.1.0"}}"#).unwrap();
+    std::fs::write(shop.join("package-lock.json"), "{}").unwrap();
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "shop.example.org".to_string() }, version: 1, staged: false, smaller: None };
+    let before = keyring.counts();
+    let said = || match pages.deploy(&plan, &DeploySource::Folder(shop.display().to_string())) {
+        Err(PagesError::Refused(words)) => words,
+        other => panic!("{other:?}"),
+    };
+    let words = said();
+    assert_eq!((words.key.as_str(), words.get("install"), words.get("build")), ("azworkspace-pages-deploy-not-built-two", Some("npm ci"), Some("npm run build")));
+    std::fs::create_dir(shop.join("node_modules")).unwrap();
+    let words = said();
+    assert_eq!((words.key.as_str(), words.get("build")), ("azworkspace-pages-deploy-not-built-one", Some("npm run build")));
+    assert_eq!(keyring.counts(), before);
+    std::fs::create_dir(shop.join("dist")).unwrap();
+    std::fs::write(shop.join("dist/index.html"), "<h1>Shop</h1>").unwrap();
+    assert_eq!(said().key, NO_OWNER_KEY, "it is built: the next thing is the key");
 }

@@ -199,3 +199,54 @@ fn a_folder_says_its_address_and_the_values_of_a_wordpress() {
     assert_eq!(hosts(dir.path(), &limits).unwrap(), Vec::<String>::new());
     assert_eq!(says(dir.path(), &limits).unwrap(), Says::default());
 }
+
+#[test]
+fn a_website_with_its_file_that_is_not_built_says_what_to_type() {
+    const FILE: &str = r#"{"format": 3, "site": {"name": "Docs", "hosts": ["docs.example.org"], "kind": "static"}, "package": {"root": "PLACE"}}"#;
+    let limits = SdtLimits::default();
+    let ask = |place: &str, files: &[(&str, &str)]| {
+        let own = FILE.replace("PLACE", place);
+        let mut all = vec![("azproxy.json", own.as_str())];
+        all.extend_from_slice(files);
+        let dir = fixture("project-to-build", &all);
+        let not = not_built(dir.path(), &limits).unwrap();
+        (not, dir)
+    };
+    let two = |install: &str, build: &str| ToBuild::Two { install: install.to_string(), build: build.to_string() };
+    let (not, dir) = ask("dist", &[("package.json", PACKAGE), ("package-lock.json", "{}")]);
+    assert_eq!(not, Some(NotBuilt { place: "dist".to_string(), by: two("npm ci", "npm run build") }));
+    let (code, words) = run(&dir, &wanted(None, None)).unwrap_err();
+    assert!(code == "project-not-built" && words.contains("run npm ci and then npm run build there"), "{words}");
+    let (not, _dir) = ask("dist", &[("package.json", PACKAGE), ("package-lock.json", "{}"), ("node_modules/astro/package.json", "{}")]);
+    assert_eq!(not.unwrap().by, ToBuild::One("npm run build".to_string()));
+    let (not, _dir) = ask("build/html", &[("source/conf.py", "extensions = []\n"), ("source/index.rst", "Docs\n"), ("requirements.txt", "sphinx==8.2.3\n")]);
+    assert_eq!(not.unwrap().by, two("pip install -r requirements.txt", "sphinx-build -b html source build/html"), "into the folder that the file names");
+    let (not, _dir) = ask("made", &[("notes.txt", "by hand")]);
+    assert_eq!(not.unwrap().by, ToBuild::Unsaid);
+    for (place, files) in [("dist", [("package.json", PACKAGE), ("dist/index.html", "<h1>Docs</h1>")]), (".", [("package.json", PACKAGE), ("index.html", "<h1>Docs</h1>")])] {
+        assert_eq!(ask(place, &files).0, None, "{place}: the pages are there");
+    }
+}
+
+/// The window names these commands to a person who made the website in AzDrive a minute ago.
+#[test]
+fn each_new_website_says_the_commands_of_its_readme() {
+    let mut looked_at = 0;
+    for starter in &azlin_sdt::starters::STARTERS {
+        let made = starter.render("Shop", "en-US");
+        let files: Vec<(&str, &str)> = made.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+        let dir = fixture("project-starter", &files);
+        let Some(not) = not_built(dir.path(), &SdtLimits::default()).unwrap() else { continue };
+        let said = match not.by {
+            ToBuild::One(build) => vec![build],
+            ToBuild::Two { install, build } => vec![install, build],
+            ToBuild::Unsaid => panic!("{}: no command", starter.id()),
+        };
+        let readme = &made.iter().find(|(path, _)| path == "README.md").expect("a README").1;
+        for line in &said {
+            assert!(readme.lines().any(|own| own == line), "{}: {line:?} does not stand in its README:\n{readme}", starter.id());
+        }
+        looked_at += 1;
+    }
+    assert!(looked_at >= 24, "{looked_at} of the websites have to be built");
+}

@@ -2,6 +2,13 @@
 //! no cap here crashes the program. The caps of one site's app (memory, time of a request, size of a body) are the site's own, from the
 //! `[run]` table of its sdt.toml, and are checked by the packager; these are the caps of the program that runs them.
 
+/// The files that the unit lets the runner open, and each process that it starts (`LimitNOFILE`). A system gives 1024 when nobody says more, and that
+/// is less than the caps below need.
+pub const UNIT_OPEN_FILES: u64 = 65_536;
+/// The most files that one connection of the proxy holds here: its socket twice (one end reads, one writes), and the one to the app with the body of a
+/// large request, or a picture of the site's folder in three formats.
+pub const FILES_OF_A_CONNECTION: usize = 5;
+
 /// The caps of one runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {

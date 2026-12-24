@@ -52,9 +52,12 @@ fn a_bind_keeps_what_is_not_given_and_never_widens_a_relay_by_itself() {
     assert!(out.contains("mysql://u@db.example.org:3306/blog"), "{out}");
     let load = || store::load_config(&site.relay_dir()).unwrap();
     assert_eq!((load().who_may_write, load().mode, load().tls), (WritePolicy::ReadOnly, RelayMode::Text, TlsMode::VerifySystem));
+    assert!(load().set.is_empty(), "nobody has set anything but what the site is: {:?}", load().set);
     let (code, _, err) = go(&dir, None, "relay bind --site wp.example.org --root ROOT --secret NEW");
     assert_eq!(code, 0, "{err}");
     assert_eq!((load().who_may_write, load().secret_name.as_str(), load().address.as_deref()), (WritePolicy::ReadOnly, "NEW", Some("mysql://u@db.example.org:3306/blog")));
+    assert_eq!(go(&dir, None, "relay bind --site wp.example.org --root ROOT --browser read --tls system").0, 0);
+    assert_eq!(load().set.iter().copied().collect::<Vec<_>>(), ["browser", "tls"], "what is given stays");
     for bad in ["--alias other", "--engine postgres", "--url mysql://u:pw@h/db", "--url mysql://u@h/db?ssl-mode=disabled", "--url mysql://h/db", "--tls off", "--access all"] {
         let before = load();
         let (code, _, err) = go(&dir, None, &format!("relay bind --site wp.example.org --root ROOT {bad}"));
@@ -169,15 +172,22 @@ fn unbind_finds_the_password_of_a_damaged_configuration_and_names_what_stays() {
     let dir = TempDir::new("relay-cmd");
     let site = proxy(&dir);
     let root = dir.path().join("r");
-    for name in ["SHOP_DB", "WP_SECRET"] {
-        write_secret(&root, SITE, name, b"x").unwrap();
-    }
-    std::fs::create_dir_all(site.relay_dir()).unwrap();
-    std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\nsecret_name = \"SHOP_DB\"\n[broken\n").unwrap();
-    let (code, out, err) = go(&dir, None, "relay unbind --site wp.example.org --root ROOT");
-    assert_eq!(code, 1, "a second try does not find it out: {err}");
-    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB") && out.contains("the password may be one of the secrets that stay"), "{out}");
+    let unbind = |config: &str| {
+        for name in ["SHOP_DB", "WP_SECRET"] {
+            write_secret(&root, SITE, name, b"x").unwrap();
+        }
+        std::fs::create_dir_all(site.relay_dir()).unwrap();
+        std::fs::write(site.relay_dir().join("config.toml"), config).unwrap();
+        go(&dir, None, "relay unbind --site wp.example.org --root ROOT")
+    };
+    let (code, out, err) = unbind("engine = \"what\"\nsecret_name = \"SHOP_DB\"\n[broken\n");
+    assert_eq!(code, 0, "the name can be read: {err}");
+    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB") && !out.contains("may be one"), "{out}");
     assert!(!root.join("secrets").join(SITE).join("SHOP_DB").exists());
+    let (code, out, err) = unbind("engine = \"what\"\n[broken\n");
+    assert_eq!(code, 1, "a second try does not find it out: {err}");
+    assert!(out.contains("the password may be one of the secrets that stay") && out.contains("SHOP_DB") && out.contains("WP_SECRET"), "{out}");
+    assert!(root.join("secrets").join(SITE).join("SHOP_DB").exists());
 }
 
 /// What another user writes there the proxy cannot read, and root would follow a link of the proxy.
@@ -230,7 +240,10 @@ fn a_first_bind_says_what_happens_to_the_contents_and_the_name_of_the_apps_passw
     let (_, first, _) = go(&dir, None, line);
     assert!(first.contains("not moved over") && first.contains("db-backup") && first.contains("preview"), "{first}");
     assert!(!go(&dir, None, line).1.contains("not moved over"), "once");
-    let (code, _, err) = go(&dir, None, "package ROOT --site wp.example.org --sql handles");
+    let shop = dir.path().join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    std::fs::write(shop.join("index.php"), "<?php echo 1;").unwrap();
+    let (code, _, err) = go(&dir, None, &format!("package {} --site wp.example.org --sql handles", shop.display()));
     assert!(code == exit::USAGE && err.contains("not built"), "{err}");
 }
 

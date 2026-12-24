@@ -133,6 +133,23 @@ pub enum Again {
     NoAnswer,
 }
 
+/// Why a kept answer is asked again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// It is old, or will be soon.
+    Old,
+    /// It is compared with the database although nobody says that it changed.
+    Proof,
+}
+
+/// A kept answer that has to be asked again.
+#[derive(Clone, Debug)]
+pub struct Old {
+    pub key: Key,
+    pub question: Arc<Question>,
+    why: Why,
+}
+
 /// What an answer that was asked again did to the kept one.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,7 +499,7 @@ impl Answers {
         self.visited.load(Ordering::Relaxed)
     }
 
-    /// The new answer to a question of [`Answers::take_old`]. One that changed though nobody wrote its tables is remembered for
+    /// The new answer to a question of [`Answers::old`]. One that changed though nobody wrote its tables is remembered for
     /// [`Answers::is_foreign`].
     pub fn came_again(&self, key: &Key, tick: u64, again: Again) {
         let before = self.lock().entries.get(key).filter(|entry| !entry.is_odd && !entry.tables.is_empty()).map(|entry| entry.tick);
@@ -554,6 +571,17 @@ impl Answers {
             let Some(left) = end.checked_duration_since(now).filter(|left| !left.is_zero()) else { return bad };
             inner = self.turned.wait_timeout(inner, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+
+    /// Whether the answer to `key` is asked again at this moment, so that [`Answers::get`] waits for it.
+    #[must_use]
+    pub fn is_on_its_way(&self, key: &Key) -> bool {
+        let inner = self.lock();
+        let word = inner.word_now();
+        inner.entries.get(key).is_some_and(|entry| {
+            let is_good = !self.is_written(entry, entry.tick) && entry.at.elapsed() < self.longest(entry, word);
+            !is_good && entry.asking.is_some_and(|tick| !self.is_written(entry, tick))
+        })
     }
 
     /// What is kept for `key`, whatever its age: for the time in which the database does not answer. None that a write made old, here or on
@@ -856,20 +884,19 @@ impl Answers {
         drop(self.turned.wait_timeout(inner, time).unwrap_or_else(PoisonError::into_inner));
     }
 
-    /// The questions that have to be asked again now, the ones that save the most first, at most `most`. Each is taken by the caller, who ends it with
-    /// [`Answers::came`].
+    /// The questions that have to be asked again now, the ones that save the most first, at most `most`. [`Answers::begins`] takes one of them, when there
+    /// is a connection for it: until then no page waits for it.
     #[must_use]
-    pub fn take_old(&self, most: usize) -> Vec<(Key, Arc<Question>)> {
-        let mut inner = self.lock();
+    pub fn old(&self, most: usize) -> Vec<Old> {
+        let inner = self.lock();
         let now = Instant::now();
-        let tick = self.written.now();
         let is_visited = self.is_visited();
         let word = inner.word_now();
         let in_turn = match word {
             OwnersWord::OnlyOurs => false,
             OwnersWord::Nothing | OwnersWord::Disproved => self.watched().is_in_turn(),
         };
-        let mut old: Vec<(f64, Key)> = inner
+        let mut old: Vec<(f64, Old)> = inner
             .entries
             .iter()
             .filter(|(_, entry)| {
@@ -881,25 +908,40 @@ impl Answers {
                 let is_old = self.is_written(entry, entry.tick) || (is_late && entry.rounds == 0);
                 is_old && entry.asking.is_none() && PAUSES.get(entry.rounds as usize).is_some_and(|pause| entry.last_round.is_none_or(|at| now.duration_since(at) >= *pause))
             })
-            .map(|(key, entry)| (entry.worth(), *key))
+            .map(|(key, entry)| (entry.worth(), Old { key: *key, question: Arc::clone(&entry.question), why: Why::Old }))
             .collect();
         old.sort_by(|a, b| b.0.total_cmp(&a.0));
         old.truncate(most);
         if word == OwnersWord::OnlyOurs && is_visited && inner.proved.is_none_or(|at| now.duration_since(at) >= PROOF_EVERY) {
             let may_be_proof = |entry: &Entry| !entry.is_odd && !entry.tables.is_empty() && entry.asking.is_none() && now.duration_since(entry.at) >= PROOF_EVERY && !self.is_written(entry, entry.tick);
-            let next = inner.entries.iter().filter(|(_, entry)| may_be_proof(entry)).min_by_key(|(_, entry)| entry.at).map(|(key, _)| *key);
-            if let Some(key) = next.filter(|key| !old.iter().any(|(_, have)| have == key)) {
-                inner.proved = Some(now);
-                old.push((0.0, key));
+            let next = inner.entries.iter().filter(|(_, entry)| may_be_proof(entry)).min_by_key(|(_, entry)| entry.at);
+            if let Some((key, entry)) = next.filter(|(key, _)| !old.iter().any(|(_, have)| have.key == **key)) {
+                old.push((0.0, Old { key: *key, question: Arc::clone(&entry.question), why: Why::Proof }));
             }
         }
-        old.into_iter()
-            .filter_map(|(_, key)| {
-                let entry = inner.entries.get_mut(&key)?;
-                (entry.asking, entry.last_round, entry.rounds) = (Some(tick), Some(now), entry.rounds + 1);
-                Some((key, Arc::clone(&entry.question)))
-            })
-            .collect()
+        old.into_iter().map(|(_, one)| one).collect()
+    }
+
+    /// Notes that `old` is asked again now: a page that wants this answer waits for it. The moment is the one for [`Answers::came_again`], which ends it.
+    /// `None` when it need not be asked any more: a page asked it meanwhile, or it went.
+    #[must_use]
+    pub fn begins(&self, old: &Old) -> Option<u64> {
+        let mut inner = self.lock();
+        let (now, tick, word) = (Instant::now(), self.written.now(), inner.word_now());
+        let entry = inner.entries.get_mut(&old.key).filter(|entry| entry.asking.is_none())?;
+        let is_written = self.is_written(entry, entry.tick);
+        let is_due = match old.why {
+            Why::Old => is_written || now.duration_since(entry.at) > self.longest(entry, word) * 4 / 5,
+            Why::Proof => !is_written,
+        };
+        if !is_due {
+            return None;
+        }
+        (entry.asking, entry.last_round, entry.rounds) = (Some(tick), Some(now), entry.rounds + 1);
+        if old.why == Why::Proof {
+            inner.proved = Some(now);
+        }
+        Some(tick)
     }
 
     /// Takes what came of asking `key` again. `tick` is the moment before it was asked.

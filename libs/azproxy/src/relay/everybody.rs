@@ -31,7 +31,7 @@ use super::{
     watch::{word_of, Watch},
 };
 use crate::{
-    answers::{ahead::{Connected, Ending, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Connected, Ending, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Old, Question, Said, MOST_ANSWER},
     kept::marks,
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
@@ -41,7 +41,10 @@ const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
 const MOST_SETS: usize = 16;
 /// How many answers are asked again in one round, and by how many connections at once.
 const MOST_ROUND: usize = 512;
-const MOST_WORKERS: usize = 8;
+const MOST_WORKERS: usize = 4;
+/// How long the next round waits after one that gave way, and after one in which the database did not answer.
+const AFTER_A_ROUND: Duration = Duration::from_millis(20);
+const AFTER_NO_ANSWER: Duration = Duration::from_secs(1);
 /// The most tables that something stands behind.
 const MOST_NAMES: usize = 20_000;
 /// How long an answer in the background is waited for, and when a database that did not say what stands behind its tables is asked again.
@@ -187,6 +190,19 @@ impl Line {
         Ok(copying.copy)
     }
 
+    /// Lets others have the connection while this page waits for something else. It takes one again with the next question that needs one. One on which
+    /// something was done stays with the page: it may ask what that did.
+    fn let_go(&mut self, target: &Arc<Target>) {
+        if !self.is_plain {
+            return;
+        }
+        if let Some(conn) = self.used.as_mut().and_then(|used| used.conn.take()).filter(|conn| !conn.is_dirty()) {
+            target.rest_as(self.login, std::mem::take(&mut self.said), conn, self.rests);
+        }
+        self.used = None;
+        self.said.clear();
+    }
+
     /// Gives the connection back for the next one, with the settings said: one that wrote is made new first, now that nobody waits for it.
     fn rest(mut self, target: &Arc<Target>) {
         let Some(conn) = self.used.as_mut().and_then(|used| used.conn.as_mut()).filter(|conn| !conn.is_dirty()) else { return };
@@ -283,6 +299,14 @@ fn source(answers: &Answers, key: &Key, (tables, counts): (&[String], bool), rea
             Found::Kept(said) => Source::Kept(said),
             Found::Missing | Found::Written | Found::TooOld => Source::Database,
         },
+    }
+}
+
+/// Whether [`source`] is going to wait for an answer that somebody else asks at this moment.
+fn has_to_wait(answers: &Answers, key: &Key, tables: &[String], reader: &Reader) -> bool {
+    match reader {
+        Reader::Person(visit) if !tables.is_empty() => visit.is_on_its_way(key),
+        Reader::Person(_) | Reader::Everybody | Reader::Visitor => answers.is_on_its_way(key),
     }
 }
 
@@ -414,6 +438,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out. The page of a
         // visitor or a person is not made of old answers: his app hears that the database is gone.
         let is_away = matches!(reader, Reader::Everybody) && within.is_none() && answers.is_down();
+        if let (Does::Reads { tables, .. }, None, false, true) = (&does, &within, is_away, line.used.is_some()) {
+            // While the database may be gone he keeps the one that he has ([`line_for`]).
+            if !target.is_in_doubt() && has_to_wait(answers, &key, tables, reader) {
+                line.let_go(target);
+            }
+        }
         match &does {
             Does::Reads { tables, counts } if within.is_none() => match source(answers, &key, (tables, *counts), reader, is_away) {
                 Source::Kept(said) => {
@@ -614,7 +644,13 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     continue;
                 }
                 match reader {
-                    Reader::Visitor => Before::There,
+                    // He leaves no question. One that is kept is the same for everybody, and his answer is the newest: nobody has to ask for it again.
+                    Reader::Visitor => {
+                        if !counts {
+                            answers.came_again(&key, tick, Again::Said(Said { rows: Arc::from(copy), count: None }));
+                        }
+                        Before::There
+                    }
                     // What a person asks here is about the server and the settings alone.
                     Reader::Everybody | Reader::Person(_) => {
                         answers.put(key, question, Said { rows: Arc::from(copy), count: None }, &tables, tick, took);
@@ -751,15 +787,18 @@ pub(super) fn attend(target: &Arc<Target>) {
             continue;
         }
         reading.look(&target, &answers, Instant::now());
-        round(&target, &answers);
+        let ended = round(&target, &answers);
         watch.look(&target, &answers);
         if answers.is_foreign() {
             // Which other tables were written nobody knows.
             target.wrote_past(&[crate::refresh::SOMETHING.to_string()]);
         }
         drop(target);
-        // A write of many statements comes as one round.
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(match ended {
+            // A write of many statements comes as one round.
+            Round::Over | Round::GaveWay => AFTER_A_ROUND,
+            Round::NoAnswer => AFTER_NO_ANSWER,
+        });
     });
     drop(started);
 }
@@ -890,69 +929,90 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
     Ok(Behind { database: target.database().to_string(), tables, views, more, computed, unique, rooms })
 }
 
-/// Asks again what is old, all at the same time as far as there are connections.
-fn round(target: &Arc<Target>, answers: &Answers) {
-    let old = answers.take_old(MOST_ROUND);
-    if old.is_empty() {
-        return;
-    }
-    // Two connections at least stay for the visitors.
-    let workers = old.len().div_ceil(2).min(MOST_WORKERS).min(target.most().saturating_sub(2)).max(1);
-    let queue = Mutex::new(old.into_iter());
-    let work = || {
-        let mut line: Option<(Line, Vec<String>)> = None;
-        let mut is_down = false;
-        loop {
-            let Some((key, question)) = queue.lock().unwrap_or_else(PoisonError::into_inner).next() else { break };
-            let tick = answers.written.now();
-            // After one without an answer the others are given back unasked.
-            let again = if is_down { Again::NoAnswer } else { again(target, &question, &mut line) };
-            is_down |= again == Again::NoAnswer;
-            answers.came_again(&key, tick, again);
-        }
-        if let Some((line, _)) = line.filter(|_| !is_down) {
-            line.rest(target);
-        }
-    };
-    thread::scope(|scope| {
-        for _ in 1..workers {
-            if thread::Builder::new().name("azl-answers-again".to_string()).spawn_scoped(scope, work).is_err() {
-                break;
-            }
-        }
-        work();
-    });
+/// How a round of asking again ended.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Round {
+    /// Nothing is left of it.
+    Over,
+    /// A page waits for a connection, or there is none that nobody needs. What is left is as old as it was, and the next round finds it.
+    GaveWay,
+    NoAnswer,
 }
 
-/// Asks `question` as it is now, on the connection in `kept` when it has the same settings.
-fn again(target: &Arc<Target>, question: &Question, kept: &mut Option<(Line, Vec<String>)>) -> Again {
+/// Asks again what is old, by a few connections that nobody waits for.
+fn round(target: &Arc<Target>, answers: &Answers) -> Round {
+    let old = answers.old(MOST_ROUND);
+    let workers = old.len().div_ceil(2).min(MOST_WORKERS);
+    let queue = Mutex::new(old.into_iter());
+    let work = || {
+        let mut line: Option<Line> = None;
+        let ended = loop {
+            // Each time: a page waits for one question at most.
+            if target.is_wanted() {
+                break Round::GaveWay;
+            }
+            let Some(old) = queue.lock().unwrap_or_else(PoisonError::into_inner).next() else { break Round::Over };
+            match again(target, answers, &old, &mut line) {
+                Round::Over => {}
+                ended @ (Round::GaveWay | Round::NoAnswer) => break ended,
+            }
+        };
+        if let Some(line) = line {
+            line.rest(target);
+        }
+        ended
+    };
+    if workers == 0 {
+        return Round::Over;
+    }
+    thread::scope(|scope| {
+        // One that is not started leaves its part to the others.
+        let others: Vec<_> = (1..workers).map_while(|_| thread::Builder::new().name("azl-answers-again".to_string()).spawn_scoped(scope, work).ok()).collect();
+        let own = work();
+        others.into_iter().map(|other| other.join().unwrap_or(Round::NoAnswer)).fold(own, Round::max)
+    })
+}
+
+/// Asks the question of `old` as it is now, on the connection in `kept` when it has the same settings. An answer that is lost takes the connection with it.
+fn again(target: &Arc<Target>, answers: &Answers, old: &Old, kept: &mut Option<Line>) -> Round {
+    let question: &Question = &old.question;
     let login = Login { flags: question.flags, charset: question.charset, deprecate_eof: false };
     let mut line = match kept.take() {
-        Some((line, sets)) if line.login == login && sets == question.sets => line,
+        Some(line) if line.login == login && line.said == question.sets => line,
         other => {
-            if let Some((line, _)) = other {
+            if let Some(line) = other {
                 line.rest(target);
             }
+            let Some(taken) = target.take_spare(login, &question.sets) else { return Round::GaveWay };
             let mut line = Line::new(login, REST_AS_IT_IS);
-            if line.ready(target, &question.sets).is_err() {
-                return Again::NoAnswer;
-            }
+            line.start(taken, &question.sets);
             line
         }
     };
-    let mut wait = patient(Instant::now() + PATIENCE, || false);
-    let mut ask = |text: &str| line.ask(target, text, &mut io::sink(), &mut wait).map(|copy| copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from));
-    let said = match ask(&question.text) {
-        Ok(Some(rows)) if question.counts => match ask(COUNT) {
-            Ok(count) => Again::Said(Said { rows, count }),
-            Err(Passed::Nothing(_) | Passed::Cut) => return Again::NoAnswer,
-        },
-        Ok(Some(rows)) => Again::Said(Said { rows, count: None }),
-        Ok(None) => Again::NotToKeep,
-        Err(Passed::Nothing(_) | Passed::Cut) => return Again::NoAnswer,
-    };
-    *kept = Some((line, question.sets.clone()));
-    said
+    if line.ready(target, &question.sets).and_then(|()| line.make_sure(target, &question.sets)).is_err() {
+        return Round::NoAnswer;
+    }
+    // Only now is it on its way: a page that wants it waits for one question, and not for all that stand before it.
+    if let Some(tick) = answers.begins(old) {
+        let mut wait = patient(Instant::now() + PATIENCE, || false);
+        let mut ask = |text: &str| line.ask(target, text, &mut io::sink(), &mut wait).map(|copy| copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from));
+        let said = match ask(&question.text) {
+            Ok(Some(rows)) if question.counts => ask(COUNT).map(|count| Again::Said(Said { rows, count })),
+            Ok(Some(rows)) => Ok(Again::Said(Said { rows, count: None })),
+            Ok(None) => Ok(Again::NotToKeep),
+            Err(lost) => Err(lost),
+        };
+        match said {
+            Ok(said) => answers.came_again(&old.key, tick, said),
+            Err(Passed::Nothing(_) | Passed::Cut) => {
+                answers.came_again(&old.key, tick, Again::NoAnswer);
+                return Round::NoAnswer;
+            }
+        }
+    }
+    *kept = Some(line);
+    Round::Over
 }
 
 #[cfg(test)]

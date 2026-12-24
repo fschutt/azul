@@ -71,15 +71,36 @@ fn a_write_that_nobody_can_read_and_one_with_a_trigger_count_for_every_table() {
     assert_eq!(answers.take_untold(), None, "what another server said is not said back");
 }
 
+/// As the background does it: what is old, and each of it is asked now.
+fn take_old(answers: &Answers) -> Vec<(Key, Arc<Question>)> {
+    answers.old(10).into_iter().filter(|old| answers.begins(old).is_some()).map(|old| (old.key, old.question)).collect()
+}
+
+/// A line of old answers stands behind few connections: a page waits only for the one that is asked at this moment.
+#[test]
+fn nobody_waits_for_an_answer_that_is_not_asked_yet_and_what_a_page_asked_meanwhile_is_not_asked_again() {
+    let answers = answers(1 << 20);
+    keep(&answers, "a", 10, 900);
+    answers.ran("UPDATE posts SET a = 1");
+    let old = answers.old(10);
+    assert_eq!(old.len(), 1);
+    let began = Instant::now();
+    assert_eq!(answers.get(&key("a")), Found::Written);
+    assert!(began.elapsed() < Duration::from_millis(500), "the page asks at once: {:?}", began.elapsed());
+    keep(&answers, "a", 10, 1);
+    assert_eq!(answers.begins(&old[0]), None, "the answer of the page is new");
+    assert!(is_kept(&answers, "a"));
+}
+
 #[test]
 fn an_old_answer_is_asked_again_once_and_the_page_that_waits_for_it_gets_it() {
     let answers = answers(1 << 20);
     keep(&answers, "a", 10, 500);
-    assert!(answers.take_old(10).is_empty());
+    assert!(take_old(&answers).is_empty());
     answers.ran("UPDATE posts SET a = 1");
-    let old = answers.take_old(10);
+    let old = take_old(&answers);
     assert_eq!(old.iter().map(|(_, question)| question.text.as_str()).collect::<Vec<_>>(), ["a"]);
-    assert!(answers.take_old(10).is_empty(), "it is on its way");
+    assert!(take_old(&answers).is_empty(), "it is on its way");
     let tick = answers.written.now();
     std::thread::scope(|scope| {
         let waits = scope.spawn(|| answers.get(&key("a")));
@@ -88,7 +109,7 @@ fn an_old_answer_is_asked_again_once_and_the_page_that_waits_for_it_gets_it() {
         assert_eq!(waits.join().unwrap(), Found::Kept(said(10)));
     });
     answers.ran("UPDATE posts SET a = 2");
-    assert!(answers.take_old(10).is_empty(), "once a second");
+    assert!(take_old(&answers).is_empty(), "once a second");
     let counts = answers.counts();
     assert_eq!((counts.again, counts.same), (1, 1));
     // One that failed is nobody's answer, and a page does not wait for it.
@@ -139,7 +160,7 @@ fn what_a_cascade_wrote_in_a_transaction_is_old_after_the_commit() {
         }
         assert_eq!(answers.get(&key("a")), Found::Written);
         // The thread of the background asks it again before the transaction ends, and sees what was there before it.
-        let old = answers.take_old(10);
+        let old = take_old(&answers);
         assert_eq!(old.len(), 1);
         let tick = answers.written.now();
         assert_eq!(answers.came(&key("a"), tick, Again::Said(said(10))), Turn::Same);
@@ -203,14 +224,14 @@ fn what_was_written_after_an_answer_is_not_given_without_the_database_either() {
     // Other posts are written, and nobody wants this one meanwhile.
     for number in 0..2 {
         answers.ran(&format!("UPDATE posts SET a = {number}"));
-        let old = answers.take_old(10);
+        let old = take_old(&answers);
         assert_eq!(old.len(), 1);
         assert_eq!(answers.came(&old[0].0, answers.written.now(), Again::Said(said(10))), Turn::Same);
         std::thread::sleep(PAUSES[1] + Duration::from_millis(100));
     }
     // Now it is this one: nobody asks for the answer again.
     answers.ran("DELETE FROM posts WHERE id = 17");
-    assert!(answers.take_old(10).is_empty());
+    assert!(take_old(&answers).is_empty());
     assert_eq!(answers.get(&key("the post")), Found::Written);
     answers.set_down(true);
     assert_eq!(answers.get_any(&key("the post")), Found::Written, "a post that was deleted is shown again while the database is away");
@@ -261,21 +282,23 @@ fn every_answer_is_asked_in_turn_while_the_site_has_visitors() {
     let answers = answers(1 << 20);
     answers.set_watched(Watched::InTurn);
     keep(&answers, "the post", 10, 1);
+    // It is so old, and nobody asked it since.
     let old = |ago: u64| {
         let mut inner = answers.lock();
         let entry = inner.entries.get_mut(&key("the post")).unwrap();
-        (entry.at, entry.rounds, entry.asking) = (Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), 9, None);
+        let at = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+        (entry.at, entry.last_round, entry.rounds, entry.asking) = (at, Some(at), 9, None);
     };
     old(400);
-    assert!(answers.take_old(10).is_empty());
+    assert!(take_old(&answers).is_empty());
     old(500);
-    assert_eq!(answers.take_old(10).len(), 1);
+    assert_eq!(take_old(&answers).len(), 1);
     answers.set_visited(false);
     old(5_000);
     answers.lock().entries.get_mut(&key("the post")).unwrap().rounds = 0;
-    assert!(answers.take_old(10).is_empty(), "nobody looks at the site");
+    assert!(take_old(&answers).is_empty(), "nobody looks at the site");
     answers.set_visited(true);
-    assert_eq!(answers.take_old(10).len(), 1);
+    assert_eq!(take_old(&answers).len(), 1);
 }
 
 /// No grammar decides which tables a question reads: each name in it that is a table counts.
@@ -338,13 +361,13 @@ fn a_database_that_only_we_write_to_is_not_asked_whether_somebody_else_did() {
         keep(&answers, text, 10, 1);
         assert!(is_kept(&answers, text));
     }
-    assert!(answers.take_old(10).is_empty());
+    assert!(take_old(&answers).is_empty());
     // One in a minute is compared, so that a wrong word of the owner is found.
     let ago = Instant::now().checked_sub(Duration::from_secs(3_600)).unwrap();
     answers.lock().entries.values_mut().for_each(|entry| entry.at = ago);
-    let taken = answers.take_old(10);
+    let taken = take_old(&answers);
     let [(asked, _)] = &taken[..] else { panic!("one answer, not {}", taken.len()) };
-    assert!(answers.take_old(10).is_empty(), "the next one after a minute");
+    assert!(take_old(&answers).is_empty(), "the next one after a minute");
     answers.came_again(asked, answers.written.now(), Again::Said(said(10)));
     assert!(!answers.is_foreign_after(Duration::ZERO) && answers.is_only_ours());
     answers.came_again(asked, answers.written.now(), Again::Said(said(11)));
@@ -365,7 +388,7 @@ fn while_a_server_is_silent_its_writes_are_looked_for_and_do_not_disprove_the_ow
     assert!(is_kept(&answers, "the post"));
     answers.set_hears(Hears::NotAll);
     assert!(!is_kept(&answers, "the post") && !answers.is_only_ours());
-    let taken = answers.take_old(10);
+    let taken = take_old(&answers);
     let [(asked, _)] = &taken[..] else { panic!("one answer, not {}", taken.len()) };
     answers.came_again(asked, answers.written.now(), Again::Said(said(11)));
     assert!(answers.is_foreign_after(Duration::ZERO));
@@ -386,9 +409,9 @@ fn a_count_that_nobody_had_is_no_change_and_an_answer_that_fails_waits_for_its_t
     assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::Said(with_count.clone())), Turn::Same);
     assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::Said(Said { count: Some(Arc::from(&b"4"[..])), ..with_count })), Turn::Another);
     answers.lock().entries.get_mut(&key("the post")).unwrap().at = Instant::now().checked_sub(Duration::from_secs(500)).unwrap();
-    assert_eq!(answers.take_old(10).len(), 1);
+    assert_eq!(take_old(&answers).len(), 1);
     assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::NoAnswer), Turn::Left);
-    assert!(answers.take_old(10).is_empty(), "not at once again");
+    assert!(take_old(&answers).is_empty(), "not at once again");
     // An answer that is not one to keep now takes the kept one away; no answer does not.
     assert!(is_kept(&answers, "the post"));
     assert_eq!(answers.came(&key("the post"), answers.written.now(), Again::NotToKeep), Turn::Gone);
@@ -417,7 +440,7 @@ fn the_last_write_is_known_whoever_wrote() {
         answers.ran(sql);
         assert!(is_quiet(), "{sql}");
     }
-    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'title'");
     assert!(!is_quiet());
     long_ago();
     answers.heard(&Tables::Known(vec!["posts".to_string()]));

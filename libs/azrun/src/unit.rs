@@ -165,6 +165,9 @@ ReadOnlyPaths={proxy}
 ReadWritePaths={home}
 # The engine compiles to machine code in memory, which MemoryDenyWriteExecute forbids.
 MemoryDenyWriteExecute=no
+# A visitor's request holds up to {each} files here (its connection, the one to the app, a large body or a
+# picture), and a system gives 1024 when nobody says more.
+LimitNOFILE={open_files}
 LimitCORE=0
 # All apps together. The proxy and the system keep the rest.
 {memory}
@@ -193,6 +196,8 @@ NotifyAccess=main
 WantedBy=multi-user.target
 ",
         watchdog = crate::watchdog::SECONDS,
+        each = crate::limits::FILES_OF_A_CONNECTION,
+        open_files = crate::limits::UNIT_OPEN_FILES,
         memory = memory_lines(percent, total_mib),
         runtime_name = runtime.trim_start_matches("/run/")
     ))

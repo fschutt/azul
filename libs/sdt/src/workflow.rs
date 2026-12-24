@@ -74,7 +74,8 @@ impl Installs {
     }
 
     /// The command. `None`: nothing is installed.
-    fn line(&self) -> Option<String> {
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
         match self {
             Installs::Nothing => None,
             Installs::NpmLocked => Some("npm ci".to_string()),

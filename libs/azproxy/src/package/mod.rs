@@ -13,6 +13,7 @@
 pub mod browser;
 pub mod charset;
 pub mod cleanup;
+pub mod closed;
 pub mod compat;
 pub mod detect;
 pub mod facts;
@@ -72,7 +73,7 @@ use self::{
     compat::Start,
     detect::{Detection, Framework, Refusal},
     facts::Facts,
-    htaccess::{Front, Rules},
+    htaccess::{Effect, Front, Rules},
     oldini::Place,
     phpscan::{Class, Site},
     quotes::Escaping,
@@ -186,7 +187,7 @@ pub struct OldPhp {
 }
 
 /// The marker of a build folder that this program wrote; a build folder without it is never removed.
-const BUILD_MARKER: &str = ".azproxy-build";
+pub(super) const BUILD_MARKER: &str = ".azproxy-build";
 
 fn io(path: &Path, error: &std::io::Error) -> Failure {
     Failure::io(&path.display().to_string(), error)
@@ -433,6 +434,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
         }
         let mut waiting = oldini::Waiting::new();
+        // The last file above the served folder that closes everything below it, and the rows of all of them that are for files by name.
+        let (mut shut, mut from_above) = (None, Vec::new());
         for file in tree.files.iter().chain(of_overlay) {
             let name = file.path.rsplit('/').next().unwrap_or("");
             let is_ini = oldini::is_name(name);
@@ -464,8 +467,16 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 // Apache read it for the folders below as well.
                 let mut above = Rules::default();
                 above.read(&file.path, "/", &text);
-                warnings.push(format!("{}: outside the served folder, {}", file.path, if above.quotes.is_empty() && above.starts.is_empty() || name == "_htaccess" { "not read" } else { "only what it says of magic_quotes and of a start file counts" }));
+                let says_nothing = above.quotes.is_empty() && above.starts.is_empty() && above.sign_ins.is_empty() && above.access.is_empty();
+                warnings.push(format!("{}: outside the served folder, {}", file.path, if says_nothing || name == "_htaccess" { "not read" } else { "only what it says of who may read, of magic_quotes and of a start file counts" }));
                 if name == ".htaccess" {
+                    match above.access.iter().rev().find(|row| row.files.is_none()).map(|row| row.effect) {
+                        Some(Effect::Deny) => shut = Some(file.path.clone()),
+                        Some(Effect::Allow) => shut = None,
+                        Some(Effect::NoScripts) | None => {}
+                    }
+                    from_above.extend(above.access.drain(..).filter(|row| row.files.is_some()));
+                    rules.refused.append(&mut above.sign_ins);
                     rules.quotes.append(&mut above.quotes);
                     rules.starts.append(&mut above.starts);
                 }
@@ -481,6 +492,16 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
             rules.read(&file.path, &dir, &text);
         }
+        // Many frameworks close their top folder and open the served one again. Where nobody opens it, the whole site was closed.
+        if let Some(path) = shut.filter(|_| !rules.access.iter().any(|row| row.dir == "/" && row.files.is_none() && row.effect == Effect::Allow)) {
+            refusals.push(Refusal {
+                code: "pkg-closed",
+                text: format!("{path} closes the whole site, and no .htaccess of the served folder opens it again"),
+                fix: "package with --overlay DIR, a folder beside the repository with a copy of that file without these lines, when everybody may see the site".to_string(),
+            });
+        }
+        from_above.append(&mut rules.access);
+        rules.access = from_above;
         rules.finish();
         oldini::settle(&mut rules, waiting, &mut old_php.review);
         let site = startfile::Site { has: &|path| tree.has(path) || overlay.as_ref().is_some_and(|laid| laid.has(path)), app: &app_prefix, served: &served };
@@ -504,7 +525,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
         }
         for note in &rules.refused {
-            refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text.replace("sdt.toml", "azproxy.json")), fix: "write the rule in .azproxy/azproxy.json, or remove it from .htaccess".to_string() });
+            refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text.replace("sdt.toml", "azproxy.json")), fix: "package with --overlay DIR, a folder beside the repository with a copy of that .htaccess without this line, and write what it did into .azproxy/azproxy.json; the old server must not get the copy".to_string() });
         }
         for relative in &detection.php_files {
             let path = format!("{app_prefix}{relative}");

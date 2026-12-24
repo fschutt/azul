@@ -209,6 +209,23 @@ fn what_would_be_lost_is_refused() {
 }
 
 #[test]
+fn only_a_line_that_asks_for_a_password_is_a_sign_in() {
+    for (text, sign_ins) in [
+        ("AuthType Basic\nAuthName x\nAuthUserFile /srv/x\nRequire valid-user", 4),
+        ("Require user anna", 1),
+        ("Require group shop", 1),
+        ("AuthType None\nRequire all granted", 0),
+        ("Require all granted", 0),
+        ("Require all denied", 0),
+        ("Require ip 10.0.0.0/8", 0),
+        ("<RequireAll>\nRequire all granted\nRequire not ip 1.2.3.4\nRequire not env bad_bot\n</RequireAll>", 0),
+    ] {
+        assert_eq!(read("/admin/", text).sign_ins.len(), sign_ins, "{text}");
+    }
+    assert_eq!(read("/", "AuthType None\nRequire all granted\n").refused, []);
+}
+
+#[test]
 fn a_folder_without_scripts_and_rules_that_forbid() {
     let rules = read("/files/", "SetHandler Drupal_Security_Do_Not_Remove_See_SA_2006_006\nOptions None\nphp_flag engine off\n<IfModule !mod_rewrite.c>\nRedirectMatch 302 ^/$ /index.php/\n</IfModule>\nRequestHeader unset Proxy\nHeader onsuccess unset X-Content-Type-Options\n");
     assert_eq!((rules.refused.len(), rows(&rules)), (0, vec![("/files/", None, Effect::NoScripts)]), "{rules:?}");

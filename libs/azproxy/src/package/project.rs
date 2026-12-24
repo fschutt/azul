@@ -15,7 +15,7 @@ use azlin_sdt::{
     limits::Limits as SdtLimits,
     sitefile,
     sitefill::{self, ProjectFacts},
-    sitemeta::SiteMeta,
+    sitemeta::{Kind as SiteKind, SiteMeta},
     sitemeta_run::Setup,
     templates::{self, Template},
 };
@@ -24,7 +24,8 @@ use azul_crypto::Rng;
 use super::{
     detect::{self, Framework as Kind},
     hostfiles::{self, HostFile, MAX_FILE_BYTES},
-    recognise::{named, Project, Recognised},
+    installs,
+    recognise::{named, recognise, Project, Recognised},
     walk::{self, under, walk, Tree, WalkLimits, HARD_WALK, LOOK_WALK},
 };
 use crate::{
@@ -192,6 +193,79 @@ pub(super) fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wante
 #[must_use]
 pub fn is_finished(folder: &Path, place: &str, framework: Framework) -> bool {
     framework.start_pages().iter().any(|name| folder.join(place).join(name).is_file())
+}
+
+/// A website whose finished pages are not there yet, and what makes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct NotBuilt {
+    /// The folder of the finished pages, from the folder of the project.
+    pub place: String,
+    pub by: ToBuild,
+}
+
+/// What a person types in the folder of the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum ToBuild {
+    /// The packages are there, or it needs none.
+    One(String),
+    /// The packages come first.
+    Two { install: String, build: String },
+    /// Its files do not say it.
+    Unsaid,
+}
+
+impl NotBuilt {
+    fn of(folder: &Path, place: &str) -> NotBuilt {
+        NotBuilt { place: place.to_string(), by: to_build(folder, place) }
+    }
+
+    /// The end of a sentence of azproxy.
+    fn text(&self) -> String {
+        match &self.by {
+            ToBuild::One(build) => format!("run {build} there, then try again"),
+            ToBuild::Two { install, build } => format!("run {install} and then {build} there, then try again"),
+            ToBuild::Unsaid => "make its pages with its own tool, then try again".to_string(),
+        }
+    }
+}
+
+/// What makes the pages of the project in `folder`, whose finished pages have to lie in `place`.
+fn to_build(folder: &Path, place: &str) -> ToBuild {
+    // drop: a folder that cannot be read has no commands either, and the reader of its azproxy.json says what is wrong with it
+    let Ok(tree) = tree_of(folder, LOOK_WALK) else { return ToBuild::Unsaid };
+    let Recognised::Known(project) = recognise(&tree) else { return ToBuild::Unsaid };
+    let has_sources_apart = project.framework == Framework::Sphinx;
+    if !project.folder.is_empty() && !has_sources_apart {
+        return ToBuild::Unsaid;
+    }
+    let sources = if project.folder.is_empty() { "." } else { project.folder.as_str() };
+    let Some(build) = project.framework.build_line_to(project.script, sources, place) else { return ToBuild::Unsaid };
+    // drop: a project whose packages cannot be read is built by a person who knows how, and the command says what is missing
+    let install = installs::read(folder, "", project.framework).ok().and_then(|needs| needs.installs.line());
+    match install {
+        Some(install) if !folder.join("node_modules").is_dir() => ToBuild::Two { install, build },
+        Some(_) | None => ToBuild::One(build),
+    }
+}
+
+/// The website of a folder with an `azproxy.json` whose finished pages nobody made yet; `None` when their folder has files in it, and for a site that
+/// runs on the server or whose pages lie in the folder itself.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn not_built(folder: &Path, limits: &SdtLimits) -> Result<Option<NotBuilt>, Failure> {
+    let meta = site_of(folder, limits)?.meta;
+    let Some(place) = walk::join("", &meta.package.root).filter(|place| !place.is_empty() && meta.site.kind == SiteKind::Static) else { return Ok(None) };
+    let has_files = fs::read_dir(folder.join(&place)).is_ok_and(|mut entries| entries.next().is_some());
+    Ok((!has_files).then(|| NotBuilt::of(folder, &place)))
+}
+
+/// What makes the pages of a project without an `azproxy.json`, whose finished pages have to lie in `place`.
+pub fn how_to_build(folder: &Path, place: &str) -> NotBuilt {
+    NotBuilt::of(folder, place)
 }
 
 /// The folder of the finished pages, whether they are there or not.
@@ -514,6 +588,9 @@ pub fn ready(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
     let shown = folder.display().to_string();
     if sitefile::present(folder) {
         has_site_file(folder, wanted, limits, err)?;
+        if let Some(not) = not_built(folder, limits)? {
+            return Err(refused("project-not-built", format!("{shown} is not built yet, its azproxy.json says that the pages lie in {}: {}", not.place, not.text())));
+        }
         return give_host(folder, wanted, limits, err);
     }
     let tree = tree_of(folder, LOOK_WALK)?;
