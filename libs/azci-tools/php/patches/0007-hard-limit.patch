@@ -2,7 +2,7 @@ PHP 8.3.38 ends its process when a script asks for more than twice its memory_li
 is left at all. At PHP's makers that is one worker of many, here it is the site. The request gets the error of before instead. Ours.
 --- a/Zend/zend_alloc.c
 +++ b/Zend/zend_alloc.c
-@@ -382,6 +382,35 @@
+@@ -382,6 +382,39 @@
  
  static ZEND_COLD ZEND_NORETURN void zend_out_of_memory(void);
  
@@ -24,6 +24,10 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
 +	zend_mm_oom_info_dtor(info);
 +	info->state = ZEND_OOM_STATE_HANDLING;
 +	heap->overflow = 1;
++	/* The jump leaves the one that set this without its turn to take it back */
++	heap->fallible = false;
++	/* An exception on its way would keep the shutdown functions from running */
++	EG(exception) = NULL;
 +	zend_try {
 +		zend_error_noreturn(E_ERROR, "%s", buf);
 +	} zend_catch {
@@ -38,7 +42,7 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  static ZEND_COLD void zend_mm_delayed_verror(const char *format, va_list args)
  {
  	if (ZEND_HAS_OOM()) {
-@@ -437,6 +466,12 @@
+@@ -437,6 +470,12 @@
  	} else {
  		char buf[1024];
  		vsnprintf(buf, sizeof(buf), format, args);
@@ -51,7 +55,7 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  		zend_mm_panic(buf);
  	}
  
-@@ -521,9 +556,16 @@
+@@ -521,9 +560,16 @@
  			}
  		}
  		ZEND_ASSERT(heap->hard_limit >= heap->limit && heap->hard_limit >= heap->real_size);
@@ -68,7 +72,7 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  		/* Check soft limit again as gc may have reduced memory usage */
  		if (!gc || (heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
  			if (!ZEND_HAS_OOM()) {
-@@ -1170,6 +1212,11 @@
+@@ -1170,6 +1216,11 @@
  					    (chunk = (zend_mm_chunk*)zend_mm_chunk_alloc(heap, ZEND_MM_CHUNK_SIZE, ZEND_MM_CHUNK_SIZE)) != NULL) {
  						/* pass */
  					} else {
@@ -80,7 +84,7 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  						zend_out_of_memory();
  						return NULL;
  					}
-@@ -1994,6 +2041,11 @@
+@@ -1994,6 +2045,11 @@
  		    (ptr = zend_mm_chunk_alloc(heap, new_size, ZEND_MM_CHUNK_SIZE)) != NULL) {
  			/* pass */
  		} else {
