@@ -14,6 +14,9 @@ scripts/ci/editing/known_red.txt and is `known`; a line of it that is green agai
 first-start/PROGRAM/desktop and .../phone need no file: every program of the list starts with an empty folder, and its window paints words
 (scripts/ci/first_start.py). `first-start` as NAME runs these alone.
 
+interface/PROGRAM is what all scenes of a program saw of its interface: what can be selected and over what the pointer is a hand; frame/PROGRAM/desktop
+and .../phone are the scenes for it that every program has (scripts/ci/interface_gate.py). `frame` as NAME runs these alone. OUT/interface/ holds the lists.
+
 OUT (default target/app-scenes) gets results.txt (file | ok, RED or skipped | passed | failed | seconds), one log a file, the pictures in
 shots/PROGRAM-FILE/, and why.txt: for each red file the steps that failed. Exit code 1 when one is red, when a NAME fits
 nothing, and when nothing ran. Standard library only.
@@ -37,6 +40,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import editing_scenes  # noqa: E402
 import first_start  # noqa: E402
+import interface_gate  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 LIST = ROOT / "scripts/ci/app_scenes.txt"
@@ -144,6 +148,11 @@ def run_first_start(row, form, bins, out, root=ROOT):
     return "ok" if full else "RED", int(full), int(not full), round(time.monotonic() - began), steps
 
 
+def interface_file(row, scene, out):
+    """Where the runner writes what a scene sees of the interface."""
+    return out / "interface" / f"{row.program}-{pathlib.Path(scene).stem}.jsonl"
+
+
 def run(row, scene, bins, out, root=ROOT):
     name = f"{row.program}-{pathlib.Path(scene).stem}"
     data, shots = folders(out, name, root)
@@ -155,6 +164,10 @@ def run(row, scene, bins, out, root=ROOT):
     limit = min(1200, 200 * (len(tests) if isinstance(tests, list) else 1))
     program = (bins / row.program).resolve()
     environment = surroundings(data, shots, row.environment, file)
+    seen = interface_file(row, scene, out)
+    seen.parent.mkdir(parents=True, exist_ok=True)
+    seen.write_bytes(b"")  # the runner adds to it, and the run before may have left one
+    environment["AZ_E2E_INTERFACE"] = str(seen)
     if row.how.startswith("sh="):
         environment.update(AZ_E2E_SHOT_DIR=str(out / "shots" / row.program), AZDRIVE_E2E_LOGS=str(data))
         command = ["sh", str(root / row.how[3:]), str(program), pathlib.Path(scene).name]
@@ -215,7 +228,7 @@ def main():
         elif not options.names or any(name == row.program or name in scene for name in options.names):
             work.append((row, scene, scene))
     out = options.out.resolve()
-    for folder in (out / "logs", out / "editing", options.bins):
+    for folder in (out / "logs", out / "editing", out / "frame", options.bins):
         folder.mkdir(parents=True, exist_ok=True)
     editing = []
     for text, scene, tests in editing_scenes.all_cases():
@@ -230,6 +243,13 @@ def main():
             label = f"first-start/{program}/{form}"
             if not options.names or any(name == program or name in label for name in options.names):
                 work.append((row, label, form))
+    for program, row in interface_gate.starts(table).items():
+        for form in first_start.FORMS:
+            label = f"frame/{program}/{form}"
+            if not options.names or any(name == program or name in label for name in options.names):
+                file = out / "frame" / f"frame-{form}.json"
+                file.write_text(json.dumps(interface_gate.frame_scene(form), indent=1), encoding="utf-8")
+                work.append((row, label, str(file)))
     unfit = [name for name in options.names if not any(name == row.program or name in label for row, label, _ in work)]
     unbuilt = {}
     for row, _, _ in work:
@@ -278,6 +298,9 @@ def main():
 
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         list(pool.map(one, work))
+    ran = [(row.program, label, interface_file(row, scene, out)) for row, label, scene in work if row.program not in unbuilt and not label.startswith("first-start/")]
+    for label, word, passed, failed, steps in interface_gate.verdicts(ran, out / "interface", not options.names):
+        note(label, word, passed, failed, 0, steps)
     for scene in lost:
         note(scene, "RED", 0, 0, 0, ["no row of scripts/ci/app_scenes.txt says how it is started"])
     count = {word: sum(f"| {word} |" in line for line in lines) for word in ("ok", "RED", "known", "skipped")}

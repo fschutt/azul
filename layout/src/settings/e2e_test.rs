@@ -12,6 +12,7 @@ fn an_empty_environment_is_the_default() {
     assert!(!none.record_baselines && !none.dump_divergent_pixels);
     assert!(!none.act_debug && !none.anim_debug);
     assert_eq!(none.shot_dir, None);
+    assert_eq!(none.interface, None);
     assert_eq!(none.synthetic_devices, None);
     assert_eq!(none.allow_http, None);
     assert_eq!(none.data_dir, None);
@@ -27,6 +28,7 @@ fn every_variable_is_read_by_its_name() {
         .with("AZ_E2E_RECORD", "1")
         .with("AZ_E2E_DUMP", "")
         .with("AZ_E2E_SHOT_DIR", "/tmp/shots")
+        .with("AZ_E2E_INTERFACE", "/tmp/interface.jsonl")
         .with("AZ_ACT_DEBUG", "1")
         .with("AZ_ANIM_DEBUG", "")
         .with("AZ_SYNTHETIC_DEVICES", "camera,screen")
@@ -41,6 +43,7 @@ fn every_variable_is_read_by_its_name() {
             record_baselines: true,
             dump_divergent_pixels: true,
             shot_dir: Some(PathBuf::from("/tmp/shots")),
+            interface: Some(PathBuf::from("/tmp/interface.jsonl")),
             act_debug: true,
             anim_debug: true,
             synthetic_devices: Some("camera,screen".to_string()),

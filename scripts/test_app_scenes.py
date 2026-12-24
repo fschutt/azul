@@ -74,6 +74,43 @@ class AppScenes(unittest.TestCase):
         (self.dir / "b").write_bytes(b"x" * 100)
         self.assertEqual([scenes.has_test_hooks(self.dir / name) for name in "ab"], [True, False])
 
+    def seen(self, lines, right="", every_scene=True):
+        """(label, word, why) of the interface gate for a program that saw `lines`."""
+        gate = scenes.interface_gate
+        file = self.dir / "out/seen.jsonl"
+        file.write_text("".join(json.dumps({"test": "t", "at": "p.a < body", **line}) + "\n" for line in lines))
+        with unittest.mock.patch.object(gate, "RIGHT", self.dir / "right.txt"):
+            gate.RIGHT.write_text(right)
+            return [(label, word, why) for label, word, _, _, why in gate.verdicts([("AzX", "x", file)], self.dir / "out", every_scene)]
+
+    def test_what_can_be_selected_and_what_the_pointer_says(self):
+        frame = {"is": "text", "can_be_selected": "no", "words": "Inbox"}
+        letter = {"is": "text", "can_be_selected": "yes", "words": "Dear Ada"}
+        self.assertEqual(self.seen([frame, letter, {"is": "pressable", "pointer": "hand", "words": "Send"}, {"is": "pressable", "pointer": "own", "words": ""}]), [("interface/AzX", "ok", [])])
+        self.assertIn("frame: every word", self.seen([letter])[0][2][0])
+        for line, fault in (({"is": "text", "can_be_selected": "on_a_control", "words": "Send"}, "caption"), ({"is": "pressable", "pointer": "default", "words": "Send"}, "pointer"),
+                            ({"is": "selection", "can_be_selected": "no", "words": "Send"}, "selected")):
+            [(label, word, why)] = self.seen([frame, line, line])
+            self.assertEqual((label, word, len(why)), ("interface/AzX", "RED", 1))
+            self.assertTrue(why[0].startswith(f"{fault}: 'Send' "), why)
+            self.assertEqual(self.seen([frame, line], f"AzX | {fault} | Send | p.a* | it is right"), [("interface/AzX", "ok", [])])
+
+    def test_a_line_of_the_list_that_fits_nothing_is_red(self):
+        frame = {"is": "text", "can_be_selected": "no", "words": "Inbox"}
+        found = self.seen([frame], "AzX | pointer | Gone | * | it was right")
+        self.assertEqual([(label, word) for label, word, _ in found], [("interface/AzX", "ok"), ("interface/right", "RED")])
+        self.assertEqual(len(self.seen([frame], "AzX | pointer | Gone | * | it was right", every_scene=False)), 1)
+        with self.assertRaises(SystemExit):
+            self.seen([frame], "AzX | pointer | Gone | *")
+
+    def test_every_program_has_a_frame_scene(self):
+        table = scenes.rows("AzX | azlin-x | a/*.json | --sample | | -\nAzX | azlin-x | b/*.json | | AZX_FORM=phone TZ=UTC | -\nAzX | azlin-x | c/*.json | --sample | | pixel8\nAzY | azlin-y | - | | AZY_FORM=phone TZ=UTC | -\n")
+        found = scenes.interface_gate.starts(table)
+        self.assertEqual((found["AzX"].files, found["AzY"].environment, table[3].environment), ("a/*.json", {"TZ": "UTC"}, {"AZY_FORM": "phone", "TZ": "UTC"}))
+        steps = scenes.interface_gate.frame_scene("phone")[0]["steps"]
+        self.assertEqual([step["op"] for step in steps[:2]], ["resize", "set_display_preset"])
+        self.assertEqual(sum(step["op"] == "mouse_down" for step in steps), 2)
+
     def test_the_first_start_is_the_one_of_a_person(self):
         table = scenes.rows("AzX | azlin-x | a/*.json | --sample --size 1x2 | AZX_FORM=phone | -\nAzX | azlin-x | b/*.json | --data {data}/x --sample | AZX_FORM=desktop AZX_SAMPLE_MAIL=1 TZ=UTC | -\n- | - | c/*.json | | | -\n")
         start = scenes.first_start
