@@ -505,7 +505,7 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
 #[test]
 fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
-    assert!(glob_match("a*b*c", "abbbxc") && !glob_match("*ab*ab", "abxa") && glob_match("**", "ü") && glob_match("*ü*", "für"));
+    assert!(glob_match("a*b*c", "abbbxc") && !glob_match("*ab*ab", "abxa") && glob_match("**", "\u{fc}") && glob_match("*\u{fc}*", "f\u{fc}r"));
     // a pattern of a stranger's file ends, and does not end the program
     assert!(!glob_match(&format!("{}b", "*a".repeat(50_000)), &"a".repeat(3_000)));
     assert!(!glob_match("e2e-*", "other") && !glob_match("a*c", "abd") && glob_match("exact", "exact") && !glob_match("exact", "exactly"));
