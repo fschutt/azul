@@ -30,6 +30,7 @@ pub mod owner;
 pub mod page;
 pub mod people;
 pub mod share;
+pub mod stranger;
 pub mod throttle;
 pub mod token;
 pub mod words;
@@ -54,7 +55,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use azlin_sdt::{pattern::Pattern, text::hex};
+use azlin_sdt::{access::WHOLE_SITE, pattern::Pattern, text::hex};
 use azul_crypto::{ct::ct_eq, rng::OsRng, Rng};
 use azul_storage::Transport;
 use rustls::ClientConfig;
@@ -135,6 +136,41 @@ pub(crate) fn mail_tls(host: &str) -> Result<Arc<ClientConfig>, String> {
 impl Default for Outside {
     fn default() -> Outside {
         Outside { provider: Arc::new(idp::transport), mail: Arc::new(|server, to, text| mail::send(server, to, text, &|| mail_tls(&server.host)).map(|_| ()).map_err(|fault| fault.to_string())), database: None }
+    }
+}
+
+/// The paths that a version closes to everybody who has not signed in, and the mode that it asks for: `access` of its `azproxy.json`. A site without
+/// settings of that mode gives them to nobody.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closing {
+    pub mode: Mode,
+    require: Vec<Pattern>,
+}
+
+impl Closing {
+    /// The packager refused a pattern that cannot be read. One that comes here all the same closes the whole site.
+    #[must_use]
+    pub fn of(access: &azlin_sdt::access::Access) -> Closing {
+        let require = access.require.iter().filter_map(|text| Pattern::parse(&text.to_lowercase()).or_else(|_| Pattern::parse(WHOLE_SITE)).ok()).collect();
+        Closing { mode: access.mode, require }
+    }
+
+    /// Whether the version closes what `request` asks for; `files` and `pages` as for [`Visitor::needs_sign_in`].
+    #[must_use]
+    pub fn covers(&self, request: &http::Request, files: &[String], pages: &Pages) -> bool {
+        closed_by(&self.require, request, files, pages)
+    }
+
+    /// Whether the version closes the file at `path`.
+    #[must_use]
+    pub fn covers_file(&self, path: &str, pages: &Pages) -> bool {
+        covers(&self.require, path, pages)
+    }
+
+    /// Whether the version closes the statements.
+    #[must_use]
+    pub fn covers_statements(&self) -> bool {
+        STATEMENTS.iter().any(|address| covers(&self.require, address, &Pages::default()))
     }
 }
 
@@ -399,14 +435,10 @@ impl Visitor {
         // A site whose list of sign-outs is damaged does not open: a session that was ended would hold again.
         journal::load(store).map_err(|failure| failure.message)?;
         let settings = &access.settings;
-        let mut require = Vec::with_capacity(settings.require.len());
-        for pattern in &settings.require {
+        let mut require = Vec::new();
+        for pattern in settings.require.patterns() {
             // The path is compared in small letters, so the pattern is too.
             require.push(Pattern::parse(&pattern.to_lowercase())?);
-        }
-        if settings.mode == Mode::Team && require.is_empty() {
-            // Team members only: the whole site, unless the owner names the paths.
-            require.push(Pattern::parse("/*")?);
         }
         let connect = self.outside.database.clone().unwrap_or_else(|| people::of_relay(store.clone()));
         let people = settings.users.clone().map(|table| People::new(table, connect));
@@ -628,7 +660,7 @@ impl Visitor {
         if site.settings().mode == Mode::Anonymous || site.require.is_empty() {
             return false;
         }
-        odd(request) || covers(&site.require, &request.path, pages) || files.iter().any(|file| covers(&site.require, file, pages))
+        closed_by(&site.require, request, files, pages)
     }
 
     /// The person of a login and a password. `device` is the browser, when this person has signed in there before.
@@ -782,6 +814,11 @@ fn page_of_data(file: &str) -> Option<&str> {
     let page = gatsby.or(next).or_else(|| file.strip_suffix(".txt")).or_else(|| file.strip_suffix(".data"))?;
     // The page of a folder has a name of its own there: `/index.txt`, `/_root.data`.
     Some(["/index", "/_root", "/_"].iter().find_map(|name| page.strip_suffix(name)).unwrap_or(page))
+}
+
+/// Whether `patterns` close what `request` asks for, by the address or by a file that a version would answer with.
+fn closed_by(patterns: &[Pattern], request: &http::Request, files: &[String], pages: &Pages) -> bool {
+    odd(request) || covers(patterns, &request.path, pages) || files.iter().any(|file| covers(patterns, file, pages))
 }
 
 /// Whether one of `patterns` (written in small letters) names the page at `path`.

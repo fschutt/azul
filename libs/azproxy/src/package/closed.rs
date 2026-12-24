@@ -22,6 +22,7 @@ use azlin_sdt::{
 use super::{
     browser::served_folder,
     htaccess::{Effect, Rules},
+    passwords::MODE,
     BUILD_MARKER,
 };
 use crate::packager::failure;
@@ -80,16 +81,16 @@ fn addresses(run: Option<&Run>, dir: &str) -> Vec<String> {
     dir.strip_prefix(&served).map(|inside| format!("/{inside}")).into_iter().collect()
 }
 
-/// Whether `azproxy.json` keeps everybody out of all that begins with `address` (`/members/`), or lets only a preview link in.
+/// Whether `azproxy.json` keeps everybody out of all that begins with `address` (`/members/`), or lets only a preview link or a sign-in in.
 fn is_shut(meta: &SiteMeta, address: &str) -> bool {
     let closes = |text: &String| Pattern::parse(text).is_ok_and(|pattern| pattern.text().strip_suffix('*').is_some_and(|start| address.starts_with(start)));
-    meta.routes.deny.iter().chain(&meta.routes.preview_only).any(closes)
+    meta.routes.deny.iter().chain(&meta.routes.preview_only).chain(meta.access.iter().flat_map(|access| &access.require)).any(closes)
 }
 
-fn refusal(meta: &SiteMeta, what: &str, address: &str) -> Failure {
+fn refusal(what: &str, address: &str) -> Failure {
     let place = if address == "/" { "the whole site" } else { address };
-    let next = if meta.run.is_some() { format!("How to close a folder in azproxy.json: {DOCS_URL}") } else { format!("Way out: have visitors sign in with \"require\" of azproxy access set ({DOCS_URL}), then take the {FILE} out of the folder that you package") };
-    Failure::new(exit::REFUSED, "pkg-closed", format!("{what} {place}. azproxy does not take over this protection, so everybody could open it. {next}"))
+    let rule = format!("\"access\": {{ \"mode\": \"{}\", \"require\": [\"{address}*\"] }}", MODE.word());
+    Failure::new(exit::REFUSED, "pkg-closed", format!("{what} {place}. azproxy does not take over this protection, so everybody could open it. Write {rule} into azproxy.json, so that visitors sign in: {DOCS_URL}"))
 }
 
 /// Looks at the `.htaccess` of each folder that has something in the package of `folder`, and at the ones above them.
@@ -120,15 +121,15 @@ pub fn look(folder: &Path, meta: &SiteMeta, limits: &Limits) -> Result<(), Failu
         match Says::of(&file, &shown, dir) {
             Says::Open if dir == "/" => whole = None,
             Says::Open | Says::Nothing => {}
-            Says::SignIn(line) => return Err(refusal(meta, &format!("{line} asks for a password for"), &address)),
-            Says::Unread => return Err(refusal(meta, &format!("{shown} cannot be read or is too large, and it may close"), &address)),
+            Says::SignIn(line) => return Err(refusal(&format!("{line} asks for a password for"), &address)),
+            Says::Unread => return Err(refusal(&format!("{shown} cannot be read or is too large, and it may close"), &address)),
             // Plugins and frameworks close their folders of scripts this way: of an app only a password counts.
             Says::Closed if meta.run.is_some() => {}
             Says::Closed if dir == "/" => whole = Some(shown),
-            Says::Closed => return Err(refusal(meta, &format!("{shown} closes"), &address)),
+            Says::Closed => return Err(refusal(&format!("{shown} closes"), &address)),
         }
     }
-    whole.map_or(Ok(()), |shown| Err(refusal(meta, &format!("{shown} closes"), "/")))
+    whole.map_or(Ok(()), |shown| Err(refusal(&format!("{shown} closes"), "/")))
 }
 
 #[cfg(test)]

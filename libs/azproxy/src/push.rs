@@ -178,6 +178,7 @@ pub(crate) mod remote_push {
     use std::{io::Write, path::Path};
 
     use azdrive_cli::tools::exit::{self, Failure};
+    use azlin_sdt::sitemeta::SiteMeta;
     use azul_crypto::Rng;
     use azworkspace_core::{
         ssh::{SshTransport, Target},
@@ -256,6 +257,15 @@ pub(crate) mod remote_push {
 
     /// The hosts that a file names, in small letters.
     pub fn hosts_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<Vec<String>, Failure> {
+        meta_in(file, words_of_limits, cap).map(|meta| hosts_of(&meta))
+    }
+
+    fn hosts_of(meta: &SiteMeta) -> Vec<String> {
+        meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()).collect()
+    }
+
+    /// What a file says of its site.
+    fn meta_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<SiteMeta, Failure> {
         let words = file.display().to_string();
         let source = azlin_sdt::FileSource::open(file).map_err(|error| crate::packager::failure_of(&words, &error))?;
         // A file that is over a limit is one that this person raised, as for the server.
@@ -265,7 +275,7 @@ pub(crate) mod remote_push {
         limits.container_bytes = limits.container_bytes.max(cap);
         let options = azlin_sdt::sdtfile::OpenOptions { limits, program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None };
         let opened = azlin_sdt::sdtfile::open(&source, &options).map_err(|error| crate::packager::failure_of(&words, &error))?;
-        Ok(opened.meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()).collect())
+        Ok(opened.meta)
     }
 
     /// Pushes `file` to the proxy `name` of this computer. `limits` are the `--limit` arguments the person gave; they
@@ -289,12 +299,17 @@ pub(crate) mod remote_push {
         let size = checked_size(file, cap)?;
         // A site that asks its visitors to sign in is never on a server before its settings are. The other hosts of the file show the same
         // pages, and the settings may be at one of them (`www.example.org` beside `example.org`): theirs go there first, too.
-        let mut hosts = hosts_in(file, limits, cap)?;
+        let meta = meta_in(file, limits, cap)?;
+        let mut hosts = hosts_of(&meta);
         if let Some(site) = site.filter(|site| !hosts.iter().any(|host| host == site)) {
             hosts.push(site.to_string());
         }
         for host in &hosts {
             crate::visitor::owner::before_push(ssh, home, name, host, crate::clock::now(), rng, err)?;
+        }
+        if let Some(rule) = &meta.access {
+            let own = site.or_else(|| hosts.first().map(String::as_str)).ok_or_else(|| Failure::usage("push: say for which site: --site HOST"))?;
+            crate::visitor::owner::sign_in_first(ssh, home, name, own, &hosts, rule, crate::clock::now(), rng, err)?;
         }
         say(err, format!("[1/3] checking the host key of {host}"));
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;

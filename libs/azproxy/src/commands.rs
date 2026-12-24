@@ -84,6 +84,16 @@ pub const PROBE_WAIT_MAX: u64 = 120;
 ///
 /// As [`probe`], and a usage failure (64) for a site that is no host name.
 pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    let (code, _) = answer_at(host, port, path, site, wait)?;
+    say(out, &format!("AZ-HTTP={code}"))
+}
+
+/// Asks as [`probe_site`] does: the status of the answer, and the first bytes of it.
+///
+/// # Errors
+///
+/// As [`probe_site`].
+pub fn answer_at(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64) -> Result<(u16, String), Failure> {
     if site.is_some_and(|name| !crate::store::valid_site_name(name)) {
         return Err(Failure::usage("probe: --site is a host name in lower case letters, digits, - and ."));
     }
@@ -97,9 +107,9 @@ pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u
     stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", site.unwrap_or("probe")).as_bytes()).map_err(|error| nothing(error.to_string()))?;
     let mut head = Vec::new();
     (&stream).take(4096).read_to_end(&mut head).map_err(|error| nothing(error.to_string()))?;
-    let text = String::from_utf8_lossy(&head);
+    let text = String::from_utf8_lossy(&head).into_owned();
     let code = text.lines().next().and_then(|line| line.strip_prefix("HTTP/1.").and_then(|rest| rest.get(2..5))).and_then(|code| code.parse::<u16>().ok()).ok_or_else(|| nothing("the answer is not HTTP".to_string()))?;
-    say(out, &format!("AZ-HTTP={code}"))
+    Ok((code, text))
 }
 
 /// Shakes hands with the HTTPS listener on `host:port` for `site`, as a visitor does, and prints `AZ-TLS=trusted` (a certificate that

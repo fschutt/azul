@@ -75,8 +75,8 @@ pub struct Shared {
     pub numbers: Arc<crate::numbers::Meter>,
     /// The table of the sites of this proxy that this one is in ([`Sites::add`]), for [`Shared::beside`].
     pub(crate) table: OnceLock<Weak<crate::sites::Table>>,
-    /// Whether no version that is held names another host, so that [`Shared::beside`] is empty, for whoever has no time to look. `false` says
-    /// nothing.
+    /// Whether no version that is held names another host, so that [`Shared::beside`] is empty, and none closes paths by its own `access`, for
+    /// whoever has no time to look. `false` says nothing.
     alone: AtomicBool,
     relay: RwLock<Option<Arc<crate::relay::service::SiteRelay>>>,
     /// The other servers, for the loop of the site.
@@ -204,14 +204,15 @@ impl Shared {
         self.look_beside();
     }
 
-    /// Notes whether the versions name another host than this one.
+    /// Notes whether the versions name another host than this one, or close paths themselves.
     pub(crate) fn look_beside(&self) {
         let own = self.kept.host();
         let named = |site: &Arc<Site>| site.meta.as_ref().is_some_and(|meta| meta.site.hosts.iter().any(|host| !host.eq_ignore_ascii_case(&own)));
-        self.alone.store(!own.is_empty() && !self.held().iter().any(named), Ordering::SeqCst);
+        self.alone.store(!own.is_empty() && !self.held().iter().any(|site| named(site) || site.closing().is_some()), Ordering::SeqCst);
     }
 
-    /// Whether this site is known to have no other host. After `false`, [`Shared::beside`] knows.
+    /// Whether this site is known to have no other host and no version that closes paths: only its settings say who may see it. After `false`,
+    /// [`Shared::beside`] and [`crate::site::Site::closing`] know.
     pub(crate) fn is_alone(&self) -> bool {
         self.alone.load(Ordering::SeqCst)
     }
@@ -451,7 +452,7 @@ impl Shared {
 
     /// Makes a version that is loaded already the live one. The one that was live (when it is another version) is kept as the previous one.
     pub fn set_arc(&self, site: Arc<Site>) {
-        // It may name other hosts: until that is looked at, the gate asks for them.
+        // It may name other hosts and close paths: until that is looked at, the gate asks for both.
         self.alone.store(false, Ordering::SeqCst);
         let was = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner).replace(Arc::clone(&site));
         if let Some(was) = was.filter(|was| was.root != site.root) {
@@ -960,7 +961,7 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
 /// file, so a file of that name is the same file in any version, and a page that names it was made by a version that had it: a visitor
 /// who got the page from a proxy that was behind is not sent a 404 for its files by one that has moved on. `None` for a request that
 /// is no such miss, or when no older version has the file.
-fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, response: &http::Response, now: u64) -> Option<(http::Response, Arc<Site>)> {
+fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, response: &http::Response, private: bool, now: u64) -> Option<(http::Response, Arc<Site>)> {
     let gone = |site: &Site| crate::kept::fixed::outlives(site, &request.path);
     // The page of an app that takes every address is answered in the place of a script that is gone.
     let missing = match response.status {
@@ -972,7 +973,9 @@ fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, res
         return None;
     }
     // Only the file of that very name: where the rules of the older version lead to may be closed today.
-    let has = |older: &Site| matches!(older.route(&request.path, None), crate::site::Route::File { file, status: 200 } if older.address(file) == request.path);
+    let named = |older: &Site| matches!(older.route(&request.path, None), crate::site::Route::File { file, status: 200 } if older.address(file) == request.path);
+    // The gate asked the versions of today. What the older one closed stays closed to whoever has not signed in.
+    let has = |older: &Site| named(older) && (private || !crate::visitor::front::closed_in(older, &request.path));
     shared.older(site).into_iter().filter(|older| has(older)).find_map(|older| {
         let answer = http::respond(Some(&older), request, now);
         matches!(answer.status, 200 | 206 | 304).then_some((answer, older))
@@ -1034,12 +1037,18 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
+            // The version that answers was chosen after the gate was asked, and it may be the first one that closes this path.
+            if let Some(site) = site.as_deref().filter(|site| !private && site.closing().is_some()) {
+                if let crate::visitor::front::Guard::Refused(response) = crate::visitor::front::guard_for(shared, Some(site), request, request.method.word(), visit.extras, now) {
+                    return (*response, None);
+                }
+            }
             if let Some(refusal) = too_often(site.as_deref()) {
                 return (refusal, site);
             }
             let mut response = if site.is_none() && unreleased && request.method != http::Method::Options { http::no_release(request, now) } else { http::respond(site.as_deref(), request, now) };
             let mut site = site;
-            if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
+            if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, private, now) {
                 (response, site) = (older, Some(from));
             }
             if let Some(site) = site.as_deref() {

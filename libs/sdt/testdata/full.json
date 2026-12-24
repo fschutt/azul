@@ -58,6 +58,7 @@
   "rewrites": [{ "from": "/api/*", "to": "/api.php", "only_if_missing": true }],
   "headers": [{ "match": "/*", "set": { "Referrer-Policy": "same-origin" } }],
   "limits": [{ "match": "/login.php", "method": "POST", "per_address": "5/min", "per_site": "60/min", "scope": "app" }],
+  "access": { "mode": "passkeys", "require": ["/members/*"] },
   "cache": [
     { "match": "/assets/*", "ttl": "1y", "immutable": true, "revalidate": false, "stale_while_revalidate": "1d", "stale_if_error": "7d" }
   ],

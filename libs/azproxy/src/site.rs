@@ -39,6 +39,7 @@ use crate::{
     edge::{Dress, Rules, IMMUTABLE, REVALIDATE},
     http::encode_path,
     limits::Limits,
+    visitor::Closing,
 };
 use azlin_sdt::{
     hashed::may_hold_hash,
@@ -780,6 +781,12 @@ impl Site {
     #[must_use]
     pub fn names_content(&self, path: &str) -> bool {
         self.rules.as_ref().map_or_else(|| may_hold_hash(path, &Hashed::Detect), |rules| rules.names_content(path))
+    }
+
+    /// The paths of the version that need a sign-in; `None` when it says nothing of one.
+    #[must_use]
+    pub fn closing(&self) -> Option<&Closing> {
+        self.rules.as_ref()?.closing.as_ref()
     }
 
     /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.

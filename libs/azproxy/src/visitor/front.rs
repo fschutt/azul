@@ -42,7 +42,7 @@ use super::{
     locked, mark_of, page, random, subject_of, throttle,
     token::Purpose,
     words::Words,
-    Known, Pages, Person, Place, Session, Site, Trouble, Visitor, FLOW_COOKIE, FLOW_SECONDS, FRESH_SECONDS, KNOWN_COOKIE, KNOWN_SECONDS, MOST_MAILING, SESSION_COOKIE,
+    Closing, Known, Pages, Person, Place, Session, Site, Trouble, Visitor, FLOW_COOKIE, FLOW_SECONDS, FRESH_SECONDS, KNOWN_COOKIE, KNOWN_SECONDS, MOST_MAILING, SESSION_COOKIE,
 };
 use crate::{
     http::{self, cookie_value, Response},
@@ -316,24 +316,77 @@ enum Stands {
     SignIn(Arc<Site>),
     /// Only who has signed in, and that at another host of the site: these are its settings.
     SignInThere(Arc<Site>),
+    /// The version closes it to everybody who has not signed in with this mode, and no host of the site has a sign-in of it: nobody gets in.
+    NoSignIn(Mode),
 }
 
-fn stands(shared: &Shared, request: &http::Request) -> Stands {
+/// The versions of the site that visitors get without a preview link, when they close paths themselves (`access` of `azproxy.json`). `version` is
+/// the one that was chosen for the request, when it was chosen before: it may have come or gone since.
+fn closing(shared: &Shared, version: Option<&crate::site::Site>) -> Vec<Closing> {
+    let picture = shared.picture();
+    let mut all: Vec<_> = shared.get().into_iter().collect();
+    if let Some(split) = &picture.split {
+        all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
+    }
+    let mut found: Vec<Closing> = all.iter().filter_map(|site| site.closing().cloned()).collect();
+    // A preview is for whoever holds its link.
+    let is_preview = |site: &crate::site::Site| picture.previews.iter().any(|preview| preview.site.root == site.root);
+    found.extend(version.filter(|site| !is_preview(site)).and_then(|site| site.closing().cloned()));
+    found
+}
+
+/// Whether the version closes the file at `path` to whoever has not signed in.
+pub(crate) fn closed_in(site: &crate::site::Site, path: &str) -> bool {
+    let pages = Pages { index: site.index.iter().map(|name| name.to_lowercase()).collect(), app: site.meta.as_ref().is_some_and(|meta| meta.run.is_some()) };
+    site.closing().is_some_and(|closing| closing.covers_file(path, &pages))
+}
+
+/// The modes that the versions of the site ask for at the address of the statements, at any of its hosts.
+fn modes_of_statements(shared: &Shared) -> Vec<Mode> {
+    if shared.is_alone() {
+        return Vec::new();
+    }
+    let of = |shared: &Shared| closing(shared, None).into_iter().filter(Closing::covers_statements).map(|closing| closing.mode).collect::<Vec<_>>();
+    let mut modes = of(shared);
+    modes.extend(shared.beside().iter().flat_map(|other| of(other)));
+    modes
+}
+
+/// Whether the versions of the site let a visitor send a statement who has signed in at this host, or has not (`signed_in`).
+pub(crate) fn may_send_statements(shared: &Shared, signed_in: bool) -> bool {
+    let modes = modes_of_statements(shared);
+    modes.is_empty() || (signed_in && shared.visitor.site().is_some_and(|site| modes.iter().all(|mode| *mode == site.settings().mode)))
+}
+
+fn stands(shared: &Shared, version: Option<&crate::site::Site>, request: &http::Request) -> Stands {
     let Ok(own) = shared.visitor.in_front() else { return Stands::Closed };
-    let others = shared.beside();
-    if own.is_none() && others.is_empty() {
+    // The version may be one that the site no longer has, so its own word is asked for as well.
+    let alone = shared.is_alone() && version.is_none_or(|version| version.closing().is_none());
+    let (others, mut rules) = if alone { (Vec::new(), Vec::new()) } else { (shared.beside(), closing(shared, version)) };
+    rules.extend(others.iter().flat_map(|other| closing(other, None)));
+    if own.is_none() && others.is_empty() && rules.is_empty() {
         return Stands::Open;
     }
     let (files, pages) = files_of(shared, request);
+    // The modes that the versions ask for here. A visitor who signed in with another one is not the one they mean.
+    let asked: Vec<Mode> = rules.iter().filter(|closing| closing.covers(request, &files, &pages)).map(|closing| closing.mode).collect();
+    let fits = |site: &Site| asked.iter().all(|mode| *mode == site.settings().mode);
     // What the proxy answers under this folder it has answered before it asks here. Nothing of the site and no app is there.
     let ours = request.path == "/_azl" || request.path.starts_with("/_azl/");
     if let Some(site) = own {
         if ours {
             return Stands::Ours;
         }
-        if Visitor::needs_sign_in(&site, request, &files, &pages) {
+        let closed = Visitor::needs_sign_in(&site, request, &files, &pages);
+        if (closed || !asked.is_empty()) && fits(&site) {
             return Stands::SignIn(site);
         }
+        if let (true, Some(mode)) = (closed, asked.first()) {
+            return Stands::NoSignIn(*mode);
+        }
+    }
+    if ours && !rules.is_empty() {
+        return Stands::Ours;
     }
     // `www.example.org` beside `example.org`: the same pages, and settings for each host. What closes a page at one of them closes it at all
     // of them, or whoever closed the one would show it at the other.
@@ -346,26 +399,26 @@ fn stands(shared: &Shared, request: &http::Request) -> Stands {
         if ours {
             return Stands::Ours;
         }
-        if Visitor::needs_sign_in(&site, request, &files, &pages) {
+        if (!asked.is_empty() || Visitor::needs_sign_in(&site, request, &files, &pages)) && fits(&site) {
             return Stands::SignInThere(site);
         }
     }
-    Stands::Open
+    asked.first().map_or(Stands::Open, |mode| Stands::NoSignIn(*mode))
 }
 
 /// Whether the folder of the proxy is closed at this site, because it has a sign-in or its settings cannot be read.
 pub(crate) fn is_behind_sign_in(shared: &Shared, request: &http::Request) -> bool {
-    request.path.starts_with("/_azl/") && matches!(stands(shared, request), Stands::Ours | Stands::Closed)
+    request.path.starts_with("/_azl/") && matches!(stands(shared, None, request), Stands::Ours | Stands::Closed)
 }
 
 /// Whether everybody may see what is at `path` (as it was sent, without the query), by the same judgement as [`guard`]. The memory of the pages
 /// ([`crate::kept`]) asks it for each request that it answers, because it answers before [`guard`] is asked, and before it has a page made.
 pub(crate) fn is_for_everybody(shared: &Shared, path: &str) -> bool {
-    // Nothing to judge: no settings here, and no other host that could have some.
+    // Nothing to judge: no settings here, no other host that could have some, and no version that closes paths.
     if shared.visitor.is_open() && shared.is_alone() {
         return true;
     }
-    http::parse(format!("GET {path} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|request| matches!(stands(shared, &request), Stands::Open))
+    http::parse(format!("GET {path} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|request| matches!(stands(shared, None, &request), Stands::Open))
 }
 
 /// Whether a request may be answered from the site. The two places that answer with content ask this themselves, with the request that they
@@ -373,14 +426,23 @@ pub(crate) fn is_for_everybody(shared: &Shared, path: &str) -> bool {
 /// could see another path or another site, and a request that nobody could read reaches neither. The third place is the memory of the pages, which
 /// holds only what everybody may see ([`is_for_everybody`]).
 pub(crate) fn guard(shared: &Shared, request: &http::Request, method: &str, extras: &http::Extras, now: u64) -> Guard {
+    guard_for(shared, None, request, method, extras, now)
+}
+
+/// [`guard`] for a request whose version is chosen already.
+pub(crate) fn guard_for(shared: &Shared, version: Option<&crate::site::Site>, request: &http::Request, method: &str, extras: &http::Extras, now: u64) -> Guard {
     let visitor = &shared.visitor;
     let refused = |mut response: Response| {
         response.send_body = method != "HEAD";
         Guard::Refused(Box::new(response))
     };
     let query = || request.query.as_deref().map(|query| format!("?{query}")).unwrap_or_default();
-    let site = match stands(shared, request) {
+    let site = match stands(shared, version, request) {
         Stands::Closed => return refused(closed(now)),
+        Stands::NoSignIn(mode) => {
+            visitor.note(format!("access: the version has paths that are only for who has signed in with the mode {}, and the site has no sign-in of it, so nobody gets them: azproxy access set", mode.word()));
+            return refused(closed(now));
+        }
         Stands::Open => return Guard::Open,
         Stands::Ours => return refused(error(404, "not-found", now)),
         // A session belongs to its host, so the visitor signs in there.
@@ -482,7 +544,7 @@ fn script(text: &str, now: u64) -> Response {
 
 /// The answer of a site whose settings cannot be read.
 fn closed(now: u64) -> Response {
-    let mut response = http::plain(503, "this site is closed for the moment", now);
+    let mut response = http::plain(503, super::stranger::CLOSED, now);
     response.headers.push(("Retry-After", http::RETRY_SECONDS.to_string()));
     response
 }

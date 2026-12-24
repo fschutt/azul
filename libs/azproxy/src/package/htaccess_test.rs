@@ -91,7 +91,7 @@ fn a_start_file_keeps_its_place_and_its_reach() {
 
 #[test]
 fn what_is_not_understood_is_refused_with_its_line() {
-    let text = "RewriteCond %{HTTP_HOST} ^www\\.(.*)$ [NC]\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]\nRewriteRule ^(.*)$ index.php [L]\nAuthType Basic\nAddHandler application/x-httpd-php .html\nHeader set X-Powered-By \"me\"\nRewriteRule ^p/([0-9]+)$ page.php?id=$1 [L]\nRewriteCond %{REQUEST_FILENAME} !-f\n";
+    let text = "RewriteCond %{HTTP_HOST} ^www\\.(.*)$ [NC]\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]\nRewriteRule ^(.*)$ index.php [L]\nRequire expr true\nAddHandler application/x-httpd-php .html\nHeader set X-Powered-By \"me\"\nRewriteRule ^p/([0-9]+)$ page.php?id=$1 [L]\nRewriteCond %{REQUEST_FILENAME} !-f\n";
     let mut rules = Rules::default();
     rules.read(".htaccess", "/", text);
     let places: Vec<&str> = rules.refused.iter().map(|note| note.place.as_str()).collect();
@@ -102,13 +102,13 @@ fn what_is_not_understood_is_refused_with_its_line() {
 #[test]
 fn a_refused_line_shows_its_directive_and_never_its_values() {
     let value = ["Zq", "8v", "Lm", "3x"].concat();
-    let text = format!("SetEnv DB_PASS {value}\nphp_value mysql.default_password {value}\nphp_value mysqli.default_pw {value}\nAuthUserFile /srv/{value}\n");
+    let text = format!("SetEnv DB_PASS {value}\nphp_value mysql.default_password {value}\nphp_value mysqli.default_pw {value}\nRequire expr {value}\nAuthUserFile /srv/{value}\n");
     let mut rules = Rules::default();
     rules.read(".htaccess", "/", &text);
     let places: Vec<&str> = rules.refused.iter().map(|note| note.place.as_str()).collect();
     assert_eq!(places, [".htaccess:1", ".htaccess:2", ".htaccess:3", ".htaccess:4"]);
     assert!(rules.ini.is_empty(), "{:?}", rules.ini);
-    for note in &rules.refused {
+    for note in rules.refused.iter().chain(&rules.sign_ins) {
         assert!(!note.text.contains(&value), "{}", note.place);
     }
     assert!(secret_setting("MySQL.Default_Password") && secret_setting("stripe_key") && !secret_setting("upload_max_filesize") && !secret_setting("short_open_tag"));
@@ -196,8 +196,7 @@ fn files_by_name_by_regular_expression_and_with_endings_of_archives() {
 #[test]
 fn what_would_be_lost_is_refused() {
     for text in [
-        "AuthType Basic\nAuthName x\nAuthUserFile /srv/x\nRequire valid-user",
-        "Require user anna",
+        "Require expr %{TIME_HOUR} -ge 9",
         "Require not ip 1.2.3.4",
         "AddType application/x-httpd-php .html",
         "RewriteEngine On\nRewriteCond %{QUERY_STRING} evil\nRewriteRule .* - [F]",

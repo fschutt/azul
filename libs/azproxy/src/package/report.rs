@@ -124,6 +124,21 @@ pub fn text(outcome: &Outcome) -> String {
     }
     old_php(&mut out, outcome);
     let rules = &outcome.rules;
+    for line in &outcome.loud {
+        let _ = writeln!(out, "\nOPEN: {line}.");
+    }
+    if let Some(first) = rules.passwords.first().filter(|_| !rules.require.is_empty()) {
+        let _ = writeln!(
+            out,
+            "\nSign-in: {} asked for a password on the old server ({}). Only who has signed in gets it now, with a passkey (access in .azproxy/azproxy.json; another mode of azproxy access may stand there). The accounts of the old server do not come along. After the deploy: azproxy access invite --site HOST --network NAME",
+            rules.require.join(", "),
+            first.place
+        );
+        // Closed is the safe side, and the owner has to know it.
+        for note in &rules.any_way_in {
+            let _ = writeln!(out, "  {}: {} let some visitors in without the password. Everybody signs in there now.", note.place, note.text);
+        }
+    }
     let translated = rules.fronts.len() + rules.pages.len() + rules.redirects.len() + rules.cache.len() + rules.headers.len() + rules.deny.len() + rules.ini.len();
     if translated + rules.dropped.len() + rules.refused.len() > 0 {
         let _ = writeln!(out, "\n.htaccess: {translated} rules translated, {} dropped, {} not translated.", rules.dropped.len(), rules.refused.len());

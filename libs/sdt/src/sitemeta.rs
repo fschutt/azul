@@ -6,6 +6,7 @@
 //! below it, and `sdt.sig` signs the whole text. [`Mode::Author`] refuses those three tables, [`Mode::Built`] needs them.
 
 use crate::{
+    access::{self, Access, ACCESS_KEYS},
     app::{self, Declared},
     error::{Result, SdtError},
     json::Json,
@@ -241,6 +242,8 @@ pub struct SiteMeta {
     pub min_azproxy: Option<String>,
     pub site: Site,
     pub package: Package,
+    /// The paths that only a visitor who has signed in gets; `None`: everybody sees the site.
+    pub access: Option<Access>,
     pub routes: Routes,
     pub redirects: Vec<Redirect>,
     pub rewrites: Vec<Rewrite>,
@@ -269,11 +272,12 @@ pub struct Options {
     pub program_version: String,
 }
 
-static ROOT_KEYS: [(&str, &str); 20] = [
+static ROOT_KEYS: [(&str, &str); 21] = [
     ("format", "format = 2"),
     ("min_azproxy", "min_azproxy = \"0.2.0\""),
     ("site", "[site]"),
     ("package", "[package]"),
+    ("access", "[access]"),
     ("routes", "[routes]"),
     ("redirect", "[[redirect]]"),
     ("rewrite", "[[rewrite]]"),
@@ -909,6 +913,7 @@ pub(crate) fn from_table(table: &Table, marker_line: u32, options: &Options) -> 
     };
     let site = parse_site(&root)?;
     let package = parse_package(&root, options.mode)?;
+    let access = root.table_opt("access", &ACCESS_KEYS)?.map(|rd| access::parse(&rd)).transpose()?;
     let routes = parse_routes(&root)?;
     let redirects = parse_redirects(&root)?;
     let rewrites = parse_rewrites(&root)?;
@@ -948,7 +953,7 @@ pub(crate) fn from_table(table: &Table, marker_line: u32, options: &Options) -> 
         (Mode::Author, _) => None,
     };
     let web = web::parse(&root)?;
-    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, web, generated };
+    let meta = SiteMeta { min_azproxy, site, package, access, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, web, generated };
     check_kind(&meta, &root)?;
     web::check(&meta, &root)?;
     Ok(meta)

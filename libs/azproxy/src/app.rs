@@ -1185,7 +1185,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     claim.shared.touch(now);
     let started = Instant::now();
     // Who may see it is asked here, where the request is passed on, about the very request that the app gets.
-    let private = match crate::visitor::front::guard(&claim.shared, &claim.probe, &claim.request.method, &claim.extras, now) {
+    let private = match crate::visitor::front::guard_for(&claim.shared, Some(&*claim.site), &claim.probe, &claim.request.method, &claim.extras, now) {
         crate::visitor::front::Guard::Open => false,
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(mut response) => {

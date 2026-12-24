@@ -15,7 +15,10 @@ use azlin_sdt::{
     sitemeta_web::is_framework,
 };
 
-use crate::http::{decode_path, encode_path};
+use crate::{
+    http::{decode_path, encode_path},
+    visitor::Closing,
+};
 
 /// The headers of an app that needs a page isolated from other origins (`requires = ["cross-origin-isolation"]`), which a
 /// browser needs for shared memory between threads.
@@ -139,6 +142,8 @@ pub struct Rules {
     always: Vec<(String, String)>,
     /// The page of a denied path, without its leading `/`.
     pub error_403: Option<String>,
+    /// The paths that need a sign-in.
+    pub closing: Option<Closing>,
 }
 
 /// What a cache rule of the site says of the files it hits.
@@ -247,6 +252,7 @@ impl Rules {
             hashed: Some(meta.optimize.hashed_names.clone()),
             always,
             error_403: meta.routes.error_403.as_deref().map(page),
+            closing: meta.access.as_ref().map(Closing::of),
         }
     }
 

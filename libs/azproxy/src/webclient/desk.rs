@@ -144,7 +144,7 @@ fn named_version(shared: &Shared, request: &Request, version: &str, now: u64) ->
     let Route::File { file, status: 200 } = site.route(&request.path, None) else { return None };
     let at = site.address(file);
     let live = shared.get();
-    let closed = |path: &str| live.as_ref().is_some_and(|live| matches!(live.route(path, None), Route::Denied(_)));
+    let closed = |path: &str| live.as_ref().is_some_and(|live| matches!(live.route(path, None), Route::Denied(_))) || crate::visitor::front::closed_in(&site, path);
     // The gate judged the address, by the versions that are live. An older one may lead from there to a file that is closed today.
     let given = site.gives(&request.path, file) && !closed(&request.path) && !closed(&at) && crate::visitor::front::is_for_everybody(shared, &at);
     given.then_some(site)

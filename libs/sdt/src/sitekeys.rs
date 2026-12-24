@@ -231,6 +231,11 @@ static STATIC: [Key; 2] = [
     key("from", "tree (the files of the version), folder:NAME (the files of that folder; what is not there goes to the app) or mount:NAME (a folder that keeps its files). Default: tree.", Shape::Text("folder:public")),
 ];
 
+static ACCESS: [Key; 2] = [
+    key("mode", "How a visitor signs in, a word of azproxy access set. Who may, its settings say.", Shape::Word(&crate::access::SIGN_IN_WORDS)).needed(),
+    key("require", "The paths that only a visitor who has signed in gets. Default: /*, the whole site.", Shape::Texts("/members/*")),
+];
+
 static ROUTES: [Key; 8] = [
     key("index", "The file that answers for a folder. Default: index.html.", Shape::Texts("index.html")),
     key("not_found", "The page for a path that is not there. Default: /404.html.", Shape::Text("/404.html")),
@@ -357,7 +362,7 @@ static CLIENT: [Key; 3] = [
 ];
 
 /// The keys at the top of the file, in the order the writer prints them.
-pub static ROOT: [Key; 25] = [
+pub static ROOT: [Key; 26] = [
     key("$schema", "The address or the path of the schema, for the help of an editor.", Shape::Text("azproxy.schema.json")),
     key("format", "The number of the format: 3.", Shape::Int(3, 3, 3)).needed(),
     key("min_azproxy", "The oldest azproxy that may serve the site. azproxy package raises it when the file uses a newer key.", Shape::Text("0.3.0")),
@@ -370,6 +375,7 @@ pub static ROOT: [Key; 25] = [
     key("line", "What a page in the browser may open through the server. Everything else is closed.", Shape::Table(&LINE)).web(),
     key("idle_controls", "Written when a desktop app is packed: how many controls do nothing in the browser yet.", Shape::Int(0, 1_000_000, 12)).web(),
     key("run", "How the app runner starts the app.", Shape::Table(&RUN)),
+    key("access", "Who may see which paths. Nobody gets them while the site has no sign-in of this mode.", Shape::Table(&ACCESS)),
     key("routes", "Special pages, closed paths and the paths the proxy answers itself.", Shape::Table(&ROUTES)),
     key("redirects", "Addresses that send a visitor to another one.", Shape::Rows(&REDIRECT)).was("redirect"),
     key("rewrites", "Paths that another path answers for.", Shape::Rows(&REWRITE)).was("rewrite"),

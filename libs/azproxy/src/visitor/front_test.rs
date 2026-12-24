@@ -961,6 +961,122 @@ fn a_site_that_is_closed_as_a_whole_is_closed_for_statements_too() {
     assert!(Bed::new(1, &team).nodes[0].shared.visitor.claims(None, None, NOW).is_ok());
 }
 
+// ---- what a version closes itself
+
+/// `access` of `azproxy.json` with this mode for `/members/*`.
+fn closes(mode: &str) -> String {
+    format!("\n[[rewrite]]\nfrom = \"/open\"\nto = \"/members/index.html\"\n\n[access]\nmode = \"{mode}\"\nrequire = [\"/members/*\"]\n")
+}
+
+/// Settings of `users` that close another folder than the version does.
+fn other_folder() -> Value {
+    let mut settings = users();
+    settings["require"] = json!(["/other/*"]);
+    settings
+}
+
+/// The status of a page as a browser asks for it, and whether the text of the closed site came with it.
+fn seen(browser: &mut Browser<'_>, path: &str) -> (u16, bool) {
+    let reply = browser.open(path);
+    assert!(reply.status == 200 || !reply.body.contains("<h1>members</h1>"), "{path}: {reply:?}");
+    (reply.status, reply.body.contains(crate::visitor::stranger::CLOSED))
+}
+
+#[test]
+fn a_version_that_closes_a_folder_is_closed_whatever_the_settings_say() {
+    let anonymous = json!({"mode": "anonymous"});
+    for (settings, mode, status) in [
+        // No sign-in, or one of another kind: nobody gets it.
+        (&anonymous, "passkeys", 503),
+        (&other_folder(), "passkeys", 503),
+        // The sign-in that it asks for, with a rule of its own that forgets the folder.
+        (&other_folder(), "users", 303),
+        (&json!({"mode": "passkeys", "require": "nothing"}), "passkeys", 303),
+    ] {
+        let bed = Bed::with(1, settings, "static", &closes(mode));
+        for path in ["/members/", "/members/index.html", "/MEMBERS/", "/%6dembers/", "//members/", "/members/nothing-there", "/open"] {
+            assert_eq!(seen(&mut bed.browser(), path), (status, status == 503), "{mode} {path} {settings}");
+        }
+        for path in ["/", "/style.css"] {
+            assert_eq!(seen(&mut bed.browser(), path).0, 200, "{mode} {path} {settings}");
+        }
+    }
+    // Before anybody made settings.
+    let mut bed = Bed::with(1, &anonymous, "static", &closes("passkeys"));
+    std::fs::remove_file(crate::visitor::access::file(&bed.nodes[0].store)).unwrap();
+    let _ = std::fs::remove_file(bed.nodes[0].store.access_state_file());
+    let node = bed.start(Store::new(bed.nodes[0].store.proxy_root()));
+    assert!(node.shared.visitor.site().is_none() && !node.shared.visitor.is_broken());
+    bed.nodes[0] = node;
+    assert_eq!((seen(&mut bed.browser(), "/members/"), seen(&mut bed.browser(), "/")), ((503, true), (200, false)));
+}
+
+#[test]
+fn who_signed_in_the_way_the_version_asks_for_gets_the_folder_and_nobody_else_does() {
+    let bed = Bed::with(1, &other_folder(), "static", &closes("users"));
+    let mut anna = bed.browser();
+    anna.sign_in("anna", "test12345");
+    let page = anna.open("/members/");
+    assert!(page.status == 200 && page.header("Cache-Control").unwrap().contains("private"), "{page:?}");
+    assert_eq!(bed.browser().send("GET", "/members/", &[], None).status, 401);
+    // A session of another kind is not the one that the version means.
+    let bed = Bed::with(1, &other_folder(), "static", &closes("passkeys"));
+    let mut anna = bed.browser();
+    assert_eq!(anna.sign_in("anna", "test12345").status, 200);
+    assert_eq!(seen(&mut anna, "/members/"), (503, true));
+}
+
+#[test]
+fn an_app_is_not_asked_for_a_folder_that_its_version_closes() {
+    let bed = Bed::app_with(&json!({"mode": "anonymous"}), "\n[access]\nmode = \"passkeys\"\nrequire = [\"/members/*\", \"/report.php\"]\n");
+    for path in ["/members/", "/members/x?a=1", "/report.php", "/report.php/x", "/index.php/members/x"] {
+        assert_eq!(seen(&mut bed.browser(), path), (503, true), "{path}");
+    }
+    assert!(bed.app.lock().unwrap().is_empty(), "{:?}", bed.app.lock().unwrap());
+    assert_eq!(seen(&mut bed.browser(), "/other").0, 200);
+}
+
+/// While two versions share the visitors, what one of them closes is closed; a preview closes nothing of the live site.
+#[test]
+fn a_version_beside_the_live_one_closes_its_paths_and_a_preview_does_not() {
+    let anonymous = json!({"mode": "anonymous"});
+    let (bed, closed) = (Bed::new(1, &anonymous), Bed::with(1, &anonymous, "static", &closes("passkeys")));
+    let (open, closed) = (bed.nodes[0].shared.get().unwrap(), closed.nodes[0].shared.get().unwrap());
+    assert!(closed_in(&closed, "/members/index.html") && !closed_in(&closed, "/style.css") && !closed_in(&open, "/members/index.html"));
+    let picture = crate::rollout::Picture { host: HOST.to_string(), ..crate::rollout::Picture::default() };
+    for (new, old) in [(&open, &closed), (&closed, &open)] {
+        let split = Some(crate::rollout::Split { new: Arc::clone(new), old: Arc::clone(old), percent: 100 });
+        bed.nodes[0].shared.set_picture(crate::rollout::Picture { split, ..picture.clone() });
+        assert_eq!((seen(&mut bed.browser(), "/members/").0, seen(&mut bed.browser(), "/style.css").0), (503, 200));
+    }
+    let preview = crate::rollout::Preview { token: [7; crate::plan::HASH_BYTES], until: NOW + 600, site: Arc::clone(&closed), of_key: false };
+    bed.nodes[0].shared.set_picture(crate::rollout::Picture { previews: vec![preview], ..picture });
+    assert_eq!(seen(&mut bed.browser(), "/members/").0, 200);
+}
+
+#[test]
+fn what_a_version_closes_is_closed_at_the_other_host_too() {
+    let anonymous = json!({"mode": "anonymous"});
+    let page = |bed: &Bed, path: &str| talk_as(bed.nodes[0].addr, VISITOR, format!("GET {path} HTTP/1.1\r\nHost: {WWW}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n").as_bytes());
+    for (settings, status) in [(&anonymous, "HTTP/1.1 503"), (&other_folder(), "HTTP/1.1 303")] {
+        let (main, www) = (Bed::with(1, settings, "static", &closes("users")), Bed::new(1, &anonymous));
+        both_hosts(&main, &www);
+        let answer = page(&www, "/members/");
+        assert!(answer.starts_with(status) && !answer.contains("<h1>members</h1>"), "{answer}");
+        assert!(page(&www, "/style.css").starts_with("HTTP/1.1 200"));
+    }
+}
+
+#[test]
+fn a_version_that_closes_the_statements_takes_them_from_who_has_signed_in_only() {
+    let version = |mode: &str, require: &str| format!("\n[access]\nmode = \"{mode}\"\nrequire = [\"{require}\"]\n");
+    for (mode, require, stranger, member) in [("users", "/members/*", true, true), ("users", "/*", false, true), ("users", "/_azl/*", false, true), ("passkeys", "/*", false, false)] {
+        let bed = Bed::with(1, &other_folder(), "static", &version(mode, require));
+        let shared = &bed.nodes[0].shared;
+        assert_eq!((may_send_statements(shared, false), may_send_statements(shared, true)), (stranger, member), "{mode} {require}");
+    }
+}
+
 #[test]
 fn a_script_behind_the_gate_is_reached_with_nothing_behind_its_name() {
     let mut settings = users();

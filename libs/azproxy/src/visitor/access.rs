@@ -33,6 +33,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::{
+    access::{MAX_PATTERN, MAX_REQUIRE, WHOLE_SITE},
     pattern::Pattern,
     text::{hex, unhex, unhex_vec},
 };
@@ -51,6 +52,8 @@ use crate::{
     store::Store,
 };
 
+pub use azlin_sdt::access::{Mode, MODES};
+
 /// The first line of the file.
 pub const HEADER: &str = "azproxy-access 1";
 /// The domain of the signature: a signature of an access file is no signature of a record or a list.
@@ -67,8 +70,6 @@ pub const MAX_SESSION_HOURS: u64 = 90 * 24;
 pub const DEFAULT_SESSION_HOURS: u64 = 7 * 24;
 /// The most people in the list of the mode team.
 pub const MAX_TEAM: usize = 500;
-/// The most path patterns that need a sign-in.
-pub const MAX_REQUIRE: usize = 64;
 /// The most servers of a site (a network has at most as many).
 pub const MAX_SERVERS: usize = 64;
 /// The most claims that a token carries.
@@ -76,39 +77,6 @@ pub const MAX_CLAIMS: usize = 16;
 
 fn malformed(text: impl Into<String>) -> Refusal {
     Refusal::new("access-malformed", text)
-}
-
-/// How a visitor of the site signs in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
-    /// Every visitor who has the address sees the page.
-    #[default]
-    Anonymous,
-    /// The identity provider that the owner runs (OpenID Connect).
-    Idp,
-    /// Passkeys at the site.
-    Passkeys,
-    /// The people of the list, by the identity provider when there is one and by a passkey else.
-    Team,
-    /// A native app holds a key and signs.
-    Keys,
-    /// The user table of the site's own database.
-    Users,
-}
-
-/// Every mode with its word, in the order of the documentation.
-pub static MODES: [(Mode, &str); 6] = [(Mode::Anonymous, "anonymous"), (Mode::Idp, "idp"), (Mode::Passkeys, "passkeys"), (Mode::Team, "team"), (Mode::Keys, "keys"), (Mode::Users, "users")];
-
-impl Mode {
-    #[must_use]
-    pub fn word(self) -> &'static str {
-        MODES.iter().find(|(mode, _)| *mode == self).map_or("anonymous", |(_, word)| word)
-    }
-
-    #[must_use]
-    pub fn from_word(word: &str) -> Option<Mode> {
-        MODES.iter().find(|(_, known)| *known == word).map(|(mode, _)| *mode)
-    }
 }
 
 /// The user table of the mode users: names of a table and its columns, checked to be plain names.
@@ -195,13 +163,61 @@ impl Mail {
     }
 }
 
+/// Which paths only a visitor reaches who has signed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Require {
+    /// All of them. Settings that name no path mean this one: a mode was chosen to close something.
+    #[default]
+    Site,
+    /// The ones of these patterns (as in `[routes] deny`). The files of the page and its data are closed with it; a script of the build that holds
+    /// text of the page is not: name `/assets/*` as well then.
+    Paths(Vec<String>),
+    /// None: everybody sees the site, and its pages offer the sign-in (`azl.signIn()`). Only [`NOTHING`] says so.
+    Nothing,
+}
+
+/// The word of [`Require::Nothing`].
+pub const NOTHING: &str = "nothing";
+
+impl Require {
+    fn from_json(all: &Members<'_>) -> Result<Require, Refusal> {
+        match all.get("require") {
+            Some(Value::String(word)) if word == NOTHING => return Ok(Require::Nothing),
+            Some(Value::String(_)) => return Err(malformed(format!("require is a list of paths, or {NOTHING:?} when everybody may see the site and a sign-in is only offered"))),
+            Some(_) | None => {}
+        }
+        let paths = all.texts("require", MAX_REQUIRE, MAX_PATTERN)?;
+        for pattern in &paths {
+            Pattern::parse(pattern).map_err(malformed)?;
+        }
+        Ok(if paths.is_empty() || paths == [WHOLE_SITE] { Require::Site } else { Require::Paths(paths) })
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Require::Site => json!([WHOLE_SITE]),
+            Require::Paths(paths) => json!(paths),
+            Require::Nothing => json!(NOTHING),
+        }
+    }
+
+    /// The patterns of the paths.
+    #[must_use]
+    pub fn patterns(&self) -> Vec<String> {
+        match self {
+            Require::Site => vec![WHOLE_SITE.to_string()],
+            Require::Paths(paths) => paths.clone(),
+            Require::Nothing => Vec::new(),
+        }
+    }
+}
+
 /// What the owner chooses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub mode: Mode,
-    /// Path patterns (as in `[routes] deny`) that only a signed-in visitor reaches.
-    /// The files of the page and its data are closed with it; a script of the build that holds text of the page is not: name `/assets/*` as well then.
-    pub require: Vec<String>,
+    /// It counts when `mode` has a sign-in.
+    pub require: Require,
     pub session_hours: u64,
     /// What the sign-in page calls the site.
     pub title: String,
@@ -216,7 +232,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { mode: Mode::Anonymous, require: Vec::new(), session_hours: DEFAULT_SESSION_HOURS, title: String::new(), accent: None, users: None, idp: None, signup: Signup::Invite, team: Vec::new(), mail: None }
+        Settings { mode: Mode::Anonymous, require: Require::Site, session_hours: DEFAULT_SESSION_HOURS, title: String::new(), accent: None, users: None, idp: None, signup: Signup::Invite, team: Vec::new(), mail: None }
     }
 }
 
@@ -331,7 +347,8 @@ impl Settings {
     pub fn to_json(&self, secrets: bool) -> Value {
         json!({
             "mode": self.mode.word(),
-            "require": self.require,
+            // Without a sign-in no path needs one.
+            "require": if self.mode == Mode::Anonymous && self.require == Require::Site { json!([]) } else { self.require.to_json() },
             "session_hours": self.session_hours,
             "title": self.title,
             "accent": self.accent,
@@ -359,10 +376,7 @@ impl Settings {
         let all = Members::of("the access settings", value, &["mode", "require", "session_hours", "title", "accent", "users", "idp", "signup", "team", "mail"])?;
         let word = all.text("mode", 20)?.unwrap_or_else(|| "anonymous".to_string());
         let mode = Mode::from_word(&word).ok_or_else(|| malformed(format!("the mode {word:?} is none of {}", MODES.map(|(_, word)| word).join(", "))))?;
-        let require = all.texts("require", MAX_REQUIRE, 200)?;
-        for pattern in &require {
-            Pattern::parse(pattern).map_err(malformed)?;
-        }
+        let require = Require::from_json(&all)?;
         let accent = all.text("accent", 7)?;
         if accent.as_ref().is_some_and(|accent| accent.len() != 7 || !accent.starts_with('#') || !accent[1..].bytes().all(|b| b.is_ascii_hexdigit())) {
             return Err(malformed("accent is a colour of the form #1a2b3c"));

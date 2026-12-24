@@ -17,7 +17,7 @@ AzWorkspace copies the file, compares it with the hash in the request, checks th
 - Outgoing hosts: where the page loads from, sends to, runs scripts from and sends forms to. A page without a `Content-Security-Policy` for `/*` asks for any host, and so does a page with an app: the servers put these rules on files, not on what an app answers.
 - What runs or goes out on your servers for a page in the browser: each function in `server_functions` with its code, its visitors, its input and the hosts it reaches, and every target that `line` names.
 - What the page opens to others, and files that look like secrets.
-- What the page closes: `deny`, `preview_only` and `limits`. A later version that leaves one of them out asks again.
+- What the page closes: `access`, `deny`, `preview_only` and `limits`. A later version that leaves one of them out asks again.
 
 The compressed copies that browsers get are compared with their files. A page whose copy differs is refused.
 

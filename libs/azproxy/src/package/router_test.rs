@@ -489,7 +489,6 @@ fn a_guard_above_the_served_folder_is_kept_or_makes_no_package() {
     let site = [("composer.json", r#"{"require": {"slim/slim": "2.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", SAY), ("public/keys.txt", "SECRET"), ("public/a.txt", "TEXT")];
     let with = |more: &[(&'static str, &'static str)]| site.iter().copied().chain(more.iter().copied()).collect::<Vec<_>>();
     for (name, more, code, said) in [
-        ("above-password", vec![(".htaccess", "AuthType Basic\nAuthUserFile /home/shop/.htpasswd\nRequire valid-user\n")], "pkg-htaccess", vec![".htaccess:1: AuthType", ".htaccess:2: AuthUserFile", ".htaccess:3: Require"]),
         ("above-closed", vec![(".htaccess", "Order allow,deny\nDeny from all\n"), ("public/.htaccess", "Options -Indexes\n")], "pkg-closed", vec![".htaccess closes the whole site"]),
         ("above-closed-2", vec![(".htaccess", "Require all denied\n")], "pkg-closed", vec![".htaccess closes the whole site"]),
     ] {
@@ -499,6 +498,10 @@ fn a_guard_above_the_served_folder_is_kept_or_makes_no_package() {
         assert!(said.iter().all(|words| outcome.refusals.iter().any(|refusal| refusal.text.starts_with(words))), "{name}: {:?}", outcome.refusals);
         assert!(!outcome.build_dir.join("app").exists(), "{name}: nothing is built");
     }
+    // A password above it closes the whole site: only who has signed in at the proxy gets it.
+    let repo = fixture("above-password", &with(&[(".htaccess", "AuthType Basic\nAuthUserFile /home/shop/.htpasswd\nRequire valid-user\n")]));
+    let outcome = prepare(&request(repo.path())).unwrap();
+    assert_eq!((outcome.refusals.as_slice(), outcome.rules.require.as_slice()), (&[][..], &["/*".to_string()][..]));
     for (name, more, keys) in [
         ("above-none", vec![], 200),
         ("above-usual", vec![(".htaccess", "Order deny,allow\nDeny from all\n"), ("public/.htaccess", "Order allow,deny\nAllow from all\n")], 200),

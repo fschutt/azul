@@ -19,6 +19,7 @@
 use std::fmt;
 
 use crate::{
+    access::Access,
     app::Network,
     error::{Result, SdtError},
     sdtfile::SdtFile,
@@ -342,7 +343,7 @@ pub fn of<R: ReadAt + ?Sized>(file: &SdtFile, source: &R) -> Result<Asks> {
 #[must_use]
 pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
     // No field is left out with `..`: a new key of the file does not compile here until somebody has said whether it is an ask.
-    let SiteMeta { min_azproxy: _, site, package, routes, redirects, rewrites: _, headers, caches: _, limits, optimize: _, types: _, run, health: _, app_cache, relay, deploy: _, client, web, generated: _ } = meta;
+    let SiteMeta { min_azproxy: _, site, package, access, routes, redirects, rewrites: _, headers, caches: _, limits, optimize: _, types: _, run, health: _, app_cache, relay, deploy: _, client, web, generated: _ } = meta;
     let Routes { index: _, not_found: _, error_403: _, error_500: _, error_503: _, deny, preview_only, statics } = routes;
     let mut list: Vec<Ask> = site.hosts.iter().map(|host| Ask::new(Group::Host, &[host], None)).collect();
     if let Some(run) = run {
@@ -393,6 +394,9 @@ pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
         if name.eq_ignore_ascii_case("Access-Control-Allow-Origin") {
             list.push(Ask::new(Group::Exposed, &["read-by", value.trim()], None));
         }
+    }
+    if let Some(Access { mode, require }) = access {
+        list.extend(require.iter().map(|path| Ask::new(Group::Closed, &["sign-in", path, mode.word()], None)));
     }
     list.extend(deny.iter().map(|path| Ask::new(Group::Closed, &["deny", path], None)));
     list.extend(preview_only.iter().map(|path| Ask::new(Group::Closed, &["preview-only", path], None)));

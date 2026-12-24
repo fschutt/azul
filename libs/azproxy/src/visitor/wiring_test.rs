@@ -27,7 +27,7 @@ use crate::{
     commands,
     config::Config,
     control::{proxy_fingerprint, trust},
-    fixtures::{container, keyset, Keyset, HOST, SITE},
+    fixtures::{authored, container_with, keyset, Keyset, HOST, SITE},
     http,
     limits::Limits,
     proxylist::{self, Member, ProxyList},
@@ -63,8 +63,13 @@ impl Net {
     }
 
     fn deploy(&self, proxy: &Store, version: u64) {
+        self.deploy_with(proxy, version, "");
+    }
+
+    /// The same with `more` in its settings.
+    fn deploy_with(&self, proxy: &Store, version: u64, more: &str) {
         let site = proxy.ensure_site(HOST).unwrap();
-        let (bytes, _) = container(&self.site_keys, SITE, version, &[("index.html", b"<h1>front</h1>"), ("members/index.html", b"<h1>members</h1>")]);
+        let (bytes, _) = container_with(&self.site_keys, &authored(more), SITE, version, &[("index.html", b"<h1>front</h1>"), ("members/index.html", b"<h1>members</h1>")]);
         let path = self.dir.path().join(format!("push-{version}.sdt"));
         std::fs::write(&path, bytes).unwrap();
         crate::push::accept(&site, &Limits::default(), self.now(), &path, crate::push::Put::AsSet).unwrap();
@@ -462,6 +467,74 @@ pub(crate) mod owner_side {
         let (code, text, heard) = bed.go(&format!("access sign-out {at}"));
         assert_eq!((code, heard), (75, rows(&[("a", "done"), ("b", "not-reached")])), "{text}");
         assert_eq!([serial_on(&bed.ssh, "a"), serial_on(&bed.ssh, "b")], [before + 1, before]);
+    }
+
+    /// Gives the record of the server `name` the address where its proxy answers.
+    fn answers_at(home: &Home, name: &str, addr: SocketAddr) {
+        let mut record = home.record(name).unwrap();
+        record.port = addr.port();
+        home.save_record(&record).unwrap();
+    }
+
+    const RULE: &str = "\n[access]\nmode = \"passkeys\"\nrequire = [\"/members/*\"]\n";
+
+    #[test]
+    fn the_servers_say_what_a_visitor_without_a_sign_in_gets() {
+        let bed = Computer::new(&["a", "b"], &["a", "b"]);
+        let at = format!("access visitor --site {HOST} --network main");
+        // Nothing runs, so nothing is said of what a visitor gets.
+        ["a", "b"].iter().for_each(|name| answers_at(&bed.home, name, SocketAddr::from(([127, 0, 0, 1], 1))));
+        let (code, text, _) = bed.go(&at);
+        assert!(code == 75 && text.contains("what a visitor gets who has not signed in is not known") && !text.contains("gets at"), "{code}: {text}");
+        let open = json!({"mode": "passkeys", "require": ["/elsewhere/*"]});
+        change(&bed.ssh, &bed.home, &["a", "b"], &Change::Settings(open), Trust::Own).unwrap();
+        let mut running: Vec<Started> = bed.ssh.servers.iter().map(|(_, proxy)| bed.net.start(proxy, &mut Vec::new())).collect();
+        for ((name, _), started) in bed.ssh.servers.iter().zip(&running) {
+            answers_at(&bed.home, name, started.addr);
+        }
+        let (code, text, _) = bed.go(&at);
+        assert_eq!(code, 0, "{text}");
+        for name in ["a", "b"] {
+            assert!(text.contains(&format!("{name}: a visitor who has not signed in gets at /: what the site answers (200)\n")), "{text}");
+            assert!(text.contains(&format!("{name}: a visitor who has not signed in gets at /elsewhere/: the sign-in\n")), "{text}");
+        }
+        // The version closes a folder that the settings do not name, and one server still has the version before.
+        bed.net.deploy_with(&bed.ssh.servers[0].1, 2, RULE);
+        let _ = running[0].fleet.scan(&mut |_| {});
+        let (code, text, _) = bed.go(&at);
+        assert!(code == 0 && text.contains("a: a visitor who has not signed in gets at /members/: the sign-in") && !text.contains("b: a visitor who has not signed in gets at /members/"), "{text}");
+        running.into_iter().for_each(Started::stop);
+    }
+
+    fn rule(mode: access::Mode) -> azlin_sdt::access::Access {
+        azlin_sdt::access::Access { mode, require: vec!["/members/*".to_string()] }
+    }
+
+    fn sign_in_first(bed: &Computer, mode: access::Mode, now: u64) -> (Result<(), String>, String) {
+        let mut said = Vec::new();
+        let done = owner::sign_in_first(&*bed.ssh, &bed.home, "a", HOST, &names(&[HOST]), &rule(mode), now, &mut OsRng, &mut said).map_err(|failure| failure.code.to_string());
+        (done, String::from_utf8(said).unwrap())
+    }
+
+    #[test]
+    fn the_first_version_with_a_rule_brings_its_sign_in_along() {
+        let bed = Computer::new(&["a", "b"], &["a", "b"]);
+        // One that needs more than its name is the owner's to make.
+        assert_eq!(sign_in_first(&bed, access::Mode::Team, bed.net.now()).0, Err("access-missing".to_string()));
+        assert_eq!(serial_on(&bed.ssh, "a"), 0, "nothing was changed");
+        let (done, said) = sign_in_first(&bed, access::Mode::Passkeys, bed.net.now());
+        assert!(done.is_ok() && said.contains("Nobody has an account yet: azproxy access invite --site"), "{done:?} {said}");
+        for (name, proxy) in &bed.ssh.servers {
+            let held = access::held(&proxy.site(HOST).unwrap(), bed.net.now()).unwrap().unwrap().settings;
+            assert_eq!((held.mode, held.require.patterns()), (access::Mode::Passkeys, vec!["/members/*".to_string()]), "{name}");
+        }
+        // The next version finds it, and says nothing.
+        let serial = serial_on(&bed.ssh, "a");
+        bed.later();
+        assert_eq!(sign_in_first(&bed, access::Mode::Passkeys, bed.net.now()), (Ok(()), String::new()));
+        assert_eq!(serial_on(&bed.ssh, "a"), serial);
+        // Another mode than the site has would let nobody in.
+        assert_eq!(sign_in_first(&bed, access::Mode::Users, bed.net.now()).0, Err("access-other".to_string()));
     }
 
     fn names(list: &[&str]) -> Vec<String> {

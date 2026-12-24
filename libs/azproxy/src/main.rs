@@ -6,7 +6,7 @@
 
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
 };
 
 use azproxy::{
@@ -57,6 +57,7 @@ fn main() {
         allow_classical_kex: false,
         heard: azproxy::outcome::Heard::default(),
         patience: azproxy::shows::Patience::default(),
+        colour: io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
         cloudflare_api: None,
         #[cfg(feature = "install")]
         ssh: None,

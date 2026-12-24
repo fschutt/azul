@@ -126,6 +126,7 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `prerender` (`auto`, `listed` or `off`) and `prerender_max` (200): which pages a deploy renders before it goes live.
 - `server_functions`: PHP that a page in the browser calls and that runs on the server: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `hook`, `limits`. See [Server functions](#server-functions) below.
 - `line`: `tcp`, `udp` and `mail` that a page in the browser asks for. The keys are read, checked and shown for approval; the proxy opens none of them.
+- `access`: `mode` and `require`, the paths that only a signed-in visitor reaches, see [Who may visit](/pages/proxy/docs/access).
 - `routes`: `index` (default `["index.html"]`), `not_found`, `error_403`, `error_500`, `error_503`, `deny` (paths that answer 403), `preview_only`, `static`.
 - `redirects`: `from`, `to`, `status` (301, 302, 303, 307 or 308; 301 by default).
 - `rewrites`: `from`, `to`, `only_if_missing`.

@@ -125,6 +125,7 @@ pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address:
 pub(crate) fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
     let own = shared.visitor.claims(token, address, now).ok();
     let open = token.is_some() || shared.beside().iter().all(|other| other.visitor.claims(None, address, now).is_ok());
+    let open = open && crate::visitor::front::may_send_statements(shared, token.is_some());
     own.filter(|_| open).ok_or_else(|| (401, "AZ_TOKEN".to_string(), if token.is_some() { "the token has ended: ask for a new one" } else { "this site asks for a sign-in" }.to_string()))
 }
 

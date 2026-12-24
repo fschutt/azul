@@ -282,6 +282,7 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
         }
         (Group::Closed, "deny") => t_args("azworkspace-asks-closed-deny", &[("path", Arg::from(b))]),
         (Group::Closed, "preview-only") => t_args("azworkspace-asks-closed-preview", &[("path", Arg::from(b))]),
+        (Group::Closed, "sign-in") => t_args("azworkspace-asks-closed-sign-in", &[("path", Arg::from(b))]),
         (Group::Closed, "limit") => {
             let path = if c == ANY { b.to_string() } else { format!("{c} {b}") };
             t_args("azworkspace-asks-closed-limit", &[("path", Arg::from(path)), ("visitor", Arg::from(ask.word(3))), ("site", Arg::from(ask.word(4)))])

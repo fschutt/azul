@@ -97,6 +97,15 @@ pub struct Env {
     pub heard: outcome::Heard,
     /// How long a command looks whether visitors get what it did ([`shows::settle`]).
     pub patience: shows::Patience,
+    /// Whether what goes wrong is said in colour: only the command line says so, when its errors go to a terminal.
+    pub colour: bool,
+}
+
+impl Env {
+    /// `text` in red, where there is colour: a warning that nobody may miss.
+    pub(crate) fn red(&self, text: &str) -> String {
+        if self.colour { format!("\u{1b}[31m{text}\u{1b}[0m") } else { text.to_string() }
+    }
 }
 
 /// What `--token -` reads: at most the given number of bytes of the standard input of this program, or, in a program that calls [`run`]

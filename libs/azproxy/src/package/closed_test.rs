@@ -59,8 +59,6 @@ fn refused(said: Result<(), String>, start: &str, end: &str) {
     assert!(text.starts_with(&format!("pkg-closed {start}. azproxy does not take over this protection, so everybody could open it. ")) && text.ends_with(end), "{text}");
 }
 
-const REQUIRE: &str = "have visitors sign in with \"require\" of azproxy access set (https://azlin.io/pages/proxy/docs/access), then take the .htaccess out of the folder that you package";
-
 #[test]
 fn finished_pages_with_a_guard_make_no_package() {
     for (dir, text, said) in [
@@ -72,18 +70,25 @@ fn finished_pages_with_a_guard_make_no_package() {
         ("intern/", PLUGIN, "dist/intern/.htaccess closes /intern/"),
         ("", SHUT, "dist/.htaccess closes the whole site"),
     ] {
-        refused(of(&pages("[]"), &[("dist/index.html", "x"), (&format!("dist/{dir}.htaccess"), text)]), said, REQUIRE);
+        refused(of(&pages("[]"), &[("dist/index.html", "x"), (&format!("dist/{dir}.htaccess"), text)]), said, DOCS_URL);
     }
-    // An `.htaccess` that is not packaged guarded its folder as well; a folder that is not packaged needs no guard.
+    // What the text says to write closes it.
     let files = [("dist/index.html", "x"), ("dist/members/.htaccess", PASSWORD)];
-    refused(of(&pages(r#"[".htaccess"]"#), &files), "dist/members/.htaccess:1 asks for a password for /members/", REQUIRE);
+    let rule = r#""access": { "mode": "passkeys", "require": ["/members/*"] }"#;
+    assert!(of(&pages("[]"), &files).unwrap_err().contains(rule));
+    let with = |rule: &str| pages("[]").replacen('{', &format!("{{ {rule},"), 1);
+    assert_eq!(of(&with(rule), &files), Ok(()));
+    assert_eq!(of(&with(r#""access": { "mode": "team" }"#), &files), Ok(()), "no require: the whole site");
+    assert!(of(&with(r#""access": { "mode": "passkeys", "require": ["/other/*"] }"#), &files).is_err());
+    // An `.htaccess` that is not packaged guarded its folder as well; a folder that is not packaged needs no guard.
+    refused(of(&pages(r#"[".htaccess"]"#), &files), "dist/members/.htaccess:1 asks for a password for /members/", DOCS_URL);
     assert_eq!(of(&pages(r#"["/members/*"]"#), &files), Ok(()));
 }
 
 #[test]
 fn a_file_beside_the_site_file_guards_the_folder_below_it() {
-    refused(of(&pages("[]"), &[("dist/index.html", "x"), (".htaccess", PASSWORD)]), ".htaccess:1 asks for a password for the whole site", REQUIRE);
-    refused(of(&pages("[]"), &[("dist/index.html", "x"), (".htaccess", SHUT)]), ".htaccess closes the whole site", REQUIRE);
+    refused(of(&pages("[]"), &[("dist/index.html", "x"), (".htaccess", PASSWORD)]), ".htaccess:1 asks for a password for the whole site", DOCS_URL);
+    refused(of(&pages("[]"), &[("dist/index.html", "x"), (".htaccess", SHUT)]), ".htaccess closes the whole site", DOCS_URL);
     assert_eq!(of(&pages("[]"), &[("dist/index.html", "x"), (".htaccess", SHUT), ("dist/.htaccess", "Order allow,deny\nAllow from all\n")]), Ok(()), "the usual pair");
     refused(of(&app(PUBLIC, ""), &[("app/public/index.php", "<?php"), (".htaccess", PASSWORD)]), ".htaccess:1 asks for a password for the whole site", DOCS_URL);
 }
@@ -146,5 +151,5 @@ fn a_build_of_the_packager_and_a_file_that_nobody_wrote() {
     let guarded = ("dist/members/.htaccess", PASSWORD);
     assert_eq!(of(&pages("[]"), &[("dist/index.html", "x"), guarded, (BUILD_MARKER, "")]), Ok(()), "its rules are the ones of these files");
     let large = "#".repeat(usize::try_from(MOST_BYTES).unwrap() + 1);
-    refused(of(&pages("[]"), &[("dist/index.html", "x"), ("dist/.htaccess", &large)]), "dist/.htaccess cannot be read or is too large, and it may close the whole site", REQUIRE);
+    refused(of(&pages("[]"), &[("dist/index.html", "x"), ("dist/.htaccess", &large)]), "dist/.htaccess cannot be read or is too large, and it may close the whole site", DOCS_URL);
 }

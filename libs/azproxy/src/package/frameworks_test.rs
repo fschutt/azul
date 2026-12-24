@@ -350,8 +350,9 @@ fn the_owners_password_on_the_admin_pages_is_not_dropped() {
         let (path, page) = (format!("{admin}/.htaccess"), format!("{admin}/index.php"));
         let mut files = base.to_vec();
         files.extend([(path.as_str(), htaccess), (page.as_str(), "<?php\n")]);
-        let refused = refusals_of("pkg-admin-password", &files, false);
-        assert!(!refused.is_empty() && refused.iter().all(|refusal| refusal.code == "pkg-htaccess" && refusal.text.contains(admin)), "{refused:?}");
+        let repo = fixture("pkg-admin-password", &files);
+        let outcome = prepare(&Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false }).unwrap();
+        assert_eq!((outcome.refusals.as_slice(), outcome.rules.require.as_slice()), (&[][..], &[format!("/{admin}/*")][..]), "{admin}");
     }
 }
 

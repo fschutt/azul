@@ -1,5 +1,5 @@
 //! `azproxy access ...`: who may visit a site. On the owner's computer with `--proxy NAME` or `--network NAME`, which reads and writes over
-//! ssh ([`super::owner`]), and on the server itself with `--root DIR`. `raw` and `check` are for the owner's computer to call on the server.
+//! ssh ([`super::owner`]), and on the server itself with `--root DIR`. `raw`, `check` and `visitor` are for the owner's computer to call on the server.
 
 use std::{io::Write, path::Path};
 
@@ -93,6 +93,18 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             // The owner's computer reads what was found from the lines: the status says that all of it was looked at.
             return Ok(if parsed.has("quiet") { exit::OK } else { found_end(&found).code() });
         }
+        "visitor" if here.is_none() => {
+            let home = home_of(env)?;
+            return Ok(strangers(&home, env, &access_servers(parsed, &home)?, site, out, err)?.code());
+        }
+        "visitor" => {
+            let store = here.ok_or_else(|| Failure::usage("access visitor: --root DIR is needed"))?;
+            let at = parsed.value("at").and_then(|at| at.parse().ok()).ok_or_else(|| Failure::usage("access visitor: --at ADDRESS:PORT is where the proxy of this server answers"))?;
+            for asked in super::stranger::ask(&store, site, at, env.now)? {
+                say(out, &format!("{}\n", asked.line()))?;
+            }
+            return Ok(exit::OK);
+        }
         "set" => {
             let most = access::MAX_BYTES;
             let raw = match (parsed.value("file"), &env.stdin) {
@@ -105,7 +117,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         }
         "rotate" => Some(owner::Change::Rotate),
         "sign-out" => Some(owner::Change::SignOutAll),
-        other => return Err(Failure::usage(format!("access: there is no {other:?}: show, set, invite, rotate, sign-out or check"))),
+        other => return Err(Failure::usage(format!("access: there is no {other:?}: show, set, visitor, invite, rotate, sign-out or check"))),
     };
     let home = home_of(env)?;
     let trust = match (parsed.has("adopt"), parsed.has("replace")) {
@@ -223,7 +235,48 @@ fn access_change(home: &Home, env: &Env, names: &[String], site: &str, change: &
         // drop: a reader that went away ends no command that is under way
         let _ = writeln!(err, "azproxy: {} server{} had the settings before and gets no new ones: {first}change the client secret of the identity provider and the password of the mail server", report.left.len(), if report.left.len() == 1 { "" } else { "s" });
     }
-    Ok(report.answers.end().code())
+    // Who may sign in is what the owner wrote. What everybody else gets, only the servers know.
+    let seen = match change {
+        owner::Change::Settings(_) => {
+            let took: Vec<String> = report.answers.split().done.iter().map(|(name, _)| (*name).to_string()).collect();
+            strangers(home, env, &took, site, out, err)?
+        }
+        owner::Change::Rotate | owner::Change::SignOutAll => End::Done,
+    };
+    Ok(report.answers.end().and(seen).code())
+}
+
+/// Says of each server what a visitor gets who has not signed in. A path that asks for a sign-in and is open is not done, and it is said in red.
+#[cfg(feature = "install")]
+fn strangers(home: &Home, env: &Env, names: &[String], site: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<End, Failure> {
+    let answers = owner::strangers_on(&CliSsh::of(env), home, names, site)?;
+    let mut end = answers.end();
+    for (name, answer) in answers.rows() {
+        match answer {
+            Answer::Done(asked) | Answer::Partly { did: asked, .. } => {
+                for one in asked {
+                    if one.is_open() {
+                        end = end.and(End::NotDone);
+                        // drop: a reader that went away ends no command that is under way, and the status says it too
+                        let _ = writeln!(err, "{}", env.red(&format!("azproxy: {name}: {}", one.words())));
+                    } else {
+                        say(out, &format!("{name}: {}\n", one.words()))?;
+                    }
+                }
+            }
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => {}
+        }
+        if let Some(trouble) = answer.trouble() {
+            // drop: as above
+            let _ = writeln!(err, "azproxy: {name}: what a visitor gets who has not signed in is not known: {trouble}");
+        }
+    }
+    Ok(end)
+}
+
+#[cfg(not(feature = "install"))]
+fn strangers(_home: &Home, _env: &Env, _names: &[String], _site: &str, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<End, Failure> {
+    Err(no_ssh())
 }
 
 #[cfg(not(feature = "install"))]

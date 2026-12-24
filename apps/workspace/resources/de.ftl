@@ -2513,6 +2513,7 @@ azworkspace-asks-out-line = Über den Server erreichbar: { $host } ({ $kind }), 
 azworkspace-asks-out-mail = Sendet Mails an { $to }, bis zu { $visitor } je Besucher und { $site } für die Website
 azworkspace-asks-exposed = Offen für andere
 azworkspace-asks-closed = Geschlossen
+azworkspace-asks-closed-sign-in = Nur angemeldete Besucher erreichen { $path }
 azworkspace-asks-closed-deny = Niemand erreicht { $path }
 azworkspace-asks-closed-preview = Nur ein Vorschau-Link erreicht { $path }
 azworkspace-asks-closed-limit = Grenze für { $path }: { $visitor } je Adresse, { $site } für die Website

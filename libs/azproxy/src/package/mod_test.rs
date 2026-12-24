@@ -388,6 +388,51 @@ fn the_rules_of_the_overlay_count() {
     assert!(outcome.rules.deny.contains(&"/up/*".to_string()) && outcome.rules.deny.contains(&"/new/*".to_string()), "{:?}", outcome.rules);
 }
 
+const PASSWORD: &str = "AuthType Basic\nAuthUserFile /home/anna/.htpasswd\nRequire valid-user\n";
+
+/// The rule is in the package itself, so the first version is closed as well.
+#[test]
+fn a_password_of_the_old_server_is_a_sign_in_of_the_package() {
+    let repo = fixture("pkg-password", &[("index.php", "<?php"), ("kasse/index.php", "<?php echo 'BUCH';"), ("kasse/.htaccess", PASSWORD)]);
+    let run = || prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    let outcome = run();
+    assert_eq!((outcome.refusals.as_slice(), outcome.loud.as_slice()), (&[][..], &[][..]));
+    let access = |path: &Path| sitefile::parse(&fs::read_to_string(path).unwrap(), env!("CARGO_PKG_VERSION")).unwrap().meta.access.unwrap();
+    for path in [outcome.build_dir.join("azproxy.json"), outcome.out_dir.join("azproxy.json")] {
+        assert_eq!((access(&path).mode, access(&path).require), (azlin_sdt::access::Mode::Passkeys, vec!["/kasse/*".to_string()]), "{path:?}");
+    }
+    assert!(report::text(&outcome).contains("\nSign-in: /kasse/* asked for a password on the old server (kasse/.htaccess:1)."));
+    // Whoever takes the rule out of the file by hand gets no package; another mode is the owner's own choice.
+    let settings = outcome.out_dir.join("azproxy.json");
+    let mut own: serde_json::Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    own["access"]["mode"] = "team".into();
+    fs::write(&settings, own.to_string()).unwrap();
+    assert_eq!(run().refusals, []);
+    own.as_object_mut().unwrap().remove("access");
+    fs::write(&settings, own.to_string()).unwrap();
+    let refusals = run().refusals;
+    assert_eq!(refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-old-settings"]);
+    assert!(refusals[0].text.contains("the old server asks for a password at /kasse/*"), "{}", refusals[0].text);
+}
+
+#[test]
+fn a_copy_without_the_password_is_said_loudly() {
+    let repo = fixture("pkg-password-out", &[("index.php", "<?php"), ("kasse/index.php", "<?php"), ("kasse/.htaccess", PASSWORD)]);
+    let overlay = fixture("pkg-password-out-over", &[("kasse/.htaccess", "Options -Indexes\n")]);
+    let run = || prepare(&Request { history: false, ..request(repo.path(), Some(overlay.path()), &[], SqlMode::Text) }).unwrap();
+    let outcome = run();
+    assert_eq!(outcome.refusals, []);
+    assert_eq!(outcome.loud.len(), 1, "{:?}", outcome.loud);
+    assert!(outcome.loud[0].contains("EVERYBODY gets /kasse/* now"), "{}", outcome.loud[0]);
+    assert!(report::text(&outcome).contains("\nOPEN: kasse/.htaccess:1 asks for a password"));
+    // With the line that it says, nothing is open.
+    let settings = outcome.out_dir.join("azproxy.json");
+    let mut own: serde_json::Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    own["access"] = serde_json::json!({ "mode": "passkeys", "require": ["/kasse/*"] });
+    fs::write(&settings, own.to_string()).unwrap();
+    assert_eq!(run().loud, Vec::<String>::new());
+}
+
 #[test]
 fn a_second_run_follows_the_site_until_a_person_changed_the_settings() {
     let repo = fixture("pkg-second-run", &[("index.php", "<?php"), ("up/a.txt", "x"), ("img/a.png", "x")]);

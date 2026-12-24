@@ -213,8 +213,8 @@ fn every_way_a_policy_lets_a_host_in_is_an_ask() {
 /// The asks of an `azproxy.json` with these keys more.
 fn asks_of_file(more: &str) -> Asks {
     let run = format!(r#""run": {{ "runtime": {{ "tool": "php", "version": "8.3.38", "sha256": "sha256-{}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}"], "workdir": "/app", "mounts": [{{ "guest": "/app", "from": "tree" }}] }}"#, "a".repeat(64));
-    let text = format!(r#"{{ "format": 3, "min_azproxy": "0.3.0", "site": {{ "name": "Shop", "hosts": ["shop.example.org"], "kind": "php" }}, {run}{more} }}"#);
-    Asks::from_list(of_meta(&crate::sitefile::parse(&text, "0.3.0").unwrap().meta)).unwrap()
+    let text = format!(r#"{{ "format": 3, "min_azproxy": "0.3.2", "site": {{ "name": "Shop", "hosts": ["shop.example.org"], "kind": "php" }}, {run}{more} }}"#);
+    Asks::from_list(of_meta(&crate::sitefile::parse(&text, "0.3.2").unwrap().meta)).unwrap()
 }
 
 #[test]
@@ -283,6 +283,14 @@ fn what_a_page_closed_and_a_later_one_opens_is_new() {
     assert_eq!(opened(&CLOSED.replace(r#", "preview_only": ["/wp-admin/install.php"]"#, "")), ["closed preview-only /wp-admin/install.php"]);
     assert_eq!(opened(&CLOSED.replace("5/min", "500/min")), ["closed limit /login.php POST 5 per 60 s - app"]);
     assert_eq!(opened("").len(), 4, "a version without any of it opens all of it");
+    // a sign-in that is no longer asked for, for one path and for all of them, and one of another kind
+    let signed = |access: &str| asks_of_file(&format!(r#"{CLOSED}, "access": {access}"#));
+    let have_signed = signed(r#"{ "mode": "passkeys", "require": ["/kasse/*", "/buch"] }"#);
+    let lost = |now: &Asks| now.new_over(&have_signed).into_iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(lost(&have), ["closed sign-in /buch passkeys", "closed sign-in /kasse/* passkeys"]);
+    assert_eq!(lost(&signed(r#"{ "mode": "passkeys", "require": ["/kasse/*"] }"#)), ["closed sign-in /buch passkeys"]);
+    assert_eq!(lost(&signed(r#"{ "mode": "idp", "require": ["/kasse/*", "/buch"] }"#)).len(), 2);
+    assert!(have_signed.new_over(&have).is_empty(), "to ask for one is nothing new");
     // to close more is nothing new, and what is closed is on the list
     assert!(opened(&CLOSED.replace(r#""/.git*""#, r#""/.git*", "/more/*""#)).is_empty());
     assert_eq!(have.of_group(Group::Closed).count(), 4);

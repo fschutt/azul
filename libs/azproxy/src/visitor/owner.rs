@@ -189,17 +189,20 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, keys: &SigningKey
 #[cfg(feature = "install")]
 pub(crate) use remote::{hand_one, id_of, run_command};
 #[cfg(feature = "install")]
-pub use remote::{before_push, change, check_on, give, leaves, read, Asks, Given, Holding, Read, Report, Trust};
+pub use remote::{before_push, change, check_on, give, leaves, read, sign_in_first, strangers_on, Asks, Given, Holding, Read, Report, Trust};
 
 #[cfg(feature = "install")]
 mod remote {
-    use std::io::Write;
+    use std::{
+        io::Write,
+        net::{IpAddr, SocketAddr},
+    };
 
     use azdrive_cli::tools::{
         exit::{self, Failure},
         perm,
     };
-    use azlin_sdt::text::hex;
+    use azlin_sdt::{access::Access as Rule, text::hex};
     use azul_crypto::{hash::blake3_256, Rng};
     use azworkspace_core::{
         ssh::{Output, SshTransport, Target},
@@ -218,6 +221,7 @@ mod remote {
             access::{self, Access, Mode},
             command::RAW_HEADER,
             known::{self, Known, Server},
+            stranger::Asked,
         },
     };
 
@@ -714,6 +718,77 @@ mod remote {
     pub enum Asks {
         Sites,
         Nothing,
+    }
+
+    /// Before a version that closes paths (`access` of its `azproxy.json`) goes to the server `name`: a site without a sign-in gets the one that the
+    /// version asks for, when that one needs no more than its name, and every other version waits for `azproxy access set`. A server keeps the paths
+    /// closed by itself in any case; without this nobody would get in. `hosts` are the ones of the version: a sign-in at one of them is enough.
+    ///
+    /// # Errors
+    ///
+    /// `access-missing` when the owner has to make the sign-in first, `access-other` when the site has another one than the version asks for, and the
+    /// failures of [`read`] and [`change`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_in_first(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, hosts: &[String], rule: &Rule, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
+        let network = networks_of(home, name).into_iter().next();
+        let (servers, place) = match &network {
+            Some(network) => (home.network(network)?.members, format!("--network {network}")),
+            None => (vec![name.to_string()], format!("--proxy {name}")),
+        };
+        let mut own = None;
+        for host in std::iter::once(site).chain(hosts.iter().map(String::as_str).filter(|host| *host != site)) {
+            let held = read(ssh, home, &servers, host, Trust::Own, now)?.held.map(|held| held.settings.mode);
+            if held == Some(rule.mode) {
+                return Ok(());
+            }
+            if host == site {
+                own = held;
+            }
+        }
+        let paths = rule.require.join(", ");
+        let word = rule.mode.word();
+        let make = format!("azproxy access set --site {site} {place} < FILE");
+        match (own, rule.mode) {
+            (Some(other), _) => Err(Failure::new(
+                exit::REFUSED,
+                "access-other",
+                format!("this version lets a visitor in at {paths} only with the sign-in {word}, and {site} has the one of {}: nobody would get in. Say the same in both: access in azproxy.json, or {make}", other.word()),
+            )),
+            (None, Mode::Passkeys) => {
+                let settings = serde_json::json!({ "mode": word, "require": rule.require });
+                let report = change(ssh, home, &servers, site, &Change::Settings(settings), Trust::Own, now, rng, err)?;
+                outcome::say_troubles(&report.answers, err);
+                // drop: a reader that went away ends no command that is under way
+                let _ = writeln!(err, "{site} has a sign-in with passkeys now, as this version asks for at {paths}. Nobody has an account yet: azproxy access invite --site {site} {place}");
+                Ok(())
+            }
+            (None, Mode::Idp | Mode::Team | Mode::Keys | Mode::Users | Mode::Anonymous) => {
+                Err(Failure::new(exit::REFUSED, "access-missing", format!("this version lets a visitor in at {paths} only with the sign-in {word}, and {site} has none yet. Make it first: {make}")))
+            }
+        }
+    }
+
+    /// Asks each of `servers` what a visitor of `site` gets who has not signed in ([`super::super::stranger`]).
+    ///
+    /// # Errors
+    ///
+    /// A usage failure for a name that is no host.
+    pub fn strangers_on(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str) -> Result<Answers<Vec<Asked>>, Failure> {
+        if !crate::store::valid_site_name(site) {
+            return Err(Failure::usage(format!("{site:?} is not a host name")));
+        }
+        let ask = |name: &str| -> Result<Output, Failure> {
+            let record = home.record(name)?;
+            let bind: IpAddr = record.bind.parse().map_err(|_| Failure::config("record", format!("the record of {name} has no IP address: {}", record.bind)))?;
+            run_on(ssh, home, name, site, &format!("visitor --at {}", sh_quote(&SocketAddr::new(bind, record.port).to_string())))
+        };
+        Ok(Answers::ask(servers, |name| match ask(name) {
+            Ok(output) => match output.stdout.lines().map(Asked::read).collect::<Option<Vec<_>>>().filter(|asked| !asked.is_empty()) {
+                Some(asked) => Answer::Done(asked),
+                None => Answer::NotKnown(Reason::new(Cause::Net(outcome::Net::Unreadable), format!("{name} says something that this program does not read"))),
+            },
+            Err(failure) => outcome::failed(&failure),
+        }))
     }
 
     /// Lets each of `servers` look at what the settings of `site` name ([`super::check`]). A row is done when the server looked at all of it,

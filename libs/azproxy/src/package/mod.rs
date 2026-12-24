@@ -26,6 +26,7 @@ pub mod installs;
 pub mod legacy;
 pub mod oldini;
 pub mod outline;
+pub mod passwords;
 pub mod phpscan;
 pub mod places;
 pub mod project;
@@ -75,6 +76,7 @@ use self::{
     facts::Facts,
     htaccess::{Effect, Front, Rules},
     oldini::Place,
+    passwords::Password,
     phpscan::{Class, Site},
     quotes::Escaping,
     review::Review,
@@ -159,6 +161,10 @@ pub struct Outcome {
     pub cleanup: cleanup::Plan,
     /// `.azproxy/fix-history.sh`, when `--fix-history` wrote it.
     pub fix_script: Option<PathBuf>,
+    /// Warnings that nobody may miss: what was closed on the old server and is open now.
+    pub loud: Vec<String>,
+    /// The passwords of each `.htaccess` of the repository that the overlay has a copy of.
+    under_overlay: Vec<Password>,
 }
 
 /// Whether the code of a site was looked at for what PHP 8 reads in another way.
@@ -223,6 +229,15 @@ fn static_dirs(tree: &Tree, overlay: Option<&Tree>, docroot: &str, rules: &Rules
         !files.iter().any(|path| guarded(path)) && rules.leaves_alone(&format!("/{dir}/"), &names)
     });
     dirs
+}
+
+/// What the `.htaccess` at `path` of the repository asks a password for.
+fn passwords_in(tree: &Tree, path: &str, dir: &str) -> Vec<Password> {
+    let mut rules = Rules::default();
+    if let Some(bytes) = tree.read(path) {
+        rules.read(path, dir, &String::from_utf8_lossy(&bytes));
+    }
+    rules.passwords
 }
 
 /// What the scan for secrets gave.
@@ -422,6 +437,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let mut planner = Planner::new(request.site_key, "main", request.engine);
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let served = format!("{app_prefix}{}", if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) });
+    let mut under_overlay: Vec<Password> = Vec::new();
     if detection.framework.is_php() {
         // A file of the overlay lies over the one of the repository.
         let laid = |path: &str| overlay.as_ref().filter(|laid| laid.has(path));
@@ -436,6 +452,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         let mut waiting = oldini::Waiting::new();
         // The last file above the served folder that closes everything below it, and the rows of all of them that are for files by name.
         let (mut shut, mut from_above) = (None, Vec::new());
+        // What an `.htaccess` of the repository asks a password for that has a copy in the overlay.
+        let before = &mut under_overlay;
         for file in tree.files.iter().chain(of_overlay) {
             let name = file.path.rsplit('/').next().unwrap_or("");
             let is_ini = oldini::is_name(name);
@@ -476,7 +494,11 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                         Some(Effect::NoScripts) | None => {}
                     }
                     from_above.extend(above.access.drain(..).filter(|row| row.files.is_some()));
-                    rules.refused.append(&mut above.sign_ins);
+                    rules.sign_ins.append(&mut above.sign_ins);
+                    rules.passwords.append(&mut above.passwords);
+                    if laid(&file.path).is_some() {
+                        before.extend(passwords_in(&tree, &file.path, "/"));
+                    }
                     rules.quotes.append(&mut above.quotes);
                     rules.starts.append(&mut above.starts);
                 }
@@ -491,6 +513,13 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 continue;
             }
             rules.read(&file.path, &dir, &text);
+            if laid(&file.path).is_some() {
+                before.extend(passwords_in(&tree, &file.path, &dir));
+            }
+        }
+        match passwords::settle(&rules.passwords, &rules.pages, &rules.fronts) {
+            Ok(require) => rules.require = require,
+            Err(refusal) => refusals.push(refusal),
         }
         // Many frameworks close their top folder and open the served one again. Where nobody opens it, the whole site was closed.
         if let Some(path) = shut.filter(|_| !rules.access.iter().any(|row| row.dir == "/" && row.files.is_none() && row.effect == Effect::Allow)) {
@@ -622,6 +651,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         marks_only,
         cleanup: cleanup_plan,
         fix_script: None,
+        loud: Vec::new(),
+        under_overlay,
     };
     write_out(request, &tree, overlay.as_ref(), &mut outcome)?;
     Ok(outcome)
@@ -678,6 +709,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         outcome.refusals.extend(refused);
         outcome.warnings.extend(notes);
     }
+    outcome.loud = passwords::left_open(&outcome.under_overlay, &sitejson::edited(&out_dir)?.meta);
     let mut written = 0usize;
     if outcome.refusals.is_empty() {
         let app_dir = build_dir.join("app");
@@ -833,6 +865,10 @@ fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Ve
     let is_clean = |prefix: &str| new.routes.statics.iter().any(|other| other.prefix == prefix) || clean.iter().any(|dir| prefix.starts_with(&format!("/{dir}/")));
     for route in kept.routes.statics.iter().filter(|route| route.from == azlin_sdt::sitemeta::Source::Tree && !is_clean(&route.prefix)) {
         refuse(format!(".azproxy/azproxy.json:{}: the proxy sends {} by itself, and the folder has scripts, rules or hidden files now", line_of(&route.prefix), route.prefix));
+    }
+    let open: Vec<&str> = new.access.iter().flat_map(|access| &access.require).filter(|pattern| !passwords::is_closed(&kept, pattern)).map(String::as_str).collect();
+    if !open.is_empty() {
+        refuse(format!(".azproxy/azproxy.json:{}: the old server asks for a password at {}, and access does not close it", line_of("\"access\""), open.join(", ")));
     }
     let missing = |what: &str, items: Vec<String>| (!items.is_empty()).then(|| format!(".azproxy/azproxy.json was changed by hand and is kept; the {what} do not have: {}", items.join(", ")));
     let closed = |pattern: &&String| !kept.routes.deny.contains(*pattern) && !kept.routes.preview_only.contains(*pattern);
@@ -1032,6 +1068,10 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
     };
     let outcome = prepare(&request)?;
     say(out, &report::text(&outcome))?;
+    for line in &outcome.loud {
+        // drop: a reader that went away ends no command that is under way, and the report has the line too
+        let _ = writeln!(err, "{}", env.red(&format!("azproxy: {line}")));
+    }
     let report_path = outcome.out_dir.join("report.txt");
     if let Some(first) = outcome.refusals.first() {
         return Err(Failure::new(

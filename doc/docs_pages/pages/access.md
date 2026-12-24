@@ -62,13 +62,20 @@ The same settings on the command line, for a site with its own users:
 azproxy access set --site www.example.org --network main < access.json
 ```
 
-Close paths in `azproxy.json`:
+The command asks each server at once what a visitor without a sign-in gets, and says it for each path, such as `/members/: the sign-in page`.
+
+Close paths in `azproxy.json`. `access` lets in only who has signed in, `deny` lets nobody in:
 
 ```json
 {
+  "access": { "mode": "passkeys", "require": ["/members/*"] },
   "routes": { "deny": ["/.git*", "/internal/*"], "error_403": "/403.html" }
 }
 ```
+
+A version with `access` is closed from its first moment on every server. `azproxy deploy` makes the sign-in with passkeys itself when the site has none; make every other one with `azproxy access set` before the deploy. When the sign-in of the site has another mode than the version asks for, the paths stay closed for everybody.
+
+`azproxy package` writes `access` for each folder that asked for a password on the old server (`AuthType` and `Require` in an `.htaccess`). The accounts of the old server do not come along: invite the people with `azproxy access invite`.
 
 Rate limits for a path. `per_address` caps one visitor, `per_site` the whole site:
 
@@ -120,7 +127,8 @@ azproxy access sign-out --site intern.example.org --network main
 - `azl.fetch(path)`: `fetch` to the site with the token of the visitor.
 - `azproxy access show | set | invite | rotate | sign-out | check`: the settings of a site. `rotate` makes a new key for the tokens and signs nobody out. A change goes to every server that has the site, whichever network you name. `check` lets each server look at the user table, the provider and the mail server.
 - `mode`: `anonymous`, `idp`, `passkeys`, `team`, `keys` or `users`.
-- `require`: the addresses that only a signed-in visitor reaches. `/members/*` closes a folder with everything in it, `/account` closes one page, `/*` closes the site. On a site that runs an app, `/account` closes everything below it too. In the mode `team` it is the whole site when it is left out.
+- `require`: the addresses that only a signed-in visitor reaches. `/members/*` closes a folder with everything in it, `/account` closes one page, `/*` closes the site. On a site that runs an app, `/account` closes everything below it too. It is the whole site when it is left out. `"nothing"` closes no page, for a site where the sign-in is optional.
+- `access` in `azproxy.json`: `mode` and `require` with the same words as in the settings of the site. Both count: a path is closed when one of them names it.
 - `session_hours`: how long a visitor stays signed in, 168 by default, at most 2160.
 - `idp`: `issuer`, `client_id`, `client_secret` and `claims` of an OpenID Connect provider. A mail address counts when the provider calls it verified (`email_verified`), or always with `"trust_email": true`. Its redirect address is `https://HOST/_azl/auth/callback`.
 - `routes.deny`: a list of path patterns that answer 403.
@@ -134,7 +142,7 @@ HTTPS: TLS 1.3 only, HTTP/1.1 only. Every HTTPS answer carries `Strict-Transport
 
 ## Limits
 
-- A page is public in the mode Anonymous. In the other modes a path is closed when `require` names it, and a page asks for the sign-in with `azl.signIn()`.
+- A page is public in the mode Anonymous. In the other modes a path is closed when `require` names it or is left out, and a page asks for the sign-in with `azl.signIn()`.
 - An app can answer with the same content at more than one address, such as `/index.php?page=members`. For a site that runs an app, close `/*`, or let the app check too.
 - A wrong password can be tried 5 times in 15 minutes from one address on one account, on each server of a network.
 - A new password or a deleted user ends the sessions of that person within 5 minutes. Who is switched off at the identity provider stays signed in until the session ends: sign everybody out, or take the person off the list.

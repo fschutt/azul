@@ -574,6 +574,23 @@
       "required": ["command"],
       "additionalProperties": false
     },
+    "access": {
+      "description": "Who may see which paths. Nobody gets them while the site has no sign-in of this mode.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "How a visitor signs in, a word of azproxy access set. Who may, its settings say.",
+          "enum": ["idp", "passkeys", "team", "keys", "users"]
+        },
+        "require": {
+          "description": "The paths that only a visitor who has signed in gets. Default: /*, the whole site.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["/members/*"] }
+        }
+      },
+      "required": ["mode"],
+      "additionalProperties": false
+    },
     "routes": {
       "description": "Special pages, closed paths and the paths the proxy answers itself.",
       "type": "object",

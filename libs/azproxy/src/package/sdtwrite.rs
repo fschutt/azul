@@ -125,6 +125,13 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     if let Some((folder, platform)) = detection.inner.as_ref().and_then(|(dir, framework)| Some((frameworks::served_folder(detection, dir)?, framework.platform()?))) {
         preview_only.extend(platform.install.iter().map(|path| format!("/{folder}{path}")));
     }
+    if !spec.rules.require.is_empty() {
+        text.push_str(&format!(
+            "# The old server asked for a password here (.htaccess). A visitor signs in at the proxy now; who may, azproxy access invite says.\n[access]\nmode = {}\nrequire = {}\n\n",
+            toml_string(super::passwords::MODE.word()),
+            list(&spec.rules.require)
+        ));
+    }
     text.push_str(&format!("[routes]\ndeny = {}\n", list(&deny)));
     if !preview_only.is_empty() {
         text.push_str(&format!("# Only a browser that holds the preview link of the site (azproxy preview) reaches these.\npreview_only = {}\n", list(&preview_only)));

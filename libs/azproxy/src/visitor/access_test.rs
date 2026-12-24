@@ -73,6 +73,7 @@ fn settings_that_are_not_right_are_refused_with_a_sentence() {
         (json!({"session_hours": 0}), "from 1 to"),
         (json!({"session_hours": MAX_SESSION_HOURS + 1}), "from 1 to"),
         (json!({"require": ["members"]}), "members"),
+        (json!({"mode": "passkeys", "require": "/members/*"}), "list of paths"),
         (json!({"title": "a\nb"}), "one line"),
         (with(users(), "/users/table", json!("users; DROP TABLE users")), "no name of a table"),
         (with(users(), "/users/login", json!("a`b")), "no name of a table"),
@@ -295,4 +296,32 @@ fn keys_come_into_use_an_hour_later_and_go_when_their_last_session_has_ended() {
     let out = full.signed_out(NOW + 5, &mut OsRng).unwrap();
     assert_eq!((out.keys.len(), out.signed_out), (1, NOW + 5));
     assert!(!full.keys.contains(&out.keys[0]));
+}
+
+#[test]
+fn a_mode_without_a_path_closes_the_whole_site() {
+    let read = |value: Value| Settings::from_json(&value, None).unwrap();
+    for (mode, _) in MODES {
+        let mut value = match mode {
+            Mode::Users => users(),
+            Mode::Idp => provider("idp"),
+            Mode::Team => json!({"mode": "team", "team": [{"email": "a@b.de"}]}),
+            Mode::Anonymous | Mode::Passkeys | Mode::Keys => json!({"mode": mode.word()}),
+        };
+        for require in [None, Some(json!([])), Some(json!(null)), Some(json!(["/*"]))] {
+            value.as_object_mut().unwrap().remove("require");
+            if let Some(require) = require {
+                value["require"] = require;
+            }
+            let settings = read(value.clone());
+            assert_eq!((settings.mode, &settings.require), (mode, &Require::Site), "{value}");
+            assert_eq!(Settings::from_json(&settings.to_json(true), None).unwrap(), settings, "as it is signed");
+        }
+        value["require"] = json!("nothing");
+        let settings = read(value);
+        assert_eq!((&settings.require, settings.require.patterns().len()), (&Require::Nothing, 0));
+        assert_eq!(Settings::from_json(&settings.to_json(true), None).unwrap(), settings);
+    }
+    assert_eq!(read(json!({"mode": "passkeys"})).to_json(false)["require"], json!(["/*"]), "access show says it");
+    assert_eq!(Settings::default().to_json(false)["require"], json!([]));
 }

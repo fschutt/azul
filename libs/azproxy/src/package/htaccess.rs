@@ -12,14 +12,19 @@
 //!   expression: the router asks them in the order of Apache. What a pattern of the proxy can say is in `[routes] deny` as well;
 //! - a `RewriteRule` that only forbids (`[F]`) goes to the router with its regular expression;
 //! - `php_value` and `php_flag` become lines of the PHP settings file;
-//! - `DirectoryIndex` and `ErrorDocument 404` become `[routes]`.
+//! - `DirectoryIndex` and `ErrorDocument 404` become `[routes]`;
+//! - the lines about a password (`AuthType`, `Require valid-user`) become `[access]` (`passwords.rs`).
 
 use azlin_sdt::sitemeta::{HEADER_ALLOW, YEAR_SECONDS};
 
 use super::{
+    passwords::{self, Line, Password, Says},
     quotes,
     startfile::{self, Reach, Value, When},
 };
+
+/// The words after `Require` that are for people of a list.
+static PEOPLE: [&str; 8] = ["valid-user", "user", "group", "file-owner", "file-group", "dbm-group", "dbd-group", "dbd-login"];
 
 /// A line of a note: the place and what was done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,8 +70,14 @@ pub struct Rules {
     pub known: Vec<&'static str>,
     pub dropped: Vec<Note>,
     pub refused: Vec<Note>,
-    /// The ones of `refused` that ask for a password: Apache asked for it in every folder below as well.
+    /// The lines that ask for a password: Apache asked for it in every folder below as well.
     pub sign_ins: Vec<Note>,
+    /// What they close, and for whom.
+    pub passwords: Vec<Password>,
+    /// The paths that need a sign-in for them ([`passwords::settle`]).
+    pub require: Vec<String>,
+    /// `Satisfy any`: whoever is let in by another line needs no password.
+    pub any_way_in: Vec<Note>,
 }
 
 /// A rule that only forbids.
@@ -404,6 +415,12 @@ impl Rules {
         self.refused.push(note);
     }
 
+    /// A line about a password that `access` of `azproxy.json` takes the place of.
+    fn password(&mut self, place: &str, line: &str, files: Option<String>, says: Says, asked: &mut Vec<Line>) {
+        self.sign_ins.push(Note { place: place.to_string(), text: format!("{line}: a visitor signs in at the proxy") });
+        asked.push(Line { place: place.to_string(), files, says });
+    }
+
     fn is_known(&self, argument: &str) -> bool {
         self.known.contains(&argument)
     }
@@ -464,6 +481,7 @@ impl Rules {
         let mut stack: Vec<Container> = Vec::new();
         let mut conds: Vec<Vec<String>> = Vec::new();
         let mut folder = Scope::default();
+        let mut asked: Vec<Line> = Vec::new();
         for (at, raw) in text.lines().enumerate() {
             let place = format!("{path}:{}", at + 1);
             let line = raw.trim();
@@ -532,6 +550,7 @@ impl Rules {
                 "addtype" if args.first().is_some_and(|word| is_type_of_a_download(word)) && args.iter().skip(1).any(|ending| is_php_ending(ending)) => scope.no_scripts = true,
                 "cachelookup" | "cachekeymodify" | "cachedisable" | "cacheenable" => self.drop(&place, format!("{first}: a setting for the cache of another server")),
                 "limitrequestbody" => self.drop(&place, format!("{first}: the proxy has a limit of its own for what a visitor sends")),
+                "satisfy" if args.first().is_some_and(|word| word.eq_ignore_ascii_case("any")) => self.any_way_in.push(Note { place, text: first.clone() }),
                 "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "addcharset" | "defaultlanguage"
                 | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" | "forcetype" => {
                     if !matches!(name.as_str(), "rewriteengine" | "expiresactive") {
@@ -554,7 +573,12 @@ impl Rules {
                         ["all", "denied"] | ["local"] | ["ip" | "host" | "forward-dns", ..] => scope.denied = true,
                         // `Require not ip 1.2.3.4` keeps somebody out and asks nobody for a password.
                         ["not", ..] => self.refuse(&place, format!("{first} not is not translated: the proxy has no rules by address")),
-                        _ => self.sign_in(&place, format!("{first} is not translated: an account check of Apache (use a preview link of the proxy)")),
+                        [who, ..] if PEOPLE.contains(who) || who.starts_with("ldap-") => {
+                            // The names of people are written as they are: `anna` and `Anna` are two.
+                            let people = std::iter::once((*who).to_string()).chain(args.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
+                            self.password(&place, first, scope.files.clone(), Says::May(people), &mut asked);
+                        }
+                        _ => self.sign_in(&place, format!("{first} is not translated: the proxy has no such check")),
                     }
                 }
                 // Drupal writes a handler that does not exist into its upload folder, so that no script there is run.
@@ -641,7 +665,11 @@ impl Rules {
                     _ => self.refuse(&place, format!("{first} is not translated: one setting and one value")),
                 },
                 "authtype" if args.first().is_some_and(|word| word.eq_ignore_ascii_case("none")) => self.drop(&place, format!("{first}: no password is asked for here")),
-                _ if name.starts_with("auth") => self.sign_in(&place, format!("{first} is not translated: the sign-in of Apache (use a preview link of the proxy)")),
+                "authname" | "authtype" => self.password(&place, first, scope.files.clone(), Says::Form, &mut asked),
+                _ if name.starts_with("auth") => {
+                    let accounts = std::iter::once(name.clone()).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
+                    self.password(&place, first, scope.files.clone(), Says::Accounts(accounts), &mut asked);
+                }
                 _ => self.refuse(&place, format!("{first} is not translated: write the rule in sdt.toml, or remove it")),
             }
         }
@@ -651,6 +679,7 @@ impl Rules {
             }
         }
         self.close(dir, &folder);
+        self.passwords.extend(passwords::of_lines(dir, &asked));
         if !conds.is_empty() {
             self.refuse(&format!("{path}:{}", text.lines().count()), "a RewriteCond without a RewriteRule after it");
         }
