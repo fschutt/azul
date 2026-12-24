@@ -1,13 +1,13 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::{end::Standing, github_api::tests::bed};
+use crate::{end::{Agreed, Cause, Final, Left, Standing}, github_api::tests::bed};
 
 #[test]
 fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {
     let bed = bed("runs");
-    let old = bed.run("main", "passed", "site");
-    let new = bed.run("change", "failed", "other");
+    let old = bed.run("main", Final::Passed, "site");
+    let new = bed.run("change", Final::Failed("step 1 make: exit 2".to_string()), "other");
     let id = old.value();
     let run = bed.get(&format!("/actions/runs/{id}"));
     assert_eq!((&run["id"], &run["status"], &run["conclusion"], &run["head_branch"], &run["event"], &run["name"]), (&json!(id), &json!("completed"), &json!("success"), &json!("main"), &json!("push"), &json!("The CI")));
@@ -39,19 +39,25 @@ fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {
 #[test]
 fn a_run_that_did_not_end_with_0_is_not_told_as_green() {
     let bed = bed("not-green");
-    let run = bed.run("main", "passed", "site");
-    let file = bed.local.store.root.join("ci").join(run.to_string()).join("run.json");
-    // a job was left to GitHub, or the files of the run did not arrive
-    let text = std::fs::read_to_string(&file).unwrap().replace("\"exit\":0", "\"exit\":3");
-    std::fs::write(&file, text).unwrap();
-    assert_eq!(bed.get(&format!("/actions/runs/{}", run.value()))["conclusion"], "failure");
+    let left = Left { number: Some(2), step: "ship".to_string(), cause: Cause::Publishes, what: "npm publish".to_string(), agreed: Agreed::No };
+    let partly = bed.run("main", Final::Partly(vec![left]), "site");
+    let blocked = bed.run("main", Final::Blocked("no machine has a GPU".to_string()), "site");
+    // the job passed, and a file of the run did not arrive
+    let passed = bed.run("main", Final::Passed, "site");
+    let file = bed.local.store.root.join("ci").join(passed.to_string()).join("run.json");
+    let mut summary: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    summary["missing"] = json!(["dist/app.zip"]);
+    std::fs::write(&file, summary.to_string()).unwrap();
+    for run in [partly, blocked, passed] {
+        assert_eq!(bed.get(&format!("/actions/runs/{}", run.value()))["conclusion"], "failure");
+    }
     assert_eq!(bed.get("/actions/runs?status=success")["total_count"], json!(0));
 }
 
 #[test]
 fn a_run_of_another_repository_is_not_there() {
     let bed = bed("foreign-runs");
-    let run = bed.run("main", "passed", "site");
+    let run = bed.run("main", Final::Passed, "site");
     let about = bed.local.store.root.join("ci").join(run.to_string()).join("about.json");
     let text = std::fs::read_to_string(&about).unwrap().replace("github.com/acme/site", "github.com/acme/secret");
     std::fs::write(&about, text).unwrap();
@@ -110,7 +116,7 @@ fn a_run_starts_on_a_branch_of_the_origin_or_a_tag_and_on_nothing_else() {
 #[test]
 fn a_run_that_has_ended_is_not_told_to_stop() {
     let bed = bed("cancel");
-    let run = bed.run("main", "passed", "site");
+    let run = bed.run("main", Final::Passed, "site");
     let dir = bed.local.store.root.join("ci").join(run.to_string());
     // the number of a process that belongs to somebody else by now
     std::fs::write(dir.join("build.pid"), std::process::id().to_string()).unwrap();
@@ -121,7 +127,7 @@ fn a_run_that_has_ended_is_not_told_to_stop() {
 #[test]
 fn a_run_that_goes_on_is_not_told_as_ended() {
     let bed = bed("going");
-    let run = bed.run("main", "passed", "site");
+    let run = bed.run("main", Final::Passed, "site");
     std::fs::remove_file(bed.local.store.root.join("ci").join(run.to_string()).join("run.json")).unwrap();
     let told = bed.get(&format!("/actions/runs/{}", run.value()));
     assert_eq!((&told["status"], &told["conclusion"]), (&json!("in_progress"), &Value::Null));

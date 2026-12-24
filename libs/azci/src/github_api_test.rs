@@ -3,7 +3,7 @@
 use std::fs;
 
 use super::*;
-use crate::{door_http::{Head, Length}, job::Code, scratch::Scratch};
+use crate::{door_http::{Head, Length}, end::{judge, Basis, Final}, job::Code, scratch::Scratch};
 
 pub struct Bed {
     pub root: Scratch,
@@ -116,7 +116,7 @@ impl Bed {
     }
 
     /// A run of the store with one job that has an artifact, as `azci run` leaves it.
-    pub fn run(&self, branch: &str, state: &str, artifact: &str) -> Code {
+    pub fn run(&self, branch: &str, end: Final, artifact: &str) -> Code {
         let (code, dir) = crate::ci_run::new_run(&self.local.store).unwrap();
         crate::runs_view::note_run(&dir, "ci:push", &self.local.root, Some(branch), &["build"], json!({"origin": "github.com/acme/site", "sha": "abc", "event_name": "push", "files": [".github/workflows/ci.yml"], "name": "The CI"}));
         let art = crate::ci_run::art_of(&dir, "build").join(artifact);
@@ -124,7 +124,11 @@ impl Bed {
         fs::write(art.join("out.txt"), format!("made by {branch}")).unwrap();
         fs::create_dir_all(dir.join("logs")).unwrap();
         fs::write(dir.join("logs/build.log"), "the log\n").unwrap();
-        fs::write(dir.join("run.json"), json!({"v": 1, "event": "ci:push", "seconds": 4, "exit": u8::from(state != "passed"), "jobs": [{"id": "build", "state": state, "seconds": 3, "node": "here"}]}).to_string()).unwrap();
+        let verdict = judge(end.parts("build", &[]));
+        let mut job = json!({"id": "build", "seconds": 3, "node": "here"});
+        end.put_into(&mut job, &[]);
+        Basis::default().put_into(&mut job);
+        fs::write(dir.join("run.json"), json!({"v": 2, "event": "ci:push", "state": verdict.word(), "exit": verdict.exit_code(), "left_out": [], "missing": [], "seconds": 4, "jobs": [job]}).to_string()).unwrap();
         code
     }
 }
@@ -247,7 +251,7 @@ fn an_empty_answer_says_that_only_this_machine_was_asked() {
         assert!(bed.call("GET", path, &Value::Null).unknown.is_some_and(|text| text.starts_with("no ") || text.starts_with("the ")), "{path}");
     }
     bed.call("POST", "/releases", &json!({"tag_name": "v1"}));
-    let run = bed.run("main", "passed", "site");
+    let run = bed.run("main", Final::Passed, "site");
     for path in ["/releases".to_string(), "/releases/latest".to_string(), "/actions/runs".to_string(), format!("/actions/runs/{}/artifacts", run.value()), "/commits/main".to_string()] {
         assert_eq!(bed.call("GET", &path, &Value::Null).unknown, None, "{path}");
     }
