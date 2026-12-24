@@ -1,11 +1,12 @@
 // The five pictures of the guide page "GUI Builder" (doc/guide/en/architecture/gui-builder.md), from the real AzBuilder.
 //
-//     node scripts/debugger-ui/guide-pictures.mjs --out <dir> [--app <path>] [--lib <dir>] [--chrome <path>]
+//     node scripts/debugger-ui/guide-pictures.mjs --out <dir> [--project <dir>] [--app <path>] [--lib <dir>] [--chrome <path>]
 //
 // Starts AzBuilder windowless with its debug server, opens the page it serves in a headless Chrome of its own, builds a
 // small form over the debug server and writes one PNG per picture (1470 x 785 at 2x, the dark page): debugger-initial,
 // builder-project, slash-commands, debugger-e2e and component-library. A picture is taken when the page shows what it is
-// of, and a page that does not get there ends the run. The project folder is <dir>/../signup and is made by the run.
+// of, and a page that does not get there ends the run. The project folder is made by the run, and its path stands in two
+// pictures: --project names it (default: signup beside <dir>). A folder that is there already is replaced only when it is such a project.
 //
 // Needs node >= 21 (global WebSocket) and a Chrome / Chromium / Edge binary. Exit code 0 = five pictures.
 
@@ -73,7 +74,8 @@ async function ready(cdp) {
 
 async function main() {
     fs.mkdirSync(OUT, { recursive: true });
-    const project = path.join(path.dirname(OUT), 'signup');
+    const project = path.resolve(argVal('--project') || path.join(path.dirname(OUT), 'signup'));
+    if (fs.existsSync(project) && !fs.existsSync(path.join(project, 'azul-project.json'))) throw new Error(`${project} is there and is no project of AzBuilder`);
     fs.rmSync(project, { recursive: true, force: true });
     const proc = await startApp();
     const chrome = await startChrome();
