@@ -32,6 +32,7 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{work, Act, Effect},
+    ws_ci_ask::End,
     ws_jobs::{Next, WsJob},
     ws_nav::{Section, View},
     ws_person::SystemCheck,
@@ -455,24 +456,32 @@ fn refusal(rights: &dyn Fn(&str) -> Result<Standing, Refusal>, dir: &Path, runne
     }
 }
 
-/// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, without a window. The keyring is opened by the
-/// person's own command (`azci run --secret`) and never shows a dialog, as in AzCI.
+/// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, once the person has shown who he is ([`crate::ws_ci_ask`]).
 pub(crate) fn answer_azci() -> i32 {
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return End::ToATerminal.code();
+    }
     read_test_switches();
+    let question = match azci::keeper::Question::read(std::io::stdin().lock()) {
+        Ok(question) => question,
+        Err(why) => return End::NotGiven(why).code(),
+    };
+    let names = question.told();
+    let then = move || give_to_azci(&question);
+    let end = if names.is_empty() { then() } else { crate::ws_ci_ask::first(azworkspace_core::local_account_terminal::Terminal::of_this_run(), &names, Box::new(then)) };
+    end.code()
+}
+
+/// Reads the values and writes them to azci. The keyring shows no dialog.
+fn give_to_azci(question: &azci::keeper::Question) -> End {
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
         // the workspace is in the folder above the node folder (`Ws::open`)
         let dir = root.parent().ok_or("the node folder of azci has no folder above it")?.to_path_buf();
         let refused = |runner: &str, name: &str| refusal(&azci::rights::of_machine, &dir, runner, name);
-        azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, std::io::stdin().lock(), std::io::stdout().lock())
+        azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, question, std::io::stdout().lock())
     });
-    match answered {
-        Ok(()) => 0,
-        Err(why) => {
-            eprintln!("{}{why}", azci::keeper::SAYS);
-            1
-        }
-    }
+    answered.map_or_else(End::NotGiven, |()| End::Given)
 }
 
 /// Runs `job`. Blocking: a worker calls it.
@@ -762,7 +771,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         // somebody signed out while the value was on its way: whoever is here now did not ask for it
         Done::Revealed { .. } if visit != ws.secrets_ui.visit => Next::default(),
-        Done::Revealed { key, why, result } => {
+        Done::Revealed { key: _, why, result } => {
             match result {
                 Ok(shown) => {
                     let same = ws.secrets_ui.shown.as_ref().is_some_and(|before| before.key == shown.key);
