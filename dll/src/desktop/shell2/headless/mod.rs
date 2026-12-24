@@ -12798,6 +12798,10 @@ mod tests {
     // (`tests/context_menu_rebuild.rs`).
     mod context_menu_rebuild;
 
+    // The menu of a right click opens at the pointer, the menu of a node where the node is on
+    // the screen (`tests/a_menu_opens_where_it_was_asked_for.rs`).
+    mod a_menu_opens_where_it_was_asked_for;
+
     // A context menu's item counts into the model a rebuild's merge kept
     // (`tests/dataset_merge_repoint.rs`).
     mod dataset_merge_repoint;

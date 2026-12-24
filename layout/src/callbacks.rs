@@ -4492,11 +4492,14 @@ impl CallbackInfo {
     pub fn open_menu_for_node(&mut self, menu: Menu, node_id: DomNodeId) -> bool {
         // Position the menu at the hit node's bottom-left. Prefer the display-list
         // hit-test bounds: they always carry the node's final rendered rect for an
-        // interactive (tagged) node, whereas get_node_rect (position + used_size)
+        // interactive (tagged) node, whereas its laid-out box (position + used_size)
         // can be None for nodes whose used_size isn't recorded on the layout node.
-        let rect = self
-            .get_node_hit_test_bounds(node_id)
-            .or_else(|| self.get_node_rect(node_id));
+        // Both say where the node is on the screen now: a node of a scrolled list has
+        // moved from where it was laid out, and its menu goes with it.
+        let rect = self.get_node_hit_test_bounds(node_id).or_else(|| {
+            self.get_layout_window()
+                .get_node_laid_out_bounds_on_screen(node_id)
+        });
         rect.is_some_and(|rect| {
             // Position menu at bottom-left of the node
             let position = LogicalPosition::new(rect.origin.x, rect.origin.y + rect.size.height);
