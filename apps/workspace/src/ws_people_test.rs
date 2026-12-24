@@ -15,8 +15,8 @@ fn window() -> Ws {
     ws
 }
 
-fn address(ws: &Ws, local: &str) -> String {
-    ws.workspace.people.iter().find(|p| p.local_part == local).map(Person::address).expect("a person")
+fn person_id(ws: &Ws, local: &str) -> String {
+    ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local)).map(|p| p.id.clone()).expect("a person")
 }
 
 fn app() -> RefAny {
@@ -102,11 +102,11 @@ fn the_table_of_the_groups_is_the_table_of_the_model_with_the_deleting() {
 #[test]
 fn the_page_shows_the_person_chosen_and_else_the_first() {
     let mut ws = window();
-    assert_eq!(open_person(&ws), Some(address(&ws, "anna")));
-    ws.groups_ui.person = Some(address(&ws, "ben"));
-    assert_eq!(open_person(&ws), Some(address(&ws, "ben")));
+    assert_eq!(open_person(&ws), Some(person_id(&ws, "anna")));
+    ws.groups_ui.person = Some(person_id(&ws, "ben"));
+    assert_eq!(open_person(&ws), Some(person_id(&ws, "ben")));
     ws.groups_ui.person = Some("gone@nowhere.example".to_string());
-    assert_eq!(open_person(&ws), Some(address(&ws, "anna")), "a person who is gone is not shown");
+    assert_eq!(open_person(&ws), Some(person_id(&ws, "anna")), "a person who is gone is not shown");
     ws.workspace.people.clear();
     assert_eq!(open_person(&ws), None);
 }
@@ -115,20 +115,19 @@ fn the_page_shows_the_person_chosen_and_else_the_first() {
 fn the_groups_of_a_person_are_the_ones_they_were_put_into_and_everyone_is_left_out() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
-    let names = group_names(&ws, &address(&ws, "ben"));
+    let names = group_names(&ws, &person_id(&ws, "ben"));
     assert!(names.contains("Engineering") && names.contains("Docs team"), "{names}");
     assert!(!names.contains("Release 2.0"), "{names}: only what was put directly");
     assert!(!names.to_lowercase().contains("everyone"), "{names}");
-    let domain = ws.workspace.people[0].domain.clone();
-    ws.workspace.add_person("Fay Example", "fay", &domain, Role::Member, &Limits::default()).expect("a person");
-    assert_eq!(group_names(&ws, &address(&ws, "fay")), "No group");
+    let fay = ws.workspace.add_person("Fay Example", Role::Member, &Limits::default()).expect("a person").id;
+    assert_eq!(group_names(&ws, &fay), "No group");
 }
 
 #[test]
 fn the_card_of_a_person_has_a_chip_per_role_the_groups_and_the_button_that_removes() {
     let _words = crate::l10n::in_english();
     let ws = window();
-    let card = person_card(&ws, &app(), &address(&ws, "ben"));
+    let card = person_card(&ws, &app(), &person_id(&ws, "ben"));
     for id in ["workspace-person-detail", "workspace-person-role-owner", "workspace-person-role-admin", "workspace-person-role-member", "workspace-person-role-guest", "workspace-person-groups", "workspace-person-remove"] {
         assert!(has_id(&card, id), "{id}");
     }
@@ -139,9 +138,9 @@ fn the_card_of_a_person_has_a_chip_per_role_the_groups_and_the_button_that_remov
 fn a_role_that_was_pressed_is_asked_with_a_yes_and_a_no() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
-    ws.groups_ui.role_ask = Some((address(&ws, "ben"), Role::Admin));
-    assert!(!has_id(&person_card(&ws, &app(), &address(&ws, "clara")), "workspace-person-role-ask"), "it is about Ben");
-    let card = person_card(&ws, &app(), &address(&ws, "ben"));
+    ws.groups_ui.role_ask = Some((person_id(&ws, "ben"), Role::Admin));
+    assert!(!has_id(&person_card(&ws, &app(), &person_id(&ws, "clara")), "workspace-person-role-ask"), "it is about Ben");
+    let card = person_card(&ws, &app(), &person_id(&ws, "ben"));
     for id in ["workspace-person-role-ask", "workspace-person-role-yes", "workspace-person-role-no"] {
         assert!(has_id(&card, id), "{id}");
     }
@@ -168,7 +167,7 @@ fn the_one_who_made_the_workspace_stands_in_the_list() {
     let card = person_card(&ws, &app(), &id);
     assert!(has_id(&card, "workspace-people-your-address") && !has_id(&card, "workspace-person-remove"));
     ws.workspace.add_domain("shop.example", &Limits::default()).expect("a domain");
-    ws.workspace.add_person("Lena", "lena", "shop.example", Role::Member, &Limits::default()).expect("a person");
+    ws.workspace.add_person_with_mail("Lena", "lena", "shop.example", Role::Member, &Limits::default()).expect("a person");
     assert_eq!(open_person(&ws), Some(id));
     let card = person_card(&ws, &app(), "lena@shop.example");
     assert!(has_id(&card, "workspace-person-is-me") && !has_id(&card, "workspace-person-role-why"));
@@ -184,15 +183,15 @@ fn the_one_who_made_the_workspace_stands_in_the_list() {
 fn the_card_says_why_a_button_is_off() {
     let _words = crate::l10n::in_english();
     let ws = window();
-    let card = person_card(&ws, &app(), &address(&ws, "anna"));
+    let card = person_card(&ws, &app(), &person_id(&ws, "anna"));
     assert!(has_id(&card, "workspace-person-role-why") && has_id(&card, "workspace-person-remove-why"));
-    let card = person_card(&ws, &app(), &address(&ws, "ben"));
+    let card = person_card(&ws, &app(), &person_id(&ws, "ben"));
     assert!(!has_id(&card, "workspace-person-role-why") && !has_id(&card, "workspace-person-remove-why"));
 }
 
 #[test]
 fn the_people_the_page_lists_are_the_people_of_the_workspace_in_the_order_they_were_added() {
     let ws = window();
-    let order: Vec<&str> = ws.workspace.people.iter().map(|p| p.local_part.as_str()).collect();
-    assert_eq!(order, ["anna", "ben", "clara", "dora", "emil"]);
+    let order: Vec<&str> = ws.workspace.people.iter().filter_map(|p| p.name.split_whitespace().next()).collect();
+    assert_eq!(order, ["Anna", "Ben", "Clara", "Dora", "Emil"]);
 }

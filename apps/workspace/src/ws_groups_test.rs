@@ -17,8 +17,8 @@ fn window() -> Ws {
     ws
 }
 
-fn address(ws: &Ws, local: &str) -> String {
-    ws.workspace.people.iter().find(|p| p.local_part == local).map(azworkspace_core::admin_model::Person::address).expect("a person")
+fn person_id(ws: &Ws, local: &str) -> String {
+    ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local)).map(|p| p.id.clone()).expect("a person")
 }
 
 fn group(ws: &Ws, name: &str) -> String {
@@ -41,9 +41,9 @@ fn notice_key(ws: &Ws) -> Option<&str> {
 #[test]
 fn the_first_owner_acts_unless_a_scene_names_somebody_else() {
     let mut ws = window();
-    assert_eq!(ws.actor(), address(&ws, "anna"));
+    assert_eq!(ws.actor(), person_id(&ws, "anna"));
     assert_eq!(ws.actor_role(), Some(Role::Owner));
-    ws.groups_ui.actor = Some(address(&ws, "clara"));
+    ws.groups_ui.actor = Some(person_id(&ws, "clara"));
     assert_eq!(ws.actor_role(), Some(Role::Member));
     // A sample without anybody is one that was just made: whoever made it is its owner. A list that lost its people has no owner.
     let mut nobody = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), azworkspace_core::admin_model::Workspace::default(), azworkspace_core::limits::Limits::default(), crate::ws::Services::sample(), None);
@@ -77,7 +77,7 @@ fn a_person_who_may_not_gets_fewer_buttons_than_an_owner() {
     let docs = group(&ws, "Docs team");
     let owner = ws.allowed(Some(&docs));
     assert!(owner.contains(&GroupAction::AddMember));
-    ws.groups_ui.actor = Some(address(&ws, "clara"));
+    ws.groups_ui.actor = Some(person_id(&ws, "clara"));
     let member = ws.allowed(Some(&docs));
     assert!(member.len() < owner.len());
     assert!(!member.contains(&GroupAction::DeleteGroup));
@@ -121,13 +121,26 @@ fn everyone_has_a_word_and_a_person_without_a_name_is_shown_by_the_address() {
     let everyone = ws.workspace.groups.get(EVERYONE_ID).cloned().expect("the group of everyone");
     assert_eq!(group_name(&everyone), t("azworkspace-groups-everyone-name"));
     assert_ne!(group_name(&everyone), "azworkspace-groups-everyone-name");
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     assert_eq!(person_name(&ws, &ben), "Ben Example");
-    if let Some(person) = ws.workspace.people.iter_mut().find(|p| p.local_part == "ben") {
-        person.name.clear();
-    }
+    ws.workspace.people.iter_mut().find(|p| p.id == ben).expect("Ben").name.clear();
+    assert_eq!(person_name(&ws, &ben), "ben@example.org");
+    ws.workspace.people.iter_mut().find(|p| p.id == ben).expect("Ben").mail = None;
     assert_eq!(person_name(&ws, &ben), ben);
     assert_eq!(person_name(&ws, "nobody@nowhere.example"), "nobody@nowhere.example");
+}
+
+/// Two of one name are told apart by the address, else by the role, else by a number.
+#[test]
+fn two_people_of_one_name_are_told_apart() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    let ben = person_id(&ws, "ben");
+    let add = |ws: &mut Ws, role: Role| ws.workspace.add_person("Ben Example", role, &Limits::default()).expect("a person").id;
+    let guest = add(&mut ws, Role::Guest);
+    assert_eq!((person_name(&ws, &ben).as_str(), person_name(&ws, &guest).as_str()), ("Ben Example (ben@example.org)", "Ben Example (Guest)"));
+    let second = add(&mut ws, Role::Guest);
+    assert_eq!((person_name(&ws, &guest).as_str(), person_name(&ws, &second).as_str()), ("Ben Example (2)", "Ben Example (3)"));
 }
 
 // ---- the values of the rules ----
@@ -186,7 +199,7 @@ fn asked(ws: &Ws) -> Option<Role> {
 #[test]
 fn a_role_is_asked_once_and_changed_with_the_second_press() {
     let mut ws = window();
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     go(&mut ws, PeopleAct::OpenPerson(ben.clone()));
     assert!({ let ask = ask(&ws, Role::Admin); go(&mut ws, ask) }.is_empty());
     assert_eq!(asked(&ws), Some(Role::Admin));
@@ -202,7 +215,7 @@ fn a_role_is_asked_once_and_changed_with_the_second_press() {
 #[test]
 fn the_role_a_person_has_already_is_not_asked() {
     let mut ws = window();
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     go(&mut ws, PeopleAct::OpenPerson(ben));
     { let ask = ask(&ws, Role::Member); go(&mut ws, ask) };
     assert_eq!(asked(&ws), None);
@@ -211,7 +224,7 @@ fn the_role_a_person_has_already_is_not_asked() {
 #[test]
 fn the_last_owner_keeps_the_role_and_the_refusal_is_said() {
     let mut ws = window();
-    let anna = address(&ws, "anna");
+    let anna = person_id(&ws, "anna");
     go(&mut ws, PeopleAct::OpenPerson(anna.clone()));
     { let ask = ask(&ws, Role::Member); go(&mut ws, ask) };
     assert_eq!(asked(&ws), None, "what cannot be done is not asked");
@@ -223,8 +236,8 @@ fn the_last_owner_keeps_the_role_and_the_refusal_is_said() {
 #[test]
 fn an_admin_may_name_members_but_not_an_owner_and_a_member_names_nobody() {
     let mut ws = window();
-    let ben = address(&ws, "ben");
-    let anna = address(&ws, "anna");
+    let ben = person_id(&ws, "ben");
+    let anna = person_id(&ws, "anna");
     ws.workspace.set_role(&ben, Role::Admin).expect("a role");
     ws.groups_ui.actor = Some(ben);
     go(&mut ws, PeopleAct::OpenPerson(anna));
@@ -232,13 +245,13 @@ fn an_admin_may_name_members_but_not_an_owner_and_a_member_names_nobody() {
     assert_eq!(asked(&ws), None, "an admin does not touch an owner");
     assert_eq!(notice_key(&ws), Some("azworkspace-groups-not-allowed"));
     ws.notice = None;
-    let dora = address(&ws, "dora");
+    let dora = person_id(&ws, "dora");
     go(&mut ws, PeopleAct::OpenPerson(dora));
     { let ask = ask(&ws, Role::Admin); go(&mut ws, ask) };
     assert_eq!(asked(&ws), Some(Role::Admin), "but a member may be made admin");
     { let ask = ask(&ws, Role::Owner); go(&mut ws, ask) };
     assert_eq!(asked(&ws), None, "and nobody may be made owner by an admin");
-    ws.groups_ui.actor = Some(address(&ws, "clara"));
+    ws.groups_ui.actor = Some(person_id(&ws, "clara"));
     { let ask = ask(&ws, Role::Guest); go(&mut ws, ask) };
     assert_eq!(asked(&ws), None);
 }
@@ -247,13 +260,13 @@ fn an_admin_may_name_members_but_not_an_owner_and_a_member_names_nobody() {
 #[test]
 fn a_role_goes_to_the_person_who_was_asked_about_and_to_nobody_else() {
     let mut ws = window();
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     // the page shows a person before anybody was chosen: the button of the card is about that one
     ws.groups_ui.person = None;
     go(&mut ws, PeopleAct::AskRole { person: ben.clone(), role: Role::Admin });
     assert_eq!(asked(&ws), Some(Role::Admin));
-    let before: Vec<Role> = ws.workspace.people.iter().filter(|p| p.address() != ben).map(|p| p.role).collect();
-    ws.workspace.people.retain(|p| p.address() != ben);
+    let before: Vec<Role> = ws.workspace.people.iter().filter(|p| p.id != ben).map(|p| p.role).collect();
+    ws.workspace.people.retain(|p| p.id != ben);
     assert!(go(&mut ws, PeopleAct::ConfirmRole).is_empty());
     assert_eq!(ws.workspace.people.iter().map(|p| p.role).collect::<Vec<_>>(), before);
 }
@@ -261,7 +274,7 @@ fn a_role_goes_to_the_person_who_was_asked_about_and_to_nobody_else() {
 #[test]
 fn a_phone_opens_a_sheet_where_a_desktop_marks_a_row() {
     let mut ws = window();
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     let docs = group(&ws, "Docs team");
     go(&mut ws, PeopleAct::OpenPerson(ben.clone()));
     go(&mut ws, PeopleAct::OpenGroup(docs.clone()));
@@ -270,7 +283,7 @@ fn a_phone_opens_a_sheet_where_a_desktop_marks_a_row() {
     assert_eq!(ws.groups_ui.group.as_deref(), Some(docs.as_str()));
     ws.phone = true;
     go(&mut ws, PeopleAct::OpenPerson(ben.clone()));
-    assert_eq!(ws.sheet, Sheet::Groups(GroupSheet::Person { address: ben }));
+    assert_eq!(ws.sheet, Sheet::Groups(GroupSheet::Person { person: ben }));
     go(&mut ws, PeopleAct::OpenGroup(docs.clone()));
     assert_eq!(ws.sheet, Sheet::Groups(GroupSheet::Detail { group: docs.clone() }));
     go(&mut ws, PeopleAct::Sheet(GroupSheet::Rules { group: docs.clone(), edit: false }));
@@ -301,7 +314,7 @@ fn the_tree_folds_and_unfolds_and_the_list_of_members_switches() {
 fn a_person_is_put_into_a_group_with_the_end_counted_from_today() {
     let mut ws = window();
     let docs = group(&ws, "Docs team");
-    let dora = address(&ws, "dora");
+    let dora = person_id(&ws, "dora");
     go(&mut ws, PeopleAct::Sheet(GroupSheet::Add { group: docs.clone() }));
     go(&mut ws, PeopleAct::PickPerson(dora.clone()));
     go(&mut ws, PeopleAct::PickUntil(Some(30)));
@@ -327,7 +340,7 @@ fn nobody_is_put_into_a_group_before_somebody_is_picked() {
 fn a_person_who_is_in_already_shows_the_role_and_the_end_to_change() {
     let mut ws = window();
     let release = group(&ws, "Release 2.0");
-    let emil = address(&ws, "emil");
+    let emil = person_id(&ws, "emil");
     go(&mut ws, PeopleAct::Sheet(GroupSheet::Add { group: release }));
     go(&mut ws, PeopleAct::PickPerson(emil.clone()));
     assert_eq!(ws.groups_ui.role, Some(GroupRole::Member));
@@ -339,7 +352,7 @@ fn a_person_who_is_in_already_shows_the_role_and_the_end_to_change() {
 fn a_member_row_opens_the_add_sheet_with_the_person_picked() {
     let mut ws = window();
     let release = group(&ws, "Release 2.0");
-    let clara = address(&ws, "clara");
+    let clara = person_id(&ws, "clara");
     go(&mut ws, PeopleAct::ChangeMember { group: release.clone(), person: clara.clone() });
     assert_eq!(ws.sheet, Sheet::Groups(GroupSheet::Add { group: release }));
     assert_eq!(ws.groups_ui.pick.as_deref(), Some(clara.as_str()));
@@ -350,7 +363,7 @@ fn a_member_row_opens_the_add_sheet_with_the_person_picked() {
 fn a_guest_is_refused_in_a_team_and_the_refusal_is_in_the_notice_without_a_save() {
     let mut ws = window();
     let docs = group(&ws, "Docs team");
-    let emil = address(&ws, "emil");
+    let emil = person_id(&ws, "emil");
     go(&mut ws, PeopleAct::Sheet(GroupSheet::Add { group: docs.clone() }));
     go(&mut ws, PeopleAct::PickPerson(emil));
     assert!(go(&mut ws, PeopleAct::AddMember(docs.clone())).is_empty());
@@ -362,7 +375,7 @@ fn a_guest_is_refused_in_a_team_and_the_refusal_is_in_the_notice_without_a_save(
 fn a_person_is_taken_out_of_a_group() {
     let mut ws = window();
     let docs = group(&ws, "Docs team");
-    let ben = address(&ws, "ben");
+    let ben = person_id(&ws, "ben");
     assert_eq!(go(&mut ws, PeopleAct::RemoveMember { group: docs.clone(), person: ben.clone() }), vec![Effect::Save]);
     assert!(ws.workspace.groups.membership(&docs, &ben).is_none());
     assert!(go(&mut ws, PeopleAct::RemoveMember { group: docs, person: ben }).is_empty());
@@ -536,10 +549,10 @@ fn opening_a_sheet_empties_the_forms_of_the_one_before() {
 #[test]
 fn removing_a_person_takes_them_out_of_every_group_and_the_workspace() {
     let mut ws = window();
-    let dora = address(&ws, "dora");
+    let dora = person_id(&ws, "dora");
     let sales = group(&ws, "Sales");
     go(&mut ws, PeopleAct::OpenPerson(dora.clone()));
-    go(&mut ws, PeopleAct::Sheet(GroupSheet::Offboard { address: dora.clone() }));
+    go(&mut ws, PeopleAct::Sheet(GroupSheet::Offboard { person: dora.clone() }));
     // the places are still being asked what is theirs: the removal waits, whoever presses
     go(&mut ws, PeopleAct::Offboard(dora.clone()));
     assert_eq!(notice_key(&ws), Some("azworkspace-access-wait"));
@@ -548,7 +561,7 @@ fn removing_a_person_takes_them_out_of_every_group_and_the_workspace() {
     go(&mut ws, PeopleAct::Offboard(dora.clone()));
     assert_eq!(notice_key(&ws), Some("azworkspace-access-successor-needed"));
     assert!(ws.workspace.person(&dora).is_some());
-    let anna = address(&ws, "anna");
+    let anna = person_id(&ws, "anna");
     ws.access_ui.successor = Some(anna.clone());
     let effects = go(&mut ws, PeopleAct::Offboard(dora.clone()));
     assert_eq!(effects, vec![Effect::Save], "the workspace is written before anything is taken away");
@@ -565,7 +578,7 @@ fn removing_a_person_takes_them_out_of_every_group_and_the_workspace() {
 #[test]
 fn the_last_owner_is_not_removed_and_nothing_of_their_groups_is_lost() {
     let mut ws = window();
-    let anna = address(&ws, "anna");
+    let anna = person_id(&ws, "anna");
     let eng = group(&ws, "Engineering");
     assert!(go(&mut ws, PeopleAct::Offboard(anna.clone())).is_empty());
     assert_eq!(notice_key(&ws), Some("azworkspace-access-last-admin"));
@@ -576,8 +589,8 @@ fn the_last_owner_is_not_removed_and_nothing_of_their_groups_is_lost() {
 #[test]
 fn a_person_who_may_not_remove_people_removes_nobody() {
     let mut ws = window();
-    ws.groups_ui.actor = Some(address(&ws, "clara"));
-    let dora = address(&ws, "dora");
+    ws.groups_ui.actor = Some(person_id(&ws, "clara"));
+    let dora = person_id(&ws, "dora");
     assert!(go(&mut ws, PeopleAct::Offboard(dora.clone())).is_empty());
     assert!(ws.workspace.person(&dora).is_some());
     assert!(ws.notice.is_some());

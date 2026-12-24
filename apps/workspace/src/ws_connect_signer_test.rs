@@ -7,7 +7,7 @@ use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use azul::prelude::RefAny;
 use azworkspace_core::{
-    admin_model::{Person, Role, Workspace},
+    admin_model::{Role, Workspace},
     connect::{ConnectFix, Proof, Step, Way},
     connect_fake::FakeConnect,
     dns::{DnsLookup, Kind, MicroDns},
@@ -381,7 +381,7 @@ fn three_servers_and_ipv6_are_rejected_before_signing() {
     set_network_ips(&mut ws, &net_id, &SHOP_ADDRESSES);
     let extra = ws.workspace.pages_vm_servers().iter().find(|s| !ws.workspace.network(&net_id).unwrap().members.contains(&s.id)).unwrap().id.clone();
     ws.workspace.server_mut(&extra).unwrap().ipv4 = Some("198.51.100.33".to_string());
-    let actor = ws.workspace.people.iter().find(|p| p.role == Role::Owner).map(Person::address).unwrap();
+    let actor = ws.workspace.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).unwrap();
     let c = PagesCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
     ws.workspace.set_network_member(&c, &net_id, &extra, true).unwrap();
 

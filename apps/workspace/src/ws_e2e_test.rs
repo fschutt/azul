@@ -112,7 +112,7 @@ fn the_pages_of_the_first_address_and_of_the_end_show_the_address_and_how_to_sig
     let mut ws = window();
     scene(&mut ws, "onboarding-13").expect("a scene");
     assert_eq!(ws.workspace.onboarding.first_address, "anna");
-    assert!(ws.workspace.people.iter().any(|p| p.local_part == "anna" && p.mailbox == azworkspace_core::admin_model::Mailbox::Yes));
+    assert!(ws.workspace.people.iter().any(|p| p.has_mailbox() && p.mail.as_ref().is_some_and(|mail| mail.local_part == "anna")));
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn the_people_scenes_show_the_forms_filled_the_way_the_pictures_need_them() {
     let mut ws = window();
     scene(&mut ws, "sheet-group-add").expect("a scene");
     assert_eq!(ws.drafts.group_query, "dora");
-    let dora = ws.workspace.people.iter().find(|p| p.local_part == "dora").map(azworkspace_core::admin_model::Person::address).unwrap_or_default();
+    let dora = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "dora")).map(|p| p.id.clone()).unwrap_or_default();
     assert_eq!(ws.groups_ui.pick.as_deref(), Some(dora.as_str()));
     scene(&mut ws, "sheet-group-new").expect("a scene");
     assert_eq!(ws.drafts.group_name, "Handbook");

@@ -30,7 +30,7 @@ fn notice_key(ws: &Ws) -> Option<&str> {
 }
 
 fn member(ws: &mut Ws, local: &str) {
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == local).map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == local)).map(|p| p.id.clone());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn after_the_switch_the_people_of_the_team_do_not_list_the_guest_of_the_project(
     let docs = ws.workspace.groups.groups.iter().find(|g| g.name == "Docs team").map(|g| g.id.clone()).expect("a group");
     let today = ws.today();
     let names = |ws: &Ws| -> Vec<String> { ws.workspace.members_of(&docs, Closure::Effective, today).into_iter().map(|m| m.person).collect() };
-    let emil = ws.workspace.people.iter().find(|p| p.local_part == "emil").map(azworkspace_core::admin_model::Person::address).expect("a guest");
+    let emil = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "emil")).map(|p| p.id.clone()).expect("a guest");
     assert!(names(&ws).contains(&emil));
     let _out = go(&mut ws, PeopleAct::GuestsUp(false));
     assert!(!names(&ws).contains(&emil));

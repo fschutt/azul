@@ -78,7 +78,7 @@ fn the_group_everyone_cannot_be_deleted() {
 fn a_person_who_may_not_delete_gets_the_models_refusal_and_nothing_changes() {
     let mut ws = window();
     // Clara is admin of one project and a member of the team above it: she owns nothing and administers no workspace
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "clara")).map(|p| p.id.clone());
     let pilot = group(&ws, "Old pilot");
     let effects = go(&mut ws, PeopleAct::DeleteGroup(pilot.clone()));
     assert!(effects.is_empty());

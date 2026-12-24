@@ -10,7 +10,7 @@ pub(crate) fn signed(version: u64) -> SignedRequest {
 }
 
 fn admin(model: &Workspace) -> String {
-    model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).map(|person| person.address()).unwrap_or_default()
+    model.people.iter().find(|person| person.role == azworkspace_core::admin_model::Role::Owner).map(|person| person.id.clone()).unwrap_or_default()
 }
 
 fn did() -> Did {
@@ -108,27 +108,27 @@ fn whose_key_it_is_is_noted_and_the_key_is_out_when_the_person_goes() {
     let mut model = sample_with_networks();
     let actor = admin(&model);
     let stage = Stage::new(&actor);
-    let person = model.people.iter().find(|person| person.address() != actor && person.role != azworkspace_core::admin_model::Role::Guest).unwrap().clone();
+    let person = model.people.iter().find(|person| person.id != actor && person.role != azworkspace_core::admin_model::Role::Guest).unwrap().clone();
     let key = "04".repeat(32);
     let approved = |name: &str| Did { sender: Some((key.clone(), name.to_string())), ..did() };
     let mut st = RequestsUi::default();
     apply(&mut st, &mut model, &stage.facts(), Answer::Did { id: None, result: Ok(Box::new(approved("Nobody Here"))) });
     assert!(model.access.holdings.is_empty(), "a name that no person has stays with nobody");
     apply(&mut st, &mut model, &stage.facts(), Answer::Did { id: None, result: Ok(Box::new(approved(&format!(" {} ", person.name.to_uppercase())))) });
-    assert_eq!(model.access.holdings.iter().map(|held| (held.person.clone(), held.item.id.clone())).collect::<Vec<_>>(), [(person.address(), key.clone())]);
+    assert_eq!(model.access.holdings.iter().map(|held| (held.person.clone(), held.item.id.clone())).collect::<Vec<_>>(), [(person.id.clone(), key.clone())]);
     let today = 20_833;
     assert!(senders_out(&model, today).is_empty());
     // a guest sends no pages, and somebody who is gone does not either
     let mut guest = model.clone();
-    guest.set_role(&person.address(), azworkspace_core::admin_model::Role::Guest).unwrap();
+    guest.set_role(&person.id, azworkspace_core::admin_model::Role::Guest).unwrap();
     assert_eq!(senders_out(&guest, today).len(), 1);
     let mut gone = model.clone();
-    gone.people.retain(|one| one.address() != person.address());
+    gone.people.retain(|one| one.id != person.id);
     assert_eq!(senders_out(&gone, today), [OutSender { key: key.clone(), name: person.name.to_uppercase(), lost: false }]);
     // the device with the key is lost: from the press on, and for good, although the person is here
     model.access.holdings[0].device = "Laptop".to_string();
     let limits = azworkspace_core::limits::Limits::default();
-    model.lose_device(&azworkspace_core::groups::GroupCtx { actor: &actor, today, limits: &limits }, &person.address(), "Laptop", 5).unwrap();
+    model.lose_device(&azworkspace_core::groups::GroupCtx { actor: &actor, today, limits: &limits }, &person.id, "Laptop", 5).unwrap();
     assert!(senders_out(&model, today).iter().all(|out| out.lost && out.key == key) && !senders_out(&model, today).is_empty());
 }
 

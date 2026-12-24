@@ -116,7 +116,8 @@ impl Job {
 /// Somebody who used the code of a person and waits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Arrival {
-    pub(crate) address: String,
+    /// [`azworkspace_core::admin_model::Person::id`], or how the drive calls a member that the list does not have.
+    pub(crate) person: String,
     pub(crate) member: String,
 }
 
@@ -124,7 +125,8 @@ pub(crate) struct Arrival {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenCode {
     pub(crate) id: String,
-    pub(crate) address: String,
+    /// As in [`Arrival::person`].
+    pub(crate) person: String,
     pub(crate) until: u64,
 }
 
@@ -132,7 +134,8 @@ pub(crate) struct OpenCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Computer {
     pub(crate) id: String,
-    pub(crate) address: String,
+    /// As in [`Arrival::person`].
+    pub(crate) person: String,
     pub(crate) joined: u64,
     pub(crate) own: bool,
 }
@@ -160,7 +163,7 @@ impl Door {
             Door::ClosedToOwner => Some(Words::new("azworkspace-team-shut-out")),
             Door::OnlyKeyOf(address) => Some(Words::new("azworkspace-team-only-key").arg("address", address)),
             Door::NoKeyYet => Some(Words::new("azworkspace-team-no-key-yet")),
-            Door::Damaged { by: Some(one), why } => Some(Words::new("azworkspace-team-held-up").arg("name", &one.address).arg("why", short(why))),
+            Door::Damaged { by: Some(one), why } => Some(Words::new("azworkspace-team-held-up").arg("name", &one.person).arg("why", short(why))),
             Door::Damaged { by: None, why } => Some(Words::new("azworkspace-team-damaged").arg("why", short(why))),
         }
     }
@@ -468,7 +471,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
             };
             // Whoever closed it can be somebody whom the list does not have, or who was not let in yet: she can take out each of them.
             let is_nobody = |info: &MemberInfo| info.id != found.file.member && found.file.state.person_of(&info.id).is_none();
-            found.strangers = service.members()?.into_iter().filter(is_nobody).map(|info| Arrival { address: info.name, member: info.id }).collect();
+            found.strangers = service.members()?.into_iter().filter(is_nobody).map(|info| Arrival { person: info.name, member: info.id }).collect();
             return Ok(shut(found, door, why));
         }
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) => {
@@ -666,7 +669,7 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
     }
     let (of_whom, removed) = match &job.call {
         Call::RemoveComputer { device } => {
-            let of_whom = computers(service, &file.state).ok().and_then(|all| all.into_iter().find(|one| one.id == *device)).map(|one| one.address);
+            let of_whom = computers(service, &file.state).ok().and_then(|all| all.into_iter().find(|one| one.id == *device)).map(|one| one.person);
             (of_whom, remove_computer(service, device))
         }
         Call::TakeOut { member } if file.state.person_of(member).is_none() => {
@@ -710,9 +713,9 @@ fn damaged(space: &Space, state: &Team, members: &[MemberInfo], why: DriveError)
     // drop: what cannot be told is not told; `why` has what the list says itself
     let member = space.log(team::LOG).and_then(|log| log.held_up_by()).ok().flatten();
     let by = member.and_then(|member| {
-        let address = state.person_of(&member).map(|(address, _)| address).filter(|address| !address.is_empty());
-        let address = address.or_else(|| members.iter().find(|info| info.id == member).map(|info| info.name.clone()))?;
-        Some(Arrival { address, member })
+        let person = state.person_of(&member).map(|(person, _)| person).filter(|person| !person.is_empty());
+        let person = person.or_else(|| members.iter().find(|info| info.id == member).map(|info| info.name.clone()))?;
+        Some(Arrival { person, member })
     });
     Door::Damaged { by, why }
 }
@@ -864,7 +867,7 @@ fn settle(service: &Service, space: &Space, file: &TeamFile, members: &[MemberIn
                 continue;
             }
             if !file.state.took_out(&info.id) {
-                let one = Arrival { address: info.name.clone(), member: info.id.clone() };
+                let one = Arrival { person: info.name.clone(), member: info.id.clone() };
                 if !strangers.contains(&one) {
                     strangers.push(one);
                 }
@@ -926,13 +929,13 @@ fn arrivals(state: &Team, members: &[MemberInfo]) -> Vec<Arrival> {
     members
         .iter()
         .filter(|info| !info.devices.is_empty() && state.expects(&info.name) && state.person_of(&info.id).is_none())
-        .map(|info| Arrival { address: info.name.clone(), member: info.id.clone() })
+        .map(|info| Arrival { person: info.name.clone(), member: info.id.clone() })
         .collect()
 }
 
 fn open_codes(service: &Service) -> Result<Vec<OpenCode>, DriveError> {
     let codes = service.invitations()?;
-    Ok(codes.into_iter().map(|code| OpenCode { id: code.id, address: code.member, until: code.until }).collect())
+    Ok(codes.into_iter().map(|code| OpenCode { id: code.id, person: code.member, until: code.until }).collect())
 }
 
 /// A code for the person `address`. The one of before ends: one code, one person.
@@ -940,21 +943,21 @@ fn invite(service: &Service, found: &Found, address: &str) -> Result<Zeroizing<S
     if !found.file.state.expects(address) {
         return Err(Stop::Said(Words::new("azworkspace-team-not-expected").arg("address", address)));
     }
-    for code in found.codes.iter().filter(|code| code.address == address) {
+    for code in found.codes.iter().filter(|code| code.person == address) {
         service.withdraw(&code.id)?;
     }
     Ok(service.invite_member(address)?)
 }
 
-/// The computers of the people, by the address of each.
+/// The computers of the people, by the id of each.
 fn computers(service: &Service, state: &Team) -> Result<Vec<Computer>, DriveError> {
     let members = service.members()?;
-    let address = |device: &str| {
+    let person = |device: &str| {
         let info = members.iter().find(|info| info.devices.iter().any(|one| one == device))?;
-        state.person_of(&info.id).map(|(address, _)| if address.is_empty() { info.name.clone() } else { address })
+        state.person_of(&info.id).map(|(person, _)| if person.is_empty() { info.name.clone() } else { person })
     };
     let devices = service.devices()?;
-    Ok(devices.into_iter().filter_map(|device| Some(Computer { address: address(&device.id)?, id: device.id, joined: device.joined, own: device.own })).collect())
+    Ok(devices.into_iter().filter_map(|device| Some(Computer { person: person(&device.id)?, id: device.id, joined: device.joined, own: device.own })).collect())
 }
 
 #[cfg(test)]

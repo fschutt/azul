@@ -373,7 +373,7 @@ fn somebody_who_may_not_manage_servers_cannot_order() {
     let mut ws = window("allowed");
     offers_of(&mut ws, ProviderId::Hetzner);
     ws.workspace = sample_with_runners();
-    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
+    ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.mail.as_ref().is_some_and(|mail| mail.local_part == "clara")).map(|p| p.id.clone());
     assert!(ws.actor_role().is_some_and(|role| !role.allows(azworkspace_core::admin_model::Action::ManageServers)));
     let offer = first_offer(&ws, ProviderId::Hetzner).expect("an offer");
     press(&mut ws, Act::Vm(VmAct::Choose(offer.key())));

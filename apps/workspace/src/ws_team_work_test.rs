@@ -26,7 +26,7 @@ impl Computer {
 /// The example workspace, shared by Anna, its owner.
 fn shared(computer: &Computer, place: &TempDir) -> (Workspace, Found) {
     let mut workspace = admin_model::sample();
-    let name = workspace.people[0].address();
+    let name = workspace.people[0].id.clone();
     let send = Team::default().changes(&workspace);
     let job = computer.job(place, Call::Share { name, account: "anna-key".to_string() }, None, send.clone(), 1_000);
     let found = work(&job).unwrap();
@@ -39,7 +39,7 @@ fn shared(computer: &Computer, place: &TempDir) -> (Workspace, Found) {
 fn the_one_who_shares_is_in_the_list_first() {
     let (computer, place) = (Computer::new(), TempDir::new("team-place"));
     let (workspace, found) = shared(&computer, &place);
-    assert_eq!(found.file.me(), Some((workspace.people[0].address(), Role::Owner)));
+    assert_eq!(found.file.me(), Some((workspace.people[0].id.clone(), Role::Owner)));
     assert_eq!((workspace.people[0].member.as_deref(), workspace.people[0].account.as_deref()), (Some(found.file.member.as_str()), Some("anna-key")));
     assert!(found.file.state.changes(&workspace).is_empty(), "nothing is left to say");
     // once more: the same space, and nothing new
@@ -61,7 +61,7 @@ fn the_one_who_shares_is_in_the_list_first() {
 fn two_accounts_of_one_computer_are_two_members() {
     let (computer, place, second) = (Computer::new(), TempDir::new("team-place"), TempDir::new("team-second-account"));
     let (workspace, found) = shared(&computer, &place);
-    let invite = Call::Invite { address: workspace.people[1].address() };
+    let invite = Call::Invite { address: workspace.people[1].id.clone() };
     let code = work(&computer.job(&place, invite, Some(found.file.clone()), Vec::new(), 1_001)).unwrap().code.unwrap();
     let join = computer.job(&place, Call::Join { code, account: "ben-key".to_string() }, None, Vec::new(), 1_002);
     let his = work(&Job { dir: second.path().to_path_buf(), ..join }).unwrap();
@@ -75,7 +75,7 @@ fn two_accounts_of_one_computer_are_two_members() {
 fn one_change_that_cannot_be_is_undone_alone() {
     let (computer, place) = (Computer::new(), TempDir::new("team-place"));
     let (workspace, found) = shared(&computer, &place);
-    let (mut other, limits, actor) = (workspace.clone(), Limits::default(), workspace.people[0].address());
+    let (mut other, limits, actor) = (workspace.clone(), Limits::default(), workspace.people[0].id.clone());
     other.servers[0].name = "Website".to_string();
     let c = GroupCtx { actor: &actor, today: 1, limits: &limits };
     let sales = other.create_group(&c, "Sales", GroupKind::Team, None).unwrap().id;
@@ -95,7 +95,7 @@ fn one_change_that_cannot_be_is_undone_alone() {
 fn a_code_is_for_a_person_of_the_list() {
     let (computer, place) = (Computer::new(), TempDir::new("team-place"));
     let (workspace, found) = shared(&computer, &place);
-    let ben = workspace.people[1].address();
+    let ben = workspace.people[1].id.clone();
     let invite = |address: &str| work(&computer.job(&place, Call::Invite { address: address.to_string() }, Some(found.file.clone()), Vec::new(), 1_001)).unwrap();
     let first = invite(&ben);
     assert!(first.code.is_some() && first.codes.len() == 1);
@@ -105,7 +105,7 @@ fn a_code_is_for_a_person_of_the_list() {
     let why = work(&join(&first.code.unwrap())).map(|_| ()).unwrap_err();
     assert!(matches!(&why, Stop::Said(words) if words.key == "azworkspace-team-code-bad"), "{why:?}");
     assert!(work(&join(&second.code.unwrap())).unwrap().waits);
-    for address in ["nobody@example.org", workspace.people[0].address().as_str()] {
+    for address in ["person-90", workspace.people[0].id.as_str()] {
         assert_eq!(invite(address).problem.map(|words| words.key).as_deref(), Some("azworkspace-team-not-expected"), "{address}");
     }
     let third = invite(&ben);

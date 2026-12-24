@@ -46,7 +46,7 @@ fn window(drive: Drive) -> (Ws, Arc<Drive>) {
     let server = ws.workspace.servers[0].id.clone();
     ws.workspace.drive.upload = Some(KeyNote { tail: "0001".into(), server, since: 1, expires: None });
     for person in &mut ws.workspace.people {
-        person.mailbox = Mailbox::Yes;
+        person.mail.as_mut().unwrap().mailbox = Mailbox::Yes;
     }
     (ws, drive)
 }
@@ -68,16 +68,16 @@ fn the_drive_names_the_server_and_the_mailboxes_once() {
     let (ask, file) = &files[0];
     assert_eq!((ask.drive.as_str(), ask.bucket.as_str(), file.path.as_str()), ("d_team", "d-team", ".azlin/mail/settings/server.json"));
     let read = azmail_core::server_settings::ServerSettings::parse(&file.bytes).expect("AzMail reads it");
-    for person in ws.workspace.people.iter().filter(|p| p.domain == read.domain) {
-        assert!(read.mailbox(&person.address()).is_some(), "{}", person.address());
+    for address in ws.workspace.people.iter().filter(|p| p.mail.as_ref().is_some_and(|mail| mail.is_at(&read.domain))).filter_map(|p| p.address()) {
+        assert!(read.mailbox(&address).is_some(), "{address}");
     }
     assert!(job(&mut ws).is_none(), "it says nothing new");
-    ws.workspace.people[0].mailbox = Mailbox::No;
+    ws.workspace.people[0].mail.as_mut().unwrap().mailbox = Mailbox::No;
     let changed = job(&mut ws);
     assert!(done(&mut ws, changed));
     let last = drive.files.lock().unwrap().last().unwrap().1.clone();
     let read = azmail_core::server_settings::ServerSettings::parse(&last.bytes).unwrap();
-    assert!(read.mailbox(&ws.workspace.people[0].address()).is_none(), "who has no mailbox is not in it");
+    assert!(read.mailbox(&ws.workspace.people[0].address().unwrap()).is_none(), "who has no mailbox is not in it");
 }
 
 /// Work that nobody asked for asks the keyring nothing: the page says what is missing, and the button does it.
