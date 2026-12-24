@@ -260,7 +260,7 @@ fn package_manager_page(w: &Wizard, pm: PackageManager, app: &RefAny) -> Dom {
             &[("manager", Arg::from(pm.name()))],
         )),
         pieces::block(
-            "font-family: monospace; padding: 8px; margin-bottom: 8px; border: 1px solid #c8c8c8; \
+            "font-family: monospace; padding: 8px; margin-bottom: 8px; border: 1px solid system:separator; \
              background: rgba(127, 127, 127, 0.08); user-select: text;",
             pieces::text(command.as_str()),
         )

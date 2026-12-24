@@ -111,7 +111,7 @@ fn way_tag(way: OrderWay) -> Dom {
 fn light_cell(app: &RefAny, line: &Line, direction: Direction) -> Dom {
     let view = line.lights.view(direction);
     let name = format!("{}: {}", t(direction.key()), t(view.light.key()));
-    let help = pressable(app, icon_in("help_outline", "#3a5aaa"), &t("azworkspace-vmp-light-help"), act(VmAct::Light { entry: line.entry.id, direction }))
+    let help = pressable(app, icon_in("help_outline", "system:accent"), &t("azworkspace-vmp-light-help"), act(VmAct::Light { entry: line.entry.id, direction }))
         .with_id(format!("workspace-order-help-{}-{}", line.entry.id, if direction == Direction::Inbound { "in" } else { "out" }).as_str());
     pieces::flex_row(
         "gap: 6px; align-items: center; min-width: 0px;",

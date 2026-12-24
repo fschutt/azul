@@ -402,7 +402,7 @@ pub(crate) fn host_key(app: &RefAny, host: &str, fingerprint: &str, changed: boo
     let mut rows = Vec::new();
     if changed {
         rows.push(
-            pieces::block("font-weight: bold; color: #d03a3a;", pieces::text(t_args("azworkspace-hostkey-changed", &[("host", Arg::from(host))]))),
+            pieces::block("font-weight: bold; color: system:danger;", pieces::text(t_args("azworkspace-hostkey-changed", &[("host", Arg::from(host))]))),
         );
         rows.push(code(fingerprint));
         rows.push(muted(&t("azworkspace-hostkey-set-up-again")));

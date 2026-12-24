@@ -50,7 +50,7 @@ pub(crate) fn page(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'
 /// A line with a box that is ticked or not, and what it says. Pressing it changes the switch.
 /// A switch that may not be changed is dim and does nothing.
 pub(crate) fn switch(app: &RefAny, id: &str, text: &str, on: bool, press: Act, enabled: bool) -> Dom {
-    let mark = if on { icon_in("check_box", "#3a5aaa") } else { icon_in("check_box_outline_blank", "#8a8a8a") };
+    let mark = if on { icon_in("check_box", "system:accent") } else { icon_in("check_box_outline_blank", "#8a8a8a") };
     let label = pieces::block("font-size: 14px; flex-grow: 1; min-width: 0px;", pieces::text(text));
     let dim = if enabled { "" } else { " opacity: 0.55;" };
     let inside = pieces::flex_row(&format!("gap: 8px; align-items: center; padding: 4px 2px; min-width: 0px;{dim}"), vec![mark, label]);

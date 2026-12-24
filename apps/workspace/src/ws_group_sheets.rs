@@ -398,7 +398,7 @@ fn delete(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
     let name = ws.workspace.groups.get(id).map_or_else(|| id.to_string(), group_name);
     let mut rows = vec![heading(&t_args("azworkspace-groups-delete-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-groups-delete-lead"))];
     rows.extend(said(ws));
-    rows.push(pieces::block("font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18); color: #a02020;", pieces::text(t("azworkspace-groups-delete-warning"))).with_id("workspace-group-delete-warning"));
+    rows.push(pieces::block("font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18);", pieces::text(t("azworkspace-groups-delete-warning"))).with_id("workspace-group-delete-warning"));
     let back = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", act(PeopleAct::Back(Some(id.to_string()))));
     rows.push(controls(vec![back, danger(app, "azworkspace-groups-delete-go", "workspace-group-delete-go", act(PeopleAct::DeleteGroup(id.to_string())))]));
     rows
@@ -432,7 +432,7 @@ fn import(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if newer {
         rows.push(
             pieces::block(
-                "font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18); color: #a02020;",
+                "font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18);",
                 pieces::text(t_args("azworkspace-groups-import-warning", &[("groups", Arg::from(here.groups.len())), ("members", Arg::from(here.memberships.len()))])),
             )
             .with_id("workspace-import-warning"),
