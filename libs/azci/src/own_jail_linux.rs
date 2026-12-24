@@ -387,7 +387,8 @@ fn below_proc(root: &OwnedFd, name: &str) -> Done<Option<OwnedFd>> {
         checked("fstatfs", libc::c_long::from(libc::fstatfs(there.as_raw_fd(), stat.as_mut_ptr())))?;
         stat.assume_init().f_type
     };
-    if i64::from(kind) == 0x9FA0 { Ok(Some(there)) } else { Err(format!("/proc/{name} of the box is not one of /proc")) }
+    // PROC_SUPER_MAGIC; the field is signed with glibc and unsigned with musl
+    if kind == 0x9FA0 { Ok(Some(there)) } else { Err(format!("/proc/{name} of the box is not one of /proc")) }
 }
 
 /// Step 9.
