@@ -2668,6 +2668,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-tasks-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-space-kit",
+ "azlin-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-teamlog"
 version = "0.1.0"
 dependencies = [

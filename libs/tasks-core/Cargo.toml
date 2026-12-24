@@ -1,0 +1,30 @@
+[package]
+name = "azlin-tasks-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The tasks of a team without azul types: projects with a key (WEB), tasks with ids that
+    never change (WEB-123), the numbers that every device reserves for itself, fields that
+    merge in any order, the order of the backlog, sprints, and the exchange with the drive
+    of the group. A person's own to-dos are azlin-pim's and stay there.
+"""
+publish = false
+
+[features]
+default = ["space"]
+# The drive and the log of a group (azlin-space-kit) as the places of a project. Without it the crate has only serde:
+# the simulated test of many devices runs like that.
+space = ["dep:azlin-storage", "dep:azlin-space-kit"]
+# The tests of `space`: they need the temporary folder of azlin-storage.
+test-space = ["space", "azlin-storage/testing"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+azlin-storage = { path = "../storage", optional = true }
+azlin-space-kit = { path = "../space-kit", optional = true }
+
+[lib]
+name = "azlin_tasks_core"
