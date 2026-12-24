@@ -129,8 +129,10 @@ fn a_page_says_what_belongs_to_the_window() {
         at(bar(hears(a_box(small), HoverEventFilter::Click)), 100.0, 40.0),
         PressOwner::Content(ContentPart::Control)
     );
-    let out = a_box("width: 200px; height: 50px; -azul-app-region: no-drag;");
-    assert_eq!(at(bar(out), 100.0, 10.0), PressOwner::Content(ContentPart::NoDrag));
+    let out = || a_box("width: 200px; height: 50px; -azul-app-region: no-drag;");
+    assert_eq!(at(bar(out()), 100.0, 10.0), PressOwner::Content(ContentPart::NoDrag));
+    let tab = hears(out(), HoverEventFilter::Click);
+    assert_eq!(at(bar(tab), 100.0, 10.0), PressOwner::Content(ContentPart::Control));
     // a box that is part of the bar and moves the window by itself where the system does not (`Titlebar`)
     let title = hears(a_box("width: 200px; height: 50px; -azul-app-region: drag;"), HoverEventFilter::DragStart);
     assert_eq!(at(bar(title), 100.0, 10.0), PressOwner::Window(WindowPart::Declared));
