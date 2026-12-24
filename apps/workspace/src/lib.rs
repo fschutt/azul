@@ -51,6 +51,7 @@ mod ws_cloudflare;
 mod ws_connect;
 mod ws_claims;
 mod ws_close;
+mod ws_commands;
 mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_mac_test.rs"]
