@@ -396,6 +396,28 @@ fn two_changes_of_one_entry_come_together_as_far_as_they_go() {
     drop(anna);
 }
 
+/// Emil was invited as a member. Ben lets in whoever came for him, and Anna makes him an administrator at the same time: nobody made that stranger one.
+#[test]
+fn whoever_comes_in_does_not_get_a_higher_role_of_the_same_moment() {
+    let (_, _, base) = shared_by_anna();
+    let lets_in = set(&base, Kind::Person, EMIL_ID, |value| value["member"] = "x9".into());
+    let of = |role: &str| set(&base, Kind::Person, EMIL_ID, |value| value["role"] = role.into());
+    // the higher role is in the list: he is let in once more, by somebody who sees it
+    let newer = counts(&base, ANNA, &[of("Admin")]).unwrap();
+    assert_eq!(base.rebase(&newer, &lets_in, BEN), (None, true));
+    // he is in the list: the higher role is given once more, by somebody who sees who has it
+    let newer = counts(&base, BEN, &[lets_in.clone()]).unwrap();
+    assert_eq!(base.rebase(&newer, &of("Admin"), ANNA), (None, true));
+    assert_eq!(base.rebase(&newer, &of("Owner"), ANNA), (None, true));
+    // a lower role and coming in go together, whoever is first
+    for (first, second) in [(of("Guest"), lets_in.clone()), (lets_in.clone(), of("Guest"))] {
+        let newer = counts(&base, ANNA, &[first]).unwrap();
+        let (both, is_lost) = base.rebase(&newer, &second, BEN);
+        let value = both.unwrap().value.unwrap();
+        assert_eq!((&value["role"], &value["member"], is_lost), (&"Guest".into(), &"x9".into(), false));
+    }
+}
+
 /// Anna makes Emil an admin of the group until a day, and Carla takes the end away: nobody made him an admin for ever.
 #[test]
 fn two_changes_of_a_membership_give_no_right_that_nobody_gave() {

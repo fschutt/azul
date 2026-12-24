@@ -58,7 +58,7 @@ fn each_sheet_has_its_fields_and_its_button() {
     ws.team.drives = vec![("d_1".to_string(), "Company".to_string())];
     ws.team.file = Some(TeamFile::new(Place::Folder("/srv/company".to_string()), "a1", "key"));
     let code = azlin_space_kit::Service::code_of_bytes(&[7; 48]).unwrap();
-    ws.team.code = Some(Made { for_whom: ForWhom::Person(ws.workspace.people[1].id.clone()), code, until: 1_800_000_000 });
+    ws.team.code = Some(Made { id: "1".to_string(), for_whom: ForWhom::Person(ws.workspace.people[1].id.clone()), code, until: 1_800_000_000 });
     for (which, ids) in [
         (TeamSheet::Share, &["workspace-team-folder", "workspace-team-drive-0", "workspace-team-share-go"][..]),
         (TeamSheet::Code, &["workspace-team-code-shown", "workspace-team-code-copy", "workspace-team-code-qr"]),

@@ -7,7 +7,7 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     account::short_id,
-    admin_model::{Action, Person},
+    admin_model::{Action, Person, Role},
     checks::Level,
     team_file::Place,
 };
@@ -92,7 +92,9 @@ fn row(id: &str, level: Level, words: String, buttons: Vec<Dom>) -> Dom {
 /// Who came with an invitation and is not let in without a press ([`crate::ws_team_work::Vouched`]).
 pub(crate) fn arrivals(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let one = |(at, one): (usize, &crate::ws_team_work::Newcomer)| {
-        let words = t_args("azworkspace-team-wants-in", &[("name", Arg::from(person_name(ws, &one.person))), ("code", Arg::from(short_id(&one.member)))]);
+        // this press is what stands before an administrator: it says as what they come
+        let role = ws.workspace.person(&one.person).map_or(Role::Member, |person| person.role);
+        let words = t_args("azworkspace-team-wants-in", &[("name", Arg::from(person_name(ws, &one.person))), ("role", Arg::from(t(crate::ws_mail::role_words(role)))), ("code", Arg::from(short_id(&one.member)))]);
         let let_in = TeamAct::LetIn { person: one.person.clone(), member: one.member.clone() };
         row(&format!("workspace-team-arrival-{at}"), Level::Warn, words, vec![press(ws, app, "azworkspace-team-let-in", &format!("workspace-team-let-in-{at}"), let_in)])
     };

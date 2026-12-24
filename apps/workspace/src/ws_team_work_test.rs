@@ -70,6 +70,20 @@ fn two_accounts_of_one_computer_are_two_members() {
     assert_eq!((hers.file.me(), hers.arrivals.len()), (found.file.me(), 1));
 }
 
+/// He set his clock back, or she was away for longer than the code worked: her own clock says that it is over, and somebody has to press.
+#[test]
+fn whoever_comes_after_the_last_day_waits_for_a_press() {
+    let (computer, place) = (Computer::new(), TempDir::new("team-place"));
+    let (workspace, found) = shared(&computer, &place);
+    let ben = workspace.people[1].id.clone();
+    let made = work(&computer.job(&place, Call::Invite { person: ben }, Some(found.file.clone()), Vec::new(), 1_001)).unwrap().code.unwrap();
+    work(&Computer::new().job(&place, Call::Join { code: made.code.clone(), account: "ben-key".to_string() }, None, Vec::new(), 1_002)).unwrap();
+    for (now, vouched) in [(made.until, Vouched::Yes), (made.until + 1, Vouched::No)] {
+        let look = work(&computer.job(&place, Call::Look, Some(found.file.clone()), Vec::new(), now)).unwrap();
+        assert_eq!(look.arrivals.iter().map(|one| one.vouched).collect::<Vec<_>>(), [vouched], "{now}");
+    }
+}
+
 /// A group below one that somebody removed meanwhile cannot be. The rest of what the person here did holds.
 #[test]
 fn one_change_that_cannot_be_is_undone_alone() {

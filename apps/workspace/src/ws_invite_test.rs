@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     ws_e2e::press,
     ws_login::LoginAct,
-    ws_team::ws_team_test::{act, comes_with, is_told, look, message, service_of, Desk},
+    ws_team::ws_team_test::{act, comes_with, has_read, is_told, look, message, service_of, Desk},
     ws_team_ui::{standing, Standing},
     ws_team_work::Vouched,
 };
@@ -80,6 +80,9 @@ fn an_empty_account_becomes_a_workspace_of_two() {
         assert!(page.iter().any(|dom| crate::has_id(dom, id)), "{id}");
     }
     act(&mut ben, TeamAct::JoinNext);
+    assert!(ben.team.file.is_none(), "the second click of a double click is no yes");
+    has_read(&mut ben);
+    act(&mut ben, TeamAct::JoinNext);
     assert_eq!((why(&ben), ben.flows.shown(), ben.team.waits), (None, None, true));
 
     // she presses nothing, and is told who came
@@ -117,7 +120,7 @@ fn an_invitation_that_was_taken_back_or_has_ended_opens_nothing() {
     let mut anna = anna(&at_anna, &folder);
     let mut ended = anna.team.code.clone().unwrap();
     ended.until = 1;
-    let ended = text(&invitation(&anna, &ended).unwrap());
+    let ended = text(&invitation(&anna, &ended).unwrap(), &ended.for_whom);
     let mut ben = signed_in(&at_ben);
     link_came(&mut ben, &ended);
     assert_eq!((why(&ben), ben.join.step), (Some("azworkspace-team-code-ended"), JoinStep::Paste));
@@ -163,6 +166,46 @@ fn an_administrator_comes_in_by_a_press() {
     assert_eq!(ben.actor_role(), Some(Role::Admin));
 }
 
+/// Anna's computer lets Carla in, and Ben, an administrator, gives Carla a higher role before he knows of it: whoever has the link is no administrator.
+#[test]
+fn a_higher_role_of_the_same_moment_is_not_for_whoever_came() {
+    for lets_in_first in [false, true] {
+        let (at_anna, at_ben, at_carla, folder) = (Desk::new("invite-anna"), Desk::new("invite-ben"), Desk::new("invite-carla"), TempDir::new("invite-folder"));
+        let mut anna = anna(&at_anna, &folder);
+        let mut ben = comes_with(&at_ben, &message(&anna));
+        let his = id(&anna, "Ben");
+        look(&mut anna);
+        anna.workspace.set_role(&his, Role::Admin).unwrap();
+        look(&mut anna);
+        act(&mut anna, TeamAct::AddPerson);
+        anna.drafts.invite_name = "Carla".to_string();
+        act(&mut anna, TeamAct::InviteNext);
+        let her = id(&anna, "Carla");
+        look(&mut ben);
+        look(&mut ben);
+        assert!(ben.actor_role() == Some(Role::Admin) && matches!(stands(&ben, "Carla"), Standing::Waiting { .. }));
+        let mut carla = comes_with(&at_carla, &message(&anna));
+        // decided, and not signed yet
+        look(&mut anna);
+        assert!(anna.workspace.person(&her).unwrap().member.is_some());
+        if lets_in_first {
+            look(&mut anna);
+        }
+        ben.workspace.set_role(&her, Role::Admin).unwrap();
+        look(&mut ben);
+        look(&mut anna);
+        look(&mut ben);
+        let (role, comes) = if lets_in_first { (Role::Member, true) } else { (Role::Admin, false) };
+        for ws in [&anna, &ben] {
+            let person = ws.workspace.person(&her).unwrap();
+            assert_eq!((person.role, person.member.is_some()), (role, comes), "{lets_in_first}");
+        }
+        act(&mut carla, TeamAct::Look);
+        act(&mut carla, TeamAct::Look);
+        assert_eq!(carla.actor_role(), comes.then_some(Role::Member));
+    }
+}
+
 /// Two invitations for one person, made at the same moment on two computers, and somebody came with each: nobody guesses who it is.
 #[test]
 fn two_who_come_for_one_person_wait_for_a_press() {
@@ -170,7 +213,7 @@ fn two_who_come_for_one_person_wait_for_a_press() {
     let mut anna = anna(&at_anna, &folder);
     let first = anna.team.code.clone().unwrap();
     let second = Made { code: service_of(&anna).invite_member(&id(&anna, "Ben")).unwrap(), ..first.clone() };
-    let messages = [&first, &second].map(|made| text(&invitation(&anna, made).unwrap()));
+    let messages = [&first, &second].map(|made| text(&invitation(&anna, made).unwrap(), &made.for_whom));
     let both = [comes_with(&at_ben, &messages[0]), comes_with(&at_dora, &messages[1])];
     assert!(both.iter().all(|ws| ws.team.waits));
     look(&mut anna);

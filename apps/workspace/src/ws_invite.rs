@@ -10,6 +10,8 @@
 //! time goes to the running program through a file in the app's own folder, which goes when it is read). It works once, ends after seven days, and can be
 //! taken back. Whoever comes with it is a member: more than that needs a press of an administrator ([`crate::ws_team::apply`]).
 
+use std::time::{Duration, Instant};
+
 use azlin_space_kit::Service;
 use azul::prelude::*;
 use azul_appkit::{
@@ -81,8 +83,13 @@ pub(crate) enum JoinStep {
 pub(crate) struct JoinUi {
     pub(crate) step: JoinStep,
     pub(crate) found: Option<Invitation>,
+    /// Since when the page says what the invitation is.
+    pub(crate) shown: Option<Instant>,
     problem: Option<Words>,
 }
+
+/// The yes counts after this time: the second click of a double click, and a key that is held down, are no yes to a page that nobody has read.
+const READ_FIRST: Duration = Duration::from_millis(1_000);
 
 // ---- who invites ----
 
@@ -268,9 +275,14 @@ pub(crate) fn invitation(ws: &Ws, made: &Made) -> Option<Invitation> {
 
 /// The text to send: who invites, where the app is, and the link. A link of this scheme cannot be pressed in most mail programs and messengers, and nobody
 /// has the app yet.
-pub(crate) fn text(invitation: &Invitation) -> Zeroizing<String> {
+pub(crate) fn text(invitation: &Invitation, for_whom: &ForWhom) -> Zeroizing<String> {
     let by = Arg::from(invitation.by.as_str());
-    let first = if invitation.team.is_empty() { t_args("azworkspace-invitation-text-by", &[("by", by)]) } else { t_args("azworkspace-invitation-text-into", &[("by", by), ("team", Arg::from(invitation.team.as_str()))]) };
+    let first = match for_whom {
+        // whoever has this one is that person at once: it does not look like something to send
+        ForWhom::OwnComputer => t_args("azworkspace-invitation-text-own", &[("name", by)]),
+        ForWhom::Person(_) if invitation.team.is_empty() => t_args("azworkspace-invitation-text-by", &[("by", by)]),
+        ForWhom::Person(_) => t_args("azworkspace-invitation-text-into", &[("by", by), ("team", Arg::from(invitation.team.as_str()))]),
+    };
     let link = invitation.link();
     Zeroizing::new(format!(
         "{first}\n\n{}\n{}\n\n{}\n\n{}\n",
@@ -307,10 +319,11 @@ fn go_or_wait(ws: &Ws, label: &str, what: TeamAct) -> Main {
 pub(crate) fn code_rows(ws: &Ws, app: &RefAny, made: &Made) -> Vec<Dom> {
     let Some(invitation) = invitation(ws, made) else { return Vec::new() };
     let mut buttons = vec![primary(app, "azworkspace-invitation-copy", "workspace-team-code-copy", act(TeamAct::CopyCode))];
-    if ws.can_share {
-        buttons.push(button(app, "azworkspace-invitation-share", "workspace-team-code-share", act(TeamAct::ShareCode)));
+    match &made.for_whom {
+        ForWhom::Person(_) if ws.can_share => buttons.push(button(app, "azworkspace-invitation-share", "workspace-team-code-share", act(TeamAct::ShareCode))),
+        ForWhom::Person(_) | ForWhom::OwnComputer => {}
     }
-    let mut rows = vec![code_block("workspace-team-code-shown", &text(&invitation)), controls(buttons)];
+    let mut rows = vec![code_block("workspace-team-code-shown", &text(&invitation, &made.for_whom)), controls(buttons)];
     // drop: a link that is too long for a picture is copied
     if let Ok(symbol) = QrCode::encode(invitation.link().as_bytes()) {
         rows.push(pieces::block("align-self: flex-start;", qr_dom(&symbol, 3)).with_id("workspace-team-code-qr"));
@@ -414,7 +427,7 @@ fn read(ws: &mut Ws, text: &str) {
                 Meeting::Drive { name } | Meeting::Bucket { name, .. } => ws.team.drive = ws.team.drives.iter().find(|(_, drive)| drive == name).map(|(id, _)| id.clone()),
             }
             ws.drafts.team_code.clear();
-            ws.join = JoinUi { step: JoinStep::Look, found: Some(found), problem: None };
+            ws.join = JoinUi { step: JoinStep::Look, found: Some(found), shown: Some(Instant::now()), problem: None };
         }
         Err(why) => ws.join.problem = Some(why),
     }
@@ -422,6 +435,9 @@ fn read(ws: &mut Ws, text: &str) {
 
 /// The main button.
 pub(crate) fn join_next(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if ws.join.shown.is_some_and(|since| since.elapsed() < READ_FIRST) {
+        return;
+    }
     ws.join.problem = None;
     match (ws.join.step, ws.join.found.as_ref().map(|found| Service::code_of_bytes(&found.key))) {
         (JoinStep::Paste, _) => {
@@ -540,6 +556,7 @@ pub(crate) fn locked(ws: &mut Ws) {
         ws.flows.end(flow);
         closed(ws, flow);
     }
+    ws.waiting.retain(|order| !matches!(order.wish, crate::wish::Wish::Join(_)));
 }
 
 #[cfg(test)]

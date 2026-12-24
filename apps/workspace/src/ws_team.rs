@@ -227,7 +227,7 @@ fn open_sheet(ws: &mut Ws, sheet: TeamSheet) {
 /// The text of the code that is shown, to copy and to hand on.
 fn code_text(ws: &Ws) -> Option<Zeroizing<String>> {
     let made = ws.team.code.as_ref()?;
-    crate::ws_invite::invitation(ws, made).map(|invitation| crate::ws_invite::text(&invitation))
+    crate::ws_invite::invitation(ws, made).map(|invitation| crate::ws_invite::text(&invitation, &made.for_whom))
 }
 
 /// Asks for an invitation of `person`.
@@ -281,7 +281,8 @@ fn comes_in(ws: &mut Ws, person: &str, member: &str, roles: &[Role]) -> bool {
 }
 
 /// Whoever came with a code that is the answer already comes in without a press, as a member or a guest: an administrator of now made the code for this
-/// person, and nobody else came with one. The role is the one of this window: it can be a higher one since.
+/// person, and nobody else came with one. The role is the one of this window. When somebody else gives a higher one before this is signed, it does not
+/// hold (`azworkspace_core::team`, `is_let_in_for_less`), and the next look asks for a press.
 fn let_in_vouched(ws: &mut Ws) {
     for one in ws.team.arrivals.clone() {
         match one.vouched {
@@ -481,7 +482,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 fn forget_ended_code(ws: &mut Ws) {
     let is_open = |made: &Made| match &made.for_whom {
         ForWhom::OwnComputer => true,
-        ForWhom::Person(id) => ws.team.codes.iter().any(|code| code.person == *id),
+        ForWhom::Person(_) => ws.team.codes.iter().any(|code| code.id == made.id),
     };
     if !ws.team.code.as_ref().is_some_and(is_open) {
         ws.team.code = None;

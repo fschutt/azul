@@ -135,7 +135,8 @@ pub(crate) struct Newcomer {
 pub(crate) enum Vouched {
     /// Somebody made it who may let this person in, and may do so now: the newcomer comes in without a press.
     Yes,
-    /// Somebody has to press: the person gets more than a member has, whoever made the code has lost that right, or several came for one person.
+    /// Somebody has to press: the person gets more than a member has, whoever made the code has lost that right, several came for one person, or the last
+    /// day of the code is over by the clock of this computer.
     No,
 }
 
@@ -159,6 +160,8 @@ pub(crate) enum ForWhom {
 /// A code that was made now. It is a secret until somebody has used it.
 #[derive(Clone)]
 pub(crate) struct Made {
+    /// The id of the code, which is no secret.
+    pub(crate) id: String,
     pub(crate) for_whom: ForWhom,
     pub(crate) code: Zeroizing<String>,
     /// The last second in which it works, since 1970.
@@ -644,10 +647,12 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
         if let Some(OldState::EndsNow) = trouble.of(end_the_old_state(space, is_behind)) {
             read_again(space, found)?;
         }
-        found.arrivals = newcomers(service, &found.file.state, &members, trouble);
-        // Two histories that contradict each other end no code: the right one can have the person.
-        if undecided(service).is_none() {
-            end_vain_codes(service, &found.file.state, &invited, trouble);
+        found.arrivals = newcomers(service, &found.file.state, &members, job.now, trouble);
+        match undecided(service) {
+            None => end_vain_codes(service, &found.file.state, &invited, trouble),
+            // Two histories that contradict each other end no code: the right one can have the person. And they let nobody in by themselves: the code can
+            // be one that was taken back in the other.
+            Some(_) => found.arrivals.iter_mut().for_each(|one| one.vouched = Vouched::No),
         }
         found.codes = trouble.of(open_codes(service)).unwrap_or_default();
         found.tried = trouble.of(tried(service, &members)).unwrap_or_default();
@@ -1019,15 +1024,18 @@ fn end_the_old_state(space: &Space, is_behind: bool) -> Result<OldState, Stop> {
 }
 
 /// The members who used the code of a person and are not that person yet.
-fn newcomers(service: &Service, state: &Team, members: &[MemberInfo], trouble: &mut Trouble) -> Vec<Newcomer> {
+fn newcomers(service: &Service, state: &Team, members: &[MemberInfo], now: u64, trouble: &mut Trouble) -> Vec<Newcomer> {
     let is_waiting = |info: &&MemberInfo| !info.devices.is_empty() && state.expects(&info.name) && state.person_of(&info.id).is_none();
     let waiting: Vec<&MemberInfo> = members.iter().filter(is_waiting).collect();
     let mut all = Vec::new();
     for info in &waiting {
         let is_alone = waiting.iter().filter(|other| other.name == info.name).count() == 1;
+        let code = trouble.of(service.came_with(&info.id)).flatten();
+        // That it was in time the space knows from the clock of the newcomer only.
+        let is_in_time = code.as_ref().is_some_and(|code| now <= code.until);
         // Who made the code is in the signed members of the space, and what he may do is in the signed list.
-        let by = trouble.of(service.let_in_by(&info.id)).flatten().and_then(|member| state.person_of(&member)).map(|(_, role)| role);
-        let vouched = if is_alone { vouched(by, state.expected_role(&info.name)) } else { Vouched::No };
+        let by = code.and_then(|code| code.by).and_then(|member| state.person_of(&member)).map(|(_, role)| role);
+        let vouched = if is_alone && is_in_time && !state.runs_a_group(&info.name) { vouched(by, state.expected_role(&info.name)) } else { Vouched::No };
         all.push(Newcomer { person: info.name.clone(), member: info.id.clone(), vouched });
     }
     all
@@ -1083,8 +1091,8 @@ fn invite_computer(service: &Service, members: &[MemberInfo], me: &str) -> Resul
 /// `code`, which was made now for the member `name`, with its last day.
 fn made(service: &Service, for_whom: ForWhom, name: &str, code: Zeroizing<String>) -> Result<Made, Stop> {
     let newest = service.invitations()?.into_iter().filter(|one| one.member == name).max_by_key(|one| one.made);
-    let until = newest.ok_or_else(|| Words::new("azworkspace-team-code-back"))?.until;
-    Ok(Made { for_whom, code, until })
+    let newest = newest.ok_or_else(|| Words::new("azworkspace-team-code-back"))?;
+    Ok(Made { id: newest.id, for_whom, code, until: newest.until })
 }
 
 /// The computers of the people.

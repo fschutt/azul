@@ -472,7 +472,26 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_lat
             }
         }
     }
+    if kind == Kind::Person {
+        if is_let_in_for_less(base, mine, theirs) {
+            out.remove("member");
+            is_lost = true;
+        } else if is_let_in_for_less(base, theirs, mine) {
+            if let Some(role) = theirs.get("role") {
+                drop(out.insert("role".to_string(), role.clone()));
+            }
+            is_lost = true;
+        }
+    }
     (out, is_lost)
+}
+
+/// `lets_in` says who a person is that nobody was yet, and `raises` gives the same person a higher role at the same time. Whoever said the one did not
+/// know the other, and both together would give a stranger a right that nobody gave: the one that the list has holds, and the other is said again.
+fn is_let_in_for_less(base: &Fields, lets_in: &Fields, raises: &Fields) -> bool {
+    let is_somebody = |of: &Fields| of.get("member").is_some_and(|member| !member.is_null());
+    let role = |of: &Fields| of.get("role").and_then(read::<Role>);
+    !is_somebody(base) && is_somebody(lets_in) && !is_somebody(raises) && role(raises) > role(lets_in)
 }
 
 /// The lower role and the earlier end of two memberships that say `[role, expires_on]`.
@@ -537,6 +556,13 @@ impl Team {
     #[must_use]
     pub fn expected_role(&self, person: &str) -> Option<Role> {
         self.people().find(|(id, one)| *id == person && one.member.is_none()).map(|(_, one)| one.role)
+    }
+
+    /// Whether this person has more in one of the groups than its members have.
+    #[must_use]
+    pub fn runs_a_group(&self, person: &str) -> bool {
+        let mut memberships = self.entries.range((Kind::Membership, String::new())..(Kind::Server, String::new()));
+        memberships.any(|(_, held)| read::<Membership>(&held.value).is_some_and(|one| one.person == person && one.role > GroupRole::Member))
     }
 
     /// Whether the list had this member and took him out. Whom it never had it may only not have yet: a computer that is new can be shown a list without

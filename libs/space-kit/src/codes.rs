@@ -39,6 +39,15 @@ pub enum CodeState {
     NotOfThisAccount,
 }
 
+/// The code that a member came into the account with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsedCode {
+    /// The id of the member who made it; `None` when that one's device is not known any more.
+    pub by: Option<String>,
+    /// The last second in which it worked. Whether it was in time says the clock of whoever came: ask the own one, too.
+    pub until: u64,
+}
+
 /// Somebody came with a code that was used already.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecondUse {
@@ -123,7 +132,8 @@ impl Service {
             if invite.state != InviteState::Used || !people.is_member(&invite.member, people.next) || out.len() == NOTES_MAX {
                 continue;
             }
-            let Some(note) = read(drive, &object.key, NOTE_LIMIT)?.and_then(|bytes| serde_json::from_slice::<Note>(&bytes).ok()) else { continue };
+            // drop: a note that somebody made unreadable hides no other one
+            let Some(note) = read(drive, &object.key, NOTE_LIMIT).ok().flatten().and_then(|bytes| serde_json::from_slice::<Note>(&bytes).ok()) else { continue };
             let is_signed = unb64("a note", &note.sig).and_then(|sig| invite.keys.verify("a note", NOTE_DOMAIN, &signed(&account, id, note.at), &sig)).is_ok();
             if note.v == 1 && is_signed {
                 out.push(SecondUse { id: id.to_string(), member: hex(invite.member.as_bytes()), at: note.at });
@@ -142,17 +152,17 @@ impl Service {
         self.inner.host.drive.delete(&note_key(&hex(&id)))
     }
 
-    /// The id of the member who made the code that `member` (an id) came into the account with. `None` for whoever made the account, for somebody who has
-    /// not come, and for an id that is nobody's.
+    /// The code that `member` (an id) came into the account with. `None` for whoever made the account, for somebody who has not come, and for an id that
+    /// is nobody's.
     ///
     /// # Errors
     ///
     /// What the drive says.
-    pub fn let_in_by(&self, member: &str) -> Result<Option<String>> {
+    pub fn came_with(&self, member: &str) -> Result<Option<UsedCode>> {
         let people = self.inner.people()?;
         let first = people.invites.values().filter(|invite| invite.state == InviteState::Used && hex(invite.member.as_bytes()) == member).min_by_key(|invite| invite.seq);
-        let maker = first.and_then(|invite| people.devices.get(&invite.by)).map(|device| hex(device.member.as_bytes()));
-        Ok(maker)
+        let maker = |device: &DeviceId| people.devices.get(device).map(|device| hex(device.member.as_bytes()));
+        Ok(first.map(|invite| UsedCode { by: maker(&invite.by), until: invite.until }))
     }
 
     /// The names of the members who were invited, never came, and whose last code is over by its last day.

@@ -108,11 +108,17 @@ pub(crate) fn comes_with(desk: &Desk, message: &str) -> Ws {
     ws
 }
 
+/// The page of the invitation was open for long enough to be read.
+pub(crate) fn has_read(ws: &mut Ws) {
+    ws.join.shown = None;
+}
+
 fn says_yes(ws: &mut Ws, message: &str) {
     act(ws, TeamAct::OpenJoin);
     ws.drafts.team_code = message.to_string();
     act(ws, TeamAct::JoinNext);
     assert!(ws.team.file.is_none(), "it is only looked at");
+    has_read(ws);
     act(ws, TeamAct::JoinNext);
 }
 

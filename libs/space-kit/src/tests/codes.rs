@@ -120,13 +120,15 @@ fn the_account_says_who_let_somebody_in() {
     let anna = Computer::new(dir.path(), "anna").join(&owner.invite_member("anna").unwrap()).unwrap();
     owner.set_rank("anna", crate::Rank::Administrator).unwrap();
     let code = anna.invite_member("ben").unwrap();
-    assert_eq!(owner.let_in_by(&id("ben")).unwrap(), None, "he has not come");
+    let by = |name: &str| owner.came_with(&id(name)).unwrap().and_then(|code| code.by);
+    assert_eq!(owner.came_with(&id("ben")).unwrap(), None, "he has not come");
+    let until = owner.invitations().unwrap().iter().find(|code| code.member == "ben").unwrap().until;
     let ben = Computer::new(dir.path(), "ben").join(&code).unwrap();
     // his second computer is let in by himself, and that is not the question
     Computer::new(dir.path(), "ben 2").join(&ben.invite_device().unwrap()).unwrap();
-    assert_eq!(owner.let_in_by(&id("ben")).unwrap(), Some(id("anna")));
-    assert_eq!(owner.let_in_by(&id("anna")).unwrap(), Some(id("owner")));
-    assert_eq!((owner.let_in_by(&id("owner")).unwrap(), owner.let_in_by("rubbish").unwrap()), (None, None));
+    assert_eq!((by("ben"), by("anna")), (Some(id("anna")), Some(id("owner"))));
+    assert_eq!(owner.came_with(&id("ben")).unwrap().unwrap().until, until);
+    assert_eq!((owner.came_with(&id("owner")).unwrap(), owner.came_with("rubbish").unwrap()), (None, None));
 }
 
 /// The bytes of a code are the code.
