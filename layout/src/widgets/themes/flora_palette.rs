@@ -155,6 +155,7 @@ pub const fn system_colors(dark: bool, ramp: FloraAccentRamp) -> SystemColors {
         control_background: some(fld),
         placeholder_text: some(soft2),
         text_selection_background: some(selection),
+        text_selection_background_inactive: some(inactive),
         icon: some(icon),
         danger,
         danger_text,

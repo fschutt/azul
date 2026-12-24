@@ -18,7 +18,7 @@ use crate::{
     dynamic_selector::{BoolCondition, OsVersion},
     props::{
         basic::{
-            color::{ColorU, OptionColorU},
+            color::{ColorU, OptionColorU, SystemColorRef},
             pixel::{OptionPixelValue, PixelValue},
         },
         style::scrollbar::{
@@ -145,6 +145,16 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// How strongly the accent lies over selected text on a system that names no colour for it: 40 % on Android
+    /// (Material's `highlighted_text`), 20 % on iOS (the tint of a text view), else 30 % (libadwaita).
+    const fn accent_alpha_over_selected_text(&self) -> u8 {
+        match self {
+            Self::Android => 102,
+            Self::Ios => 51,
+            Self::Windows | Self::MacOs | Self::Linux(_) | Self::Unknown => 77,
+        }
+    }
+
     /// Get the current platform at compile time.
     #[inline]
     #[must_use]
@@ -816,6 +826,9 @@ pub struct SystemColors {
     /// as opposed to `selection_background`, the selected-content (row,
     /// item) colour.
     pub text_selection_background: OptionColorU,
+    /// Background of selected text while the window does not have the keyboard
+    /// (`NSColor.unemphasizedSelectedTextBackgroundColor`).
+    pub text_selection_background_inactive: OptionColorU,
     /// Color for monochrome symbolic icons in toolbars, lists, and sidebars (`SystemColorRef::Icon`).
     ///
     /// Defaults to `secondary_text` on desktops that do not report a dedicated icon color, or uses the app theme's slot (such as `--fl-icon` in flora).
@@ -834,6 +847,34 @@ pub struct SystemColors {
     pub success: OptionColorU,
     /// Text on a `success` fill (`system:success-text`).
     pub success_text: OptionColorU,
+}
+
+/// Whether a window has the keyboard: it chooses the colour of its selected text ([`SystemStyle::text_selection`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowActivation {
+    /// The window has the keyboard.
+    Active,
+    /// Another window has it.
+    Inactive,
+}
+
+/// What selected text is painted in ([`SystemStyle::text_selection`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextSelectionPaint {
+    /// The colour behind the letters.
+    pub background: ColorU,
+    /// The colour of the letters; `None`: they keep their own.
+    pub text: OptionColorU,
+}
+
+impl TextSelectionPaint {
+    /// The ink of the page over selected text in a window without the keyboard: 10 %, as libadwaita has it.
+    const INK_ALPHA_INACTIVE: u8 = 26;
+
+    /// `color` laid over the page, the letters keep their colour.
+    const fn over_the_page(color: ColorU, alpha: u8) -> Self {
+        Self { background: ColorU { a: alpha, ..color }, text: OptionColorU::None }
+    }
 }
 
 /// Common system font settings.
@@ -2181,6 +2222,7 @@ impl SystemStyle {
     "control_background": {},
     "placeholder_text": {},
     "text_selection_background": {},
+    "text_selection_background_inactive": {},
     "icon": {},
     "danger": {},
     "danger_text": {},
@@ -2296,6 +2338,7 @@ impl SystemStyle {
             opt_color(self.colors.control_background),
             opt_color(self.colors.placeholder_text),
             opt_color(self.colors.text_selection_background),
+            opt_color(self.colors.text_selection_background_inactive),
             opt_color(self.colors.icon),
             opt_color(self.colors.danger),
             opt_color(self.colors.danger_text),
@@ -2384,6 +2427,35 @@ impl SystemStyle {
         SystemColors {
             accent: self.colors.accent,
             ..SystemColors::default()
+        }
+    }
+
+    /// What selected text is painted in, in a window that shows `mode` and does or does not have the keyboard.
+    ///
+    /// The system's own colours, with the alpha they come with, where it names them for this mode. A system that names
+    /// none lays its accent over the page (GNOME, Android, iOS), and the ink of the page where the window does not have
+    /// the keyboard; the letters keep their colour then.
+    #[must_use]
+    pub fn text_selection(&self, mode: DarkLightMode, window: WindowActivation) -> TextSelectionPaint {
+        let colors = self.colors_for_theme(mode);
+        let dark = mode == DarkLightMode::Dark;
+        match window {
+            WindowActivation::Active => match colors.text_selection_background {
+                OptionColorU::Some(background) => TextSelectionPaint { background, text: colors.selection_text },
+                OptionColorU::None => {
+                    let accent = SystemColorRef::Accent.resolve_for_theme(&colors, dark);
+                    TextSelectionPaint::over_the_page(accent, self.platform.accent_alpha_over_selected_text())
+                }
+            },
+            WindowActivation::Inactive => match colors.text_selection_background_inactive {
+                OptionColorU::Some(background) => {
+                    TextSelectionPaint { background, text: colors.selection_text_inactive }
+                }
+                OptionColorU::None => {
+                    let ink = SystemColorRef::Text.resolve_for_theme(&colors, dark);
+                    TextSelectionPaint::over_the_page(ink, TextSelectionPaint::INK_ALPHA_INACTIVE)
+                }
+            },
         }
     }
 
@@ -2917,6 +2989,7 @@ pub mod defaults {
                 window_background: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
                 selection_background: OptionColorU::Some(ColorU::new_rgb(0, 120, 215)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(0, 120, 215)),
                 ..Default::default()
             },
             fonts: SystemFonts {
@@ -2970,6 +3043,7 @@ pub mod defaults {
                 window_background: OptionColorU::Some(ColorU::new_rgb(25, 25, 25)),
                 selection_background: OptionColorU::Some(ColorU::new_rgb(0, 120, 215)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(0, 120, 215)),
                 ..Default::default()
             },
             fonts: SystemFonts {
@@ -3023,6 +3097,7 @@ pub mod defaults {
                 window_background: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
                 selection_background: OptionColorU::Some(ColorU::new_rgb(51, 153, 255)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(51, 153, 255)),
                 ..Default::default()
             },
             fonts: SystemFonts {
@@ -3076,6 +3151,7 @@ pub mod defaults {
                 window_background: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
                 selection_background: OptionColorU::Some(ColorU::new_rgb(49, 106, 197)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(49, 106, 197)),
                 ..Default::default()
             },
             fonts: SystemFonts {
@@ -3132,6 +3208,10 @@ pub mod defaults {
                 // Default macOS selection uses accent color with transparency
                 selection_background: OptionColorU::Some(ColorU::new(0, 122, 255, 128)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(0, 0, 0)),
+                // What AppKit names with the blue accent (`selectedTextBackgroundColor`, `unemphasizedSelected...`).
+                selection_text_inactive: OptionColorU::Some(ColorU::new_rgb(0, 0, 0)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(0xB3, 0xD7, 0xFF)),
+                text_selection_background_inactive: OptionColorU::Some(ColorU::new_rgb(0xDC, 0xDC, 0xDC)),
                 ..Default::default()
             },
             fonts: SystemFonts {
@@ -3188,6 +3268,9 @@ pub mod defaults {
                 // Default macOS selection uses accent color with transparency
                 selection_background: OptionColorU::Some(ColorU::new(10, 132, 255, 128)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                selection_text_inactive: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(0x3F, 0x63, 0x8B)),
+                text_selection_background_inactive: OptionColorU::Some(ColorU::new_rgb(0x46, 0x46, 0x46)),
                 ..Default::default()
             },
             fonts: SystemFonts {
@@ -3460,6 +3543,7 @@ pub mod defaults {
                 accent_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
                 selection_background: OptionColorU::Some(ColorU::new_rgb(61, 174, 233)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(255, 255, 255)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(61, 174, 233)),
                 // Colors:Button.
                 button_face: OptionColorU::Some(ColorU::new_rgb(252, 252, 252)),
                 button_text: OptionColorU::Some(ColorU::new_rgb(35, 38, 41)),
@@ -3531,6 +3615,7 @@ pub mod defaults {
                 accent_text: OptionColorU::Some(ColorU::new_rgb(252, 252, 252)),
                 selection_background: OptionColorU::Some(ColorU::new_rgb(61, 174, 233)),
                 selection_text: OptionColorU::Some(ColorU::new_rgb(252, 252, 252)),
+                text_selection_background: OptionColorU::Some(ColorU::new_rgb(61, 174, 233)),
                 // Colors:Button.
                 button_face: OptionColorU::Some(ColorU::new_rgb(49, 54, 59)),
                 button_text: OptionColorU::Some(ColorU::new_rgb(252, 252, 252)),
@@ -4931,3 +5016,7 @@ mod titlebar_area_tests {
 #[cfg(test)]
 #[path = "system_language_test.rs"]
 mod system_language_platform_test;
+
+#[cfg(test)]
+#[path = "system_text_selection_test.rs"]
+mod text_selection_test;
