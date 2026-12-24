@@ -409,6 +409,13 @@ fn whoever_comes_in_does_not_get_a_higher_role_of_the_same_moment() {
     let newer = counts(&base, BEN, &[lets_in.clone()]).unwrap();
     assert_eq!(base.rebase(&newer, &of("Admin"), ANNA), (None, true));
     assert_eq!(base.rebase(&newer, &of("Owner"), ANNA), (None, true));
+    // two came for him: the one in the list stays, with the role that the list has, also when Ben said both on two computers
+    let other = set(&base, Kind::Person, EMIL_ID, |value| {
+        value["member"] = "y8".into();
+        value["role"] = "Admin".into();
+    });
+    let newer = counts(&base, BEN, &[other]).unwrap();
+    assert_eq!((base.rebase(&newer, &lets_in, BEN), base.rebase(&newer, &lets_in, ANNA)), ((None, true), (None, true)));
     // a lower role and coming in go together, whoever is first
     for (first, second) in [(of("Guest"), lets_in.clone()), (lets_in.clone(), of("Guest"))] {
         let newer = counts(&base, ANNA, &[first]).unwrap();

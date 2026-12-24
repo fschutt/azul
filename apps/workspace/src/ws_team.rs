@@ -363,6 +363,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         return Next::nothing();
     }
     ws.team.busy = false;
+    let asked_about = who_is_asked_about(ws);
     let is_signed_out = ws.has_sign_in() && ws.login.shown();
     let mut found = match answer.result {
         Ok(found) => *found,
@@ -454,6 +455,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // The people have their names now.
     ws.team.problem = found.problem.map(|why| why.words(&|person| crate::ws_groups::person_name(ws, person)));
     let_in_vouched(ws);
+    // the yes to the question was not meant for whoever came in meanwhile
+    if who_is_asked_about(ws) != asked_about {
+        ws.groups_ui.role_ask = None;
+    }
     tell(ws, news);
     match answer.first {
         First::Shares => {
@@ -476,6 +481,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.team.code = Some(made);
     }
     Next { act: crate::ws_invite::still_to_ask(ws), ..Next::save() }
+}
+
+/// The member of the person whom the open question about a role is about.
+fn who_is_asked_about(ws: &Ws) -> Option<String> {
+    let (person, _) = ws.groups_ui.role_ask.as_ref()?;
+    ws.workspace.person(person)?.member.clone()
 }
 
 /// An invitation that was used, taken back or replaced is not shown any more. One that was made with this look comes after it.
@@ -536,6 +547,7 @@ fn one_of(all: &[Words]) -> Option<Words> {
 /// a second one beside it would put an older list over a newer one.
 pub(crate) fn locked(ws: &mut Ws) {
     crate::ws_invite::locked(ws);
+    ws.groups_ui.role_ask = None;
     keep_untold(ws);
     ws.team = TeamUi { file: ws.team.file.take(), on_disk: ws.team.on_disk, busy: ws.team.busy, ..TeamUi::default() };
 }

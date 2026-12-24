@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     ws_e2e::press,
     ws_login::LoginAct,
-    ws_team::ws_team_test::{act, comes_with, has_read, is_told, look, message, service_of, Desk},
+    ws_team::ws_team_test::{act, comes_with, has_read, is_told, look, message, Desk},
     ws_team_ui::{standing, Standing},
     ws_team_work::Vouched,
 };
@@ -206,20 +206,19 @@ fn a_higher_role_of_the_same_moment_is_not_for_whoever_came() {
     }
 }
 
-/// Two invitations for one person, made at the same moment on two computers, and somebody came with each: nobody guesses who it is.
+/// "Make Ben an administrator?" was open while somebody came in as Ben: the yes was not meant for that one.
 #[test]
-fn two_who_come_for_one_person_wait_for_a_press() {
-    let (at_anna, at_ben, at_dora, folder) = (Desk::new("invite-anna"), Desk::new("invite-ben"), Desk::new("invite-dora"), TempDir::new("invite-folder"));
+fn a_question_about_a_role_ends_when_somebody_comes_in() {
+    let (at_anna, at_ben, folder) = (Desk::new("invite-anna"), Desk::new("invite-ben"), TempDir::new("invite-folder"));
     let mut anna = anna(&at_anna, &folder);
-    let first = anna.team.code.clone().unwrap();
-    let second = Made { code: service_of(&anna).invite_member(&id(&anna, "Ben")).unwrap(), ..first.clone() };
-    let messages = [&first, &second].map(|made| text(&invitation(&anna, made).unwrap(), &made.for_whom));
-    let both = [comes_with(&at_ben, &messages[0]), comes_with(&at_dora, &messages[1])];
-    assert!(both.iter().all(|ws| ws.team.waits));
+    let ask = Some((id(&anna, "Ben"), Role::Admin));
+    anna.groups_ui.role_ask.clone_from(&ask);
     look(&mut anna);
+    assert_eq!(anna.groups_ui.role_ask, ask);
+    let ben = comes_with(&at_ben, &message(&anna));
+    assert!(ben.team.waits);
     look(&mut anna);
-    assert_eq!(anna.team.arrivals.iter().map(|one| one.vouched).collect::<Vec<_>>(), [Vouched::No, Vouched::No]);
-    assert_eq!(anna.workspace.people.iter().filter(|person| person.member.is_some()).count(), 1);
+    assert_eq!(anna.groups_ui.role_ask, None);
 }
 
 /// The newest invitation is the one that works, whoever made it. Two people can have one name.

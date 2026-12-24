@@ -95,11 +95,6 @@ pub(crate) fn message(ws: &Ws) -> String {
     code_text(ws).unwrap().to_string()
 }
 
-/// The connection of the last look.
-pub(crate) fn service_of(ws: &Ws) -> Service {
-    ws.team.service.clone().unwrap()
-}
-
 /// Somebody signs in on an empty computer, pastes the message and says yes.
 pub(crate) fn comes_with(desk: &Desk, message: &str) -> Ws {
     let mut ws = desk.start();

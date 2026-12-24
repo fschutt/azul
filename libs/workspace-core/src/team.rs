@@ -472,16 +472,14 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_lat
             }
         }
     }
-    if kind == Kind::Person {
-        if is_let_in_for_less(base, mine, theirs) {
-            out.remove("member");
-            is_lost = true;
-        } else if is_let_in_for_less(base, theirs, mine) {
-            if let Some(role) = theirs.get("role") {
-                drop(out.insert("role".to_string(), role.clone()));
+    if kind == Kind::Person && (is_let_in_for_less(base, mine, theirs) || is_let_in_for_less(base, theirs, mine) || are_two_let_in(base, mine, theirs)) {
+        for name in ["role", "member"] {
+            match theirs.get(name) {
+                Some(value) => drop(out.insert(name.to_string(), value.clone())),
+                None => drop(out.remove(name)),
             }
-            is_lost = true;
         }
+        is_lost = true;
     }
     (out, is_lost)
 }
@@ -489,9 +487,19 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_lat
 /// `lets_in` says who a person is that nobody was yet, and `raises` gives the same person a higher role at the same time. Whoever said the one did not
 /// know the other, and both together would give a stranger a right that nobody gave: the one that the list has holds, and the other is said again.
 fn is_let_in_for_less(base: &Fields, lets_in: &Fields, raises: &Fields) -> bool {
-    let is_somebody = |of: &Fields| of.get("member").is_some_and(|member| !member.is_null());
     let role = |of: &Fields| of.get("role").and_then(read::<Role>);
     !is_somebody(base) && is_somebody(lets_in) && !is_somebody(raises) && role(raises) > role(lets_in)
+}
+
+/// Two different ones were let in for one person at the same time: the role of the one is not for the other, also when one and the same owner said both on
+/// two computers.
+fn are_two_let_in(base: &Fields, mine: &Fields, theirs: &Fields) -> bool {
+    !is_somebody(base) && is_somebody(mine) && is_somebody(theirs) && mine.get("member") != theirs.get("member")
+}
+
+/// Whether the entry of a person says which member it is.
+fn is_somebody(person: &Fields) -> bool {
+    person.get("member").is_some_and(|member| !member.is_null())
 }
 
 /// The lower role and the earlier end of two memberships that say `[role, expires_on]`.
