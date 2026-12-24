@@ -225,7 +225,7 @@ pub struct Monitor {
     pub rolled_back: Option<Value>,
     pub http2: crate::http2::Said,
     /// `None` for a site without an app.
-    pub app_memory: Option<crate::app::AppMemory>,
+    pub app_memory: Option<crate::runner_says::AppMemory>,
 }
 
 /// Whether a server runs for a site, and what it gives the visitors then.
@@ -351,10 +351,10 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
         let store = proxy.site(host)?;
         let mut info = collect_site(&store, host, now, pinned.contains(host), mem);
         info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
-        info.monitor.asked = only.and_then(|_| crate::kept::asked::load(&store.asked_file()));
+        info.monitor.asked = only.and_then(|_| crate::asked::load(&store.asked_file()));
         if info.services.app.is_some() {
-            let state = runner.get_or_insert_with(|| crate::app::state_of_runner(proxy.proxy_root()));
-            info.monitor.app_memory = Some(crate::app::memory_of_site(state.as_ref(), host));
+            let state = runner.get_or_insert_with(|| crate::runner_says::state_of_runner(proxy.proxy_root()));
+            info.monitor.app_memory = Some(crate::runner_says::memory_of_site(state.as_ref(), host));
         }
         infos.push(info);
     }
@@ -408,7 +408,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     let rollout = held_back.filter(|(_, next)| goes_back.as_ref() != Some(&next.root)).map(|(now, next)| RolloutInfo { percent: 0, new_version: Some(next.version), new_root: next.root, old_version: Some(now.version), old_root: Some(now.root) }).or(rollout);
     let ends: Vec<(u64, u64)> = plan.grants.iter().filter(|grant| grant.until > now).filter_map(|grant| Some((number(&grant.root)?, grant.until))).collect();
     let rolled_back = crate::autoback::Back::load(store, &plan).map(|back| back.to_json());
-    let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), loaded: Some(crate::rollout::loaded_previews(store, &plan, now)), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };
+    let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), loaded: Some(crate::plan::loaded_previews(store, &plan, now)), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };
     let follows = store.place().ok().map(|place| place.object);
     let certificate = match CertStatus::load(store) {
         Ok(Some(status)) => {
@@ -546,7 +546,7 @@ impl SiteInfo {
             "asked": self.monitor.asked,
             "rolled_back": self.monitor.rolled_back,
             "http2": self.monitor.http2.word(),
-            "app_memory": self.monitor.app_memory.map(crate::app::AppMemory::to_json),
+            "app_memory": self.monitor.app_memory.map(crate::runner_says::AppMemory::to_json),
         })
     }
 
@@ -583,7 +583,7 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
-            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), asked: value.get("asked").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)), app_memory: value.get("app_memory").filter(|memory| memory.is_object()).map(crate::app::AppMemory::from_json) },
+            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), asked: value.get("asked").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)), app_memory: value.get("app_memory").filter(|memory| memory.is_object()).map(crate::runner_says::AppMemory::from_json) },
         })
     }
 

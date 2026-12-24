@@ -3,7 +3,7 @@
 //!
 //! The pieces, each called from one place of the proxy:
 //!
-//! - [`missing_runner`]: a file of the kind wasix is taken only on a proxy that has a runner (the check of `accept` and `deploy`).
+//! - [`crate::runner_says::missing_runner`]: a file of the kind wasix is taken only on a proxy that has a runner (the check of `accept` and `deploy`).
 //! - [`sync`]: once in each look of the loop of a site, the versions that the proxy shows to visitors (the live one, the two of a share, the
 //!   previews) are laid out as a tree, announced to the runner, switched to when the live one is ready, and stopped when none shows them.
 //! - [`claims`] and [`serve`]: a request for a site with an app is read to its end from the wire and passed to the runner; the answer goes
@@ -28,18 +28,16 @@ use std::{
 use azdrive_cli::tools::perm;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
-    cap::Standing,
-    forward::runs_as_code,
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
-    unit::Names,
-    walls::Kept,
+    words::runs_as_code,
 };
 
 use crate::{
     answers::Answers,
     app_jobs::{self, JobState},
     config::{Config, NetworkPages, DEFAULT_ROOT},
+    edge::At,
     firstrun,
     http,
     kept::{
@@ -63,13 +61,10 @@ use crate::{
         seat::Place,
         secrets::Missing,
     },
-    rates::{self, At, Call, May},
-    relay::{
-        backend::BackendKind,
-        service::AppWay,
-        store::{load_config, relay_dir_for, RelayMode},
-    },
+    rates::{self, Call, May},
+    relay::service::AppWay,
     rollout::{self, Chosen, Visit},
+    runner_says::{names_of, socket_for},
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site},
@@ -77,92 +72,6 @@ use crate::{
     store::Store,
     traffic::{Fault, Way},
 };
-
-/// The names of the runner that goes with the proxy whose state folder is `root`: the default one, or the instance of the folder
-/// `/var/lib/azproxy-NAME`. `None` for any other folder.
-fn names_of(root: &Path) -> Option<Names> {
-    let default = Path::new(DEFAULT_ROOT);
-    if root == default {
-        return Names::new(None).ok();
-    }
-    let instance = root.file_name()?.to_str()?.strip_prefix("azproxy-")?;
-    if root.parent() != default.parent() {
-        return None;
-    }
-    Names::new(Some(instance)).ok()
-}
-
-/// Where the runner of the proxy with the state folder `root` listens.
-#[must_use]
-pub fn socket_for(root: &Path) -> PathBuf {
-    names_of(root).map_or_else(|| root.join("azrun.sock"), |names| PathBuf::from(names.socket()))
-}
-
-/// Whether the app of a site has its database on another machine, so that a folder for a database file holds nothing of it: the site has a
-/// database that the relay hands to the app ([`AppWay::Door`]; without it the app does not start). A database for the visitors alone
-/// ([`AppWay::Apart`]) says nothing about the file of the app.
-pub(crate) fn has_database_elsewhere(store: &Store, host: &str) -> bool {
-    address_of(store, host) == Address::Known
-}
-
-/// The address of the database that the relay hands to the app of a site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Address {
-    Known,
-    /// The settings of the relay are there and cannot be read.
-    Unreadable,
-    Missing,
-}
-
-pub(crate) fn address_of(store: &Store, host: &str) -> Address {
-    let folder = relay_dir_for(store.proxy_root(), host);
-    match load_config(&folder) {
-        Ok(config) if config.engine == BackendKind::MySql && config.mode == RelayMode::Text => Address::Known,
-        Ok(_) => Address::Missing,
-        Err(_) if matches!(fs::symlink_metadata(folder.join("config.toml")), Err(error) if error.kind() == io::ErrorKind::NotFound) => Address::Missing,
-        Err(_) => Address::Unreadable,
-    }
-}
-
-/// Whether the runner of this proxy has a home on this server: then its apps may have files here, also while it does not run.
-pub(crate) fn runner_was_here(root: &Path) -> bool {
-    names_of(root).is_some_and(|names| Path::new(&names.home()).exists())
-}
-
-/// Whether the runner of this proxy may have files of an app here, also while it does not run.
-pub(crate) fn may_have_files(root: &Path) -> bool {
-    names_of(root).is_some_and(|names| has_folders(Path::new(&names.home())))
-}
-
-/// Whether the home of a runner has a folder of an app. One that is empty has none; one that cannot be read may have.
-fn has_folders(home: &Path) -> bool {
-    match fs::read_dir(home.join("mounts")) {
-        Ok(mut found) => found.next().is_some(),
-        Err(error) => error.kind() != io::ErrorKind::NotFound,
-    }
-}
-
-/// Whether this server has a runner for its apps, also one that does not run now.
-pub(crate) fn can_run_apps(root: &Path) -> bool {
-    runner_was_here(root) || fs::symlink_metadata(socket_for(root)).is_ok()
-}
-
-/// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
-/// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
-#[must_use]
-pub fn missing_runner(root: &Path) -> Option<String> {
-    let socket = socket_for(root);
-    match fs::metadata(&socket) {
-        Ok(_) => None,
-        // The other servers of its network run the app for it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::hub::has_others(&Store::new(root)) => None,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
-            Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
-        }
-        Err(_) => Some(format!("kind wasix needs the app runner, and this proxy has none (there is no socket at {}): put it on the server with azproxy install --runner (sdt-kind-wasix)", socket.display())),
-    }
-}
 
 /// The host whose folder holds the version (`sites/HOST/versions/N`): the name the runner knows the app by, and the one its secrets and its
 /// relay go by. The hosts in `sdt.toml` are the words of the publisher, so they never choose whose secrets an app gets. A version that lies
@@ -384,240 +293,6 @@ impl Ways {
 pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
-}
-
-/// A word that the runner says about itself, and that counts for all of its apps.
-pub trait OfRunner: Copy {
-    /// Its name in the state of the runner.
-    const KEY: &'static str;
-    /// What it is about, in the list of problems.
-    const ABOUT: &'static str;
-    fn of_word(word: &str) -> Option<Self>;
-    fn sentence(self) -> &'static str;
-    /// Whether the owner has to do something about it.
-    fn is_a_problem(self) -> bool;
-}
-
-/// What the kernel keeps the apps to.
-impl OfRunner for Kept {
-    const KEY: &'static str = "walls";
-    const ABOUT: &'static str = "walls of the apps";
-
-    fn of_word(word: &str) -> Option<Kept> {
-        Kept::of_word(word)
-    }
-
-    fn sentence(self) -> &'static str {
-        Kept::sentence(self)
-    }
-
-    fn is_a_problem(self) -> bool {
-        match self {
-            Kept::Files | Kept::FilesAndPorts => false,
-            Kept::NotAsked | Kept::EngineOnly => true,
-        }
-    }
-}
-
-/// Whether an app that takes too much memory ends alone.
-impl OfRunner for Standing {
-    const KEY: &'static str = "memory_cap";
-    const ABOUT: &'static str = "memory cap of the apps";
-
-    fn of_word(word: &str) -> Option<Standing> {
-        Standing::of_word(word)
-    }
-
-    fn sentence(self) -> &'static str {
-        Standing::sentence(self)
-    }
-
-    fn is_a_problem(self) -> bool {
-        match self {
-            Standing::InForce | Standing::ByHand => false,
-            // Nothing is broken, and the memory of the apps stands beside it in the status.
-            Standing::LittleRoom | Standing::NotMeasured => false,
-            Standing::SomeWithout | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
-        }
-    }
-}
-
-/// What this server knows of such a word.
-#[must_use]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Told<T> {
-    /// There is no runner on this server.
-    NoRunner,
-    /// Nobody asked the runner yet.
-    NotLooked,
-    /// The runner gave no answer; why.
-    NoAnswer(String),
-    /// The runner answered and did not name it.
-    NotSaid,
-    /// The runner said a word that this version does not know.
-    NotKnown(String),
-    Said(T),
-}
-
-/// The walls that the kernel keeps around the apps.
-pub type Walls = Told<Kept>;
-/// The hard cap on the memory of each app.
-pub type MemoryCap = Told<Standing>;
-
-impl<T: OfRunner> Told<T> {
-    /// What the state of a runner says.
-    pub fn read(state: &serde_json::Value) -> Told<T> {
-        match state[T::KEY].as_str() {
-            None => Told::NotSaid,
-            Some(word) => T::of_word(word).map_or_else(|| Told::NotKnown(word.to_string()), Told::Said),
-        }
-    }
-
-    /// Asks the runner of the proxy at `root`.
-    pub fn ask(root: &Path) -> Told<T> {
-        let socket = socket_for(root);
-        match socket.try_exists() {
-            Ok(false) => Told::NoRunner,
-            Err(error) => Told::NoAnswer(error.to_string()),
-            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
-        }
-    }
-
-    /// The words behind its name in the status; `None` on a server that runs no apps.
-    #[must_use]
-    pub fn line(&self) -> Option<String> {
-        match self {
-            Told::NoRunner => None,
-            Told::NotLooked => Some("not known yet".to_string()),
-            Told::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
-            Told::NotSaid => Some("not known: the runner does not say".to_string()),
-            Told::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
-            Told::Said(said) => Some(said.sentence().to_string()),
-        }
-    }
-
-    /// What the owner has to know: the apps are kept to less than they could be, or nobody can say. A runner that gives no answer is told
-    /// of where its apps are.
-    #[must_use]
-    pub fn problem(&self) -> Option<String> {
-        match self {
-            Told::NoRunner | Told::NotLooked | Told::NoAnswer(_) => None,
-            Told::Said(said) if !said.is_a_problem() => None,
-            Told::NotSaid | Told::NotKnown(_) | Told::Said(_) => self.line().map(|line| format!("{}: {line}", T::ABOUT)),
-        }
-    }
-}
-
-/// What the apps of this server hold of the memory they may take together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum RunnerMemory {
-    Holds { held_mib: u64, most_mib: u64, more_processes: usize },
-    /// The runner has no limit: a person started it, not the service.
-    NoLimit,
-    NoAnswer,
-    /// This server runs no apps.
-    NoRunner,
-}
-
-pub fn memory_of_runner(root: &Path) -> RunnerMemory {
-    if !socket_for(root).exists() {
-        return RunnerMemory::NoRunner;
-    }
-    state_of_runner(root).as_ref().map_or(RunnerMemory::NoAnswer, runner_memory)
-}
-
-/// What all processes of the app of one site hold together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Held {
-    pub held_mib: u64,
-    /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
-    pub limit_mib: Option<u64>,
-    pub processes: u64,
-    /// How often the system ended a process of the versions that are there because of the memory.
-    pub ends_for_memory: u64,
-}
-
-/// The memory of the app of a site, as the runner tells it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum AppMemory {
-    Holds(Held),
-    /// No process of the app is there: it sleeps, it starts, or it failed.
-    NoProcess { ends_for_memory: u64 },
-    /// The runner has no such site.
-    NotAtRunner,
-    /// The runner did not answer, or not within two seconds.
-    NoAnswer,
-    /// The answer cannot be read: another program, or another version of it.
-    NotKnown,
-}
-
-impl AppMemory {
-    #[must_use]
-    pub fn to_json(self) -> serde_json::Value {
-        match self {
-            AppMemory::Holds(Held { held_mib, limit_mib, processes, ends_for_memory }) => {
-                serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes, "ends_for_memory": ends_for_memory })
-            }
-            AppMemory::NoProcess { ends_for_memory } => serde_json::json!({ "is": "no-process", "ends_for_memory": ends_for_memory }),
-            AppMemory::NotAtRunner => serde_json::json!({ "is": "not-at-runner" }),
-            AppMemory::NoAnswer => serde_json::json!({ "is": "no-answer" }),
-            AppMemory::NotKnown => serde_json::json!({ "is": "not-known" }),
-        }
-    }
-
-    /// Reads what [`AppMemory::to_json`] wrote. A word that this program does not know is [`AppMemory::NotKnown`].
-    pub fn from_json(value: &serde_json::Value) -> AppMemory {
-        let ends_for_memory = value["ends_for_memory"].as_u64();
-        match value["is"].as_str() {
-            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64(), ends_for_memory) {
-                (Some(held_mib), Some(processes), Some(ends_for_memory)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes, ends_for_memory }),
-                (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
-            },
-            Some("no-process") => ends_for_memory.map_or(AppMemory::NotKnown, |ends_for_memory| AppMemory::NoProcess { ends_for_memory }),
-            Some("not-at-runner") => AppMemory::NotAtRunner,
-            Some("no-answer") => AppMemory::NoAnswer,
-            Some(_) | None => AppMemory::NotKnown,
-        }
-    }
-}
-
-/// What the runner has for all sites, for [`memory_of_site`]; `None` when it does not answer within two seconds.
-#[must_use]
-pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
-    Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()
-}
-
-/// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts.
-pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemory {
-    let Some(state) = state else { return AppMemory::NoAnswer };
-    let Some(sites) = state["sites"].as_object() else { return AppMemory::NotKnown };
-    let Some(site) = sites.get(host) else { return AppMemory::NotAtRunner };
-    let Some(versions) = site["versions"].as_array() else { return AppMemory::NotKnown };
-    let mut sum = Held::default();
-    for version in versions {
-        let Some(ends) = version["ends_for_memory"].as_u64() else { return AppMemory::NotKnown };
-        sum.ends_for_memory += ends;
-        let first = u64::from(version["pid"].is_u64());
-        let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
-        if first + more > 0 {
-            let Some(held) = version["held_mib"].as_u64() else { return AppMemory::NotKnown };
-            sum.held_mib += held;
-            sum.processes += first + more;
-        }
-    }
-    if sum.processes == 0 {
-        return AppMemory::NoProcess { ends_for_memory: sum.ends_for_memory };
-    }
-    sum.limit_mib = versions.iter().find(|version| version["version"] == site["live"]).and_then(|version| version["site_memory_mb"].as_u64());
-    AppMemory::Holds(sum)
-}
-
-fn runner_memory(state: &serde_json::Value) -> RunnerMemory {
-    let (Some(held_mib), Some(most_mib)) = (state["memory"]["held"].as_u64(), state["memory"]["most"].as_u64()) else { return RunnerMemory::NoLimit };
-    let more_processes = state["sites"].as_object().into_iter().flat_map(|sites| sites.values()).filter_map(|site| site["versions"].as_array()).flatten().filter_map(|version| version["workers"].as_array()).map(Vec::len).sum();
-    RunnerMemory::Holds { held_mib, most_mib, more_processes }
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
@@ -906,7 +581,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         let elsewhere = name.is_some() && name != host_of(site);
         shared.set_app_name(name);
         let no_runner = fs::metadata(socket_for(store.proxy_root())).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-        if elsewhere || (no_runner && crate::peers::hub::has_others(store)) {
+        if elsewhere || (no_runner && crate::peers::roster::has_others(store)) {
             // It is that app, or another server, that is asked for the pages of this site, whatever version it has.
             for (site, _) in &list {
                 shared.kept.app_is(&site.root, true);
@@ -1241,12 +916,6 @@ impl Around for Here {
     }
 }
 
-/// Whether an app can be started on this server: the socket of the runner is there.
-#[must_use]
-pub fn has_runner(store: &Store) -> bool {
-    fs::metadata(socket_for(store.proxy_root())).is_ok()
-}
-
 /// The cookie of a visitor who has just changed something: for a minute he is answered by the app and not from memory, so he sees what he
 /// did, while the pages are made again for the others.
 pub static FRESH_COOKIE: &str = "azp-fresh";
@@ -1363,7 +1032,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
         probe.sent.insert(0, '/');
     }
     // The folder of the proxy is no path of an app, however it is written: the list of statements would be a file for its router.
-    if crate::relay::route::is_own(&probe.path) {
+    if crate::relay::is_own(&probe.path) {
         return None;
     }
     if hash.is_some() {

@@ -44,7 +44,7 @@ use azul_crypto::{
 };
 
 use crate::{
-    app::Address,
+    app_database::Address,
     catchup::live_of,
     control,
     limits::Limits,
@@ -318,7 +318,7 @@ pub fn list_text(proxy: &Store, network: &str) -> String {
     let mut text = String::new();
     for release in proxy.site_names().iter().filter_map(|host| held(proxy.root(), host)).filter(|release| release.network == network).take(MOST_RELEASES) {
         // Also what another server said: it may be away when a new one asks.
-        let database = match crate::app::address_of(proxy, &release.host) {
+        let database = match crate::app_database::address_of(proxy, &release.host) {
             Address::Missing => database_of(proxy.root(), &release.host),
             Address::Known | Address::Unreadable => Database::NotOnAFile,
         };

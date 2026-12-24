@@ -65,5 +65,5 @@ fn here(parsed: &Parsed, word: &str, host: &str, out: &mut dyn Write) -> Result<
 }
 
 #[cfg(test)]
-#[path = "command_test.rs"]
+#[path = "line_command_test.rs"]
 mod tests;

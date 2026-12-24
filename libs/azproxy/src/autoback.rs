@@ -19,14 +19,19 @@
 //!
 //! The share goes to 0, as if the owner had said it; the new version stays on the server. The next share that the owner sets counts again.
 
-use azdrive_cli::tools::{exit::Failure, perm};
+use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::{
     sitemeta::GoBack,
     text::{hex, unhex},
 };
 use serde_json::{json, Value};
 
-use crate::{plan::Plan, rollout::Picture, serve::SiteRun, status::MemoryStatus, store::Store, strict::Lines, traffic::Crowd};
+use crate::{plan::Plan, store::Store, strict::Lines, traffic::Crowd};
+#[cfg(feature = "server")]
+use {
+    crate::{rollout::Picture, serve::SiteRun, status::MemoryStatus},
+    azdrive_cli::tools::perm,
+};
 
 pub const BACK_HEADER: &str = "azproxy-rolledback 1";
 /// A failure that fewer visitors than this saw is never a reason.
@@ -182,6 +187,7 @@ impl Back {
 /// # Errors
 ///
 /// An IO failure (74) when the numbers of the day cannot be written; the version was judged all the same.
+#[cfg(feature = "server")]
 pub fn tick(run: &SiteRun, memory: &MemoryStatus, now: u64, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     // The site was taken away in this very second: the numbers would make its folder again, and it would go on being served.
     if !run.store.root().is_dir() {
@@ -208,6 +214,7 @@ pub fn tick(run: &SiteRun, memory: &MemoryStatus, now: u64, log: &mut dyn FnMut(
 ///
 /// An IO failure (74), or (78) for a plan file that is damaged. The visitors get the old version all the same: a disk that is full must
 /// not keep a version that fails.
+#[cfg(feature = "server")]
 pub fn look(run: &SiteRun, now: u64) -> Result<Option<Back>, Failure> {
     let picture = run.shared.picture();
     let (Some(split), Some(rollout)) = (&picture.split, &picture.plan.rollout) else { return Ok(None) };

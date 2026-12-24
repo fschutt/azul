@@ -176,7 +176,7 @@ fn the_hosts_of_the_app_are_the_ones_of_every_version_and_server() {
     assert_eq!(reach_of(&heard(Vec::new())), Reach::NotKnown);
     let one = said(json!([{ "version": 3, "hosts": ["api.example.org"] }, { "version": 4, "hosts": ["api.example.org", "pay.example.org"] }]), json!([{ "at": 5, "host": "a.example.org", "is": "not-listed" }]));
     let two = said(json!([]), json!([{ "at": 9, "host": "b.example.org", "is": "moved" }]));
-    let refused = vec![NotReached { at: 9, host: "b.example.org".to_string(), why: Why::NotKnown }, NotReached { at: 5, host: "a.example.org".to_string(), why: Why::Known(hosts::Kind::NotListed) }];
+    let refused = vec![NotReached { at: 9, host: "b.example.org".to_string(), why: Why::NotKnown }, NotReached { at: 5, host: "a.example.org".to_string(), why: Why::Known(hosts_command::Kind::NotListed) }];
     // The answer to another question is no list without hosts.
     let odd = Said { server: "pages-3".to_string(), answer: Answer::Done(json!({ "ok": true })) };
     assert_eq!(reach_of(&heard(vec![odd.clone()])), Reach::Silent(vec![("pages-3".to_string(), Trouble::Unread)]));

@@ -30,7 +30,7 @@ use azul_crypto::{
 use crate::{
     adopt::lock_adoption,
     app_database::Holds,
-    http,
+    http::{self, cookie_value, PREVIEW_COOKIE},
     limits::Limits,
     plan::{self, Mode, Plan, HASH_BYTES},
     server::{Mode as Listener, Shared},
@@ -43,8 +43,6 @@ use crate::{
 pub const BUCKETS: u64 = 10_000;
 /// The cookie that holds the bucket of a visitor: `BUCKET.TAG`, where the tag is the first 8 digits of the root of the new version.
 pub const BUCKET_COOKIE: &str = "azp-bucket";
-/// The cookie, and the parameter of a link, that hold the token of a preview.
-pub const PREVIEW_COOKIE: &str = "azp-preview";
 /// How long the browser keeps its bucket, in seconds: one day.
 pub const BUCKET_COOKIE_SECONDS: u64 = 86_400;
 /// The most characters of a token that are looked at.
@@ -100,12 +98,6 @@ pub enum Chosen {
     /// The site to answer from (`None`: no version is live), the `Set-Cookie` lines, whether the site is in between (the answer
     /// is private), and whether the site is in the mode staged with nothing released (the answer is the 503 of that state).
     Serve { site: Option<Arc<Site>>, cookies: Vec<String>, between: bool, unreleased: bool },
-}
-
-/// The value of the cookie `name` in the text of a `Cookie` header.
-#[must_use]
-pub fn cookie_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
-    header.split(';').filter_map(|pair| pair.trim().split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| value.trim())
 }
 
 /// The first 8 digits of the root of a version: the tag of the cookie of a rollout, so a cookie of another rollout is ignored.
@@ -284,13 +276,6 @@ fn note_loaded(store: &Store, open: &[[u8; HASH_BYTES]]) {
     }
 }
 
-/// How many of the grants of `plan` that are on at `now` the running proxy has loaded ([`note_loaded`]).
-#[must_use]
-pub fn loaded_previews(store: &Store, plan: &Plan, now: u64) -> usize {
-    let text = std::fs::read_to_string(store.loaded_previews_file()).unwrap_or_default();
-    plan.grants.iter().filter(|grant| grant.until > now && text.lines().any(|line| line == hex(&grant.token))).count()
-}
-
 /// Loads the version with this root from the folder of the site.
 fn load_root(store: &Store, limits: &Limits, root: &[u8; 32], body_budget: Option<u64>) -> Option<Arc<Site>> {
     let dir = store.version_dir(root)?;
@@ -456,7 +441,7 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
     }
     if let Some(site) = &live {
         let is_back = plan.rollout.as_ref().is_some_and(|rollout| rollout.percent == 0);
-        if !shared.kept.may_go_live(site, shared.get().as_ref(), crate::app::has_runner(store), is_back) {
+        if !shared.kept.may_go_live(site, shared.get().as_ref(), crate::runner_says::has_runner(store), is_back) {
             return Some(format!("version {} goes live when its {}", site.version, if is_back { "app runs" } else { "pages are made" }));
         }
         if let Err(failure) = make_live(store, shared, site) {

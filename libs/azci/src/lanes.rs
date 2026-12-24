@@ -38,9 +38,12 @@
 //! test = [7828, 130]          # cargo test
 //! ```
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
-use crate::{inventory, shell::Command, workaround::profile_of};
+use crate::{cache_meta, inventory, shell::Command, workaround::profile_of};
 
 /// A lanes file larger than this is not read.
 const LARGEST_FILE: u64 = 1 << 20;
@@ -51,6 +54,9 @@ const RATIO_RANGE: (u64, u64) = (100, 100_000);
 
 /// The classes of what a step does with a crate, as the table says them.
 pub static CLASSES: [&str; 4] = ["build", "dev", "check", "test"];
+
+/// The entry of `[packages]` for a command without `-p`.
+const WORKSPACE: &str = "workspace";
 
 /// The numbers that ship with AzCI.
 static BUILT_IN: &str = include_str!("../analysis/lanes.toml");
@@ -169,6 +175,21 @@ fn valid_name(name: &str) -> bool {
 impl LaneModel {
     pub fn built_in() -> LaneModel {
         LaneModel::parse(BUILT_IN, "the built-in lanes").expect("the built-in lanes file is valid")
+    }
+
+    /// The built-in numbers for a job of the repository at `root`. A command without `-p` compiles the crates of that repository, and the table
+    /// knows only the ones that were measured: of the entry `workspace` it keeps what the packages of the repository compile, by its Cargo.lock.
+    /// Of the others nothing is said, the job tries them: nobody has measured them, or they come from elsewhere, where a project may take only a
+    /// small part of them (its features).
+    pub fn of_repository(root: &Path) -> LaneModel {
+        let mut model = LaneModel::built_in();
+        let own = cache_meta::read_lock(root).map(|text| cache_meta::own_packages(&text)).unwrap_or_default();
+        let listed = model.packages.iter().filter(|(package, _)| *package != WORKSPACE && own.contains(*package)).flat_map(|(_, crates)| crates.iter().cloned());
+        let compiled: BTreeSet<String> = listed.chain(own.iter().map(|package| package.replace('-', "_"))).collect();
+        if let Some(all) = model.packages.get_mut(WORKSPACE) {
+            all.retain(|name| compiled.contains(name));
+        }
+        model
     }
 
     pub fn parse(text: &str, label: &str) -> Result<LaneModel, String> {
@@ -329,7 +350,7 @@ impl LaneModel {
             at += 1;
         }
         if workspace || packages.is_empty() {
-            packages = vec!["workspace".to_string()];
+            packages = vec![WORKSPACE.to_string()];
         }
         let mut crates: Vec<(String, bool)> = Vec::new();
         for package in packages {
@@ -337,7 +358,7 @@ impl LaneModel {
             let own = package.replace('-', "_");
             let listed = self.packages.get(&package).cloned().unwrap_or_else(|| vec![own.clone()]);
             for name in listed {
-                let primary = name == own || package == "workspace";
+                let primary = name == own || package == WORKSPACE;
                 if !self.crates.contains_key(&name) {
                     continue;
                 }

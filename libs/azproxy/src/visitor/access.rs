@@ -814,7 +814,7 @@ pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Tak
     let site = match from {
         _ if proxy.site_names().contains(&access.site) => proxy.site(&access.site)?,
         From::Owner(limits) => {
-            crate::sites::room_for(proxy, &access.site, limits)?;
+            crate::store::room_for(proxy, &access.site, limits)?;
             proxy.ensure_site(&access.site)?
         }
         From::Peer => return Err(refuse("access-no-site", format!("this server has no site {}", access.site))),

@@ -36,19 +36,19 @@ use azdrive_cli::tools::exit::Failure;
 
 use crate::{
     acme_site::{self, Challenge, Responder},
+    address::{address_key, address_text},
+    clock::Clock,
+    edge::At,
     http,
     limits::Limits,
     peers::hub::Hub,
     proxy_protocol::{self, Trusted},
-    rates::{self, At, Call, May},
+    rates::{self, Call, May},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
     sites::{Route, Sites},
     tls::{Certificates, TlsConfig, TlsStream},
 };
-
-/// The seconds since 1970, as a function the caller hands in.
-pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The version that is live and the picture of a rollout, shared between the listener and the thread that looks at the place.
 #[derive(Debug, Default)]
@@ -662,31 +662,6 @@ pub struct AddressSlot {
     key: IpAddr,
 }
 
-/// The address a connection is counted under.
-#[must_use]
-pub fn address_key(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => {
-                let mut octets = v6.octets();
-                octets[8..].fill(0);
-                IpAddr::V6(octets.into())
-            }
-        },
-    }
-}
-
-/// An address as `azproxy status` writes it: an IPv4 address as it is, an IPv6 address as the /64 block it is counted under.
-#[must_use]
-pub fn address_text(ip: IpAddr) -> String {
-    match address_key(ip) {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => format!("{v6}/64"),
-    }
-}
-
 /// What a listener counts, for the proxy to write into `azproxy status`.
 #[derive(Clone, Debug)]
 pub struct Watch {
@@ -1051,7 +1026,7 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
     }
     // The files of the proxy in a package (the list of statements) are for the proxy. The requests that its own paths take were answered
     // before; one that comes here hid its path or its host.
-    if crate::relay::route::is_own(&request.path) {
+    if crate::relay::is_own(&request.path) {
         let mut response = http::plain(404, "not found", now);
         response.send_body = request.method == http::Method::Get;
         return (response, None);

@@ -7,7 +7,7 @@
 //! - [`Meter`]: the counters of one site. Once a second they are put together ([`Meter::fold`]).
 //! - [`keep`]: writes them once a minute and at the end ([`azlin_metrics::tally`] has the format and the folder).
 //! - [`sync`]: hands them to the other servers of the network, and takes theirs.
-//! - [`command`]: `azproxy numbers`.
+//! - [`crate::numbers_command`]: `azproxy numbers`, which the computer of the owner has too.
 //!
 //! **What is on the disk:** sums, counts between fixed borders, a sketch of 4096 small numbers for the visitors of a day, and at most 50
 //! names of pages and 50 of other sites a day, each asked for by at least [`FEWEST`] different visitors. No address, no browser name, no
@@ -34,7 +34,6 @@ use azlin_metrics::tally::{
     top::Counter,
 };
 
-pub mod command;
 pub mod keep;
 pub mod key;
 pub mod lane;

@@ -20,7 +20,8 @@ use super::{
     Due, Kept, Reason,
 };
 use crate::{
-    server::{Clock, Shared},
+    clock::Clock,
+    server::Shared,
     site::Site,
     sites::Sites,
 };

@@ -10,7 +10,7 @@
 # the run unless the next steps cannot be read without it; at the end a run that is not green prints the last 40 lines of Pebble, of its
 # DNS, of the journal of the two servers and of the last command of this computer.
 # Runners only.
-#   bash libs/azproxy/smoke-acme.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)>
+#   bash libs/azproxy/smoke-acme.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features --features server)>
 # Both programs must be built with --features acme-test-roots.
 # As an ordinary user, on any Linux computer, one proxy on the loopback (wildcard names, the proof over DNS, renewals, acme off, mcp):
 #   bash libs/azproxy/smoke-acme.sh --here <azproxy for this computer>

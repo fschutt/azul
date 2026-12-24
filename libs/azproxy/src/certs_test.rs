@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::pki;
+use crate::{pki, tls::Certificates};
 
 const NOW: u64 = 1_800_000_000;
 

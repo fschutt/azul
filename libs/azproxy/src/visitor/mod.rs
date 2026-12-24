@@ -17,13 +17,16 @@
 
 pub mod access;
 pub mod command;
+#[cfg(feature = "server")]
 pub mod front;
 pub mod idp;
 pub mod journal;
 #[cfg(feature = "install")]
 pub mod known;
+pub mod letter;
 pub mod mail;
 pub mod owner;
+#[cfg(feature = "server")]
 pub mod page;
 pub mod people;
 pub mod share;

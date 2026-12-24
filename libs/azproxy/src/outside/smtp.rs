@@ -22,19 +22,18 @@ use azlin_sdt::text::plain_words;
 use azul_crypto::ct::ct_eq;
 
 use super::{
+    doors::{Caller, Whose},
     outcome::{Limit, No, Outcome, Reason},
     settings::{MailSettings, Previews, Stand},
-    Caller, Whose,
 };
 use crate::{
     acme::unbase64,
     door::{self, Entered, Guest, Heard},
-    line::{
-        counts::{Counts, Rate, Who},
-        mail::{coded_words, is_address},
-    },
+    edge::Rate,
+    line::counts::{Counts, Who},
     visitor::{
         access::{mail_address, Mail},
+        letter::{coded_words, is_address},
         mail::{Fault, Handing},
     },
 };

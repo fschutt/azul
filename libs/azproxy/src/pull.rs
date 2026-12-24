@@ -44,12 +44,12 @@ use azdrive_cli::tools::{
 use azul_storage::Transport;
 
 use crate::{
+    clock::Clock,
     control,
     fetch::{Fetched, LinkFetch},
     limits::Limits,
     link::{self, PublicLink},
     records::MAX_BUNDLE_BYTES,
-    server::Clock,
     store::Store,
     strict::Lines,
 };

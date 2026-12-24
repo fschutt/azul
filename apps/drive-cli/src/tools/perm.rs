@@ -1,5 +1,6 @@
 //! Files that hold a secret: read with a cap, checked for their mode, written with mode 0600 in a
-//! folder of mode 0700. On Windows the mode is not checked: the folder of the user is private.
+//! folder of mode 0700. On Windows a file and a folder that are made private here get an access list for this user, the system and
+//! the administrators (`azul_storage::durable`); one that is there already is not checked.
 
 use std::{
     fs,
@@ -119,6 +120,10 @@ pub fn make_dir(dir: &Path, mode: u32) -> Result<(), Failure> {
 
 /// The folder and the parents that are not there, each with `mode` (the umask can only take bits off), and the folder itself with exactly `mode`.
 fn create_dir_with_mode(dir: &Path, mode: u32) -> Result<(), Failure> {
+    #[cfg(not(unix))]
+    if is_private(mode) {
+        return azul_storage::durable::create_private_dirs(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e));
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -246,8 +251,19 @@ fn open_new(path: &Path, mode: u32) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_new(path: &Path, _mode: u32) -> std::io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create_new(true).open(path)
+fn open_new(path: &Path, mode: u32) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    if is_private(mode) {
+        return azul_storage::durable::open_private(path, &options);
+    }
+    options.open(path)
+}
+
+/// Whether a file or a folder of this mode is for its owner alone.
+#[cfg(not(unix))]
+fn is_private(mode: u32) -> bool {
+    mode & 0o077 == 0
 }
 
 /// The failure for a path that could not be read as a config or key: used where the caller has

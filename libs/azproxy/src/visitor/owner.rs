@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use super::{
     access::{self, Access, Mode, Settings},
-    front, idp, mail, mail_tls,
+    idp, mail, mail_tls,
     people::{self, People},
     token::Ring,
 };
@@ -90,7 +90,7 @@ pub fn invite(held: &Access, member: Option<&str>, days: u64, now: u64) -> Resul
         (Mode::Passkeys, Some(_)) => return Err(refuse("the mode passkeys has no list of people: invite without a name".to_string())),
         (mode, _) => return Err(refuse(format!("the mode {} has no invitations", mode.word()))),
     };
-    let sealed = Ring::new(held).and_then(|ring| front::invitation(&ring, member, days * 86_400, now)).map_err(|why| Failure::new(exit::FAILED, "access-invite", why))?;
+    let sealed = Ring::new(held).and_then(|ring| super::token::invitation(&ring, member, days * 86_400, now)).map_err(|why| Failure::new(exit::FAILED, "access-invite", why))?;
     Ok(Zeroizing::new(format!("https://{}/_azl/auth/sign-in?invite={sealed}", held.site)))
 }
 

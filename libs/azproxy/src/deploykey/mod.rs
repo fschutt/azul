@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 use crate::records::Refusal;
 
 pub mod command;
+#[cfg(feature = "server")]
 pub mod door;
 pub mod list;
 pub mod owner;
@@ -39,6 +40,8 @@ pub mod share;
 pub mod take;
 pub mod ticket;
 
+/// The address that takes an upload ([`door`]), on every site.
+pub static PATH: &str = "/.well-known/azproxy-deploy";
 /// The first word of the text of a key: a scanner for secrets finds it by this.
 pub static SECRET_WORD: &str = "azlin-deploy-1";
 

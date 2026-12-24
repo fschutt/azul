@@ -12,6 +12,7 @@ use azul_crypto::rng::OsRng;
 
 use super::*;
 use crate::{
+    clock::Clock,
     deploykey::{
         bed::{Bed, CLOSED, NOW, WIDER},
         list::May,
@@ -20,7 +21,7 @@ use crate::{
         Secret,
     },
     fixtures::HOST,
-    server::{Clock, Server, Shared, Stop},
+    server::{Server, Shared, Stop},
 };
 
 /// The listener of a proxy whose site is `HOST`, and a second site without keys.

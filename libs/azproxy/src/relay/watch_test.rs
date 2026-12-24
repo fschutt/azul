@@ -19,7 +19,7 @@ fn the_word_of_it_names_the_table_for_everybody_who_listens() {
     let words = word_of(&["wp_posts".to_string(), "a`b".to_string()]);
     assert_eq!(words.len(), 1);
     assert_eq!(tables_of(&words[0]), Tables::Known(vec!["wp_posts".to_string()]));
-    assert_eq!(crate::kept::marks::effect(crate::refresh::SOMETHING), crate::kept::marks::Effect::Writes(Tables::Unknown));
+    assert_eq!(crate::sqlgate::effect::effect(crate::refresh::SOMETHING), crate::sqlgate::effect::Effect::Writes(Tables::Unknown));
 }
 
 /// MySQL 8 keeps the times for a day: they count only when it took the word to give the ones of now.

@@ -98,7 +98,7 @@ pub fn process(pid: u32) -> Process {
 #[cfg(windows)]
 #[must_use]
 pub fn process(pid: u32) -> Process {
-    match std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output() {
+    match azlin_start_mode::no_console_window(&mut std::process::Command::new("tasklist")).args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output() {
         Ok(output) if !String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")) => Process::Gone,
         Ok(_) | Err(_) => Process::Running,
     }

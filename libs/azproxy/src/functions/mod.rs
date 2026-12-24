@@ -38,11 +38,11 @@ use serde_json::{json, Value};
 
 use self::rate::Rates;
 use crate::{
+    address::address_key,
     relay::{
         audit::{AuditEvent, AuditLog, Decision},
         VisitorClaims,
     },
-    server::address_key,
 };
 
 /// The most bytes of the input of a call, whatever the file of the site allows.

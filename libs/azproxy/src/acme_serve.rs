@@ -37,8 +37,8 @@ use crate::{
     acme_dns,
     acme_site::{self, Decision, Held, Origin, Request, Settings, State, Way},
     certs,
+    clock::Clock,
     limits::Limits,
-    server::Clock,
     store::Store,
     tls::{self, Policy},
 };

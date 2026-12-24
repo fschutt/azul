@@ -143,7 +143,7 @@ fn the_page_says_when_to_come_back_and_nobody_keeps_it() {
         assert!(answer.status == 503 && body.contains(words) && body.contains(&format!("<html lang=\"{lang}\">")), "{body}");
         let header = |name: &str| answer.headers.iter().find(|(have, _)| *have == name).map(|(_, value)| value.as_str());
         assert_eq!((header("Retry-After"), header("Cache-Control"), header(PAUSED_HEADER)), (Some("600"), Some("no-store"), Some("1")));
-        assert!(crate::webclient::WORKER.contains(&format!("answer.headers.has(\"{PAUSED_HEADER}\")")), "the worker in the browser looks for it");
+        assert!(crate::webclient::desk::WORKER.contains(&format!("answer.headers.has(\"{PAUSED_HEADER}\")")), "the worker in the browser looks for it");
     }
     assert!(!page(None, true, NOW).send_body);
 }

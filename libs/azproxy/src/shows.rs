@@ -18,6 +18,9 @@ use crate::{
     sitelist::{Listing, Runs, SiteInfo},
 };
 
+/// How long the pages of a version may take before it goes live without the rest, and how long its app may take to start.
+pub const MOST_WAIT: Duration = Duration::from_secs(180);
+
 /// What the visitors of a site are to get.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Want<'a> {
@@ -45,7 +48,7 @@ pub struct Patience {
 
 impl Default for Patience {
     fn default() -> Self {
-        Patience { soon: Duration::from_secs(20), ready: crate::kept::deploy::MOST_WAIT + Duration::from_secs(20), pause: Duration::from_millis(500) }
+        Patience { soon: Duration::from_secs(20), ready: MOST_WAIT + Duration::from_secs(20), pause: Duration::from_millis(500) }
     }
 }
 

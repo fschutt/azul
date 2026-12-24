@@ -13,20 +13,27 @@
 
 pub mod audit;
 pub mod backend;
+#[cfg(feature = "server")]
 pub mod client;
 pub mod command;
 pub mod dialect;
+#[cfg(feature = "server")]
 mod everybody;
+#[cfg(feature = "server")]
 pub mod front;
 pub mod libsql;
 pub mod mysql;
 #[cfg(feature = "install")]
 pub mod remote;
+#[cfg(feature = "server")]
 pub mod route;
+#[cfg(feature = "server")]
 pub mod service;
 pub mod settings;
 pub mod store;
+#[cfg(feature = "server")]
 mod trouble;
+#[cfg(feature = "server")]
 mod watch;
 
 use std::{
@@ -57,6 +64,18 @@ use self::{
     mysql::{Dialer, MySqlBackend, SessionRules},
     store::{BrowserAccess, RelayConfig, WritePolicy},
 };
+
+/// The folder of the proxy on every site. A file of the package under it (the list of its statements) is for the proxy and is not given out.
+pub(crate) static FOLDER: &str = "/_azl/";
+
+/// Whether `path` lies in the folder of the proxy, in any spelling that an app or a disk reads so (`//_azl/x`, `/x/../_azl/x`). What a browser
+/// loads to run the site, and the few paths of the service worker, lie there too ([`crate::webclient::is_own`]): in the one spelling that they are
+/// asked for. In any other one they are nobody's: an app would run the script that lies there for the browser, past the rules that close it.
+#[must_use]
+pub fn is_own(path: &str) -> bool {
+    let folder = crate::edge::as_folder(path);
+    folder.starts_with(FOLDER) && !crate::webclient::is_own(path)
+}
 
 /// The most bytes of the body of a request to `/_azl/sql`.
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -447,7 +466,7 @@ impl VisitorTransaction {
 
 /// An address of IPv4, or the /48 that an address of IPv6 is in.
 fn near_of(ip: IpAddr) -> IpAddr {
-    match crate::server::address_key(ip) {
+    match crate::address::address_key(ip) {
         IpAddr::V6(v6) => {
             let mut octets = v6.octets();
             octets[6..].fill(0);
@@ -708,7 +727,7 @@ impl Relay {
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
         let address = match address {
             Some(ip) => {
-                let key = crate::server::address_text(ip).into_bytes();
+                let key = crate::address::address_text(ip).into_bytes();
                 Some(rate.addresses.enter(&key, now_ms, asked.saturating_mul(ADDRESS_FACTOR), active.saturating_mul(ADDRESS_FACTOR as usize)).ok_or_else(|| over.clone())?)
             }
             None => None,

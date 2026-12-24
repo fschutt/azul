@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::line::counts::Rate;
+use crate::{edge::Rate, visitor::letter::write};
 
 fn rules() -> Mail {
     Mail { to: vec![MailTo::Visitor, MailTo::Address("office@blog.example".into())], per_visitor: Rate::new(3, 3_600), per_site: Rate::new(200, 86_400) }

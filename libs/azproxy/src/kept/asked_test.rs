@@ -13,7 +13,10 @@ use super::{
     },
     *,
 };
-use crate::site::Site;
+use crate::{
+    asked::{lines, load},
+    site::Site,
+};
 
 const T: u64 = 1_800_000_000 / WINDOW_SECONDS * WINDOW_SECONDS;
 /// So many that chance makes no fewer than [`POPULAR_FROM`] places of them.

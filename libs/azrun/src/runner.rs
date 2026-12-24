@@ -40,7 +40,7 @@ use crate::{
     plan::{Announce, Mode, Plan, RelayLink},
     setup::Order,
     stands::Stands,
-    walls::Kept,
+    words::Kept,
 };
 
 /// A call that could not be done: the status and the sentence of the answer.
@@ -623,7 +623,7 @@ impl Runner {
             "version": crate::VERSION,
             // What the kernel keeps the apps to ([`Kept::word`]).
             "walls": self.walls().word(),
-            // Whether an app that takes too much ends alone ([`crate::cap::Standing::word`]).
+            // Whether an app that takes too much ends alone ([`crate::words::Standing::word`]).
             "memory_cap": self.ctx.caps.standing().word(),
             // What the runner and its apps hold and may hold, in MiB; null for a runner that is no service.
             "memory": crate::room::of_the_service().map(|(held, most)| json!({ "held": held, "most": most })),

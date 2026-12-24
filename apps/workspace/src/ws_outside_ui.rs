@@ -5,7 +5,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azproxy::outside::{hosts, outcome::Kind, settings::Previews};
+use azproxy::outside::{hosts_command, outcome::Kind, settings::Previews};
 use azworkspace_core::{admin_model::Workspace, checks::Level};
 
 use crate::{
@@ -145,18 +145,18 @@ const fn is_on(previews: Previews) -> bool {
 /// The words for a host that the app did not get to.
 fn why_not_reached(why: Why) -> &'static str {
     match why {
-        Why::Known(hosts::Kind::NotListed) => "azworkspace-outside-hosts-not-listed",
-        Why::Known(hosts::Kind::NotPublic) => "azworkspace-outside-hosts-not-public",
-        Why::Known(hosts::Kind::Here) => "azworkspace-outside-hosts-here",
-        Why::Known(hosts::Kind::NoAddress) => "azworkspace-outside-hosts-no-address",
-        Why::Known(hosts::Kind::Silent) => "azworkspace-outside-hosts-silent",
-        Why::Known(hosts::Kind::Port) => "azworkspace-outside-hosts-port",
-        Why::Known(hosts::Kind::NotConnect) => "azworkspace-outside-hosts-not-https",
-        Why::Known(hosts::Kind::NotUnderstood) => "azworkspace-outside-hosts-not-understood",
-        Why::Known(hosts::Kind::OldVersion) => "azworkspace-outside-hosts-old-version",
-        Why::Known(hosts::Kind::SignIn) => "azworkspace-outside-hosts-sign-in",
-        Why::Known(hosts::Kind::NotTls) => "azworkspace-outside-hosts-not-tls",
-        Why::Known(hosts::Kind::OtherName) => "azworkspace-outside-hosts-other-name",
+        Why::Known(hosts_command::Kind::NotListed) => "azworkspace-outside-hosts-not-listed",
+        Why::Known(hosts_command::Kind::NotPublic) => "azworkspace-outside-hosts-not-public",
+        Why::Known(hosts_command::Kind::Here) => "azworkspace-outside-hosts-here",
+        Why::Known(hosts_command::Kind::NoAddress) => "azworkspace-outside-hosts-no-address",
+        Why::Known(hosts_command::Kind::Silent) => "azworkspace-outside-hosts-silent",
+        Why::Known(hosts_command::Kind::Port) => "azworkspace-outside-hosts-port",
+        Why::Known(hosts_command::Kind::NotConnect) => "azworkspace-outside-hosts-not-https",
+        Why::Known(hosts_command::Kind::NotUnderstood) => "azworkspace-outside-hosts-not-understood",
+        Why::Known(hosts_command::Kind::OldVersion) => "azworkspace-outside-hosts-old-version",
+        Why::Known(hosts_command::Kind::SignIn) => "azworkspace-outside-hosts-sign-in",
+        Why::Known(hosts_command::Kind::NotTls) => "azworkspace-outside-hosts-not-tls",
+        Why::Known(hosts_command::Kind::OtherName) => "azworkspace-outside-hosts-other-name",
         Why::NotKnown => "azworkspace-outside-not-known",
     }
 }

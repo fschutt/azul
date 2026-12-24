@@ -999,7 +999,7 @@ fn a_browser_that_kept_a_site_from_before_its_sign_in_is_told_to_keep_nothing() 
         let version = browser.send("GET", "/_azl/version", &[], None);
         assert_eq!((version.status, version.body.as_str()), (200, r#"{"kill":{"do":"off"}}"#));
         let worker = browser.send("GET", "/_azl/sw.js", &[], None);
-        assert_eq!((worker.status, worker.body.as_str(), worker.header("Service-Worker-Allowed")), (200, crate::webclient::OFF, Some("/")), "without the header the browser refuses it");
+        assert_eq!((worker.status, worker.body.as_str(), worker.header("Service-Worker-Allowed")), (200, crate::webclient::desk::OFF, Some("/")), "without the header the browser refuses it");
         for path in ["/_azl/start.js", "/_azl/rt/0a/php.wasm", "/_azl/app/77.pak", "/_azl/statements.toml", "/_azl/m/0123.json", "/_azl//version"] {
             assert_eq!(browser.send("GET", path, &[], None).status, 404, "{path}");
         }

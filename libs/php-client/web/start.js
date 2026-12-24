@@ -201,7 +201,7 @@
   }
 
   function answerWorker({ data, ports }) {
-    if (data?.azl === "again") return location.reload(); // the owner has every browser start clean
+    if (data?.azl === "where") return ports[0].postMessage(location.href); // the worker loads this page again
     if (data?.azl !== "page" || !ports[0]) return;
     if (!php?.ready || php.waiting.size) return ports[0].postMessage({ no: true });
     ports[0].postMessage({ yes: true });
@@ -230,9 +230,15 @@
       sure = false; // nothing starts any more on this page
       return;
     }
-    // The owner has every browser start clean, and this page is from before. The worker of the new number loads the open pages again (sw.js).
-    if (clean !== CLEAN) return void (await newWorker());
-    if (who || server) await write("/_azl/who", { server: Boolean(server) });
+    // The owner has every browser start clean, and this page is from before. The worker of the new number loads the open pages again (sw.js), but one that came
+    // while it began is not among them, and some browsers do not let it.
+    if (clean !== CLEAN) {
+      await newWorker();
+      if (clean > CLEAN) again(`clean ${clean}`);
+      return;
+    }
+    // Not when somebody may have signed in or out since this was asked.
+    if ((who || server) && (await read("/_azl/who"))?.unsure === who?.unsure) await write("/_azl/who", { server: Boolean(server) });
     settled?.();
     const failed = await read("/_azl/failed");
     if (failed?.v === v && Math.abs(Date.now() - failed.at) < TOO_LATE) return;

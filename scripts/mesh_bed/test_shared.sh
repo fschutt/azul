@@ -20,6 +20,6 @@ timeout 900 git fetch -q --depth 3 https://github.com/fschutt/azul "$SHA" < /dev
 bad=0
 nice -n 19 cargo test --locked -j 3 -p azlin-azproxy --lib --no-fail-fast 9>&- < /dev/null || bad=1
 # the program of the servers: without the commands of the owner's computer
-nice -n 19 cargo test --locked -j 3 -p azlin-azproxy --lib --no-default-features --no-fail-fast 9>&- < /dev/null || bad=1
+nice -n 19 cargo test --locked -j 3 -p azlin-azproxy --lib --no-default-features --features server --no-fail-fast 9>&- < /dev/null || bad=1
 echo "TESTED $SHA azproxy --lib, both kinds, $([ $bad = 0 ] && echo green || echo RED), $(date +%T), $(free) GB free"
 exit $bad

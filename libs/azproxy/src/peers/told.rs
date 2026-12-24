@@ -27,7 +27,7 @@ use super::{
     peer::{lock, Peer},
     seat::Place,
 };
-use crate::{config::NetworkPages, sqlgate::resultcache::Tables};
+use crate::{answers::Hears, config::NetworkPages, sqlgate::resultcache::Tables};
 
 /// The most pieces that are asked for to fill one gap: more than a server keeps.
 const MOST_PIECES: usize = 8;
@@ -79,16 +79,6 @@ enum Filled {
     All,
     /// The server has them no more, says something else, or says nothing.
     Lost,
-}
-
-/// Whether this server hears what the others write to a site.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[must_use]
-pub enum Hears {
-    #[default]
-    All,
-    /// One of them does not answer: what it wrote meanwhile nobody here knows.
-    NotAll,
 }
 
 /// Whether a server may have the site `name`: also one that did not say yet.

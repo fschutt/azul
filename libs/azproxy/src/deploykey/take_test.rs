@@ -372,7 +372,7 @@ fn a_preview_beside_a_sign_in_or_an_app_takes_a_key_that_may_go_live() {
 
 #[test]
 fn a_preview_beside_pages_that_stay_in_the_browser_takes_a_key_that_may_go_live() {
-    use crate::webclient::tests::{app_files, load, php_site, APP, PHP};
+    use crate::webclient::desk::tests::{app_files, load, php_site, APP, PHP};
     let bed = Bed::new();
     let (preview, live) = (bed.key("previews", May::Preview), bed.key("live", May::Live));
     assert!(!stays_in_browsers(&bed.site, &azlin_sdt::Limits::default()));

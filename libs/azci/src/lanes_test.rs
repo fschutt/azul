@@ -139,6 +139,46 @@ fn the_packages_of_a_command_give_the_crates() {
 }
 
 #[test]
+fn a_command_without_a_package_is_judged_by_the_packages_of_its_own_repository() {
+    let whole = commands("cargo build --release\ncargo test --workspace");
+    // the repository that the table was measured in
+    let here = LaneModel::of_repository(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    assert_eq!(here.crates_in(&whole), LaneModel::built_in().crates_in(&whole));
+    assert!(names(&here.over_cap(&whole)).contains(&"azul_layout/build".to_string()));
+
+    let top = std::env::temp_dir().join(format!("azci-lanes-of-{}", std::process::id()));
+    std::fs::create_dir_all(&top).unwrap();
+    let with = |lock: Option<&str>| {
+        match lock {
+            Some(text) => std::fs::write(top.join("Cargo.lock"), text).unwrap(),
+            None => assert!(!top.join("Cargo.lock").exists()),
+        }
+        LaneModel::of_repository(&top)
+    };
+    let package = |name: &str, source: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{source}\n");
+    let from_the_registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    // `workspace` is a name that a package may have, too
+    let shop = package("shop", "") + &package("workspace", "") + &package("azul-dll", from_the_registry);
+    for lock in [None, Some("no lock file ["), Some(shop.as_str())] {
+        let lanes = with(lock);
+        assert_eq!(lanes.crates_in(&whole), [], "{lock:?}");
+        // a package that the command names is known by its name
+        assert_eq!(names(&lanes.over_cap(&commands("cargo build --release -p azul-dll"))), ["azul/build", "azul_layout/build"]);
+    }
+    // a repository with one of the measured packages compiles the crates of that one
+    let css = with(Some(&package("azul-css", "")));
+    assert_eq!(names(&css.crates_in(&commands("cargo build --release"))), ["azul_css/build"]);
+    // a lock file that is a link is not read: it may lead to any file of this machine, also to one without an end
+    #[cfg(unix)]
+    {
+        std::fs::rename(top.join("Cargo.lock"), top.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", top.join("Cargo.lock")).unwrap();
+        assert_eq!(LaneModel::of_repository(&top).crates_in(&commands("cargo build --release")), []);
+    }
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
 fn a_crate_over_the_cap_is_found_by_its_class() {
     let lanes = LaneModel::built_in();
     let found = lanes.over_cap(&commands("cargo build --profile prod-release -p azul-dll --features=dist"));

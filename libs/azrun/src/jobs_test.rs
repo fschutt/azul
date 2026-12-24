@@ -257,14 +257,6 @@ fn a_job_that_never_ran_because_the_one_before_it_failed_says_so() {
 }
 
 #[test]
-fn a_word_for_the_end_of_a_run_is_read_back_and_an_unknown_one_is_none() {
-    for last in LastRun::ALL {
-        assert_eq!(LastRun::of_word(last.word()), Some(last));
-    }
-    assert_eq!(LastRun::of_word("splendid"), None);
-}
-
-#[test]
 fn a_paused_site_runs_no_job_and_the_ones_after_the_start_run_when_the_pause_is_over() {
     let rig = rig(test_limits());
     let dir = job_dir(&rig, "paused");

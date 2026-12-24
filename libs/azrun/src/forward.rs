@@ -37,6 +37,7 @@ use crate::{
     mounts,
     runner::Runner,
     stands::Stands,
+    words::runs_as_code,
 };
 
 /// The answers of an app may have a longer head than the requests of a visitor.
@@ -346,14 +347,6 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         Err(error) => (Some(format!("the answer ended early: {error:?}")), false),
     };
     Ok(Done { status: answer.status, bytes: sent_bytes, note, restart })
-}
-
-/// The names that PHP runs: a file with one of these extensions is never sent as bytes, neither from a persistent folder here nor from the
-/// files of a version by the proxy.
-#[must_use]
-pub fn runs_as_code(name: &str) -> bool {
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();
-    matches!(extension.as_str(), "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "pht" | "phps" | "phar" | "inc")
 }
 
 /// The type of a file for the visitor, by its extension. Types that a browser runs on the page of the site (html, svg, js, xml) are sent

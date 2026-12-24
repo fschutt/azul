@@ -2,7 +2,7 @@
 //! tests use it for the requests of visitors, and the proxy calls the runner with it.
 
 use std::{
-    io::{BufReader, Read, Write},
+    io::{BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::Path,
     time::Duration,
@@ -80,9 +80,17 @@ pub fn call_on(mut stream: UnixStream, socket: &Path, method: &str, target: &str
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body)).map_err(|error| format!("{}: {error}", socket.display()))?;
+    // A runner that is full answers before it has read the request, and closes: its answer is there all the same.
+    let closed = match stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body)) {
+        Ok(()) => None,
+        Err(error) if matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => Some(error),
+        Err(error) => return Err(format!("{}: {error}", socket.display())),
+    };
     let mut reader = BufReader::new(stream);
-    let answer = http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("the answer of azrun cannot be read: {error:?}"))?;
+    let answer = http::read_answer(&mut reader, 64 * 1024).map_err(|error| match closed {
+        Some(closed) => format!("{}: {closed}", socket.display()),
+        None => format!("the answer of azrun cannot be read: {error:?}"),
+    })?;
     let mut bytes = Vec::new();
     if method != "HEAD" {
         let read = match http::framing(&answer.headers) {

@@ -183,5 +183,5 @@ pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::
 }
 
 #[cfg(test)]
-#[path = "command_test.rs"]
+#[path = "numbers_command_test.rs"]
 mod tests;

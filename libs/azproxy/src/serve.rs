@@ -37,6 +37,7 @@ use crate::{
     acme_serve::{self, Renewer},
     acme_site::Responder,
     certs::Keeper,
+    clock::Clock,
     config::{Config, Exposure},
     limits::Limits,
     line::{self, Line},
@@ -44,7 +45,7 @@ use crate::{
     proxylist::ListPuller,
     pull::Puller,
     runner::Runner,
-    server::{Clock, Mode, Server, Shared, Stop, Watch},
+    server::{Mode, Server, Shared, Stop, Watch},
     site::Site,
     sites::Sites,
     status::{Connections, MOST_ADDRESSES},
@@ -121,7 +122,7 @@ impl Fleet {
             }
         };
         let pinned_mtime = pinned_modified(proxy);
-        let sites = Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
+        let sites = Arc::new(Sites::with_memory(crate::runner_says::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
         sites.uploads().open(proxy.clone());
         Fleet {
             proxy: proxy.clone(),
@@ -251,7 +252,7 @@ impl Fleet {
                 log(&format!("{host}: {}", if *paused { "paused: visitors get a short page and 503" } else { "goes on" }));
             }
             // the sockets that are open end with it
-            self.sites.line().switch(host, line::command::is_on(&run.store) && !paused);
+            self.sites.line().switch(host, crate::line_command::is_on(&run.store) && !paused);
         }
         self.sites.set_has_paused(paused.contains(&true));
     }

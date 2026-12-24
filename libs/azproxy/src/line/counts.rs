@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use crate::edge::Rate;
+
 /// The most different keys that are counted one by one.
 const MOST_KEYS: usize = 32_768;
 
@@ -17,7 +19,7 @@ const MOST_KEYS: usize = 32_768;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Who {
     Site,
-    /// An address as [`crate::server::address_key`] counts it: IPv6 by its /64.
+    /// An address as [`crate::address::address_key`] counts it: IPv6 by its /64.
     Address(IpAddr),
     /// The /48 of an IPv6 address: a line at home has many /64, and nobody has a /48 for each of them.
     Network(IpAddr),
@@ -32,7 +34,7 @@ pub enum Who {
 /// The /48 that an IPv6 address is in; `None` for IPv4, where each address counts for itself.
 #[must_use]
 pub fn network_of(ip: IpAddr) -> Option<Who> {
-    let IpAddr::V6(v6) = crate::server::address_key(ip) else { return None };
+    let IpAddr::V6(v6) = crate::address::address_key(ip) else { return None };
     let mut octets = v6.octets();
     octets[6..].fill(0);
     Some(Who::Network(IpAddr::V6(octets.into())))
@@ -98,20 +100,6 @@ impl Shares {
     #[must_use]
     pub fn of(&self, part: &Part) -> Use {
         self.parts().get(part).copied().unwrap_or_default()
-    }
-}
-
-/// So much in so many seconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rate {
-    pub most: u64,
-    pub per_s: u64,
-}
-
-impl Rate {
-    #[must_use]
-    pub const fn new(most: u64, per_s: u64) -> Rate {
-        Rate { most, per_s }
     }
 }
 

@@ -17,11 +17,11 @@ use azlin_sdt::{text::hex, BridgeKey, Suite};
 use azul_crypto::rng::OsRng;
 
 use crate::{
-    app::RunnerMemory,
     certs::{CertStatus, State as CertState},
     config::Config,
     limits::Limits,
     place::Source,
+    runner_says::RunnerMemory,
     status::{Status, State},
     store::Store,
     unit,
@@ -201,7 +201,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
         say(out, &format!("limits        {} requests refused in the last hour", report.limited_in_an_hour(now)))?;
     }
     // Ten lines are enough here: the list of the site as JSON has the rest.
-    for (at, line) in crate::kept::asked::load(&store.asked_file()).iter().flat_map(crate::kept::asked::lines).take(10).enumerate() {
+    for (at, line) in crate::asked::load(&store.asked_file()).iter().flat_map(crate::asked::lines).take(10).enumerate() {
         say(out, &format!("{}{line}", if at == 0 { "asked most    " } else { "              " }))?;
     }
     if let Some(back) = crate::plan::Plan::load(store).ok().and_then(|plan| crate::autoback::Back::load(store, &plan)) {
@@ -326,13 +326,13 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
-    if let Some(walls) = crate::app::Walls::ask(proxy.proxy_root()).line() {
+    if let Some(walls) = crate::runner_says::Walls::ask(proxy.proxy_root()).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
-    if let Some(cap) = crate::app::MemoryCap::ask(proxy.proxy_root()).line() {
+    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy.proxy_root()).line() {
         say(out, &format!("memory cap    {cap}"))?;
     }
-    match crate::app::memory_of_runner(proxy.proxy_root()) {
+    match crate::runner_says::memory_of_runner(proxy.proxy_root()) {
         RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
             let more = match more_processes {
                 0 => String::new(),

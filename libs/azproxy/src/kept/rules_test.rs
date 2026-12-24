@@ -72,6 +72,18 @@ fn an_older_package_keeps_its_rules() {
     assert_eq!((rules.given_for(Again::Every(60)), rules.most_entry, rules.most_bytes, rules.pick), (600, 512 * 1024, 8 * 1024 * 1024, 0));
 }
 
+/// The names of one app stand in its template and not in this program: they have to hold there, whoever asks and whatever links to them.
+#[test]
+fn the_template_of_wordpress_keeps_no_page_of_its_admin_area() {
+    let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find("wordpress").unwrap(), "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+    let rules = Rules::of(&azlin_sdt::sitefile::parse(&text, "0.3.0").unwrap().meta).expect("it keeps pages");
+    let of = |path: &str, query: &str| rules.keeps(path, query, &Known { linked: &|_| true, left_alone: &none, shared: true }).is_ok();
+    for path in ["/wp-admin/", "/wp-admin/edit.php", "/%77p-admin/edit.php", "/wp-login.php", "/wp-json/wp/v2/posts"] {
+        assert!(!of(path, "") && !of(path, "x=1"), "{path}");
+    }
+    assert!(of("/2026/12/hello-world/", "") && of("/product/chair/", "size=2"), "its pages for everybody are kept");
+}
+
 #[test]
 fn an_old_copy_is_given_for_a_day_or_eight_times_its_time() {
     let rules = rules();

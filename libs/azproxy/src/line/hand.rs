@@ -986,7 +986,7 @@ impl Work {
 
     /// Checks and counts a mail; what is left is to hand it over, which waits for the mail server.
     fn letter(&self, socket: &Socket, input: &[u8]) -> Result<impl FnOnce() -> Result<(), Refusal> + Send + 'static, Refusal> {
-        use super::counts::Rate;
+        use crate::edge::Rate;
         let denied = || Refusal::new("AZ_DENIED", "this site does not allow it to this page");
         let rules = socket.is.plan.mail.as_ref().ok_or_else(denied)?;
         let mailer = (self.core.outside.mailer)(&socket.shared).ok_or_else(denied)?;
@@ -1017,7 +1017,7 @@ impl Work {
         let (site, id) = (Arc::clone(&socket.is.site.name), azlin_sdt::text::hex(&id));
         Ok(move || {
             for to in &letter.to {
-                let text = mail::write(&letter, to, &mailer.from, &site, &id, crate::clock::now());
+                let text = crate::visitor::letter::write(&letter, to, &mailer.from, &site, &id, crate::clock::now());
                 (mailer.send)(to, &text).map_err(|_| Refusal::after("AZ_AWAY", "the mail server did not take the mail", 60))?;
             }
             Ok(())

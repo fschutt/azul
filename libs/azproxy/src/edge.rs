@@ -15,11 +15,7 @@ use azlin_sdt::{
     sitemeta_web::is_framework,
 };
 
-use crate::{
-    http::{decode_path, encode_path},
-    line::counts::Rate,
-    rates::At,
-};
+use crate::http::{decode_path, encode_path};
 
 /// The headers of an app that needs a page isolated from other origins (`requires = ["cross-origin-isolation"]`), which a
 /// browser needs for shared memory between threads.
@@ -52,6 +48,29 @@ struct Rewriting {
     from: Pattern,
     to: String,
     only_if_missing: bool,
+}
+
+/// So much in so many seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rate {
+    pub most: u64,
+    pub per_s: u64,
+}
+
+impl Rate {
+    #[must_use]
+    pub const fn new(most: u64, per_s: u64) -> Rate {
+        Rate { most, per_s }
+    }
+}
+
+/// Where a request is counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// Every request, before anything is looked for.
+    Door,
+    /// One that the app is to answer, before it is asked.
+    App,
 }
 
 /// So often, and the name of the count: the rule and its numbers, for the log too. Another version that has the same rule goes on with it.

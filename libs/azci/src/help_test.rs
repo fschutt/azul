@@ -52,9 +52,14 @@ fn flags_of_the_command(cmd: &Cmd, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// A line that begins with `azci`: the command, its flags, and where the command has a parser that reads no file, that parser.
+/// A command that needs the administrator of the machine begins with sudo.
+fn without_sudo(line: &str) -> &str {
+    line.strip_prefix("sudo ").unwrap_or(line)
+}
+
+/// A line that begins with `azci` or `sudo azci`: the command, its flags, and where the command has a parser that reads no file, that parser.
 fn reads_as_a_command(line: &str, parsers: bool) -> Result<(), String> {
-    let mut words = split_words(line);
+    let mut words = split_words(without_sudo(line));
     if words.remove(0) != "azci" {
         return Err(format!("{line}: begins with another word than azci"));
     }
@@ -184,11 +189,11 @@ fn every_name_of_the_table_is_there_once_and_every_head_and_usage_begins_with_az
         seen.push(cmd.name);
         assert!(cmd.group != Group::Topic || cmd.tops.is_empty(), "{}", cmd.name);
         for (head, about) in cmd.tops.iter() {
-            assert!(head.starts_with("azci "), "{head}");
+            assert!(without_sudo(head).starts_with("azci "), "{head}");
             assert!(!about.is_empty() && !about.ends_with('.'), "{head}");
         }
         for usage in cmd.usages.iter() {
-            assert!(usage.starts_with("azci "), "{usage}");
+            assert!(without_sudo(usage).starts_with("azci "), "{usage}");
         }
         assert!(cmd.sentence.ends_with('.'), "{}", cmd.name);
     }
