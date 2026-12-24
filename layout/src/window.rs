@@ -2263,6 +2263,15 @@ pub enum PasteOutcome {
     Structural,
 }
 
+/// What the callbacks of its field say to a text that was recorded, before it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedText {
+    /// It lands.
+    Accepted,
+    /// `prevent_default`: it goes nowhere.
+    Vetoed,
+}
+
 impl LandedTextEdit {
     /// Whether any edit landed.
     #[must_use]
@@ -30123,6 +30132,12 @@ impl LayoutWindow {
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     pub fn apply_text_changeset(&mut self) -> LandedTextEdit {
         let mut landed = LandedTextEdit::default();
+        // The callbacks of a pass read the oldest of its texts (`CallbackInfo::get_text_changeset`): a field that got
+        // several hears once more what stands in it.
+        if self.text_input_manager.pending_changesets.len() > 1 {
+            let fields = self.text_input_manager.pending_changesets.iter().map(|queued| queued.edit.node);
+            self.text_edit_manager.pending_edit_notifications.extend(fields);
+        }
         while let Some(queued) = self.text_input_manager.pending_changesets.pop_front() {
             // An edit the LOCAL user's keyboard landed is an input that asks
             // for its caret to be shown. Another seat's edit shifts the

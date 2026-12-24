@@ -104,13 +104,14 @@ impl LayoutWindow {
         elements
     }
 
-    /// Takes back the last step of the editing host `host`, and puts the carets where they were. `false` when
+    /// Takes back the last step of the editing host `host`, which hears of it, and puts the carets where they were. `false` when
     /// there is none, or when it is not the keyboard of seat `seat_id` that made it.
     pub fn undo_text_edit(&mut self, seat_id: u64, host: DomNodeId) -> bool {
         let Some(step) = self.undo_redo_manager.take_undo(host, seat_id) else {
             return false;
         };
         self.show_step(&step, true);
+        self.text_edit_manager.pending_edit_notifications.push(host);
         self.undo_redo_manager.redo.push(step);
         true
     }
@@ -121,6 +122,7 @@ impl LayoutWindow {
             return false;
         };
         self.show_step(&step, false);
+        self.text_edit_manager.pending_edit_notifications.push(host);
         self.undo_redo_manager.undo.push(step);
         true
     }

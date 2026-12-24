@@ -36,7 +36,7 @@ use azul_layout::{
     callbacks::{Callback as LayoutCallback, CallbackInfo, ExternalSystemCallbacks},
     event_determination::determine_all_events,
     hit_test::FullHitTest,
-    window::{LayoutWindow, ScrollbarDragState},
+    window::{LayoutWindow, RecordedText, ScrollbarDragState},
     window_state::{self, FullWindowState},
 };
 use rust_fontconfig::FcFontCache;
@@ -4002,7 +4002,34 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Dispatches queued `Input` (out-of-pipeline edits such as deletions, paste, Enter) and
+    /// The callbacks of its field hear of the text that was just recorded before it lands, whoever recorded it: they
+    /// read what will stand there, and may veto it. Several texts wait: they are told when they have landed
+    /// ([`azul_layout::window::LayoutWindow::apply_text_changeset`]).
+    fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
+        use azul_core::{callbacks::Update, events::EventProvider};
+
+        let now = azul_core::task::Instant::now();
+        let events = self
+            .get_layout_window()
+            .map_or_else(Vec::new, |lw| lw.text_input_manager.get_pending_events(now));
+        if events.len() != 1 {
+            return (ProcessEventResult::DoNothing, RecordedText::Accepted);
+        }
+        let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
+        if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
+        if !vetoed {
+            return (result, RecordedText::Accepted);
+        }
+        // No later pass may land it.
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.text_input_manager.clear_changeset();
+        }
+        (result, RecordedText::Vetoed)
+    }
+
+    /// Dispatches queued `Input` (out-of-pipeline edits such as deletions, Enter, undo) and
     /// `TextChanged` (post-commit text updates) notifications after passes that can commit text.
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
@@ -4059,6 +4086,17 @@ pub trait PlatformWindow {
             }
         }
         result
+    }
+
+    /// Copy, Cut, Paste or Select all from a menu of the phone's system: no key was pressed and no event pass follows, so the app
+    /// hears of the paste and of the changed text here.
+    fn run_edit_action(&mut self, action: &SystemChange) -> ProcessEventResult {
+        let result = if matches!(action, SystemChange::PasteFromClipboard) {
+            self.apply_user_change(&azul_layout::callbacks::CallbackChange::PasteFromClipboard)
+        } else {
+            self.apply_system_change(action)
+        };
+        self.finish_text_input(result)
     }
 
     /// The end of a text that came in beside the event pass (an input method's commit on macOS): the app
@@ -6646,21 +6684,24 @@ pub trait PlatformWindow {
                 if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
                     result = result.max_self(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
                 }
-                if let Some(lw) = self.get_layout_window_mut() {
-                    if !prevented {
-                        result = result.max(match lw.paste_clipboard_content(content) {
-                            PasteOutcome::Nothing => ProcessEventResult::DoNothing,
-                            PasteOutcome::Text => {
-                                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
-                            }
-                            PasteOutcome::Structural => {
-                                ProcessEventResult::ShouldIncrementalRelayout
-                            }
-                        });
-                        // Land recorded paste text immediately since scripted ops have no trailing pass.
+                if !prevented {
+                    let pasted = self
+                        .get_layout_window_mut()
+                        .map_or(PasteOutcome::Nothing, |lw| lw.paste_clipboard_content(content));
+                    result = result.max(match pasted {
+                        PasteOutcome::Nothing => ProcessEventResult::DoNothing,
+                        PasteOutcome::Text => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+                        PasteOutcome::Structural => ProcessEventResult::ShouldIncrementalRelayout,
+                    });
+                    // A plain paste is recorded, and is told as typed text is; no event pass comes behind it to land it.
+                    let (heard, _) = self.tell_recorded_text();
+                    result = result.max(heard);
+                    if let Some(lw) = self.get_layout_window_mut() {
                         let landed = lw.apply_pending_text_and_reveal();
                         result = lw.with_owed_layout(result.max(landed.event_result()));
                     }
+                }
+                if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.clear_paste();
                 }
                 result
@@ -6860,53 +6901,8 @@ pub trait PlatformWindow {
                     return ProcessEventResult::DoNothing;
                 }
 
-                // Build and dispatch synthetic text events
-                let now = {
-                    #[cfg(feature = "std")]
-                    {
-                        azul_core::task::Instant::now()
-                    }
-                    #[cfg(not(feature = "std"))]
-                    {
-                        azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0))
-                    }
-                };
-
-                let text_events: Vec<_> = affected_nodes
-                    .keys()
-                    .map(|dom_node_id| {
-                        azul_core::events::SyntheticEvent::new(
-                            azul_core::events::EventType::Input,
-                            azul_core::events::EventSource::User,
-                            *dom_node_id,
-                            now.clone(),
-                            azul_core::events::EventData::None,
-                        )
-                    })
-                    .collect();
-
-                let mut result = ProcessEventResult::DoNothing;
-                let mut text_prevented = false;
-
-                if !text_events.is_empty() {
-                    let (text_changes_result, text_update, text_prevent_default, _) =
-                        self.dispatch_events_propagated(&text_events);
-                    text_prevented = text_prevent_default;
-                    result = result.max_self(text_changes_result);
-                    if matches!(
-                        text_update,
-                        Update::RefreshDom | Update::RefreshDomAllWindows
-                    ) {
-                        result =
-                            result.max_self(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
-                    }
-                }
-
-                // Clear any vetoed edit record so the next pass does not apply it.
-                if text_prevented {
-                    if let Some(lw) = self.get_layout_window_mut() {
-                        lw.text_input_manager.clear_changeset();
-                    }
+                let (mut result, told) = self.tell_recorded_text();
+                if told == RecordedText::Vetoed {
                     return result;
                 }
 
@@ -10892,6 +10888,11 @@ pub trait PlatformWindow {
                 for change in &deferred_clipboard {
                     let r = self.apply_system_change(change);
                     result = result.max(r);
+                }
+                // The end of the pass lands what was pasted; not when a callback vetoed the key.
+                if has_paste && !prevent_default {
+                    let (heard, _) = self.tell_recorded_text();
+                    result = result.max(heard);
                 }
             }
             if has_paste {

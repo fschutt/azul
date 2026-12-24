@@ -1384,16 +1384,14 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                     _ => continue,
                 };
                 window.snapshot_window_state_baseline("android.selection_action");
-                let r = window.apply_system_change(&change);
+                let r = window.run_edit_action(&change);
                 log_info!(
                     LogCategory::Input,
                     "[Android] selection action {} -> {:?}",
                     action,
                     r
                 );
-                if !matches!(r, azul_core::events::ProcessEventResult::DoNothing) {
-                    window.needs_rerender = true;
-                }
+                follow_ui_result(window, r);
             }
             UiEvent::PointerCapture(has_capture) => {
                 // Sync OS pointer capture state (including loss on focus loss) so diffing emits PointerLockChange.

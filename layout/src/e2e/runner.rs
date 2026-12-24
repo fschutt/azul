@@ -47,7 +47,7 @@ use azul_core::{
 use azul_css::system::SystemStyle;
 use azul_layout::{
     callbacks::{CallbackChange, CallbackInfo, CallbackInfoRefData, ExternalSystemCallbacks},
-    window::{LayoutWindow, MAX_EVENT_RECURSION_DEPTH},
+    window::{LayoutWindow, RecordedText, MAX_EVENT_RECURSION_DEPTH},
     window_state::FullWindowState,
 };
 use rust_fontconfig::FcFontCache;
@@ -2052,6 +2052,29 @@ impl Runner {
             result = result.max(apply_focus_restyle(lw, old_focus, new_focus));
         }
         result
+    }
+
+    /// The DLL's `tell_recorded_text`: the callbacks of its field hear of the text that was just recorded before it
+    /// lands, whoever recorded it: they read what will stand there, and may veto it. Several texts wait: they are told
+    /// when they have landed ([`LayoutWindow::apply_text_changeset`]).
+    fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
+        use azul_core::{callbacks::Update, events::EventProvider};
+
+        let now = self.now();
+        let events = self.layout_window.text_input_manager.get_pending_events(now);
+        if events.len() != 1 {
+            return (ProcessEventResult::DoNothing, RecordedText::Accepted);
+        }
+        let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
+        if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
+        if !vetoed {
+            return (result, RecordedText::Accepted);
+        }
+        // No later pass may land it.
+        self.layout_window.text_input_manager.clear_changeset();
+        (result, RecordedText::Vetoed)
     }
 
     /// Port of `PlatformWindow::dispatch_events_propagated`
@@ -4115,36 +4138,10 @@ impl Runner {
                     return ProcessEventResult::DoNothing;
                 }
 
-                let now = self.now();
-                let text_events: Vec<_> = affected_nodes
-                    .keys()
-                    .map(|dom_node_id| {
-                        azul_core::events::SyntheticEvent::new(
-                            azul_core::events::EventType::Input,
-                            azul_core::events::EventSource::User,
-                            *dom_node_id,
-                            now.clone(),
-                            azul_core::events::EventData::None,
-                        )
-                    })
-                    .collect();
-
-                let mut result = ProcessEventResult::DoNothing;
-                let (text_changes_result, text_update, text_prevent_default, _) =
-                    self.dispatch_events_propagated(&text_events);
-                // A callback veto kills the recorded edit — same as the DLL:
-                // clearing it also stops any later apply from landing it late.
-                if text_prevent_default {
-                    self.layout_window.text_input_manager.clear_changeset();
-                    return result.max(text_changes_result);
-                }
-                result = result.max(text_changes_result);
-                if matches!(
-                    text_update,
-                    azul_core::callbacks::Update::RefreshDom
-                        | azul_core::callbacks::Update::RefreshDomAllWindows
-                ) {
-                    result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+                // A callback veto kills the recorded edit - same as the DLL.
+                let (result, told) = self.tell_recorded_text();
+                if told == RecordedText::Vetoed {
+                    return result;
                 }
 
                 let landed = self.layout_window.apply_pending_text_and_reveal();
@@ -4363,8 +4360,10 @@ impl Runner {
                 PasteOutcome::Text => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
                 PasteOutcome::Structural => ProcessEventResult::ShouldIncrementalRelayout,
             });
-            // A plain paste RECORDS its text (`process_text_input`); a shell
-            // lands it with the rest of the pass, an op has no pass after it.
+            // A plain paste RECORDS its text (`process_text_input`), which is told
+            // as typed text is; an op has no pass after it that would land it.
+            let (heard, _) = self.tell_recorded_text();
+            result = result.max(heard);
             let landed = self.layout_window.apply_pending_text_and_reveal();
             result = result.max(landed.event_result());
         }
@@ -8324,6 +8323,49 @@ mod tests {
             !pasted_lands(true),
             "a Paste callback's prevent_default vetoes the engine's paste"
         );
+    }
+
+    /// What a field tells its app of the scenario's paste, and of the undo behind it, is the text that stands in it.
+    #[test]
+    fn a_text_area_tells_its_app_a_scenarios_paste_and_its_undo() {
+        use crate::widgets::{
+            text_area::{TextArea, TextAreaOnTextInputCallbackType, TextAreaState},
+            text_input::{OnTextInputReturn, TextInputValid},
+        };
+
+        extern "C" fn hears(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+            if let Some(mut heard) = data.downcast_mut::<Vec<String>>() {
+                heard.push(state.get_text());
+            }
+            OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }
+        }
+
+        let mut heard = RefAny::new(Vec::<String>::new());
+        let mut dom = Dom::create_body()
+            .with_child(TextArea::create().with_on_text_input(heard.clone(), hears as TextAreaOnTextInputCallbackType).dom());
+        let (css, _) = azul_css::parser2::new_from_str("body { width: 400px; height: 200px; }");
+        let styled_dom = StyledDom::create(&mut dom, css);
+        let mac = azul_core::window::mac_shortcut_conventions();
+        let primary = serde_json::json!({ "ctrl": !mac, "meta": mac });
+        let test: super::E2eTest = serde_json::from_value(serde_json::json!({
+            "name": "a_paste_is_told",
+            "setup": { "window_width": 400, "window_height": 200, "dpi": 96 },
+            "steps": [
+                { "op": "wait_frame" },
+                { "op": "click", "selector": ".__azul-native-text-area-container" },
+                { "op": "wait_frame" },
+                { "op": "paste", "text": "pasted" },
+                { "op": "wait_frame" },
+                { "op": "key_down", "key": "z", "modifiers": primary.clone() },
+                { "op": "key_up", "key": "z", "modifiers": primary },
+                { "op": "wait_frame" }
+            ]
+        }))
+        .expect("scenario json");
+        let (result, _runner) = run_e2e_test_keeping_runner(&test, Some(styled_dom));
+        assert_eq!(result.status, "pass", "{:#?}", result.steps);
+        let heard = heard.downcast_ref::<Vec<String>>().map(|heard| heard.clone());
+        assert_eq!(heard, Some(vec!["pasted".to_string(), String::new()]));
     }
 
     /// User decision D2 (2026-10-05): the debug server's `focus_node` focuses
