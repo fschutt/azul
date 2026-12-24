@@ -1170,6 +1170,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 return Next::nothing();
             };
             entry.checked_at = at;
+            use crate::ws_vm_picker::TakesKey;
             let takes_key = match &result {
                 Ok(_) => TakesKey::Yes,
                 Err(words) if refused_key(words) => TakesKey::No,
