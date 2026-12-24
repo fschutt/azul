@@ -75,7 +75,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azwriter_doc"
+        "selector": "#__azwriter_doc-0"
       },
       {
         "op": "wait_frame"
@@ -114,7 +114,7 @@
       },
       {
         "op": "get_text_marks",
-        "host": "#__azwriter_doc"
+        "host": "#__azwriter_doc-page-0"
       },
       {
         "op": "assert_response",
