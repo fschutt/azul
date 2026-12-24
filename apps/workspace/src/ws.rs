@@ -1301,13 +1301,17 @@ impl Ws {
         views[self.tab.min(views.len() - 1)]
     }
 
-    /// One step back on a phone: the open server or the open workflow closes, then the overview shows. False on the overview: the phone leaves the app. An
+    /// One step back on a phone: the open server or the open workflow closes, the way to a missing thing ends where it began, then the overview shows. False on the overview: the phone leaves the app. An
     /// open drawer closes itself (`AppFrame`).
     pub(crate) fn step_back(&mut self) -> bool {
         if self.phone && self.sidebar == azul::widgets::SidebarState::Expanded {
             return false;
         }
         if self.view() == View::Servers && self.server_open.take().is_some() {
+            return true;
+        }
+        if self.errand.is_some() {
+            crate::ws_half::back(self);
             return true;
         }
         if self.phone && self.view() == View::CiJobs && self.ci_ui.flow.take().is_some() {

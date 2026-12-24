@@ -70,11 +70,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: HalfAct, out: &mut Vec<Effect>) {
         HalfAct::Get { need, whom } => get(ws, need, whom, out),
         HalfAct::Show(thing) => show(ws, &thing),
         HalfAct::Choose { person, domain } => give_domain(ws, &person, &domain, out),
-        HalfAct::Back => {
-            if let Some(errand) = ws.errand.take() {
-                go(ws, errand.back);
-            }
-        }
+        HalfAct::Back => back(ws),
+    }
+}
+
+/// Ends the way to a missing thing where it began.
+pub(crate) fn back(ws: &mut Ws) {
+    if let Some(errand) = ws.errand.take() {
+        go(ws, errand.back);
     }
 }
 

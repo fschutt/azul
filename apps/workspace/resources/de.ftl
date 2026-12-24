@@ -4279,9 +4279,9 @@ azworkspace-guide-server = Server hinzufügen
 azworkspace-guide-domain = Domain hinzufügen
 azworkspace-tile-open = Öffnen
 azworkspace-tile-people = { $count ->
-    [0] Noch kein Team
-    [one] Ein Team
-   *[other] { $count } Teams
+    [0] Noch niemand
+    [one] Eine Person
+   *[other] { $count } Personen
 }
 azworkspace-tile-pages = { $count ->
     [0] Noch keine Website
@@ -5514,7 +5514,7 @@ azworkspace-pageconnect-replace-deletes = „Ersetzen“ löscht diese Einträge
 
 ## Halb Fertiges: was jedem noch fehlt, und die Liste dessen, was noch zu tun ist
 
-azworkspace-half-title = Nächste Schritte
+azworkspace-half-title = Offene Punkte
 azworkspace-half-for = Für { $name }
 azworkspace-half-waits = Wartet auf { $name }
 azworkspace-half-unused = Noch nicht verwendet

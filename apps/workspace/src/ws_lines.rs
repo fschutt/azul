@@ -402,7 +402,7 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize,
             level: level(Section::Mail),
         },
         Tile { section: Section::Pages, words: "azworkspace-tile-pages", count: workspace.pages.list.len(), level: level(Section::Pages) },
-        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.iter().filter(|group| group.kind != azworkspace_core::groups::GroupKind::Everyone).count(), level: level(Section::People) },
+        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.people.len(), level: level(Section::People) },
         Tile { section: Section::Servers, words: "azworkspace-tile-servers", count: workspace.servers.len(), level: level(Section::Servers) },
         Tile {
             section: Section::Updates,
