@@ -1,6 +1,7 @@
 use super::*;
 
-/// A picture with soft light, some noise and hard edges, as a file without loss.
+/// A picture with soft light, some noise and hard edges, as a PNG that nobody made small: so what a form gains does not hang on the one who
+/// wrote the PNG.
 fn scene(width: usize, height: usize, alpha: bool) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(width * height * 4);
     let mut noise = 7u32;
@@ -21,6 +22,7 @@ fn png_of(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgba);
+    encoder.set_compression(png::Compression::NoCompression);
     encoder.write_header().unwrap().write_image_data(rgba).unwrap();
     out
 }
