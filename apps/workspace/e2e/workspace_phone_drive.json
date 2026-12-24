@@ -95,11 +95,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-open"
+        "selector": ".offers-workspace-drive-open"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-drive-run"
+        "selector": ".offers-workspace-drive-run"
       },
       {
         "op": "assert_not_exists",
@@ -175,15 +175,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-run"
+        "selector": ".offers-workspace-drive-run"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-change"
+        "selector": ".offers-workspace-drive-change"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-remove"
+        "selector": ".offers-workspace-drive-remove"
       },
       {
         "op": "assert_exists",
@@ -291,11 +291,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-open-names"
+        "selector": ".offers-workspace-drive-open-names"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-run"
+        "selector": ".offers-workspace-drive-run"
       },
       {
         "op": "find_node_by_text",
@@ -375,7 +375,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-run"
+        "selector": ".offers-workspace-drive-run"
       },
       {
         "op": "assert_not_exists",
@@ -383,7 +383,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-drive-open-names"
+        "selector": ".offers-workspace-drive-open-names"
       },
       {
         "op": "assert_exists",
@@ -447,7 +447,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-key-add"
+        "selector": ".offers-workspace-drive-key-add"
       },
       {
         "op": "print",
@@ -559,15 +559,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-run"
+        "selector": ".offers-workspace-drive-run"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-change"
+        "selector": ".offers-workspace-drive-change"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-remove"
+        "selector": ".offers-workspace-drive-remove"
       },
       {
         "op": "assert_exists",
