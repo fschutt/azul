@@ -850,6 +850,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
     }
     rows.extend(ws.recovery.problem.as_ref().map(problem));
     rows.push(controls(vec![
+        button(app, "azworkspace-cancel", "workspace-sheet-cancel", Act::CloseSheet),
         button(app, "azworkspace-copy", "workspace-recovery-copy", Act::Recovery(RecoveryAct::Copy)),
         primary(app, "azworkspace-recovery-save", "workspace-recovery-save", Act::Recovery(RecoveryAct::Save)),
     ]));

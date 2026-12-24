@@ -135,7 +135,8 @@ fn with_code(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let go = "azworkspace-recovery-go";
     let act = Act::Login(LoginAct::Recover);
     let press = if ws.login.is_busy() { idle_button(app, go, "workspace-login-recover", act, "azworkspace-busy-login") } else { primary(app, go, "workspace-login-recover", act) };
-    rows.extend([crate::ws_recovery::code_field(ws, app), press]);
+    let cancel = button(app, "azworkspace-cancel", "workspace-login-fields-cancel", Act::Login(LoginAct::Cancel));
+    rows.extend([crate::ws_recovery::code_field(ws, app), pieces::flex_row("gap: 8px; align-items: center; flex-wrap: wrap;", vec![press, cancel])]);
     rows.extend(other);
     rows
 }
@@ -226,6 +227,10 @@ fn buttons(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     } else {
         rows.push(primary(app, ws_login::label(Doing::Create), create.0, create.1));
         rows.push(button(app, label, log_in.0, log_in.1));
+    }
+    // an account of another computer comes here with its backup: the button for that is below
+    if st.refusal() == Some(&Refusal::NoAccount) && ws_host_login::takes_copy(ws) {
+        rows.push(muted(&t("azworkspace-login-no-account-way")).with_id("workspace-login-way"));
     }
     vec![pieces::column("gap: 8px; align-items: stretch;", rows).with_id("workspace-login-buttons")]
 }
