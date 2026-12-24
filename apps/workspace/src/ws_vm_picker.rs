@@ -16,10 +16,10 @@
 //! after a restart, and a key that was pasted once is still the right one. The server is in the list from step 4 on; what is typed here
 //! goes nowhere before that.
 //!
-//! An earlier version ordered servers itself. The page still lists those and can end them (`ws_vm_delete`).
+//! An earlier version ordered servers itself. The page of the servers has the button that ends one (`ws_vm_delete`).
 
 use azworkspace_core::{
-    admin_model::{Action, NewServer, Server, ServerRole},
+    admin_model::{Action, NewServer, Page, Server, ServerRole},
     ssh_keys::KeyRef,
     vm::{
         address::{parse_server_address, SSH_PORT},
@@ -37,7 +37,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_flow::Flow,
     ws_jobs::{Next, WsJob},
-    ws_nav::{Section, View},
+    ws_nav::Section,
     ws_vm_jobs::{Answer, Env, Job, MadeAt, Pending, Sweep},
 };
 
@@ -197,8 +197,6 @@ pub(crate) enum VmAct {
     End(ShownDelete),
     /// The person ended the server at the provider, or looked, and it is gone there.
     Gone(u64),
-    /// The server of the workspace is shown.
-    OpenServer(String),
 }
 
 /// Whether the user and the port are on the page.
@@ -209,10 +207,31 @@ pub(crate) enum More {
     Shown,
 }
 
+/// Whether the person says what the server is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AsksRole {
+    #[default]
+    Yes,
+    /// The page that opened the flow has said it.
+    No,
+}
+
+/// What the window goes back to at the end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OpenedFrom {
+    /// The frame of the app: the flow that needed the server, or the page of the server.
+    #[default]
+    App,
+    /// The first setup, which has the whole window.
+    Setup,
+}
+
 /// What the flow holds while the window runs. Nothing of it is saved but the note about the key.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct VmUi {
     pub(crate) role: Role,
+    pub(crate) asks_role: AsksRole,
+    pub(crate) opened_from: OpenedFrom,
     pub(crate) step: Step,
     pub(crate) sort: Sort,
     pub(crate) key: KeyState,
@@ -340,21 +359,42 @@ fn no_room(ws: &Ws) -> Option<Words> {
 }
 
 /// Shows the flow. `role`: what the server is for, when the page that opens it knows.
-pub(crate) fn open(ws: &mut Ws, role: Option<ServerRole>) {
+pub(crate) fn open(ws: &mut Ws, role: Option<ServerRole>, out: &mut Vec<Effect>) {
     ws.close_sheet();
+    // the server of the last time is confirmed, or it left the list: this is about another one
+    if matches!(ws.vm.step, Step::Look(_)) && !may_go_back(ws) {
+        ended(ws);
+    }
     if !ws.flows.is_begun(Flow::Server) {
         ws.mesh_ui.found = None;
         ws.mesh_ui.taken_name = None;
     }
-    if let Some(role) = role {
-        ws.vm.role = role_of(role);
+    let needed = if ws.onboarding_open { Some(ServerRole::Mail) } else { role };
+    match needed {
+        Some(role) => (ws.vm.role, ws.vm.asks_role) = (role_of(role), AsksRole::No),
+        None if !ws.flows.is_begun(Flow::Server) => ws.vm.asks_role = AsksRole::Yes,
+        None => {}
+    }
+    if ws.onboarding_open {
+        (ws.onboarding_open, ws.vm.opened_from) = (false, OpenedFrom::Setup);
     }
     ws.flows.open(Flow::Server);
+    resumed(ws, out);
 }
 
-/// The tab "Get server" was opened.
-pub(crate) fn opened(ws: &mut Ws) {
-    open(ws, None);
+/// The code of the server is read again when the page of the check is shown without it: the question went with another page, or with a
+/// sign-out.
+fn look_again(ws: &Ws) -> Option<WsJob> {
+    let waits = ws.flows.shown() == Some(Flow::Server) && matches!(ws.vm.step, Step::Look(_)) && ws.running == 0 && !crate::ws_vm_page::asks_code(ws);
+    let server = added(ws).filter(|server| waits && server.host_key.is_none())?;
+    crate::ws_jobs::check_job(ws, &server.id)
+}
+
+/// The flow is on the page again.
+pub(crate) fn resumed(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if let Some(look) = look_again(ws) {
+        work(ws, "azworkspace-busy-server", look, out);
+    }
 }
 
 /// What the buttons of "Get server" do.
@@ -364,7 +404,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
             ws.vm.loaded = true;
             start(ws, "azworkspace-vmp-busy-look", Job::Look { env: env(ws) }, out);
         }
-        VmAct::Start => open(ws, None),
+        VmAct::Start => open(ws, None, out),
         VmAct::Role(role) => ws.vm.role = role,
         VmAct::SortBy(sort) => ws.vm.sort = sort,
         VmAct::Open(id) => {
@@ -402,7 +442,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
             };
         }
         VmAct::Add => add(ws, out),
-        VmAct::Done => done(ws),
+        VmAct::Done => done(ws, out),
         VmAct::CloseSheet => ws.sheet = Sheet::None,
         VmAct::Light { entry, direction } => ws.sheet = Sheet::Vm(VmSheet::Light { entry, direction }),
         VmAct::AskEnd(seq) => match may_end(ws) {
@@ -425,7 +465,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
             }
             Err(words) => ws.notice = Some(words),
         },
-        VmAct::OpenServer(id) => show_server(ws, id),
     }
 }
 
@@ -575,25 +614,46 @@ fn ended(ws: &mut Ws) {
     ws.flows.end(Flow::Server);
 }
 
+/// The first setup is shown again, when it had opened the flow: with the server that was added, else where it was left.
+fn back_to_setup(ws: &mut Ws, server: Option<&str>) -> OpenedFrom {
+    let from = std::mem::take(&mut ws.vm.opened_from);
+    if from == OpenedFrom::Setup {
+        ws.onboarding_open = true;
+        let setup = &mut ws.workspace.onboarding;
+        setup.stopped = false;
+        if let Some(server) = server {
+            setup.server = Some(server.to_string());
+            // its key is on it and its code is compared
+            while setup.page < Page::HostCheck {
+                setup.next();
+            }
+        }
+    }
+    from
+}
+
 /// "Done": the flow that needed the server goes on, or the page of the server opens.
-fn done(ws: &mut Ws) {
+fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
     if !matches!(ws.vm.step, Step::Look(_)) {
         return;
     }
     let id = added(ws).map(|server| server.id.clone());
     ended(ws);
     // HALF: arrived(server)
-    if let (Some(id), None) = (id, ws.flows.shown()) {
-        show_server(ws, id);
+    match back_to_setup(ws, id.as_deref()) {
+        OpenedFrom::Setup => out.push(Effect::Save),
+        OpenedFrom::App => {
+            if let (Some(id), None) = (id, ws.flows.shown()) {
+                show_server(ws, id);
+            }
+        }
     }
 }
 
 /// The person left the flow for good (Cancel). The key stays for the next one: it may be at a vendor already.
 pub(crate) fn left(ws: &mut Ws, out: &mut Vec<Effect>) {
     ended(ws);
-    if ws.flows.shown().is_none() && ws.view() == View::Order {
-        ws.open_section(Section::Servers);
-    }
+    let _from = back_to_setup(ws, None); // drop: the page under the flow is shown again in both cases
     start(ws, "azworkspace-vmp-busy-key", Job::Leave { dir: ws.dir.clone() }, out);
 }
 
@@ -694,6 +754,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Ok(None) => {}
                 Err(words) => ws.notice = Some(words),
             }
+            // somebody signed in again, and the question about the code went with the sign-out
+            next.jobs.extend(look_again(ws));
         }
         Answer::Key(Ok(pending)) => {
             // the flow was left meanwhile: the note must not bring it back
@@ -711,12 +773,11 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Ended { seq, deletion, file, sweep } => {
             keep_list(ws, file);
-            let is_gone = deletion == Deletion::Deleted;
-            crate::ws_vm_delete::ended(ws, seq, deletion, &mut next);
-            // what the delete came to is the more important line
-            if is_gone {
+            // first the token, then what the delete came to: that is the line that stays at the top
+            if deletion == Deletion::Deleted {
                 say_swept(ws, sweep);
             }
+            crate::ws_vm_delete::ended(ws, seq, deletion, &mut next);
         }
         Answer::NotNoted(words) => ws.notice = Some(words),
         Answer::Noted => {}

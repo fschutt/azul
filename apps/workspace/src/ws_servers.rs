@@ -85,6 +85,7 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
             children.push(detail(ws, app, server, lines));
         }
     }
+    children.extend(crate::ws_vm_page::earlier(ws, app));
     frame_page("workspace-page-servers", children)
 }
 

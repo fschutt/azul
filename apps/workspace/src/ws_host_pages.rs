@@ -33,7 +33,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             crate::ws_actions::work_quietly(ws, WsJob::KeepShare { name: share_store_name(&page), part, keyring }, out);
         }
         Out::AddServer(role) => {
-            crate::ws_vm_picker::open(ws, Some(role));
+            crate::ws_vm_picker::open(ws, Some(role), out);
         }
         Out::OpenServer(id) => {
             ws.open_section(Section::Servers);

@@ -77,7 +77,7 @@ fn the_state_op_answers_json_with_the_keys_a_scenario_reads() {
 
 #[test]
 fn the_pictures_have_every_server_page_and_every_sheet() {
-    for needed in ["servers", "server-detail", "versions", "versions-offline", "keys", "activity", "sheet-add-server", "sheet-key", "sheet-host-key", "sheet-password"] {
+    for needed in ["servers", "server-detail", "versions", "versions-offline", "keys", "activity", "order", "sheet-key", "sheet-host-key", "sheet-password"] {
         assert!(SCENES.contains(&needed), "{needed}");
     }
 }

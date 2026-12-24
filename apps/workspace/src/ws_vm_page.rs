@@ -1,6 +1,6 @@
 //! The pages of "Get server": the vendors with what a small server costs there, what to choose at the vendor with the key to paste, the
 //! address, and the check of the code. The frame with the steps and the buttons at the bottom is `ws_flow`; on a phone the same pages are
-//! a column. Under the list stand the servers that an earlier version ordered.
+//! a column. The servers that an earlier version ordered and that are in no list any more stand on the page of the servers.
 //!
 //! The page decides nothing about money: a person orders and pays on the page of the vendor, and the page says so before the first
 //! button. The app prefers no vendor: what the list is sorted by is on the page. A light is never told by its colour alone: it has a word
@@ -36,8 +36,8 @@ use crate::{
     ws_actions::Act,
     ws_flow::{self, Flow, FlowPage, Main, Press},
     ws_groups_ui::{advanced_toggle, icon_in, tag, GREEN, YELLOW},
-    ws_look::{button, button_text, card, code, controls, field, frame_page, heading, heading_help, line_row, muted, plain, pressable, primary, say},
-    ws_vm_picker::{added, key_of, loses, may_go_back, page_language, server_of, KeyState, More, Place, Step, VmAct, VmField},
+    ws_look::{button, button_text, card, code, controls, field, heading, heading_help, line_row, muted, plain, pressable, say},
+    ws_vm_picker::{added, key_of, AsksRole, loses, may_go_back, page_language, server_of, KeyState, More, Place, Step, VmAct, VmField},
     ws_vm_sheets::light_glyph,
     Manager,
 };
@@ -135,17 +135,19 @@ fn vendors(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             button(app, "azworkspace-vmp-own-button", "workspace-vendor-own", act(VmAct::Own)),
         ],
     );
+    let mut choices = match ws.vm.asks_role {
+        AsksRole::Yes => vec![choice(app, "azworkspace-vmp-role-label", "workspace-vendor-role", &role_lines, role)],
+        AsksRole::No => Vec::new(),
+    };
+    choices.push(choice(app, "azworkspace-vmp-sort-label", "workspace-vendor-sort", &sort_lines, sort));
+    // whoever has a server does not go through the list
     let mut rows = vec![
-        pieces::flex_row(
-            "gap: 12px; flex-wrap: wrap; min-width: 0px;",
-            vec![choice(app, "azworkspace-vmp-role-label", "workspace-vendor-role", &role_lines, role), choice(app, "azworkspace-vmp-sort-label", "workspace-vendor-sort", &sort_lines, sort)],
-        ),
+        card("workspace-vendor-own-card", vec![own]),
+        pieces::flex_row("gap: 12px; flex-wrap: wrap; min-width: 0px;", choices),
         plain(&t("azworkspace-vendor-you-pay")).with_id("workspace-vendor-you-pay"),
     ];
     rows.extend(list::lines(ws.vm.role, ws.vm.sort, &|id| crate::ws_vm_measured::probe_of(ws, id)).iter().map(|line| vendor_card(app, line)));
     rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())).with_id("workspace-vendor-read-on"));
-    rows.push(card("workspace-vendor-own-card", vec![own]));
-    rows.extend(earlier(ws, app));
     rows
 }
 
@@ -344,19 +346,7 @@ fn look_main(ws: &Ws) -> Main {
     Main::Go { label, press: press(VmAct::Done) }
 }
 
-// ---- the tab without the flow, and the servers of an earlier version ----
-
-/// The page of the tab, when the flow is not in its place: the way into it, and the servers of an earlier version.
-pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
-    let ws = &m.ws;
-    let mut children = vec![if ws.flows.is_begun(Flow::Server) {
-        ws_flow::card(m, app, Flow::Server)
-    } else {
-        controls(vec![primary(app, "azworkspace-vmp-tab", "workspace-vendor-start", act(VmAct::Start))])
-    }];
-    children.extend(earlier(ws, app));
-    frame_page("workspace-page-order", children)
-}
+// ---- the servers of an earlier version ----
 
 fn state_words(state: VmState) -> &'static str {
     match state {
@@ -382,24 +372,19 @@ fn earlier_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
         vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(intent.name.as_str())), tag(&t(state_words(intent.state)), tint)],
     );
     let place = [Some(intent.provider.display().to_string()), intent.ipv4.clone()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    let mut buttons = Vec::new();
-    if let Some(server) = server_of(ws, intent) {
-        buttons.push(button(app, "azworkspace-vmp-open-server", &format!("workspace-order-open-{}", intent.seq), act(VmAct::OpenServer(server.id.clone()))));
-    }
-    buttons.extend(crate::ws_vm_delete::end_button(ws, app, intent));
     let mut lines = vec![head, plain(&place), plain(&price)];
-    if !buttons.is_empty() {
-        lines.push(controls(buttons));
-    }
+    lines.extend(crate::ws_vm_delete::end_button(ws, app, intent).map(|end| controls(vec![end])));
     card(&format!("workspace-order-made-{}", intent.seq), lines)
 }
 
-/// The servers of the list that may cost money, the newest first.
+/// The servers that an earlier version ordered, that may cost money and that no row of the page of the servers stands for, the newest
+/// first. The others have the button on their row.
 pub(crate) fn shown_orders(ws: &Ws) -> Vec<&VmIntent> {
-    ws.vm.made.iter().rev().filter(|intent| intent.state.bills()).collect()
+    ws.vm.made.iter().rev().filter(|intent| intent.state.bills() && server_of(ws, intent).is_none()).collect()
 }
 
-fn earlier(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+/// Their cards, for the page of the servers.
+pub(crate) fn earlier(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let rows: Vec<Dom> = shown_orders(ws).into_iter().map(|intent| earlier_row(ws, app, intent)).collect();
     if rows.is_empty() {
         return rows;

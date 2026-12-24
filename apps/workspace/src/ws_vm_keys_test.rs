@@ -1,38 +1,27 @@
-//! The private key of a server that is ordered is in the key store and in no file (build-ledger
-//! row K1): the job that makes it, a note that names a key file, a key that left the store, the
-//! scene of a finished order, and the sources of the app.
+//! The private key that the app makes for a server is in the key store and in no file (build-ledger row K1): the job that makes it, a
+//! note that names a key file, a key that left the store, a server that was added, and the sources of the app.
 
 use std::path::{Path, PathBuf};
 
 use azworkspace_core::{
     admin_model::{ServerRole, Workspace},
     limits::Limits,
-    vm::{lights::Role, order::OrderSettings},
+    vm::lights::Role,
 };
 
 use super::*;
 use crate::{
     ws::{Services, Ws},
-    ws_actions::Act,
-    ws_e2e::press,
-    ws_e2e_vm::{confirmation_of, start},
-    ws_vm_picker::{server_of, VmAct},
+    ws_e2e_vm::{server_at, start},
 };
 
 fn env_in(services: &Services, name: &str) -> Env {
-    Env {
-        http: services.http.clone(),
-        reach: services.reach.clone(),
-        vm: services.vm.clone(),
-        keyring: services.keyring.clone(),
-        dir: std::env::temp_dir().join(format!("azworkspace-vm-keys-{}-{name}", std::process::id())),
-        settings: OrderSettings::default(),
-        session: None,
-    }
+    let dir = std::env::temp_dir().join(format!("azworkspace-vm-keys-{}-{name}", std::process::id()));
+    Env { http: services.http.clone(), vm: services.vm.clone(), keyring: services.keyring.clone(), home: dir.clone(), dir }
 }
 
-fn make(env: &Env, label: &str) -> Pending {
-    match run(Job::Key { env: env.clone(), role: ServerRole::Mail, label: label.to_string() }, &Limits::default()) {
+fn make(env: &Env) -> Pending {
+    match run(Job::Key { env: env.clone(), role: ServerRole::Mail, at: MadeAt::Own }, &Limits::default()) {
         Answer::Key(Ok(pending)) => pending,
         other => panic!("no key was made: {other:?}"),
     }
@@ -63,10 +52,10 @@ fn assert_no_private_key_file(dir: &Path) {
 }
 
 #[test]
-fn the_key_made_for_an_order_is_in_the_key_store_and_in_no_file() {
+fn the_key_made_for_a_server_is_in_the_key_store_and_in_no_file() {
     let services = Services::sample();
     let env = env_in(&services, "made");
-    let pending = make(&env, "buyvm-server");
+    let pending = make(&env);
     assert!(pending.key.path.is_empty() && pending.key.generated, "{:?}", pending.key);
     let name = pending.key.store_name().expect("a name in the key store");
     let kept = KeyringKeys::new(env.keyring.clone()).get(&name).expect("the store answers").expect("the private half is in the store");
@@ -81,14 +70,14 @@ fn the_key_made_for_an_order_is_in_the_key_store_and_in_no_file() {
 fn the_same_key_is_found_again_while_its_private_half_is_in_the_store_and_a_new_one_when_it_is_gone() {
     let services = Services::sample();
     let env = env_in(&services, "again");
-    let first = make(&env, "first");
-    assert_eq!(make(&env, "second").key, first.key, "the same key, not a second one");
-    assert!(kept_pending(&env.dir, &KeyringKeys::new(env.keyring.clone())).is_some());
+    let first = make(&env);
+    assert_eq!(make(&env).key, first.key, "the same key, not a second one");
+    assert!(kept_pending(&env.dir, &KeyringKeys::new(env.keyring.clone())).expect("the store answers").is_some());
     // the private half left the store: the note is no key any more
     let name = first.key.store_name().expect("a name");
     KeyringKeys::new(env.keyring.clone()).remove(&name).expect("removed");
-    assert!(kept_pending(&env.dir, &KeyringKeys::new(env.keyring.clone())).is_none());
-    let next = make(&env, "third");
+    assert!(kept_pending(&env.dir, &KeyringKeys::new(env.keyring.clone())).expect("the store answers").is_none());
+    let next = make(&env);
     assert_ne!(next.key.key_id, first.key.key_id, "a new key was made");
     assert_no_private_key_file(&env.dir);
 }
@@ -109,24 +98,22 @@ fn a_note_that_names_a_key_file_is_not_a_key_of_the_app() {
             generated: true,
         },
         role: ServerRole::Mail,
+        at: MadeAt::Own,
     };
     std::fs::write(env.dir.join(PENDING_FILE), serde_json::to_vec(&old).expect("JSON")).expect("the note");
     assert_eq!(read_pending(&env.dir), None, "a key file is no key of the app");
-    let made = make(&env, "new");
+    let made = make(&env);
     assert!(made.key.path.is_empty(), "a new key is made, in the store");
     assert_ne!(made.key.label, "old");
     assert_no_private_key_file(&env.dir);
 }
 
 #[test]
-fn a_finished_order_leaves_no_private_key_file_in_the_folder_of_the_window() {
+fn a_server_that_was_added_leaves_no_private_key_file_in_the_folder_of_the_window() {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);
     start(&mut ws, "test-keys-no-file", Role::Mail);
-    confirmation_of(&mut ws, ProviderId::Hetzner);
-    let words = ws.vm.confirm.as_ref().map(Order::shown).expect("an order is on the confirmation");
-    press(&mut ws, Act::Vm(VmAct::Order(words)));
-    let intent = ws.vm.made.last().expect("an order in the journal").clone();
-    let key = server_of(&ws, &intent).and_then(|server| server.key.clone()).expect("the server of the order has a key");
+    server_at(&mut ws, "hetzner", "203.0.113.20");
+    let key = crate::ws_vm_picker::added(&ws).and_then(|server| server.key.clone()).expect("the server has a key");
     assert!(key.path.is_empty() && key.generated, "{key:?}");
     let name = key.store_name().expect("a name in the key store");
     let kept = KeyringKeys::new(ws.services.keyring.clone()).get(&name).expect("the store answers").expect("the private half is in the key store");

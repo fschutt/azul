@@ -25,7 +25,7 @@ impl Ws {
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::AddServer(role) => {
-            crate::ws_vm_picker::open(ws, Some(role));
+            crate::ws_vm_picker::open(ws, Some(role), out);
         }
         Out::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, out),
     }

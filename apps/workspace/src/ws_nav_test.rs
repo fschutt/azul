@@ -109,8 +109,7 @@ fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(0), View::Servers);
     assert_eq!(Section::Servers.view_at(1), View::Versions);
     assert_eq!(Section::Servers.view_at(3), View::Activity);
-    assert_eq!(Section::Servers.view_at(4), View::Order);
-    assert_eq!(Section::Servers.view_at(5), View::Graphs, "the Servers section has a last tab, Graphs");
+    assert_eq!(Section::Servers.view_at(4), View::Graphs, "the Servers section has a last tab, Graphs");
     assert_eq!(Section::Servers.view_at(99), View::Graphs);
     assert_eq!(Section::Overview.view_at(5), View::Alerts, "the Overview has three tabs now: Overview, Graphs, Alerts");
 }

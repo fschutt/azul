@@ -300,7 +300,7 @@ fn a_confirmed_key_is_remembered_and_the_first_setup_goes_on_to_the_look_at_the_
 }
 
 #[test]
-fn a_key_that_is_ready_goes_to_the_form_and_the_pasted_text_is_let_go() {
+fn a_key_that_was_pasted_is_the_one_of_the_next_server_and_its_text_is_let_go() {
     let mut ws = window_with(CASE_CONNECT, Services::sample());
     ws.drafts.key_text = "pasted".to_string();
     let key = KeyRef {
@@ -313,8 +313,11 @@ fn a_key_that_is_ready_goes_to_the_form_and_the_pasted_text_is_let_go() {
         generated: true,
     };
     apply(&mut ws, WsResult::KeyReady(Ok(key.clone())));
-    assert_eq!(ws.pending_key, Some(key));
-    assert_eq!(ws.sheet, Sheet::AddServer);
+    assert_eq!((&ws.vm.pasted, &ws.pending_key, &ws.sheet), (&Some(key.clone()), &None, &Sheet::None));
+    // the first setup keeps it with its answers
+    ws.onboarding_open = true;
+    apply(&mut ws, WsResult::KeyReady(Ok(key.clone())));
+    assert_eq!((&ws.pending_key, &ws.sheet), (&Some(key), &Sheet::None));
     assert!(ws.drafts.key_text.is_empty());
     ws.drafts.key_text = "pasted again".to_string();
     apply(&mut ws, WsResult::KeyReady(Err(Words::new("azworkspace-ssh-key-invalid"))));

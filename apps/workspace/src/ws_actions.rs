@@ -760,7 +760,6 @@ fn show_view(ws: &mut Ws, index: usize) {
     match ws.view() {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
-        crate::ws_nav::View::Order => crate::ws_vm_picker::opened(ws),
         crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
         _ => {}
     }
@@ -771,7 +770,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Vm(crate::ws_vm_picker::VmAct::Load) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -808,9 +807,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             show_view(ws, index);
             match step {
                 // a key belongs to a server: the app makes it on the way to one
-                crate::ws_guide::Step::Key => crate::ws_vm_picker::open(ws, None),
+                crate::ws_guide::Step::Key => crate::ws_vm_picker::open(ws, None, &mut out),
                 // a runner is a server for the builds
-                crate::ws_guide::Step::Runner => crate::ws_vm_picker::open(ws, Some(ServerRole::Runner)),
+                crate::ws_guide::Step::Runner => crate::ws_vm_picker::open(ws, Some(ServerRole::Runner), &mut out),
                 crate::ws_guide::Step::Database => {
                     let form = crate::ws_databases::DatabasesAct::Sheet(crate::ws_databases::DatabaseSheet::Add);
                     crate::ws_host_databases::reduce(ws, form, &mut out);
@@ -975,7 +974,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
         Act::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
-        Act::AddServerSheet => crate::ws_vm_picker::open(ws, None),
+        Act::AddServerSheet => crate::ws_vm_picker::open(ws, None, &mut out),
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
             // the typed text moves into the job and is wiped when the job lets it go

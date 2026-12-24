@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
-    admin_model::{sample, ServerRole, Workspace},
+    admin_model::{sample, Workspace},
     databases::DbAccess,
     databases_backend::{AuditEntry, AuditFormat, AuditSummary, AuditVerify, DatabasesError, SiteNeed},
     databases_backend_fake::FakeDatabases,
@@ -467,13 +467,12 @@ fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
 }
 
 #[test]
-fn the_guides_runner_step_opens_the_runners_and_the_form_of_a_server_that_is_a_runner() {
+fn the_guides_runner_step_opens_the_runners_and_the_way_to_a_server_that_is_a_runner() {
     let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     let _effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Runner));
     assert_eq!(m.ws.section, Section::Runners);
-    assert!(matches!(m.ws.sheet, Sheet::AddServer));
-    assert_eq!(m.ws.drafts.server_role, Some(ServerRole::Runner));
+    assert_eq!((m.ws.flows.shown(), m.ws.vm.role), (Some(crate::ws_flow::Flow::Server), azworkspace_core::vm::lights::Role::Runner));
 }
 
 /// An approval reads the list again. That second job was counted twice, and the window never believed that it was over.

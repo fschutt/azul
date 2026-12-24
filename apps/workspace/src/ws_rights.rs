@@ -168,7 +168,7 @@ fn vm(act: &VmAct) -> Need {
         // the key of the server is made with the first two
         VmAct::Open(_) | VmAct::Own | VmAct::MakeKey | VmAct::Add => servers("azworkspace-vmp-not-allowed"),
         VmAct::AskEnd(_) | VmAct::End(_) | VmAct::Gone(_) => servers("azworkspace-vmp-end-not-allowed"),
-        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } | VmAct::OpenServer(_) => Need::Person,
+        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
     }
 }
 

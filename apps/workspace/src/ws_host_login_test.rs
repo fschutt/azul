@@ -171,13 +171,13 @@ fn a_long_suspension_signs_out_once_and_loses_no_save() {
     let running = ws.take_save().expect("a save");
     ws.workspace.name = "two".to_string();
     assert!(ws.take_save().is_none(), "the first one runs");
-    ws.vm.sending = true;
+    ws.vm.ending = Some(3);
 
     assert!(ws.suspended());
     assert!(ws.login.shown() && !gate.is_open(), "the window asks for the sign-in");
     let file = account::load_file(dir.path());
     assert!(account::remembered_now(dir.path(), file.as_ref(), azul_appkit::update::unix_now()).is_none(), "the next start asks too");
-    assert!(ws.vm.sending, "an order on its way is still known: none is sent twice");
+    assert_eq!(ws.vm.ending, Some(3), "a delete on its way is still known: none is sent twice");
     assert!(!ws.suspended(), "the app is back, and the same absence is told once more: its work is done");
 
     let saved = crate::ws_jobs::run(running, &Limits::default());

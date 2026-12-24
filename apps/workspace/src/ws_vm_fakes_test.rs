@@ -1,52 +1,46 @@
-use azul_storage::transport::Method;
-use azworkspace_core::{limits::Limits, vm::hetzner::Hetzner, vm::provider::VmProvider};
+use azul_storage::testing::TempDir;
 
 use super::*;
 
-fn token() -> azworkspace_core::stalwart_plan::Secret {
-    azworkspace_core::stalwart_plan::Secret::new(SAMPLE_VM_TOKEN)
-}
+const NOWHERE: &str = "/azworkspace-test-nothing-is-written-here";
 
 #[test]
-fn the_web_serves_the_four_providers_and_the_shop_of_buyvm_and_nothing_else() {
+fn the_web_serves_the_four_companies_and_nothing_else() {
     for dialect in Dialect::all() {
         assert!(VmWorld::serves(&format!("https://{}/anything", dialect.host())), "{dialect:?}");
     }
-    assert!(VmWorld::serves(&format!("https://{}/cart.php?gid=1", buyvm_sim::HOST)));
-    for other in ["https://example.org/", "https://api.cloudflare.com/client/v4/zones", "not a url", ""] {
+    for other in ["https://example.org/", "https://my.frantech.ca/cart.php?gid=37", "https://api.cloudflare.com/client/v4/zones", "not a url", ""] {
         assert!(!VmWorld::serves(other), "{other}");
     }
 }
 
 #[test]
-fn every_provider_with_an_interface_has_an_account_of_its_own_and_buyvm_has_none() {
+fn every_company_with_an_interface_has_an_account_of_its_own() {
     let world = VmWorld::new();
-    for provider in [ProviderId::Hetzner, ProviderId::Vultr, ProviderId::DigitalOcean, ProviderId::Linode] {
-        assert!(world.sim(provider).is_some(), "{provider:?}");
+    let _id = world.sim(ProviderId::Hetzner).expect("a simulator").place("azlin-1");
+    assert_eq!(world.sim(ProviderId::Hetzner).expect("a simulator").servers().len(), 1);
+    for provider in [ProviderId::Vultr, ProviderId::DigitalOcean, ProviderId::Linode] {
+        assert!(world.sim(provider).expect("a simulator").servers().is_empty(), "{provider:?}");
     }
     assert!(world.sim(ProviderId::BuyVm).is_none());
-    world.sim(ProviderId::Hetzner).expect("a simulator").reprice("cx23", "9.99");
-    let vultr = world.sim(ProviderId::Vultr).expect("a simulator");
-    assert!(vultr.servers().is_empty() && vultr.ledger().is_empty());
 }
 
 #[test]
-fn the_catalog_is_read_through_the_web_and_a_read_does_not_use_up_the_lost_call() {
-    let world = VmWorld::new();
-    world.lose_next_create(Lose::Before);
-    let list = Hetzner::production(&world, token(), Limits::default()).catalog().expect("the catalog is read");
-    assert!(!list.is_empty());
-    let sim = world.sim(ProviderId::Hetzner).expect("a simulator");
-    assert!(sim.calls().iter().all(|(method, _)| *method == Method::Get), "a read is a read");
-    assert!(world.lose.lock().expect("the lock").is_some(), "the lost call is still waiting for a create");
-}
-
-#[test]
-fn a_sample_run_has_a_journal_in_memory_that_every_job_shares_and_a_run_for_users_has_a_file() {
+fn a_sample_run_has_one_list_in_memory_and_reads_no_folder() {
     let sample = VmServices::sample(VmWorld::new());
-    let one = sample.journal_in(Path::new("/azworkspace-test-nothing-is-written-here"));
-    let two = sample.journal_in(Path::new("/azworkspace-test-nothing-is-written-here"));
+    let (one, two) = (sample.journal_in(Path::new(NOWHERE)), sample.journal_in(Path::new(NOWHERE)));
     assert!(Arc::ptr_eq(&one, &two));
+    one.save(&serde_json::to_vec(&VmJournalFile::new()).expect("JSON")).expect("saved");
+    assert_eq!(sample.lists_of(Path::new(NOWHERE), Path::new(NOWHERE)).expect("the lists").len(), 1);
+}
+
+/// A token is shared by every account of the computer: a list that cannot be read is not a list without servers.
+#[test]
+fn a_run_for_users_asks_the_folders_and_one_that_cannot_be_read_is_an_error() {
+    let home = TempDir::new("vm-lists");
     let real = VmServices::real();
-    assert!(real.journal.is_none() && real.world.is_none());
+    assert!(real.world.is_none());
+    assert!(real.lists_of(home.path(), home.path()).expect("no list yet").iter().all(|list| list.intents.is_empty()));
+    std::fs::write(home.path().join(JOURNAL_FILE), b"{ half of a").expect("a file");
+    assert_eq!(real.lists_of(home.path(), home.path()).expect_err("not known").key, "azworkspace-vm-journal-unreadable");
 }

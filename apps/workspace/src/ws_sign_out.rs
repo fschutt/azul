@@ -193,8 +193,6 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::MakeKey { .. }
         | WsJob::ScanHostKey { .. }
         | WsJob::PinHostKey { .. }
-        | WsJob::FirstContact { .. }
-        | WsJob::RotateHostKey { .. }
         | WsJob::HostCheck { .. }
         | WsJob::Install { .. }
         | WsJob::LookInstall { .. }

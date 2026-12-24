@@ -67,7 +67,7 @@ impl Flow {
     pub(crate) const fn title(self) -> &'static str {
         match self {
             Flow::Apps => "azworkspace-install-title",
-            Flow::Server => "azworkspace-vmp-tab",
+            Flow::Server => "azworkspace-server-add",
         }
     }
 }
@@ -182,6 +182,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             if ws.flows.is_begun(flow) {
                 ws.close_sheet();
                 ws.flows.open(flow);
+                if flow == Flow::Server {
+                    crate::ws_vm_picker::resumed(ws, out);
+                }
             }
         }
         FlowAct::Discard(Flow::Server) => crate::ws_vm_picker::left(ws, out),

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use azworkspace_core::{admin_model::ServerRole, checks::Level, groups::day_of, limits::Limits, pages::PageMode, pages_sample::sample_with_pages};
+use azworkspace_core::{checks::Level, groups::day_of, limits::Limits, pages::PageMode, pages_sample::sample_with_pages};
 
 use super::*;
 use crate::{ws::Services, ws_actions::Act, ws_lines::Place};
@@ -180,16 +180,14 @@ fn a_link_page_takes_no_vm_and_the_notice_says_so() {
 }
 
 #[test]
-fn the_button_that_adds_a_vm_opens_the_form_of_a_server_for_a_pages_vm() {
+fn the_button_that_adds_a_vm_opens_the_way_to_a_server_for_pages() {
     let mut ws = window();
     go(&mut ws, PagesAct::AddVm);
-    assert_eq!(ws.sheet, Sheet::AddServer);
-    assert_eq!(ws.drafts.server_role, Some(ServerRole::Pages));
-    assert_eq!(ws.drafts.server_port, "22");
+    assert_eq!((ws.flows.shown(), ws.vm.role), (Some(crate::ws_flow::Flow::Server), azworkspace_core::vm::lights::Role::Pages));
 }
 
 #[test]
-fn a_member_cannot_open_the_form_of_a_pages_vm() {
+fn a_member_cannot_open_the_way_to_a_server_for_pages() {
     let mut ws = window();
     ws.groups_ui.actor = Some("clara@example.org".to_string());
     go(&mut ws, PagesAct::AddVm);
