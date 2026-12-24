@@ -430,7 +430,7 @@ fn the_sheet_shows_the_code_and_the_field() {
     }
 }
 
-/// "Your recovery code brings the account back": it does, with every other key, after this computer forgot the account.
+/// "You can restore the account with your recovery code": one can, with every other key, after this computer forgot the account.
 #[test]
 fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
     let (mac, dir) = (Computer::new(), TempDir::new("recovery-removed"));

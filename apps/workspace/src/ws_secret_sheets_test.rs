@@ -294,7 +294,7 @@ fn the_question_before_a_store_is_forgotten_says_that_nothing_is_deleted_at_the_
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::DeleteStore("team-turso".to_string()));
     assert_ids(&dom, &["workspace-store-delete-go", "workspace-sheet-cancel"], &[]);
     let said = said_on(&dom);
-    assert!(said.contains("Forget team-turso?") && said.contains("The secrets stay at the service."), "{said}");
+    assert!(said.contains("Remove team-turso?") && said.contains("The secrets stay at the service."), "{said}");
 }
 
 // ---- what the sheets never hold ----

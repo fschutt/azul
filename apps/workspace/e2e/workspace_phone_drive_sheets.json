@@ -323,7 +323,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Removes the bucket, the region, the key and the folder from the app. The server keeps what it has."
+        "text": "Removes the bucket, the region, the key and the folder from the app. Nothing changes on the server."
       },
       {
         "op": "assert_response",

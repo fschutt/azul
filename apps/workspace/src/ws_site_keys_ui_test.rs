@@ -84,7 +84,7 @@ fn a_row_says_who_made_the_key_and_a_stopped_one_asks_for_another() {
     };
     let dom = page(part(&looked(&site.host, made), &site, &model, &stage.facts(), &app));
     let said = said_on(&dom);
-    for text in [format!("Made by {}", model.people[0].name), "Made by Ben Example, who left".to_string(), "Made by somebody else".to_string(), "“Nightly” was stopped".to_string()] {
+    for text in [format!("Created by {}", model.people[0].name), "Created by Ben Example, who left".to_string(), "Created by somebody else".to_string(), "“Nightly” was revoked".to_string()] {
         assert!(said.contains(&text), "{text}: {said}");
     }
     assert_ids(&dom, &["workspace-site-key-renew-0", "workspace-site-key-enough-0"], &[]);

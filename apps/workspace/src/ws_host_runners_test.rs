@@ -114,7 +114,7 @@ fn a_runner_opens_with_its_state_and_everything_else_under_advanced() {
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-runner-detail", "workspace-runner-state", "workspace-runner-follows", "workspace-runner-advanced"], &["workspace-runner-builds", "workspace-runner-save"]);
     let said = said_on(&dom);
-    assert!(said.contains("Follows version 4 since") && said.contains("2 changed"), "{said}");
+    assert!(said.contains("Settings version 4 since") && said.contains("2 changed"), "{said}");
     go(&mut m, RunnersAct::Advanced);
     assert_ids(
         &page(&m, &app()),
@@ -142,7 +142,7 @@ fn a_change_is_signed_by_save_and_the_card_shows_what_the_runner_follows_then() 
     go(&mut m, RunnersAct::SaveRules);
     assert_eq!(notice(&m.ws), Some("azworkspace-runner-saved"));
     assert_eq!(rules_of(&m.ws, BUILD), to);
-    assert!(said_on(&page(&m, &app())).contains("Follows version 5 since"));
+    assert!(said_on(&page(&m, &app())).contains("Settings version 5 since"));
     // back to the defaults
     change(&mut m, Rules::default());
     go(&mut m, RunnersAct::SaveRules);
@@ -153,10 +153,10 @@ fn a_change_is_signed_by_save_and_the_card_shows_what_the_runner_follows_then() 
 fn a_machine_that_is_not_reached_is_older_or_takes_nothing_says_so() {
     let _words = crate::l10n::in_english();
     for (follows, words) in [
-        (Follows::Silent, "Not reached"),
-        (Follows::Version { version: 3, since: NOW }, "Version 4 has not arrived yet."),
+        (Follows::Silent, "Not reachable"),
+        (Follows::Version { version: 3, since: NOW }, "(version 4 has not arrived yet)"),
         (Follows::Stopped(Stop::Damaged), "Takes no runs: its settings are damaged"),
-        (Follows::Version { version: 4, since: 0 }, "Follows version 4"),
+        (Follows::Version { version: 4, since: 0 }, "Settings version 4"),
     ] {
         let mut m = manager(View::Runners, mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.follows = follows.clone())));
         go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));

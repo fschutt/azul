@@ -37,9 +37,9 @@ fn the_removal_waits_for_the_looks_and_a_successor() {
         assert_eq!(ws.access_ui.choice.spare.iter().any(|s| s.same(&item)), stay);
         assert_eq!(ws.access_ui.decided.len(), 1);
     }
-    assert!(!text(&ws).contains("Places are still being checked"));
+    assert!(!text(&ws).contains("Services are still being checked"));
     ws.access_ui.looking = 1;
-    assert!(text(&ws).contains("Places are still being checked"));
+    assert!(text(&ws).contains("Services are still being checked"));
     ws.access_ui.looking = 0;
     ws.access_ui.successor = None;
     assert!(text(&ws).contains("Choose who takes over"));

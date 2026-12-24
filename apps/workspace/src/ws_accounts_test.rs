@@ -346,7 +346,7 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
     login(&mut two.ws, LoginAct::Recover);
     assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
     let said = texts(&[sheet(&two.ws, &RefAny::new(())).1]);
-    assert!(said.contains(&"Your recovery code brings the account back. Keep the paper.".to_string()), "{said:?}");
+    assert!(said.contains(&"You can restore the account with your recovery code. Keep the code.".to_string()), "{said:?}");
     login(&mut two.ws, LoginAct::ForgetNow);
     assert!(two.ws.login.accounts.get(&anna).is_none() && two.has_berta());
 

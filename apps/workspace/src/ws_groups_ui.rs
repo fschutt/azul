@@ -41,7 +41,7 @@ pub(crate) fn pill(text: &str, background: &str, colour: &str) -> Dom {
     )
 }
 
-/// A quiet tag in a tint: "until 10 Mar", "held back", "stricter".
+/// A quiet tag in a tint: "until 10 Mar", "no effect", "stricter".
 pub(crate) fn tag(text: &str, tint: &str) -> Dom {
     pieces::block(&format!("font-size: 11px; padding: 1px 9px; border-radius: 10px; background: {tint}; flex-shrink: 0; white-space: nowrap;"), pieces::text(text))
 }

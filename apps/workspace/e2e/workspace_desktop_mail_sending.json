@@ -573,7 +573,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin looks again every four hours."
+        "text": "Azlin checks port 25 every four hours."
       },
       {
         "op": "assert_response",
