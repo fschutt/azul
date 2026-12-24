@@ -1056,9 +1056,9 @@ fn stand(mut command: Command) -> Result<Child, String> {
 /// named by its handle.
 #[cfg(target_os = "linux")]
 fn bound(socket: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
-    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    use std::os::fd::AsRawFd;
     let (Some(folder), Some(name)) = (socket.parent(), socket.file_name()) else { return Err(std::io::ErrorKind::InvalidInput.into()) };
-    let folder = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder)?;
+    let folder = system::place_of(folder, libc::O_DIRECTORY)?;
     std::os::unix::net::UnixListener::bind(Path::new("/proc/self/fd").join(folder.as_raw_fd().to_string()).join(name))
 }
 

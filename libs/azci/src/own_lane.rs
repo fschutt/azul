@@ -582,10 +582,10 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
 /// down is moved to the top until nothing does. Everything goes by handles, so a link that a program puts into the way leads nowhere.
 #[cfg(target_os = "linux")]
 fn remove_closed(path: &Path) -> std::io::Result<()> {
-    use std::os::{fd::AsRawFd, unix::fs::{OpenOptionsExt, PermissionsExt}};
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     // the folder behind the last name of the path, open for this user: the handle, and the path that means it
     let opened = |path: &Path| -> std::io::Result<(fs::File, PathBuf)> {
-        let folder = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
+        let folder = system::place_of(path, libc::O_DIRECTORY)?;
         let at = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
         fs::set_permissions(&at, fs::Permissions::from_mode(0o700))?;
         Ok((folder, at))

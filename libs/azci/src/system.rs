@@ -305,6 +305,19 @@ pub fn kill_group(_pid: u32) -> bool {
     false
 }
 
+/// A handle that says which file or folder `path` is, and reads nothing: it needs no right on the thing itself, and a link in the last place is not
+/// followed. `also`: `O_DIRECTORY`, or 0. The library is not asked: in a program for musl it drops `O_PATH` from `custom_flags` without a word, because
+/// `O_ACCMODE` holds that bit there.
+#[cfg(target_os = "linux")]
+pub fn place_of(path: &Path, also: libc::c_int) -> std::io::Result<std::fs::File> {
+    use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the name lives until the call returns.
+    let raw = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | also) };
+    // SAFETY: the kernel has just made this handle, and nobody else has it.
+    if raw < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { std::fs::File::from_raw_fd(raw) }) }
+}
+
 /// How many files this program may have open.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]

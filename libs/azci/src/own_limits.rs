@@ -251,8 +251,8 @@ impl Opened {
 
     #[cfg(target_os = "linux")]
     fn new(at: &Path) -> Result<Opened, String> {
-        use std::os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt}};
-        let Ok(folder) = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(at) else { return Ok(Opened { closed: None }) };
+        use std::os::{fd::AsRawFd, unix::fs::{MetadataExt, PermissionsExt}};
+        let Ok(folder) = crate::system::place_of(at, 0) else { return Ok(Opened { closed: None }) };
         let mode = folder.metadata().map_err(|e| crate::fsio::io_error(at, &e))?.mode() & 0o7777;
         if mode & 0o500 == 0o500 {
             return Ok(Opened { closed: None });

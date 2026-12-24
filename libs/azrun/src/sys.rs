@@ -161,7 +161,7 @@ mod landlock {
         io,
         os::{
             fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-            unix::fs::OpenOptionsExt,
+            unix::ffi::OsStrExt,
         },
         path::Path,
     };
@@ -231,7 +231,13 @@ mod landlock {
 
     /// Allows `wanted` for `path` and what is below it.
     pub fn allow(rules: &OwnedFd, version: u32, path: &Path, wanted: u64) -> io::Result<()> {
-        let place = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path)?;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: the name lives until the call returns, and the descriptor it gives is nobody else's. In a program for musl the library would drop
+        // `O_PATH` from `custom_flags`, and the place would have to be one that this user may read.
+        let place = unsafe {
+            let raw = libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+            if raw < 0 { return Err(io::Error::last_os_error()) } else { std::fs::File::from_raw_fd(raw) }
+        };
         let of_it = if place.metadata()?.is_dir() { u64::MAX } else { OF_A_FILE };
         let rule = Beneath { allowed: wanted & of_it & rights(version), parent: place.as_raw_fd() };
         // SAFETY: the call reads one rule for files (kind 1); `place` is open until it returns.

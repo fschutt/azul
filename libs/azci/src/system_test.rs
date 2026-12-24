@@ -224,3 +224,34 @@ fn a_program_ends_with_the_one_that_started_it() {
     .unwrap();
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
 }
+
+/// A program for musl drops `O_PATH` from `custom_flags`, and no test of a program for glibc sees it: `place_of` asks the kernel itself.
+#[test]
+fn nobody_asks_the_library_for_a_handle_without_a_right() {
+    for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|kind| kind != "rs") || path.ends_with("system_test.rs") {
+            continue;
+        }
+        for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            assert!(!(line.contains("custom_flags(") && line.contains("O_PATH")), "{}:{}: take system::place_of", path.display(), number + 1);
+        }
+    }
+}
+
+/// The right to read is taken away: the handle says all the same which folder it is, and a link is the link.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_is_named_without_a_right_on_it() {
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    let base = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-place-{}", std::process::id())));
+    let closed = base.join("closed");
+    std::fs::create_dir_all(closed.join("below")).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0)).unwrap();
+    let place = place_of(&closed, libc::O_DIRECTORY).unwrap();
+    std::fs::set_permissions(format!("/proc/self/fd/{}", place.as_raw_fd()), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(closed.join("below").is_dir());
+    std::os::unix::fs::symlink(&closed, base.join("link")).unwrap();
+    assert!(place_of(&base.join("link"), libc::O_DIRECTORY).is_err());
+    assert!(place_of(&base.join("link"), 0).unwrap().metadata().unwrap().file_type().is_symlink());
+}
