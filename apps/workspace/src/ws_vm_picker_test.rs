@@ -18,6 +18,7 @@ use crate::{
     ws_e2e::press,
     ws_e2e_vm::{earlier, server_at, sim_of, start},
     ws_flow::FlowAct,
+    ws_key_work::{KeyAnswer, SshField},
     ws_vm_jobs::read_pending,
 };
 
@@ -34,6 +35,16 @@ fn go(ws: &mut Ws, act: VmAct) {
 
 fn type_in(ws: &mut Ws, field: VmField, text: &str) {
     ws.keep_draft(&Field::Vm(field), text);
+}
+
+fn type_password(ws: &mut Ws, text: &str) {
+    ws.keep_draft(&Field::Ssh(SshField::Password), text);
+}
+
+/// From the check to the end of the flow, over the page of the tasks where the flow has one.
+fn finish(ws: &mut Ws) {
+    go(ws, VmAct::Next);
+    go(ws, VmAct::Done);
 }
 
 fn notice(ws: &Ws) -> Option<&str> {
@@ -62,7 +73,7 @@ fn the_button_of_a_vendor_opens_its_own_page_and_nothing_else() {
         let mut ws = window(&format!("open-{}", vendor.id));
         let before = ws.workspace.servers.len();
         assert_eq!(opens(&mut ws, VmAct::Open(vendor.id)), [vendor.page(page_language())], "{}", vendor.id);
-        assert_eq!((ws.vm.step, ws.workspace.servers.len()), (Step::Make(Place::At(vendor)), before), "nobody has a server yet");
+        assert_eq!((ws.vm.step, ws.workspace.servers.len()), (Step::Make(vendor), before), "nobody has a server yet");
         for provider in [ProviderId::Hetzner, ProviderId::Vultr, ProviderId::DigitalOcean, ProviderId::Linode] {
             assert!(sim_of(&ws, provider).expect("a simulator").calls().is_empty(), "{}: no company is asked by the app", vendor.id);
         }
@@ -119,7 +130,7 @@ fn the_server_goes_into_the_list_with_its_key_and_its_code_is_asked_for() {
     assert_eq!((read_pending(&ws.dir), &ws.vm.key), (None, &KeyState::NotMade), "the next server gets a key of its own");
     press(&mut ws, Act::ConfirmHostKey);
     assert!(added(&ws).is_some_and(|server| server.host_key.is_some()));
-    go(&mut ws, VmAct::Done);
+    finish(&mut ws);
     assert_eq!((ws.flows.begun(), ws.section, ws.server_open.as_ref()), (vec![], Section::Servers, Some(&server.id)));
 }
 
@@ -128,7 +139,7 @@ fn a_second_server_at_the_same_vendor_gets_another_name() {
     let mut ws = window("name");
     server_at(&mut ws, "hetzner", "203.0.113.20");
     press(&mut ws, Act::ConfirmHostKey);
-    go(&mut ws, VmAct::Done);
+    finish(&mut ws);
     go(&mut ws, VmAct::Start);
     assert_eq!(ws.vm.step, Step::List(None), "another server, from the beginning");
     server_at(&mut ws, "hetzner", "203.0.113.21");
@@ -178,9 +189,10 @@ fn a_server_of_ones_own_goes_with_a_key_that_was_pasted_or_with_the_one_of_the_a
     let of_app = ready_key(&ws);
     let own = KeyRef { generated: false, label: "mine".to_string(), ..crate::ws_e2e::made_key() };
     ws.vm.pasted = Some(own.clone());
+    assert_eq!(key_of(&ws, Place::Own), Some(&of_app), "a password puts the key of the app there");
+    go(&mut ws, VmAct::SignIn(SignIn::Key));
     assert_eq!(key_of(&ws, Place::Own), Some(&own));
     assert_eq!(key_of(&ws, Place::At(&VENDORS[0])), Some(&of_app), "a vendor gets the public half of the app's key");
-    go(&mut ws, VmAct::Next);
     type_in(&mut ws, VmField::Address, "box.example.org");
     type_in(&mut ws, VmField::Name, "Office");
     type_in(&mut ws, VmField::Port, "99999");
@@ -252,7 +264,7 @@ fn after_a_restart_the_flow_is_begun_at_its_vendor_with_its_key() {
     let mut ws = Ws::with(before.dir.clone(), before.workspace.clone(), Limits::default(), before.services.clone(), None);
     go(&mut ws, VmAct::Load);
     assert_eq!((ws.flows.begun(), ws.flows.shown(), ws.vm.role), (vec![Flow::Server], None, Role::Pages));
-    assert!(matches!(ws.vm.step, Step::Make(Place::At(vendor)) if vendor.id == "vultr"));
+    assert!(matches!(ws.vm.step, Step::Make(vendor) if vendor.id == "vultr"));
     assert_eq!(ready_key(&ws), key);
     // one that was cancelled does not come back
     press(&mut ws, Act::Flow(FlowAct::Discard(Flow::Server)));
@@ -295,7 +307,7 @@ fn the_setup_goes_on_with_the_server_and_stands_where_it_was_after_cancel() {
     server_at(&mut ws, "hetzner", "203.0.113.20");
     let id = ws.vm.added.clone();
     press(&mut ws, Act::ConfirmHostKey);
-    go(&mut ws, VmAct::Done);
+    finish(&mut ws);
     assert_eq!((ws.onboarding_open, ws.workspace.onboarding.page, &ws.workspace.onboarding.server), (true, Page::HostCheck, &id));
     // the next one is opened from the app
     ws.onboarding_open = false;
@@ -315,7 +327,7 @@ fn a_setup_that_waits_for_a_server_takes_the_one_for_mail() {
         server_at(&mut ws, "hetzner", "203.0.113.21");
         let id = ws.vm.added.clone();
         press(&mut ws, Act::ConfirmHostKey);
-        go(&mut ws, VmAct::Done);
+        finish(&mut ws);
         assert_eq!((ws.onboarding_open, ws.workspace.onboarding.page), (false, Page::Server));
         assert_eq!(ws.workspace.onboarding.server, id.filter(|_| takes), "{role:?}");
     }
@@ -323,29 +335,97 @@ fn a_setup_that_waits_for_a_server_takes_the_one_for_mail() {
 
 // ---- a server that was made without the key ----
 
+/// A server that one has already: the password is asked for with the address, and signs in once when the code is confirmed.
 #[test]
-fn a_server_that_refuses_the_key_at_the_first_look_is_asked_for_its_password_once() {
+fn a_server_with_a_password_is_added_without_a_look_at_a_key() {
     let mut ws = window("password");
-    server_at(&mut ws, "netcup", "203.0.113.20");
-    let id = ws.vm.added.clone().expect("a server");
-    ws.sheet = Sheet::None;
-    looked_at(&mut ws, "another-server", TakesKey::No);
-    assert_eq!(ws.sheet, Sheet::None);
-    looked_at(&mut ws, &id, TakesKey::No);
-    assert!(matches!(ws.sheet, Sheet::Ssh(_)), "{:?}", ws.sheet);
-    ws.sheet = Sheet::None;
-    looked_at(&mut ws, &id, TakesKey::No);
-    assert_eq!(ws.sheet, Sheet::None, "a person who said no is not asked again");
+    go(&mut ws, VmAct::Own);
+    assert_eq!((ws.vm.step, sign_in_of(&ws, Place::Own)), (Step::Address(Place::Own), SignIn::Password));
+    let before = ws.workspace.servers.len();
+    type_in(&mut ws, VmField::Address, "203.0.113.7");
+    go(&mut ws, VmAct::Add);
+    assert_eq!((notice(&ws), ws.workspace.servers.len()), (Some("azworkspace-vmp-password-empty"), before));
+    type_password(&mut ws, "kestrel-7");
+    assert!(loses(&ws));
+    go(&mut ws, VmAct::Add);
+    assert_eq!(ws.ssh_ui.drafts.password, "kestrel-7", "nobody gets it before the code is confirmed");
+    press(&mut ws, Act::ConfirmHostKey);
+    assert_eq!((notice(&ws), ws.ssh_ui.drafts.password.as_str()), (Some("azworkspace-first-login-done"), ""));
+    assert_eq!(added(&ws).map(lets_in), Some(LetsIn::Yes), "it was looked at with the key");
+    let id = ws.vm.added.clone();
+    finish(&mut ws);
+    assert_eq!((ws.flows.begun(), &ws.server_open), (vec![], &id));
 }
 
 #[test]
-fn a_first_look_that_reached_nobody_asks_for_no_password() {
-    let mut ws = window("not-reached");
+fn a_password_that_was_refused_can_be_typed_again_on_the_same_page() {
+    let mut ws = window("refused");
     server_at(&mut ws, "netcup", "203.0.113.20");
+    assert_eq!(added(&ws).map(lets_in), Some(LetsIn::NotAsked));
+    press(&mut ws, Act::ConfirmHostKey);
     let id = ws.vm.added.clone().expect("a server");
-    ws.sheet = Sheet::None;
-    looked_at(&mut ws, &id, TakesKey::NotReached);
-    assert_eq!(ws.sheet, Sheet::None);
+    let answer = |key: &str| KeyAnswer::FirstLogin { server: id.clone(), result: Err(Words::new(key).arg("host", "203.0.113.20").arg("user", "root")) };
+    for key in ["azworkspace-ssh-password-refused", "azworkspace-ssh-password-expired"] {
+        let _next = crate::ws_key_work::apply(&mut ws, answer(key));
+        assert_eq!(added(&ws).map(lets_in), Some(LetsIn::Refused), "{key}");
+        go(&mut ws, VmAct::Next);
+        assert!(matches!(ws.vm.step, Step::Look(_)), "nothing goes on before the server lets the app in");
+    }
+    let _next = crate::ws_key_work::apply(&mut ws, answer("azworkspace-ssh-unreachable"));
+    assert_eq!(added(&ws).map(lets_in), Some(LetsIn::NotReached));
+    go(&mut ws, VmAct::LogIn);
+    assert_eq!(notice(&ws), Some("azworkspace-vmp-password-empty"));
+    type_password(&mut ws, "kestrel-7");
+    go(&mut ws, VmAct::LogIn);
+    assert_eq!((added(&ws).map(lets_in), ws.ssh_ui.drafts.password.as_str()), (Some(LetsIn::Yes), ""));
+}
+
+#[test]
+fn a_password_is_gone_after_a_sign_out_and_after_cancel() {
+    let mut ws = window("password-goes");
+    go(&mut ws, VmAct::Own);
+    type_password(&mut ws, "kestrel-7");
+    ws.lock();
+    assert_eq!(ws.ssh_ui.drafts.password, "");
+    type_password(&mut ws, "kestrel-7");
+    press(&mut ws, Act::Flow(FlowAct::Discard(Flow::Server)));
+    assert_eq!(ws.ssh_ui.drafts.password, "");
+}
+
+// ---- what the server is for ----
+
+#[test]
+fn the_programs_of_the_ticked_tasks_are_put_on_the_server_on_the_page() {
+    let mut ws = window("tasks");
+    go(&mut ws, VmAct::Role(Role::Pages));
+    server_at(&mut ws, "hetzner", "203.0.113.20");
+    press(&mut ws, Act::ConfirmHostKey);
+    go(&mut ws, VmAct::Next);
+    let id = ws.vm.added.clone().expect("a server");
+    assert_eq!((&ws.vm.tasks, missing(&ws)), (&vec![ServerRole::Pages], vec![Program::Azproxy]));
+    go(&mut ws, VmAct::Task(ServerRole::Runner));
+    go(&mut ws, VmAct::Task(ServerRole::Mail));
+    go(&mut ws, VmAct::Install);
+    assert!(ws.workspace.has_program(&id, Program::Azproxy) && ws.workspace.has_program(&id, Program::Azci));
+    assert_eq!((&ws.sheet, missing(&ws)), (&Sheet::None, vec![]), "the steps stand on the page");
+    go(&mut ws, VmAct::Task(ServerRole::Mail));
+    go(&mut ws, VmAct::Done);
+    let server = ws.workspace.server(&id).expect("the server");
+    assert_eq!(server.roles, [ServerRole::Pages, ServerRole::Runner], "what is not ticked and not there is no task of it");
+    assert_eq!((ws.flows.begun(), ws.server_open.as_ref()), (vec![], Some(&id)));
+}
+
+#[test]
+fn a_server_is_for_what_the_person_wants_to_do_until_somebody_says_it() {
+    use azworkspace_core::wants::Wants;
+
+    for (wants, role) in [(Wants::of(&[Want::Website]), Role::Pages), (Wants::of(&[Want::Software]), Role::Pages), (Wants::of(&[Want::Office]), Role::Mail), (Wants::default(), Role::Mail)] {
+        let mut ws = window(&format!("usual-{role:?}-{}", wants.is_open()));
+        press(&mut ws, Act::Flow(FlowAct::Discard(Flow::Server)));
+        ws.workspace.wants = wants;
+        go(&mut ws, VmAct::Start);
+        assert_eq!(ws.vm.role, role);
+    }
 }
 
 // ---- the servers and the tokens of an earlier version ----
@@ -400,5 +480,5 @@ fn the_check_of_a_server_that_was_added_stands_on_the_page() {
     press(&mut ws, Act::ConfirmHostKey);
     let server = added(&ws).expect("the server");
     assert!(!server.checks.is_empty() && server.checks.iter().all(|check| check.level != Level::Fail), "{:?}", server.checks);
-    assert_eq!(ws.vm.first_look, FirstLook::Through);
+    assert_eq!(lets_in(server), LetsIn::Yes);
 }

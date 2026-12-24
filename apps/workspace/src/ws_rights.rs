@@ -105,7 +105,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Runners(_) => servers(RUNNERS),
         Act::Pages(act) => pages(act),
         Act::Monitor(act) => monitor(act),
-        Act::Programs(ProgramsAct::Install { .. } | ProgramsAct::InstallBoth { .. }) => servers(NETWORKS),
+        Act::Programs(ProgramsAct::Install { .. } | ProgramsAct::InstallMany { .. }) => servers(NETWORKS),
         Act::Programs(ProgramsAct::Show | ProgramsAct::Done | ProgramsAct::OpenNetworks) => Need::Person,
         Act::Networks(NetworksAct::Open(_) | NetworksAct::Back(_)) => Need::Person,
         Act::Networks(NetworksAct::Sheet(_) | NetworksAct::Create(_) | NetworksAct::Member { .. } | NetworksAct::PageNetwork { .. } | NetworksAct::Enter) => servers(NETWORKS),
@@ -179,9 +179,9 @@ fn team(act: &TeamAct) -> Need {
 fn vm(act: &VmAct) -> Need {
     match act {
         // the key of the server is made with the first two
-        VmAct::Open(_) | VmAct::Own | VmAct::MakeKey | VmAct::Add => servers("azworkspace-vmp-not-allowed"),
+        VmAct::Open(_) | VmAct::Own | VmAct::MakeKey | VmAct::Add | VmAct::LogIn | VmAct::Install => servers("azworkspace-vmp-not-allowed"),
         VmAct::AskEnd(_) | VmAct::End(_) | VmAct::Gone(_) => servers("azworkspace-vmp-end-not-allowed"),
-        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
+        VmAct::Load | VmAct::Start | VmAct::Role(_) | VmAct::SortBy(_) | VmAct::Next | VmAct::Back | VmAct::SignIn(_) | VmAct::Task(_) | VmAct::More | VmAct::Done | VmAct::CloseSheet | VmAct::Light { .. } => Need::Person,
     }
 }
 

@@ -105,7 +105,8 @@ fn next_waits_until_a_vendor_was_opened_and_the_page_has_its_steps_and_the_key()
         assert!(steps.iter().any(|step| step.contains(vendor.button(PageLanguage::English)) || vendor.first == FirstWay::NotSaid), "{}: the button that orders is named", vendor.id);
         push(&mut m.ws, act(VmAct::Next));
         assert!(has_id(&drawn(&m), "workspace-server-host"));
-        assert_eq!(has_id(&drawn(&m), "workspace-vendor-password"), vendor.first != FirstWay::Key, "{}", vendor.id);
+        assert_eq!(has_id(&drawn(&m), "workspace-vendor-password"), vendor.first == FirstWay::Password, "{}", vendor.id);
+        assert_eq!(has_id(&drawn(&m), "workspace-first-login-password"), vendor.first == FirstWay::Password, "{}", vendor.id);
     }
 }
 
@@ -129,6 +130,7 @@ fn a_key_that_was_not_made_says_why_and_can_be_made_again() {
     let dom = drawn(&m);
     assert!(has_id(&dom, "workspace-vendor-key-failed") && has_id(&dom, "workspace-vendor-key-again") && !has_id(&dom, "workspace-key-copy"));
     m.ws.vm.key = KeyState::Making;
+    push(&mut m.ws, act(VmAct::SignIn(SignIn::Key)));
     assert!(has_id(&drawn(&m), "workspace-vendor-key-wait"));
 }
 
@@ -137,7 +139,9 @@ fn a_server_of_ones_own_may_take_a_key_of_ones_own() {
     let _words = crate::l10n::in_english();
     let mut m = manager("own", Role::Mail);
     push(&mut m.ws, act(VmAct::Own));
-    assert!(has_id(&drawn(&m), "workspace-key-paste"));
+    assert!(has_id(&drawn(&m), "workspace-first-login-password") && !has_id(&drawn(&m), "workspace-key-paste"), "with a password nobody needs a key");
+    push(&mut m.ws, act(VmAct::SignIn(SignIn::Key)));
+    assert!(has_id(&drawn(&m), "workspace-key-paste") && !has_id(&drawn(&m), "workspace-first-login-password"));
     m.ws.vm.pasted = Some(KeyRef { generated: false, ..crate::ws_e2e::made_key() });
     let dom = drawn(&m);
     assert!(has_id(&dom, "workspace-key-make") && !has_id(&dom, "workspace-key-paste"));
@@ -148,7 +152,6 @@ fn the_user_and_the_port_are_out_of_sight_until_somebody_wants_them() {
     let _words = crate::l10n::in_english();
     let mut m = manager("more", Role::Mail);
     push(&mut m.ws, act(VmAct::Own));
-    push(&mut m.ws, act(VmAct::Next));
     let dom = drawn(&m);
     assert!(has_id(&dom, "workspace-server-advanced") && !has_id(&dom, "workspace-server-port"));
     push(&mut m.ws, act(VmAct::More));
@@ -172,6 +175,33 @@ fn the_code_of_the_server_stands_on_the_page_and_the_main_button_waits_for_the_a
     let page = flow_page(&m, &app());
     assert!(matches!(page.main, Main::Go { .. }) && page.back.is_none(), "it is the right server");
     assert!(!has_id(&drawn(&m), "workspace-hostkey"));
+}
+
+#[test]
+fn a_server_that_refuses_is_asked_for_its_password_and_one_that_lets_the_app_in_for_its_tasks() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("tasks", Role::Pages);
+    server_at(&mut m.ws, "netcup", "203.0.113.20");
+    push(&mut m.ws, Act::ConfirmHostKey);
+    let id = m.ws.vm.added.clone().expect("a server");
+    let checks = std::mem::take(&mut m.ws.workspace.server_mut(&id).expect("the server").checks);
+    let refused = azworkspace_core::words::Words::new("azworkspace-ssh-password-refused").arg("host", "203.0.113.20").arg("user", "root");
+    m.ws.workspace.server_mut(&id).expect("the server").checks = vec![crate::ws_jobs::no_connection(refused)];
+    let dom = drawn(&m);
+    assert!(has_id(&dom, "workspace-first-login-password") && !has_id(&dom, "workspace-server-check-connect-fix"), "one way to do it on the page");
+    assert!(matches!(flow_page(&m, &app()).main, Main::Go { press: Press::Act(on), .. } if *on == act(VmAct::LogIn)));
+    m.ws.workspace.server_mut(&id).expect("the server").checks = checks;
+    push(&mut m.ws, act(VmAct::Next));
+    let dom = drawn(&m);
+    for task in ["workspace-task-pages", "workspace-task-runner", "workspace-task-mail"] {
+        assert!(has_id(&dom, task), "{task}");
+    }
+    let page = flow_page(&m, &app());
+    assert_eq!((page.step, page.steps.len()), (4, 5));
+    assert!(matches!(page.main, Main::Go { press: Press::Act(on), .. } if *on == act(VmAct::Install)));
+    push(&mut m.ws, act(VmAct::Install));
+    assert!(has_id(&drawn(&m), "workspace-program-done"));
+    assert!(matches!(flow_page(&m, &app()).main, Main::Go { press: Press::Act(on), .. } if *on == act(VmAct::Done)));
 }
 
 #[test]

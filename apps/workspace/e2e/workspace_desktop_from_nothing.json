@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_from_nothing",
-    "description": "The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.",
+    "description": "The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.",
     "only_on": [
       "linux",
       "windows",
@@ -215,15 +215,15 @@
       {
         "op": "assert_response",
         "path": "result.order_step",
-        "equals": "make"
+        "equals": "address"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-key-copy"
+        "selector": "#workspace-first-login-password"
       },
       {
         "op": "print",
-        "text": "SHOT An existing server: the key that the app made for it"
+        "text": "SHOT An existing server: its address and its password"
       },
       {
         "op": "take_screenshot"

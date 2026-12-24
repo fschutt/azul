@@ -15,7 +15,7 @@ use crate::{
     has_id,
     ws::{Services, Sheet},
     ws_e2e::press,
-    ws_programs::ProgramsAct,
+    ws_programs::{ProgramsAct, StepsIn},
     ws_programs_ui::{act, why_off},
 };
 
@@ -187,7 +187,7 @@ fn both_programs_show_which_of_the_two_the_sheet_is_about() {
     let _words = crate::l10n::in_english();
     let mut ws = window_on(sample_with_pages());
     let id = mail_server(&mut ws);
-    press(&mut ws, act(ProgramsAct::InstallBoth { server: id }));
+    press(&mut ws, act(ProgramsAct::InstallMany { server: id, programs: Program::ALL.to_vec(), steps: StepsIn::Sheet }));
     let (_, dom) = sheet(&ws, &app());
     assert!(said_on(&dom).contains("Program 2 of 2"), "{}", said_on(&dom));
 }

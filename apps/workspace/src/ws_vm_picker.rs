@@ -7,19 +7,23 @@
 //!
 //! ```text
 //! 1 Vendor    the list, or "I have a server"
-//! 2 Server    what to choose at the vendor, and the public key to paste there
-//! 3 Address   where the server is
-//! 4 Check     the code of the server to compare, and the first look at it
+//! 2 Server    what to choose at the vendor, and the public key to paste there (not for a server one has already)
+//! 3 Address   where the server is, and how to sign in the first time: with its password, or with a key that is on it
+//! 4 Check     the code of the server to compare, the first sign-in, and the first look at it
+//! 5 Tasks     what the server is for, and its programs are put on it
 //! ```
 //!
 //! The app makes the key when a vendor is opened. A note beside the workspace says which key waits and for what, so the flow goes on
 //! after a restart, and a key that was pasted once is still the right one. The server is in the list from step 4 on; what is typed here
-//! goes nowhere before that.
+//! goes nowhere before that. The password is held in memory ([`crate::ws_key_work::SshDrafts`]) until the code of the server is confirmed,
+//! signs in once and puts the key there.
 //!
 //! An earlier version ordered servers itself. The page of the servers has the button that ends one (`ws_vm_delete`).
 
 use azworkspace_core::{
     admin_model::{Action, NewServer, Page, Server, ServerRole},
+    checks::{Fix, Level},
+    installs::Program,
     ssh_keys::KeyRef,
     ssh_vault::{id_of, Listed, Name},
     vm::{
@@ -28,8 +32,9 @@ use azworkspace_core::{
         list::Sort,
         ordered::{Deletion, ShownDelete, VmIntent, VmJournalFile},
         token::Swept,
-        vendors::{self, PageLanguage, Vendor},
+        vendors::{self, FirstWay, PageLanguage, Vendor},
     },
+    wants::Want,
     words::Words,
 };
 
@@ -39,7 +44,10 @@ use crate::{
     ws_flow::Flow,
     ws_half,
     ws_jobs::{Next, WsJob},
+    ws_key_work::KeyAct,
     ws_nav::Section,
+    ws_programs::{ProgramsAct, StepsIn},
+    ws_sshkeys::SshAct,
     ws_vm_jobs::{Answer, Env, Job, MadeAt, Pending, Sweep},
 };
 
@@ -77,11 +85,32 @@ pub(crate) enum Step {
     /// The list of the vendors. With a place the flow was further already, and "Next" goes on with it.
     List(Option<Place>),
     /// What to choose on the page of the vendor, and the key to paste.
-    Make(Place),
-    /// The address of the server.
+    Make(&'static Vendor),
+    /// The address of the server, and the first sign-in.
     Address(Place),
     /// The server is in the list: its code is compared, and it is looked at.
     Look(Place),
+    /// What it is for: its programs are put on it.
+    Tasks(Place),
+}
+
+impl Step {
+    /// The first page after the list.
+    const fn after_list(place: Place) -> Step {
+        match place {
+            Place::At(vendor) => Step::Make(vendor),
+            Place::Own => Step::Address(place),
+        }
+    }
+
+    /// Where the server comes from, once that is said.
+    pub(crate) const fn place(self) -> Option<Place> {
+        match self {
+            Step::List(place) => place,
+            Step::Make(vendor) => Some(Place::At(vendor)),
+            Step::Address(place) | Step::Look(place) | Step::Tasks(place) => Some(place),
+        }
+    }
 }
 
 impl Default for Step {
@@ -101,12 +130,25 @@ pub(crate) enum KeyState {
     Failed(Words),
 }
 
-/// Whether the first look at the added server is through.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum FirstLook {
-    #[default]
-    Waits,
-    Through,
+/// How the app signs in to the server the first time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignIn {
+    /// With the password of the server, once: it puts the key there.
+    Password,
+    /// The key is on the server.
+    Key,
+}
+
+/// What the server that was added says to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LetsIn {
+    Yes,
+    /// It was not looked at yet, or its code is not confirmed.
+    NotAsked,
+    /// It answered and took neither the key nor the password.
+    Refused,
+    /// It did not answer, or something else is wrong with the connection.
+    NotReached,
 }
 
 /// A text of the flow.
@@ -179,6 +221,14 @@ pub(crate) enum VmAct {
     Own,
     /// The next step, with what was made so far.
     Next,
+    /// How the app signs in the first time.
+    SignIn(SignIn),
+    /// The password that was typed signs in once more, or for the first time: the server is in the list already.
+    LogIn,
+    /// The server gets this task, or gets it no more.
+    Task(ServerRole),
+    /// The programs of the tasks are put on the server.
+    Install,
     /// One step back. What was typed stays.
     Back,
     /// The key could not be made: once more.
@@ -242,9 +292,12 @@ pub(crate) struct VmUi {
     pub(crate) pasted: Option<KeyRef>,
     pub(crate) typed: Typed,
     pub(crate) more: More,
+    /// How to sign in the first time, when the person said it ([`sign_in_of`]).
+    pub(crate) sign_in: Option<SignIn>,
     /// The server the flow put into the list.
     pub(crate) added: Option<String>,
-    pub(crate) first_look: FirstLook,
+    /// What that server is to do.
+    pub(crate) tasks: Vec<ServerRole>,
     /// The servers an earlier version ordered, oldest first.
     pub(crate) made: Vec<VmIntent>,
     /// The order whose server is being deleted.
@@ -310,16 +363,51 @@ pub(crate) fn added(ws: &Ws) -> Option<&Server> {
     ws.vm.added.as_deref().and_then(|id| ws.workspace.server(id))
 }
 
-/// The key of a server at `place`: a key of the person's own that was pasted for a server of the person's own, else the one of the app.
+/// How the app signs in the first time at `place`: what the person chose, else what is usual there.
+pub(crate) fn sign_in_of(ws: &Ws, place: Place) -> SignIn {
+    ws.vm.sign_in.unwrap_or(match place {
+        Place::Own => SignIn::Password,
+        Place::At(vendor) => match vendor.first {
+            FirstWay::Password => SignIn::Password,
+            FirstWay::Key | FirstWay::NotSaid => SignIn::Key,
+        },
+    })
+}
+
+/// The key of a server at `place`: a key of the person's own that is on a server of the person's own, else the one of the app. A password
+/// puts the one of the app there.
 pub(crate) fn key_of(ws: &Ws, place: Place) -> Option<&KeyRef> {
     let made = match &ws.vm.key {
         KeyState::Ready(pending) => Some(&pending.key),
         KeyState::NotMade | KeyState::Making | KeyState::Failed(_) => None,
     };
-    match place {
-        Place::At(_) => made,
-        Place::Own => ws.vm.pasted.as_ref().or(made),
+    match (place, sign_in_of(ws, place)) {
+        (Place::At(_), _) | (Place::Own, SignIn::Password) => made,
+        (Place::Own, SignIn::Key) => ws.vm.pasted.as_ref().or(made),
     }
+}
+
+/// Whether the server that was added lets the app in.
+pub(crate) fn lets_in(server: &Server) -> LetsIn {
+    if server.host_key.is_none() || (server.checked_at == 0 && server.checks.is_empty()) {
+        return LetsIn::NotAsked;
+    }
+    match server.checks.iter().find(|check| check.id == "connect" && check.level == Level::Fail) {
+        None => LetsIn::Yes,
+        Some(check) if check.fix == Some(Fix::AddKey) => LetsIn::Refused,
+        Some(_) => LetsIn::NotReached,
+    }
+}
+
+/// Whether the flow asks what the server is for. The setup of the mail has said it, and puts its programs there itself.
+pub(crate) fn asks_tasks(ws: &Ws) -> bool {
+    ws.vm.asks_role == AsksRole::Yes || ws.vm.role != Role::Mail
+}
+
+/// The programs of the tasks that are not on the server yet.
+pub(crate) fn missing(ws: &Ws) -> Vec<Program> {
+    let Some(server) = added(ws) else { return Vec::new() };
+    Program::ALL.into_iter().filter(|program| ws.vm.tasks.contains(&program.role()) && !ws.workspace.has_program(&server.id, *program)).collect()
 }
 
 /// A server of the person's own gets `key`: one that he gave, or one of the list. The key that the flow made is that anyway.
@@ -349,7 +437,17 @@ pub(crate) fn key_is_gone(ws: &mut Ws, id: &str) -> Option<WsJob> {
 
 /// Whether leaving the flow loses something that was typed.
 pub(crate) fn loses(ws: &Ws) -> bool {
-    !ws.vm.typed.is_empty()
+    !ws.vm.typed.is_empty() || !ws.ssh_ui.drafts.password.is_empty()
+}
+
+/// What a server is for, as long as nobody has said it: what the person wants to do with the app.
+fn usual_role(ws: &Ws) -> Role {
+    let wants = &ws.workspace.wants;
+    if [Want::Website, Want::Software, Want::Companies, Want::Everything].into_iter().any(|want| wants.has(want)) {
+        Role::Pages
+    } else {
+        Role::Mail
+    }
 }
 
 fn env(ws: &Ws) -> Env {
@@ -390,7 +488,7 @@ fn no_room(ws: &Ws) -> Option<Words> {
 pub(crate) fn open(ws: &mut Ws, role: Option<ServerRole>, out: &mut Vec<Effect>) {
     ws.close_sheet();
     // the server of the last time is confirmed, or it left the list: this is about another one
-    if matches!(ws.vm.step, Step::Look(_)) && !may_go_back(ws) {
+    if matches!(ws.vm.step, Step::Look(_) | Step::Tasks(_)) && !may_go_back(ws) {
         ended(ws);
     }
     if !ws.flows.is_begun(Flow::Server) {
@@ -400,7 +498,7 @@ pub(crate) fn open(ws: &mut Ws, role: Option<ServerRole>, out: &mut Vec<Effect>)
     let needed = if ws.onboarding_open { Some(ServerRole::Mail) } else { role };
     match needed {
         Some(role) => (ws.vm.role, ws.vm.asks_role) = (role_of(role), AsksRole::No),
-        None if !ws.flows.is_begun(Flow::Server) => ws.vm.asks_role = AsksRole::Yes,
+        None if !ws.flows.is_begun(Flow::Server) => (ws.vm.role, ws.vm.asks_role) = (usual_role(ws), AsksRole::Yes),
         None => {}
     }
     if ws.onboarding_open {
@@ -449,18 +547,36 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
             Step::List(Some(place)) => {
                 let _went = go_to(ws, place, out);
             }
-            Step::Make(place) => ws.vm.step = Step::Address(place),
-            Step::List(None) | Step::Address(_) | Step::Look(_) => {}
+            Step::Make(vendor) => ws.vm.step = Step::Address(Place::At(vendor)),
+            Step::Look(place) if asks_tasks(ws) && added(ws).is_some_and(|server| lets_in(server) == LetsIn::Yes) => ws.vm.step = Step::Tasks(place),
+            Step::List(None) | Step::Address(_) | Step::Look(_) | Step::Tasks(_) => {}
         },
         VmAct::Back => match ws.vm.step {
             Step::Look(place) => take_back(ws, place, out),
-            Step::Address(place) => ws.vm.step = Step::Make(place),
-            Step::Make(place) => ws.vm.step = Step::List(Some(place)),
+            Step::Address(Place::At(vendor)) => ws.vm.step = Step::Make(vendor),
+            Step::Address(Place::Own) => ws.vm.step = Step::List(Some(Place::Own)),
+            Step::Make(vendor) => ws.vm.step = Step::List(Some(Place::At(vendor))),
+            Step::Tasks(place) => ws.vm.step = Step::Look(place),
             Step::List(_) => {}
         },
+        VmAct::SignIn(sign_in) => ws.vm.sign_in = Some(sign_in),
+        VmAct::LogIn => log_in(ws, out),
+        VmAct::Task(role) => {
+            let before = ws.vm.tasks.len();
+            ws.vm.tasks.retain(|task| *task != role);
+            if ws.vm.tasks.len() == before {
+                ws.vm.tasks.push(role);
+            }
+        }
+        VmAct::Install => {
+            let programs = missing(ws);
+            if let Some(server) = added(ws).map(|server| server.id.clone()).filter(|_| !programs.is_empty()) {
+                crate::ws_host_programs::reduce(ws, ProgramsAct::InstallMany { server, programs, steps: StepsIn::Page }, out);
+            }
+        }
         VmAct::MakeKey => {
-            if let Step::Make(place) = ws.vm.step {
-                let _went = go_to(ws, place, out);
+            if let Some(place) = ws.vm.step.place() {
+                make_key(ws, place, out);
             }
         }
         VmAct::More => {
@@ -511,14 +627,18 @@ fn go_to(ws: &mut Ws, place: Place, out: &mut Vec<Effect>) -> bool {
         return false;
     }
     ws.notice = None;
-    ws.vm.step = Step::Make(place);
+    ws.vm.step = Step::after_list(place);
     ws.flows.open(Flow::Server);
-    // one that is on the page already stays there meanwhile: the worker takes the same one
+    make_key(ws, place, out);
+    true
+}
+
+/// The key of the server is made on a worker. One that is on the page already stays there meanwhile: the worker takes the same one.
+fn make_key(ws: &mut Ws, place: Place, out: &mut Vec<Effect>) {
     if !matches!(ws.vm.key, KeyState::Ready(_)) {
         ws.vm.key = KeyState::Making;
     }
     start(ws, "azworkspace-vmp-busy-key", Job::Key { env: env(ws), role: server_role(ws.vm.role), at: place.made_at() }, out);
-    true
 }
 
 /// A name for a server at `vendor` that no other server has.
@@ -539,6 +659,10 @@ fn typed_server(ws: &Ws, place: Place) -> Result<(NewServer, KeyRef), Words> {
     let typed = &ws.vm.typed;
     if typed.address.trim().is_empty() {
         return Err(Words::new("azworkspace-vmp-address-empty"));
+    }
+    match sign_in_of(ws, place) {
+        SignIn::Password if ws.ssh_ui.drafts.password.is_empty() => return Err(Words::new("azworkspace-vmp-password-empty")),
+        SignIn::Password | SignIn::Key => {}
     }
     let key = match (key_of(ws, place), &ws.vm.key) {
         (Some(key), _) => key.clone(),
@@ -567,9 +691,9 @@ fn add(ws: &mut Ws, out: &mut Vec<Effect>) {
             entry.key = Some(key.clone());
         }
         crate::ws_sshkeys::server_has(ws, &key, &name);
-        Ok(added)
+        Ok((added, id_of(&key)))
     });
-    let added = match added {
+    let (added, key) = match added {
         Ok(added) => added,
         Err(words) => {
             ws.notice = Some(words);
@@ -577,7 +701,7 @@ fn add(ws: &mut Ws, out: &mut Vec<Effect>) {
         }
     };
     ws.notice = added.notes.into_iter().next();
-    if place == Place::Own && ws.vm.pasted.is_some() {
+    if ws.vm.pasted.as_ref().is_some_and(|pasted| id_of(pasted) == key) {
         ws.vm.pasted = None;
     } else {
         // the key belongs to this server from now on
@@ -585,7 +709,7 @@ fn add(ws: &mut Ws, out: &mut Vec<Effect>) {
         start(ws, "azworkspace-busy-server", Job::ForgetKey { dir: ws.dir.clone() }, out);
     }
     ws.vm.step = Step::Look(place);
-    ws.vm.first_look = FirstLook::Waits;
+    ws.vm.tasks = vec![server_role(ws.vm.role)];
     ws.server_open = Some(added.id.clone());
     out.push(Effect::Save);
     if let Some(scan) = crate::ws_jobs::check_job(ws, &added.id) {
@@ -630,7 +754,29 @@ pub(crate) fn not_mine(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) -> bool
             take_back(ws, place, out);
             true
         }
-        Step::List(_) | Step::Make(_) | Step::Address(_) | Step::Look(_) => false,
+        Step::List(_) | Step::Make(_) | Step::Address(_) | Step::Look(_) | Step::Tasks(_) => false,
+    }
+}
+
+/// The password that was typed signs in to the server that was added.
+fn log_in(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if ws.ssh_ui.drafts.password.is_empty() {
+        ws.notice = Some(Words::new("azworkspace-vmp-password-empty"));
+        return;
+    }
+    if let Some(server) = added(ws).map(|server| server.id.clone()) {
+        ws.notice = None;
+        crate::ws_sshkeys::reduce(ws, SshAct::Key(KeyAct::FirstLogin(server)), out);
+    }
+}
+
+/// The first work on a server whose code was confirmed just now: the password that was typed for it puts the key there, else the server is
+/// looked at with the key.
+pub(crate) fn first_job(ws: &mut Ws, server: &str) -> Option<WsJob> {
+    let is_ours = ws.vm.added.as_deref() == Some(server) && !ws.ssh_ui.drafts.password.is_empty();
+    match ws.vm.step {
+        Step::Look(place) if is_ours && sign_in_of(ws, place) == SignIn::Password => crate::ws_key_work::first_login_job(ws, server),
+        Step::List(_) | Step::Make(_) | Step::Address(_) | Step::Look(_) | Step::Tasks(_) => crate::ws_jobs::host_check_job(ws, server),
     }
 }
 
@@ -640,7 +786,10 @@ fn ended(ws: &mut Ws) {
     ws.vm.typed = Typed::default();
     ws.vm.pasted = None;
     ws.vm.more = More::default();
+    ws.vm.sign_in = None;
+    ws.vm.tasks.clear();
     ws.vm.added = None;
+    ws.ssh_ui.drafts.password.clear();
     ws.flows.end(Flow::Server);
 }
 
@@ -648,8 +797,9 @@ fn ended(ws: &mut Ws) {
 /// opened the flow: with that server, else where it was left.
 fn back_to_setup(ws: &mut Ws, server: Option<&str>) -> OpenedFrom {
     let from = std::mem::take(&mut ws.vm.opened_from);
+    let is_for_mail = server.is_none_or(|id| ws.workspace.server(id).is_some_and(|server| server.roles.contains(&ServerRole::Mail)));
     let setup = &mut ws.workspace.onboarding;
-    if ws.vm.role == Role::Mail && (from == OpenedFrom::Setup || setup.page == Page::Server) {
+    if is_for_mail && (from == OpenedFrom::Setup || setup.page == Page::Server) {
         setup.server = server.map(ToString::to_string).or_else(|| setup.server.take());
     }
     if from == OpenedFrom::Setup {
@@ -663,12 +813,26 @@ fn back_to_setup(ws: &mut Ws, server: Option<&str>) -> OpenedFrom {
     from
 }
 
+/// The server does what is ticked and what a program does that is on it.
+fn keep_tasks(ws: &mut Ws, id: &str) {
+    let with_program = Program::ALL.into_iter().filter(|program| ws.workspace.has_program(id, *program)).map(Program::role);
+    let mut roles: Vec<ServerRole> = with_program.collect();
+    roles.extend(ws.vm.tasks.iter().filter(|task| !roles.contains(task)).copied().collect::<Vec<_>>());
+    if let Some(server) = ws.workspace.server_mut(id) {
+        server.roles = roles;
+    }
+}
+
 /// "Done": the flow that needed the server goes on, or the page of the server opens.
 fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
-    if !matches!(ws.vm.step, Step::Look(_)) {
-        return;
-    }
     let id = added(ws).map(|server| server.id.clone());
+    match (ws.vm.step, &id) {
+        // the server left the list meanwhile
+        (Step::Look(_) | Step::Tasks(_), None) => {}
+        (Step::Look(_), Some(_)) if !asks_tasks(ws) => {}
+        (Step::Tasks(_), Some(id)) => keep_tasks(ws, id),
+        (Step::List(_) | Step::Make(_) | Step::Address(_) | Step::Look(_), _) => return,
+    }
     ended(ws);
     let led = match &id {
         Some(id) => ws_half::arrived(ws, &ws_half::Supply::Server(id.clone()), out),
@@ -693,33 +857,21 @@ pub(crate) fn left(ws: &mut Ws, out: &mut Vec<Effect>) {
     start(ws, "azworkspace-vmp-busy-key", Job::Leave { dir: ws.dir.clone() }, out);
 }
 
-/// What a look at a server says about its key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TakesKey {
-    Yes,
-    /// It answered and refused the key.
-    No,
-    /// It did not answer, or something else is wrong.
-    NotReached,
-}
-
-/// A look at a server is through. One that the flow added and that does not take the key was made without it, as every server of a
-/// vendor that sends a password: the app asks for that password, signs in with it once and puts the key there.
-pub(crate) fn looked_at(ws: &mut Ws, server: &str, takes_key: TakesKey) {
-    if ws.vm.added.as_deref() != Some(server) || ws.vm.first_look == FirstLook::Through {
-        return;
-    }
-    ws.vm.first_look = FirstLook::Through;
-    let is_shown = ws.flows.shown() == Some(Flow::Server) && ws.sheet == Sheet::None;
-    match takes_key {
-        TakesKey::No if is_shown => crate::ws_actions::ask_password_once(ws, server),
-        TakesKey::No | TakesKey::Yes | TakesKey::NotReached => {}
-    }
-}
-
 /// Enter in a text of the flow.
 pub(crate) fn enter(_field: VmField) -> Act {
     Act::Vm(VmAct::Add)
+}
+
+/// Enter in the password of a server: the page of the flow that asks for it.
+pub(crate) fn enter_password(ws: &Ws) -> Option<Act> {
+    if ws.flows.shown() != Some(Flow::Server) || ws.sheet != Sheet::None {
+        return None;
+    }
+    match ws.vm.step {
+        Step::Address(_) => Some(Act::Vm(VmAct::Add)),
+        Step::Look(_) => Some(Act::Vm(VmAct::LogIn)),
+        Step::List(_) | Step::Make(_) | Step::Tasks(_) => None,
+    }
 }
 
 /// The timer reads the servers of an earlier version and the key that waits, once after a sign-in: both need the key store, so this
@@ -774,7 +926,7 @@ fn go_on(ws: &mut Ws, pending: Pending) {
     if let Some(place) = Place::of(&pending.at) {
         ws.vm.role = role_of(pending.role);
         ws.vm.key = KeyState::Ready(Box::new(pending));
-        ws.vm.step = Step::Make(place);
+        ws.vm.step = Step::after_list(place);
         ws.flows.begin(Flow::Server);
     }
 }
@@ -811,7 +963,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             // in the list from now on, whether a server gets it or not
             next.save |= note(ws, &pending);
             // a server that was added meanwhile has the key already
-            if !matches!(ws.vm.step, Step::Look(_)) {
+            if !matches!(ws.vm.step, Step::Look(_) | Step::Tasks(_)) {
                 ws.vm.key = KeyState::Ready(Box::new(pending));
             }
         }

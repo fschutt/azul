@@ -83,6 +83,11 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     ws_programs_ui::card_of(&ws.programs_ui, &ws.workspace, &f, app, server, ws.fleet_ui.bare.contains(&server.id))
 }
 
+/// The install on `server`, on a page of a flow.
+pub(crate) fn steps_of(ws: &Ws, app: &RefAny, server: &str) -> Vec<Dom> {
+    ws_programs_ui::steps_on_page(&ws.programs_ui, &ws.workspace, app, server)
+}
+
 /// The title (a key) and the content of the sheet of an install.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
     let pre = Pre::of(ws);

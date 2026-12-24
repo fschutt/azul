@@ -16,7 +16,7 @@ use crate::{
     ws::Services,
     ws_actions::Act,
     ws_e2e::press,
-    ws_programs::{offered, ProgramSheet},
+    ws_programs::{offered, ProgramSheet, StepsIn},
 };
 
 const HOST_KEY: &str = "SHA256:c2FtcGxlLWhvc3Qta2V5LW9mLXRoZS1zZXJ2ZXI";
@@ -81,7 +81,7 @@ fn with_two_networks_the_server_is_left_for_the_person_to_place() {
 fn both_programs_go_one_after_the_other() {
     let mut ws = window();
     let server = mail_server(&mut ws);
-    press(&mut ws, Act::Programs(ProgramsAct::InstallBoth { server: server.clone() }));
+    press(&mut ws, Act::Programs(ProgramsAct::InstallMany { server: server.clone(), programs: Program::ALL.to_vec(), steps: StepsIn::Sheet }));
     assert!(ws.workspace.has_program(&server, Program::Azproxy));
     assert!(ws.workspace.has_program(&server, Program::Azci));
     let run = ws.programs_ui.run.as_ref().expect("the run");

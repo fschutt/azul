@@ -14,7 +14,7 @@ use crate::{
     ws_fleet::FleetAct,
     ws_newsite::{NewAct, NewField, Pick},
     ws_openfile::FileAct,
-    ws_vm_picker::{VmAct, VmField},
+    ws_vm_picker::{SignIn, VmAct, VmField},
 };
 
 /// The scenes this file makes.
@@ -182,13 +182,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
             // the app makes the key of the server by itself
             press(ws, Act::Vm(VmAct::Own));
             if name != "first-key" {
-                press(ws, Act::Vm(VmAct::Next));
+                press(ws, Act::Vm(VmAct::SignIn(SignIn::Key)));
                 ws.keep_draft(&Field::Vm(VmField::Name), "vps1");
                 ws.keep_draft(&Field::Vm(VmField::Address), "203.0.113.7");
                 press(ws, Act::Vm(VmAct::Add));
             }
             if name == "first-server" {
                 press(ws, Act::ConfirmHostKey);
+                press(ws, Act::Vm(VmAct::Next));
                 press(ws, Act::Vm(VmAct::Done));
             }
         }

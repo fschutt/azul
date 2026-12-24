@@ -55,6 +55,37 @@ fn target() -> Target {
 
 const LINE: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo";
 
+/// A server that answers every script with this, or refuses the sign-in.
+struct Says(Result<Output, Words>);
+
+impl SshTransport for Says {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        Err(Words::new("azworkspace-ssh-unreachable"))
+    }
+
+    fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
+        self.0.clone()
+    }
+
+    fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_password_that_is_wrong_or_too_old_is_said_as_that() {
+    let expired = Output { code: 1, stderr: "WARNING: Your password has expired.\nPassword change required but no TTY available.\n".to_string(), ..Output::default() };
+    for (says, key) in [
+        (Err(Words::new("azworkspace-ssh-auth-failed")), "azworkspace-ssh-password-refused"),
+        (Ok(expired), "azworkspace-ssh-password-expired"),
+        (Err(Words::new("azworkspace-ssh-unreachable")), "azworkspace-ssh-unreachable"),
+    ] {
+        let server = Says(says);
+        let words = first_login(&server, &server, &target(), LINE, &Limits::default()).unwrap_err();
+        assert_eq!(words.key, key);
+    }
+}
+
 #[test]
 fn the_password_puts_the_key_there_and_the_key_is_tested() {
     let home = TempDir::new("pw-first");

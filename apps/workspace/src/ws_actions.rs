@@ -1528,7 +1528,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
         Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
         Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
-        Field::Ssh(field) => crate::ws_keys_ui::enter(*field),
+        Field::Ssh(field) => app.downcast_ref::<Manager>().and_then(|m| crate::ws_keys_ui::enter(&m.ws, *field)),
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),

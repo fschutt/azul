@@ -152,7 +152,7 @@ fn both_programs_go_one_after_the_other() {
     let (mut model, stage) = world();
     let server = mail_server(&mut model);
     let mut st = ProgramsUi::default();
-    let cmds = update(&mut st, &mut model, &stage.facts(), ProgramsAct::InstallBoth { server: server.clone() });
+    let cmds = update(&mut st, &mut model, &stage.facts(), ProgramsAct::InstallMany { server: server.clone(), programs: Program::ALL.to_vec(), steps: StepsIn::Sheet });
     let first = job_of(cmds).expect("the first job");
     let after_first = apply(&mut st, &mut model, &stage.facts(), run(first, &mut |_| {}));
     assert_eq!(shape(&after_first), ["save", "sync", "log", "job"], "the second starts when the first ended well");

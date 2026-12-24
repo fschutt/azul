@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_from_nothing",
-    "description": "The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.",
+    "description": "The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with its password, its code is confirmed and its program is put on it, and the first page and the first database can be started. Then the first site: Connect says that the servers are too old and updates them, and it replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.",
     "only_on": [
       "linux",
       "windows",
@@ -227,35 +227,18 @@
       {
         "op": "assert_response",
         "path": "result.order_step",
-        "equals": "make"
+        "equals": "address"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-key-copy"
+        "selector": "#workspace-first-login-password"
       },
       {
         "op": "print",
-        "text": "SHOT An existing server: the key that the app made for it"
+        "text": "SHOT An existing server: its address and its password"
       },
       {
         "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-flow-main"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "click",
@@ -291,6 +274,39 @@
       {
         "op": "text_input",
         "text": "203.0.113.7"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-first-login-password",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-first-login-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "kestrel-7"
       },
       {
         "op": "wait_frame"
@@ -427,6 +443,78 @@
       {
         "op": "print",
         "text": "SHOT The server is confirmed and looked at"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.order_step",
+        "equals": "tasks"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-task-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-task-runner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-task-mail"
+      },
+      {
+        "op": "print",
+        "text": "SHOT What the server is for"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-program-done"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The program for websites is on the server"
       },
       {
         "op": "take_screenshot"

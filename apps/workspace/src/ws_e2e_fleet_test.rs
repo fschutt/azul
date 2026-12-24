@@ -62,7 +62,7 @@ fn a_new_owner_adds_a_server_from_the_guide_with_nothing_filled_in() {
     press(&mut ws, Act::Start(Guide::Server));
     assert_eq!(ws.flows.shown(), Some(crate::ws_flow::Flow::Server));
     press(&mut ws, Act::Vm(VmAct::Own));
-    press(&mut ws, Act::Vm(VmAct::Next));
+    press(&mut ws, Act::Vm(VmAct::SignIn(SignIn::Key)));
     press(&mut ws, Act::Vm(VmAct::Add));
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-vmp-address-empty"));
     type_in(&mut ws, Field::Vm(VmField::Name), "vps1");
@@ -107,7 +107,7 @@ fn a_question_that_was_left_comes_back_with_check_now() {
     let (_dir, mut ws) = empty();
     press(&mut ws, Act::Start(Guide::Server));
     press(&mut ws, Act::Vm(VmAct::Own));
-    press(&mut ws, Act::Vm(VmAct::Next));
+    press(&mut ws, Act::Vm(VmAct::SignIn(SignIn::Key)));
     type_in(&mut ws, Field::Vm(VmField::Address), "203.0.113.7");
     press(&mut ws, Act::Vm(VmAct::Add));
     // another page is opened, and the question went with the page

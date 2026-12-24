@@ -24,7 +24,7 @@ use crate::{
     ws_flow::Flows,
     ws_nav::Section,
     ws_vm_jobs::PENDING_FILE,
-    ws_vm_picker::{KeyState, Place, Step, VmAct, VmField, VmUi},
+    ws_vm_picker::{KeyState, Place, SignIn, Step, VmAct, VmField, VmUi},
 };
 
 /// The scenes this file makes.
@@ -56,15 +56,16 @@ pub(crate) const fn step_name(vm: &VmUi) -> &'static str {
         Step::Make(_) => "make",
         Step::Address(_) => "address",
         Step::Look(_) => "check",
+        Step::Tasks(_) => "tasks",
     }
 }
 
 /// What the state op calls the place of the server.
 const fn place_name(vm: &VmUi) -> &'static str {
-    match vm.step {
-        Step::List(None) => "none",
-        Step::List(Some(Place::Own)) | Step::Make(Place::Own) | Step::Address(Place::Own) | Step::Look(Place::Own) => "own",
-        Step::List(Some(Place::At(vendor))) | Step::Make(Place::At(vendor)) | Step::Address(Place::At(vendor)) | Step::Look(Place::At(vendor)) => vendor.id,
+    match vm.step.place() {
+        None => "none",
+        Some(Place::Own) => "own",
+        Some(Place::At(vendor)) => vendor.id,
     }
 }
 
@@ -132,6 +133,7 @@ pub(crate) fn server_at(ws: &mut Ws, id: &'static str, address: &str) {
     press(ws, Act::Vm(VmAct::Open(id)));
     press(ws, Act::Vm(VmAct::Next));
     ws.keep_draft(&Field::Vm(VmField::Address), address);
+    press(ws, Act::Vm(VmAct::SignIn(SignIn::Key)));
     press(ws, Act::Vm(VmAct::Add));
 }
 
@@ -202,6 +204,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "order-own" => {
             start(ws, name, Role::Mail);
             press(ws, Act::Vm(VmAct::Own));
+            press(ws, Act::Vm(VmAct::SignIn(SignIn::Key)));
         }
         "order-address" | "order-address-password" => {
             start(ws, name, Role::Mail);

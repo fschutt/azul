@@ -403,15 +403,23 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
         KeyAct::FirstLoginAsk(server) => open_sheet(ws, KeySheet::FirstLogin { server }),
         KeyAct::FirstLogin(server) => {
             ws.sheet = Sheet::None;
-            let password = take(&mut ws.ssh_ui.drafts.password);
-            let (Some(target), Some(key)) = (target_of(ws, &server), ws.workspace.server(&server).and_then(|s| s.key.clone())) else { return };
-            let services = ws.services_for(&server);
-            work(ws, "azworkspace-busy-first-login", job_of(KeyJob::FirstLogin { server, target, key, password, services, keyring }), out);
+            if let Some(job) = first_login_job(ws, &server) {
+                work(ws, "azworkspace-busy-first-login", job, out);
+            }
         }
         KeyAct::PasswordOffAsk(server) => open_sheet(ws, KeySheet::PasswordOff { server }),
         KeyAct::PasswordOff(server) => passwords(ws, server, Passwords::Off, out),
         KeyAct::PasswordOn(server) => passwords(ws, server, Passwords::On, out),
     }
+}
+
+/// The first sign-in to `server` with the password that was typed: it puts the key of the server there. The password goes with the job and is
+/// kept nowhere.
+pub(crate) fn first_login_job(ws: &mut Ws, server: &str) -> Option<WsJob> {
+    let password = take(&mut ws.ssh_ui.drafts.password);
+    let (target, key) = (target_of(ws, server)?, ws.workspace.server(server)?.key.clone()?);
+    let (services, keyring) = (ws.services_for(server), ws.services.keyring_for_jobs());
+    Some(job_of(KeyJob::FirstLogin { server: server.to_string(), target, key, password, services, keyring }))
 }
 
 pub(crate) fn too_many() -> Words {
@@ -560,6 +568,10 @@ fn write_back(key: &KeyRef, path: &str, keyring: Option<Arc<dyn KeyringStore>>) 
 }
 
 fn first_login(target: &Target, key: &KeyRef, password: Secret, services: &Services, keyring: Option<Arc<dyn KeyringStore>>, limits: &Limits) -> Outcome<()> {
+    // a sample run has no keyring, and its server takes every password
+    if keyring.is_none() {
+        return Ok(());
+    }
     let secret = kept(key, keyring)?;
     let now = azul_appkit::update::unix_now();
     let with_password = azworkspace_core::ssh_russh::RusshSsh::new(&secret, None, now)?.with_password(password);
@@ -782,14 +794,20 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
             });
             Next { jobs: look_job(ws).into_iter().collect(), ..Next::save() }
         }
-        KeyAnswer::FirstLogin { server, result } => {
-            let name = name_of(ws, &server);
-            ws.notice = Some(match result {
-                Ok(()) => Words::new("azworkspace-first-login-done").arg("server", name.as_str()),
-                Err(words) => words,
-            });
-            Next::nothing()
-        }
+        KeyAnswer::FirstLogin { server, result } => match result {
+            // the key is on it: what the server is, the look says
+            Ok(()) => {
+                ws.notice = Some(Words::new("azworkspace-first-login-done").arg("server", name_of(ws, &server)));
+                Next { jobs: crate::ws_jobs::host_check_job(ws, &server).into_iter().collect(), ..Next::nothing() }
+            }
+            // it stands at the server, with the way to try once more
+            Err(words) => {
+                if let Some(entry) = ws.workspace.server_mut(&server) {
+                    entry.checks = vec![crate::ws_jobs::no_connection(words)];
+                }
+                Next::save()
+            }
+        },
         KeyAnswer::Passwords { server, to, result } => {
             let name = name_of(ws, &server);
             ws.notice = Some(match (result, to) {

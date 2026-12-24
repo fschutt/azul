@@ -25,7 +25,7 @@ use crate::{
     ws_group_sheets::said_words,
     ws_groups_ui::gbutton,
     ws_look::{self, button, card, controls, dot, grey_dot, heading, muted, plain, primary},
-    ws_programs::{InstallRun, ProgramsAct, ProgramsUi},
+    ws_programs::{InstallRun, ProgramsAct, ProgramsUi, StepsIn},
 };
 
 /// A button of the programs as an `Act`.
@@ -95,7 +95,7 @@ pub(crate) fn card_of(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &R
     }
     if neither {
         let id = format!("workspace-program-{}-both", server.id);
-        let press = act(ProgramsAct::InstallBoth { server: server.id.clone() });
+        let press = act(ProgramsAct::InstallMany { server: server.id.clone(), programs: Program::ALL.to_vec(), steps: StepsIn::Sheet });
         let off = why_off(st, model, f, server);
         // a server that runs them already is taken over as it is
         let adopt = gbutton(app, "azworkspace-fleet-adopt", &format!("workspace-program-{}-adopt", server.id), Act::Fleet(crate::ws_fleet::FleetAct::Adopt(server.id.clone())), off.is_none(), off.unwrap_or("azworkspace-networks-not-allowed"));
@@ -137,22 +137,11 @@ fn step_row(run: &InstallRun, number: u8, label: &str) -> Dom {
     .with_id(format!("workspace-program-step-{number}").as_str())
 }
 
-/// The title (a key) and the content of the sheet of an install.
-pub(crate) fn sheet(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> (&'static str, Dom) {
-    let Some(run) = st.run.as_ref() else {
-        return ("azworkspace-program-sheet", pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", vec![muted(&t("azworkspace-program-none")), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", act(ProgramsAct::Done))])]));
-    };
+/// How far the install is, and what came of it. The second is the button of what is left to do then.
+fn run_rows(run: &InstallRun, model: &Workspace, app: &RefAny) -> (Vec<Dom>, Option<Dom>) {
     let program = run.plan.program;
-    let mut rows = vec![heading(&t_args("azworkspace-program-sheet-head", &[("program", Arg::from(program.bin())), ("server", Arg::from(run.server_name.as_str()))]))];
-    if run.total > 1 {
-        rows.push(muted(&t_args("azworkspace-program-of-total", &[("index", Arg::from(run.index)), ("total", Arg::from(run.total))])));
-    }
-    rows.extend(said_words(f.notice));
-    for stage in INSTALL_STAGES {
-        let words = ws_look::say(&stage.label());
-        rows.push(step_row(run, stage.number(), &words));
-    }
-    let mut buttons = Vec::new();
+    let mut rows: Vec<Dom> = INSTALL_STAGES.iter().map(|stage| step_row(run, stage.number(), &ws_look::say(&stage.label()))).collect();
+    let mut left = None;
     match &run.ended {
         None => rows.push(muted(&t("azworkspace-program-wait"))),
         Some(Ok(installed)) => {
@@ -169,15 +158,39 @@ pub(crate) fn sheet(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &Ref
                 None => {
                     if model.networks_shown(program.network_kind()) && model.networks_of_server(&run.server).iter().all(|n| n.kind != program.network_kind()) {
                         rows.push(muted(&t("azworkspace-program-pick-network")));
-                        buttons.push(primary(app, "azworkspace-program-to-networks", "workspace-program-networks", act(ProgramsAct::OpenNetworks)));
+                        left = Some(primary(app, "azworkspace-program-to-networks", "workspace-program-networks", act(ProgramsAct::OpenNetworks)));
                     }
                 }
             }
         }
-        Some(Err(words)) => {
-            rows.push(plain(&ws_look::say(words)).with_id("workspace-program-failed"));
-            buttons.push(primary(app, "azworkspace-program-again", "workspace-program-again", act(ProgramsAct::Install { server: run.server.clone(), program })));
-        }
+        Some(Err(words)) => rows.push(plain(&ws_look::say(words)).with_id("workspace-program-failed")),
+    }
+    (rows, left)
+}
+
+/// The install on `server` on a page that has the button for it.
+pub(crate) fn steps_on_page(st: &ProgramsUi, model: &Workspace, app: &RefAny, server: &str) -> Vec<Dom> {
+    let Some(run) = st.run.as_ref().filter(|run| run.server == server) else { return Vec::new() };
+    let (rows, left) = run_rows(run, model, app);
+    std::iter::once(heading(run.plan.program.bin())).chain(rows).chain(left.map(|left| controls(vec![left]))).collect()
+}
+
+/// The title (a key) and the content of the sheet of an install.
+pub(crate) fn sheet(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> (&'static str, Dom) {
+    let Some(run) = st.run.as_ref() else {
+        return ("azworkspace-program-sheet", pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", vec![muted(&t("azworkspace-program-none")), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", act(ProgramsAct::Done))])]));
+    };
+    let program = run.plan.program;
+    let mut rows = vec![heading(&t_args("azworkspace-program-sheet-head", &[("program", Arg::from(program.bin())), ("server", Arg::from(run.server_name.as_str()))]))];
+    if run.total > 1 {
+        rows.push(muted(&t_args("azworkspace-program-of-total", &[("index", Arg::from(run.index)), ("total", Arg::from(run.total))])));
+    }
+    rows.extend(said_words(f.notice));
+    let (steps, left) = run_rows(run, model, app);
+    rows.extend(steps);
+    let mut buttons: Vec<Dom> = left.into_iter().collect();
+    if matches!(run.ended, Some(Err(_))) {
+        buttons.push(primary(app, "azworkspace-program-again", "workspace-program-again", act(ProgramsAct::Install { server: run.server.clone(), program })));
     }
     rows.extend(ws_cli::command(app, "workspace-program-command", &run.plan.command()));
     buttons.push(button(app, "azworkspace-close", "workspace-sheet-close", act(ProgramsAct::Done)));

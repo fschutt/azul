@@ -37,7 +37,7 @@ fn the_scenes_stand_on_the_step_and_the_place_their_names_say() {
         ("order-pages", "vendors", "none"),
         ("order-vendor", "make", "hetzner"),
         ("order-vendor-mails-password", "make", "netcup"),
-        ("order-own", "make", "own"),
+        ("order-own", "address", "own"),
         ("order-address", "address", "hetzner"),
         ("order-address-password", "address", "netcup"),
         ("order-check", "check", "hetzner"),

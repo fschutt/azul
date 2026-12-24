@@ -342,7 +342,7 @@
       {
         "op": "assert_response",
         "path": "result.order_step",
-        "equals": "make"
+        "equals": "address"
       },
       {
         "op": "azworkspace_state"

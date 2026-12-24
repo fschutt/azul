@@ -1,5 +1,5 @@
 //! The pages of "Add server": the vendors with what a small server costs there, what to choose at the vendor with the key to paste, the
-//! address, and the check of the code. The frame with the steps and the buttons at the bottom is `ws_flow`; on a phone the same pages are
+//! address with the first sign-in, the check of the code, and what the server is for. The frame with the steps and the buttons at the bottom is `ws_flow`; on a phone the same pages are
 //! a column. The servers that an earlier version ordered and that are in no list any more stand on the page of the servers.
 //!
 //! The page decides nothing about money: a person orders and pays on the page of the vendor, and the page says so before the first
@@ -14,13 +14,15 @@ use azul::{
     widgets::DropDown,
 };
 use azul_appkit::{
+    commands::Choice,
     help::with_help,
     l10n::{and_list, money, t, t_args, Arg},
     pieces,
 };
 use azworkspace_core::{
-    admin_model::Server,
-    checks::Level,
+    admin_model::{Server, ServerRole},
+    checks::{Fix, Level},
+    installs::Program,
     ssh_keys::KeyRef,
     timing::unix_from_iso,
     vm::{
@@ -34,10 +36,15 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
+    ws_commands::{choice as one_of, switch},
     ws_flow::{self, Flow, FlowPage, Main, Press},
+    ws_key_work::SshField,
     ws_groups_ui::{advanced_toggle, icon_in, tag, GREEN, YELLOW},
-    ws_look::{button, button_text, card, code, controls, field, heading, heading_help, line_row, muted, plain, pressable, say},
-    ws_vm_picker::{added, key_of, AsksRole, loses, may_go_back, page_language, server_of, sort_of, KeyState, More, Place, Step, VmAct, VmField},
+    ws_look::{button, button_text, card, code, controls, field, heading, heading_help, line_row, muted, plain, pressable, say, secret_field},
+    ws_servers::role_words,
+    ws_vm_picker::{
+        added, asks_tasks, key_of, lets_in, loses, may_go_back, missing, page_language, server_of, sign_in_of, sort_of, AsksRole, KeyState, LetsIn, More, Place, SignIn, Step, VmAct, VmField,
+    },
     ws_vm_sheets::light_glyph,
     Manager,
 };
@@ -62,11 +69,19 @@ fn named(key: &str, name: &str, value: &str) -> String {
 /// The open page of the flow.
 pub(crate) fn flow_page(m: &Manager, app: &RefAny) -> FlowPage {
     let ws = &m.ws;
-    let second = match ws.vm.step {
-        Step::List(Some(Place::Own)) | Step::Make(Place::Own) | Step::Address(Place::Own) | Step::Look(Place::Own) => "azworkspace-vmp-step-key-label",
-        Step::List(_) | Step::Make(_) | Step::Address(_) | Step::Look(_) => "azworkspace-vmp-step-server-label",
+    // a server that one has already is chosen nowhere
+    let at_vendor_label = match ws.vm.step.place() {
+        Some(Place::Own) => None,
+        Some(Place::At(_)) | None => Some("azworkspace-vmp-step-server-label"),
     };
-    let steps = ["azworkspace-vmp-step-vendor-label", second, "azworkspace-vmp-step-address-label", "azworkspace-vmp-step-check-label"].iter().map(|key| t(key)).collect();
+    let tasks_label = asks_tasks(ws).then_some("azworkspace-vmp-step-tasks-label");
+    let steps: Vec<String> = std::iter::once("azworkspace-vmp-step-vendor-label")
+        .chain(at_vendor_label)
+        .chain(["azworkspace-vmp-step-address-label", "azworkspace-vmp-step-check-label"])
+        .chain(tasks_label)
+        .map(t)
+        .collect();
+    let at_address = 1 + usize::from(at_vendor_label.is_some());
     let next = || Main::Go { label: t("azworkspace-vmp-next-button"), press: press(VmAct::Next) };
     let cancel = Some(ws_flow::cancel(Flow::Server, loses(ws)));
     let (step, page, back, main) = match ws.vm.step {
@@ -75,16 +90,16 @@ pub(crate) fn flow_page(m: &Manager, app: &RefAny) -> FlowPage {
             (0, vendors(ws, app), None, main)
         }
         Step::List(Some(_)) => (0, vendors(ws, app), None, next()),
-        Step::Make(Place::At(vendor)) => (1, at_vendor(ws, app, vendor), Some(press(VmAct::Back)), next()),
-        Step::Make(Place::Own) => (1, own_key(ws, app), Some(press(VmAct::Back)), next()),
+        Step::Make(vendor) => (1, at_vendor(ws, app, vendor), Some(press(VmAct::Back)), next()),
         Step::Address(place) => {
             let main = Main::Go { label: t("azworkspace-server-add"), press: press(VmAct::Add) };
-            (2, address(ws, app, place), Some(press(VmAct::Back)), main)
+            (at_address, address(ws, app, place), Some(press(VmAct::Back)), main)
         }
-        Step::Look(_) => (3, look(ws, app), may_go_back(ws).then(|| press(VmAct::Back)), look_main(ws)),
+        Step::Look(_) => (at_address + 1, look(ws, app), may_go_back(ws).then(|| press(VmAct::Back)), look_main(ws)),
+        Step::Tasks(_) => (at_address + 2, tasks(ws, app), (!ws.programs_ui.install_running()).then(|| press(VmAct::Back)), tasks_main(ws)),
     };
     // the server is in the list: there is nothing to cancel any more
-    let cancel = cancel.filter(|_| !matches!(ws.vm.step, Step::Look(_)));
+    let cancel = cancel.filter(|_| !matches!(ws.vm.step, Step::Look(_) | Step::Tasks(_)));
     FlowPage { flow: Flow::Server, steps, step, page, back, main, cancel }
 }
 
@@ -249,6 +264,14 @@ fn steps_of(vendor: &Vendor) -> Vec<String> {
     vendor.steps.iter().enumerate().map(|(place, step)| format!("{}. {}", place + 1, t_args(step, &args))).collect()
 }
 
+/// Why there is no key, and the button that makes one.
+fn key_failed(app: &RefAny, words: &azworkspace_core::words::Words) -> [Dom; 2] {
+    [
+        plain(&say(words)).with_id("workspace-vendor-key-failed"),
+        controls(vec![button(app, "azworkspace-try-again", "workspace-vendor-key-again", act(VmAct::MakeKey))]),
+    ]
+}
+
 /// The public key with its copy button, or what stands in its way.
 fn public_key(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
     let mut rows = vec![heading_help(&t("azworkspace-vendor-key-title"), &t("azworkspace-vendor-key-info"))];
@@ -256,10 +279,7 @@ fn public_key(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
         (Some(KeyRef { public_line: Some(line), .. }), _) => rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, "")),
         // a key of the person's own is on the server already
         (Some(key), _) => rows.push(muted(&named("azworkspace-server-key-kept", "fingerprint", key.fingerprint.as_deref().unwrap_or_default()))),
-        (None, KeyState::Failed(words)) => {
-            rows.push(plain(&say(words)).with_id("workspace-vendor-key-failed"));
-            rows.push(controls(vec![button(app, "azworkspace-try-again", "workspace-vendor-key-again", act(VmAct::MakeKey))]));
-        }
+        (None, KeyState::Failed(words)) => rows.extend(key_failed(app, words)),
         (None, KeyState::NotMade | KeyState::Making | KeyState::Ready(_)) => rows.push(muted(&t("azworkspace-vendor-key-wait")).with_id("workspace-vendor-key-wait")),
     }
     rows
@@ -297,13 +317,13 @@ fn address(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
     match place {
         Place::At(vendor) => match vendor.first {
             FirstWay::Password => rows.push(plain(&named("azworkspace-vendor-mails-password", "vendor", vendor.name)).with_id("workspace-vendor-password")),
-            FirstWay::NotSaid => rows.push(plain(&t("azworkspace-vendor-maybe-password")).with_id("workspace-vendor-password")),
-            FirstWay::Key => {}
+            FirstWay::NotSaid | FirstWay::Key => {}
         },
         Place::Own => rows.extend(crate::ws_mesh_ui::find_part(&ws.mesh_ui, ws.running, app)),
     }
     rows.push(text(VmField::Address, &typed.address, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"));
     rows.push(text(VmField::Name, &typed.name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"));
+    rows.extend(first_sign_in(ws, app, place));
     let is_open = ws.vm.more == More::Shown;
     rows.push(advanced_toggle(app, "workspace-server-advanced", is_open, 0, act(VmAct::More)));
     if is_open {
@@ -311,6 +331,33 @@ fn address(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
             text(VmField::User, &typed.user, "azworkspace-server-user", "azworkspace-server-user-placeholder", "workspace-server-user", "gap: 3px; flex-grow: 1;"),
             text(VmField::Port, &typed.port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]));
+    }
+    rows
+}
+
+/// The password of the server. It is held until the code of the server is confirmed, and is used once.
+fn password(ws: &Ws, app: &RefAny) -> Dom {
+    secret_field(app, Field::Ssh(SshField::Password), &ws.ssh_ui.drafts.password, "azworkspace-first-login-password", "azworkspace-first-login-password-placeholder", "workspace-first-login-password", "gap: 3px;")
+}
+
+/// How to sign in the first time, and what it takes.
+fn first_sign_in(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
+    let sign_in = sign_in_of(ws, place);
+    let ways = [
+        Choice::new("workspace-sign-in-password", "azworkspace-vmp-sign-in-password", act(VmAct::SignIn(SignIn::Password))),
+        Choice::new("workspace-sign-in-key", "azworkspace-vmp-sign-in-key", act(VmAct::SignIn(SignIn::Key))),
+    ];
+    let chosen = match sign_in {
+        SignIn::Password => 0,
+        SignIn::Key => 1,
+    };
+    let mut rows = vec![one_of(app, "workspace-sign-in", "azworkspace-vmp-sign-in", &ways, Some(chosen))];
+    match (sign_in, place, &ws.vm.key) {
+        (SignIn::Password, _, KeyState::Failed(words)) => rows.extend(key_failed(app, words)),
+        (SignIn::Password, _, KeyState::NotMade | KeyState::Making | KeyState::Ready(_)) => rows.push(password(ws, app)),
+        (SignIn::Key, Place::Own, _) => rows.extend(own_key(ws, app)),
+        // it was pasted at the vendor
+        (SignIn::Key, Place::At(_), _) => {}
     }
     rows
 }
@@ -329,7 +376,8 @@ pub(crate) fn asks_code(ws: &Ws) -> bool {
 fn check_rows(app: &RefAny, server: &Server) -> Vec<Dom> {
     let row = |check: &azworkspace_core::checks::Check| {
         let id = format!("workspace-server-check-{}", check.id);
-        let fix = check.fix.and_then(|fix| crate::ws_lines::fix_label(fix).map(|label| button(app, label, &format!("{id}-fix"), Act::ServerFix(server.id.clone(), fix))));
+        // the password is asked for on this page
+        let fix = check.fix.filter(|fix| *fix != Fix::AddKey).and_then(|fix| crate::ws_lines::fix_label(fix).map(|label| button(app, label, &format!("{id}-fix"), Act::ServerFix(server.id.clone(), fix))));
         line_row(&id, check.level, "", &say(&check.words), fix.into_iter().collect())
     };
     server.checks.iter().map(row).collect()
@@ -347,21 +395,77 @@ fn look(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows.extend(check_rows(app, server));
     if ws.running > 0 {
         rows.push(muted(&t("azworkspace-busy-server")).with_id("workspace-server-looking"));
-    } else if server.checks.iter().any(|check| check.level == Level::Fail) || server.host_key.is_none() {
-        rows.push(controls(vec![button(app, "azworkspace-try-again", "workspace-server-again", Act::CheckServer(server.id.clone()))]));
+        return rows;
+    }
+    let again = || controls(vec![button(app, "azworkspace-try-again", "workspace-server-again", Act::CheckServer(server.id.clone()))]);
+    match lets_in(server) {
+        LetsIn::Refused => rows.extend([password(ws, app), again()]),
+        LetsIn::Yes if server.checks.iter().any(|check| check.level == Level::Fail) => rows.push(again()),
+        // the main button does it
+        LetsIn::Yes | LetsIn::NotAsked | LetsIn::NotReached => {}
     }
     rows
 }
 
 fn look_main(ws: &Ws) -> Main {
-    let label = t("azworkspace-vmp-done-button");
+    let done = || (t("azworkspace-vmp-done-button"), VmAct::Done);
+    let Some(server) = added(ws) else {
+        let (label, act) = done();
+        return Main::Go { label, press: press(act) };
+    };
+    let (label, on) = if asks_tasks(ws) { (t("azworkspace-vmp-next-button"), VmAct::Next) } else { done() };
     if asks_code(ws) {
         return Main::Held { label, why: t("azworkspace-vmp-compare-first") };
     }
-    if added(ws).is_some() && ws.running > 0 {
+    if ws.running > 0 {
         return Main::Held { label, why: t("azworkspace-busy") };
     }
-    Main::Go { label, press: press(VmAct::Done) }
+    match lets_in(server) {
+        LetsIn::Yes => Main::Go { label, press: press(on) },
+        LetsIn::Refused => Main::Go { label: t("azworkspace-vmp-log-in"), press: press(VmAct::LogIn) },
+        LetsIn::NotAsked | LetsIn::NotReached => Main::Go { label: t("azworkspace-try-again"), press: Press::Act(Box::new(Act::CheckServer(server.id.clone()))) },
+    }
+}
+
+// ---- 5: what the server is for ----
+
+/// What a server can do, in the order of the page, with the program that does it. The mail has its own setup, which goes on with the server.
+static TASKS: [(ServerRole, Option<Program>); 3] = [(ServerRole::Pages, Some(Program::Azproxy)), (ServerRole::Runner, Some(Program::Azci)), (ServerRole::Mail, None)];
+
+/// What scripts call a task.
+const fn task_name(role: ServerRole) -> &'static str {
+    match role {
+        ServerRole::Pages => "pages",
+        ServerRole::Runner => "runner",
+        ServerRole::Mail => "mail",
+    }
+}
+
+fn tasks(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let Some(server) = added(ws) else {
+        return vec![plain(&t("azworkspace-vmp-server-gone")).with_id("workspace-server-gone")];
+    };
+    let mut rows = vec![heading(&server.name)];
+    for (role, program) in &TASKS {
+        let id = format!("workspace-task-{}", task_name(*role));
+        rows.push(match program.and_then(|program| ws.workspace.program_record(&server.id, program)) {
+            Some(record) => line_row(&id, Level::Ok, &t(role_words(*role)), &t_args("azworkspace-program-installed", &[("version", Arg::from(record.version.as_str()))]), Vec::new()),
+            None => switch(app, &id, role_words(*role), ws.vm.tasks.contains(role), act(VmAct::Task(*role))),
+        });
+    }
+    rows.extend(crate::ws_host_programs::steps_of(ws, app, &server.id));
+    rows
+}
+
+fn tasks_main(ws: &Ws) -> Main {
+    if ws.programs_ui.install_running() {
+        return Main::Held { label: t("azworkspace-program-install"), why: t("azworkspace-busy-program") };
+    }
+    if added(ws).is_none() || missing(ws).is_empty() {
+        return Main::Go { label: t("azworkspace-vmp-done-button"), press: press(VmAct::Done) };
+    }
+    let stopped = ws.programs_ui.run.as_ref().is_some_and(|run| matches!(run.ended, Some(Err(_))));
+    Main::Go { label: t(if stopped { "azworkspace-program-again" } else { "azworkspace-program-install" }), press: press(VmAct::Install) }
 }
 
 // ---- the servers of an earlier version ----

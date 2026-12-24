@@ -20,7 +20,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Field, Ws},
+    ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_commands::{card_bar, choice, page_bar, row_dots, with_menu, BUSY},
     ws_group_sheets::said,
@@ -28,7 +28,7 @@ use crate::{
     ws_key_work::{KeyAct, KeySheet, SshField},
     ws_look::{button, card, controls, danger, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, secret_field},
     ws_servers::KeyWork,
-    ws_sshkeys::{listed, listed_key, OpenKey, OpenedFrom, SshAct},
+    ws_sshkeys::{listed, listed_key, OpenKey, OpenedFrom, SshAct, SshSheet},
     ws_updates::setting,
 };
 
@@ -461,9 +461,12 @@ pub(crate) fn existing_keys(ws: &Ws, app: &RefAny) -> Option<Dom> {
 // ---- the sheets ----
 
 /// Enter in a field of the keys.
-pub(crate) fn enter(field: SshField) -> Option<Act> {
+pub(crate) fn enter(ws: &Ws, field: SshField) -> Option<Act> {
     match field {
-        SshField::Password => None,
+        SshField::Password => match &ws.sheet {
+            Sheet::Ssh(SshSheet::Key(KeySheet::FirstLogin { server })) => Some(act(KeyAct::FirstLogin(server.clone()))),
+            _ => crate::ws_vm_picker::enter_password(ws),
+        },
         SshField::Name => Some(act(KeyAct::New)),
     }
 }

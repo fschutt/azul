@@ -8,7 +8,7 @@
 //! [`Facts`] and the model give it (`screen`). A program that was put on a server joins the first network of its
 //! kind at once, when there is none or only one: the person never has to know the word "network" for the first server.
 //!
-//! "Install both" is two installs one after the other: the second starts when the first ended
+//! Several programs are as many installs one after the other: the next starts when the one before ended
 //! well. An install that stopped says where, and what stays done is left as it is: the same
 //! button runs it again.
 
@@ -34,13 +34,22 @@ pub(crate) enum ProgramSheet {
     Install,
 }
 
+/// Where the counted steps of an install stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepsIn {
+    /// In a sheet of their own.
+    Sheet,
+    /// On the page that has the button.
+    Page,
+}
+
 /// What the buttons of the programs do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProgramsAct {
     /// Puts a program on a server, or brings it to this version (the same walk again).
     Install { server: String, program: Program },
-    /// Puts both programs on a server, one after the other.
-    InstallBoth { server: String },
+    /// Puts these programs on a server, one after the other.
+    InstallMany { server: String, programs: Vec<Program>, steps: StepsIn },
     /// The sheet of the install that runs is opened again.
     Show,
     /// The sheet of the install is closed.
@@ -157,8 +166,8 @@ fn start(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, server: &str
 pub(crate) fn update(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, act: ProgramsAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     match act {
-        ProgramsAct::Install { server, program } => begin(st, model, f, &server, &[program], &mut cmds),
-        ProgramsAct::InstallBoth { server } => begin(st, model, f, &server, &Program::ALL, &mut cmds),
+        ProgramsAct::Install { server, program } => begin(st, model, f, &server, &[program], StepsIn::Sheet, &mut cmds),
+        ProgramsAct::InstallMany { server, programs, steps } => begin(st, model, f, &server, &programs, steps, &mut cmds),
         ProgramsAct::Show => {
             if st.run.is_some() {
                 cmds.push(Cmd::Open(ProgramSheet::Install));
@@ -175,7 +184,7 @@ pub(crate) fn update(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, 
 }
 
 /// The first of `programs` starts, the others wait for it.
-fn begin(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, server: &str, programs: &[Program], cmds: &mut Vec<Cmd>) {
+fn begin(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, server: &str, programs: &[Program], steps: StepsIn, cmds: &mut Vec<Cmd>) {
     if st.install_running() {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-program-busy"))));
         return;
@@ -184,7 +193,10 @@ fn begin(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, server: &str
     cmds.push(Cmd::Notice(None));
     match start(st, model, f, server, *first, Some((rest.to_vec(), programs.len(), 1, Vec::new()))) {
         Ok(job) => {
-            cmds.push(Cmd::Open(ProgramSheet::Install));
+            match steps {
+                StepsIn::Sheet => cmds.push(Cmd::Open(ProgramSheet::Install)),
+                StepsIn::Page => {}
+            }
             cmds.push(Cmd::Save);
             cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-program", job }));
         }

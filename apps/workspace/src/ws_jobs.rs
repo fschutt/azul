@@ -982,7 +982,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 if let Some(entry) = ws.workspace.server_mut(&server) {
                     entry.host_key = Some(fingerprint);
                 }
-                next.jobs.extend(host_check_job(ws, &server));
+                next.jobs.extend(crate::ws_vm_picker::first_job(ws, &server));
                 next
             }
             Err(words) => {
@@ -1180,12 +1180,6 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 return Next::nothing();
             };
             entry.checked_at = at;
-            use crate::ws_vm_picker::TakesKey;
-            let takes_key = match &result {
-                Ok(_) => TakesKey::Yes,
-                Err(words) if refused_key(words) => TakesKey::No,
-                Err(_) => TakesKey::NotReached,
-            };
             match result {
                 Ok(found) => {
                     let moved = !found.report.ipv4.is_empty() && entry.ipv4.as_deref() != Some(found.report.ipv4.as_str());
@@ -1200,20 +1194,20 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let mut next = Next::save();
                     next.jobs.extend(crate::ws_sshkeys::after_look(ws, &server, &found.report.openssh));
                     next.jobs.extend(crate::ws_host_fleet::find_job(ws, &server));
-                    crate::ws_vm_picker::looked_at(ws, &server, takes_key);
-                    return next;
+                    next
                 }
-                Err(words) => entry.checks = vec![no_connection(words)],
+                Err(words) => {
+                    entry.checks = vec![no_connection(words)];
+                    Next::save()
+                }
             }
-            crate::ws_vm_picker::looked_at(ws, &server, takes_key);
-            Next::save()
         }
     }
 }
 
-/// Whether the server answered and did not take the key.
+/// Whether the server answered and took neither the key nor the password.
 fn refused_key(words: &Words) -> bool {
-    words.key == "azworkspace-ssh-auth-failed"
+    matches!(words.key.as_str(), "azworkspace-ssh-auth-failed" | "azworkspace-ssh-password-refused" | "azworkspace-ssh-password-expired")
 }
 
 /// Why a server could not be looked at. One that refused the key gets the button that puts the key there with the password.

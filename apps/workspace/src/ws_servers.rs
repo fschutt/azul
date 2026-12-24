@@ -38,7 +38,7 @@ fn s(text: &str) -> AzString {
 }
 
 /// The words of a role.
-fn role_words(role: ServerRole) -> &'static str {
+pub(crate) fn role_words(role: ServerRole) -> &'static str {
     match role {
         ServerRole::Mail => "azworkspace-role-mail",
         ServerRole::Pages => "azworkspace-role-pages",
