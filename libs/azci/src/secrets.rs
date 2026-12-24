@@ -211,6 +211,28 @@ fn print_value(value: &str) -> Result<(), String> {
     writeln!(io::stdout(), "{value}").map_err(|e| e.to_string())
 }
 
+/// Whether a build with the system keyring may find none: a Linux without a desktop. Whether one runs there is known only when it is asked.
+const MAY_LACK_A_KEYRING: bool = cfg!(target_os = "linux");
+
+/// Takes a variable out of the environment of this process. Its bytes are written over too: what the system shows of a process to the other
+/// programs of its user (`/proc/PID/environ`) is the memory that it was started with, and `remove_var` leaves that as it is.
+fn take_out(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok();
+    #[cfg(unix)]
+    if let Ok(name) = std::ffi::CString::new(name) {
+        // SAFETY: `getenv` gives null or a text inside of the environment of this process, which may be written and ends with a zero. Nothing else
+        // reads or changes the environment at this moment: a command takes its secrets first, while there is one thread.
+        unsafe {
+            let at = libc::getenv(name.as_ptr());
+            if !at.is_null() {
+                std::ptr::write_bytes(at, 0, libc::strlen(at));
+            }
+        }
+    }
+    std::env::remove_var(name);
+    value
+}
+
 /// The secrets that the caller put into the environment for this one run.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Given(Values);
@@ -227,18 +249,13 @@ impl Given {
     pub fn take(args: &[String]) -> Given {
         let may_give = |source: &Source| match source.giver(HERE) {
             Giver::Environment => true,
-            // whether a keyring runs on this Linux is known only when it is asked
-            Giver::Keyring => cfg!(target_os = "linux"),
+            Giver::Keyring => MAY_LACK_A_KEYRING,
             Giver::AzWorkspace => false,
         };
         if named_in(args).next().is_none() || !with_source(|source| Ok(may_give(source))).unwrap_or(false) {
             return Given::default();
         }
-        Given::of(args, &mut |name| {
-            let value = std::env::var(name).ok();
-            std::env::remove_var(name);
-            value
-        })
+        Given::of(args, &mut take_out)
     }
 
     fn of(args: &[String], take: &mut dyn FnMut(&str) -> Option<String>) -> Given {
@@ -315,7 +332,7 @@ impl Wanted {
         for name in &self.names {
             check_name(name).map_err(words)?;
             let value = self.given.0.get(name).ok_or_else(|| {
-                format!("azci reaches no keyring on this computer, and the environment of this run has no {name}\nNext: {}", line_for_one_run(name))
+                format!("azci reaches no keyring on this computer, and was not given {name}\nNext: {}", line_for_one_run(name))
             })?;
             values.insert(name.clone(), value.clone());
         }
@@ -407,8 +424,7 @@ impl Source<'_> {
             Giver::Environment => wanted.from_environment()?,
             Giver::Keyring => match from_stores(self.root, (self.keyring)(), wanted, runner) {
                 Ok(values) => values,
-                // a window on a Linux without a keyring
-                Err(NotRead::NoKeyring) if !crate::keeper::gives_secrets(self.root) => wanted.from_environment()?,
+                Err(NotRead::NoKeyring) if MAY_LACK_A_KEYRING => wanted.from_environment()?,
                 Err(why) => return Err(why.text()),
             },
         };
@@ -608,6 +624,10 @@ fn from_stores(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: 
         return Err(NotRead::from(SecretsError::TooMany { max: SECRETS_PER_JOB }));
     }
     let secrets = open_in(root, keyring)?;
+    // asked first: a computer that never kept a secret has no store either, and "there is no such secret" would hide why
+    if MAY_LACK_A_KEYRING && matches!(secrets.keyring_status(), Err(SecretsError::NoKeyring)) {
+        return Err(NotRead::NoKeyring);
+    }
     let store = wanted.store.clone().unwrap_or_else(|| secrets.active());
     announce(&secrets, &store)?;
     let job = JobScope {
@@ -974,18 +994,26 @@ fn one_secret<'a>(name: &'a str, rest: &[&str]) -> Result<(&'a str, Scope), Stri
 }
 
 /// The answer to `azci secret set` where nothing can be kept: said before a value is typed.
-fn keeps_nothing(root: &Path, name: &str) -> String {
-    if crate::keeper::gives_secrets(root) {
-        return format!("azci reaches no keyring on this computer, so it keeps no secret: save {name} in AzWorkspace (Runners, Stores), and azci run --secret {name} gets it from there");
+fn keeps_nothing(giver: Giver, name: &str) -> String {
+    let none = "azci reaches no keyring on this computer, so it keeps no secret";
+    // the service that watches a repository reads these itself: the line for a run would give them to a job
+    let is_own = [crate::ci_watch::STATUS_TOKEN, crate::ci_hook_in::SECRET].contains(&name);
+    match giver {
+        Giver::AzWorkspace if is_own => format!("{none}: save {name} in AzWorkspace (Runners, Stores), and the service gets it from there"),
+        Giver::AzWorkspace => format!("{none}: save {name} in AzWorkspace (Runners, Stores), and azci run --secret {name} gets it from there"),
+        Giver::Keyring | Giver::Environment if is_own && cfg!(target_os = "linux") => {
+            format!("{none}. The service reads {name} from the credentials of its systemd unit: LoadCredentialEncrypted={name}:FILE, with a FILE that systemd-creds encrypt made")
+        }
+        Giver::Keyring | Giver::Environment if is_own => format!("{none}: the service gets {name} only from AzWorkspace here"),
+        Giver::Keyring | Giver::Environment => format!("{none}. For one run, type:\n  {}", line_for_one_run(name)),
     }
-    format!("azci reaches no keyring on this computer, so it keeps no secret. For one run, type:\n  {}", line_for_one_run(name))
 }
 
 fn set(name: &str, rest: &[&str]) -> Result<(), String> {
     let (name, scope) = one_secret(name, rest)?;
     let secrets = open(Dialogs::Allowed)?;
     if matches!(secrets.keyring_status(), Err(SecretsError::NoKeyring)) {
-        return Err(keeps_nothing(&root()?, name));
+        return Err(keeps_nothing(with_source(|source| Ok(source.giver(HERE)))?, name));
     }
     // said before anything is written
     let store = active(&secrets)?;

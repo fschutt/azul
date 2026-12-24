@@ -95,17 +95,41 @@ fn only_the_secrets_that_azci_is_asked_for_leave_the_environment_and_no_text_sho
 
 #[test]
 fn where_nothing_can_be_kept_the_answer_has_the_line_to_type() {
-    let place = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests");
-    let home = crate::scratch::Scratch::new(place.join(format!("keeps-nothing-{}-{}", std::process::id(), crate::clock::now_ns())));
-    let root = home.join("ci");
-    fs::create_dir_all(&root).unwrap();
-    let said = keeps_nothing(&root, "GH_TOKEN");
-    if cfg!(unix) {
-        assert!(said.ends_with("\n  read -rs GH_TOKEN; GH_TOKEN=\"$GH_TOKEN\" azci run --secret GH_TOKEN -- 'COMMAND'"), "{said}");
+    for giver in [Giver::Environment, Giver::Keyring] {
+        let said = keeps_nothing(giver, "GH_TOKEN");
+        if cfg!(unix) {
+            assert!(said.ends_with("\n  read -rs GH_TOKEN; GH_TOKEN=\"$GH_TOKEN\" azci run --secret GH_TOKEN -- 'COMMAND'"), "{said}");
+        }
+        assert!(!said.contains("AzWorkspace"), "there is none here: {said}");
+        // the secrets of the service go to no job
+        for own in ["AZCI_STATUS_TOKEN", "AZCI_HOOK_SECRET"] {
+            let said = keeps_nothing(giver, own);
+            assert!(!said.contains("azci run"), "{said}");
+            assert_eq!(said.contains(&format!("LoadCredentialEncrypted={own}:FILE")), cfg!(target_os = "linux"), "{said}");
+        }
     }
-    assert!(!said.contains("AzWorkspace"), "there is none here: {said}");
-    fs::write(home.join(crate::keeper::WORKSPACE_FILES[0]), "{}").unwrap();
-    assert!(keeps_nothing(&root, "GH_TOKEN").contains("save GH_TOKEN in AzWorkspace"));
+    assert!(keeps_nothing(Giver::AzWorkspace, "GH_TOKEN").contains("save GH_TOKEN in AzWorkspace"));
+    assert!(!keeps_nothing(Giver::AzWorkspace, "AZCI_STATUS_TOKEN").contains("azci run"));
+}
+
+/// The test starts itself again with the secret in its environment: only there it is in the memory that the system shows.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_secret_that_was_taken_is_gone_from_what_the_system_shows_of_azci() {
+    const NAME: &str = "AZCI_TEST_TAKEN";
+    const WORTH: &str = "nobody-reads-this-value";
+    let shown = || String::from_utf8_lossy(&fs::read("/proc/self/environ").unwrap()).into_owned();
+    if std::env::var_os("AZCI_TEST_TAKES").is_some() {
+        assert!(shown().contains(WORTH));
+        assert_eq!(take_out(NAME).as_deref(), Some(WORTH));
+        assert!(!shown().contains(WORTH));
+        assert_eq!((std::env::var_os(NAME), take_out(NAME)), (None, None));
+        return;
+    }
+    let test = "secrets::tests::a_secret_that_was_taken_is_gone_from_what_the_system_shows_of_azci";
+    let again = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test]).env("AZCI_TEST_TAKES", "1").env(NAME, WORTH).output().unwrap();
+    let said = String::from_utf8_lossy(&again.stdout);
+    assert!(again.status.success() && said.contains("1 passed"), "{said}");
 }
 
 #[test]
@@ -349,6 +373,41 @@ mod the_list {
 
     fn token() -> Wanted {
         Wanted { names: vec!["GH_TOKEN".to_string()], ..Wanted::default() }
+    }
+
+    /// A Linux where no keyring runs.
+    #[cfg(target_os = "linux")]
+    struct NoRing;
+
+    #[cfg(target_os = "linux")]
+    impl Keyring for NoRing {
+        fn put(&self, _: &str, _: &[u8]) -> Result<(), KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+        fn get(&self, _: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+        fn remove(&self, _: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::Unavailable)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_on_a_linux_without_a_keyring_takes_what_the_run_was_given() {
+        let place = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests");
+        let home = Scratch::new(place.join(format!("no-ring-{}-{}", std::process::id(), crate::clock::now_ns())));
+        let root = home.join("ci");
+        crate::private::make_folder(&root).unwrap();
+        let source = Source { root: &root, has_keyring: true, keyring: &|| Box::new(NoRing), rule: &|_| Ok(Standing::NoNetwork) };
+        let given = Wanted { given: Given(values(&[("GH_TOKEN", VALUE), ("OTHER", "not named")])), ..token() };
+        // a fresh computer: no store was ever made
+        assert_eq!(source.read(&given, HERE), Ok(values(&[("GH_TOKEN", VALUE)])));
+        let why = source.read(&token(), HERE).unwrap_err();
+        assert!(why.contains("was not given GH_TOKEN") && why.contains("read -rs GH_TOKEN"), "{why}");
+        // with a workspace too: AzWorkspace has no keyring on this computer either
+        fs::write(home.join(keeper::WORKSPACE_FILES[0]), "{}").unwrap();
+        assert_eq!(source.read(&given, HERE), Ok(values(&[("GH_TOKEN", VALUE)])));
     }
 
     fn is_named(why: &str) -> bool {
