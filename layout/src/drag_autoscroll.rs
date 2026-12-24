@@ -2,7 +2,7 @@
 //! Shared by the platform shells and the headless E2E runner.
 
 use azul_core::{
-    dom::{DomNodeId, NodeId},
+    dom::DomNodeId,
     events::SystemChange,
     geom::{LogicalPosition, LogicalRect},
     refany::RefAny,
@@ -15,6 +15,7 @@ use crate::{
     hit_test::FullHitTest,
     timer::{Timer, TimerCallbackInfo, TimerCallbackType},
     window::LayoutWindow,
+    window_top::{holds_selectable_text, node_is_window_drag_region},
 };
 
 /// Whether any active contact is a finger or an unknown touch source.
@@ -38,37 +39,6 @@ pub const fn press_selection_anchor(
     } else {
         None
     }
-}
-
-/// Whether `target` or an ancestor declares `-azul-app-region: drag`, so that a pointer drag on it moves the
-/// window (a `no-drag` on a descendant stops it). The shells classify a drag start with it too.
-#[must_use]
-pub fn node_is_window_drag_region(lw: &LayoutWindow, target: DomNodeId) -> bool {
-    use azul_css::props::style::transform::StyleAppRegion;
-
-    let Some(lr) = lw.layout_results.get(&target.dom) else {
-        return false;
-    };
-    let Some(mut node) = target.node.into_crate_internal() else {
-        return false;
-    };
-    let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-    let states = lr.styled_dom.styled_nodes.as_container();
-    // Bounded: a title bar is never 32 levels deep, and an unbounded walk on a malformed tree
-    // would hang the event loop.
-    for _ in 0..32 {
-        let Some(sn) = states.get(node) else { break };
-        match crate::solver3::getters::get_app_region(&lr.styled_dom, node, &sn.styled_node_state) {
-            crate::solver3::getters::MultiValue::Exact(StyleAppRegion::Drag) => return true,
-            crate::solver3::getters::MultiValue::Exact(StyleAppRegion::NoDrag) => return false,
-            _ => {}
-        }
-        match hierarchy.get(node).and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id) {
-            Some(parent) => node = parent,
-            None => break,
-        }
-    }
-    false
 }
 
 /// Resolve the anchor for a fresh press over `hit_test`.
@@ -102,45 +72,8 @@ pub fn selection_anchor_at_press(
             return false;
         };
         lw.layout_results.get(&dnid.dom).is_some_and(|lr| {
-            if crate::solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, nid) {
-                return true;
-            }
-            let states = lr.styled_dom.styled_nodes.as_container();
-            let ndc = lr.styled_dom.node_data.as_container();
-            let is_text = |n: NodeId| {
-                ndc.get(n).is_some_and(|nd| {
-                    matches!(nd.get_node_type(), azul_core::dom::NodeType::Text(_))
-                })
-            };
-            let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-            let has_text = is_text(nid)
-                || hierarchy
-                    .get(nid)
-                    .and_then(|h| h.first_child_id(nid))
-                    .is_some_and(|c| {
-                        let mut cur = Some(c);
-                        let mut seen = 0;
-                        while let Some(n) = cur {
-                            if is_text(n) {
-                                return true;
-                            }
-                            seen += 1;
-                            if seen > 64 {
-                                break;
-                            }
-                            cur = hierarchy.get(n).and_then(azul_core::styled_dom::NodeHierarchyItem::next_sibling_id);
-                        }
-                        false
-                    });
-            has_text
-                && states.get(nid).is_some_and(|sn| {
-                    crate::solver3::getters::is_text_selectable(
-                        &lr.styled_dom,
-                        nid,
-                        &sn.styled_node_state,
-                    )
-                })
-        })
+            crate::solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, nid)
+        }) || holds_selectable_text(lw, *dnid)
     });
     let press_on_handle = position.is_some_and(|p| lw.selection_handle_at(p).is_some());
     press_selection_anchor(press_on_text, press_on_handle, finger_down, position)
