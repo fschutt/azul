@@ -38,19 +38,20 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  static ZEND_COLD void zend_mm_delayed_verror(const char *format, va_list args)
  {
  	if (ZEND_HAS_OOM()) {
-@@ -437,6 +466,11 @@
+@@ -437,6 +466,12 @@
  	} else {
  		char buf[1024];
  		vsnprintf(buf, sizeof(buf), format, args);
 +#ifdef __wasi__
-+		if (!AG(mm_heap)->overflow) {
-+			zend_mm_request_error(AG(mm_heap), "%s", buf);
++		zend_mm_heap *heap = zend_mm_get_heap();
++		if (!heap->overflow) {
++			zend_mm_request_error(heap, "%s", buf);
 +		}
 +#endif
  		zend_mm_panic(buf);
  	}
  
-@@ -521,9 +555,16 @@
+@@ -521,9 +556,16 @@
  			}
  		}
  		ZEND_ASSERT(heap->hard_limit >= heap->limit && heap->hard_limit >= heap->real_size);
@@ -67,7 +68,7 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  		/* Check soft limit again as gc may have reduced memory usage */
  		if (!gc || (heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
  			if (!ZEND_HAS_OOM()) {
-@@ -1170,6 +1211,11 @@
+@@ -1170,6 +1212,11 @@
  					    (chunk = (zend_mm_chunk*)zend_mm_chunk_alloc(heap, ZEND_MM_CHUNK_SIZE, ZEND_MM_CHUNK_SIZE)) != NULL) {
  						/* pass */
  					} else {
@@ -79,7 +80,7 @@ is left at all. At PHP's makers that is one worker of many, here it is the site.
  						zend_out_of_memory();
  						return NULL;
  					}
-@@ -1994,6 +2040,11 @@
+@@ -1994,6 +2041,11 @@
  		    (ptr = zend_mm_chunk_alloc(heap, new_size, ZEND_MM_CHUNK_SIZE)) != NULL) {
  			/* pass */
  		} else {

@@ -2219,7 +2219,7 @@
         },
         {
           "file": "libs/azci-tools/php/patches/0007-hard-limit.patch",
-          "sha384": "0382d0d2657f50d026e0c60ae4aefec7bd3016d89feaefc4a70adba9a95873bf134079eae000a025e6ded0160f8504a4",
+          "sha384": "3de0a8d670b67fb15e8cbc047303bdafca5a6441674a94c6434ceb6230cfeb8081a7871870311d635f7ea30fc7cfc63e",
           "upstream": null,
           "why": "PHP 8.3.38 ends its process when a script asks for more than twice its memory_limit, which is the site here. The request gets an error instead, and the site goes on."
         },
