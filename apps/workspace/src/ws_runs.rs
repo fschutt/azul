@@ -140,7 +140,7 @@ pub(crate) fn run(job: Job) -> Answer {
 
 /// The look the timer asks for: while the tab is open and nothing else runs.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<RunsAct> {
-    if ws.services.sample_dns.is_some() || ws.runs_ui.looking || ws.onboarding_open || ws.section != Section::Runners || ws.view() != View::Runs {
+    if ws.services.sample_dns.is_some() || ws.runs_ui.looking || ws.flows.shown().is_some() || ws.section != Section::Runners || ws.view() != View::Runs {
         return None;
     }
     let going = ws.runs_ui.seen.runs.iter().any(|r| r.state.is_going());

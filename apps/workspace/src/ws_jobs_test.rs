@@ -281,11 +281,8 @@ fn a_server_that_did_not_answer_has_a_failed_check_and_a_notice() {
 }
 
 #[test]
-fn a_confirmed_key_is_remembered_and_the_first_setup_goes_on_to_the_look_at_the_server() {
+fn a_confirmed_key_is_remembered_and_its_sheet_closes() {
     let (mut ws, id) = with_server();
-    ws.onboarding_open = true;
-    ws.workspace.onboarding.page = admin_model::Page::Fingerprint;
-    ws.workspace.onboarding.furthest = admin_model::Page::Fingerprint;
     ws.sheet = Sheet::HostKey {
         host: "203.0.113.10".to_string(),
         port: 22,
@@ -296,7 +293,6 @@ fn a_confirmed_key_is_remembered_and_the_first_setup_goes_on_to_the_look_at_the_
     assert!(next.save);
     assert_eq!(ws.sheet, Sheet::None);
     assert_eq!(ws.workspace.server(&id).and_then(|s| s.host_key.clone()).as_deref(), Some(SAMPLE_FINGERPRINT));
-    assert_eq!(ws.workspace.onboarding.page, admin_model::Page::HostCheck);
 }
 
 #[test]

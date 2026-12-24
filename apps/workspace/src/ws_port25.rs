@@ -621,7 +621,7 @@ fn send_now(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// Whether the probe runs now by itself: a ticket was filed, the way is not open, the last look is
 /// four hours old, and nothing else runs.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || server_target(ws).is_none() {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.flows.shown().is_some() || server_target(ws).is_none() {
         return false;
     }
     let ui = &ws.mail_ui.port25;

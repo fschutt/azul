@@ -57,11 +57,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if !begun.is_empty() {
         children.push(cards("workspace-flows", begun.iter().map(|flow| crate::ws_flow::card(m, app, *flow)).collect()));
     }
-    let setup = ws.workspace.onboarding.resume_page();
-    if let Some(page) = setup {
-        children.push(cards("workspace-setup", vec![setup_card(app, page)]));
-    }
-    let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || setup.is_none()).collect();
+    let left: Vec<Step> = left.into_iter().filter(|step| *step != Step::Email || !begun.contains(&crate::ws_flow::Flow::Email)).collect();
     // a computer with no Azlin app can have them installed (a phone installs none)
     let installs = crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) && !begun.contains(&crate::ws_flow::Flow::Apps);
     if !left.is_empty() || installs {
@@ -125,19 +121,6 @@ fn install_row(app: &RefAny, phone: bool) -> Dom {
     let words = t("azworkspace-install-start");
     let row = pieces::clickable(choice_box("install_desktop", &words), &words, app.clone(), on_install as azul::callbacks::CallbackType);
     pieces::column(offer_width(phone), vec![row.with_id("workspace-install-start")]).with_id("workspace-install-card")
-}
-
-/// The card that goes on with the setup of the email where it was left.
-fn setup_card(app: &RefAny, page: azworkspace_core::admin_model::Page) -> Dom {
-    let rows = vec![
-        pieces::block("font-weight: bold;", pieces::text(t("azworkspace-guide-email"))),
-        muted(&t_args("azworkspace-ob-back-lead", &[("page", Arg::from(page.number()))])),
-        controls(vec![
-            primary(app, "azworkspace-ob-continue", "workspace-ob-resume", Act::Resume),
-            button(app, "azworkspace-ob-again", "workspace-ob-restart", Act::Ask(Box::new(Act::StartAgain))),
-        ]),
-    ];
-    pieces::column(CARD, rows).with_id("workspace-setup-card")
 }
 
 /// The button that starts the install of apps (the Overview's card, an empty Updates).

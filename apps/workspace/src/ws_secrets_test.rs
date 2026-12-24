@@ -123,9 +123,9 @@ fn the_look_is_asked_for_only_by_the_open_tab_of_a_real_run() {
     b.ws.running = 1;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.running = 0;
-    b.ws.onboarding_open = true;
+    b.ws.flows.open(crate::ws_flow::Flow::Email);
     assert_eq!(due(&b.ws, 0), None);
-    b.ws.onboarding_open = false;
+    b.ws.flows.hide();
     // once read, it is not asked again
     b.ws.secrets_ui.loaded = true;
     assert_eq!(due(&b.ws, 0), None);

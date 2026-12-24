@@ -84,8 +84,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.onboarding_open",
-        "equals": false
+        "path": "result.flow",
+        "equals": "none"
       },
       {
         "op": "azworkspace_state"

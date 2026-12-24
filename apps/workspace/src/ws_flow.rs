@@ -1,4 +1,4 @@
-//! The frame of every flow: a thing the person wants that takes more than one page (the install of the apps, a server). There is no
+//! The frame of every flow: a thing the person wants that takes more than one page (the install of the apps, the email of a domain). There is no
 //! second frame in this app. The sidebar stays where it is and the flow stands in the content area: the steps, the page, and at the
 //! bottom Cancel at the left, Back and the main button at the right. It is azul's `WizardLayout`.
 //!
@@ -35,6 +35,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azworkspace_core::admin_model::Workspace;
 
 use crate::{
     wizard,
@@ -50,6 +51,8 @@ use crate::{
 pub(crate) enum Flow {
     /// The install of the Azlin apps on this computer.
     Apps,
+    /// The mail of a domain on a server of one's own.
+    Email,
 }
 
 impl Flow {
@@ -57,6 +60,7 @@ impl Flow {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Flow::Apps => "apps",
+            Flow::Email => "email",
         }
     }
 
@@ -64,6 +68,7 @@ impl Flow {
     pub(crate) const fn title(self) -> &'static str {
         match self {
             Flow::Apps => "azworkspace-install-title",
+            Flow::Email => "azworkspace-guide-email",
         }
     }
 }
@@ -117,6 +122,12 @@ pub(crate) struct Flows {
 }
 
 impl Flows {
+    /// The flows that the saved workspace is in the middle of. None of them is shown.
+    pub(crate) fn of(workspace: &Workspace) -> Flows {
+        let email = workspace.onboarding.page().map(|_| Begun { flow: Flow::Email, asked_by: None });
+        Flows { begun: email.into_iter().collect(), shown: None }
+    }
+
     /// The flow in the content area.
     pub(crate) fn shown(&self) -> Option<Flow> {
         self.shown
@@ -170,10 +181,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: FlowAct, out: &mut Vec<Effect>) {
             // one that ended meanwhile is not begun a second time
             if ws.flows.is_begun(flow) {
                 ws.close_sheet();
-                ws.flows.open(flow);
+                match flow {
+                    Flow::Apps => ws.flows.open(flow),
+                    Flow::Email => crate::ws_email::open(ws, out),
+                }
             }
         }
-        FlowAct::Discard(flow) => ws.flows.end(flow),
+        FlowAct::Discard(flow) => {
+            match flow {
+                Flow::Apps => {}
+                Flow::Email => crate::ws_email::discard(ws, out),
+            }
+            ws.flows.end(flow);
+        }
     }
     out.push(Effect::Say(format!("AZWORKSPACE_FLOW {}", ws.flows.shown().map_or("none", Flow::name))));
 }
@@ -188,6 +208,7 @@ pub(crate) fn cancel(flow: Flow, loses: bool) -> Press {
 pub(crate) fn page_of(m: &Manager, app: &RefAny, flow: Flow) -> FlowPage {
     match flow {
         Flow::Apps => wizard::flow_page(m, app),
+        Flow::Email => crate::ws_email::flow_page(m, app),
     }
 }
 

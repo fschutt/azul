@@ -59,19 +59,19 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Start(Step::Database) => servers(DATABASES),
         Act::Start(Step::Join) => team(&TeamAct::OpenJoin),
         Act::Start(Step::Website | Step::Files | Step::People | Step::Ci | Step::Domain) => Need::Person,
-        Act::Open(_) | Act::OpenView(..) | Act::IAm(_) | Act::KeyMore | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
+        Act::Open(_) | Act::OpenView(..) | Act::IAm(_) | Act::Unfold(_) | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
         Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
-        Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) => Need::Person,
+        Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Browse(..) | Act::PickPersonDomain(_) => Need::Person,
         // opens what a line is about; one that repairs a server needs more ([`need`])
         Act::Fix(_) => Need::Person,
-        // the names, the servers, and the first setup, which makes both
+        // the names, the servers, and the setup of the email, which makes both
         // the check may read the token of the company that this computer keeps
         Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
         Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) | Act::PickServerRole(_) => servers(ANY),
         Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) => servers(ANY),
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
-        Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::Choose(_) | Act::QuickAddress | Act::PickAnswer(_) | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
-        Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow | Act::SkipStorage => servers(ANY),
+        Act::Next | Act::PickMailServer(_) | Act::QuickAddress | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
+        Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow => servers(ANY),
         Act::AddPerson | Act::MakeMailbox(_) | Act::Password(_) => people(),
         Act::People(_) => Need::Person,
         Act::Access(act) => access(act),

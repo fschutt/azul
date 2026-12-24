@@ -97,24 +97,6 @@ What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the
 7. The new password, shown once, and what ended with it
 8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
-## workspace_desktop_address
-
-Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
-
-1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
-2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
-3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
-4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
-5. Waiting for the name: what the last look found, Look now, and Back to the list
-
-## workspace_desktop_quick
-
-The quick check of the first setup on a desktop window (1280 x 800, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
-
-1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
-2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
-3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
-
 ## workspace_desktop_cloudflare
 
 A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show the lines. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
@@ -366,25 +348,6 @@ Deploy to AzPages of AzDrive on a desktop window (1280 x 800, flora), as dialogs
 2. New website for the folder: a name and an address
 3. The folder of a WordPress that is not set up yet: its title, address and admin
 
-## workspace_desktop_first_setup
-
-The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
-
-1. Step 1 of 13, Welcome
-2. Step 2 of 13, What do you want to do
-3. Step 3 of 13, Where should your mail be kept safe
-4. Step 4 of 13, Which web address
-5. Step 5 of 13, Your server
-6. Step 6 of 13, The key
-7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Checking your server
-9. Step 9 of 13, Setting up the mail program
-10. Step 10 of 13, Add the lines to your web address
-11. Step 11 of 13, Waiting for the internet
-12. Step 12 of 13, Your first address
-13. Step 13 of 13, You are set up
-14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
-
 ## workspace_phone_overview
 
 AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
@@ -473,24 +436,6 @@ What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bo
 6. The question before a mailbox gets a new password, with the choice about app passwords
 7. The new password, shown once, and what ended with it
 8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
-
-## workspace_phone_address
-
-Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
-
-1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
-2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
-3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
-4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
-5. Waiting for the name: what the last look found, Look now, and Back to the list
-
-## workspace_phone_quick
-
-The quick check of the first setup on the phone's layout (Pixel 8, 412 x 915, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
-
-1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
-2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
-3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
 
 ## workspace_phone_cloudflare
 
@@ -721,25 +666,6 @@ Deploy to AzPages of AzDrive on the phone's layout (Pixel 8, 412 x 915, flora), 
 1. A folder from AzDrive: the websites that can take it, and New website
 2. New website for the folder: a name and an address
 3. The folder of a WordPress that is not set up yet: its title, address and admin
-
-## workspace_phone_first_setup
-
-The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
-
-1. Step 1 of 13, Welcome
-2. Step 2 of 13, What do you want to do
-3. Step 3 of 13, Where should your mail be kept safe
-4. Step 4 of 13, Which web address
-5. Step 5 of 13, Your server
-6. Step 6 of 13, The key
-7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Checking your server
-9. Step 9 of 13, Setting up the mail program
-10. Step 10 of 13, Add the lines to your web address
-11. Step 11 of 13, Waiting for the internet
-12. Step 12 of 13, Your first address
-13. Step 13 of 13, You are set up
-14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
 
 ## workspace_desktop_upgrade_card
 
@@ -1491,3 +1417,89 @@ A server that is in the list is changed on the phone's layout (Pixel 8, 412 x 91
 
 1. Change server: the name, the address, the user and the port of mail1, with Cancel and Save
 2. Updates > Servers: the two servers that run an older azproxy, and Update all
+
+## workspace_desktop_first_start
+
+The first start of AzWorkspace on a desktop window (1280 x 800, flora): a new account is asked one question, who are you, with four answers. Each answer leads to the Overview with the things to do that fit it, and the sidebar lists the areas that fit it. Show all at the foot of the sidebar lists every area.
+
+1. A new account: one question, who are you
+2. The Overview of a shop
+3. Show all: every area is in the sidebar
+4. The Overview of a team
+5. The Overview of somebody who builds websites and software
+6. The Overview of an experienced user, with every area in the sidebar
+7. The question in dark mode
+8. The Overview of a shop in dark mode
+
+## workspace_desktop_email
+
+Email at your own domain on a desktop window (1280 x 800, flora): every page of the flow, in the frame that all flows have (the steps, the page, Cancel, Back and the main button).
+
+1. Domain: the field, and nothing looked up
+2. After Look up: sold by Namecheap, its DNS is at Cloudflare
+3. Advanced: the companies that keep the DNS, Cloudflare picked
+4. A company the app does not know: the name servers are shown, nothing is guessed
+5. No domain yet: four names checked, the newest open with the shops that sell it
+6. The name was bought: the app waits for it
+7. No server yet: one sentence and one button
+8. A new server whose fingerprint is not confirmed
+9. The server that holds the mail, and what the look at it found
+10. The mail server is not on it yet
+11. The mail server is being installed
+12. The DNS records, none found yet: the main button says why it waits
+13. Every DNS record is found
+14. The first mailbox
+15. Done: how a mail app signs in
+16. Domain in dark mode
+17. Server in dark mode
+18. DNS records in dark mode
+
+## workspace_desktop_email_flow
+
+The frame of a flow on a desktop window (1280 x 800, flora), pressed: Continue on the Overview, Back and Next, another area in the middle, Cancel with its question.
+
+1. The Overview goes on with the email
+2. Another area: the flow is kept
+3. Cancel asks, because something would be lost
+
+## workspace_phone_first_start
+
+The first start of AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): a new account is asked one question, who are you, with four answers. Each answer leads to the Overview with the things to do that fit it, and the sidebar lists the areas that fit it.
+
+1. A new account: one question, who are you
+2. The Overview of a shop
+3. The Overview of a team
+4. The Overview of somebody who builds websites and software
+5. The Overview of an experienced user, with every area in the sidebar
+6. The question in dark mode
+7. The Overview of a shop in dark mode
+
+## workspace_phone_email
+
+Email at your own domain on the phone's layout (Pixel 8, 412 x 915, flora): every page of the flow, in the frame that all flows have (the steps, the page, Cancel, Back and the main button).
+
+1. Domain: the field, and nothing looked up
+2. After Look up: sold by Namecheap, its DNS is at Cloudflare
+3. Advanced: the companies that keep the DNS, Cloudflare picked
+4. A company the app does not know: the name servers are shown, nothing is guessed
+5. No domain yet: four names checked, the newest open with the shops that sell it
+6. The name was bought: the app waits for it
+7. No server yet: one sentence and one button
+8. A new server whose fingerprint is not confirmed
+9. The server that holds the mail, and what the look at it found
+10. The mail server is not on it yet
+11. The mail server is being installed
+12. The DNS records, none found yet: the main button says why it waits
+13. Every DNS record is found
+14. The first mailbox
+15. Done: how a mail app signs in
+16. Domain in dark mode
+17. Server in dark mode
+18. DNS records in dark mode
+
+## workspace_phone_email_flow
+
+The frame of a flow on the phone's layout (Pixel 8, 412 x 915, flora), pressed: Continue on the Overview, Back and Next, another area in the middle, Cancel with its question.
+
+1. The Overview goes on with the email
+2. Cancel asks, because something would be lost

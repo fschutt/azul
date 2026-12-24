@@ -130,7 +130,7 @@ fn the_scenes_of_the_price_say_what_the_seller_said() {
 #[test]
 fn the_first_setup_scene_is_the_page_of_a_person_with_no_domain() {
     let (ws, found) = shown("buy-first-setup");
-    assert!(ws.onboarding_open);
+    assert!(crate::ws_email::shows(&ws, azworkspace_core::admin_model::Page::Domain));
     assert_eq!(found["buy_seller"], "cloudflare");
     assert_eq!(found["buy_key"], "kept");
 }

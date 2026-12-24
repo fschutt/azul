@@ -86,14 +86,13 @@ fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let state = mail_state(&ws.workspace);
     let next = match state {
         MailState::NotSet => Some(primary(app, "azworkspace-area-mail-start", "workspace-mail-start", Act::Start(crate::ws_guide::Step::Email))),
-        // the step that is next has its button in the list
-        MailState::SettingUp => None,
+        MailState::SettingUp => Some(primary(app, "azworkspace-flow-continue", "workspace-mail-start", Act::Start(crate::ws_guide::Step::Email))),
         MailState::Works | MailState::Trouble => Some(primary(app, "azworkspace-area-mail-add", "workspace-mail-add", Act::OpenView(Section::Mail, 1))),
     };
     let mut children = vec![status_card(m, app, lines, next)];
     match state {
         MailState::NotSet => return frame_page("workspace-page-mail", children),
-        MailState::SettingUp => children.push(steps(m, app)),
+        MailState::SettingUp => children.push(steps(m)),
         MailState::Works | MailState::Trouble => {}
     }
     let boxes = ws.workspace.people.iter().filter(|person| person.mailbox == Mailbox::Yes).count();
@@ -152,17 +151,8 @@ fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     frame_page("workspace-page-mailboxes", children)
 }
 
-/// Where a step is done.
-fn step_act(name: &str) -> Act {
-    match name {
-        "azworkspace-setup-install" => Act::Open(Section::Servers),
-        "azworkspace-setup-names" | "azworkspace-setup-certificate" => Act::Open(Section::Domains),
-        _ => Act::OpenView(Section::Mail, 1),
-    }
-}
-
 /// The steps to mail that works, in the order they are done.
-fn steps(m: &Manager, app: &RefAny) -> Dom {
+fn steps(m: &Manager) -> Dom {
     let mut rows = Vec::new();
     for (i, step) in setup_steps(&m.ws.workspace).iter().enumerate() {
         let mark = match step.state {
@@ -171,7 +161,7 @@ fn steps(m: &Manager, app: &RefAny) -> Dom {
             StepState::Next => dot(Level::Warn),
             StepState::Later => grey_dot(),
         };
-        let mut row = vec![
+        let row = vec![
             mark,
             pieces::block("flex-grow: 1; font-size: 14px;", pieces::text(t(step.name))),
             muted(&t(match step.state {
@@ -181,9 +171,6 @@ fn steps(m: &Manager, app: &RefAny) -> Dom {
                 StepState::Later => "azworkspace-step-later",
             })),
         ];
-        if matches!(step.state, StepState::Next | StepState::Failed) {
-            row.push(primary(app, "azworkspace-step-go", &format!("workspace-setup-go-{i}"), step_act(step.name)));
-        }
         rows.push(
             pieces::flex_row("gap: 10px; padding: 8px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px;", row)
                 .with_id(format!("workspace-setup-{i}").as_str()),

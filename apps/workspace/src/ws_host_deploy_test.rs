@@ -447,7 +447,7 @@ fn the_timer_looks_once_a_minute_and_never_in_a_sample() {
     let (mut ws, _machines) = world();
     assert_eq!(due(&ws, 10_000), None, "a sample run never looks by itself");
     ws.services.sample_dns = None;
-    ws.onboarding_open = false;
+    ws.flows.hide();
     for server in &mut ws.workspace.servers {
         server.key = None;
     }
@@ -460,7 +460,7 @@ fn the_timer_looks_once_a_minute_and_never_in_a_sample() {
     ws.running = 1;
     assert_eq!(due(&ws, 10_000), None, "not while a job runs");
     ws.running = 0;
-    ws.onboarding_open = true;
+    ws.flows.open(crate::ws_flow::Flow::Email);
     assert_eq!(due(&ws, 10_000), None, "not while the first start runs");
 }
 

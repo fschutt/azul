@@ -48,7 +48,7 @@ use crate::{
     ws::{DriftLook, MailTest, Releases, Services, Sheet, VersionsLook, Ws},
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
-    ws_onboard::Quick,
+    ws_email::{self, Quick},
     ws_sign_out,
 };
 
@@ -948,14 +948,12 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             match result {
                 Ok(key) => {
                     ws.pending_key = Some(key);
-                    ws.key_more = crate::ws_servers::KeyMore::Shut;
-                    // a pasted key goes back to its form; the first setup shows the key on its own page; and a form that was closed stays closed
+                    ws.unfolded.remove(&crate::ws_look::Part::OwnKey);
+                    // a pasted key goes back to its form, and a form that was closed stays closed
                     if ws.sheet == Sheet::Key {
                         ws.notice = None;
-                        ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
+                        ws.sheet = Sheet::AddServer;
                     }
-                    // its public half may be at the provider before the server is in the list
-                    return if ws.onboarding_open { Next::save() } else { Next::nothing() };
                 }
                 Err(words) => ws.notice = Some(words),
             }
@@ -966,10 +964,6 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::HostPinned { server, fingerprint, result } => match result {
             Ok(()) => {
                 ws.sheet = Sheet::None;
-                // the first setup goes on to the look at the server
-                if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Fingerprint {
-                    ws.workspace.onboarding.next();
-                }
                 let mut next = Next::save();
                 if let Some(entry) = ws.workspace.server_mut(&server) {
                     entry.host_key = Some(fingerprint);
@@ -1067,8 +1061,9 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
                 person.mailbox = made;
             }
-            if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
-                ws.workspace.onboarding.next();
+            let setup = &ws.workspace.onboarding;
+            if made_now && address == format!("{}@{}", setup.first_address, setup.domain) {
+                ws_email::passed(ws, Page::Mailbox);
             }
             next
         }
@@ -1228,8 +1223,8 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
                 let reports: Vec<(StepId, Result<CheckReport, Words>)> = resumed.drift.iter().map(|(step, report)| (*step, Ok(report.clone()))).collect();
                 install_looked(ws, server, Ok(reports), now());
             }
-            if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Install {
-                ws.workspace.onboarding.next();
+            if ws.workspace.onboarding.server.as_deref() == Some(server) {
+                ws_email::passed(ws, Page::Install);
             }
         }
         Err(words) => ws.notice = Some(words),

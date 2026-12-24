@@ -24,7 +24,7 @@ use azul_appkit::{
 use azworkspace_core::{checks::Level, words::Words};
 
 use crate::{
-    ws::Field,
+    ws::{Field, Ws},
     ws_actions::{self, Act, PathKind},
 };
 
@@ -313,6 +313,27 @@ pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
         link: azul::option::OptionString::None,
         concealed: false,
     });
+}
+
+// ---- parts that open ----
+
+/// A part of a page that a button opens and closes ("Advanced").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Part {
+    /// The key of a new server: one of the person's own.
+    OwnKey,
+    /// The companies that keep the DNS of a domain.
+    Companies,
+}
+
+/// The button of `part`, and `rows` under it while it is open.
+pub(crate) fn unfolds(ws: &Ws, app: &RefAny, part: Part, id: &str, rows: impl FnOnce() -> Vec<Dom>) -> Vec<Dom> {
+    let is_open = ws.unfolded.contains(&part);
+    let mut out = vec![crate::ws_groups_ui::advanced_toggle(app, id, is_open, 0, Act::Unfold(part))];
+    if is_open {
+        out.extend(rows());
+    }
+    out
 }
 
 // ---- fields ----

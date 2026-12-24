@@ -1237,9 +1237,9 @@ steps = [
 platform = "desktop"
 name = "First setup"
 key = "first-setup"
-alt = "The first page of the setup of a workspace, titled Mail on your own address."
+alt = "The first step of the email at your own domain: the field for the domain, and what the look at it found."
 steps = [
-  { op = "azworkspace_scene", name = "onboarding-1" },
+  { op = "azworkspace_scene", name = "email-domain" },
   { op = "wait_settled" },
 ]
 

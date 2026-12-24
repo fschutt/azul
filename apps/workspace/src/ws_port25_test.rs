@@ -327,9 +327,9 @@ fn i_filed_it_waits_four_hours_and_can_be_taken_back() {
     ws.running = 1;
     assert!(!due(&ws, filed + four_hours + 60));
     ws.running = 0;
-    ws.onboarding_open = true;
+    ws.flows.open(crate::ws_flow::Flow::Email);
     assert!(!due(&ws, filed + four_hours + 60));
-    ws.onboarding_open = false;
+    ws.flows.hide();
     // taken back: the old line again and no look
     press(&mut ws, Port25Act::NotFiled);
     assert!(saved_for(&ws).port25.filed_at.is_none());

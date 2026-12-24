@@ -55,6 +55,7 @@ mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_mac_test.rs"]
+mod ws_email;
 mod ws_mac_test;
 #[cfg(test)]
 #[path = "ws_login_ways_test.rs"]
@@ -181,8 +182,6 @@ mod ws_times_ui;
 mod ws_numbers_ui;
 mod ws_networks_ui;
 mod ws_notify;
-mod ws_onboard;
-mod ws_onboard_ui;
 mod ws_overview;
 mod ws_newsite;
 mod ws_newsite_ui;

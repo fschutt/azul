@@ -21,7 +21,7 @@ use std::fmt;
 
 use azul_appkit::l10n::t;
 use azworkspace_core::{
-    admin_model::Action,
+    admin_model::{Action, Page},
     checks::Level,
     providers::MAX_KEY_CHARS,
     registrar::{
@@ -597,7 +597,7 @@ fn place(ws: &mut Ws, shown: Shown, out: &mut Vec<Effect>) {
     start(ws, "azworkspace-buy-busy-buy", job, out);
 }
 
-/// The name of a receipt goes into the workspace: on the first setup the page looks up who keeps
+/// The name of a receipt goes into the workspace: in the flow of the email the page looks up who keeps
 /// its DNS, elsewhere the domain is added as if it was typed.
 fn use_name(ws: &mut Ws, name: &str, out: &mut Vec<Effect>) {
     if !ws.buy.receipts().iter().any(|(_, receipt)| receipt.name == name) {
@@ -605,7 +605,7 @@ fn use_name(ws: &mut Ws, name: &str, out: &mut Vec<Effect>) {
     }
     ws.drafts.domain = name.to_string();
     ws.buy.receipt = None;
-    if ws.onboarding_open {
+    if crate::ws_email::shows(ws, Page::Domain) {
         ws.onboard.picker.mode = Mode::List;
         out.extend(crate::ws_actions::reduce(ws, Act::QuickAddress));
     } else {
@@ -624,8 +624,8 @@ fn look_expiry(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Whether the buy cards are on a page that is open now.
 pub(crate) fn offer_visible(ws: &Ws) -> bool {
-    if ws.onboarding_open {
-        return ws.workspace.onboarding.page == azworkspace_core::admin_model::Page::WebAddress && ws.onboard.picker.mode == Mode::NoDomain;
+    if ws.flows.shown().is_some() {
+        return crate::ws_email::shows(ws, Page::Domain) && ws.onboard.picker.mode == Mode::NoDomain;
     }
     ws.section == crate::ws_nav::Section::Domains
 }
@@ -652,7 +652,7 @@ pub(crate) fn due(ws: &Ws, now: u64) -> Option<BuyAct> {
     if offer_visible(ws) && !ws.buy.keys_read {
         return Some(BuyAct::ReadKeys);
     }
-    let due_expiry = !ws.onboarding_open && !ws.workspace.domains.is_empty() && now.saturating_sub(ws.buy.expiry_at) >= EXPIRY_EVERY_SECS;
+    let due_expiry = ws.flows.shown().is_none() && !ws.workspace.domains.is_empty() && now.saturating_sub(ws.buy.expiry_at) >= EXPIRY_EVERY_SECS;
     due_expiry.then_some(BuyAct::LookExpiry)
 }
 

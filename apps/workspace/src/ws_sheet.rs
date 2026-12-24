@@ -28,8 +28,6 @@ fn s(text: &str) -> AzString {
 fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
         Sheet::None => None,
-        // the first setup shows the key of the server on its page
-        Sheet::HostKey { .. } if ws.onboarding_open => None,
         Sheet::Question(act) => Some(crate::ws_question::sheet(ws, app, act)),
         Sheet::Text { title, text, name } => Some((*title, text_sheet(app, title, text, name))),
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
@@ -165,11 +163,7 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
 
 /// Whether a sheet lies over the page. What there is to tell stands in it then, and not in the window behind it too.
 pub(crate) fn is_open(ws: &Ws) -> bool {
-    match &ws.sheet {
-        Sheet::None => false,
-        Sheet::HostKey { .. } => !ws.onboarding_open,
-        _ => true,
-    }
+    ws.sheet != Sheet::None
 }
 
 /// The content with the last thing to tell: most sheets say it at a place of their own, the others get it on top. What opens when the sheet
