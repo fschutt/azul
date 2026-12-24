@@ -254,7 +254,9 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
             };
             say(out, &format!("state         {state}, version {}, looked {}", status.version, ago(now, status.checked)))?;
             say(out, &format!("root          {root}"))?;
-            say(out, &format!("note          {}", status.note))?;
+            if !status.note.is_empty() {
+                say(out, &format!("note          {}", status.note))?;
+            }
         }
         None => say(out, "state         no look yet")?,
     }

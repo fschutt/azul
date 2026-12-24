@@ -10,6 +10,11 @@ use azlin_sdt::{
 };
 use azul_crypto::rng::OsRng;
 
+use crate::relay::{
+    backend::BackendKind,
+    store::{RelayConfig, RelayMode},
+};
+
 pub const SITE: [u8; 16] = [0xa1; 16];
 
 /// The host that the files of the tests are for.
@@ -51,6 +56,12 @@ pub struct Written {
     pub site_id: [u8; 16],
     pub version: u64,
     pub publisher: [u8; 32],
+}
+
+/// The settings that `relay bind` writes for the MySQL database of an app.
+pub fn database_of_an_app() -> RelayConfig {
+    let address = Some("mysql://shop@db.example.net:3306/shop".to_string());
+    RelayConfig { engine: BackendKind::MySql, mode: RelayMode::Text, address, secret_name: "DB_PASSWORD".to_string(), ..Default::default() }
 }
 
 /// The `sdt.toml` of the files of the tests, with the lines of `more` added at the end.

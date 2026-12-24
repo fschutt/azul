@@ -17,7 +17,7 @@ fn a_status_round_trips_and_a_note_is_one_line() {
     assert_eq!(back.note, "refused the signature is not valid");
     assert_eq!(Status { note: back.note.clone(), ..status }, back);
     let none = Status { checked: 5, state: State::Waiting, version: 0, root: None, note: String::new() };
-    assert_eq!(Status::parse(&none.to_text()).unwrap().root, None);
+    assert_eq!(Status::parse(&none.to_text()).unwrap(), none);
 }
 
 #[test]

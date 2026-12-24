@@ -262,6 +262,8 @@ fn the_files_are_strict_and_a_damaged_one_is_a_failure_that_names_it() {
     let setup = setup(true);
     let pull = Pull { checked: 5, state: PullState::Refused, etag: Some("\"abc\"".to_string()), note: "x".to_string() };
     assert_eq!(Pull::parse(&pull.to_text()).unwrap(), pull);
+    let quiet = Pull { note: String::new(), ..pull };
+    assert_eq!(Pull::parse(&quiet.to_text()).unwrap(), quiet);
     for text in ["", "azproxy-pull 2\nchecked 1\nstate ok\netag -\nnote x\n", "azproxy-pull 1\nchecked x\nstate ok\netag -\nnote x\n", "azproxy-pull 1\nchecked 1\nstate fine\netag -\nnote x\n", "azproxy-pull 1\nchecked 1\nstate ok\netag -\nnote x\nmore y\n"] {
         assert_eq!(Pull::parse(text).unwrap_err().exit, 78, "{text:?}");
     }

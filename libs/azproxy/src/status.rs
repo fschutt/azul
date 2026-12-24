@@ -124,7 +124,10 @@ impl Status {
             "-" => None,
             text => Some(unhex::<32>(text).ok_or_else(bad)?),
         };
-        let note = lines.line("note")?.to_string();
+        let note = match lines.line("note")? {
+            "-" => String::new(),
+            note => note.to_string(),
+        };
         lines.end()?;
         Ok(Status { checked, state, version, root, note })
     }

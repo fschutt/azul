@@ -2,7 +2,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    fixtures::{container_with, keyset, small_site, Keyset, HOST, SITE},
+    fixtures::{container_with, keyset, small_site, Keyset, HOST, PROGRAM, SITE},
     limits::Limits,
     plan::{Mode, Plan, Rollout},
     push::{accept, Accepted, Put},
@@ -56,8 +56,7 @@ impl Bench {
     }
 
     fn give_an_address(&self) {
-        let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
-        crate::relay::store::save_config(&self.site.relay_dir(), &config).unwrap();
+        crate::relay::store::save_config(&self.site.relay_dir(), &crate::fixtures::database_of_an_app()).unwrap();
     }
 
     fn is_live(&self) -> bool {
@@ -228,14 +227,14 @@ fn the_templates_that_start_on_a_file_are_known_and_a_program_without_a_database
     let of = |name: &str| {
         let template = azlin_sdt::templates::find(name).unwrap();
         let (_, text) = azlin_sdt::templates::render(template, "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
-        is_in_a_file(&azlin_sdt::sitefile::parse(&text, "0.3.0").unwrap().meta)
+        is_in_a_file(&azlin_sdt::sitefile::parse(&text, PROGRAM).unwrap().meta)
     };
     assert_eq!(["wordpress", "laravel", "php", "static"].map(of), [true, true, false, false]);
 }
 
 #[test]
 fn what_a_site_does_with_its_database_is_said_by_its_file() {
-    let of = |text: &str| Need::of(&azlin_sdt::sitefile::parse(text, "0.3.0").unwrap().meta);
+    let of = |text: &str| Need::of(&azlin_sdt::sitefile::parse(text, PROGRAM).unwrap().meta);
     let template = |name: &str| {
         let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
         text

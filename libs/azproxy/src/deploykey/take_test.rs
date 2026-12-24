@@ -416,8 +416,7 @@ fn a_version_that_the_owner_lets_waits_for_the_address_of_its_database() {
     bed.change(&bed.yes(&signed), NOW + 1).unwrap();
     let lines = settle(&bed.site, &Limits::default(), NOW + 1);
     assert!(bed.live() == 1 && lines.iter().any(|line| line.contains("no database address")), "{lines:?}");
-    let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
-    crate::relay::store::save_config(&bed.site.relay_dir(), &config).unwrap();
+    crate::relay::store::save_config(&bed.site.relay_dir(), &crate::fixtures::database_of_an_app()).unwrap();
     settle(&bed.site, &Limits::default(), NOW + 2);
     assert_eq!(bed.live(), 2);
 }

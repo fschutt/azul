@@ -189,7 +189,10 @@ impl Pull {
             text if text.len() <= crate::fetch::ETAG_MAX => Some(text.to_string()),
             _ => return Err(bad()),
         };
-        let note = lines.line("note")?.to_string();
+        let note = match lines.line("note")? {
+            "-" => String::new(),
+            note => note.to_string(),
+        };
         lines.end()?;
         Ok(Pull { checked, state, etag, note })
     }

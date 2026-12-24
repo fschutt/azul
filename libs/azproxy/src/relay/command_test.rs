@@ -52,6 +52,7 @@ fn a_bind_keeps_what_is_not_given_and_never_widens_a_relay_by_itself() {
     assert!(out.contains("mysql://u@db.example.org:3306/blog"), "{out}");
     let load = || store::load_config(&site.relay_dir()).unwrap();
     assert_eq!((load().who_may_write, load().mode, load().tls), (WritePolicy::ReadOnly, RelayMode::Text, TlsMode::VerifySystem));
+    assert_eq!(crate::app::address_of(&site, SITE), crate::app::Address::Known, "the app of the site has its database with it");
     assert!(load().set.is_empty(), "nobody has set anything but what the site is: {:?}", load().set);
     let (code, _, err) = go(&dir, None, "relay bind --site wp.example.org --root ROOT --secret NEW");
     assert_eq!(code, 0, "{err}");
