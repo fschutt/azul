@@ -33,6 +33,8 @@ pub(crate) enum HalfAct {
     Show(Thing),
     /// The domain for the address of a person.
     Choose { person: Id, domain: String },
+    /// "Use for mail": the domain gets the records of the mail server, before anybody has an address there.
+    MailAt(String),
     /// Back from the way to a missing thing, without it.
     Back,
 }
@@ -49,6 +51,8 @@ pub(crate) struct Errand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Supply {
     Domain(String),
+    /// The domain that the mail server is for was chosen.
+    MailDomain,
     Server(Id),
 }
 
@@ -56,9 +60,10 @@ impl Supply {
     /// Whether it is what `need` asks for.
     fn fits(&self, need: &Need) -> bool {
         match (self, need) {
-            (Supply::Domain(_), Need::Domain | Need::ThisDomain(_) | Need::WhichDomain) => true,
-            (Supply::Server(_), Need::MailServer | Need::WebServer) => true,
-            (Supply::Domain(_), Need::MailServer | Need::WebServer) | (Supply::Server(_), Need::Domain | Need::ThisDomain(_) | Need::WhichDomain) => false,
+            (Supply::Domain(_), Need::Domain | Need::ThisDomain(_)) | (Supply::MailDomain, Need::WhichDomain) | (Supply::Server(_), Need::MailServer | Need::WebServer) => true,
+            (Supply::Domain(_), Need::WhichDomain | Need::MailServer | Need::WebServer)
+            | (Supply::MailDomain, Need::Domain | Need::ThisDomain(_) | Need::MailServer | Need::WebServer)
+            | (Supply::Server(_), Need::Domain | Need::ThisDomain(_) | Need::WhichDomain) => false,
         }
     }
 }
@@ -70,24 +75,40 @@ pub(crate) fn reduce(ws: &mut Ws, act: HalfAct, out: &mut Vec<Effect>) {
         HalfAct::Get { need, whom } => get(ws, need, whom, out),
         HalfAct::Show(thing) => show(ws, &thing),
         HalfAct::Choose { person, domain } => give_domain(ws, &person, &domain, out),
-        HalfAct::Back => {
-            if let Some(errand) = ws.errand.take() {
-                go(ws, errand.back);
+        HalfAct::MailAt(domain) => {
+            let Some(server) = ws.workspace.first_mail_server().map(|server| server.id.clone()) else { return };
+            match ws.workspace.plan_mail_records(&domain, &server) {
+                Ok(()) => {
+                    out.push(Effect::Save);
+                    arrived(ws, &Supply::MailDomain, out);
+                }
+                Err(words) => ws.notice = Some(words),
             }
         }
+        HalfAct::Back => back(ws),
+    }
+}
+
+/// Ends the way to a missing thing where it began.
+pub(crate) fn back(ws: &mut Ws) {
+    if let Some(errand) = ws.errand.take() {
+        go(ws, errand.back);
     }
 }
 
 fn get(ws: &mut Ws, need: Need, whom: Vec<Thing>, out: &mut Vec<Effect>) {
     let back = (ws.section, ws.tab);
     match &need {
-        // the domains are there: they stand beside the address
-        Need::WhichDomain => {
-            if let Some(thing) = whom.first() {
+        Need::WhichDomain => match whom.first() {
+            // each domain has "Use for mail"
+            Some(Thing::Server(_)) => open_page(ws, Section::Domains, View::Domains),
+            // the domains are there: they stand beside the address
+            Some(thing @ (Thing::Address(_) | Thing::Domain(_) | Thing::Website(_))) => {
                 show(ws, thing);
+                return;
             }
-            return;
-        }
+            None => return,
+        },
         Need::Domain => ws.open_section(Section::Domains),
         Need::ThisDomain(name) => {
             ws.open_section(Section::Domains);

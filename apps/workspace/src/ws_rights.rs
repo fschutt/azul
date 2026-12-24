@@ -68,6 +68,7 @@ pub(crate) fn needs(act: &Act) -> Need {
             azworkspace_core::half::Need::Domain | azworkspace_core::half::Need::ThisDomain(_) | azworkspace_core::half::Need::MailServer | azworkspace_core::half::Need::WebServer => servers(ANY),
         },
         Act::Half(HalfAct::Choose { .. }) => people(),
+        Act::Half(HalfAct::MailAt(_)) => servers(ANY),
         // opens what a line is about; one that repairs a server needs more ([`need`])
         Act::Fix(_) => Need::Person,
         // the names, the servers, and the first setup, which makes both

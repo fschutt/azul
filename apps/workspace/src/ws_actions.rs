@@ -972,10 +972,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     ws.domain_view(&added.id);
                     ws.tab = 1;
                     ws.notice = added.notes.into_iter().next();
-                    // a domain of a company with a mail server gets its lines at once
-                    if let Some(server) = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()) {
-                        let _planned = ws.workspace.plan_mail_records(&added.id, &server);
-                    }
                     let services = ws.services.clone();
                     work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id.clone(), services }, &mut out);
                     crate::ws_half::arrived(ws, &crate::ws_half::Supply::Domain(added.id), &mut out);

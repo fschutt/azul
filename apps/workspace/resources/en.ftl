@@ -4291,9 +4291,9 @@ azworkspace-guide-server = Add server
 azworkspace-guide-domain = Add domain
 azworkspace-tile-open = Open
 azworkspace-tile-people = { $count ->
-    [0] No team yet
-    [one] One team
-   *[other] { $count } teams
+    [0] Nobody yet
+    [one] One person
+   *[other] { $count } people
 }
 azworkspace-tile-pages = { $count ->
     [0] No website yet
@@ -5530,7 +5530,7 @@ azworkspace-pageconnect-replace-deletes = “Replace” deletes these records.
 
 ## Half done things: what each still needs, and the list of what is left
 
-azworkspace-half-title = Next steps
+azworkspace-half-title = Open points
 azworkspace-half-for = For { $name }
 azworkspace-half-waits = Waits for { $name }
 azworkspace-half-unused = Not used yet

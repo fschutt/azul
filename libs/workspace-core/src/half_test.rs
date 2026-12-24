@@ -110,7 +110,31 @@ fn a_mail_server_waits_for_a_domain_only_while_there_is_none() {
     assert_eq!(ws.stand(&server), Some(Stand::Needs(Need::Domain)));
     add(&mut ws, Added::Domain);
     assert_eq!(ws.stand(&server), Some(Stand::Asks(Press::SetUpMail(ws.servers[0].id.clone()))));
-    assert_eq!(ws.stand(&Thing::Domain(AT.to_string())), Some(Stand::Behind(server)));
+    assert_eq!(ws.stand(&Thing::Domain(AT.to_string())), Some(Stand::Unused), "nobody wants an address there yet");
+}
+
+/// Records for mail come to a domain with its first address, or when a person says so: a domain that is there for a website gets none.
+#[test]
+fn a_domain_without_addresses_gets_no_mail_records() {
+    let limits = Limits::default();
+    let mut ws = Workspace::default();
+    add(&mut ws, Added::Server);
+    add(&mut ws, Added::Domain);
+    assert!(ws.domains[0].mail_server.is_none() && ws.domains[0].records.is_empty());
+    let server = ws.servers[0].id.clone();
+    (ws.servers[0].key, ws.servers[0].host_key) = (Some(key()), Some("SHA256:x".to_string()));
+    assert_eq!(ws.domain_to_set_up(&server).map(|domain| domain.name.as_str()), Some(AT));
+    // of two domains without an address a person says which one the server is for
+    ws.add_domain("example.net", &limits).unwrap();
+    assert!(!ws.settle(&limits));
+    assert_eq!(ws.stand(&Thing::Server(server.clone())), Some(Stand::Needs(Need::WhichDomain)));
+    ws.plan_mail_records("example.net", &server).unwrap();
+    assert_eq!(ws.stand(&Thing::Server(server.clone())), Some(Stand::Asks(Press::SetUpMail(server.clone()))));
+    assert_eq!(ws.stand(&Thing::Domain("example.net".to_string())), Some(Stand::Behind(Thing::Server(server.clone()))));
+    // the first address brings the records to its domain
+    ws.add_person_with_mail("Anna", "anna", AT, Role::Owner, &limits).unwrap();
+    assert!(ws.settle(&limits));
+    assert_eq!(ws.domains[0].mail_server, Some(server));
 }
 
 #[test]

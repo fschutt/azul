@@ -15,8 +15,12 @@
 //! three links. Only the last link of a chain is an open point ([`Workspace::open_points`]): what waits behind it is named beside it.
 //!
 //! **What goes on by itself.** [`Workspace::settle`] does what follows without a choice, and only in the workspace: the one domain goes to the
-//! addresses that have none, the mail server to the domains that have none. What costs money, changes a live service or sends something to
-//! somebody is a [`Press`]: it waits for a person.
+//! addresses that have none, the mail server to the domains that have an address and no server. What costs money, changes a live service or sends
+//! something to somebody is a [`Press`]: it waits for a person.
+//!
+//! **Mail only where it is wanted.** A domain gets the records of a mail server when it has an address, or when a person says so
+//! ([`Workspace::plan_mail_records`]), whatever was added first. One that only a website uses needs nothing else, and one that nobody uses is
+//! [`Stand::Unused`].
 
 use crate::{
     admin_model::{Domain, Id, MailDomain, Mailbox, Person, PersonMail, Server, ServerRole, StepStatus, Workspace},
@@ -256,9 +260,28 @@ impl Workspace {
         self.servers.iter().find(|server| server.roles.contains(&ServerRole::Mail))
     }
 
-    /// The server that has the mail of `domain`: the one it names, else the first one there is.
+    /// Whether there is an address at `domain`, with a mailbox or before it.
+    fn has_addresses_at(&self, domain: &str) -> bool {
+        self.people.iter().filter_map(|person| person.mail.as_ref()).any(|mail| mail.is_at(domain))
+    }
+
+    /// The server that has the mail of `domain`: the one it names, else the first one there is when somebody has an address there.
     fn mail_server_for(&self, domain: &Domain) -> Option<&Server> {
-        domain.mail_server.as_deref().and_then(|id| self.server(id)).or_else(|| self.first_mail_server())
+        let named = domain.mail_server.as_deref().and_then(|id| self.server(id));
+        named.or_else(|| self.first_mail_server().filter(|_| self.has_addresses_at(&domain.name)))
+    }
+
+    /// The domain that the mail server `server` is set up for: the one of the first setup, else one whose mail it has, else the only one there is.
+    /// `None`: there is none, or a person has to say which one.
+    #[must_use]
+    pub fn domain_to_set_up(&self, server: &str) -> Option<&Domain> {
+        let setup = &self.onboarding;
+        let of_the_setup = if setup.server.as_deref() == Some(server) { self.domain(&setup.domain) } else { None };
+        let has_its_mail = |domain: &&Domain| self.mail_server_for(domain).is_some_and(|one| one.id == server);
+        of_the_setup.or_else(|| self.domains.iter().find(has_its_mail)).or(match self.domains.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        })
     }
 
     fn address_stands(&self, person: &Person, mail: &PersonMail) -> Stand {
@@ -284,7 +307,7 @@ impl Workspace {
     }
 
     fn domain_stands(&self, domain: &Domain) -> Stand {
-        let has_addresses = self.people.iter().filter_map(|person| person.mail.as_ref()).any(|mail| mail.is_at(&domain.name));
+        let has_addresses = self.has_addresses_at(&domain.name);
         let Some(server) = self.mail_server_for(domain) else {
             let has_website = self.pages.list.iter().any(|page| self.page_zone(&page.address).as_deref() == Some(domain.name.as_str()));
             return match (has_addresses, has_website) {
@@ -337,6 +360,8 @@ impl Workspace {
         } else if self.domains.is_empty() {
             // the program is set up for a domain: the name of the server and its certificate are of it
             Stand::Needs(Need::Domain)
+        } else if self.domain_to_set_up(&server.id).is_none() {
+            Stand::Needs(Need::WhichDomain)
         } else if steps().any(|status| matches!(status, StepStatus::Running)) {
             Stand::Settling
         } else if steps().any(|status| matches!(status, StepStatus::Failed(_))) {
@@ -389,7 +414,8 @@ impl Workspace {
             }
         }
         if let Some(server) = self.first_mail_server().map(|server| server.id.clone()) {
-            let without: Vec<String> = self.domains.iter().filter(|domain| domain.mail_server.as_deref().and_then(|id| self.server(id)).is_none()).map(|domain| domain.name.clone()).collect();
+            let is_without = |domain: &&Domain| domain.mail_server.as_deref().and_then(|id| self.server(id)).is_none() && self.has_addresses_at(&domain.name);
+            let without: Vec<String> = self.domains.iter().filter(is_without).map(|domain| domain.name.clone()).collect();
             for domain in without {
                 changed |= self.plan_mail_records(&domain, &server).is_ok();
             }
