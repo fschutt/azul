@@ -75,6 +75,7 @@ mod ws_deploy;
 mod ws_deploy_ui;
 mod ws_dns;
 mod ws_domains;
+mod ws_door;
 mod ws_drive;
 mod ws_drive_key;
 mod ws_drive_ui;
@@ -243,6 +244,7 @@ mod ws_vm_sheets;
 use std::path::PathBuf;
 
 use azul::{
+    css::{ApplicationEventFilter, LogicalSize},
     dom::VirtualKeyCode,
     file::FilePath,
     prelude::*,
@@ -647,6 +649,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             guard.ws.login_art_tried = false;
             guard.ws.login_art = None;
         }
+        let motion = ws_door::motion(guard.ws.door.run, &info.get_accessibility_preferences());
+        let shown = shows(&guard);
+        let size = || LogicalSize { width: info.get_window_width(), height: info.get_window_height() };
+        guard.ws.door.follow(shown, motion, size, std::time::Instant::now());
     }
     let Some(guard) = data.downcast_ref::<Manager>() else {
         return Dom::create_body();
@@ -657,6 +663,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // here too: a sign-in that was on its way when the screen was locked ends when it is unlocked
         // and the answer to a question of the system that was open then: without it the next question would wait for this one for ever
         let root = ws_frame::login_window(m, &app, &info)
+            .with_callback(EventFilter::Application(ApplicationEventFilter::SessionChange), app.clone(), ws_door::on_session)
             .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
             .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
         return azul_appkit::suspend::after(root, away, app, on_away);
@@ -796,6 +803,7 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         info.callback_info.close_window();
         return TimerCallbackReturn::terminate_unchanged();
     }
+    let page = m.ws.door.tick(std::time::Instant::now());
     if !m.polling {
         m.polling = true;
         let fetching = m.fetching();
@@ -816,7 +824,7 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         Update::DoNothing => false,
         Update::RefreshDom | Update::RefreshDomAllWindows => true,
     };
-    if checks || opened {
+    if checks || opened || page == ws_door::Page::IsOld {
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     after
@@ -1117,6 +1125,7 @@ pub fn start() {
         ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
+    ws.door.run = ws_door::run_now(args.shot.is_some());
     let package_manager = model::detect_package_manager(
         &std::env::var("PATH").unwrap_or_default(),
         places.os,

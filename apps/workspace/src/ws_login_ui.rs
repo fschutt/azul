@@ -25,6 +25,7 @@ use azul::{
     str::String as AzString,
 };
 use azul_appkit::{
+    insets::Insets,
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -34,6 +35,7 @@ use crate::{
     ws::Ws,
     ws_accounts::{self, Waits},
     ws_actions::Act,
+    ws_door::Side,
     ws_host_login,
     ws_login::{self, Doing, LoginAct, Open, Refusal, Step},
     ws_login_art::{self, Miniature},
@@ -51,8 +53,22 @@ fn s(text: &str) -> AzString {
     AzString::from(text)
 }
 
-/// The whole screen: the picture on the right half of a desktop and at the top of a phone, the form on the other side.
-pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
+/// What the page has to know of the window.
+#[derive(Default)]
+pub(crate) struct Room {
+    /// What it keeps clear of: the bars of a phone and the keyboard.
+    pub(crate) insets: Insets,
+    /// Where the window begins, seen from the page.
+    pub(crate) origin: (f32, f32),
+    /// The size of the buttons of the window, where they lie over the picture (not on a Mac).
+    pub(crate) corner: Option<(f32, f32)>,
+    /// The line about work that is not on the disk.
+    pub(crate) line: Option<Dom>,
+}
+
+/// The whole screen: the picture on the right half of a desktop and at the top of a phone, the form on the other side. Each of the two
+/// covers its side up to the edge of the window: they are the halves of the door (`ws_door`).
+pub(crate) fn screen(ws: &Ws, app: &RefAny, room: Room) -> Dom {
     let form = || match (ws.is_unowned(), ws.is_stranger()) {
         (true, _) => unowned(ws, app),
         (false, true) => match crate::ws_team_ui::outside(ws, app) {
@@ -65,26 +81,54 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
         (false, false) => form(ws, app),
     };
     let picture = ws.login_art.as_ref().map(|image| picture(image, ws_login_art::of(ws.login.month)));
-    let body = if ws.phone {
+    let Room { insets, origin, corner, line } = room;
+    let (top, bottom) = (insets.top, insets.bottom_clear() + insets.lift());
+    let door = &ws.door;
+    let half = |side: Side, id: Option<&str>, css: &str, children: Vec<Dom>| {
+        let half = pieces::column(&format!("position: relative; box-sizing: border-box; {FORM_GROUND} {css} {}", door.css(side)), children).with_key(door.key(side));
+        match id {
+            Some(id) => half.with_id(s(id)),
+            None => half,
+        }
+    };
+    let (direction, halves) = if ws.phone {
         let mut rows = vec![name(22)];
         rows.extend(form());
+        rows.extend(line);
         // without a picture the form stands at the foot all the same, where the thumb is
-        let band = pieces::column("flex-grow: 1; min-height: 0px; overflow: hidden;", picture.into_iter().collect()).with_id("workspace-login-band");
-        let form = pieces::column(&format!("flex-shrink: 0; padding: 24px 24px 32px 24px; gap: 12px; {FORM_GROUND}"), rows).with_id("workspace-login-form");
-        pieces::column("flex-grow: 1; min-height: 0px;", vec![band, form])
+        let band = format!("flex-grow: 1; min-height: 0px; overflow: hidden; padding: {top}px {}px 0px {}px;", insets.right, insets.left);
+        let foot = format!("flex-shrink: 0; padding: 24px {}px {}px {}px; gap: 12px;", 24.0 + insets.right, 32.0 + bottom, 24.0 + insets.left);
+        ("column", vec![half(Side::Top, Some("workspace-login-band"), &band, picture.into_iter().collect()), half(Side::Foot, Some("workspace-login-form"), &foot, rows)])
     } else {
         let mut rows = vec![name(28)];
         rows.extend(form());
-        let mut sides = vec![pieces::column(
-            &format!("box-sizing: border-box; width: 50%; min-width: 368px; flex-grow: 1; flex-shrink: 0; justify-content: center; align-items: center; padding: 48px 24px; {FORM_GROUND}"),
-            vec![pieces::column("width: 100%; max-width: 320px; gap: 12px;", rows).with_id("workspace-login-form")],
-        )];
+        rows.extend(line);
+        let right = if picture.is_some() { 0.0 } else { insets.right };
+        let css = format!(
+            "width: 50%; min-width: 368px; flex-grow: 1; flex-shrink: 0; justify-content: center; align-items: center; padding: {}px {}px {}px {}px;",
+            48.0 + top,
+            24.0 + right,
+            48.0 + bottom,
+            24.0 + insets.left
+        );
+        let mut sides = vec![half(Side::Left, None, &css, vec![pieces::column("width: 100%; max-width: 320px; gap: 12px;", rows).with_id("workspace-login-form")])];
         if let Some(picture) = picture {
-            sides.push(pieces::column("width: 50%; min-width: 0px; overflow: hidden;", vec![picture]).with_id("workspace-login-panel"));
+            let css = format!("width: 50%; min-width: 0px; overflow: hidden; padding: {top}px {}px {bottom}px 0px;", insets.right);
+            let shown = [Some(picture), corner.map(under_buttons)].into_iter().flatten().collect();
+            sides.push(half(Side::Right, Some("workspace-login-panel"), &css, shown));
         }
-        pieces::flex_row("align-items: stretch; flex-grow: 1; min-height: 0px;", sides)
+        ("row", sides)
     };
-    pieces::column("width: 100%; height: 100%; min-height: 0px;", vec![body]).with_id(s(ID))
+    let stage = Dom::create_div()
+        .with_css(format!("position: relative; display: flex; flex-direction: {direction}; align-items: stretch; width: 100%; height: 100%; min-height: 0px;"))
+        .with_children(DomVec::from_vec(door.still(origin).into_iter().chain(halves).collect()))
+        .with_id(s(ID));
+    door.staged(stage)
+}
+
+/// The ground of the window under its buttons, which lie over the picture where they are at the right.
+fn under_buttons((width, height): (f32, f32)) -> Dom {
+    Dom::create_div().with_css(format!("position: absolute; top: 0px; right: 0px; width: {width}px; height: {height}px; {FORM_GROUND} border-bottom-left-radius: 6px;"))
 }
 
 /// The one question about a workspace of an earlier version: is it the one of whoever is signed in? An owner says which one he is.

@@ -40,6 +40,9 @@ fn a_page_of_its_own_rises_with_the_keyboard_whoever_keeps_clear_of_the_bars() {
     assert_eq!(page_insets(&up, false).lift(), 302.0, "the root of the window ends above the bottom bar already");
     assert_eq!(page_insets(&up, false).top, 0.0);
     assert!(page_insets(&Insets::default(), false).is_none());
+    assert_eq!(origin(&up, true), (0.0, 0.0), "the page begins where the window does");
+    assert_eq!(origin(&up, false), (0.0, -24.0), "the bar at the top is above the page");
+    assert_eq!(origin(&Insets::default(), false), (0.0, 0.0));
 }
 
 #[test]
