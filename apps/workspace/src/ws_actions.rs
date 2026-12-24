@@ -1706,7 +1706,9 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             // Where the dialog holds the program until it is answered, no step of the timer came in that time. That is no sleep.
             m.ws.watch = crate::ws_suspend::Watch::default();
             // But nobody sat before one that stood there for so long, and whoever closed it shows who he is.
-            if opened.elapsed().is_ok_and(|stood| stood > crate::ws_person::PATIENCE) && m.ws.person_left(Why::Away) {
+            // A clock that was set back does not say how long.
+            let is_short = opened.elapsed().is_ok_and(|stood| stood <= crate::ws_person::PATIENCE);
+            if !is_short && m.ws.person_left(Why::Away) {
                 let (untold, limits) = (crate::ws_team::save_untold(&mut m.ws), m.ws.limits.clone());
                 drop(m);
                 if let Some(job) = untold {

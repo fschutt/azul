@@ -108,12 +108,15 @@ pub(crate) fn enrolled_fingers() -> Option<Vec<String>> {
     }
 }
 
+/// The errors that say that this computer has no reader, or no `fprintd`: not installed, or switched off by its administrator.
+static NO_READER: [&str; 5] = ["NoSuchDevice", "ServiceUnknown", "NameHasNoOwner", "UnitMasked", "NoSuchUnit"];
+
 /// What an error of `fprintd` means for a question: no reader, no finger, or nothing of that kind.
 fn no_question(error: &zbus::Error) -> BiometricResult {
     let text = error.to_string();
     if text.contains("NoEnrolledPrints") {
         BiometricResult::NotEnrolled
-    } else if ["NoSuchDevice", "ServiceUnknown", "NameHasNoOwner"].iter().any(|name| text.contains(name)) {
+    } else if NO_READER.iter().any(|name| text.contains(name)) {
         BiometricResult::Unavailable
     } else {
         BiometricResult::Error
@@ -211,8 +214,9 @@ fn run_verify(conn: &zbus::blocking::Connection) -> Result<BiometricResult, zbus
         Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
     });
 
-    // VerifyStatus(result: s, done: b) — wait for the terminal (done) status. None came: nobody answered.
-    let mut outcome = BiometricResult::Cancelled;
+    // VerifyStatus(result: s, done: b) — wait for the terminal (done) status. None came: the reader may be broken, or behind a
+    // closed lid, so nobody said no.
+    let mut outcome = BiometricResult::Error;
     for msg in signals {
         let (res, done): (String, bool) = match msg.body().deserialize() {
             Ok(v) => v,

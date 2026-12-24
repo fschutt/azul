@@ -701,7 +701,12 @@ impl From<Polkit> for Authorization {
 
 /// Asks the person at the computer to prove that he is its user, with the dialog of the desktop. Blocking.
 pub(crate) fn ask_for_the_user() -> Polkit {
-    polkit_check(true)
+    // A policy that says no to this session (a remote one) does so without a dialog, and that answer looks like the one of a
+    // dialog that was closed. So it is looked for first.
+    match polkit_check(false) {
+        Polkit::Granted | Polkit::Dismissed | Polkit::NoAgent => polkit_check(true),
+        answer @ (Polkit::Refused | Polkit::Unregistered | Polkit::NoService | Polkit::Broken) => answer,
+    }
 }
 
 /// Query `org.freedesktop.PolicyKit1.Authority.CheckAuthorization` for [`POLKIT_ACTION`].

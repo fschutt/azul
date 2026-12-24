@@ -59,6 +59,8 @@ pub(crate) enum AtDialog {
     Leaves,
     /// Nobody can be asked: a computer without a password.
     CannotBeAsked,
+    /// The question does not work: a broken reader.
+    IsBroken,
 }
 
 /// Somebody sits at the computer and answers each dialog as `does` says, as long as the window is there.
@@ -73,6 +75,7 @@ fn sits_there(mut does: impl FnMut() -> AtDialog + Send + 'static) -> Arc<System
                     AtDialog::Closes => system.answered(BiometricResult::Cancelled),
                     AtDialog::IsAnother => system.answered(BiometricResult::Failed),
                     AtDialog::CannotBeAsked => system.answered(BiometricResult::Unavailable),
+                    AtDialog::IsBroken => system.answered(BiometricResult::Error),
                     AtDialog::Leaves => {}
                 }
             }
@@ -167,7 +170,7 @@ impl Mac {
             let mut state = mac.state();
             match state.at_dialog {
                 AtDialog::Leaves => {}
-                AtDialog::ShowsHimself | AtDialog::Closes | AtDialog::IsAnother | AtDialog::CannotBeAsked => state.dialogs += 1,
+                AtDialog::ShowsHimself | AtDialog::Closes | AtDialog::IsAnother | AtDialog::CannotBeAsked | AtDialog::IsBroken => state.dialogs += 1,
             }
             state.at_dialog
         })

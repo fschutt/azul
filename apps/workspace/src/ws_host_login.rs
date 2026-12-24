@@ -202,7 +202,7 @@ fn has_code_here(ws: &Ws) -> bool {
 
 /// Why the window cannot go to another account now. With this workspace would go what is not on the disk yet, and what work that runs has to
 /// say: the page of a new site, a password that is shown once.
-fn stays_for(ws: &Ws) -> Option<Words> {
+pub(crate) fn stays_for(ws: &Ws) -> Option<Words> {
     let is_kept = match ws.access_ui.last_save {
         LastSave::Kept => true,
         LastSave::Failed { .. } => false,
