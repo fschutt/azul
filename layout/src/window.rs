@@ -20316,8 +20316,8 @@ impl LayoutWindow {
     /// through the blocks of its editing host: at the edge of the caret's
     /// block - Right at its end, Left at its start, Down on its last line, Up
     /// on its first - into the neighbouring block of the host
-    /// ([`Self::step_document_focus`] over [`Self::selection_extent`], the
-    /// blocks a Shift+arrow extends over); Ctrl+Home / End to the host's
+    /// ([`Self::step_document_focus`] over [`Self::caret_blocks`], past what
+    /// cannot be edited); Ctrl+Home / End to the host's
     /// first / last block. Up / Down keep a goal column inside the block as
     /// well as across: a run of them aims at the x the first one started at
     /// ([`TextEditManager::vertical_goal`]).
@@ -20366,7 +20366,7 @@ impl LayoutWindow {
         } else {
             (None, None)
         };
-        let blocks = self.text_blocks(block.dom(), self.selection_extent(block));
+        let blocks = self.caret_blocks(block);
         let mut focus = (block, caret);
         for _ in 0..op.repeat.max(1) {
             match self.step_document_focus(focus, op, &blocks, column) {

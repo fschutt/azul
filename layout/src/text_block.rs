@@ -656,6 +656,22 @@ impl LayoutWindow {
         }
     }
 
+    /// The blocks a caret in `from` goes through with the arrow keys: those of
+    /// [`Self::selection_extent`], and from text that can be edited only into
+    /// text that can be. A `contenteditable="false"` island in the host (a
+    /// picture with its caption, a label) is gone past: a caret in it would
+    /// take no letter.
+    #[must_use]
+    pub fn caret_blocks(&self, from: TextBlock) -> Vec<TextBlock> {
+        let editable =
+            |b: TextBlock| self.is_node_contenteditable_inherited_internal(b.dom(), b.container());
+        let mut blocks = self.text_blocks(from.dom(), self.selection_extent(from));
+        if editable(from) {
+            blocks.retain(|block| editable(*block));
+        }
+        blocks
+    }
+
     /// The first and the last text block Ctrl+A covers for a focus on `node`:
     /// the selectable blocks of its editing host (a focus outside any host is
     /// its own root), from the document walk - anonymous blocks included.
