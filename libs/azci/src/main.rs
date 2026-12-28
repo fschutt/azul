@@ -3,6 +3,12 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // first of all, before there is a thread or another process: on Windows a program under another account could look into this one
+    #[cfg(windows)]
+    if let Err(why) = azci::own_process_windows::close() {
+        // no program of another machine starts then: the walls close the process once more, and refuse
+        eprintln!("AzCI: {why}");
+    }
     // started as the Wasmer inside this program (`azci-wasmer`): the first thing, before the store is opened
     if azci::engine_embedded::is_engine_call(std::env::args_os().next().as_deref()) {
         return azci::engine_embedded::serve();

@@ -63,3 +63,13 @@ fn a_pong_says_for_the_one_that_asks_whether_its_programs_run() {
     assert_eq!(Kind::named(of("aa")["os"].as_str().unwrap(), of("aa")["arch"].as_str().unwrap()), Kind::here());
     assert_eq!(No::from_json(&pong_part(None, "aa")["refuses"]), No::Off);
 }
+
+#[test]
+fn a_crash_on_windows_is_said_in_words_and_an_exit_code_is_not() {
+    assert_eq!(crash(0xC000_0005_u32.cast_signed()).as_deref(), Some("Windows ended the program: it used memory that is not its own (0xC0000005)"));
+    assert!(crash(0xC000_0135_u32.cast_signed()).is_some_and(|said| said.contains("--with")));
+    assert!(crash(0xC123_4567_u32.cast_signed()).is_some_and(|said| said.contains("0xC1234567")));
+    for code in [0, 1, 7, 124, 255, i32::MAX] {
+        assert_eq!(crash(code), None);
+    }
+}

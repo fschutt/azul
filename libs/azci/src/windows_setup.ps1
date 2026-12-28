@@ -5,7 +5,8 @@
 #   2. the folder %ProgramData%\Azlin with the program and the folders of the service, open to administrators, SYSTEM and `azci` only (the program: readable)
 #   3. the variables AZCI_HOME, AZCI_NODE_HOME, AZ_KEYRING and AZCI_SERVICE of the machine, so that azci typed by an administrator speaks of this service
 #      and makes no second one
-#   4. two rules of the firewall: UDP on the port of azci in, from the local network and the addresses in -From; nothing out for `azci-job`
+#   4. two rules of the firewall: UDP on the port of azci in, from the local network and the addresses in -From; nothing out for `azci-job`.
+#      And four filters below the firewall, which close this machine itself to `azci-job` too
 #   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash. What it says is in azci\service.log
 # -Later leaves the task standing still, for a machine that joins first; -Start then starts it and waits until it listens.
 # The passwords are made here, and nobody sees them: that of `azci` goes to the task, that of `azci-job` into a file for the service.
@@ -45,6 +46,8 @@ function Remove-AzciRules { Get-NetFirewallRule -DisplayName $RuleIn, $RuleOut -
 if ($Undo) {
   Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
   Remove-AzciRules
+  & $Exe __exe-network as-before
+  if ($LASTEXITCODE -ne 0) { exit 7 }
   foreach ($name in $Variables.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Machine') }
   foreach ($name in @($Service, $Runner)) { if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { Remove-LocalUser -Name $name } }
   Write-Host "AzCI: the service, its accounts and its rules are gone. $Root stays: it holds the keys and the jobs."
@@ -161,6 +164,9 @@ Write-Host "AzCI: the firewall, UDP port $Port"
 Remove-AzciRules
 New-NetFirewallRule -DisplayName $RuleIn -Direction Inbound -Action Allow -Protocol UDP -LocalPort $Port -Program $program -RemoteAddress (@('LocalSubnet') + $From) | Out-Null
 New-NetFirewallRule -DisplayName $RuleOut -Direction Outbound -Action Block -LocalUser "D:(A;;CC;;;$runnerSid)" | Out-Null
+# the firewall does not look at connections of the machine to itself: this does
+& $program __exe-network off $runnerSid
+if ($LASTEXITCODE -ne 0) { exit 7 }
 
 Write-Host "AzCI: the service $Task, which starts with the machine"
 $sets = ($Variables.Keys | ForEach-Object { 'set "{0}={1}"' -f $_, $Variables[$_] }) -join '&& '
