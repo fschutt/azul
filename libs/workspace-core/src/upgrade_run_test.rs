@@ -19,7 +19,8 @@ struct File {
     stage: String,
     from: String,
     to: String,
-    held: String,
+    testers: String,
+    opened: bool,
     backup: Option<String>,
     rollback: bool,
     baseline: String,
@@ -36,7 +37,6 @@ struct State {
     marker: Option<File>,
     /// `(link, data format, mails)` of the backup.
     backup: Option<(String, String, u32)>,
-    port25_open: bool,
     kept: Vec<String>,
     log: Vec<String>,
     scripts: Vec<String>,
@@ -59,7 +59,10 @@ struct State {
     place: String,
     /// The old release has lost the second DKIM key (somebody changed it).
     old_lost_key: bool,
-    no_firewall: bool,
+    /// This system cannot keep others out.
+    cannot_hold: bool,
+    /// The rule holds nobody out of the new release.
+    leaks: bool,
     /// The old release does not answer the questions for its domains and keys.
     old_says_nothing: bool,
     /// How full the disk is, in percent (0: 20).
@@ -102,6 +105,7 @@ fn tag_of(script: &str) -> &str {
         return match name {
             "begin" => "mail-begin",
             "end" => "mail-end",
+            "outside" => "mail-outside",
             _ => "mail-ask",
         };
     }
@@ -129,11 +133,14 @@ impl State {
     fn marker_lines(&self) -> String {
         let Some(file) = &self.marker else { return String::new() };
         let mut text = format!(
-            "M_AZ-UPGRADE=in-progress\nM_FROM={}\nM_TO={}\nM_STAGE={}\nM_HELD={}\nM_STARTED=1700000000\nM_BASELINE={}\n",
-            file.from, file.to, file.stage, file.held, file.baseline
+            "M_AZ-UPGRADE=in-progress\nM_FROM={}\nM_TO={}\nM_STAGE={}\nM_STARTED=1700000000\nM_TESTERS={}\nM_BASELINE={}\n",
+            file.from, file.to, file.stage, file.testers, file.baseline
         );
         if let Some(backup) = &file.backup {
             text.push_str(&format!("M_BACKUP={backup}\n"));
+        }
+        if file.opened {
+            text.push_str("M_OPENED=1700000100\n");
         }
         if file.rollback {
             text.push_str("M_ROLLBACK=1\n");
@@ -197,10 +204,11 @@ impl State {
         match tag {
             "show" => ok(&format!("{}AZ-STATE=unchanged\n", self.marker_lines())),
             "preflight" => ok(&format!(
-                "ARCH=x86_64\nCURRENT={}\nDATA_KB=1000\nCONF_KB=20\nBIN_KB=200000\nFREE_BACKUP_KB={}\nFREE_OPT_KB={}\nSAME_FS=1\nFIREWALL=ufw\nSERVICE={}\nNEWER={}\nPLACE={}\n{}AZ-STATE=unchanged\n",
+                "ARCH=x86_64\nCURRENT={}\nDATA_KB=1000\nCONF_KB=20\nBIN_KB=200000\nFREE_BACKUP_KB={}\nFREE_OPT_KB={}\nSAME_FS=1\nHOLD={}\nSERVICE={}\nNEWER={}\nPLACE={}\n{}AZ-STATE=unchanged\n",
                 self.link,
                 self.free_kb,
                 self.free_kb,
+                if self.cannot_hold { "fails" } else { "works" },
                 if self.running { "active" } else { "inactive" },
                 u8::from(self.newer),
                 self.place,
@@ -215,12 +223,12 @@ impl State {
                     stage: "held".to_string(),
                     from: pieces.get(3).unwrap_or(&"").to_string(),
                     to: pieces.get(5).unwrap_or(&"").to_string(),
-                    held: if self.no_firewall { "none" } else { "ufw" }.to_string(),
+                    testers: pieces.get(7).unwrap_or(&"").to_string(),
+                    opened: false,
                     backup: None,
                     rollback: false,
-                    baseline: pieces.get(7).unwrap_or(&"").to_string(),
+                    baseline: pieces.get(9).unwrap_or(&"").to_string(),
                 });
-                self.port25_open = false;
                 ok("AZ-STATE=changed\n")
             }
             "stop" => {
@@ -256,7 +264,9 @@ impl State {
                 ok("AZ-STATE=changed\n")
             }
             "start" => {
-                self.set_stage("started");
+                if self.marker.as_ref().is_some_and(|file| file.stage != "opened") {
+                    self.set_stage("started");
+                }
                 if self.new_fails && self.link == NEW {
                     self.running = false;
                 } else {
@@ -269,6 +279,9 @@ impl State {
             "rollback" => {
                 if self.rollback_fails {
                     return failed(33, "AZ-ERROR=backup-count\n");
+                }
+                if script.contains("[ app = app ]") && self.marker.as_ref().is_some_and(|file| file.stage == "opened") {
+                    return failed(37, "AZ-ERROR=meanwhile\n");
                 }
                 if let Some(file) = &mut self.marker {
                     file.rollback = true;
@@ -289,15 +302,29 @@ impl State {
                 text.push_str("AZ-STATE=changed\n");
                 ok(&text)
             }
+            "closed" => {
+                if !self.held || self.leaks {
+                    if let Some(file) = &mut self.marker {
+                        (file.stage, file.opened) = ("opened".to_string(), true);
+                    }
+                    return failed(40, "AZ-ERROR=not-closed:203.0.113.7:465\n");
+                }
+                ok("AZ-STATE=unchanged\n")
+            }
             "open" => {
-                self.port25_open = true;
                 self.held = false;
+                if let Some(file) = &mut self.marker {
+                    (file.stage, file.opened) = ("opened".to_string(), true);
+                }
+                ok("OPENED_AT=1700000100\nAZ-STATE=changed\n")
+            }
+            "close" => {
                 self.marker = None;
                 ok("AZ-STATE=changed\n")
             }
             "health" => ok(&self.health_text()),
             "domains" => ok("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n"),
-            "mail-begin" | "mail-end" | "mail-ask" => {
+            "mail-begin" | "mail-end" | "mail-ask" | "mail-outside" => {
                 if !self.running {
                     return failed(7, "no server\n");
                 }
@@ -370,7 +397,6 @@ impl Server {
                 running: true,
                 data_format: OLD.to_string(),
                 mails: 42,
-                port25_open: true,
                 free_kb: 50_000_000,
                 ..State::default()
             }),
@@ -465,7 +491,7 @@ fn a_good_upgrade_goes_through_every_step_in_order_and_opens_port_25_again() {
         [UpStep::Preflight, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::Open]
     );
     assert!(events.iter().all(|(_, e)| !matches!(e, Event::Failed(_))));
-    assert_eq!(server.read(|s| (s.link.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails)), (NEW.to_string(), true, true, true, 42));
+    assert_eq!(server.read(|s| (s.link.clone(), s.running, !s.held, s.marker.is_none(), s.mails)), (NEW.to_string(), true, true, true, 42));
     assert_eq!(finish.lines().len(), 2);
     assert!(finish.server_runs());
 }
@@ -486,10 +512,10 @@ fn the_look_before_an_upgrade_changes_nothing() {
     let server = Server::healthy();
     let (target, reach, limits) = (target(), answers(), Limits::default());
     let pre = Upgrade::new(&server, &target, &reach, &limits).preflight().unwrap();
-    assert_eq!((pre.current.as_str(), pre.arch.as_str(), pre.firewall.as_str(), pre.same_fs), (OLD, "x86_64", "ufw", true));
+    assert_eq!((pre.current.as_str(), pre.arch.as_str(), pre.hold, pre.same_fs), (OLD, "x86_64", Hold::Works, true));
     assert!(pre.marker.is_none());
     assert_eq!(server.read(|s| s.log.clone()), ["preflight"]);
-    assert_eq!(server.read(|s| (s.running, s.port25_open, s.link.clone())), (true, true, OLD.to_string()));
+    assert_eq!(server.read(|s| (s.running, !s.held, s.link.clone())), (true, true, OLD.to_string()));
 }
 
 #[test]
@@ -541,7 +567,7 @@ fn a_failure_before_the_new_server_started_rolls_back_without_touching_the_data(
     assert_eq!(why.key, "azworkspace-install-checksum");
     assert_eq!((back_at.as_str(), kept.as_str()), ("stalwart 1.2.0", ""));
     assert!(server.read(|s| s.kept.is_empty()));
-    assert_eq!(server.read(|s| (s.link.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails)), (OLD.to_string(), true, true, true, 42));
+    assert_eq!(server.read(|s| (s.link.clone(), s.running, !s.held, s.marker.is_none(), s.mails)), (OLD.to_string(), true, true, true, 42));
     assert!(server.read(|s| s.scripts.iter().any(|t| t.contains("RESTORE=0"))));
     assert_eq!(started_steps(&events).last(), Some(&UpStep::Rollback));
 }
@@ -553,7 +579,7 @@ fn a_copy_that_is_not_complete_stops_the_upgrade_and_rolls_back() {
     let Finish::RolledBack { why, .. } = &finish else { panic!("{finish:?}") };
     assert_eq!(why.key, "azworkspace-upgrade-backup-count");
     assert_eq!(server.count("download"), 0);
-    assert_eq!(server.read(|s| (s.link.clone(), s.running, s.port25_open)), (OLD.to_string(), true, true));
+    assert_eq!(server.read(|s| (s.link.clone(), s.running, !s.held)), (OLD.to_string(), true, true));
 }
 
 #[test]
@@ -565,7 +591,7 @@ fn a_server_that_does_not_stay_up_gets_its_old_data_back_and_the_failed_data_is_
     assert_eq!(why.key, "azworkspace-upgrade-differs-service");
     assert_eq!(back_at, "stalwart 1.2.0");
     assert!(kept.contains("failed-v1.4.0-v2.0.1-"), "{kept}");
-    assert_eq!(server.read(|s| (s.link.clone(), s.data_format.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails)), (OLD.to_string(), OLD.to_string(), true, true, true, 42));
+    assert_eq!(server.read(|s| (s.link.clone(), s.data_format.clone(), s.running, !s.held, s.marker.is_none(), s.mails)), (OLD.to_string(), OLD.to_string(), true, true, true, 42));
     assert_eq!(server.read(|s| s.kept.len()), 1);
     assert!(server.read(|s| s.scripts.iter().any(|t| t.lines().any(|l| l == "RESTORE=1"))));
     assert_eq!(finish.lines().len(), 3, "the version, the copy, the data of the failed try");
@@ -623,7 +649,7 @@ fn a_server_that_never_gets_ready_is_asked_a_number_of_times_and_then_rolled_bac
 }
 
 #[test]
-fn a_rollback_that_fails_leaves_the_marker_and_keeps_port_25_closed() {
+fn a_rollback_that_fails_leaves_the_marker_and_says_that_mail_waits() {
     let server = Server::healthy().with(|s| {
         s.new_fails = true;
         s.rollback_fails = true;
@@ -634,16 +660,13 @@ fn a_rollback_that_fails_leaves_the_marker_and_keeps_port_25_closed() {
     assert_eq!(rollback.key, "azworkspace-upgrade-backup-count");
     assert_eq!(backup, "/var/backups/azlin/v1.2.0-v2.0.1");
     assert!(!finish.server_runs());
-    assert!(!server.read(|s| s.port25_open));
+    assert!(!server.read(|s| !s.held));
     let marker = marker_of(&server).unwrap();
     assert_eq!((marker.stage, marker.backup.as_deref()), (Stage::Started, Some("/var/backups/azlin/v1.2.0-v2.0.1")));
     let lines = finish.lines();
     assert_eq!(lines[0].key, "azworkspace-upgrade-rollback-failed");
     assert_eq!(lines[1].get("backup"), Some("/var/backups/azlin/v1.2.0-v2.0.1"));
     assert_eq!(lines[2].key, "azworkspace-upgrade-paused");
-    // a server without a firewall: nothing holds the mail back, and nobody says so
-    let server = Server::healthy().with(|s| (s.new_fails, s.rollback_fails, s.no_firewall) = (true, true, true));
-    assert!(run_upgrade(&server).0.unwrap().lines().iter().all(|w| w.key != "azworkspace-upgrade-paused"));
 }
 
 #[test]
@@ -655,13 +678,13 @@ fn a_lost_connection_leaves_the_marker_and_the_upgrade_goes_on_from_where_it_sto
     assert_eq!((marker.stage, marker.from.as_str(), marker.to.as_str(), marker.backup), (Stage::Stopped, OLD, NEW, None));
     assert_eq!(marker.baseline.version, "stalwart 1.2.0");
     assert_eq!(marker.baseline.domains, ["example.org"]);
-    assert!(!server.read(|s| s.port25_open));
+    assert!(!server.read(|s| !s.held));
     let (result, events) = resume_upgrade(&server);
     assert!(matches!(result.unwrap(), Finish::Upgraded { .. }));
     // the hold and the stop are not done again
     assert_eq!(started_steps(&events), [UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::Open]);
     assert_eq!((server.count("hold"), server.count("stop")), (1, 1));
-    assert_eq!(server.read(|s| (s.link.clone(), s.port25_open, s.marker.is_none(), s.mails)), (NEW.to_string(), true, true, 42));
+    assert_eq!(server.read(|s| (s.link.clone(), !s.held, s.marker.is_none(), s.mails)), (NEW.to_string(), true, true, 42));
 }
 
 #[test]
@@ -693,7 +716,7 @@ fn going_back_before_the_program_was_replaced_leaves_the_data_where_it_is() {
     let finish = go_back(&server).0.unwrap();
     let Finish::RolledBack { why, kept, .. } = &finish else { panic!("{finish:?}") };
     assert_eq!((why.key.as_str(), kept.as_str()), ("azworkspace-upgrade-by-user", ""));
-    assert_eq!(server.read(|s| (s.link.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails, s.kept.len())), (OLD.to_string(), true, true, true, 42, 0));
+    assert_eq!(server.read(|s| (s.link.clone(), s.running, !s.held, s.marker.is_none(), s.mails, s.kept.len())), (OLD.to_string(), true, true, true, 42, 0));
 }
 
 #[test]
@@ -705,7 +728,7 @@ fn going_back_after_the_new_server_started_puts_the_old_data_back() {
     let finish = go_back(&server).0.unwrap();
     let Finish::RolledBack { kept, .. } = &finish else { panic!("{finish:?}") };
     assert!(kept.contains("failed-"), "{kept}");
-    assert_eq!(server.read(|s| (s.link.clone(), s.data_format.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails)), (OLD.to_string(), OLD.to_string(), true, true, true, 42));
+    assert_eq!(server.read(|s| (s.link.clone(), s.data_format.clone(), s.running, !s.held, s.marker.is_none(), s.mails)), (OLD.to_string(), OLD.to_string(), true, true, true, 42));
 }
 
 #[test]
@@ -721,7 +744,7 @@ fn a_rollback_that_was_interrupted_is_finished_and_not_turned_into_a_second_upgr
     let Finish::RolledBack { why, .. } = &finish else { panic!("{finish:?}") };
     assert_eq!(why.key, "azworkspace-upgrade-interrupted");
     assert_eq!(started_steps(&events), [UpStep::Rollback]);
-    assert_eq!(server.read(|s| (s.link.clone(), s.running, s.port25_open, s.marker.is_none())), (OLD.to_string(), true, true, true));
+    assert_eq!(server.read(|s| (s.link.clone(), s.running, !s.held, s.marker.is_none())), (OLD.to_string(), true, true, true));
 }
 
 #[test]
@@ -777,7 +800,7 @@ fn a_way_back_that_was_refused_says_what_to_put_right_and_works_after_that() {
         let finish = run_upgrade(&server).0.unwrap();
         let Finish::RollbackFailed { rollback, touched: false, .. } = &finish else { panic!("{finish:?}") };
         assert_eq!((rollback.key.as_str(), finish.lines()[0].key.as_str()), (key, "azworkspace-upgrade-rollback-refused"));
-        assert!(marker_of(&server).is_some() && !server.read(|s| s.port25_open));
+        assert!(marker_of(&server).is_some() && !server.read(|s| !s.held));
         assert!(matches!(go_back(&server).0.unwrap(), Finish::RolledBack { .. }));
     }
     // the same code of another step is a failure of that step
@@ -792,11 +815,11 @@ fn a_second_computer_that_goes_on_at_the_same_time_takes_nothing_from_the_first(
     run_upgrade(&server).0.unwrap_err();
     let marker = marker_of(&server).unwrap();
     server.with_state(|s| s.running = true);
-    let pre = parse_preflight(&server.run(&target(), "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout, &Limits::default()).unwrap();
+    let pre = parse_preflight(&server.run(&target(), "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout).unwrap();
     assert!(matches!(resume_upgrade(&server).0.unwrap(), Finish::Upgraded { .. }));
     server.with_state(|s| s.log.clear());
     let (target, reach, limits) = (target(), answers(), Limits::default());
-    let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, Some(Stage::Held), false, &pre, Around::default(), &mut |_, _| {});
+    let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, Some(Stage::Held), &pre, Around::default(), &mut |_, _| {});
     assert_eq!(late.unwrap_err().key, "azworkspace-upgrade-meanwhile");
     assert!(server.read(|s| s.running && s.link == NEW), "the server of the first one runs on");
     assert_eq!(server.count("rollback"), 0);
@@ -805,24 +828,24 @@ fn a_second_computer_that_goes_on_at_the_same_time_takes_nothing_from_the_first(
         let server = Server::healthy().with(|s| s.lose_at = Some("download"));
         run_upgrade(&server).0.unwrap_err();
         let marker = marker_of(&server).unwrap();
-        let pre = parse_preflight(&server.run(&target, "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout, &limits).unwrap();
+        let pre = parse_preflight(&server.run(&target, "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout).unwrap();
         server.with_state(|s| s.lose_after = Some("start"));
         resume_upgrade(&server).0.unwrap_err();
         server.with_state(|s| {
             s.set_stage(stage);
             s.mails += 5;
         });
-        let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, Some(Stage::BackedUp), false, &pre, Around::default(), &mut |_, _| {});
+        let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, Some(Stage::BackedUp), &pre, Around::default(), &mut |_, _| {});
         assert_eq!(late.unwrap_err().key, "azworkspace-upgrade-meanwhile", "{stage}");
         assert_eq!((server.count("rollback"), server.read(|s| (s.link.clone(), s.mails))), (0, (NEW.to_string(), 47)), "{stage}: nothing is taken back");
     }
     // two first presses: the second one stops before it writes anything
     let server = Server::healthy();
-    let early = parse_preflight(&server.run(&target, "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout, &limits).unwrap();
+    let early = parse_preflight(&server.run(&target, "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout).unwrap();
     assert!(matches!(run_upgrade(&server).0.unwrap(), Finish::Upgraded { .. }));
-    let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, None, false, &early, Around::default(), &mut |_, _| {});
+    let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, None, &early, Around::default(), &mut |_, _| {});
     assert_eq!(late.unwrap_err().key, "azworkspace-upgrade-meanwhile");
-    assert!(marker_of(&server).is_none() && server.read(|s| s.running && s.port25_open));
+    assert!(marker_of(&server).is_none() && server.read(|s| s.running && !s.held));
 }
 
 #[test]
@@ -844,7 +867,7 @@ fn an_old_server_that_changed_since_is_put_back_and_the_difference_is_told() {
     let finish = go_back(&server).0.unwrap();
     assert!(matches!(finish, Finish::RolledBack { .. }), "it runs, in the right version: {finish:?}");
     assert_eq!(finish.differences().iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["azworkspace-upgrade-differs-key"]);
-    assert_eq!(server.read(|s| (s.port25_open, s.marker.is_none())), (true, true));
+    assert_eq!(server.read(|s| (!s.held, s.marker.is_none())), (true, true));
     // it was in use when the user goes on: what it is like now is the new baseline
     let server = Server::healthy().with(|s| s.lose_at = Some("download"));
     run_upgrade(&server).0.unwrap_err();
@@ -896,34 +919,55 @@ fn a_replace_whose_answer_was_lost_is_not_done_again_and_no_second_copy_is_made(
 }
 
 #[test]
-fn a_new_server_that_was_in_use_is_never_taken_back_by_the_app() {
-    // the answer to the start was lost; people used the new server for a day, and a signing key was changed
-    let server = Server::healthy().with(|s| s.lose_after = Some("start"));
+fn a_start_whose_answer_was_lost_is_judged_like_the_first_one_as_long_as_nobody_got_in() {
+    let server = Server::healthy().with(|s| (s.lose_after, s.people) = (Some("start"), true));
     run_upgrade(&server).0.unwrap_err();
-    server.with_state(|s| {
-        s.mails += 100;
-        s.new_loses_key = true;
-    });
+    server.with_state(|s| s.new_loses_key = true);
     let finish = resume_upgrade(&server).0.unwrap();
-    assert!(matches!(finish, Finish::Upgraded { .. }), "a key that changed since is no reason to go back");
-    assert_eq!(finish.differences().iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["azworkspace-upgrade-differs-key"], "and it is told");
+    assert!(matches!(finish, Finish::RolledBack { since: None, .. }), "{finish:?}");
+    assert_eq!(server.read(|s| (s.mails, s.accepted)), (42, 0));
+}
+
+/// The upgrade is open, and the look from outside got no answer: people use the new version for a day.
+fn in_use(server: Server) -> Server {
+    server.with_state(|s| s.lose_after = Some("open"));
+    run_upgrade(&server).0.unwrap_err();
+    server.with_state(|s| s.mails += 100);
+    server
+}
+
+#[test]
+fn a_new_server_that_people_use_is_never_taken_back_by_the_app() {
+    // it is well: the person says when the way back may go
+    let server = in_use(Server::healthy());
+    let finish = resume_upgrade(&server).0.unwrap();
+    let Finish::Undecided { found: InUse::Well, since: 1_700_000_100, .. } = &finish else { panic!("{finish:?}") };
+    assert!(marker_of(&server).unwrap().is_open());
+    assert!(finish.lines().iter().any(|w| w.key == "azworkspace-upgrade-mail-since" && w.get("time") == Some("2023-11-14 22:15 UTC")), "{:?}", finish.lines());
+    let (target, reach, limits) = (target(), answers(), Limits::default());
+    let kept = Upgrade::new(&server, &target, &reach, &limits).keep(&to_spec(), &mut |_, _| {}).unwrap();
+    assert!(matches!(kept, Finish::Upgraded { .. }) && marker_of(&server).is_none());
     assert_eq!((server.count("rollback"), server.read(|s| s.mails)), (0, 142));
-    // the same, and now it does not run any more: the app puts nothing back and the user decides
-    let server = Server::healthy().with(|s| s.lose_after = Some("start"));
-    run_upgrade(&server).0.unwrap_err();
-    server.with_state(|s| {
-        s.mails += 100;
-        s.new_fails = true;
-    });
+    // it stopped: nothing is put back by itself, and the person goes back
+    let server = in_use(Server::healthy());
+    server.with_state(|s| (s.new_fails, s.running) = (true, false));
     let finish = resume_upgrade(&server).0.unwrap();
-    let Finish::Undecided { why, backup } = &finish else { panic!("{finish:?}") };
+    let Finish::Undecided { found: InUse::Down(why), backup, .. } = &finish else { panic!("{finish:?}") };
     assert_eq!((why.key.as_str(), backup.as_str()), ("azworkspace-upgrade-differs-service", "/var/backups/azlin/v1.2.0-v2.0.1"));
     assert!(!finish.server_runs() && marker_of(&server).is_some());
     assert_eq!((server.count("rollback"), server.read(|s| s.mails)), (0, 142));
-    assert_eq!(finish.lines()[0].key, "azworkspace-upgrade-undecided");
-    // the user goes back: the copy, and the newer mail is kept aside
     let finish = go_back(&server).0.unwrap();
-    assert!(matches!(&finish, Finish::RolledBack { kept, .. } if kept.contains("failed-")), "{finish:?}");
+    assert!(matches!(&finish, Finish::RolledBack { kept, since: Some(_), .. } if kept.contains("failed-")), "{finish:?}");
+    assert!(finish.lines().iter().any(|w| w.key == "azworkspace-upgrade-mail-kept"), "the page says which mail is no longer in the mailboxes");
+}
+
+#[test]
+fn nobody_keeps_a_version_that_nobody_has_used() {
+    let server = Server::healthy().with(|s| s.lose_at = Some("start"));
+    run_upgrade(&server).0.unwrap_err();
+    let (target, reach, limits) = (target(), answers(), Limits::default());
+    assert_eq!(Upgrade::new(&server, &target, &reach, &limits).keep(&to_spec(), &mut |_, _| {}).unwrap_err().key, "azworkspace-upgrade-not-open");
+    assert!(marker_of(&server).is_some());
 }
 
 #[test]
@@ -938,7 +982,7 @@ fn there_is_nothing_to_continue_or_to_go_back_from_when_no_upgrade_was_begun() {
 fn a_connection_that_is_lost_before_anything_was_changed_says_so_and_changes_nothing() {
     let server = Server::healthy().with(|s| s.lose_at = Some("preflight"));
     assert_eq!(run_upgrade(&server).0.unwrap_err().key, "azworkspace-ssh-unreachable");
-    assert_eq!(server.read(|s| (s.marker.is_none(), s.port25_open, s.running)), (true, true, true));
+    assert_eq!(server.read(|s| (s.marker.is_none(), !s.held, s.running)), (true, true, true));
 }
 
 #[test]
@@ -996,7 +1040,7 @@ fn the_room_needed_counts_two_copies_and_is_per_file_system() {
         free_backup_kb: 10_000_000,
         free_opt_kb: 10_000_000,
         same_fs: true,
-        firewall: "ufw".to_string(),
+        hold: Hold::Works,
         marker: None,
     };
     let (backup, opt) = pre.needed_kb();
@@ -1019,23 +1063,23 @@ fn the_room_needed_counts_two_copies_and_is_per_file_system() {
 #[test]
 fn a_marker_that_is_not_whole_is_unreadable_and_a_server_without_one_has_none() {
     let limits = Limits::default();
-    assert_eq!(parse_marker("AZ-STATE=unchanged\n", &limits).unwrap(), None);
-    let whole = "M_AZ-UPGRADE=in-progress\nM_FROM=v1.2.0-v2.0.1\nM_TO=v1.4.0-v2.0.1\nM_STAGE=backed-up\nM_HELD=ufw\nM_STARTED=1700000000\nM_BASELINE={\"version\":\"x\",\"ports\":[25],\"domains\":[\"example.org\"],\"keys\":[]}\nM_BACKUP=/var/backups/azlin/v1.2.0-v2.0.1\n";
-    let marker = parse_marker(whole, &limits).unwrap().unwrap();
-    assert_eq!((marker.stage, marker.held.as_str(), marker.started, marker.rolling_back), (Stage::BackedUp, "ufw", 1_700_000_000, false));
+    assert_eq!(parse_marker("AZ-STATE=unchanged\n").unwrap(), None);
+    let whole = "M_AZ-UPGRADE=in-progress\nM_FROM=v1.2.0-v2.0.1\nM_TO=v1.4.0-v2.0.1\nM_STAGE=backed-up\nM_STARTED=1700000000\nM_BASELINE={\"version\":\"x\",\"ports\":[25],\"domains\":[\"example.org\"],\"keys\":[]}\nM_BACKUP=/var/backups/azlin/v1.2.0-v2.0.1\n";
+    let marker = parse_marker(whole).unwrap().unwrap();
+    assert_eq!((marker.stage, marker.opened, marker.started, marker.rolling_back), (Stage::BackedUp, None, 1_700_000_000, false));
     assert!(!marker.data_may_have_changed());
     for broken in [
         whole.replace("backed-up", "dancing"),
         whole.replace("v1.4.0-v2.0.1", "../../etc"),
         whole.replace("M_BASELINE={", "M_BASELINE=not json {"),
     ] {
-        assert_eq!(parse_marker(&broken, &limits).unwrap_err().key, "azworkspace-upgrade-marker-unreadable");
+        assert_eq!(parse_marker(&broken).unwrap_err().key, "azworkspace-upgrade-marker-unreadable");
     }
 }
 
 #[test]
 fn the_stages_are_in_the_order_of_the_steps_and_have_names_that_read_back() {
-    let all = [Stage::Held, Stage::Stopped, Stage::BackedUp, Stage::Replaced, Stage::Started];
+    let all = [Stage::Held, Stage::Stopped, Stage::BackedUp, Stage::Replaced, Stage::Started, Stage::Opened];
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     for stage in all {
         assert_eq!(Stage::from_name(stage.name()), Some(stage));
@@ -1058,15 +1102,14 @@ fn no_script_of_an_upgrade_holds_a_secret_and_every_one_names_the_state_file_it_
 }
 
 #[test]
-fn the_marker_is_written_before_the_firewall_is_touched_and_before_the_new_server_starts() {
-    let hold = Upgrade::script(HOLD, &[("FROM", "'a'"), ("TO", "'b'"), ("BASELINE", "'{}'")]);
-    assert!(hold.find("tee \"$STATE\"").unwrap() < hold.find("ufw insert 1 deny 25/tcp").unwrap());
-    assert!(hold.find("tee \"$STATE\"").unwrap() < hold.find("firewall-cmd --remove-port=25/tcp").unwrap());
+fn the_marker_says_it_before_the_new_server_starts_and_before_anybody_gets_in() {
     let start = Upgrade::script(START, &[]);
     assert!(start.find("STAGE=started").unwrap() < start.find("systemctl restart").unwrap());
-    // the port is opened before the marker goes
-    let open = Upgrade::script(OPEN, &[("RESULT", "'x'")]);
-    assert!(open.find("ufw --force delete deny 25/tcp").unwrap() < open.find("rm -f \"$STATE\"").unwrap());
+    let open = Upgrade::script(OPEN, &[]);
+    assert!(open.find("STAGE=opened").unwrap() < open.rfind("hold_off").unwrap());
+    // the old server lets nobody in before its program and its data are back
+    let back = Upgrade::script(ROLLBACK, &[("FROM", "'a'"), ("TO", "'b'"), ("RESTORE", "1"), ("ASKER", "app")]);
+    assert!(back.find("ln -sfn \"$OLD\"").unwrap() < back.rfind("hold_off").unwrap());
 }
 
 #[test]
@@ -1111,7 +1154,7 @@ fn every_step_has_a_name_and_its_own_words() {
 
 fn with_mail(server: &Server, act: impl FnOnce(&Upgrade, &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish>) -> (Outcome<Finish>, Events) {
     let (target, reach, limits) = (target(), answers(), Limits::default());
-    let check = MailCheck { ssh: server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, limits: &limits };
+    let check = MailCheck { ssh: server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, between: Duration::ZERO, limits: &limits };
     let upgrade = Upgrade::new(server, &target, &reach, &limits).with_mail(check);
     let mut events = Vec::new();
     let result = act(&upgrade, &mut |step, event| events.push((step, event.clone())));
@@ -1126,11 +1169,11 @@ fn mail_is_tried_before_the_first_change_and_before_port_25_opens() {
     assert!(matches!(finish, Finish::Upgraded { .. }), "{finish:?}");
     assert_eq!(
         started_steps(&events),
-        [UpStep::Preflight, UpStep::MailBefore, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter, UpStep::Open]
+        [UpStep::Preflight, UpStep::MailBefore, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter, UpStep::Open, UpStep::Outside]
     );
     let mail = finish.mail().unwrap();
     assert!(mail.before.as_ref().unwrap().works() && mail.after.as_ref().unwrap().works() && mail.silent.is_some() && mail.left.is_none());
-    assert!(server.read(|s| s.testers.is_empty() && s.port25_open), "no test mailbox stays");
+    assert!(server.read(|s| s.testers.is_empty() && !s.held), "no test mailbox stays");
     assert_eq!(server.count("mail-begin"), 1, "the mailboxes of before sign in after it");
 }
 
@@ -1148,16 +1191,17 @@ fn mail_that_worked_and_does_not_any_more_brings_the_old_version_back() {
         let Finish::RolledBack { why, kept, .. } = &finish else { panic!("{sick:?} {finish:?}") };
         assert_eq!((why.key.as_str(), kept.is_empty()), (key, false));
         assert!(events.iter().any(|(s, e)| *s == UpStep::MailAfter && matches!(e, Event::Failed(_))));
-        assert!(server.read(|s| s.link == OLD && s.running && s.port25_open && s.mails == 42 && s.testers.is_empty() && s.marker.is_none()), "{sick:?}");
+        assert!(server.read(|s| s.link == OLD && s.running && !s.held && s.mails == 42 && s.testers.is_empty() && s.marker.is_none()), "{sick:?}");
     }
 }
 
 #[test]
 fn mail_that_was_broken_before_is_not_blamed_on_the_update() {
-    let server = Server::healthy().with(|s| (s.old_sick, s.new_sick) = (Sick::Certificate, Sick::Certificate));
+    let server = Server::healthy().with(|s| (s.old_sick, s.new_sick) = (Sick::Arrival, Sick::Arrival));
     let finish = with_mail(&server, |up, on| up.run(&to_spec(), on)).0.unwrap();
     let Finish::Upgraded { mail, .. } = &finish else { panic!("{finish:?}") };
     assert!(!mail.before.as_ref().unwrap().works() && !mail.after.as_ref().unwrap().works());
+    assert_eq!(mail.verdict, Verdict::Same);
 }
 
 #[test]
@@ -1169,15 +1213,6 @@ fn what_worked_is_kept_on_the_server_for_a_press_that_goes_on_later() {
     let Finish::RolledBack { mail, .. } = &finish else { panic!("{finish:?}") };
     assert!(mail.before.is_none(), "this press did not ask before");
     assert!(server.read(|s| s.link == OLD && s.testers.is_empty()));
-}
-
-#[test]
-fn a_new_server_that_people_used_already_is_not_taken_back_for_its_mail() {
-    let server = Server::healthy().with(|s| (s.lose_after, s.new_sick) = (Some("start"), Sick::Certificate));
-    assert!(with_mail(&server, |up, on| up.run(&to_spec(), on)).0.is_err());
-    let finish = with_mail(&server, |up, on| up.resume(&to_spec(), on)).0.unwrap();
-    let Finish::Upgraded { differences, .. } = &finish else { panic!("{finish:?}") };
-    assert!(differences.iter().any(|w| w.key == "azworkspace-mailcheck-sign-certificate"), "{differences:?}");
 }
 
 #[path = "mail_hold_test.rs"]

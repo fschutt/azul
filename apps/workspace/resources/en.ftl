@@ -1761,7 +1761,7 @@ azworkspace-move-wait-active = The DNS is at Cloudflare now.
 
 # Follow-up lane: the upgrade of the mail server (WS-21)
 azworkspace-upgrade-step-preflight = Check mail server
-azworkspace-upgrade-step-hold = Pause incoming mail. Senders try again later.
+azworkspace-upgrade-step-hold = Prepare upgrade
 azworkspace-upgrade-step-stop = Stop mail server
 azworkspace-upgrade-step-backup = Back up mail and settings
 azworkspace-upgrade-step-replace = Download new version
@@ -1805,7 +1805,7 @@ azworkspace-upgrade-rolled-back = The upgrade failed. The old version { $version
 azworkspace-upgrade-kept-data = The data of the failed attempt is in { $kept }.
 azworkspace-upgrade-rollback-failed = The old version could not be restored. Do not delete anything on the server.
 azworkspace-upgrade-rollback-refused = The old version is not restored yet, and nothing was changed now. Fix this, then roll back again.
-azworkspace-upgrade-paused = Incoming mail stays paused.
+azworkspace-upgrade-paused = Mail stays paused. Senders try again later.
 azworkspace-upgrade-undecided = The new version was running and has stopped. Azlin did not restore the old one, because mail may have come in since. Continue, or roll back to the backup.
 azworkspace-key-store-failed = The key { $name } could not be read or saved. Try again.
 azworkspace-key-store-missing = The key { $name } is not on this computer any more. Add it again.
@@ -5801,7 +5801,7 @@ azworkspace-mailcheck-others = { $count ->
    *[other] { $count } mailboxes not tested: their passwords are not on this computer.
 }
 azworkspace-mailcheck-no-tester = The server did not make the test mailbox.
-azworkspace-mailcheck-tester-left = The test mailbox { $name } is still on the server. The next test removes it.
+azworkspace-mailcheck-tester-left = These test mailboxes may still be on the server: { $name }
 azworkspace-mailcheck-no-answer = The mail test did not finish.
 azworkspace-mailcheck-silent = Incoming mail was paused for { $minutes ->
     [one] 1 minute.
@@ -5809,4 +5809,21 @@ azworkspace-mailcheck-silent = Incoming mail was paused for { $minutes ->
 }
 azworkspace-upgrade-step-mail-before = Test mail
 azworkspace-upgrade-step-mail-after = Test mail with new version
+azworkspace-upgrade-cannot-hold = This server cannot keep others out while the new version is tested. Nothing was changed.
+azworkspace-upgrade-not-closed = Others could reach the new version during the test ({ $at }).
+azworkspace-upgrade-still-closed = The new version runs, but nobody reaches it.
+azworkspace-upgrade-service-not-known = The server does not say whether the mail server runs.
+azworkspace-upgrade-too-much = The server has too many domains for this upgrade. Nothing was changed.
+azworkspace-upgrade-not-open = The new version is not in use yet.
+azworkspace-upgrade-not-tried = Mail was not tested with the old version.
+azworkspace-upgrade-open-well = Your mail server runs { $release }. You can still go back.
+azworkspace-upgrade-open-fault = Your mail server runs { $release }, but the test found a fault.
+azworkspace-upgrade-mail-since = If you go back, mail since { $time } is no longer in the mailboxes, only in a folder on the server.
+azworkspace-upgrade-mail-kept = Mail since { $time } is only in { $kept }.
+azworkspace-upgrade-step-outside = Test mail from outside
+azworkspace-mailcheck-update-runs = An upgrade of this server is not finished. Test mail after it.
+azworkspace-mailcheck-cert-ok = The certificate of { $host } is valid.
+azworkspace-mailcheck-cert-bad = The certificate of { $host } is not valid.
+azworkspace-mailcheck-cert-unknown = Certificate not tested: { $host } was not reached.
+azworkspace-ssh-known-hosts-unread = The list of known servers cannot be read: { $file }
 azworkspace-upgrade-change-test = Mail is tested before and after. If something stops working, Azlin goes back by itself.

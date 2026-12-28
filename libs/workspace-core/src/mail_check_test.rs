@@ -44,7 +44,7 @@ fn target() -> Target {
 
 fn checked(server: &Server, ports: &[u16], accounts: &[Account], mailboxes: usize) -> Checked {
     let (target, reach, limits) = (target(), Ports(ports.to_vec()), Limits::default());
-    MailCheck { ssh: server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts, mailboxes, limits: &limits }.run().unwrap()
+    MailCheck { ssh: server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts, mailboxes, between: Duration::ZERO, limits: &limits }.run().unwrap()
 }
 
 const ALL: [u16; 4] = [25, 443, 465, 993];
@@ -60,7 +60,7 @@ fn a_server_that_works_is_all_good_and_says_what_was_not_tested() {
     let seen = checked(&server, &ALL, std::slice::from_ref(&anna), 5);
     assert!(seen.works(), "{seen:?}");
     assert_eq!(signed_in(&seen), 3, "two test mailboxes and anna");
-    assert_eq!(found(&seen, "azworkspace-mailcheck-mail-ok").len(), 3, "each one writes to the next");
+    assert_eq!(found(&seen, "azworkspace-mailcheck-mail-ok").len(), 2, "the two test mailboxes write to each other");
     let others = seen.lines.iter().find(|l| l.proof == Proof::Others).unwrap();
     assert_eq!((others.found.clone(), others.words.get("count")), (Found::NotTested, Some("4")));
     assert_eq!(found(&seen, "azworkspace-mailcheck-outside"), [Found::NotTested]);
@@ -83,8 +83,9 @@ fn what_is_broken_is_named_and_only_what_worked_before_counts() {
     ] {
         let now = checked(&Server::new(sick), &ALL, &[], 0);
         assert!(!now.works());
-        assert_eq!(now.worse_than(&good)[0].key, key, "{sick:?}");
-        assert!(now.worse_than(&now.good()).is_empty(), "{sick:?}: broken before is not blamed on the update");
+        let Verdict::Worse(why) = now.against(&good, Side::Server) else { panic!("{sick:?}") };
+        assert_eq!(why[0].key, key, "{sick:?}");
+        assert_eq!(now.against(&now.good(), Side::Server), Verdict::Same, "{sick:?}: broken before is not blamed on the update");
     }
 }
 
@@ -92,7 +93,9 @@ fn what_is_broken_is_named_and_only_what_worked_before_counts() {
 fn a_port_that_closed_counts_but_not_port_25_which_most_networks_close_themselves() {
     let before = checked(&Server::new(Sick::Nothing), &ALL, &[], 0).good();
     let after = checked(&Server::new(Sick::Nothing), &[443, 465], &[], 0);
-    let worse: Vec<_> = after.worse_than(&before).iter().map(|w| (w.key.clone(), w.get("port").map(str::to_string))).collect();
+    assert_eq!(after.against(&before, Side::Server), Verdict::Same, "the server itself is well");
+    let Verdict::Worse(worse) = after.against(&before, Side::Outside) else { panic!("{after:?}") };
+    let worse: Vec<_> = worse.iter().map(|w| (w.key.clone(), w.get("port").map(str::to_string))).collect();
     assert_eq!(worse, [("azworkspace-mailcheck-port-bad".to_string(), Some("993".to_string()))]);
 }
 
@@ -109,8 +112,8 @@ fn a_record_that_changed_is_told_and_decides_nothing() {
     }
     let before = checked(&Server::new(Sick::Nothing), &ALL, &[], 0);
     let (server, target, reach, limits) = (Server::new(Sick::Nothing), target(), Ports(ALL.to_vec()), Limits::default());
-    let after = MailCheck { ssh: &server, target: &target, reach: &reach, names: &Other, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 0, limits: &limits }.run().unwrap();
-    assert!(after.worse_than(&before.good()).is_empty());
+    let after = MailCheck { ssh: &server, target: &target, reach: &reach, names: &Other, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 0, between: Duration::ZERO, limits: &limits }.run().unwrap();
+    assert_eq!(after.against(&before.good(), Side::Server), Verdict::Same, "a DNS that does not know the key says nothing about the server");
     let changed = records_changed(&before, &after);
     assert_eq!(changed.len(), 1);
     assert_eq!(changed[0].get("what"), Some("DMARC"));
@@ -130,7 +133,7 @@ fn every_smtp_connection_waits_a_moment_first() {
     let _checked = checked(&server, &ALL, &[], 2);
     let scripts = server.scripts.lock().unwrap();
     let asks: Vec<&str> = scripts.iter().flat_map(|script| script.lines()).filter(|line| line.contains("smtp://") || line.contains("smtps://")).collect();
-    assert!(asks.len() >= 4, "{asks:?}");
+    assert!(asks.len() >= 3, "{asks:?}");
     assert!(asks.iter().all(|line| line.contains("smtp -K") || line.contains("smtp -o") || line.contains("smtp \"smtp://")), "{asks:?}");
 }
 
@@ -167,4 +170,42 @@ fn the_password_of_a_test_mailbox_is_in_no_argument() {
     let scripts = server.scripts.lock().unwrap();
     let begin = scripts.iter().find(|script| script.starts_with("# azlin-mail-check:begin")).unwrap();
     assert!(!begin.lines().any(|line| line.starts_with("sed ") && line.contains("$PASSWORD")), "{begin}");
+}
+
+#[test]
+fn a_question_without_an_answer_is_not_a_good_one_and_something_new_that_works_is_better() {
+    let whole = checked(&Server::new(Sick::Nothing), &ALL, &[], 0);
+    let without = |what: &Proof| Checked { lines: whole.lines.iter().filter(|line| line.proof != *what).cloned().collect() };
+    assert!(matches!(without(&Proof::Incoming).against(&whole.good(), Side::Server), Verdict::NotAsked(_)));
+    assert_eq!(whole.against(&without(&Proof::Incoming).good(), Side::Server), Verdict::Better);
+    assert_eq!(Checked::default().against(&[], Side::Server), Verdict::Same);
+}
+
+#[test]
+fn a_line_is_red_only_when_it_was_red_every_time() {
+    let server = Server::new(Sick::Nothing);
+    let (target, reach, limits) = (target(), Ports(ALL.to_vec()), Limits::default());
+    let check = MailCheck { ssh: &server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 0, between: Duration::ZERO, limits: &limits };
+    let line = |found: Found| Checked { lines: vec![Line::new(Proof::Incoming, found, Words::new("x"))] };
+    let red = |all: &Checked| !all.works();
+    let run = |answers: Vec<Result<Checked, NoLook>>| {
+        let mut answers = answers.into_iter();
+        let mut asked = 0;
+        let end = check.settle(
+            || {
+                asked += 1;
+                answers.next().unwrap()
+            },
+            red,
+        );
+        (end, asked)
+    };
+    let lost = || Err(NoLook::Lost(Words::new("away")));
+    assert_eq!(run(vec![Ok(line(Found::Good))]), (Ok(line(Found::Good)), 1));
+    assert_eq!(run(vec![Ok(line(Found::Bad)), Ok(line(Found::Good))]), (Ok(line(Found::Good)), 2));
+    assert_eq!(run(vec![Ok(line(Found::Bad)), Ok(line(Found::Bad)), Ok(line(Found::Bad))]), (Ok(line(Found::Bad)), 3));
+    // red once, and away twice: that is no answer
+    assert_eq!(run(vec![Ok(line(Found::Bad)), lost(), lost()]), (lost(), 3));
+    assert_eq!(run(vec![lost(), Ok(line(Found::Good))]), (Ok(line(Found::Good)), 2));
+    assert!(BETWEEN_LOOKS * (LOOKS - 1) >= Duration::from_secs(90));
 }

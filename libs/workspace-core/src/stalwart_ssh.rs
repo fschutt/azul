@@ -111,7 +111,7 @@ pub(crate) fn last_line(text: &str, secrets: &[&str]) -> String {
 }
 
 /// What a failed step says, in words. The scripts print `AZ-ERROR=code` for the failures they know.
-fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> Words {
+pub(crate) fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> Words {
     let error = values(&output.stderr, "AZ-ERROR", 120).into_iter().next_back().unwrap_or("");
     let (code, rest) = error.split_once(':').unwrap_or((error, ""));
     let rest = redact_hex_runs(&redact(rest.trim(), secrets));

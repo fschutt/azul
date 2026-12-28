@@ -3,13 +3,17 @@
 //!
 //! One script on the server asks it everything a mail program asks, over TLS and by its name, on the loopback: the sign-in over IMAP
 //! and SMTP with the certificate checked, a mail from each mailbox to the next one, which is read back and deleted, a mail as another
-//! server hands it in, a stranger who wants to send to a third domain, calendar and contacts. From here come the ports as this computer
-//! sees them, the signature of a mail against the key in DNS, and the SPF and DMARC records.
+//! server hands it in, a stranger who wants to send to a third domain, calendar and contacts ([`MailCheck::look`]). What needs the
+//! outside is asked on its own ([`MailCheck::look_outside`]): the ports as this computer sees them, the certificate as others see it, and
+//! the SPF and DMARC records.
 //!
-//! The two test mailboxes ([`TESTERS`]) have fixed names, so a run that broke off leaves nothing a later run does not take away. The
-//! server makes their password, which is used here and kept nowhere. Made before an update, they are part of its data: they show that a
-//! mailbox of before signs in after it. A password is in the text of the script (the standard input of the shell) and in a file only
-//! this script reads, never in an argument, a sentence or a result.
+//! The two test mailboxes ([`Testers`]) have a random name for each run, and only the run that made them takes them away: two people who
+//! test at once do not meet, and nobody's mailbox is touched. The server makes their password, which is used here and kept nowhere. Made
+//! before an update, they are part of its data: they show that a mailbox of before signs in after it. Mail goes between the two of them
+//! only; a mailbox of a person is signed in to and nothing else. A password is in the text of the script (the standard input of the
+//! shell) and in a file only this script reads, never in an argument, a sentence or a result.
+//!
+//! One red line is not a fault yet: before something is decided, it is asked again ([`MailCheck::settle`]).
 
 use std::{
     collections::BTreeSet,
@@ -22,14 +26,18 @@ use serde::{Deserialize, Serialize};
 use crate::{
     checks::Level,
     limits::Limits,
-    ssh::{SshTransport, Target},
+    ssh::{Output, SshTransport, Target},
     stalwart_plan::{domains_script, mailbox_plan, mailbox_script, parse_domains, parse_secret, sh_quote, values, Secret, StepId, CLI_FUNCTION, PRELUDE},
-    stalwart_ssh::{run_step, Reach},
+    stalwart_ssh::{failure, Reach},
+    upgrade_run::MARKER_FILE,
     words::{Outcome, Words},
 };
 
-/// The names of the two test mailboxes. Nobody else has a mailbox of this name: the check makes them, and takes them away.
-pub static TESTERS: [&str; 2] = ["azlin-check-a", "azlin-check-b"];
+/// What the names of the test mailboxes begin with.
+const TESTER: &str = "azlin-check-";
+/// So many times a line has to be red before something is decided because of it, and so long it waits in between: 90 seconds in all.
+pub const LOOKS: u32 = 3;
+pub const BETWEEN_LOOKS: Duration = Duration::from_secs(45);
 /// How long the script waits for the mails, in seconds.
 pub const WAIT_SECONDS: u64 = 40;
 /// The ports a mail program and other servers use, as this computer sees them.
@@ -37,7 +45,7 @@ static PORTS: [u16; 4] = [25, 443, 465, 993];
 /// How often a port that does not answer is asked: a short gap of the network here is no fault of the server.
 const PORT_TRIES: u32 = 3;
 /// The most mailboxes with a password that are signed in to.
-const MAX_ACCOUNTS: usize = 20;
+pub const MAX_ACCOUNTS: usize = 20;
 /// The longest mail that is read back whole, in bytes of base64.
 const MAX_MAIL: usize = 256 * 1024;
 
@@ -80,6 +88,8 @@ pub enum Proof {
     Contacts,
     /// This computer reaches the port.
     Port(u16),
+    /// The certificate, by the name of the server and without a detour.
+    Certificate,
     Spf,
     Dmarc,
     /// A mail from the internet: the app has no way to send one.
@@ -88,13 +98,24 @@ pub enum Proof {
     Others,
 }
 
+/// Who decides when something that worked does not work any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Asked on the server itself, while nobody else reaches it: an update that breaks it is taken back.
+    Server,
+    /// Asked from outside, when people use the new version already: the person decides.
+    Outside,
+    /// Not on the server, or not tested: it is told.
+    Told,
+}
+
 impl Proof {
-    /// Whether an update that breaks it is taken back. The records in DNS are not on the server: the way back would not mend them.
     #[must_use]
-    pub const fn decides(&self) -> bool {
+    pub const fn side(&self) -> Side {
         match self {
-            Proof::SignIn { .. } | Proof::Mail { .. } | Proof::Incoming | Proof::Signature | Proof::Stranger | Proof::Calendar | Proof::Contacts | Proof::Port(_) => true,
-            Proof::Spf | Proof::Dmarc | Proof::FromOutside | Proof::Others => false,
+            Proof::SignIn { .. } | Proof::Mail { .. } | Proof::Incoming | Proof::Signature | Proof::Stranger | Proof::Calendar | Proof::Contacts => Side::Server,
+            Proof::Port(_) | Proof::Certificate => Side::Outside,
+            Proof::Spf | Proof::Dmarc | Proof::FromOutside | Proof::Others => Side::Told,
         }
     }
 }
@@ -139,23 +160,101 @@ pub struct Checked {
     pub lines: Vec<Line>,
 }
 
+/// What a check says against one of before.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing is worse, and something works that did not.
+    Better,
+    Same,
+    /// What worked and does not any more.
+    Worse(Vec<Words>),
+    /// What worked and got no answer now: nobody knows.
+    NotAsked(Vec<Words>),
+}
+
 impl Checked {
     /// What works: the part of the check that is kept with an update that was begun.
     #[must_use]
     pub fn good(&self) -> Vec<Proof> {
-        self.lines.iter().filter(|line| line.found == Found::Good && line.proof.decides()).map(|line| line.proof.clone()).collect()
+        self.lines.iter().filter(|line| line.found == Found::Good && line.proof.side() != Side::Told).map(|line| line.proof.clone()).collect()
     }
 
-    /// What worked before (`good`) and does not work now. What was broken before is no fault of the update.
-    #[must_use]
-    pub fn worse_than(&self, good: &[Proof]) -> Vec<Words> {
-        self.lines.iter().filter(|line| line.found == Found::Bad && line.proof.decides() && good.contains(&line.proof)).map(|line| line.words.clone()).collect()
+    /// This check against what worked before (`good`), as far as `side` goes. What was broken before is no fault of the update.
+    pub fn against(&self, good: &[Proof], side: Side) -> Verdict {
+        let line = |proof: &Proof| self.lines.iter().find(|line| line.proof == *proof);
+        let before = || good.iter().filter(|proof| proof.side() == side);
+        let worse: Vec<Words> = before().filter_map(line).filter(|line| line.found == Found::Bad).map(|line| line.words.clone()).collect();
+        if !worse.is_empty() {
+            return Verdict::Worse(worse);
+        }
+        let silent: Vec<Words> = before()
+            // the key of a signature is asked in the DNS of this computer: no answer there says nothing about the server
+            .filter(|proof| **proof != Proof::Signature)
+            .filter_map(|proof| match line(proof) {
+                Some(line) if line.found == Found::Good => None,
+                Some(line) => Some(line.words.clone()),
+                None => Some(Words::new("azworkspace-mailcheck-no-answer")),
+            })
+            .collect();
+        if !silent.is_empty() {
+            return Verdict::NotAsked(silent);
+        }
+        if self.lines.iter().any(|line| line.found == Found::Good && line.proof.side() == side && !good.contains(&line.proof)) {
+            Verdict::Better
+        } else {
+            Verdict::Same
+        }
     }
 
     /// Nothing that was tested is broken.
     #[must_use]
     pub fn works(&self) -> bool {
         self.lines.iter().all(|line| line.found != Found::Bad)
+    }
+
+    /// The same question asked again: what was good once is good.
+    fn and(mut self, later: Checked) -> Checked {
+        for line in later.lines {
+            let rank = |found: &Found| match found {
+                Found::NotTested => 0,
+                Found::Bad => 1,
+                Found::Good => 2,
+            };
+            match self.lines.iter_mut().find(|known| known.proof == line.proof) {
+                Some(known) if rank(&known.found) < rank(&line.found) => *known = line,
+                Some(_) => {}
+                None => self.lines.push(line),
+            }
+        }
+        self.lines.sort_by(|a, b| a.proof.cmp(&b.proof));
+        self
+    }
+
+    /// Both parts of a check as one list.
+    #[must_use]
+    pub fn with(mut self, other: Checked) -> Checked {
+        self.lines.extend(other.lines);
+        self.lines.sort_by(|a, b| a.proof.cmp(&b.proof));
+        self
+    }
+}
+
+/// Why there is no answer to a check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoLook {
+    /// The server cannot be reached from here: that says nothing about its mail.
+    Lost(Words),
+    /// The server was reached, and it says no.
+    No(Words),
+}
+
+impl NoLook {
+    #[must_use]
+    pub fn words(self) -> Words {
+        match self {
+            NoLook::Lost(words) | NoLook::No(words) => words,
+        }
     }
 }
 
@@ -189,18 +288,50 @@ pub struct MailCheck<'a> {
     pub accounts: &'a [Account],
     /// How many mailboxes the workspace has at this server.
     pub mailboxes: usize,
+    /// How long it waits before it asks again ([`BETWEEN_LOOKS`]).
+    pub between: Duration,
     pub limits: &'a Limits,
 }
 
 /// The test mailboxes of one run, with the password the server made for them.
 #[derive(Clone, Debug)]
-pub struct Testers(Secret);
+pub struct Testers {
+    run: String,
+    password: Secret,
+}
 
-/// Whether port 25 can be asked from outside: an update holds it closed.
+impl Testers {
+    /// The part of the names that is different in each run.
+    #[must_use]
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+}
+
+/// The names of the two test mailboxes of `run`.
+fn names_of(run: &str) -> [String; 2] {
+    ["a", "b"].map(|one| format!("{TESTER}{run}-{one}"))
+}
+
+/// Whether `run` is the name of a run: it goes into scripts.
+#[must_use]
+pub fn valid_run(run: &str) -> bool {
+    (8..=40).contains(&run.len()) && run.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+}
+
+fn random_hex() -> Outcome<String> {
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|_| Words::new("azworkspace-ssh-random-failed"))?;
+    Ok(random.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whose test mailboxes are made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Door {
-    Open,
-    Held,
+pub enum Purpose<'a> {
+    /// A test, or the look before an update: while another update is not ended, there is none.
+    New,
+    /// An update that was begun with test mailboxes of this run: they get a new password.
+    GoesOn(&'a str),
 }
 
 fn address_ok(address: &str, limits: &Limits) -> bool {
@@ -211,21 +342,42 @@ fn address_ok(address: &str, limits: &Limits) -> bool {
         && address.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_' | b'@' | b'+'))
 }
 
-/// The test mailboxes go: every account with one of the two names. The last line says how many are left.
-const END: &str = r#"testers() { cli query Account --json --fields name 2>/dev/null | grep -E '"name":"azlin-check-[ab]"' | sed -n 's/.*"id":"\([^"]*\)".*/\1/p'; }
-for id in $(testers); do cli delete Account --ids "$id" >/dev/null 2>&1 || true; done
-echo "AZ-LEFT=$(testers | wc -l | tr -d ' ')"
+/// The test mailboxes of this run go. The last line says how many are left; a server that does not answer does not say 0.
+const END: &str = r#"testers() {
+  ALL=$(cli query Account --json --fields name 2>/dev/null) || return 1
+  printf '%s\n' "$ALL" | grep -E '"name":"(@@NAMES@@)"' | sed -n 's/.*"id":"\([^"]*\)".*/\1/p'
+}
+unknown() { echo 'AZ-LEFT=unknown'; exit 0; }
+IDS=$(testers) || unknown
+for id in $IDS; do cli delete Account --ids "$id" >/dev/null 2>&1 || true; done
+IDS=$(testers) || unknown
+echo "AZ-LEFT=$(printf '%s\n' "$IDS" | grep -c . || true)"
+"#;
+
+/// No test beside an update that is not ended.
+const NO_UPDATE: &str = "if $SUDO test -f @@STATE@@; then echo 'AZ-ERROR=update' >&2; exit 37; fi\n";
+
+/// The certificate, by the name of the server as everybody finds it. A port that is not reached from here says nothing: a server behind
+/// a router does not reach its own name.
+const OUTSIDE: &str = r#"for u in smtps://$HOST:465 imaps://$HOST:993 https://$HOST:443/; do
+  C=0; curl -s --noproxy '*' --connect-timeout 5 --max-time 15 -o /dev/null "$u" </dev/null >/dev/null 2>&1 || C=$?
+  echo "AZ-CERT=$C"
+done
 "#;
 
 /// The questions. `one` and the mails are asked for each mailbox; the numbers are those of the list the script was made for.
-const ASK: &str = r#"T=$(mktemp -d)
+const ASK: &str = r#"umask 077
+T=$(mktemp -d -p /dev/shm 2>/dev/null || mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# the shell of Debian does not clear up when a signal ends it
+trap 'exit 1' HUP INT TERM PIPE
 ask() { curl -s --max-time 20 --resolve "$HOST:993:127.0.0.1" --resolve "$HOST:465:127.0.0.1" --resolve "$HOST:443:127.0.0.1" "$@"; }
 # the server takes five connections in a second from one address: the check stays below
 smtp() { sleep 0.3; ask "$@"; }
+imap() { sleep 0.2; ask "$@"; }
 code() { C=0; "$@" >/dev/null 2>&1 || C=$?; }
 one() {
-  code ask -K "$T/a$1" "imaps://$HOST/" -X NOOP; echo "AZ-IMAP=$1 $C"
+  code imap -K "$T/a$1" "imaps://$HOST/" -X NOOP; echo "AZ-IMAP=$1 $C"
   if [ "$C" = 0 ]; then : > "$T/reads$1"; fi
   code smtp -K "$T/a$1" "smtps://$HOST:465" -X NOOP; echo "AZ-SMTP=$1 $C"
 }
@@ -245,56 +397,86 @@ awaited() { if [ -e "$T/sent$1" ] && [ -e "$T/reads$2" ]; then LEFT="$LEFT $1:$2
 take() {
   # take <number> <subject>: the mail is there; it is read into $T/got and deleted
   for box in INBOX 'Junk%20Mail'; do
-    U=$(ask -K "$T/a$1" "imaps://$HOST/$box" -X "UID SEARCH SUBJECT \"$2\"" 2>/dev/null | tr -d '\r' | awk '$2 == "SEARCH" && $3 ~ /^[0-9]+$/ { print $3; exit }' || true)
+    U=$(imap -K "$T/a$1" "imaps://$HOST/$box" -X "UID SEARCH SUBJECT \"$2\"" 2>/dev/null | tr -d '\r' | awk '$2 == "SEARCH" && $3 ~ /^[0-9]+$/ { print $3; exit }' || true)
     if [ -n "$U" ]; then
-      ask -K "$T/a$1" "imaps://$HOST/$box;UID=$U" > "$T/got" 2>/dev/null || true
+      imap -K "$T/a$1" "imaps://$HOST/$box;UID=$U" > "$T/got" 2>/dev/null || true
       grep -q "$2" "$T/got" || return 1
-      ask -K "$T/a$1" "imaps://$HOST/$box" -X "UID STORE $U +FLAGS.SILENT (\\Deleted)" >/dev/null 2>&1 || true
-      ask -K "$T/a$1" "imaps://$HOST/$box" -X "UID EXPUNGE $U" >/dev/null 2>&1 || true
+      imap -K "$T/a$1" "imaps://$HOST/$box" -X "UID STORE $U +FLAGS.SILENT (\\Deleted)" >/dev/null 2>&1 || true
+      imap -K "$T/a$1" "imaps://$HOST/$box" -X "UID EXPUNGE $U" >/dev/null 2>&1 || true
       return 0
     fi
   done
   return 1
 }
+stranger() {
+  # what the server says to somebody who names a third domain. It ends there: a server that says yes is not given a mail to pass on
+  {
+    sleep 1; printf 'EHLO probe.example.net\r\n'; sleep 0.5; printf 'MAIL FROM:<probe@example.net>\r\n'; sleep 0.5
+    printf 'RCPT TO:<stranger@azlin.invalid>\r\n'; sleep 1; printf 'QUIT\r\n'; sleep 0.5
+  } | curl -s --max-time 15 telnet://127.0.0.1:25 2>/dev/null | tr -d '\r' | awk '/^[0-9][0-9][0-9] / { n++; if (n == 3 && $1 !~ /^2/) exit; if (n == 4) { print $1; exit } }'
+}
 "#;
 
 impl MailCheck<'_> {
-    fn testers(&self) -> Vec<String> {
-        TESTERS.iter().map(|name| format!("{name}@{}", self.domain)).collect()
-    }
-
-    /// Makes the two test mailboxes. Run again, they get a new password.
-    ///
-    /// # Errors
-    ///
-    /// The connection fails, or the server does not make them.
-    pub fn begin(&self) -> Outcome<Testers> {
-        let listing = run_step(self.ssh, self.target, StepId::Configure, &domains_script(), 120, &[], self.limits)?;
-        let domains = parse_domains(&listing.stdout, self.limits);
-        let id = domains.iter().find(|(_, name)| name.eq_ignore_ascii_case(self.domain)).map(|(id, _)| id.as_str()).ok_or_else(|| Words::new("azworkspace-mail-no-domain").arg("domain", self.domain))?;
-        let plan: String = TESTERS.iter().map(|name| mailbox_plan(name, id, None)).collect();
-        let script = mailbox_script(&plan).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
-        let output = run_step(self.ssh, self.target, StepId::Configure, &format!("# azlin-mail-check:begin\n{script}"), 120, &[], self.limits)?;
-        parse_secret(&output.stdout, self.limits).map(Testers).ok_or_else(|| Words::new("azworkspace-mailcheck-no-tester"))
-    }
-
-    /// Takes the test mailboxes away again, with the mail that is in them.
-    ///
-    /// # Errors
-    ///
-    /// The connection fails, or one of them is still there.
-    pub fn end(&self) -> Outcome<()> {
-        let output = run_step(self.ssh, self.target, StepId::Configure, &format!("# azlin-mail-check:end\n{PRELUDE}{CLI_FUNCTION}{END}"), 120, &[], self.limits)?;
-        match values(&output.stdout, "AZ-LEFT", 10).first() {
-            Some(&"0") => Ok(()),
-            Some(_) | None => Err(Words::new("azworkspace-mailcheck-tester-left").arg("name", TESTERS[0])),
+    /// Runs a script of the check that must exit with 0.
+    fn step(&self, step: StepId, script: &str, seconds: u64, secrets: &[&str]) -> Result<Output, NoLook> {
+        let output = self.ssh.run(self.target, script, Duration::from_secs(seconds)).map_err(NoLook::Lost)?;
+        match output.code {
+            0 => Ok(output),
+            37 if output.stderr.contains("AZ-ERROR=update") => Err(NoLook::No(Words::new("azworkspace-mailcheck-update-runs"))),
+            _ => Err(NoLook::No(failure(step, &output, secrets, self.limits))),
         }
     }
 
+    /// Makes the two test mailboxes.
+    ///
+    /// # Errors
+    ///
+    /// The connection fails, the server does not have the domain, or it does not make them.
+    pub fn begin(&self, purpose: Purpose<'_>) -> Result<Testers, NoLook> {
+        let listing = self.step(StepId::Configure, &domains_script(), 120, &[])?;
+        let domains = parse_domains(&listing.stdout, self.limits);
+        let id = domains.iter().find(|(_, name)| name.eq_ignore_ascii_case(self.domain)).map(|(id, _)| id.as_str()).ok_or_else(|| NoLook::No(Words::new("azworkspace-mail-no-domain").arg("domain", self.domain)))?;
+        let (run, guard) = match purpose {
+            Purpose::New => (random_hex().map_err(NoLook::No)?, format!("{PRELUDE}{}", NO_UPDATE.replace("@@STATE@@", MARKER_FILE))),
+            Purpose::GoesOn(run) if valid_run(run) => (run.to_string(), String::new()),
+            Purpose::GoesOn(_) => return Err(NoLook::No(Words::new("azworkspace-upgrade-marker-unreadable"))),
+        };
+        let plan: String = names_of(&run).iter().map(|name| mailbox_plan(name, id, None)).collect();
+        let script = mailbox_script(&plan).ok_or_else(|| NoLook::No(Words::new("azworkspace-install-script-unsafe")))?;
+        let output = self.step(StepId::Configure, &format!("# azlin-mail-check:begin\n{guard}{script}"), 120, &[])?;
+        let password = parse_secret(&output.stdout, self.limits).ok_or_else(|| NoLook::No(Words::new("azworkspace-mailcheck-no-tester")))?;
+        Ok(Testers { run, password })
+    }
+
+    /// Takes the test mailboxes of `run` away again, with the mail that is in them.
+    ///
+    /// # Errors
+    ///
+    /// Nobody can say that both are gone: the sentence names them.
+    pub fn end(&self, run: &str) -> Outcome<()> {
+        let left = || Words::new("azworkspace-mailcheck-tester-left").arg("name", names_of(run).join(", "));
+        if !valid_run(run) {
+            return Err(left());
+        }
+        let script = format!("# azlin-mail-check:end\n{PRELUDE}{CLI_FUNCTION}{}", END.replace("@@NAMES@@", &names_of(run).join("|")));
+        let output = self.step(StepId::Configure, &script, 120, &[]).map_err(|_| left())?;
+        match values(&output.stdout, "AZ-LEFT", 10).first() {
+            Some(&"0") => Ok(()),
+            Some(_) | None => Err(left()),
+        }
+    }
+
+    /// Whether the sign-in of this mailbox can be asked: the address and the password stay in their line of the script.
+    #[must_use]
+    pub fn can_ask(account: &Account, limits: &Limits) -> bool {
+        address_ok(&account.address, limits) && !account.password.expose().contains(['\n', '\r'])
+    }
+
     /// The mailboxes that are asked, the test mailboxes first.
-    fn asked(&self, testers: Option<&Testers>) -> Vec<Account> {
-        let mut all: Vec<Account> = testers.map(|t| self.testers().into_iter().map(|address| Account { address, password: t.0.clone() }).collect()).unwrap_or_default();
-        all.extend(self.accounts.iter().filter(|a| address_ok(&a.address, self.limits) && !a.password.expose().contains(['\n', '\r'])).take(MAX_ACCOUNTS).cloned());
+    fn asked(&self, testers: &Testers) -> Vec<Account> {
+        let mut all: Vec<Account> = names_of(&testers.run).iter().map(|name| Account { address: format!("{name}@{}", self.domain), password: testers.password.clone() }).collect();
+        all.extend(self.accounts.iter().filter(|a| Self::can_ask(a, self.limits)).take(MAX_ACCOUNTS).cloned());
         all
     }
 
@@ -308,8 +490,7 @@ impl MailCheck<'_> {
         for n in 0..all.len() {
             let _ = writeln!(s, "one {n}"); // drop: a String takes every line
         }
-        let ring = ring(all);
-        for (from, to) in &ring {
+        for (from, to) in &RING {
             let _ = writeln!(s, "hand_in {from} {} {} {nonce}x{from}x; echo \"AZ-SENT={from} $C\"", sh_quote(&all[*from].address), sh_quote(&all[*to].address)); // drop: a String takes every line
         }
         // as another server hands it in: no sign-in, on the port for other servers
@@ -317,10 +498,10 @@ impl MailCheck<'_> {
             let to = sh_quote(&first.address);
             let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode smtp \"smtp://127.0.0.1:25/probe.example.net\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\"\nif [ \"$C\" = 0 ]; then : > \"$T/sentin\"; fi"); // drop: a String takes every line
         }
-        s.push_str("letter probe@example.net stranger@azlin.invalid stranger\necho \"AZ-STRANGER=$(smtp -o /dev/null -w '%{response_code}' 'smtp://127.0.0.1:25/probe.example.net' --mail-from probe@example.net --mail-rcpt stranger@azlin.invalid -T \"$T/mail\" 2>/dev/null || true)\"\n");
+        s.push_str("echo \"AZ-STRANGER=$(stranger || true)\"\n");
         if !all.is_empty() {
             s.push_str("for w in cal card; do echo \"AZ-DAV=$w $(ask -K \"$T/a0\" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}' \"https://$HOST/dav/$w/\" 2>/dev/null || true)\"; done\n");
-            let waits: Vec<String> = ring.iter().map(|(from, to)| format!("awaited {from} {to} {nonce}x{from}x")).chain([format!("awaited in 0 {nonce}xin")]).collect();
+            let waits: Vec<String> = RING.iter().map(|(from, to)| format!("awaited {from} {to} {nonce}x{from}x")).chain([format!("awaited in 0 {nonce}xin")]).collect();
             let _ = write!(
                 s,
                 "LEFT=''\n{}\nBEGAN=$(date +%s)\nwhile [ -n \"$LEFT\" ]; do\n  NEXT=''\n  for w in $LEFT; do\n    F=${{w%%:*}}; R=${{w#*:}}; N=${{R#*:}}; R=${{R%%:*}}\n    if take \"$R\" \"$N\"; then\n      echo \"AZ-GOT=$F $N $(($(date +%s) - BEGAN))\"\n      if [ \"$F\" = 0 ]; then echo \"AZ-RAW=$(base64 < \"$T/got\" | tr -d '\\n')\"; fi\n    else NEXT=\"$NEXT $w\"; fi\n  done\n  LEFT=$NEXT\n  if [ $(($(date +%s) - BEGAN)) -ge {WAIT_SECONDS} ]; then break; fi\n  if [ -n \"$LEFT\" ]; then sleep 1; fi\ndone\n",
@@ -331,26 +512,69 @@ impl MailCheck<'_> {
         s
     }
 
-    /// Asks everything. `testers`: the test mailboxes of [`MailCheck::begin`]; without them only the mailboxes with a password are asked.
+    /// Asks everything that can be asked on the server itself, once.
     ///
     /// # Errors
     ///
     /// The connection fails, or the script does. A mail that does not arrive is no error: it is a line.
-    pub fn look(&self, testers: Option<&Testers>, door: Door) -> Outcome<Checked> {
-        let mut random = [0u8; 8];
-        getrandom::getrandom(&mut random).map_err(|_| Words::new("azworkspace-ssh-random-failed"))?;
-        let nonce: String = format!("azt{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    pub fn look(&self, testers: &Testers) -> Result<Checked, NoLook> {
+        let nonce = format!("azt{}", random_hex().map_err(NoLook::No)?);
         let all = self.asked(testers);
         let secrets: Vec<&str> = all.iter().map(|a| a.password.expose()).collect();
-        let seconds = WAIT_SECONDS + 60 + 30 * all.len() as u64;
-        let output = run_step(self.ssh, self.target, StepId::Verify, &self.script(&all, &nonce), seconds, &secrets, self.limits)?;
+        let seconds = WAIT_SECONDS + 90 + 30 * all.len() as u64;
+        let output = self.step(StepId::Verify, &self.script(&all, &nonce), seconds, &secrets)?;
         if values(&output.stdout, "AZ-ASKED", 4).is_empty() {
-            return Err(Words::new("azworkspace-mailcheck-no-answer"));
+            return Err(NoLook::No(Words::new("azworkspace-mailcheck-no-answer")));
         }
         let mut lines = self.read(&output.stdout, &all, &nonce);
-        lines.extend(self.from_here(door));
         lines.sort_by(|a, b| a.proof.cmp(&b.proof));
         Ok(Checked { lines })
+    }
+
+    /// Whether one of the test mailboxes can sign in; if not, why.
+    ///
+    /// # Errors
+    ///
+    /// Neither can: the sentence of the first one.
+    pub fn can_sign_in(&self, testers: &Testers, checked: &Checked) -> Outcome<()> {
+        let names = names_of(testers.run());
+        let theirs = || checked.lines.iter().filter(|line| matches!(&line.proof, Proof::SignIn { address, .. } if names.iter().any(|name| address.split('@').next() == Some(name))));
+        if theirs().any(|line| line.found == Found::Good) {
+            return Ok(());
+        }
+        Err(theirs().next().map_or_else(|| Words::new("azworkspace-mailcheck-no-tester"), |line| line.words.clone()))
+    }
+
+    /// Asks again as long as `not_yet` says so: a line is red only when it was red [`LOOKS`] times, [`MailCheck::between`] apart.
+    ///
+    /// # Errors
+    ///
+    /// One of the questions got no answer, and the others do not settle it.
+    pub fn settle(&self, mut ask: impl FnMut() -> Result<Checked, NoLook>, not_yet: impl Fn(&Checked) -> bool) -> Result<Checked, NoLook> {
+        let (mut seen, mut silent) = (None::<Checked>, None);
+        for look in 0..LOOKS {
+            if look > 0 {
+                std::thread::sleep(self.between);
+            }
+            match ask() {
+                Ok(checked) => {
+                    let all = match seen.take() {
+                        Some(before) => before.and(checked),
+                        None => checked,
+                    };
+                    if !not_yet(&all) {
+                        return Ok(all);
+                    }
+                    seen = Some(all);
+                }
+                Err(why) => silent = Some(why),
+            }
+        }
+        match (silent, seen) {
+            (None, Some(all)) => Ok(all),
+            (Some(why), _) => Err(why),
+            (None, None) => Err(NoLook::No(Words::new("azworkspace-mailcheck-no-answer"))),
+        }
     }
 
     /// The answers of the script as lines.
@@ -366,7 +590,7 @@ impl MailCheck<'_> {
             }
         }
         let got = |from: &str, subject: &str| pairs("AZ-GOT").into_iter().find_map(|(a, rest)| (a == from).then(|| rest.strip_prefix(subject)?.trim().parse::<u64>().ok()).flatten());
-        for (from, to) in ring(all) {
+        for (from, to) in RING.into_iter().filter(|_| all.len() > 1) {
             let (a, b) = (&all[from].address, &all[to].address);
             let proof = Proof::Mail { from: a.clone(), to: b.clone() };
             let sent = said("AZ-SENT", &from.to_string()).as_deref() == Some("0");
@@ -404,20 +628,21 @@ impl MailCheck<'_> {
                 Signature::Unknown => Line::new(Proof::Signature, Found::NotTested, Words::new("azworkspace-mailcheck-signature-unknown").arg("domain", self.domain)),
             });
         }
-        let others = self.mailboxes.saturating_sub(self.accounts.len());
+        let others = self.mailboxes.saturating_sub(all.len().saturating_sub(RING.len()));
         if others > 0 {
             lines.push(Line::new(Proof::Others, Found::NotTested, Words::new("azworkspace-mailcheck-others").arg("count", others)));
         }
         lines
     }
 
-    /// What is seen from this computer: the ports, and the records in DNS.
-    fn from_here(&self, door: Door) -> Vec<Line> {
+    /// What others see: the ports from this computer, the certificate by the name of the server, and the records in DNS.
+    ///
+    /// # Errors
+    ///
+    /// The connection to the server fails.
+    pub fn look_outside(&self) -> Result<Checked, NoLook> {
         let mut lines = Vec::new();
         for port in PORTS {
-            if port == 25 && door == Door::Held {
-                continue;
-            }
             let answers = (0..PORT_TRIES).any(|n| {
                 if n > 0 {
                     std::thread::sleep(Duration::from_secs(1));
@@ -431,6 +656,16 @@ impl MailCheck<'_> {
                 (false, _) => Line::new(Proof::Port(port), Found::Bad, Words::new("azworkspace-mailcheck-port-bad").arg("port", port)),
             });
         }
+        let output = self.step(StepId::Verify, &format!("# azlin-mail-check:outside\n{PRELUDE}HOST={}\n{OUTSIDE}", sh_quote(self.mail_host)), 90, &[])?;
+        let codes: Vec<i32> = values(&output.stdout, "AZ-CERT", 6).iter().filter_map(|code| code.trim().parse().ok()).collect();
+        let (found, key) = if codes.iter().any(|code| matches!(code, 51 | 60)) {
+            (Found::Bad, "azworkspace-mailcheck-cert-bad")
+        } else if codes.contains(&0) {
+            (Found::Good, "azworkspace-mailcheck-cert-ok")
+        } else {
+            (Found::NotTested, "azworkspace-mailcheck-cert-unknown")
+        };
+        lines.push(Line::new(Proof::Certificate, found, Words::new(key).arg("host", self.mail_host)));
         for (proof, name, begins, what) in [(Proof::Spf, self.domain.to_string(), "v=spf1", "SPF"), (Proof::Dmarc, format!("_dmarc.{}", self.domain), "v=DMARC1", "DMARC")] {
             let text = self.names.txt(&name).map(|all| all.into_iter().find(|text| text.starts_with(begins)).unwrap_or_default());
             let (found, key) = match text.as_deref() {
@@ -441,30 +676,25 @@ impl MailCheck<'_> {
             lines.push(Line { text: text.unwrap_or_default(), ..Line::new(proof, found, Words::new(key).arg("what", what).arg("domain", self.domain)) });
         }
         lines.push(Line::new(Proof::FromOutside, Found::NotTested, Words::new("azworkspace-mailcheck-outside")));
-        lines
+        Ok(Checked { lines })
     }
 
     /// The whole check on its own ("Test mail"): the test mailboxes are made, everything is asked, and they are taken away.
     ///
     /// # Errors
     ///
-    /// The connection fails, the test mailboxes cannot be made, or the script fails.
+    /// The connection fails, an update of this server is not ended, the test mailboxes cannot be made or taken away, or the script fails.
     pub fn run(&self) -> Outcome<Checked> {
-        let testers = self.begin()?;
-        let checked = self.look(Some(&testers), Door::Open);
-        let ended = self.end();
-        let checked = checked?;
-        ended.map(|()| checked)
+        let testers = self.begin(Purpose::New).map_err(NoLook::words)?;
+        let checked = self.look(&testers).and_then(|inside| Ok(inside.with(self.look_outside()?)));
+        // a mailbox that stays is said first: somebody has to do something about it
+        self.end(testers.run())?;
+        checked.map_err(NoLook::words)
     }
 }
 
-/// Each mailbox sends to the next one, the last one to the first.
-fn ring(all: &[Account]) -> Vec<(usize, usize)> {
-    if all.len() < 2 {
-        return Vec::new();
-    }
-    (0..all.len()).map(|n| (n, (n + 1) % all.len())).collect()
-}
+/// The two test mailboxes, the first ones of the list, write to each other.
+static RING: [(usize, usize); 2] = [(0, 1), (1, 0)];
 
 /// The sentence of a sign-in from the exit code of curl.
 fn sign_in(proof: Proof, address: &str, way: Way, code: i32) -> Line {
@@ -495,28 +725,47 @@ pub fn records_changed(before: &Checked, after: &Checked) -> Vec<Words> {
 }
 
 /// What the checks around an update found, and how long the server took no mail.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AroundUpdate {
     /// `None`: this press did not ask before the update.
     pub before: Option<Checked>,
+    /// With the new version.
     pub after: Option<Checked>,
-    /// From the moment incoming mail was held to the moment it was let in again. `None` when an earlier press held it.
+    /// With the old version, after the way back.
+    pub again: Option<Checked>,
+    /// The new version against the old one.
+    pub verdict: Verdict,
+    /// From the moment the server was stopped to the moment mail came in again. `None` when an earlier press stopped it.
     pub silent: Option<Duration>,
     /// Something of the check was left behind, in words.
     pub left: Option<Words>,
 }
 
+impl Default for AroundUpdate {
+    fn default() -> AroundUpdate {
+        AroundUpdate { before: None, after: None, again: None, verdict: Verdict::NotAsked(Vec::new()), silent: None, left: None }
+    }
+}
+
 /// A clock for [`AroundUpdate::silent`].
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Silence(Option<Instant>);
+pub(crate) struct Silence {
+    began: Option<Instant>,
+    lasted: Option<Duration>,
+}
 
 impl Silence {
     pub(crate) fn begins(&mut self) {
-        self.0 = Some(Instant::now());
+        self.began = Some(Instant::now());
     }
 
-    pub(crate) fn lasted(self) -> Option<Duration> {
-        self.0.map(|at| at.elapsed())
+    /// Mail comes in again.
+    pub(crate) fn ends(&mut self) {
+        self.lasted = self.lasted.or(self.began.map(|at| at.elapsed()));
+    }
+
+    pub(crate) const fn lasted(self) -> Option<Duration> {
+        self.lasted
     }
 }
 

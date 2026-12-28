@@ -14,7 +14,7 @@ use azmail_core::vouch::{NoAnswer, Txt};
 use crate::{
     admin_model::Install,
     limits::Limits,
-    mail_check::{Account, Found, MailCheck},
+    mail_check::{Account, Found, MailCheck, BETWEEN_LOOKS},
     mail_names::GivenNames,
     ssh::{HostKey, Output, SshTransport, Target},
     stalwart_approved::Approved,
@@ -79,7 +79,7 @@ impl Bed {
                 self.ok("id=$(cli query NetworkListener --json --fields name | grep '\"imaps\"' | sed 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/')\n[ -n \"$id\" ]\ncli delete NetworkListener --ids \"$id\"\nsystemctl restart stalwart.service\nfor _ in $(seq 60); do [ \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready)\" = 200 ] && break; sleep 0.5; done\n");
             }
             Plant::Account if asks_new => {
-                self.ok("id=$(cli query Account --json --fields name | grep '\"azlin-check-b\"' | sed 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/')\n[ -n \"$id\" ]\ncli delete Account --ids \"$id\"\n");
+                self.ok("id=$(cli query Account --json --fields name | grep '\"azlin-check-[0-9a-f-]*-b\"' | sed 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/')\n[ -n \"$id\" ]\ncli delete Account --ids \"$id\"\n");
             }
             Plant::Certificate | Plant::Port | Plant::Account => return,
         }
@@ -178,7 +178,7 @@ fn mail_update_live() {
     let reach = TcpReach::default();
     let accounts = [Account { address: "anna@example.org".into(), password: anna.clone() }];
     let to = Spec::approved("example.org", &new, &limits).unwrap();
-    let check = MailCheck { ssh: &bed, target: &target, reach: &reach, names: &names, domain: "example.org", mail_host: "mail.example.org", accounts: &accounts, mailboxes: 2, limits: &limits };
+    let check = MailCheck { ssh: &bed, target: &target, reach: &reach, names: &names, domain: "example.org", mail_host: "mail.example.org", accounts: &accounts, mailboxes: 2, between: BETWEEN_LOOKS, limits: &limits };
     let press = |plant: Plant| {
         bed.plant(plant);
         let began = Instant::now();

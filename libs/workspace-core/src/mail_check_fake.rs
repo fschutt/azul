@@ -26,6 +26,7 @@ pub fn answer(script: &str, sick: Sick) -> Option<String> {
     Some(match tag {
         "begin" => "AZ-SECRET=0123456789abcdef0123456789abcdef\nAZ-STATE=changed\n".to_string(),
         "end" => "AZ-LEFT=0\n".to_string(),
+        "outside" => format!("AZ-CERT={}\n", if sick == Sick::Certificate { 60 } else { 0 }),
         _ => ask(script, sick),
     })
 }
@@ -42,12 +43,12 @@ fn ask(script: &str, sick: Sick) -> String {
             Sick::SignIn | Sick::Nothing | Sick::Stranger | Sick::Arrival => 0,
         };
         text.push_str(&format!("AZ-IMAP={n} {code}\nAZ-SMTP={n} {code}\n"));
-        if count > 1 {
+        if n < 2 {
             text.push_str(&format!("AZ-SENT={n} {code}\n"));
             let read = match sick {
                 Sick::Certificate | Sick::Closed | Sick::Arrival => false,
                 // the mail of the first mailbox goes to the second one, which cannot read it
-                Sick::SignIn => n != 0 && n != 1,
+                Sick::SignIn => false,
                 Sick::Nothing | Sick::Stranger => true,
             };
             if read {

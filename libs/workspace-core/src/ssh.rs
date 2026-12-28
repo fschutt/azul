@@ -660,32 +660,48 @@ pub fn known_host_name(host: &str, port: u16) -> String {
     }
 }
 
-/// The lines pinned for `host:port` in the `known_hosts` file (none when there is no file or no
-/// line for the host).
-fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
+/// The text of a `known_hosts` file; empty only when there is no file. A comment in another encoding does not hide the lines around it.
+fn known_text(known_hosts: &Path) -> std::io::Result<String> {
+    match fs::read(known_hosts) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The lines pinned for `host:port` in the `known_hosts` file (none when there is no line for the host). A file can hide its names as
+/// `|1|salt|hash` (what Debian and Ubuntu write); `ssh-keygen` looks those up.
+///
+/// # Errors
+///
+/// The file, or its hidden names, cannot be read: then nobody knows whether the server is a known one.
+fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> std::io::Result<Vec<String>> {
     let name = known_host_name(host, port);
-    let Ok(text) = fs::read_to_string(known_hosts) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|line| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|h| h == name)))
-        .map(str::to_string)
-        .collect()
+    let text = known_text(known_hosts)?;
+    let mut lines: Vec<String> = text.lines().map(str::trim).filter(|line| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|one| one == name))).map(str::to_string).collect();
+    if text.lines().any(|line| line.trim_start().starts_with("|1|")) {
+        let found = std::process::Command::new("ssh-keygen").arg("-F").arg(&name).arg("-f").arg(known_hosts).stdin(std::process::Stdio::null()).output()?;
+        // 1 is "no such name"
+        if !matches!(found.status.code(), Some(0 | 1)) {
+            return Err(std::io::Error::other("ssh-keygen -F"));
+        }
+        lines.extend(String::from_utf8_lossy(&found.stdout).lines().map(str::trim).filter(|line| line.starts_with("|1|")).map(str::to_string));
+    }
+    Ok(lines)
 }
 
 /// The fingerprints pinned for `host:port` in the `known_hosts` file (none when there is no file
 /// or no line for the host).
 #[must_use]
 pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
-    pinned_lines(known_hosts, host, port).iter().filter_map(|line| fingerprint_of_line(line).ok()).collect()
+    pinned_lines(known_hosts, host, port).unwrap_or_default().iter().filter_map(|line| fingerprint_of_line(line).ok()).collect()
 }
 
 /// The public key blobs pinned for `host:port` in the `known_hosts` file: what a transport that
 /// checks the host key itself compares the server's key with, byte for byte.
 #[must_use]
 pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
-    pinned_lines(known_hosts, host, port).iter().filter_map(|line| blob_of_line(line).ok()).collect()
+    pinned_lines(known_hosts, host, port).unwrap_or_default().iter().filter_map(|line| blob_of_line(line).ok()).collect()
 }
 
 /// Writes the key the user confirmed into the workspace's `known_hosts` (once: the same line is
@@ -696,19 +712,21 @@ pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
 /// `azworkspace-ssh-key-write-failed` when the file cannot be written.
 pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
     let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", known_hosts.display());
-    let mut text = fs::read_to_string(known_hosts).unwrap_or_default();
+    // the file may be the person's own, with other keys, other encodings, or behind a link: a line is added, and nothing else changes
+    let text = known_text(known_hosts).map_err(|_| failed())?;
     if text.lines().any(|l| l.trim() == key.line.trim()) {
         return Ok(());
     }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    let line = format!("{}{}\n", if text.is_empty() || text.ends_with('\n') { "" } else { "\n" }, key.line.trim());
+    if let Some(dir) = known_hosts.parent().filter(|dir| !dir.exists()) {
+        azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
     }
-    text.push_str(key.line.trim());
-    text.push('\n');
-    let dir = known_hosts.parent().ok_or_else(failed)?;
-    let stem = known_hosts.file_stem().and_then(|s| s.to_str()).ok_or_else(failed)?;
-    let temporary = write_private_file(dir, &format!("{stem}-new"), "tmp", text.as_bytes())?;
-    fs::rename(&temporary, known_hosts).map_err(|_| failed())
+    let mut open = fs::OpenOptions::new();
+    open.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let mut file = open.open(known_hosts).map_err(|_| failed())?;
+    file.write_all(line.as_bytes()).and_then(|()| file.sync_all()).map_err(|_| failed())
 }
 
 /// Takes the lines of `host:port` out of `known_hosts`: the server was removed, and one that is set up again shows a new key.
@@ -749,7 +767,8 @@ pub enum HostTrust {
 /// The server cannot be reached or shows no key.
 pub fn check_host_key(ssh: &dyn SshTransport, known_hosts: &Path, host: &str, port: u16) -> Outcome<HostTrust> {
     let mut shown = ssh.scan_host_keys(host, port)?;
-    let pinned = pinned_fingerprints(known_hosts, host, port);
+    let unread = |_| Words::new("azworkspace-ssh-known-hosts-unread").arg("file", known_hosts.display());
+    let pinned: Vec<String> = pinned_lines(known_hosts, host, port).map_err(unread)?.iter().filter_map(|line| fingerprint_of_line(line).ok()).collect();
     // the person may have confirmed a key that is not the best one the server has
     if let Some(at) = shown.iter().position(|key| pinned.contains(&key.fingerprint)) {
         return Ok(HostTrust::Pinned { fingerprint: shown.swap_remove(at).fingerprint });

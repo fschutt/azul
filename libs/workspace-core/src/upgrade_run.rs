@@ -6,34 +6,35 @@
 //! 1. **Preflight** (changes nothing): the server answers, is healthy, has room for two copies of
 //!    its data and the new program, and no earlier upgrade is half done. The state of the server
 //!    is written down as the *baseline*: the version, the ports that listen, the domains, the DKIM keys.
-//! 2. **Hold**: port 25 is closed in the firewall, so that no mail is accepted while the data
-//!    is moved. Senders try again later. The marker file `/var/backups/azlin/upgrade.state` says
-//!    `AZ-UPGRADE=in-progress` from here on, and how far the upgrade got. It is written BEFORE the
-//!    firewall is touched.
-//! 3. **Stop** the service.
+//! 2. **Hold**: the marker file `/var/backups/azlin/upgrade.state` says `AZ-UPGRADE=in-progress` from here on, and how far the upgrade got.
+//! 3. **Stop** the service. From here on the unit has a drop-in (`IPAddressDeny=any`, `IPAddressAllow=localhost`): whatever starts the
+//!    service, only this server itself reaches it and is reached by it, on every port. No firewall is needed for that, and none is
+//!    touched. The look of step 1 proved on this server that such a drop-in holds; where it does not, no upgrade is begun.
 //! 4. **Backup** of the data, the configuration and the unit to `/var/backups/azlin/<old release>/`.
 //!    A backup of that name that exists is moved aside, never deleted.
 //! 5. **Replace**: the new program is downloaded, its checksum read, and the link `/opt/stalwart/bin`
 //!    set to it. The old program stays in its folder.
 //! 6. **Start**: the server starts and migrates its data itself. The marker says so before it starts.
-//! 7. **Health**: the server is asked again and compared with the baseline.
-//! 8. **Mail**: with a [`MailCheck`], mail is tried as a mail program does ([`crate::mail_check`]). It is tried before the first change
-//!    as well: only what worked then, and does not now, is a failure.
-//! 9. **Open**: port 25 is opened and the marker is removed.
+//! 7. **Health**: the server is asked again and compared with the baseline, and nobody else reaches it.
+//! 8. **Mail**: with a [`MailCheck`], mail is tried as a mail program does ([`crate::mail_check`]), on the server itself. It is tried
+//!    before the first change as well: only what worked then, and does not now, is a failure, and only when it is red three times.
+//! 9. **Open**: the marker says "opened", and the drop-in goes. From here on people use the new version.
+//! 10. **Outside**: what others see is tried. When that is well too, the marker is removed.
 //!
-//! Any failure from step 2 on makes the app roll back by itself: the old program is linked again,
+//! Any failure from step 2 to step 8 makes the app roll back by itself: the old program is linked again,
 //! the data of the failed try is moved to `failed-<new release>-<start>` (kept, never deleted) when
-//! the new server had started, the backup is put back, the server starts, is compared with the
-//! baseline, and port 25 is opened. Only when the rollback itself fails is the marker left and the
-//! port held, and the words say where the backup is.
+//! the new server had started, the backup is put back, the drop-in goes, the server starts and is compared with the
+//! baseline. No mail can be lost by that: until step 9 nobody but the app has reached the new server, and the servers that wanted to
+//! send try again later. **After step 9 nothing goes back by itself.** A fault is shown ([`Finish::Undecided`]), the marker and the old
+//! version stay, and the person tries again ([`Upgrade::resume`]), keeps the new version ([`Upgrade::keep`]) or goes back
+//! ([`Upgrade::go_back`]), and is told which mail is then only in the folder of the failed try.
 //!
 //! What a lost connection, a restart of the computer or a second press must not do is put an old copy over newer mail:
 //!
 //! - The copy counts only as long as the old server stays stopped. When it ran again, or anything was written since, "Continue" stops
 //!   it and copies once more (after a look at the room), and the replace step asks the marker and the service twice ([`MAY_REPLACE`]).
-//! - The app goes back by itself only when this run started the new server for the first time. When it ran before, people may have
-//!   used it: a difference from the old baseline is no reason to go back, and one that does not run is left to the user
-//!   ([`Finish::Undecided`]).
+//! - The app goes back by itself only as long as the marker does not say "opened". The rollback script asks that again, under the lock:
+//!   another computer may have opened it in the meantime.
 //! - The way back checks everything that can stop it first: the copy, the old program, the room, the place of the data. It decides once whether the data is put back and writes that down first. The copy takes the place of the data by
 //!   renames, and no program is linked in between, so a run that breaks off can be run again.
 //!
@@ -54,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::{cap_text, Limits},
-    mail_check::{records_changed, AroundUpdate, Checked, Door, MailCheck, Proof, Silence, Testers},
+    mail_check::{records_changed, valid_run, AroundUpdate, Checked, Found, MailCheck, NoLook, Proof, Purpose, Side, Silence, Testers, Verdict},
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{health_script, parse_health, parse_state, replace_script, sh_quote, triple_for, valid_version, values, HealthReport, Release, Spec, StepState, PRELUDE},
     stalwart_ssh::{health, Event, Health, Reach},
@@ -75,16 +76,23 @@ pub const MAX_BACKUP_SECS: u64 = 6 * 3600;
 /// not waited for.
 pub const HEALTH_TRIES: u32 = 10;
 
+/// The drop-in of the unit that keeps everybody else out while the new version is tried.
+pub const HOLD_FILE: &str = "/etc/systemd/system/stalwart.service.d/azlin-hold.conf";
+/// The longest baseline that is written into the marker, in bytes: it is one argument of `sed`, and it has to be read back whole.
+const MAX_BASELINE: usize = 96 * 1024;
+
 /// How far an upgrade got. The order is the order of the steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Stage {
-    /// Port 25 is held (or there is no firewall to hold it).
+    /// It is written down, and nothing else has changed.
     Held,
     Stopped,
     BackedUp,
     Replaced,
-    /// The new server was started, or was about to be: its data may have been changed.
+    /// The new server was started, or was about to be: its data may have been changed. Nobody but the server itself reaches it.
     Started,
+    /// Everybody reaches the new server: its mail is not in the backup.
+    Opened,
 }
 
 impl Stage {
@@ -95,11 +103,12 @@ impl Stage {
             Stage::BackedUp => "backed-up",
             Stage::Replaced => "replaced",
             Stage::Started => "started",
+            Stage::Opened => "opened",
         }
     }
 
     fn from_name(name: &str) -> Option<Stage> {
-        [Stage::Held, Stage::Stopped, Stage::BackedUp, Stage::Replaced, Stage::Started].into_iter().find(|stage| stage.name() == name)
+        [Stage::Held, Stage::Stopped, Stage::BackedUp, Stage::Replaced, Stage::Started, Stage::Opened].into_iter().find(|stage| stage.name() == name)
     }
 }
 
@@ -118,6 +127,8 @@ pub enum UpStep {
     /// The same is tried with the new version.
     MailAfter,
     Open,
+    /// What others see, once everybody reaches the new version.
+    Outside,
     Rollback,
 }
 
@@ -136,6 +147,7 @@ impl UpStep {
             UpStep::Health => "health",
             UpStep::MailAfter => "mail-after",
             UpStep::Open => "open",
+            UpStep::Outside => "outside",
             UpStep::Rollback => "rollback",
         }
     }
@@ -154,6 +166,7 @@ impl UpStep {
             UpStep::Health => "azworkspace-upgrade-step-health",
             UpStep::MailAfter => "azworkspace-upgrade-step-mail-after",
             UpStep::Open => "azworkspace-upgrade-step-open",
+            UpStep::Outside => "azworkspace-upgrade-step-outside",
             UpStep::Rollback => "azworkspace-upgrade-step-rollback",
         })
     }
@@ -236,10 +249,12 @@ pub struct Marker {
     pub from: String,
     /// The folder name of the new release.
     pub to: String,
-    /// How port 25 was held: `ufw`, `firewalld` or `none`.
-    pub held: String,
     /// Seconds since 1970 when it began.
     pub started: i64,
+    /// The run of the test mailboxes that are on the server ([`Testers::run`]).
+    pub testers: Option<String>,
+    /// Seconds since 1970 when everybody reached the new server.
+    pub opened: Option<i64>,
     /// Where the backup is, once it is whole.
     pub backup: Option<String>,
     /// The rollback was begun.
@@ -254,6 +269,20 @@ impl Marker {
     pub fn data_may_have_changed(&self) -> bool {
         self.stage >= Stage::Started
     }
+
+    /// People use the new server: nothing goes back by itself any more.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.stage == Stage::Opened
+    }
+}
+
+/// Whether the unit of the server can be closed for everybody but the server itself, tried on a program of the moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Works,
+    /// The system takes no such rule, or it changes nothing here.
+    Fails,
 }
 
 /// What the look before an upgrade found.
@@ -269,7 +298,7 @@ pub struct Preflight {
     pub free_opt_kb: u64,
     /// The backup folder and the program folder are on one file system.
     pub same_fs: bool,
-    pub firewall: String,
+    pub hold: Hold,
     /// The service runs, or is about to.
     pub running: bool,
     /// Something was written since the copy of the upgrade that was begun, or the copy is gone.
@@ -295,6 +324,15 @@ impl Preflight {
         self.place.as_ref().map(|what| Words::new("azworkspace-upgrade-place").arg("what", what))
     }
 
+    /// The words when nobody can be kept out while the new version is tried.
+    #[must_use]
+    pub fn hold_problem(&self) -> Option<Words> {
+        match self.hold {
+            Hold::Works => None,
+            Hold::Fails => Some(Words::new("azworkspace-upgrade-cannot-hold")),
+        }
+    }
+
     /// The words when there is not enough room.
     #[must_use]
     pub fn space_problem(&self) -> Option<Words> {
@@ -310,22 +348,58 @@ impl Preflight {
     }
 }
 
+/// What was found of a new server that people use already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InUse {
+    /// It works. The way back stays until the person ends the upgrade.
+    Well,
+    /// It runs, and something is worse than before, or could not be asked.
+    Fault(Words),
+    /// It does not run.
+    Down(Words),
+}
+
 /// How an upgrade ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finish {
-    /// The new version runs, the server is as good as before, port 25 is open.
+    /// The new version runs, the server is as good as before, and everybody reaches it.
     Upgraded { from: String, to: String, health: Health, backup: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
     /// Something failed, and the old version runs again with its old data. `kept` is the folder
-    /// with the data of the failed try (empty when the data was not touched).
-    RolledBack { why: Words, back_at: String, backup: String, kept: String, differences: Vec<Words>, mail: Box<AroundUpdate> },
-    /// Something failed, and the rollback did not work either. Port 25 stays closed. The marker is
+    /// with the data of the failed try (empty when the data was not touched). `since`: people used the new version from then on, and
+    /// their mail of that time is in `kept`.
+    RolledBack { why: Words, back_at: String, backup: String, kept: String, since: Option<i64>, differences: Vec<Words>, mail: Box<AroundUpdate> },
+    /// Something failed, and the rollback did not work either. The marker is
     /// on the server, and the backup is where `backup` says (empty when there was none yet). Not `touched`: the way back was refused
-    /// before it changed anything (no room, no copy, no old program), and works when that is put right. `paused`: a firewall holds
-    /// incoming mail back.
+    /// before it changed anything (no room, no copy, no old program), and works when that is put right. `paused`: nobody reaches the
+    /// server, so senders try again later.
     RollbackFailed { why: Words, rollback: Words, backup: String, touched: bool, paused: bool },
-    /// The new version had run before this press, and now it does not. Nothing was put back: mail may have come in since the copy.
-    /// The marker stays, and the user continues or goes back.
-    Undecided { why: Words, backup: String },
+    /// People use the new version since `since`, or did until it stopped. Nothing is put back by itself, the marker stays, and the person
+    /// decides: try again, keep it, or go back.
+    Undecided { found: InUse, to: String, backup: String, since: i64, mail: Box<AroundUpdate> },
+}
+
+/// A time for a sentence: it is the time of the server, whose mail it is about.
+fn at_time(seconds: i64) -> String {
+    let (day, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let (year, month, day) = civil(day);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+}
+
+/// The date of a day since 1970-01-01.
+const fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + if month <= 2 { 1 } else { 0 }, month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// What a way back takes out of the mailboxes.
+#[must_use]
+pub fn mail_since(since: i64) -> Words {
+    Words::new("azworkspace-upgrade-mail-since").arg("time", at_time(since))
 }
 
 impl Finish {
@@ -333,39 +407,57 @@ impl Finish {
     #[must_use]
     pub fn lines(&self) -> Vec<Words> {
         let mut out = Vec::new();
+        let copy = |out: &mut Vec<Words>, backup: &str| {
+            if !backup.is_empty() {
+                out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
+            }
+        };
         match self {
             Finish::Upgraded { to, backup, .. } => {
                 out.push(Words::new("azworkspace-upgrade-done").arg("release", to));
-                if !backup.is_empty() {
-                    out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
-                }
+                copy(&mut out, backup);
             }
-            Finish::RolledBack { back_at, backup, kept, .. } => {
-                out.push(Words::new("azworkspace-upgrade-rolled-back").arg("version", back_at));
-                if !backup.is_empty() {
-                    out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
+            Finish::RolledBack { back_at, backup, kept, since, .. } => {
+                out.push(match since {
+                    None => Words::new("azworkspace-upgrade-rolled-back").arg("version", back_at),
+                    Some(_) => Words::new("azworkspace-upgrade-went-back").arg("version", back_at),
+                });
+                if let Some(since) = since.filter(|_| !kept.is_empty()) {
+                    out.push(Words::new("azworkspace-upgrade-mail-kept").arg("time", at_time(since)).arg("kept", kept));
                 }
-                if !kept.is_empty() {
+                copy(&mut out, backup);
+                if !kept.is_empty() && since.is_none() {
                     out.push(Words::new("azworkspace-upgrade-kept-data").arg("kept", kept));
                 }
             }
-            Finish::Undecided { backup, .. } => {
-                out.push(Words::new("azworkspace-upgrade-undecided"));
-                if !backup.is_empty() {
-                    out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
-                }
+            Finish::Undecided { found, to, backup, since, .. } => {
+                out.push(match found {
+                    InUse::Well => Words::new("azworkspace-upgrade-open-well").arg("release", to),
+                    InUse::Fault(_) => Words::new("azworkspace-upgrade-open-fault").arg("release", to),
+                    InUse::Down(_) => Words::new("azworkspace-upgrade-undecided"),
+                });
+                out.push(mail_since(*since));
+                copy(&mut out, backup);
             }
             Finish::RollbackFailed { backup, touched, paused, .. } => {
                 out.push(Words::new(if *touched { "azworkspace-upgrade-rollback-failed" } else { "azworkspace-upgrade-rollback-refused" }));
-                if !backup.is_empty() {
-                    out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
-                }
+                copy(&mut out, backup);
                 if *paused {
                     out.push(Words::new("azworkspace-upgrade-paused"));
                 }
             }
         }
         out
+    }
+
+    /// Why it did not end well, in words.
+    #[must_use]
+    pub fn why(&self) -> Vec<&Words> {
+        match self {
+            Finish::Upgraded { .. } | Finish::Undecided { found: InUse::Well, .. } => Vec::new(),
+            Finish::RolledBack { why, .. } | Finish::Undecided { found: InUse::Fault(why) | InUse::Down(why), .. } => vec![why],
+            Finish::RollbackFailed { why, rollback, .. } => vec![why, rollback],
+        }
     }
 
     /// What is different from before the upgrade although the server runs, for the user to look at.
@@ -381,15 +473,18 @@ impl Finish {
     #[must_use]
     pub fn mail(&self) -> Option<&AroundUpdate> {
         match self {
-            Finish::Upgraded { mail, .. } | Finish::RolledBack { mail, .. } => Some(mail),
-            Finish::RollbackFailed { .. } | Finish::Undecided { .. } => None,
+            Finish::Upgraded { mail, .. } | Finish::RolledBack { mail, .. } | Finish::Undecided { mail, .. } => Some(mail),
+            Finish::RollbackFailed { .. } => None,
         }
     }
 
     /// The upgrade is over and the server runs: the new version, or the old one again.
     #[must_use]
     pub const fn server_runs(&self) -> bool {
-        !matches!(self, Finish::RollbackFailed { .. } | Finish::Undecided { .. })
+        match self {
+            Finish::Upgraded { .. } | Finish::RolledBack { .. } => true,
+            Finish::RollbackFailed { .. } | Finish::Undecided { .. } => false,
+        }
     }
 }
 
@@ -403,14 +498,11 @@ pub struct Upgrade<'a> {
     pub mail: Option<MailCheck<'a>>,
 }
 
-/// What this press knows of the mail: the check before, the test mailboxes, and since when no mail is taken.
+/// What this press knows of the mail: the checks, the test mailboxes, and since when no mail is taken.
 #[derive(Default)]
 struct Around {
-    before: Option<Checked>,
-    after: Option<Checked>,
+    found: AroundUpdate,
     testers: Option<Testers>,
-    /// Why there are no test mailboxes.
-    none: Option<Words>,
     silence: Silence,
 }
 
@@ -422,6 +514,32 @@ enum Fail {
     Refused(Words),
     /// The connection broke: nothing can be done from here, the marker is on the server.
     Lost(Words),
+}
+
+impl From<NoLook> for Fail {
+    fn from(why: NoLook) -> Fail {
+        match why {
+            NoLook::Lost(words) => Fail::Lost(words),
+            NoLook::No(words) => Fail::No(words),
+        }
+    }
+}
+
+/// Who asks for the way back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asker {
+    /// The app, after a step that failed: only while nobody else has reached the new version.
+    App,
+    Person,
+}
+
+impl Asker {
+    const fn name(self) -> &'static str {
+        match self {
+            Asker::App => "app",
+            Asker::Person => "person",
+        }
+    }
 }
 
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
@@ -465,10 +583,7 @@ echo "BIN_KB=$(size_kb "$(readlink -f /opt/stalwart/bin 2>/dev/null || echo /opt
 echo "FREE_BACKUP_KB=$(free_kb @@ROOT@@)"
 echo "FREE_OPT_KB=$(free_kb /opt/stalwart/releases)"
 if [ "$(dev_of @@ROOT@@)" = "$(dev_of /opt/stalwart/releases)" ]; then echo 'SAME_FS=1'; else echo 'SAME_FS=0'; fi
-FW=none
-if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q 'Status: active'; then FW=ufw
-elif command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd --state >/dev/null 2>&1; then FW=firewalld; fi
-echo "FIREWALL=$FW"
+if can_hold; then echo 'HOLD=works'; else echo 'HOLD=fails'; fi
 echo "SERVICE=$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)"
 echo "PLACE=$(place_problem)"
 # whether anything was written since the copy of an upgrade that was begun; a copy without its list is no copy
@@ -487,19 +602,8 @@ OLD_RELEASE=@@FROM@@
 if $SUDO test -f "$STATE"; then echo 'AZ-ERROR=meanwhile' >&2; exit 37; fi
 @@STILL_OLD@@$SUDO mkdir -p @@ROOT@@
 $SUDO chmod 0700 @@ROOT@@
-# what to do is decided by looking only; the marker says it BEFORE the firewall is touched
-HELD=none
-if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q 'Status: active'; then
-  if $SUDO ufw status 2>/dev/null | grep -Eq '^25/tcp[[:space:]]+ALLOW'; then HELD=ufw; fi
-elif command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd --state >/dev/null 2>&1; then
-  if $SUDO firewall-cmd --query-port=25/tcp >/dev/null 2>&1; then HELD=firewalld; fi
-fi
-printf 'AZ-UPGRADE=in-progress\nFROM=%s\nTO=%s\nSTAGE=held\nHELD=%s\nSTARTED=%s\nBASELINE=%s\n' @@FROM@@ @@TO@@ "$HELD" "$(date +%s)" @@BASELINE@@ | $SUDO tee "$STATE" >/dev/null
+printf 'AZ-UPGRADE=in-progress\nFROM=%s\nTO=%s\nSTAGE=held\nSTARTED=%s\nTESTERS=%s\nBASELINE=%s\n' @@FROM@@ @@TO@@ "$(date +%s)" @@TESTERS@@ @@BASELINE@@ | $SUDO tee "$STATE" >/dev/null
 $SUDO chmod 0600 "$STATE"
-case "$HELD" in
-  ufw) $SUDO ufw insert 1 deny 25/tcp >/dev/null ;;
-  firewalld) $SUDO firewall-cmd --remove-port=25/tcp >/dev/null ;;
-esac
 echo 'AZ-STATE=changed'
 "#;
 
@@ -538,7 +642,8 @@ const LOCK_SECONDS: &str = "60";
 
 /// Shell functions that only look: the look before an upgrade uses them too.
 const LOOKS: &str = r#"is_down() {
-  case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in inactive|failed|unknown) return 0 ;; *) return 1 ;; esac
+  # only a clear answer counts: "unknown" and no answer at all are not "stopped"
+  case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in inactive|failed) return 0 ;; *) return 1 ;; esac
 }
 place_problem() {
   # why the data cannot be copied and put back by a rename: it is behind a link, a disk of its own, or not where the set-up put it
@@ -552,6 +657,46 @@ files() {
   # every file with its size and time: two lists are the same only when nothing was written in between, whatever the clock does
   $SUDO find /var/lib/stalwart /etc/stalwart -printf '%p %s %T@\n' | LC_ALL=C sort
 }
+own_addresses() {
+  # this computer as others name it; a connection to it from here is one from outside for the rule of a unit
+  ip -o addr show scope global 2>/dev/null | awk '{ sub("/.*", "", $4); print ($3 == "inet6" ? "[" $4 "]" : $4) }'
+}
+asks() {
+  # asks <address> <port>: the seconds until the connection stood, 0.000000 when it never did
+  echo "curl -s -k --noproxy * --connect-timeout 4 --max-time 6 -o /dev/null -w %{time_connect} https://$1:$2/"
+}
+connects() {
+  T=$(set -f; $(asks "$1" "$2") 2>/dev/null </dev/null) || true
+  case "$T" in ''|0|0.000000|0,000000) return 1 ;; *) return 0 ;; esac
+}
+refused_inside() {
+  # the same question of a program with the rule: it must run, and it must not get through
+  T=$(set -f; $SUDO systemd-run --quiet --wait --collect --pipe -p IPAddressDeny=any -p IPAddressAllow=localhost $(asks "$1" "$2") 2>/dev/null </dev/null) || true
+  case "$T" in 0|0.000000|0,000000) return 0 ;; *) return 1 ;; esac
+}
+can_hold() {
+  # for every address of this computer on which something answers: with the rule nothing does. One has to be there to know
+  SEEN=1
+  for a in $(own_addresses); do
+    for p in 22 25 465 443 993; do
+      if connects "$a" "$p"; then
+        refused_inside "$a" "$p" || return 1
+        SEEN=0
+        break
+      fi
+    done
+  done
+  return "$SEEN"
+}
+reached_from_outside() {
+  # the first address and port of the mail server that answer to others
+  for a in $(own_addresses); do
+    for p in 25 465 443 993; do
+      if connects "$a" "$p"; then echo "$a:$p"; return 0; fi
+    done
+  done
+  return 1
+}
 "#;
 
 /// The functions that change something.
@@ -560,15 +705,20 @@ const HELPERS: &str = r#"wait_until_down() {
     if is_down; then return 0; fi
     sleep 1
   done
+  case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in ''|unknown) echo 'AZ-ERROR=not-known' >&2; exit 31 ;; esac
   echo 'AZ-ERROR=stop' >&2
   exit 31
 }
-hold_again() {
-  # firewalld forgets the closed port when the computer starts again; with ufw the first press may have broken off before its rule
-  case "$($SUDO sed -n 's/^HELD=//p' "$STATE" 2>/dev/null | head -1)" in
-    firewalld) $SUDO firewall-cmd --remove-port=25/tcp >/dev/null 2>&1 || true ;;
-    ufw) if ! $SUDO ufw status 2>/dev/null | grep -Eq '^25/tcp[[:space:]]+DENY'; then $SUDO ufw insert 1 deny 25/tcp >/dev/null 2>&1 || true; fi ;;
-  esac
+hold_on() {
+  # whatever starts the service from now on: it reaches this computer only, and is reached by it only
+  $SUDO mkdir -p "$(dirname @@HOLD_FILE@@)"
+  printf '[Service]\nIPAddressDeny=any\nIPAddressAllow=localhost\n' | $SUDO tee @@HOLD_FILE@@ >/dev/null
+  $SUDO systemctl daemon-reload
+}
+hold_off() {
+  $SUDO rm -f @@HOLD_FILE@@
+  $SUDO rmdir "$(dirname @@HOLD_FILE@@)" 2>/dev/null || true
+  $SUDO systemctl daemon-reload
 }
 is_put() { $SUDO grep -q "^PUT=$1\$" "$STATE"; }
 put_back() {
@@ -612,16 +762,16 @@ may_replace() {
   [ "$($SUDO sed -n 's/^TO=//p' "$STATE" | head -1)" = "$VER-$CLI_VER" ] || return 1
   if $SUDO grep -q '^ROLLBACK=1' "$STATE"; then return 1; fi
   $SUDO test -f "$($SUDO sed -n 's/^BACKUP=//p' "$STATE" | head -1)/bin-target" || return 1
-  case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in inactive|failed|unknown) return 0 ;; *) return 1 ;; esac
+  case "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" in inactive|failed) return 0 ;; *) return 1 ;; esac
 }
 "#;
 
 const STOP: &str = r#"# azlin-upgrade:stop
 @@PRELUDE@@STATE=@@STATE@@
 @@LOCK@@@@MARKED@@@@ONWARD@@OLD_RELEASE=$($SUDO sed -n 's/^FROM=//p' "$STATE" | head -1)
-@@STILL_OLD@@@@LOOKS@@@@HELPERS@@hold_again
-$SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
+@@STILL_OLD@@@@LOOKS@@@@HELPERS@@$SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
 wait_until_down
+hold_on
 @@BASELINE_AGAIN@@$SUDO sed -i 's/^STAGE=.*/STAGE=stopped/' "$STATE"
 echo 'AZ-STATE=changed'
 "#;
@@ -669,10 +819,13 @@ echo 'AZ-STATE=changed'
 
 const START: &str = r#"# azlin-upgrade:start
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
-# the marker says "started" BEFORE the new server runs: from here its data may be changed
-$SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"
-$SUDO systemctl daemon-reload
+@@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@if ! $SUDO grep -q '^STAGE=opened' "$STATE"; then
+  hold_on
+  # the marker says "started" BEFORE the new server runs: from here its data may be changed
+  $SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"
+else
+  $SUDO systemctl daemon-reload
+fi
 # the new program that runs already (the computer was started again) is left alone, it may be changing its data; any other process of
 # the service is replaced
 PID=$($SUDO systemctl show -p MainPID --value stalwart.service 2>/dev/null || true)
@@ -693,6 +846,8 @@ B=@@ROOT@@/$FROM
 @@LOCK@@@@MARKED@@@@LOOKS@@@@HELPERS@@old_answers() {
   ! is_down && [ "$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]
 }
+# the app goes back by itself only as long as nobody else has reached the new version
+if [ @@ASKER@@ = app ] && $SUDO grep -q '^STAGE=opened' "$STATE"; then echo 'AZ-ERROR=meanwhile' >&2; exit 37; fi
 STARTED=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
 FAILED=@@ROOT@@/failed-$TO-$STARTED
 # everything that can be refused is refused here, before the marker, the server or a file is touched
@@ -746,6 +901,8 @@ if [ "$RESTORE" = 1 ]; then
 fi
 # the program: the old one again; the folder of the new one stays
 $SUDO ln -sfn "$OLD" /opt/stalwart/bin
+# only now, with the old program on the old data, may others come in again
+hold_off
 $SUDO systemctl start stalwart.service
 if [ "$RESTORE" = 1 ]; then
   # the data of the failed try is kept, never deleted: with the copies when that is a rename, else where it is
@@ -758,15 +915,42 @@ fi
 echo 'AZ-STATE=changed'
 "#;
 
+/// Nobody but the server itself reaches the new version: asked of the real one, on the addresses others use. Where others do get in, it
+/// may have taken their mail: the marker says so, and nothing goes back by itself.
+const CLOSED: &str = r#"# azlin-upgrade:closed
+@@PRELUDE@@STATE=@@STATE@@
+@@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@if ! $SUDO grep -q '^STAGE=opened' "$STATE" && AT=$(reached_from_outside); then
+  if ! $SUDO grep -q '^OPENED=' "$STATE"; then $SUDO sed -n 's/^STARTED=/OPENED=/p' "$STATE" | head -1 | $SUDO tee -a "$STATE" >/dev/null; fi
+  $SUDO sed -i 's/^STAGE=.*/STAGE=opened/' "$STATE"
+  echo "AZ-ERROR=not-closed:$AT" >&2
+  exit 40
+fi
+echo 'AZ-STATE=unchanged'
+"#;
+
+/// Everybody reaches the new version. The marker says so first: from here on nothing goes back by itself.
 const OPEN: &str = r#"# azlin-upgrade:open
 @@PRELUDE@@STATE=@@STATE@@
-HELD=none
-if $SUDO test -f "$STATE"; then HELD=$($SUDO sed -n 's/^HELD=//p' "$STATE" | head -1); fi
-case "$HELD" in
-  ufw) $SUDO ufw --force delete deny 25/tcp >/dev/null 2>&1 || true ;;
-  firewalld) $SUDO firewall-cmd --add-port=25/tcp >/dev/null 2>&1 || true ;;
-esac
-if $SUDO test -f "$STATE"; then
+@@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@if ! $SUDO grep -q '^OPENED=' "$STATE"; then printf 'OPENED=%s\n' "$(date +%s)" | $SUDO tee -a "$STATE" >/dev/null; fi
+$SUDO sed -i 's/^STAGE=.*/STAGE=opened/' "$STATE"
+hold_off
+# a system that keeps the old rule for a service that runs gets a new start
+if ! reached_from_outside >/dev/null; then
+  $SUDO systemctl restart stalwart.service
+  for _ in $(seq 1 60); do
+    if [ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]; then break; fi
+    sleep 1
+  done
+  if ! reached_from_outside >/dev/null; then echo 'AZ-ERROR=still-closed' >&2; exit 41; fi
+fi
+$SUDO sed -n 's/^OPENED=/OPENED_AT=/p' "$STATE" | head -1
+echo 'AZ-STATE=changed'
+"#;
+
+/// The upgrade is over, one way or the other: its marker goes. The copies and the old program stay.
+const CLOSE: &str = r#"# azlin-upgrade:close
+@@PRELUDE@@STATE=@@STATE@@
+@@LOCK@@if $SUDO test -f "$STATE"; then
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" @@RESULT@@ | $SUDO tee -a @@ROOT@@/upgrades.log >/dev/null
   $SUDO rm -f "$STATE"
 fi
@@ -786,29 +970,24 @@ impl<'a> Upgrade<'a> {
         Upgrade { mail: Some(mail), ..self }
     }
 
-    /// Mail is tried on the server that runs now. A question that cannot be asked is an error; mail that does not work is an answer.
-    /// A server that makes no test mailboxes is asked with the mailboxes whose password is here: a hole is not left open for that.
-    fn try_mail(&self, check: &MailCheck, around: &mut Around, door: Door) -> Outcome<Checked> {
-        if around.testers.is_none() {
-            match check.begin() {
-                Ok(testers) => around.testers = Some(testers),
-                Err(why) => around.none = Some(why),
-            }
-        }
-        check.look(around.testers.as_ref(), door)
-    }
-
     /// The end of the check: the test mailboxes go, and what was found is handed to the result.
     fn mail_ends(&self, around: Around) -> Box<AroundUpdate> {
-        // the clock is read first: taking the test mailboxes away holds no mail
-        let silent = around.silence.lasted();
-        let left = self.mail.as_ref().and_then(|check| check.end().err()).or(around.none);
-        Box::new(AroundUpdate { before: around.before, after: around.after, silent, left })
+        let left = self.mail.as_ref().zip(around.testers.as_ref()).and_then(|(check, testers)| check.end(testers.run()).err());
+        Box::new(AroundUpdate { silent: around.silence.lasted(), left, ..around.found })
+    }
+
+    /// The test mailboxes of this upgrade: the ones this press has, or new passwords for those of an earlier press.
+    fn testers<'t>(&self, check: &MailCheck, run: Option<&str>, around: &'t mut Around) -> Result<&'t Testers, NoLook> {
+        let testers = match around.testers.take() {
+            Some(testers) => testers,
+            None => check.begin(run.map_or(Purpose::New, Purpose::GoesOn))?,
+        };
+        Ok(around.testers.insert(testers))
     }
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("HOLD_FILE", HOLD_FILE), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }
@@ -846,12 +1025,15 @@ impl<'a> Upgrade<'a> {
             "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
             "archive" => Words::new("azworkspace-install-archive"),
             "stop" => Words::new("azworkspace-upgrade-stop"),
+            "not-known" => Words::new("azworkspace-upgrade-service-not-known"),
             "not-held" => Words::new("azworkspace-upgrade-not-held"),
             "busy" => Words::new("azworkspace-upgrade-busy-server"),
             "lock" => Words::new("azworkspace-upgrade-lock"),
             "no-marker" => Words::new("azworkspace-upgrade-nothing-to-continue"),
             "meanwhile" => Words::new("azworkspace-upgrade-meanwhile"),
             "place" => Words::new("azworkspace-upgrade-place").arg("what", rest),
+            "not-closed" => Words::new("azworkspace-upgrade-not-closed").arg("at", rest),
+            "still-closed" => Words::new("azworkspace-upgrade-still-closed"),
             "no-room" => {
                 let (need, free) = rest.split_once(':').unwrap_or(("?", "?"));
                 Words::new("azworkspace-upgrade-space").arg("need_mb", need).arg("free_mb", free)
@@ -879,7 +1061,7 @@ impl<'a> Upgrade<'a> {
         if output.code != 0 {
             return Err(Words::new("azworkspace-upgrade-step-failed").arg("step", UpStep::Preflight.name()).arg("code", output.code).arg("detail", self.last_line(&output.stderr)));
         }
-        parse_marker(&output.stdout, self.limits)
+        parse_marker(&output.stdout)
     }
 
     /// Looks at the server and changes nothing.
@@ -892,7 +1074,7 @@ impl<'a> Upgrade<'a> {
         if output.code != 0 {
             return Err(Words::new("azworkspace-upgrade-step-failed").arg("step", UpStep::Preflight.name()).arg("code", output.code).arg("detail", self.last_line(&output.stderr)));
         }
-        parse_preflight(&output.stdout, self.limits)
+        parse_preflight(&output.stdout)
     }
 
     fn health_now(&self, spec: &Spec) -> Outcome<HealthReport> {
@@ -933,8 +1115,8 @@ impl<'a> Upgrade<'a> {
     ///
     /// # Errors
     ///
-    /// Before anything was changed: the server cannot be reached, is not healthy, has no room, an
-    /// earlier upgrade is not ended (`azworkspace-upgrade-unfinished`), or the new version is the
+    /// Before anything was changed: the server cannot be reached, is not healthy, has no room, cannot keep others out while the new version
+    /// is tried, or no test mailbox works on it, an earlier upgrade is not ended (`azworkspace-upgrade-unfinished`), or the new version is the
     /// one that runs. After the first change: the connection broke (the marker is on the server,
     /// and [`Upgrade::marker`] finds it).
     pub fn run(&self, to: &Spec, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
@@ -950,17 +1132,16 @@ impl<'a> Upgrade<'a> {
         let (mut baseline, mut around) = (baseline, Around::default());
         if let Some(check) = &self.mail {
             on_event(UpStep::MailBefore, &Event::Started);
-            match self.try_mail(check, &mut around, Door::Open) {
-                Ok(checked) => {
-                    baseline.mail = checked.good();
-                    around.before = Some(checked);
+            match self.mail_before(check, &mut around) {
+                Ok(good) => {
+                    baseline.mail = good;
                     on_event(UpStep::MailBefore, &Event::Done(StepState::Unchanged));
                 }
                 Err(why) => {
-                    // nothing was changed but for the test mailboxes; the reason to stop is the first one
-                    let _again = check.end(); // drop: the next check takes them away
+                    // nothing was changed but for the test mailboxes; the reason to stop is said, and a mailbox that stays before it
+                    let left = self.mail_ends(around).left;
                     on_event(UpStep::MailBefore, &Event::Failed(why.clone()));
-                    return Err(why);
+                    return Err(left.unwrap_or(why));
                 }
             }
         }
@@ -968,13 +1149,31 @@ impl<'a> Upgrade<'a> {
             stage: Stage::Held,
             from: pre.current.clone(),
             to: dir_of(&to.release),
-            held: pre.firewall.clone(),
             started: 0,
+            testers: around.testers.as_ref().map(|testers| testers.run().to_string()),
+            opened: None,
             backup: None,
             rolling_back: false,
             baseline,
         };
-        self.drive(to, &marker, None, false, &pre, around, on_event)
+        self.drive(to, &marker, None, &pre, around, on_event)
+    }
+
+    /// Mail is tried before anything is changed. No upgrade is begun without a test mailbox that can sign in: nobody could say afterwards
+    /// whether mail works.
+    fn mail_before(&self, check: &MailCheck, around: &mut Around) -> Outcome<Vec<Proof>> {
+        let testers = self.testers(check, None, around).map_err(NoLook::words)?.clone();
+        // what is red for a moment only would be missing from the comparison afterwards
+        let red = |side: Side| move |checked: &Checked| checked.lines.iter().any(|line| line.found == Found::Bad && line.proof.side() == side);
+        let inside = check.settle(|| check.look(&testers), red(Side::Server)).map_err(NoLook::words)?;
+        if let Err(why) = check.can_sign_in(&testers, &inside) {
+            return Err(why);
+        }
+        let outside = check.settle(|| check.look_outside(), red(Side::Outside)).map_err(NoLook::words)?;
+        let all = inside.with(outside);
+        let good = all.good();
+        around.found.before = Some(all);
+        Ok(good)
     }
 
     fn prepare(&self, to: &Spec) -> Outcome<(Preflight, Baseline)> {
@@ -988,7 +1187,7 @@ impl<'a> Upgrade<'a> {
         if dir_of(&to.release) == pre.current {
             return Err(Words::new("azworkspace-upgrade-same").arg("version", &to.release.stalwart));
         }
-        if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()) {
+        if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()).or_else(|| pre.hold_problem()) {
             return Err(words);
         }
         let report = self.health_now(&Spec { release: from_release, ..to.clone() })?;
@@ -1009,7 +1208,7 @@ impl<'a> Upgrade<'a> {
         let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
         let to = Spec { release, ..domain.clone() };
         if marker.rolling_back {
-            return self.rollback(&to, &marker, Words::new("azworkspace-upgrade-interrupted"), Around::default(), on_event);
+            return self.rollback(&to, &marker, Asker::Person, Words::new("azworkspace-upgrade-interrupted"), Around::default(), on_event);
         }
         let pre = self.preflight()?;
         let done = stage_to_go_on_from(&marker, &pre);
@@ -1031,10 +1230,31 @@ impl<'a> Upgrade<'a> {
                 return Err(words);
             }
         }
-        self.drive(&to, &marker, Some(done), new_server_ran(&marker, &pre), &pre, Around::default(), on_event)
+        if done < Stage::Started {
+            // the new server is about to run: others are kept out, or it does not start
+            if let Some(words) = pre.hold_problem() {
+                return Err(words);
+            }
+        }
+        self.drive(&to, &marker, Some(done), &pre, Around::default(), on_event)
     }
 
-    /// Takes an upgrade that was begun back: the old program, the old data, port 25 open.
+    /// The person keeps a new version that people use already: the upgrade is over. The copy and the old program stay on the server.
+    ///
+    /// # Errors
+    ///
+    /// There is no marker (`azworkspace-upgrade-nothing-to-continue`), nobody has reached the new version yet
+    /// (`azworkspace-upgrade-not-open`), or the connection breaks.
+    pub fn keep(&self, domain: &Spec, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
+        let Some(marker) = self.marker()? else { return Err(Words::new("azworkspace-upgrade-nothing-to-continue")) };
+        let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
+        if !marker.is_open() || marker.rolling_back {
+            return Err(Words::new("azworkspace-upgrade-not-open"));
+        }
+        self.done(&Spec { release, ..domain.clone() }, &marker, Vec::new(), Around::default(), on_event)
+    }
+
+    /// Takes an upgrade that was begun back: the old program and the old data.
     ///
     /// # Errors
     ///
@@ -1043,20 +1263,27 @@ impl<'a> Upgrade<'a> {
         let Some(marker) = self.marker()? else { return Err(Words::new("azworkspace-upgrade-nothing-to-continue")) };
         let Some(release) = release_of_dir(&marker.to) else { return Err(Words::new("azworkspace-upgrade-marker-unreadable")) };
         let to = Spec { release, ..domain.clone() };
-        self.rollback(&to, &marker, Words::new("azworkspace-upgrade-by-user"), Around::default(), on_event)
+        self.rollback(&to, &marker, Asker::Person, Words::new("azworkspace-upgrade-by-user"), Around::default(), on_event)
     }
 
-    /// The steps after `done`. Any step that says no starts the rollback, unless the new server `ran_before` this press.
-    fn drive(&self, to: &Spec, marker: &Marker, done: Option<Stage>, ran_before: bool, pre: &Preflight, mut around: Around, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
+    /// The steps after `done`. Any step that says no starts the rollback, as long as nobody else has reached the new server.
+    fn drive(&self, to: &Spec, marker: &Marker, done: Option<Stage>, pre: &Preflight, mut around: Around, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
         let triple = triple_for(&pre.arch)?;
         let past = |stage: Stage| done.is_some_and(|d| d >= stage);
+        // people use it: since when
+        let mut open: Option<i64> = marker.opened.filter(|_| marker.is_open());
         let mut backup_at = marker.backup.clone().unwrap_or_default();
         let baseline_json = serde_json::to_string(&marker.baseline).map_err(|_| Words::new("azworkspace-upgrade-marker-unreadable"))?;
+        if baseline_json.len() > MAX_BASELINE {
+            // it would not be read back whole, and then there is no way on and no way back
+            self.mail_ends(around); // drop: nothing was begun, and the sentence of the baseline is the one that matters
+            return Err(Words::new("azworkspace-upgrade-too-much"));
+        }
         let backup_secs = (pre.data_kb / 10_000).clamp(300, MAX_BACKUP_SECS);
         let mut after_start: Option<(HealthReport, Vec<Words>)> = None;
         let baseline_again = baseline_again(&baseline_json);
         let mut failure: Option<(UpStep, Words)> = None;
-        for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter] {
+        for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter, UpStep::Open, UpStep::Outside] {
             // a step that was done is not done again; the start and the health are always run:
             // the marker says "started" before the server did, and the server is asked again
             let skip = match step {
@@ -1064,20 +1291,27 @@ impl<'a> Upgrade<'a> {
                 UpStep::Stop => past(Stage::Stopped),
                 UpStep::Backup => past(Stage::BackedUp),
                 UpStep::Replace => past(Stage::Replaced),
-                UpStep::MailAfter => self.mail.is_none(),
+                UpStep::Open => past(Stage::Opened),
+                UpStep::MailAfter | UpStep::Outside => self.mail.is_none(),
                 _ => false,
             };
             if skip {
                 continue;
             }
             on_event(step, &Event::Started);
-            if step == UpStep::Hold {
+            if step == UpStep::Stop {
                 around.silence.begins();
             }
             let result: Result<StepState, Fail> = match step {
-                UpStep::Hold => self
-                    .exec_ok(step, &Upgrade::script(HOLD, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("BASELINE", &sh_quote(&baseline_json))]), 120)
-                    .map(|o| parse_state(&o.stdout)),
+                UpStep::Hold => {
+                    let testers = marker.testers.as_deref().unwrap_or_default();
+                    let held = self.exec_ok(step, &Upgrade::script(HOLD, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("TESTERS", &sh_quote(testers)), ("BASELINE", &sh_quote(&baseline_json))]), 120);
+                    if matches!(held, Err(Fail::Lost(_))) {
+                        // no marker names the test mailboxes of this press, or the connection is gone: then nobody can do more from here
+                        around.found.left = self.mail.as_ref().zip(around.testers.take()).and_then(|(check, testers)| check.end(testers.run()).err());
+                    }
+                    held.map(|o| parse_state(&o.stdout))
+                }
                 UpStep::Stop => self.exec_ok(step, &Upgrade::script(STOP, &[("BASELINE_AGAIN", &baseline_again)]), 180).map(|o| parse_state(&o.stdout)),
                 UpStep::Backup => self.exec_ok(step, &Upgrade::script(BACKUP, &[("FROM", &sh_quote(&marker.from))]), backup_secs).map(|o| {
                     if let Some(at) = values(&o.stdout, "BACKUP_AT", 300).first() {
@@ -1092,10 +1326,19 @@ impl<'a> Upgrade<'a> {
                     Err(why) => Err(Fail::No(why)),
                 },
                 UpStep::Start => self.exec_ok(step, &Upgrade::script(START, &[]), 120).map(|o| parse_state(&o.stdout)),
-                UpStep::MailAfter => self.mail_after(marker, ran_before, &mut around),
-                _ => self.health_after_start(to, &marker.baseline, &to.release.stalwart, !ran_before).map(|report| {
+                UpStep::MailAfter => self.mail_after(marker, &mut around),
+                UpStep::Open => self.exec_ok(step, &Upgrade::script(OPEN, &[]), 180).map(|o| {
+                    around.silence.ends();
+                    open = Some(i64::try_from(number(&o.stdout, "OPENED_AT")).unwrap_or(0));
+                    parse_state(&o.stdout)
+                }),
+                UpStep::Outside => self.outside(marker, &mut around),
+                _ => self.health_after_start(to, &marker.baseline, &to.release.stalwart, open.is_none()).and_then(|report| {
                     after_start = Some(report);
-                    StepState::Unchanged
+                    if open.is_none() {
+                        self.exec_ok(step, &Upgrade::script(CLOSED, &[]), 180)?;
+                    }
+                    Ok(StepState::Unchanged)
                 }),
             };
             match result {
@@ -1112,67 +1355,87 @@ impl<'a> Upgrade<'a> {
             }
         }
         if let Some((step, why)) = failure {
-            if ran_before {
-                return Ok(Finish::Undecided { why, backup: backup_at });
-            }
             // the marker on the server says how far this got
             let now = self.marker()?.unwrap_or_else(|| marker.clone());
+            if let Some(since) = now.opened.filter(|_| now.is_open()).or(open) {
+                let found = match step {
+                    UpStep::Start => InUse::Down(why),
+                    // it answered well, and others got in
+                    UpStep::Health if after_start.is_none() => InUse::Down(why),
+                    _ => InUse::Fault(why),
+                };
+                return Ok(Finish::Undecided { found, to: marker.to.clone(), backup: backup_at, since, mail: self.mail_ends(around) });
+            }
             if now.stage >= Stage::Replaced && matches!(step, UpStep::Hold | UpStep::Stop | UpStep::Backup | UpStep::Replace) {
-                // this press did not get that far: another computer did. Its new server may be in use, so nothing is taken back
+                // this press did not get that far: another computer did, and goes on with it. So nothing is taken back
                 return Err(Words::new("azworkspace-upgrade-meanwhile"));
             }
-            return self.rollback(to, &now, why, around, on_event);
+            return self.rollback(to, &now, Asker::App, why, around, on_event);
         }
-        // the last step: open the port, remove the marker, and look at the server once more
-        on_event(UpStep::Open, &Event::Started);
-        let result = format!("upgraded {} -> {}", marker.from, marker.to);
-        match self.exec_ok(UpStep::Open, &Upgrade::script(OPEN, &[("RESULT", &sh_quote(&result))]), 120) {
-            Ok(_) => on_event(UpStep::Open, &Event::Done(StepState::Changed)),
-            Err(Fail::No(why) | Fail::Refused(why) | Fail::Lost(why)) => {
-                on_event(UpStep::Open, &Event::Failed(why.clone()));
-                return Err(why);
-            }
+        let (_, differences) = after_start.unwrap_or_default();
+        if let Some(since) = marker.opened.filter(|_| marker.is_open()) {
+            // people used it before this press: it is well now, and whether it stays is theirs to say
+            return Ok(Finish::Undecided { found: InUse::Well, to: marker.to.clone(), backup: backup_at, since, mail: self.mail_ends(around) });
         }
+        self.done(to, &Marker { backup: Some(backup_at), ..marker.clone() }, differences, around, on_event)
+    }
+
+    /// The upgrade is over, and the new version stays: the test mailboxes and the marker go, and the server is looked at once more.
+    fn done(&self, to: &Spec, marker: &Marker, mut differences: Vec<Words>, around: Around, _on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
         let mail = self.mail_ends(around);
-        let (report, mut differences) = after_start.unwrap_or_default();
+        self.close(&format!("upgraded {} -> {}", marker.from, marker.to)).map_err(|why| match why {
+            Fail::No(words) | Fail::Refused(words) | Fail::Lost(words) => words,
+        })?;
         if let (Some(before), Some(after)) = (&mail.before, &mail.after) {
             differences.extend(records_changed(before, after));
         }
-        if let Some(after) = &mail.after {
-            // the new server was in use before this press: what does not work is told, nothing was taken back for it
-            differences.extend(after.worse_than(&marker.baseline.mail));
-        }
-        let looked = health(self.ssh, self.target, to, self.reach, self.limits).unwrap_or(Health { report, checks: Vec::new() });
-        Ok(Finish::Upgraded { from: marker.from.clone(), to: marker.to.clone(), health: looked, backup: backup_at, differences, mail })
+        let looked = health(self.ssh, self.target, to, self.reach, self.limits).unwrap_or(Health { report: HealthReport::default(), checks: Vec::new() });
+        Ok(Finish::Upgraded { from: marker.from.clone(), to: marker.to.clone(), health: looked, backup: marker.backup.clone().unwrap_or_default(), differences, mail })
     }
 
-    /// Mail is tried with the new server. What worked before and does not now is a failure, unless people used the new server already.
-    fn mail_after(&self, marker: &Marker, ran_before: bool, around: &mut Around) -> Result<StepState, Fail> {
+    fn close(&self, result: &str) -> Result<Output, Fail> {
+        self.exec_ok(UpStep::Open, &Upgrade::script(CLOSE, &[("RESULT", &sh_quote(result))]), 120)
+    }
+
+    /// Mail is tried with the new server, on the server itself. What worked before and does not now, three times in a row, is a failure;
+    /// so is a question that gets no answer, for then nobody knows whether mail works.
+    fn mail_after(&self, marker: &Marker, around: &mut Around) -> Result<StepState, Fail> {
         let Some(check) = &self.mail else { return Ok(StepState::Unchanged) };
-        // asked twice before it counts: a connection that broke for a moment is no reason to go back
-        let checked = match self.try_mail(check, around, Door::Held).or_else(|_| self.try_mail(check, around, Door::Held)) {
-            Ok(checked) => checked,
-            // people use the new server already, and its health is good: a check that cannot be made does not keep mail out
-            Err(_) if ran_before => return Ok(StepState::Unchanged),
-            Err(why) => return Err(Fail::No(why)),
-        };
-        let worse = checked.worse_than(&marker.baseline.mail).into_iter().next().filter(|_| !ran_before);
-        around.after = Some(checked);
-        worse.map_or(Ok(StepState::Unchanged), |why| Err(Fail::No(why)))
+        let good = &marker.baseline.mail;
+        let testers = self.testers(check, marker.testers.as_deref(), around)?.clone();
+        let checked = check.settle(|| check.look(&testers), |all| matches!(all.against(good, Side::Server), Verdict::Worse(_) | Verdict::NotAsked(_)))?;
+        let verdict = checked.against(good, Side::Server);
+        around.found.after = Some(checked);
+        around.found.verdict = verdict.clone();
+        judged(verdict)
     }
 
-    /// Puts the old program (and, when the new server had started, the old data) back, starts the
-    /// server, compares it with the baseline, and opens port 25.
-    fn rollback(&self, to: &Spec, marker: &Marker, why: Words, around: Around, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
+    /// What others see of the new server. It decides nothing by itself: people are in already.
+    fn outside(&self, marker: &Marker, around: &mut Around) -> Result<StepState, Fail> {
+        let Some(check) = &self.mail else { return Ok(StepState::Unchanged) };
+        let good = &marker.baseline.mail;
+        let seen = check.settle(|| check.look_outside(), |all| matches!(all.against(good, Side::Outside), Verdict::Worse(_)))?;
+        let verdict = seen.against(good, Side::Outside);
+        around.found.after = Some(match around.found.after.take() {
+            Some(inside) => inside.with(seen),
+            None => seen,
+        });
+        judged(verdict)
+    }
+
+    /// Puts the old program (and, when the new server had started, the old data) back, lets everybody in again, starts the
+    /// server, compares it with the baseline, and tries its mail once more.
+    fn rollback(&self, to: &Spec, marker: &Marker, asker: Asker, why: Words, mut around: Around, on_event: &mut dyn FnMut(UpStep, &Event)) -> Outcome<Finish> {
         on_event(UpStep::Rollback, &Event::Started);
         let from_release = release_of_dir(&marker.from).ok_or_else(|| Words::new("azworkspace-upgrade-marker-unreadable"))?;
         let from_spec = Spec { release: from_release, ..to.clone() };
         let restore = if marker.backup.is_some() && marker.data_may_have_changed() { "1" } else { "0" };
-        let script = Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("RESTORE", restore)]);
+        let script = Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("RESTORE", restore), ("ASKER", asker.name())]);
         let backup = marker.backup.clone().unwrap_or_default();
         let broken = |rollback: Words, touched: bool, on_event: &mut dyn FnMut(UpStep, &Event)| {
             on_event(UpStep::Rollback, &Event::Failed(rollback.clone()));
-            Ok(Finish::RollbackFailed { why: why.clone(), rollback, backup: backup.clone(), touched, paused: marker.held != "none" })
+            // the marker names the test mailboxes: the next press takes them away
+            Ok(Finish::RollbackFailed { why: why.clone(), rollback, backup: backup.clone(), touched, paused: touched || !marker.is_open() })
         };
         let output = match self.exec_ok(UpStep::Rollback, &script, MAX_BACKUP_SECS) {
             Ok(output) => output,
@@ -1184,7 +1447,7 @@ impl<'a> Upgrade<'a> {
             Err(Fail::No(rollback)) => return broken(rollback, true, on_event),
         };
         let kept = values(&output.stdout, "KEPT", 300).first().map(|k| (*k).to_string()).unwrap_or_default();
-        let (report, differences) = match self.health_after_start(&from_spec, &marker.baseline, &from_spec.release.stalwart, false) {
+        let (report, mut differences) = match self.health_after_start(&from_spec, &marker.baseline, &from_spec.release.stalwart, false) {
             Ok(found) => found,
             Err(Fail::Lost(lost)) => {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
@@ -1192,8 +1455,21 @@ impl<'a> Upgrade<'a> {
             }
             Err(Fail::No(rollback) | Fail::Refused(rollback)) => return broken(rollback, true, on_event),
         };
-        let result = format!("rolled back {} <- {}", marker.from, marker.to);
-        match self.exec_ok(UpStep::Open, &Upgrade::script(OPEN, &[("RESULT", &sh_quote(&result))]), 120) {
+        around.silence.ends();
+        if let Some(check) = &self.mail {
+            // the old version runs: what its mail says is told, and decides nothing
+            let good = &marker.baseline.mail;
+            let run = marker.testers.as_deref();
+            let again = self.testers(check, run, &mut around).map(Clone::clone).and_then(|testers| {
+                check.settle(|| Ok(check.look(&testers)?.with(check.look_outside()?)), |all| matches!(all.against(good, Side::Server), Verdict::Worse(_)))
+            });
+            match again {
+                Ok(again) => around.found.again = Some(again),
+                Err(why) => differences.push(Words::new("azworkspace-upgrade-not-tried").arg("why", why.words())),
+            }
+        }
+        let mail = self.mail_ends(around);
+        match self.close(&format!("rolled back {} <- {}", marker.from, marker.to)) {
             Ok(_) => {}
             Err(Fail::No(rollback) | Fail::Refused(rollback)) => return broken(rollback, true, on_event),
             Err(Fail::Lost(lost)) => {
@@ -1202,7 +1478,15 @@ impl<'a> Upgrade<'a> {
             }
         }
         on_event(UpStep::Rollback, &Event::Done(StepState::Changed));
-        Ok(Finish::RolledBack { why, back_at: report.version, backup, kept, differences, mail: self.mail_ends(around) })
+        Ok(Finish::RolledBack { why, back_at: report.version, backup, kept, since: marker.opened.filter(|_| marker.is_open()), differences, mail })
+    }
+}
+
+/// A verdict as the end of a step.
+fn judged(verdict: Verdict) -> Result<StepState, Fail> {
+    match verdict {
+        Verdict::Better | Verdict::Same => Ok(StepState::Unchanged),
+        Verdict::Worse(why) | Verdict::NotAsked(why) => Err(Fail::No(why.into_iter().next().unwrap_or_else(|| Words::new("azworkspace-mailcheck-no-answer")))),
     }
 }
 
@@ -1227,13 +1511,6 @@ fn stage_to_go_on_from(marker: &Marker, pre: &Preflight) -> Stage {
     }
 }
 
-/// Whether the new server may have been in use since the copy: the marker says it was started, or its program is in place and runs or
-/// wrote something. Then nothing is taken back by itself, and the page says so.
-#[must_use]
-pub fn new_server_ran(marker: &Marker, pre: &Preflight) -> bool {
-    marker.stage == Stage::Started || (pre.current == marker.to && (pre.running || pre.newer))
-}
-
 fn number(stdout: &str, key: &str) -> u64 {
     values(stdout, key, 40).first().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
@@ -1247,7 +1524,7 @@ fn one(stdout: &str, key: &str, max: usize) -> String {
 /// # Errors
 ///
 /// `azworkspace-upgrade-marker-unreadable`: a file that says an upgrade is in progress but is not whole.
-pub fn parse_marker(stdout: &str, limits: &Limits) -> Outcome<Option<Marker>> {
+pub fn parse_marker(stdout: &str) -> Outcome<Option<Marker>> {
     if values(stdout, "M_AZ-UPGRADE", 40).is_empty() {
         return Ok(None);
     }
@@ -1258,13 +1535,14 @@ pub fn parse_marker(stdout: &str, limits: &Limits) -> Outcome<Option<Marker>> {
     if release_of_dir(&from).is_none() || release_of_dir(&to).is_none() {
         return Err(bad());
     }
-    let baseline: Baseline = serde_json::from_str(&one(stdout, "M_BASELINE", limits.dns_txt_bytes * 4)).map_err(|_| bad())?;
+    let baseline: Baseline = serde_json::from_str(&one(stdout, "M_BASELINE", MAX_BASELINE)).map_err(|_| bad())?;
     let backup = Some(one(stdout, "M_BACKUP", 300)).filter(|b| !b.is_empty());
     Ok(Some(Marker {
         stage,
         from,
         to,
-        held: one(stdout, "M_HELD", 20),
+        testers: Some(one(stdout, "M_TESTERS", 60)).filter(|run| valid_run(run)),
+        opened: Some(number(stdout, "M_OPENED")).filter(|at| *at > 0).and_then(|at| i64::try_from(at).ok()),
         started: i64::try_from(number(stdout, "M_STARTED")).unwrap_or(0),
         backup,
         rolling_back: one(stdout, "M_ROLLBACK", 4) == "1",
@@ -1277,7 +1555,7 @@ pub fn parse_marker(stdout: &str, limits: &Limits) -> Outcome<Option<Marker>> {
 /// # Errors
 ///
 /// The marker is not readable.
-pub fn parse_preflight(stdout: &str, limits: &Limits) -> Outcome<Preflight> {
+pub fn parse_preflight(stdout: &str) -> Outcome<Preflight> {
     Ok(Preflight {
         arch: one(stdout, "ARCH", 40),
         current: one(stdout, "CURRENT", 80),
@@ -1287,11 +1565,12 @@ pub fn parse_preflight(stdout: &str, limits: &Limits) -> Outcome<Preflight> {
         free_backup_kb: number(stdout, "FREE_BACKUP_KB"),
         free_opt_kb: number(stdout, "FREE_OPT_KB"),
         same_fs: one(stdout, "SAME_FS", 4) == "1",
-        firewall: one(stdout, "FIREWALL", 20),
-        running: matches!(one(stdout, "SERVICE", 20).as_str(), "active" | "activating" | "reloading"),
+        hold: if one(stdout, "HOLD", 10) == "works" { Hold::Works } else { Hold::Fails },
+        // no clear answer is not "stopped": it is then stopped and copied once more
+        running: !matches!(one(stdout, "SERVICE", 20).as_str(), "inactive" | "failed"),
         newer: one(stdout, "NEWER", 4) == "1",
         place: Some(one(stdout, "PLACE", 200)).filter(|p| !p.is_empty()),
-        marker: parse_marker(stdout, limits)?,
+        marker: parse_marker(stdout)?,
     })
 }
 

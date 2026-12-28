@@ -10,20 +10,19 @@ fn nothing_lost(server: &Server) {
 
 #[test]
 fn a_mail_the_new_server_said_yes_to_is_never_taken_away_by_the_way_back() {
-    // mail programs (465, 993) and, without a firewall, other servers (25) are there the moment it runs
-    for no_firewall in [false, true] {
-        let server = Server::healthy().with(|s| (s.people, s.no_firewall, s.new_sick) = (true, no_firewall, Sick::Certificate));
-        let finish = with_mail(&server, |up, on| up.run(&to_spec(), on)).0.unwrap();
-        assert!(matches!(finish, Finish::RolledBack { .. }), "{finish:?}");
-        nothing_lost(&server);
-    }
+    // mail programs (465, 993) and other servers (25) are there the moment it runs
+    let server = Server::healthy().with(|s| (s.people, s.new_sick) = (true, Sick::Certificate));
+    let finish = with_mail(&server, |up, on| up.run(&to_spec(), on)).0.unwrap();
+    assert!(matches!(finish, Finish::RolledBack { .. }), "{finish:?}");
+    nothing_lost(&server);
+    assert_eq!(server.read(|s| s.accepted), 0, "it could not say yes to one");
 }
 
 #[test]
 fn a_test_of_somebody_else_takes_nothing_from_an_update() {
     let server = Server::healthy();
     let (target, reach, limits) = (target(), answers(), Limits::default());
-    let check = MailCheck { ssh: &server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, limits: &limits };
+    let check = MailCheck { ssh: &server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, between: Duration::ZERO, limits: &limits };
     let finish = Upgrade::new(&server, &target, &reach, &limits)
         .with_mail(check)
         .run(&to_spec(), &mut |step, event| {
@@ -55,7 +54,7 @@ fn a_network_that_is_away_here_takes_nothing_back() {
     }
     let server = Server::healthy();
     let (target, reach, limits) = (target(), Away(&server), Limits::default());
-    let check = MailCheck { ssh: &server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, limits: &limits };
+    let check = MailCheck { ssh: &server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, between: Duration::ZERO, limits: &limits };
     let finish = Upgrade::new(&server, &target, &reach, &limits).with_mail(check).run(&to_spec(), &mut |_, _| {}).unwrap();
     assert!(!matches!(finish, Finish::RolledBack { .. }), "{finish:?}");
     assert_eq!((server.count("rollback"), server.read(|s| s.link.clone())), (0, NEW.to_string()));
@@ -95,7 +94,54 @@ fn an_update_without_a_test_mailbox_that_works_is_not_begun() {
 
 #[test]
 fn an_update_whose_notes_could_not_be_read_again_is_not_begun() {
-    let server = Server::healthy().with(|s| s.domains = 2000);
+    let server = Server::healthy().with(|s| s.domains = 4000);
     assert!(run_upgrade(&server).0.is_err());
     assert_eq!((server.count("hold"), server.count("stop")), (0, 0));
+}
+
+#[test]
+fn a_server_that_cannot_keep_others_out_is_not_updated_and_one_that_let_them_in_is_not_taken_back() {
+    let server = Server::healthy().with(|s| s.cannot_hold = true);
+    assert_eq!(with_mail(&server, |up, on| up.run(&to_spec(), on)).0.unwrap_err().key, "azworkspace-upgrade-cannot-hold");
+    assert_eq!((server.count("mail-begin"), server.count("hold")), (0, 0));
+    // the rule was fine a minute ago, and now others get in: their mail stays where it is
+    let server = Server::healthy().with(|s| (s.leaks, s.people, s.new_sick) = (true, true, Sick::Certificate));
+    let finish = with_mail(&server, |up, on| up.run(&to_spec(), on)).0.unwrap();
+    let Finish::Undecided { found: InUse::Fault(why), .. } = &finish else { panic!("{finish:?}") };
+    assert_eq!(why.key, "azworkspace-upgrade-not-closed");
+    assert_eq!(server.count("rollback"), 0);
+    nothing_lost(&server);
+}
+
+#[test]
+fn a_fault_that_only_others_see_is_shown_and_the_person_decides() {
+    struct Shut<'a>(&'a Server);
+    impl Reach for Shut<'_> {
+        fn can_connect(&self, _host: &str, port: u16) -> bool {
+            port != 993 || self.0.read(|s| s.link == OLD)
+        }
+    }
+    let server = Server::healthy().with(|s| s.people = true);
+    let (target, reach, limits) = (target(), Shut(&server), Limits::default());
+    let check = MailCheck { ssh: &server, target: &target, reach: &reach, names: &GoodNames, domain: "example.org", mail_host: "mail.example.org", accounts: &[], mailboxes: 3, between: Duration::ZERO, limits: &limits };
+    let up = Upgrade::new(&server, &target, &reach, &limits).with_mail(check);
+    let finish = up.run(&to_spec(), &mut |_, _| {}).unwrap();
+    let Finish::Undecided { found: InUse::Fault(why), mail, .. } = &finish else { panic!("{finish:?}") };
+    assert_eq!((why.key.as_str(), why.get("port")), ("azworkspace-mailcheck-port-bad", Some("993")));
+    assert_eq!(mail.verdict, Verdict::Same, "the server itself is well");
+    assert!(server.read(|s| s.testers.is_empty() && !s.held && s.accepted > 0));
+    nothing_lost(&server);
+    // the way back is there, and says what it costs
+    let back = up.go_back(&to_spec(), &mut |_, _| {}).unwrap();
+    assert!(matches!(back, Finish::RolledBack { since: Some(_), .. }), "{back:?}");
+}
+
+#[test]
+fn a_connection_that_is_away_during_the_test_is_not_a_no() {
+    let server = Server::healthy().with(|s| s.lose_after = Some("start"));
+    assert!(with_mail(&server, |up, on| up.run(&to_spec(), on)).0.is_err());
+    // away once: asked again. Away for good: the marker stays, and nothing goes back
+    server.with_state(|s| s.lose_at = Some("mail-ask"));
+    assert!(matches!(with_mail(&server, |up, on| up.resume(&to_spec(), on)).0.unwrap(), Finish::Upgraded { .. }));
+    assert_eq!(server.count("rollback"), 0);
 }

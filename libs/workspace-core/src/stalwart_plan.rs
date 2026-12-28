@@ -1140,14 +1140,14 @@ fn build_mailbox_script(plan: &str, define_password: &str, after_apply: &str) ->
     heredoc_safe(plan).then(|| {
         let generate = if plan.contains(PASSWORD_PLACEHOLDER) {
             format!(
-                "{MAKE_SECRET}\nPASSWORD=$(make_secret)\nif [ \"${{#PASSWORD}}\" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\nsed \"s/{PASSWORD_PLACEHOLDER}/$PASSWORD/g\" \"$TMP/mailbox.ndjson\" > \"$TMP/mailbox.new\"\nmv \"$TMP/mailbox.new\" \"$TMP/mailbox.ndjson\"\n"
+                "{MAKE_SECRET}\nPASSWORD=$(make_secret)\nif [ \"${{#PASSWORD}}\" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\n# with the shell's own words: the arguments of a program are read by every user of the server\nwhile IFS= read -r L; do\n  case \"$L\" in *{PASSWORD_PLACEHOLDER}*) printf '%s%s%s\\n' \"${{L%%{PASSWORD_PLACEHOLDER}*}}\" \"$PASSWORD\" \"${{L#*{PASSWORD_PLACEHOLDER}}}\" ;; *) printf '%s\\n' \"$L\" ;; esac\ndone < \"$TMP/mailbox.ndjson\" > \"$TMP/mailbox.new\"\nmv \"$TMP/mailbox.new\" \"$TMP/mailbox.ndjson\"\n"
             )
         } else {
             String::new()
         };
         let print = if generate.is_empty() { "" } else { "echo \"AZ-SECRET=$PASSWORD\"\n" };
         format!(
-            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0755 \"$TMP\"\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{define_password}{generate}cli apply --file \"$TMP/mailbox.ndjson\"\n{after_apply}{print}echo 'AZ-STATE=changed'\n"
+            "{PRELUDE}{CLI_FUNCTION}umask 077\nTMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\ntrap 'exit 1' HUP INT TERM PIPE\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{define_password}{generate}cli apply --file \"$TMP/mailbox.ndjson\"\n{after_apply}{print}echo 'AZ-STATE=changed'\n"
         )
     })
 }

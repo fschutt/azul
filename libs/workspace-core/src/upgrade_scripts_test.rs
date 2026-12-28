@@ -89,7 +89,7 @@ impl Bed {
     }
 
     fn marker(&self, stage: &str, more: &str) {
-        fs::write(self.at("backups/upgrade.state"), format!("AZ-UPGRADE=in-progress\nFROM={OLD}\nTO={NEW}\nSTAGE={stage}\nHELD=none\nSTARTED={STARTED}\nBASELINE={}\n{more}", serde_json::to_string(&Baseline::default()).unwrap())).unwrap();
+        fs::write(self.at("backups/upgrade.state"), format!("AZ-UPGRADE=in-progress\nFROM={OLD}\nTO={NEW}\nSTAGE={stage}\nSTARTED={STARTED}\nBASELINE={}\n{more}", serde_json::to_string(&Baseline::default()).unwrap())).unwrap();
     }
 
     fn backup_line(&self) -> String {
@@ -148,7 +148,7 @@ fn backup() -> String {
 }
 
 fn rollback(restore: &str) -> String {
-    Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("RESTORE", restore)])
+    Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("RESTORE", restore), ("ASKER", "person")])
 }
 
 /// The guard, asked once.
@@ -172,9 +172,9 @@ fn a_copy_is_whole_and_only_made_of_a_server_that_is_stopped() {
 fn the_look_says_when_something_was_written_since_the_copy() {
     let bed = Bed::copied();
     let look = Upgrade::script(PREFLIGHT, &[]);
-    let pre = parse_preflight(&bed.ok(&look), &Limits::default()).unwrap();
+    let pre = parse_preflight(&bed.ok(&look)).unwrap();
     assert_eq!((pre.running, pre.newer), (false, false));
-    let newer = |bed: &Bed| parse_preflight(&bed.ok(&look), &Limits::default()).unwrap().newer;
+    let newer = |bed: &Bed| parse_preflight(&bed.ok(&look)).unwrap().newer;
     fs::write(bed.at("lib/data/d"), "new mail").unwrap();
     assert!(newer(&bed));
     // the clock went back in the meantime: the file is older than the copy, and still it is new
@@ -189,7 +189,7 @@ fn the_look_says_when_something_was_written_since_the_copy() {
     fs::remove_dir_all(bed.at("backups").join(OLD)).unwrap();
     assert!(newer(&bed));
     bed.service("activating");
-    assert!(parse_preflight(&bed.ok(&look), &Limits::default()).unwrap().running);
+    assert!(parse_preflight(&bed.ok(&look)).unwrap().running);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn a_step_forward_stops_when_another_computer_went_back() {
 
 #[test]
 fn a_second_computer_neither_stops_the_new_server_nor_copies_its_data() {
-    let hold = || Upgrade::script(HOLD, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("BASELINE", "'{}'")]);
+    let hold = || Upgrade::script(HOLD, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("TESTERS", "''"), ("BASELINE", "'{}'")]);
     let bed = Bed::copied();
     let copy = fs::read_to_string(bed.at("backups").join(OLD).join("bin-target")).unwrap();
     // the first computer went on: the new server runs and changes the data
@@ -447,13 +447,13 @@ fn the_baseline_is_written_again_in_one_step_whatever_is_in_it() {
     let text = bed.marker_text();
     assert_eq!(text.lines().filter(|l| l.starts_with("BASELINE=")).count(), 1, "{text}");
     let shown: String = text.lines().map(|l| format!("M_{l}\n")).collect();
-    let marker = parse_marker(&shown, &Limits::default()).unwrap().unwrap();
+    let marker = parse_marker(&shown).unwrap().unwrap();
     assert_eq!((marker.baseline, marker.stage), (odd, Stage::Stopped));
 }
 
 #[test]
 fn data_in_another_place_is_not_copied_and_the_look_says_so() {
-    let place = |bed: &Bed| parse_preflight(&bed.ok(&Upgrade::script(PREFLIGHT, &[])), &Limits::default()).unwrap().place;
+    let place = |bed: &Bed| parse_preflight(&bed.ok(&Upgrade::script(PREFLIGHT, &[]))).unwrap().place;
     let bed = Bed::new();
     assert_eq!(place(&bed), None);
     // the mail was moved to a bigger disk
@@ -513,4 +513,73 @@ fn the_new_server_starts_for_this_computer_only() {
     program(&bed.at("bin/systemctl"), &systemctl.replace("start|restart)", &noted));
     bed.ok(&Upgrade::script(START, &[]));
     assert_eq!(fs::read_to_string(bed.at("held")).unwrap(), "IPAddressDeny=any\nIPAddressAllow=localhost\n");
+}
+
+#[test]
+fn an_answer_nobody_understands_is_not_a_server_that_is_stopped() {
+    let bed = Bed::new();
+    bed.marker("held", "");
+    // systemd does not say how the service is
+    program(&bed.at("bin/systemctl"), "#!/bin/sh\n[ \"$1\" = is-active ] && echo unknown\nexit 0\n");
+    program(&bed.at("bin/sleep"), "#!/bin/sh\n");
+    let ran = bed.run(&Upgrade::script(STOP, &[("BASELINE_AGAIN", "")]));
+    assert!(ran.code == 31 && ran.said.contains("AZ-ERROR=not-known"), "{}", ran.said);
+    let ran = bed.run(&backup());
+    assert!(ran.code != 0 && !bed.at("backups").join(OLD).exists(), "no copy of data that may be written to: {}", ran.said);
+}
+
+#[test]
+fn others_get_in_only_when_the_marker_says_so_or_the_old_server_is_back() {
+    let rule = |bed: &Bed| bed.at("unit/stalwart.service.d/azlin-hold.conf").exists();
+    // one address, on which the server answers as long as there is no rule
+    let ready = || {
+        let bed = Bed::copied();
+        assert!(rule(&bed), "closed from the stop on");
+        bed.link(NEW);
+        bed.marker("started", &bed.backup_line());
+        bed.service("active");
+        program(&bed.at("bin/ip"), "#!/bin/sh\necho '2: eth0    inet 203.0.113.7/24 scope global eth0'\n");
+        let at = bed.at("").display().to_string();
+        program(&bed.at("bin/curl"), &format!("#!/bin/sh\ncase \"$*\" in *203.0.113.7*) if [ -e '{at}/unit/stalwart.service.d/azlin-hold.conf' ] && [ ! -e '{at}/leaks' ]; then printf 0.000000; exit 7; else printf 0.001; fi ;; *) printf 200 ;; esac\n"));
+        bed
+    };
+    let bed = ready();
+    bed.ok(&Upgrade::script(CLOSED, &[]));
+    assert!(bed.marker_text().contains("STAGE=started"));
+    bed.ok(&Upgrade::script(OPEN, &[]));
+    assert!(!rule(&bed) && bed.marker_text().contains("STAGE=opened") && bed.marker_text().contains("OPENED="));
+    // after that the app takes nothing back, and a start does not close it again
+    let app = rollback("1").replace("[ person = app ]", "[ app = app ]");
+    assert_eq!(bed.run(&app).code, 37);
+    bed.ok(&Upgrade::script(START, &[]));
+    assert!(!rule(&bed) && bed.marker_text().contains("STAGE=opened") && bed.linked() == NEW);
+    // the person does
+    bed.ok(&rollback("1"));
+    assert_eq!((bed.linked(), rule(&bed)), (OLD.to_string(), false));
+    // the rule holds nobody out: the marker says that others were in
+    let bed = ready();
+    fs::write(bed.at("leaks"), "").unwrap();
+    let ran = bed.run(&Upgrade::script(CLOSED, &[]));
+    assert!(ran.code == 40 && ran.said.contains("AZ-ERROR=not-closed:203.0.113.7:25"), "{}", ran.said);
+    assert!(bed.marker_text().contains("STAGE=opened") && bed.marker_text().contains(&format!("OPENED={STARTED}")));
+}
+
+#[test]
+fn the_look_says_whether_the_system_can_keep_others_out() {
+    let hold = |bed: &Bed| parse_preflight(&bed.ok(&Upgrade::script(PREFLIGHT, &[]))).unwrap().hold;
+    let bed = Bed::new();
+    program(&bed.at("bin/ip"), "#!/bin/sh\necho '2: eth0    inet 203.0.113.7/24 scope global eth0'\necho '2: eth0    inet6 2001:db8::7/64 scope global'\n");
+    program(&bed.at("bin/curl"), "#!/bin/sh\nif [ -n \"$RULED\" ]; then printf 0.000000; exit 7; fi\nprintf 0.001\n");
+    // the rule holds
+    program(&bed.at("bin/systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != curl ]; do shift; done\nRULED=1 exec \"$@\"\n");
+    assert_eq!(hold(&bed), Hold::Works);
+    // it changes nothing for one of the two addresses
+    program(&bed.at("bin/systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != curl ]; do shift; done\ncase \"$*\" in *2001*) ;; *) RULED=1; export RULED ;; esac\nexec \"$@\"\n");
+    assert_eq!(hold(&bed), Hold::Fails);
+    // the system knows no such rule: a program that did not run is not one that was held
+    program(&bed.at("bin/systemd-run"), "#!/bin/sh\necho 'Unknown assignment' >&2\nexit 1\n");
+    assert_eq!(hold(&bed), Hold::Fails);
+    // no address to try it on
+    program(&bed.at("bin/ip"), "#!/bin/sh\n");
+    assert_eq!(hold(&bed), Hold::Fails);
 }
