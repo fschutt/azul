@@ -25,6 +25,7 @@ use azlin_mesh::{
 };
 
 use super::{
+    custody,
     cli::{runtime, take_value},
     client::{self, Announced, Caller, Direct, JoinWant, Out},
     endpoint::{self, Lan},
@@ -309,14 +310,17 @@ pub fn own_or_new(home: &Home, network: &str) -> Result<Summary, String> {
     }
 }
 
-/// `azci network create NAME [--name MACHINE] [--json] [--firewall ask|yes|no]`: this machine makes the network and installs its
+/// `azci network create NAME [--name MACHINE] [--owner-key-here] [--json] [--firewall ask|yes|no]`: this machine makes the network and installs its
 /// listener service.
 pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
     let mode = firewall::take_mode(&mut args)?;
     let machine = take_value(&mut args, "--name")?;
-    let usage = "usage: azci network create NAME [--name MACHINE] [--json] [--firewall ask|yes|no]";
+    if !take_flag(&mut args, custody::OWNER_KEY_HERE) {
+        custody::owner_key_belongs_here(&|name| std::env::var(name).ok())?;
+    }
+    let usage = "usage: azci network create NAME [--name MACHINE] [--owner-key-here] [--json] [--firewall ask|yes|no]";
     let [asked] = args.as_slice() else { return Err(format!("{usage}; NAME is the name of the new network, for example home or office")) };
     let network = names::check(asked)?;
     let home = Home::open()?;
