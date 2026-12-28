@@ -48,6 +48,7 @@ impl Drop for Laid {
     fn drop(&mut self) {
         // drop: a process that has ended already is what is wanted here
         let _ = self.process.kill();
+        // drop: as above
         let _ = self.process.wait();
         unsafe { libc::shmctl(self.memory, libc::IPC_RMID, std::ptr::null_mut()) };
         // drop: it lies in the memory of the machine and goes with it
