@@ -538,13 +538,19 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// `Denied` for a device that is still in the account, a lockdown included, and what the drive, the keyring or this computer's disk says.
+    /// `Denied` for a device that is still in the account, a lockdown included, `Conflict` as long as nobody has settled which of two histories of the
+    /// account is right, and what the drive, the keyring or this computer's disk says.
     pub fn forget_device(&self) -> Result<()> {
         let inner = &self.inner;
         let mut people = inner.lock();
         people.refresh(inner.host.drive.as_ref())?;
         if !people.is_removed(&inner.me.keys.id) {
             return Err(denied("this device is still in the account"));
+        }
+        // Of two histories the other one may turn out right, and in that one the device can be in.
+        people.is_mended()?;
+        if people.is_forked() {
+            return Err(conflict(String::from("the list of the account, which has two histories")));
         }
         let host = &inner.host;
         let entry = entry_of(&host.service);
