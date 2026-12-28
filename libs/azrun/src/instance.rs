@@ -248,6 +248,14 @@ pub struct Inflight {
     instance: Arc<Instance>,
 }
 
+impl Inflight {
+    /// The instance that admitted it.
+    #[must_use]
+    pub fn instance(&self) -> &Arc<Instance> {
+        &self.instance
+    }
+}
+
 impl Drop for Inflight {
     fn drop(&mut self) {
         let mut count = self.instance.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -511,12 +519,12 @@ impl Instance {
         }
     }
 
-    /// Takes a request, or says why not.
+    /// Takes a request, or says why not. A request comes here through [`crate::runner::Runner::enter`].
     ///
     /// # Errors
     ///
     /// A [`Refusal`] with the status, the `Retry-After` and the sentence of the answer.
-    pub fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
+    pub(crate) fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
         let others = self.many && self.workers.any_ready();
         let mut live = self.lock();
         match &live.state {

@@ -32,7 +32,7 @@ use crate::{
         set::FunctionSet,
     },
     gate::Gate,
-    instance::{Context, Instance, Refusal, SiteShared, State, Wish},
+    instance::{Context, Inflight, Instance, Refusal, SiteShared, State, Wish},
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
@@ -135,6 +135,15 @@ impl Drop for Waits<'_> {
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a request finds at its app.
+#[must_use]
+pub enum Entry {
+    /// The app takes it. It counts as in flight from now on, also while its body still comes.
+    Admitted(Inflight),
+    /// The app takes no request now, and this is what the visitor is told. Its uploaded files can still be sent.
+    Closed(Arc<Instance>, Refusal),
 }
 
 /// The proxy tells a runner that has just started of every site within seconds. A site that is still unknown after this is not coming.
@@ -505,12 +514,9 @@ impl Runner {
         Ok(instance.view())
     }
 
-    /// The instance that serves a request: the live version, or the version the proxy names (a preview).
-    ///
-    /// # Errors
-    ///
-    /// A [`Refusal`] with the status, the `Retry-After` and the sentence for the visitor.
-    pub fn lookup(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
+    /// The instance a request is for: the live version, or the version the proxy names (a preview). It says nothing about whether the app takes the
+    /// request: [`Runner::enter`] does both.
+    fn find(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
         let sites = locked(&self.sites);
         let Some(site) = sites.get(site_name) else {
             return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment"), app: Stands::NotKnown });
@@ -536,36 +542,46 @@ impl Runner {
         }
     }
 
-    /// [`Runner::lookup`], but while the app starts the request waits, `patience` at most: a visitor gets the page a moment later instead of a
-    /// sentence that asks to try again. An app that failed is not waited for.
+    /// [`Runner::find`] for a test, which looks at an instance and sends no request.
+    #[cfg(test)]
+    pub(crate) fn lookup(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
+        self.find(site_name, version)
+    }
+
+    /// Finds the app of a request and has the request admitted, in one step: an app whose process ends a moment later still owes this request its
+    /// next process. While the app starts the request waits, `patience` at most: a visitor gets the page a moment later instead of a sentence that
+    /// asks to try again. An app that failed is not waited for.
     ///
     /// # Errors
     ///
-    /// As [`Runner::lookup`].
-    pub fn lookup_patiently(&self, site_name: &str, version: Option<u64>, patience: Duration) -> Result<Arc<Instance>, Refusal> {
+    /// A [`Refusal`] with the status, the `Retry-After` and the sentence for the visitor, when there is no such app.
+    pub fn enter(&self, site_name: &str, version: Option<u64>, patience: Duration) -> Result<Entry, Refusal> {
         let until = Instant::now() + patience;
         let mut place = None;
         loop {
-            let found = self.lookup(site_name, version);
-            if Instant::now() >= until || !self.is_coming(site_name, &found) {
-                return found;
+            let entry = self.find(site_name, version).map(|instance| match instance.admit() {
+                Ok(inflight) => Entry::Admitted(inflight),
+                Err(refusal) => Entry::Closed(instance, refusal),
+            });
+            let coming = match &entry {
+                Ok(Entry::Admitted(_)) => false,
+                Ok(Entry::Closed(_, refusal)) | Err(refusal) => self.is_coming(site_name, refusal.app),
+            };
+            if !coming || Instant::now() >= until {
+                return entry;
             }
             if place.is_none() {
                 place = Waits::take(&self.waiting, self.ctx.limits.start_waiting);
             }
             if place.is_none() {
-                return found;
+                return entry;
             }
             thread::sleep(Duration::from_millis(50));
         }
     }
 
-    /// Whether what [`Runner::lookup`] found will soon be an app that answers.
-    fn is_coming(&self, site_name: &str, found: &Result<Arc<Instance>, Refusal>) -> bool {
-        let stands = match found {
-            Ok(instance) => instance.stands(),
-            Err(refusal) => refusal.app,
-        };
+    /// Whether an app that stands like this will soon be one that answers.
+    fn is_coming(&self, site_name: &str, stands: Stands) -> bool {
         match stands {
             Stands::Starting => true,
             // A runner that has just started is told of its sites one after the other.
