@@ -28,6 +28,8 @@ pub mod bridge;
 #[cfg(feature = "runner")]
 pub mod callers;
 #[cfg(feature = "runner")]
+pub mod caller;
+#[cfg(feature = "runner")]
 pub mod cap;
 #[cfg(feature = "runner")]
 pub mod child;
