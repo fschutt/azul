@@ -97,6 +97,20 @@ fn what_a_request_holds_is_let_go_of_when_nothing_of_it_is_left() {
     assert_eq!(Arc::strong_count(&held), 1);
 }
 
+/// The connection gives the place to the next request in the moment in which it counts this one as done: that one must not find it taken.
+#[test]
+fn a_request_that_both_sides_are_done_with_holds_nothing_also_while_its_thread_still_has_the_pipe() {
+    let held = Arc::new(());
+    let pipe = Pipe::new(Vec::new(), false, Box::new(|| {}), Box::new(Arc::clone(&held)));
+    let thread = Arc::clone(&pipe);
+    assert!(!pipe.is_over());
+    assert_eq!(Arc::strong_count(&held), 2);
+    thread.finish();
+    assert!(pipe.is_over());
+    assert_eq!(Arc::strong_count(&held), 1);
+    drop(thread);
+}
+
 /// An app that takes the body more slowly than the client sends it: what was read goes.
 #[test]
 fn a_body_goes_through_and_does_not_pile_up() {

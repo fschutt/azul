@@ -81,9 +81,17 @@ fn a_runner_full_of_visitors_refuses_the_next_with_its_mark_and_still_answers_th
     thread::sleep(Duration::from_millis(300));
     assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 503);
     drop((_idle, more));
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200, "the places are free again");
-    assert!(!visitor().text().contains("as many connections"));
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while client::get(&running.socket, "/v1/health").unwrap().status != 200 {
+        assert!(std::time::Instant::now() < until, "the places are not free again");
+        thread::sleep(Duration::from_millis(50));
+    }
+    // The place of the visitor is free when the server has seen that he hung up.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while visitor().text().contains("as many connections") {
+        assert!(std::time::Instant::now() < until, "his place stays taken");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
