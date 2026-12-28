@@ -320,6 +320,35 @@ fn the_host_key_is_read_from_ssh_keyscan_and_ed25519_comes_first() {
     assert!(key.fingerprint.starts_with("SHA256:"));
 }
 
+/// Each kind is a connection on which nobody signs in, and a server that counts those hangs up after some of them.
+#[cfg(unix)]
+#[test]
+fn a_known_server_is_asked_for_the_confirmed_kind_of_key_alone() {
+    let dir = TempDir::new("ssh-scan-kinds");
+    let (asked, known) = (dir.path().join("asked"), dir.path().join("known_hosts"));
+    let ed = scanned_line("mail.example.org");
+    let says = |answer: &str| with_programs("unused".to_string(), program(&dir, "ssh-keyscan", &format!("echo \"$6\" >> '{}'\necho '# mail.example.org:22 SSH-2.0-OpenSSH' >&2\n{answer}", asked.display())));
+    let took = || {
+        let text = fs::read_to_string(&asked).unwrap_or_default();
+        fs::write(&asked, "").unwrap();
+        text
+    };
+    let shows = says(&format!("echo '{ed}'"));
+    let HostTrust::New(key) = check_host_key(&shows, &known, "mail.example.org", 22).unwrap() else { panic!("nobody confirmed it yet") };
+    assert_eq!(took(), "ed25519,ecdsa,rsa\n");
+    pin(&known, &key).unwrap();
+    assert_eq!(check_host_key(&shows, &known, "mail.example.org", 22), Ok(HostTrust::Pinned { fingerprint: key.fingerprint.clone() }));
+    // A tool hands its transport on in a box.
+    let boxed: Box<dyn SshTransport> = Box::new(shows);
+    assert_eq!(check_host_key(&boxed, &known, "mail.example.org", 22), Ok(HostTrust::Pinned { fingerprint: key.fingerprint }));
+    assert_eq!(took(), "ed25519\ned25519\n");
+    // The server answers and has another kind now: that is a change, and no server that cannot be reached.
+    let rsa = "mail.example.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7";
+    let changed = says(&format!("case \"$6\" in *rsa*) echo '{rsa}' ;; esac"));
+    assert!(matches!(check_host_key(&changed, &known, "mail.example.org", 22), Ok(HostTrust::Changed { seen, .. }) if seen.algorithm == "ssh-rsa"));
+    assert_eq!(took(), "ed25519\ned25519,ecdsa,rsa\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_host_that_shows_no_key_is_unreachable() {

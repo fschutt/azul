@@ -208,7 +208,7 @@ the state folder `~/.local/share/azproxy` and the unit `~/.config/systemd/user/a
 * A user takes ports from 1024 up on most servers (`net.ipv4.ip_unprivileged_port_start`). The install reads the limit of
   the server and refuses a lower port with the two ways out: higher ports, or the `sysctl` line for root.
 * The record of the proxy gets the line `mode user`. A proxy that is installed again keeps its mode, and `--mode` with the
-  other mode is refused (`remove NAME --uninstall` first).
+  other mode is refused (`remove NAME` first).
 * The app runner (`--runner`) is a service of the system, so `--mode user --runner` is refused.
 
 ## The folder, shared with AzWorkspace
@@ -240,8 +240,11 @@ A network is a name for proxies that get the same pages. It is a file on the own
 folder of azproxy. AzWorkspace reads and writes the same file through the library of this program. The `/deploy` of AzDrive
 puts a page on one proxy, the one of its record in `proxies/NAME`, and does not read the networks:
 
+The first server that is installed makes the network `main`; a later one joins when it is told to (`install --network main`,
+or `network add`):
+
 ```text
-azproxy network create main one two
+azproxy network add main two
 azproxy deploy ./site --site pages.example.org
 azproxy status --network main
 ```
@@ -275,9 +278,10 @@ azproxy status --network main
   with `preview = "empty"` (a cache, backups) does not count, and neither does the folder of the database file when the site has its database
   on another machine (`azproxy relay bind`). `azproxy status --network NAME` says where each app runs and what a person has to decide.
 * **The servers of a network trust each other with the visitors and the secrets of all apps.** They run the app requests of each other and
-  hand each other the secrets that azproxy made for an app (the key of its login cookies). Whoever takes over one server of the network can
-  use that on every other one. Not among it: the files an app keeps on another server, secrets that a person set, passwords of databases,
-  the keys of the certificates, and new versions, which only the publisher can sign. A server that has to be kept apart goes into another
+  hand each other the secrets that azproxy made for an app (the key of its login cookies) and the certificates of the sites of the network
+  with their keys, which each of these servers shows to visitors. Whoever takes over one server of the network can use that on every other
+  one. Not among it: the files an app keeps on another server, secrets that a person set, passwords of databases,
+  and new versions, which only the publisher can sign. A server that has to be kept apart goes into another
   network, or none. A server that is in two networks runs its apps by itself: it does not know which network a site belongs to.
 * `network remove` and `remove` sign a new list, and the others refuse the server that is out from the moment they have it. It still
   knows the secrets that the apps had; the command names them and how to set new ones.
@@ -334,8 +338,9 @@ so and the same command finishes it.
   signs a short text for each site: its host, the key that signs its versions, its mode, whether only some visitors see it, and the build
   that was approved. A server keeps the texts (`<state>/network-sites/NETWORK/HOST.txt`), makes each site it does not have and takes the highest
   version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
-  one server with `--proxy` stays there. The key of a certificate does not go from server to server: `azproxy cert HOST --network NAME`
-  gives it to all of them.
+  one server with `--proxy` stays there. The certificate comes from the others too (`certshare.rs`),
+  sealed to the key of the server that asks: for a server that has none, or whose own ends within 30 days. So a renewal on one server
+  is one on all, and one that was exchanged early stays exchanged.
 * `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
   records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token
@@ -493,9 +498,9 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 * **Status.** `azproxy status` shows the days left, the next try and the words of the authority on the line `cert note`, and
   `status --network NAME` and `site list` have a few words in each row: `renews by itself`, `WARNING: renewal failed 2 times`, `URGENT: ...` (a sixth of
   the lifetime or less is left, or there is no certificate).
-* **A server that leaves.** A server that is taken out of a network, or removed without `--uninstall`, still holds the account key;
+* **A server that leaves.** A server that is taken out of a network, or taken out of the list with `remove --forget`, still holds the account key;
   `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
-  --new-account`), and the servers that stay get the new key. `remove --uninstall` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
+  --new-account`), and the servers that stay get the new key. `remove` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
   run `azproxy acme off HOST --proxy NAME` before it leaves, or make a new token at the DNS host and delete the old one.
 * **When it orders.** When there is no certificate, with `--renew`, and when the one in place is not what is asked for: another name, proof,
   authority or token than before, a file that no authority gave (one made by hand that is its own issuer), or a last try that failed. New
@@ -646,7 +651,8 @@ The owner makes the records on the computer that installed the proxy.
   printed. `azproxy install` makes the key if there is none and gives the public half to the proxy, which takes it as the
   only key it takes records from. A proxy that has another owner key keeps it, and `install` says so; to change the owner
   on purpose, run `azproxy trust KEYFILE --replace` on the server.
-* `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` signs a removal and sends it. It asks once
+* `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` lists what each server has of the site, signs a removal and sends it. The
+  versions, the files of the app and its own keys stay on the server; the certificate and the passwords of other services are deleted. It asks once
   before it does anything, and not at all with `--yes`. Without a terminal and without `--yes` it does nothing.
 * `azproxy set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]` signs the settings and sends them.
   Each value is checked here as the proxy checks it, and again on the server. The record holds the settings whole: a
@@ -695,7 +701,7 @@ the restart.
 
 ## What is not here yet
 
-* The rest of the control plane (the pull of a control link, and uninstall).
+* The rest of the control plane (the pull of a control link).
 * The proof over TLS (`tls-alpn-01`). The handshake of that challenge names the host and not the token, so the server that ordered is the
   only one that could answer, and the authority may ask any server of a network; the header of `acme.rs` says where it would go.
 * A DNS host other than Cloudflare that the servers write to by themselves (`--dns-hook` with `--root` covers a proxy of this computer).
@@ -713,6 +719,6 @@ of two proxies on one server (the first and an instance) with three sites agains
 `deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`discover`, `announce`, `remove`). Also runners
 only.
 
-To try azproxy on a Linux computer of your own, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it, deploys a page twice,
-rolls the second version out and back, and takes azproxy off again. The computer is changed for real, so use a new virtual
-machine.
+To prove azproxy on a real server, x86-64 or ARM, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it with the app runner,
+deploys a page and a PHP app, rolls a version out and back, starts the services again and takes everything off. It checks that
+every program there is one for the processor. The server is changed for real, so use a new one.

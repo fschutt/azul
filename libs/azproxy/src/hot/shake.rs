@@ -44,7 +44,7 @@ impl Shaker {
         Shaker { poll, desk, lane, hot, held: HashMap::new(), line: VecDeque::new(), next: 0, wall: Wall::new() }
     }
 
-    pub fn run(mut self, stop: &AtomicBool) {
+    pub fn run(&mut self, stop: &AtomicBool) {
         let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), NICE);
         let (mut ready, mut swept) = (Vec::new(), Instant::now());
         while !stop.load(Ordering::SeqCst) {

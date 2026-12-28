@@ -428,6 +428,35 @@ impl Store {
         self.state_dir().join("plan.txt")
     }
 
+    fn waits_file(&self) -> PathBuf {
+        self.state_dir().join("waits.txt")
+    }
+
+    /// The version that the adopter kept back for its database, though the owner lets new versions go live at once.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn waits(&self) -> Result<Option<String>, Failure> {
+        let path = self.waits_file();
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(Store::read_text(&path)?.trim().to_string()).filter(|name| !name.is_empty()))
+    }
+
+    /// Writes down which version waits so; `None` when none does.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn note_waits(&self, version: Option<&str>) -> Result<(), Failure> {
+        if version.is_none() && self.waits()?.is_none() {
+            return Ok(());
+        }
+        perm::write_file(&self.waits_file(), format!("{}\n", version.unwrap_or_default()).as_bytes(), 0o600, true)
+    }
+
     /// What the visitors of this site met in the last 24 hours, as sums ([`crate::traffic`]).
     #[must_use]
     pub fn traffic_file(&self) -> PathBuf {

@@ -44,7 +44,7 @@ pub struct Pipe {
     /// Called when the connection has something to take, outside the lock.
     wake: Box<dyn Fn() + Send + Sync>,
     /// Whatever the request holds on to for as long as anything of it is in memory: the place of its thread.
-    _holds: Box<dyn Send + Sync>,
+    holds: Mutex<Option<Box<dyn Send + Sync>>>,
 }
 
 impl std::fmt::Debug for Pipe {
@@ -54,10 +54,10 @@ impl std::fmt::Debug for Pipe {
 }
 
 impl Pipe {
-    /// A pipe whose thread reads `head` first. `body` says whether a body follows. `holds` is let go of when both sides are done with it.
+    /// A pipe whose thread reads `head` first. `body` says whether a body follows. `holds` is let go of when both sides are done with it ([`Pipe::is_over`]).
     #[must_use]
     pub fn new(head: Vec<u8>, body: bool, wake: Box<dyn Fn() + Send + Sync>, holds: Box<dyn Send + Sync>) -> Arc<Pipe> {
-        Arc::new(Pipe { state: Mutex::new(State { marks: head.len(), input: head, input_over: !body, ..State::default() }), changed: Condvar::new(), wake, _holds: holds })
+        Arc::new(Pipe { state: Mutex::new(State { marks: head.len(), input: head, input_over: !body, ..State::default() }), changed: Condvar::new(), wake, holds: Mutex::new(Some(holds)) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -113,9 +113,14 @@ impl Pipe {
         self.changed.notify_all();
     }
 
-    /// Whether the thread has ended.
-    pub(super) fn is_done(&self) -> bool {
-        self.lock().output_over
+    /// For a request that the connection is done with: whether the thread has said everything too. Then the place is free at once, and not when the
+    /// thread comes to drop its end of the pipe: the connection gives the place to the next request in the same moment.
+    pub(super) fn is_over(&self) -> bool {
+        let over = self.lock().output_over;
+        if over {
+            drop(self.holds.lock().unwrap_or_else(PoisonError::into_inner).take());
+        }
+        over
     }
 
     pub(super) fn has_output(&self) -> bool {

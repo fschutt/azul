@@ -4,7 +4,10 @@
 //! A line ends with LF or CRLF; a header that continues on the next line (obsolete folding) is refused, so a header cannot hide
 //! in another. A name is a token, a value holds no NUL, and the request line has a method, a target and `HTTP/1.0` or `HTTP/1.1`.
 
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    io::{self, BufRead, Read, Write},
+    time::{Duration, Instant},
+};
 
 /// The headers a head may have.
 pub const MAX_HEADERS: usize = 100;
@@ -248,6 +251,94 @@ pub fn framing(headers: &[(String, String)]) -> Result<Framing, &'static str> {
         length = Some(number);
     }
     Ok(length.map_or(Framing::None, Framing::Fixed))
+}
+
+/// The bytes that earn a visitor one more second of waiting: 8 KiB a second (64 kbit/s) is the slowest upload that comes to its end, whatever its
+/// size is.
+pub const LEAST_BYTES_PER_SECOND: u64 = 8 * 1024;
+/// The time that a body has at first, and the longest pause in it.
+pub const BODY_GRACE: Duration = Duration::from_secs(30);
+
+/// How long a body is waited for. It begins with a first time, each byte adds the time that it may take at the slowest pace, and it is never more
+/// than the first time: a body of N bytes is waited for at most that time and N / [`LEAST_BYTES_PER_SECOND`] seconds in all, no pause is longer than
+/// the first time, and what came fast does not pay for a trickle behind it. The timeout of a connection alone starts again with each byte.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    most: Duration,
+    left: Duration,
+}
+
+impl Pace {
+    #[must_use]
+    pub fn new(first: Duration) -> Pace {
+        Pace { most: first, left: first }
+    }
+
+    /// The time that is left to wait for the next bytes.
+    #[must_use]
+    pub fn left(&self) -> Duration {
+        self.left
+    }
+
+    /// `bytes` came after a wait of `waited`. A wait that used up what was left ends the body: nothing that comes then earns time again.
+    pub fn came(&mut self, waited: Duration, bytes: usize) {
+        let earned = Duration::from_nanos((bytes as u64).saturating_mul(1_000_000_000 / LEAST_BYTES_PER_SECOND));
+        self.left = if waited < self.left { (self.left - waited).saturating_add(earned).min(self.most) } else { Duration::ZERO };
+    }
+}
+
+/// The body of a visitor with a [`Pace`]: one that falls behind ends with a timeout. Only the time in which a read waits for him counts. What the
+/// other side does meanwhile, such as an app that starts, is not his time.
+pub struct Paced<'a, R> {
+    inner: &'a mut R,
+    pace: Pace,
+    /// The wait for bytes that were looked at and not taken yet.
+    waited: Duration,
+}
+
+impl<'a, R: BufRead> Paced<'a, R> {
+    pub fn new(inner: &'a mut R, first: Duration) -> Paced<'a, R> {
+        Paced { inner, pace: Pace::new(first), waited: Duration::ZERO }
+    }
+
+    fn in_time(&self) -> io::Result<()> {
+        if self.waited >= self.pace.left() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        Ok(())
+    }
+
+    fn took(&mut self, bytes: usize) {
+        self.pace.came(std::mem::take(&mut self.waited), bytes);
+    }
+}
+
+impl<R: BufRead> Read for Paced<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.in_time()?;
+        let began = Instant::now();
+        let read = self.inner.read(buffer);
+        self.waited += began.elapsed();
+        if let Ok(count) = &read {
+            self.took(*count);
+        }
+        read
+    }
+}
+
+impl<R: BufRead> BufRead for Paced<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.in_time()?;
+        let began = Instant::now();
+        let filled = self.inner.fill_buf();
+        self.waited += began.elapsed();
+        filled
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.took(count);
+        self.inner.consume(count);
+    }
 }
 
 /// Copies exactly `len` bytes from `reader` to `sink`.

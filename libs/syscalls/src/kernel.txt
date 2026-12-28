@@ -1,0 +1,978 @@
+# What the kernels 6.8, 6.12 and 7.0 have, as far as somebody looked at it (written by ../kernel.py, judged by hand). A call that stands only here stays closed.
+# calls: name, number on x86-64, number on ARM64, the function of the kernel. Open is only what calls.txt and engine.txt open.
+# symbols: more functions with the name of a call, for programs of 32 bit and for old forms.
+# prctl: name, value and who may ask for it: `engine` (everybody), `job`, `nobody`, or `value` for what is no operation but a word inside one.
+# ioctl: requests that every file or terminal takes. A job is refused the ones named in lib.rs, an engine has five.
+[calls]
+_sysctl 156 - ni_syscall
+accept 43 202 accept
+accept4 288 242 accept4
+access 21 - access
+acct 163 89 acct
+add_key 248 217 add_key
+adjtimex 159 171 adjtimex
+afs_syscall 183 - -
+alarm 37 - alarm
+arch_prctl 158 - arch_prctl
+bind 49 200 bind
+bpf 321 280 bpf
+brk 12 214 brk
+cachestat 451 451 cachestat
+capget 125 90 capget
+capset 126 91 capset
+chdir 80 49 chdir
+chmod 90 - chmod
+chown 92 - chown
+chroot 161 51 chroot
+clock_adjtime 305 266 clock_adjtime
+clock_adjtime64 - 405 -
+clock_getres 229 114 clock_getres
+clock_getres_time64 - 406 -
+clock_gettime 228 113 clock_gettime
+clock_gettime64 - 403 -
+clock_nanosleep 230 115 clock_nanosleep
+clock_nanosleep_time64 - 407 -
+clock_settime 227 112 clock_settime
+clock_settime64 - 404 -
+clone 56 220 clone
+clone3 435 435 clone3
+close 3 57 close
+close_range 436 436 close_range
+connect 42 203 connect
+copy_file_range 326 285 copy_file_range
+creat 85 - creat
+create_module 174 - -
+delete_module 176 106 delete_module
+dup 32 23 dup
+dup2 33 - dup2
+dup3 292 24 dup3
+epoll_create 213 - epoll_create
+epoll_create1 291 20 epoll_create1
+epoll_ctl 233 21 epoll_ctl
+epoll_ctl_old 214 - -
+epoll_pwait 281 22 epoll_pwait
+epoll_pwait2 441 441 epoll_pwait2
+epoll_wait 232 - epoll_wait
+epoll_wait_old 215 - -
+eventfd 284 - eventfd
+eventfd2 290 19 eventfd2
+execve 59 221 execve
+execveat 322 281 execveat
+exit 60 93 exit
+exit_group 231 94 exit_group
+faccessat 269 48 faccessat
+faccessat2 439 439 faccessat2
+fadvise64 221 223 fadvise64
+fallocate 285 47 fallocate
+fanotify_init 300 262 fanotify_init
+fanotify_mark 301 263 fanotify_mark
+fchdir 81 50 fchdir
+fchmod 91 52 fchmod
+fchmodat 268 53 fchmodat
+fchmodat2 452 452 fchmodat2
+fchown 93 55 fchown
+fchownat 260 54 fchownat
+fcntl 72 25 fcntl
+fdatasync 75 83 fdatasync
+fgetxattr 193 10 fgetxattr
+finit_module 313 273 finit_module
+flistxattr 196 13 flistxattr
+flock 73 32 flock
+fork 57 - fork
+fremovexattr 199 16 fremovexattr
+fsconfig 431 431 fsconfig
+fsetxattr 190 7 fsetxattr
+fsmount 432 432 fsmount
+fsopen 430 430 fsopen
+fspick 433 433 fspick
+fstat 5 80 newfstat
+fstatat - 79 -
+fstatfs 138 44 fstatfs
+fsync 74 82 fsync
+ftruncate 77 46 ftruncate
+futex 202 98 futex
+futex_requeue 456 456 futex_requeue
+futex_time64 - 422 -
+futex_wait 455 455 futex_wait
+futex_waitv 449 449 futex_waitv
+futex_wake 454 454 futex_wake
+futimesat 261 - futimesat
+get_kernel_syms 177 - -
+get_mempolicy 239 236 get_mempolicy
+get_robust_list 274 100 get_robust_list
+get_thread_area 211 - -
+getcpu 309 168 getcpu
+getcwd 79 17 getcwd
+getdents 78 - getdents
+getdents64 217 61 getdents64
+getegid 108 177 getegid
+geteuid 107 175 geteuid
+getgid 104 176 getgid
+getgroups 115 158 getgroups
+getitimer 36 102 getitimer
+getpeername 52 205 getpeername
+getpgid 121 155 getpgid
+getpgrp 111 - getpgrp
+getpid 39 172 getpid
+getpmsg 181 - -
+getppid 110 173 getppid
+getpriority 140 141 getpriority
+getrandom 318 278 getrandom
+getresgid 120 150 getresgid
+getresuid 118 148 getresuid
+getrlimit 97 163 getrlimit
+getrusage 98 165 getrusage
+getsid 124 156 getsid
+getsockname 51 204 getsockname
+getsockopt 55 209 getsockopt
+gettid 186 178 gettid
+gettimeofday 96 169 gettimeofday
+getuid 102 174 getuid
+getxattr 191 8 getxattr
+init_module 175 105 init_module
+inotify_add_watch 254 27 inotify_add_watch
+inotify_init 253 - inotify_init
+inotify_init1 294 26 inotify_init1
+inotify_rm_watch 255 28 inotify_rm_watch
+io_cancel 210 3 io_cancel
+io_destroy 207 1 io_destroy
+io_getevents 208 4 io_getevents
+io_pgetevents 333 292 io_pgetevents
+io_pgetevents_time64 - 416 -
+io_setup 206 0 io_setup
+io_submit 209 2 io_submit
+io_uring_enter 426 426 io_uring_enter
+io_uring_register 427 427 io_uring_register
+io_uring_setup 425 425 io_uring_setup
+ioctl 16 29 ioctl
+ioperm 173 - ioperm
+iopl 172 - iopl
+ioprio_get 252 31 ioprio_get
+ioprio_set 251 30 ioprio_set
+kcmp 312 272 kcmp
+kexec_file_load 320 294 kexec_file_load
+kexec_load 246 104 kexec_load
+keyctl 250 219 keyctl
+kill 62 129 kill
+landlock_add_rule 445 445 landlock_add_rule
+landlock_create_ruleset 444 444 landlock_create_ruleset
+landlock_restrict_self 446 446 landlock_restrict_self
+lchown 94 - lchown
+lgetxattr 192 9 lgetxattr
+link 86 - link
+linkat 265 37 linkat
+listen 50 201 listen
+listmount 458 458 listmount
+listxattr 194 11 listxattr
+llistxattr 195 12 llistxattr
+lookup_dcookie 212 18 -
+lremovexattr 198 15 lremovexattr
+lseek 8 62 lseek
+lsetxattr 189 6 lsetxattr
+lsm_get_self_attr 459 459 lsm_get_self_attr
+lsm_list_modules 461 461 lsm_list_modules
+lsm_set_self_attr 460 460 lsm_set_self_attr
+lstat 6 - newlstat
+madvise 28 233 madvise
+map_shadow_stack 453 453 map_shadow_stack
+mbind 237 235 mbind
+membarrier 324 283 membarrier
+memfd_create 319 279 memfd_create
+memfd_secret 447 447 memfd_secret
+migrate_pages 256 238 migrate_pages
+mincore 27 232 mincore
+mkdir 83 - mkdir
+mkdirat 258 34 mkdirat
+mknod 133 - mknod
+mknodat 259 33 mknodat
+mlock 149 228 mlock
+mlock2 325 284 mlock2
+mlockall 151 230 mlockall
+mmap 9 222 mmap
+modify_ldt 154 - modify_ldt
+mount 165 40 mount
+mount_setattr 442 442 mount_setattr
+move_mount 429 429 move_mount
+move_pages 279 239 move_pages
+mprotect 10 226 mprotect
+mq_getsetattr 245 185 mq_getsetattr
+mq_notify 244 184 mq_notify
+mq_open 240 180 mq_open
+mq_timedreceive 243 183 mq_timedreceive
+mq_timedreceive_time64 - 419 -
+mq_timedsend 242 182 mq_timedsend
+mq_timedsend_time64 - 418 -
+mq_unlink 241 181 mq_unlink
+mremap 25 216 mremap
+msgctl 71 187 msgctl
+msgget 68 186 msgget
+msgrcv 70 188 msgrcv
+msgsnd 69 189 msgsnd
+msync 26 227 msync
+munlock 150 229 munlock
+munlockall 152 231 munlockall
+munmap 11 215 munmap
+name_to_handle_at 303 264 name_to_handle_at
+nanosleep 35 101 nanosleep
+newfstatat 262 79 newfstatat
+nfsservctl 180 42 -
+open 2 - open
+open_by_handle_at 304 265 open_by_handle_at
+open_tree 428 428 open_tree
+openat 257 56 openat
+openat2 437 437 openat2
+pause 34 - pause
+perf_event_open 298 241 perf_event_open
+personality 135 92 personality
+pidfd_getfd 438 438 pidfd_getfd
+pidfd_open 434 434 pidfd_open
+pidfd_send_signal 424 424 pidfd_send_signal
+pipe 22 - pipe
+pipe2 293 59 pipe2
+pivot_root 155 41 pivot_root
+pkey_alloc 330 289 pkey_alloc
+pkey_free 331 290 pkey_free
+pkey_mprotect 329 288 pkey_mprotect
+poll 7 - poll
+ppoll 271 73 ppoll
+ppoll_time64 - 414 -
+prctl 157 167 prctl
+pread64 17 67 pread64
+preadv 295 69 preadv
+preadv2 327 286 preadv2
+prlimit64 302 261 prlimit64
+process_madvise 440 440 process_madvise
+process_mrelease 448 448 process_mrelease
+process_vm_readv 310 270 process_vm_readv
+process_vm_writev 311 271 process_vm_writev
+pselect6 270 72 pselect6
+pselect6_time64 - 413 -
+ptrace 101 117 ptrace
+putpmsg 182 - -
+pwrite64 18 68 pwrite64
+pwritev 296 70 pwritev
+pwritev2 328 287 pwritev2
+query_module 178 - -
+quotactl 179 60 quotactl
+quotactl_fd 443 443 quotactl_fd
+read 0 63 read
+readahead 187 213 readahead
+readlink 89 - readlink
+readlinkat 267 78 readlinkat
+readv 19 65 readv
+reboot 169 142 reboot
+recvfrom 45 207 recvfrom
+recvmmsg 299 243 recvmmsg
+recvmmsg_time64 - 417 -
+recvmsg 47 212 recvmsg
+remap_file_pages 216 234 remap_file_pages
+removexattr 197 14 removexattr
+rename 82 - rename
+renameat 264 38 renameat
+renameat2 316 276 renameat2
+request_key 249 218 request_key
+restart_syscall 219 128 restart_syscall
+rmdir 84 - rmdir
+rseq 334 293 rseq
+rt_sigaction 13 134 rt_sigaction
+rt_sigpending 127 136 rt_sigpending
+rt_sigprocmask 14 135 rt_sigprocmask
+rt_sigqueueinfo 129 138 rt_sigqueueinfo
+rt_sigreturn 15 139 rt_sigreturn
+rt_sigsuspend 130 133 rt_sigsuspend
+rt_sigtimedwait 128 137 rt_sigtimedwait
+rt_sigtimedwait_time64 - 421 -
+rt_tgsigqueueinfo 297 240 rt_tgsigqueueinfo
+sched_get_priority_max 146 125 sched_get_priority_max
+sched_get_priority_min 147 126 sched_get_priority_min
+sched_getaffinity 204 123 sched_getaffinity
+sched_getattr 315 275 sched_getattr
+sched_getparam 143 121 sched_getparam
+sched_getscheduler 145 120 sched_getscheduler
+sched_rr_get_interval 148 127 sched_rr_get_interval
+sched_rr_get_interval_time64 - 423 -
+sched_setaffinity 203 122 sched_setaffinity
+sched_setattr 314 274 sched_setattr
+sched_setparam 142 118 sched_setparam
+sched_setscheduler 144 119 sched_setscheduler
+sched_yield 24 124 sched_yield
+seccomp 317 277 seccomp
+security 185 - -
+select 23 - select
+semctl 66 191 semctl
+semget 64 190 semget
+semop 65 193 semop
+semtimedop 220 192 semtimedop
+semtimedop_time64 - 420 -
+sendfile 40 71 sendfile64
+sendmmsg 307 269 sendmmsg
+sendmsg 46 211 sendmsg
+sendto 44 206 sendto
+set_mempolicy 238 237 set_mempolicy
+set_mempolicy_home_node 450 450 set_mempolicy_home_node
+set_robust_list 273 99 set_robust_list
+set_thread_area 205 - -
+set_tid_address 218 96 set_tid_address
+setdomainname 171 162 setdomainname
+setfsgid 123 152 setfsgid
+setfsuid 122 151 setfsuid
+setgid 106 144 setgid
+setgroups 116 159 setgroups
+sethostname 170 161 sethostname
+setitimer 38 103 setitimer
+setns 308 268 setns
+setpgid 109 154 setpgid
+setpriority 141 140 setpriority
+setregid 114 143 setregid
+setresgid 119 149 setresgid
+setresuid 117 147 setresuid
+setreuid 113 145 setreuid
+setrlimit 160 164 setrlimit
+setsid 112 157 setsid
+setsockopt 54 208 setsockopt
+settimeofday 164 170 settimeofday
+setuid 105 146 setuid
+setxattr 188 5 setxattr
+shmat 30 196 shmat
+shmctl 31 195 shmctl
+shmdt 67 197 shmdt
+shmget 29 194 shmget
+shutdown 48 210 shutdown
+sigaltstack 131 132 sigaltstack
+signalfd 282 - signalfd
+signalfd4 289 74 signalfd4
+socket 41 198 socket
+socketpair 53 199 socketpair
+splice 275 76 splice
+stat 4 - newstat
+statfs 137 43 statfs
+statmount 457 457 statmount
+statx 332 291 statx
+swapoff 168 225 swapoff
+swapon 167 224 swapon
+symlink 88 - symlink
+symlinkat 266 36 symlinkat
+sync 162 81 sync
+sync_file_range 277 84 sync_file_range
+sync_file_range2 - 84 -
+syncfs 306 267 syncfs
+sysfs 139 - sysfs
+sysinfo 99 179 sysinfo
+syslog 103 116 syslog
+tee 276 77 tee
+tgkill 234 131 tgkill
+time 201 - time
+timer_create 222 107 timer_create
+timer_delete 226 111 timer_delete
+timer_getoverrun 225 109 timer_getoverrun
+timer_gettime 224 108 timer_gettime
+timer_gettime64 - 408 -
+timer_settime 223 110 timer_settime
+timer_settime64 - 409 -
+timerfd_create 283 85 timerfd_create
+timerfd_gettime 287 87 timerfd_gettime
+timerfd_gettime64 - 410 -
+timerfd_settime 286 86 timerfd_settime
+timerfd_settime64 - 411 -
+times 100 153 times
+tkill 200 130 tkill
+truncate 76 45 truncate
+tuxcall 184 - -
+umask 95 166 umask
+umount2 166 39 umount
+uname 63 160 newuname
+unlink 87 - unlink
+unlinkat 263 35 unlinkat
+unshare 272 97 unshare
+uselib 134 - -
+userfaultfd 323 282 userfaultfd
+ustat 136 - ustat
+utime 132 - utime
+utimensat 280 88 utimensat
+utimensat_time64 - 412 -
+utimes 235 - utimes
+vfork 58 - vfork
+vhangup 153 58 vhangup
+vmsplice 278 75 vmsplice
+vserver 236 - -
+wait4 61 260 wait4
+waitid 247 95 waitid
+write 1 64 write
+writev 20 66 writev
+fstat64 - 80 fstat64
+fstatat64 - 79 fstatat64
+mseal 462 462 mseal
+uretprobe 335 - uretprobe
+file_getattr 468 468 file_getattr
+file_setattr 469 469 file_setattr
+getxattrat 464 464 getxattrat
+listns 470 470 listns
+listxattrat 465 465 listxattrat
+open_tree_attr 467 467 open_tree_attr
+removexattrat 466 466 removexattrat
+rseq_slice_yield 471 471 rseq_slice_yield
+setxattrat 463 463 setxattrat
+uprobe 336 - uprobe
+[symbols]
+adjtimex_time32
+arm64_personality
+chown16
+clock_adjtime32
+clock_getres_time32
+clock_gettime32
+clock_nanosleep_time32
+clock_settime32
+fadvise64_64
+fchown16
+fstatfs64
+futex_time32
+futimesat_time32
+getegid16
+geteuid16
+getgid16
+getgroups16
+gethostname
+getresgid16
+getresuid16
+getuid16
+ia32_fadvise64
+ia32_fadvise64_64
+ia32_fallocate
+ia32_ftruncate64
+ia32_pread64
+ia32_pwrite64
+ia32_readahead
+ia32_sync_file_range
+ia32_truncate64
+io_getevents_time32
+io_pgetevents_time32
+ipc
+lchown16
+llseek
+lstat64
+mmap_pgoff
+mq_timedreceive_time32
+mq_timedsend_time32
+nanosleep_time32
+nice
+old_getrlimit
+old_msgctl
+old_readdir
+old_semctl
+old_shmctl
+oldumount
+olduname
+pciconfig_iobase
+pciconfig_read
+pciconfig_write
+ppoll_time32
+pselect6_time32
+recv
+recvmmsg_time32
+rt_sigtimedwait_time32
+rtas
+s390_ipc
+s390_pci_mmio_read
+s390_pci_mmio_write
+sched_rr_get_interval_time32
+semtimedop_time32
+send
+setfsgid16
+setfsuid16
+setgid16
+setgroups16
+setregid16
+setresgid16
+setresuid16
+setreuid16
+setuid16
+sgetmask
+signal
+sigpending
+sigprocmask
+sigsuspend
+socketcall
+spu_create
+spu_run
+ssetmask
+stat64
+statfs64
+stime
+stime32
+subpage_prot
+time32
+timer_gettime32
+timer_settime32
+timerfd_gettime32
+timerfd_settime32
+utime32
+utimensat_time32
+utimes_time32
+vm86
+vm86old
+waitpid
+[prctl]
+PR_SET_PDEATHSIG 1 engine
+PR_GET_PDEATHSIG 2 engine
+PR_GET_DUMPABLE 3 engine
+PR_SET_DUMPABLE 4 job
+PR_GET_UNALIGN 5 job
+PR_SET_UNALIGN 6 job
+PR_UNALIGN_NOPRINT 1 value
+PR_UNALIGN_SIGBUS 2 value
+PR_GET_KEEPCAPS 7 job
+PR_SET_KEEPCAPS 8 job
+PR_GET_FPEMU 9 job
+PR_SET_FPEMU 10 job
+PR_FPEMU_NOPRINT 1 value
+PR_FPEMU_SIGFPE 2 value
+PR_GET_FPEXC 11 job
+PR_SET_FPEXC 12 job
+PR_FP_EXC_SW_ENABLE 0x80 value
+PR_FP_EXC_DIV 0x010000 value
+PR_FP_EXC_OVF 0x020000 value
+PR_FP_EXC_UND 0x040000 value
+PR_FP_EXC_RES 0x080000 value
+PR_FP_EXC_INV 0x100000 value
+PR_FP_EXC_DISABLED 0 value
+PR_FP_EXC_NONRECOV 1 value
+PR_FP_EXC_ASYNC 2 value
+PR_FP_EXC_PRECISE 3 value
+PR_GET_TIMING 13 job
+PR_SET_TIMING 14 job
+PR_TIMING_STATISTICAL 0 value
+PR_TIMING_TIMESTAMP 1 value
+PR_SET_NAME 15 engine
+PR_GET_NAME 16 engine
+PR_GET_ENDIAN 19 job
+PR_SET_ENDIAN 20 job
+PR_ENDIAN_BIG 0 value
+PR_ENDIAN_LITTLE 1 value
+PR_ENDIAN_PPC_LITTLE 2 value
+PR_GET_SECCOMP 21 job
+PR_SET_SECCOMP 22 job
+PR_CAPBSET_READ 23 engine
+PR_CAPBSET_DROP 24 job
+PR_GET_TSC 25 job
+PR_SET_TSC 26 job
+PR_TSC_ENABLE 1 value
+PR_TSC_SIGSEGV 2 value
+PR_GET_SECUREBITS 27 job
+PR_SET_SECUREBITS 28 job
+PR_SET_TIMERSLACK 29 job
+PR_GET_TIMERSLACK 30 job
+PR_TASK_PERF_EVENTS_DISABLE 31 nobody
+PR_TASK_PERF_EVENTS_ENABLE 32 nobody
+PR_MCE_KILL 33 nobody
+PR_MCE_KILL_CLEAR 0 value
+PR_MCE_KILL_SET 1 value
+PR_MCE_KILL_LATE 0 value
+PR_MCE_KILL_EARLY 1 value
+PR_MCE_KILL_DEFAULT 2 value
+PR_MCE_KILL_GET 34 job
+PR_SET_MM 35 nobody
+PR_SET_MM_START_CODE 1 value
+PR_SET_MM_END_CODE 2 value
+PR_SET_MM_START_DATA 3 value
+PR_SET_MM_END_DATA 4 value
+PR_SET_MM_START_STACK 5 value
+PR_SET_MM_START_BRK 6 value
+PR_SET_MM_BRK 7 value
+PR_SET_MM_ARG_START 8 value
+PR_SET_MM_ARG_END 9 value
+PR_SET_MM_ENV_START 10 value
+PR_SET_MM_ENV_END 11 value
+PR_SET_MM_AUXV 12 value
+PR_SET_MM_EXE_FILE 13 value
+PR_SET_MM_MAP 14 value
+PR_SET_MM_MAP_SIZE 15 value
+PR_SET_PTRACER 0x59616d61 job
+PR_SET_PTRACER_ANY ((unsigned value
+PR_SET_CHILD_SUBREAPER 36 job
+PR_GET_CHILD_SUBREAPER 37 job
+PR_SET_NO_NEW_PRIVS 38 engine
+PR_GET_NO_NEW_PRIVS 39 engine
+PR_GET_TID_ADDRESS 40 engine
+PR_SET_THP_DISABLE 41 job
+PR_GET_THP_DISABLE 42 engine
+PR_MPX_ENABLE_MANAGEMENT 43 nobody
+PR_MPX_DISABLE_MANAGEMENT 44 nobody
+PR_SET_FP_MODE 45 job
+PR_GET_FP_MODE 46 job
+PR_FP_MODE_FR (1 value
+PR_FP_MODE_FRE (1 value
+PR_CAP_AMBIENT 47 job
+PR_CAP_AMBIENT_IS_SET 1 value
+PR_CAP_AMBIENT_RAISE 2 value
+PR_CAP_AMBIENT_LOWER 3 value
+PR_CAP_AMBIENT_CLEAR_ALL 4 value
+PR_SVE_SET_VL 50 job
+PR_SVE_SET_VL_ONEXEC (1 value
+PR_SVE_GET_VL 51 engine
+PR_SVE_VL_LEN_MASK 0xffff value
+PR_SVE_VL_INHERIT (1 value
+PR_GET_SPECULATION_CTRL 52 job
+PR_SET_SPECULATION_CTRL 53 job
+PR_SPEC_STORE_BYPASS 0 value
+PR_SPEC_INDIRECT_BRANCH 1 value
+PR_SPEC_L1D_FLUSH 2 value
+PR_SPEC_NOT_AFFECTED 0 value
+PR_SPEC_PRCTL (1UL value
+PR_SPEC_ENABLE (1UL value
+PR_SPEC_DISABLE (1UL value
+PR_SPEC_FORCE_DISABLE (1UL value
+PR_SPEC_DISABLE_NOEXEC (1UL value
+PR_PAC_RESET_KEYS 54 job
+PR_PAC_APIAKEY (1UL value
+PR_PAC_APIBKEY (1UL value
+PR_PAC_APDAKEY (1UL value
+PR_PAC_APDBKEY (1UL value
+PR_PAC_APGAKEY (1UL value
+PR_SET_TAGGED_ADDR_CTRL 55 job
+PR_GET_TAGGED_ADDR_CTRL 56 engine
+PR_TAGGED_ADDR_ENABLE (1UL value
+PR_MTE_TCF_NONE 0UL value
+PR_MTE_TCF_SYNC (1UL value
+PR_MTE_TCF_ASYNC (1UL value
+PR_MTE_TCF_MASK (PR_MTE_TCF_SYNC value
+PR_MTE_TAG_SHIFT 3 value
+PR_MTE_TAG_MASK (0xffffUL value
+PR_MTE_TCF_SHIFT 1 value
+PR_SET_IO_FLUSHER 57 nobody
+PR_GET_IO_FLUSHER 58 nobody
+PR_SET_SYSCALL_USER_DISPATCH 59 job
+PR_SYS_DISPATCH_OFF 0 value
+PR_SYS_DISPATCH_ON 1 value
+PR_PAC_SET_ENABLED_KEYS 60 job
+PR_PAC_GET_ENABLED_KEYS 61 engine
+PR_SCHED_CORE 62 nobody
+PR_SCHED_CORE_GET 0 value
+PR_SCHED_CORE_CREATE 1 value
+PR_SCHED_CORE_SHARE_TO 2 value
+PR_SCHED_CORE_SHARE_FROM 3 value
+PR_SCHED_CORE_MAX 4 value
+PR_SCHED_CORE_SCOPE_THREAD 0 value
+PR_SCHED_CORE_SCOPE_THREAD_GROUP 1 value
+PR_SCHED_CORE_SCOPE_PROCESS_GROUP 2 value
+PR_SME_SET_VL 63 job
+PR_SME_SET_VL_ONEXEC (1 value
+PR_SME_GET_VL 64 engine
+PR_SME_VL_LEN_MASK 0xffff value
+PR_SME_VL_INHERIT (1 value
+PR_SET_MDWE 65 engine
+PR_MDWE_REFUSE_EXEC_GAIN (1UL value
+PR_MDWE_NO_INHERIT (1UL value
+PR_GET_MDWE 66 engine
+PR_SET_VMA 0x53564d41 engine
+PR_SET_VMA_ANON_NAME 0 value
+PR_GET_AUXV 0x41555856 engine
+PR_SET_MEMORY_MERGE 67 job
+PR_GET_MEMORY_MERGE 68 job
+PR_RISCV_V_SET_CONTROL 69 job
+PR_RISCV_V_GET_CONTROL 70 job
+PR_RISCV_V_VSTATE_CTRL_DEFAULT 0 value
+PR_RISCV_V_VSTATE_CTRL_OFF 1 value
+PR_RISCV_V_VSTATE_CTRL_ON 2 value
+PR_RISCV_V_VSTATE_CTRL_INHERIT (1 value
+PR_RISCV_V_VSTATE_CTRL_CUR_MASK 0x3 value
+PR_RISCV_V_VSTATE_CTRL_NEXT_MASK 0xc value
+PR_RISCV_V_VSTATE_CTRL_MASK 0x1f value
+PR_RISCV_SET_ICACHE_FLUSH_CTX 71 job
+PR_RISCV_CTX_SW_FENCEI_ON 0 value
+PR_RISCV_CTX_SW_FENCEI_OFF 1 value
+PR_RISCV_SCOPE_PER_PROCESS 0 value
+PR_RISCV_SCOPE_PER_THREAD 1 value
+PR_PPC_GET_DEXCR 72 job
+PR_PPC_SET_DEXCR 73 job
+PR_PPC_DEXCR_SBHE 0 value
+PR_PPC_DEXCR_IBRTPD 1 value
+PR_PPC_DEXCR_SRAPD 2 value
+PR_PPC_DEXCR_NPHIE 3 value
+PR_PPC_DEXCR_CTRL_EDITABLE 0x1 value
+PR_PPC_DEXCR_CTRL_SET 0x2 value
+PR_PPC_DEXCR_CTRL_CLEAR 0x4 value
+PR_PPC_DEXCR_CTRL_SET_ONEXEC 0x8 value
+PR_PPC_DEXCR_CTRL_CLEAR_ONEXEC 0x10 value
+PR_PPC_DEXCR_CTRL_MASK 0x1f value
+PR_THP_DISABLE_EXCEPT_ADVISED (1 value
+PR_MTE_STORE_ONLY (1UL value
+PR_PMLEN_SHIFT 24 value
+PR_PMLEN_MASK (0x7fUL value
+PR_SYS_DISPATCH_EXCLUSIVE_ON 1 value
+PR_SYS_DISPATCH_INCLUSIVE_ON 2 value
+PR_GET_SHADOW_STACK_STATUS 74 job
+PR_SET_SHADOW_STACK_STATUS 75 job
+PR_SHADOW_STACK_ENABLE (1UL value
+PR_SHADOW_STACK_WRITE (1UL value
+PR_SHADOW_STACK_PUSH (1UL value
+PR_LOCK_SHADOW_STACK_STATUS 76 job
+PR_TIMER_CREATE_RESTORE_IDS 77 nobody
+PR_TIMER_CREATE_RESTORE_IDS_OFF 0 value
+PR_TIMER_CREATE_RESTORE_IDS_ON 1 value
+PR_TIMER_CREATE_RESTORE_IDS_GET 2 value
+PR_FUTEX_HASH 78 nobody
+PR_FUTEX_HASH_SET_SLOTS 1 value
+PR_FUTEX_HASH_GET_SLOTS 2 value
+PR_RSEQ_SLICE_EXTENSION 79 nobody
+PR_RSEQ_SLICE_EXTENSION_GET 1 value
+PR_RSEQ_SLICE_EXTENSION_SET 2 value
+PR_RSEQ_SLICE_EXT_ENABLE 0x01 value
+PR_GET_CFI 80 nobody
+PR_SET_CFI 81 nobody
+PR_CFI_BRANCH_LANDING_PADS 0 value
+PR_CFI_ENABLE _BITUL(0) value
+PR_CFI_DISABLE _BITUL(1) value
+PR_CFI_LOCK _BITUL(2) value
+[ioctl]
+TCGETS
+TCSETS
+TCSETSW
+TCSETSF
+TCGETA
+TCSETA
+TCSETAW
+TCSETAF
+TCSBRK
+TCXONC
+TCFLSH
+TIOCEXCL
+TIOCNXCL
+TIOCSCTTY
+TIOCGPGRP
+TIOCSPGRP
+TIOCOUTQ
+TIOCSTI
+TIOCGWINSZ
+TIOCSWINSZ
+TIOCMGET
+TIOCMBIS
+TIOCMBIC
+TIOCMSET
+TIOCGSOFTCAR
+TIOCSSOFTCAR
+FIONREAD
+TIOCINQ
+TIOCLINUX
+TIOCCONS
+TIOCGSERIAL
+TIOCSSERIAL
+TIOCPKT
+FIONBIO
+TIOCNOTTY
+TIOCSETD
+TIOCGETD
+TCSBRKP
+TIOCSBRK
+TIOCCBRK
+TIOCGSID
+TCGETS2
+TCSETS2
+TCSETSW2
+TCSETSF2
+TIOCGRS485
+TIOCSRS485
+TIOCGPTN
+TIOCSPTLCK
+TIOCGDEV
+TCGETX
+TCSETX
+TCSETXF
+TCSETXW
+TIOCSIG
+TIOCVHANGUP
+TIOCGPKT
+TIOCGPTLCK
+TIOCGEXCL
+TIOCGPTPEER
+TIOCGISO7816
+TIOCSISO7816
+FIONCLEX
+FIOCLEX
+FIOASYNC
+TIOCSERCONFIG
+TIOCSERGWILD
+TIOCSERSWILD
+TIOCGLCKTRMIOS
+TIOCSLCKTRMIOS
+TIOCSERGSTRUCT
+TIOCSERGETLSR
+TIOCSERGETMULTI
+TIOCSERSETMULTI
+TIOCMIWAIT
+TIOCGICOUNT
+FIOQSIZE
+TIOCPKT_DATA
+TIOCPKT_FLUSHREAD
+TIOCPKT_FLUSHWRITE
+TIOCPKT_STOP
+TIOCPKT_START
+TIOCPKT_NOSTOP
+TIOCPKT_DOSTOP
+TIOCPKT_IOCTL
+TIOCSER_TEMT
+INR_OPEN_CUR
+INR_OPEN_MAX
+BLOCK_SIZE_BITS
+BLOCK_SIZE
+SEEK_SET
+SEEK_CUR
+SEEK_END
+SEEK_DATA
+SEEK_HOLE
+SEEK_MAX
+RENAME_NOREPLACE
+RENAME_EXCHANGE
+RENAME_WHITEOUT
+FILE_DEDUPE_RANGE_SAME
+FILE_DEDUPE_RANGE_DIFFERS
+NR_FILE
+FS_XFLAG_REALTIME
+FS_XFLAG_PREALLOC
+FS_XFLAG_IMMUTABLE
+FS_XFLAG_APPEND
+FS_XFLAG_SYNC
+FS_XFLAG_NOATIME
+FS_XFLAG_NODUMP
+FS_XFLAG_RTINHERIT
+FS_XFLAG_PROJINHERIT
+FS_XFLAG_NOSYMLINKS
+FS_XFLAG_EXTSIZE
+FS_XFLAG_EXTSZINHERIT
+FS_XFLAG_NODEFRAG
+FS_XFLAG_FILESTREAM
+FS_XFLAG_DAX
+FS_XFLAG_COWEXTSIZE
+FS_XFLAG_HASATTR
+BLKROSET
+BLKROGET
+BLKRRPART
+BLKGETSIZE
+BLKFLSBUF
+BLKRASET
+BLKRAGET
+BLKFRASET
+BLKFRAGET
+BLKSECTSET
+BLKSECTGET
+BLKSSZGET
+BLKPG
+BLKELVGET
+BLKELVSET
+BLKBSZGET
+BLKBSZSET
+BLKGETSIZE64
+BLKTRACESETUP
+BLKTRACESTART
+BLKTRACESTOP
+BLKTRACETEARDOWN
+BLKDISCARD
+BLKIOMIN
+BLKIOOPT
+BLKALIGNOFF
+BLKPBSZGET
+BLKDISCARDZEROES
+BLKSECDISCARD
+BLKROTATIONAL
+BLKZEROOUT
+BLKGETDISKSEQ
+BMAP_IOCTL
+FIBMAP
+FIGETBSZ
+FIFREEZE
+FITHAW
+FITRIM
+FICLONE
+FICLONERANGE
+FIDEDUPERANGE
+FSLABEL_MAX
+FS_IOC_GETFLAGS
+FS_IOC_SETFLAGS
+FS_IOC_GETVERSION
+FS_IOC_SETVERSION
+FS_IOC_FIEMAP
+FS_IOC32_GETFLAGS
+FS_IOC32_SETFLAGS
+FS_IOC32_GETVERSION
+FS_IOC32_SETVERSION
+FS_IOC_FSGETXATTR
+FS_IOC_FSSETXATTR
+FS_IOC_GETFSLABEL
+FS_IOC_SETFSLABEL
+FS_SECRM_FL
+FS_UNRM_FL
+FS_COMPR_FL
+FS_SYNC_FL
+FS_IMMUTABLE_FL
+FS_APPEND_FL
+FS_NODUMP_FL
+FS_NOATIME_FL
+FS_DIRTY_FL
+FS_COMPRBLK_FL
+FS_NOCOMP_FL
+FS_ENCRYPT_FL
+FS_BTREE_FL
+FS_INDEX_FL
+FS_IMAGIC_FL
+FS_JOURNAL_DATA_FL
+FS_NOTAIL_FL
+FS_DIRSYNC_FL
+FS_TOPDIR_FL
+FS_HUGE_FILE_FL
+FS_EXTENT_FL
+FS_VERITY_FL
+FS_EA_INODE_FL
+FS_EOFBLOCKS_FL
+FS_NOCOW_FL
+FS_DAX_FL
+FS_INLINE_DATA_FL
+FS_PROJINHERIT_FL
+FS_CASEFOLD_FL
+FS_RESERVED_FL
+FS_FL_USER_VISIBLE
+FS_FL_USER_MODIFIABLE
+SYNC_FILE_RANGE_WAIT_BEFORE
+SYNC_FILE_RANGE_WRITE
+SYNC_FILE_RANGE_WAIT_AFTER
+SYNC_FILE_RANGE_WRITE_AND_WAIT
+RWF_HIPRI
+RWF_DSYNC
+RWF_SYNC
+RWF_NOWAIT
+RWF_APPEND
+RWF_SUPPORTED
+PAGEMAP_SCAN
+PAGE_IS_WPALLOWED
+PAGE_IS_WRITTEN
+PAGE_IS_FILE
+PAGE_IS_PRESENT
+PAGE_IS_SWAPPED
+PAGE_IS_PFNZERO
+PAGE_IS_HUGE
+PAGE_IS_SOFT_DIRTY
+PM_SCAN_WP_MATCHING
+PM_SCAN_CHECK_WPASYNC
+FS_IOC_GETFSUUID
+FS_IOC_GETFSSYSFSPATH
+RWF_NOAPPEND
+RWF_ATOMIC
+PROCFS_IOCTL_MAGIC
+PROCMAP_QUERY
+IO_INTEGRITY_CHK_GUARD
+IO_INTEGRITY_CHK_REFTAG
+IO_INTEGRITY_CHK_APPTAG
+IO_INTEGRITY_VALID_FLAGS
+LBMD_PI_CAP_INTEGRITY
+LBMD_PI_CAP_REFTAG
+LBMD_PI_CSUM_NONE
+LBMD_PI_CSUM_IP
+LBMD_PI_CSUM_CRC16_T10DIF
+LBMD_PI_CSUM_CRC64_NVME
+LBMD_SIZE_VER0
+FILE_ATTR_SIZE_VER0
+FILE_ATTR_SIZE_LATEST
+FS_XFLAG_VERITY
+BLKTRACESETUP2
+FS_IOC_GETLBMD_CAP
+RWF_DONTCACHE
+RWF_NOSIGNAL
+PAGE_IS_GUARD

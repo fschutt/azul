@@ -15,6 +15,6 @@ fn the_unit_has_a_log_directory_that_belongs_to_the_service_user() {
     let service = steps.iter().find(|s| s.id == StepId::Service).expect("the step that makes the unit");
     assert!(service.script.contains("\nUser=stalwart\n"), "{}", service.script);
     assert!(service.script.contains("\nLogsDirectory=stalwart\n"), "systemd makes /var/log/stalwart for the service user: {}", service.script);
-    // the directory is under /var, which `ProtectSystem=full` leaves writable
-    assert!(service.script.contains("\nProtectSystem=full\n"));
+    // with `ProtectSystem=strict` the service writes to its data and to the directory that `LogsDirectory` names, and nowhere else
+    assert!(service.script.contains("\nProtectSystem=strict\n") && service.script.contains("\nReadWritePaths=/var/lib/stalwart\n"), "{}", service.script);
 }
