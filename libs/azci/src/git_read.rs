@@ -18,7 +18,7 @@ use std::{
 };
 
 use gix::{
-    bstr::{BStr, ByteSlice},
+    bstr::{BStr, BString, ByteSlice},
     objs::Kind as ObjectKind,
     status::plumbing::{
         index_as_worktree::{traits::FastEq, traits::SubmoduleStatus, EntryStatus},
@@ -55,6 +55,8 @@ pub enum NotRead {
     TooMany(usize),
     /// The repository has no files beside it.
     NoFiles,
+    /// The name of a file is no UTF-8. This is the name with a sign for each part that is none.
+    NotUtf8(String),
 }
 
 impl fmt::Display for NotRead {
@@ -67,12 +69,18 @@ impl fmt::Display for NotRead {
             NotRead::TooLarge { id, most } => write!(to, "{id} is larger than {most} bytes"),
             NotRead::TooMany(most) => write!(to, "the history has more than {most} commits"),
             NotRead::NoFiles => write!(to, "this repository has no files beside it"),
+            NotRead::NotUtf8(name) => write!(to, "the name of a file is not UTF-8: {}", plain_text(name.as_bytes(), 300)),
         }
     }
 }
 
 fn broken(what: &str) -> impl Fn(gix::Error) -> NotRead + '_ {
     move |e| NotRead::Broken { what: what.to_string(), why: e.to_string() }
+}
+
+/// A path as text. One that is no text is an error: a file that azci lists under another name than its own is a file that it does not see.
+fn text(path: &BStr) -> Result<String, NotRead> {
+    path.to_str().map(str::to_string).map_err(|_| NotRead::NotUtf8(path.to_str_lossy().into_owned()))
 }
 
 /// What an object is.
@@ -284,7 +292,7 @@ enum Parents {
 impl Reader {
     /// `folder` is a repository with settings that azci wrote; `files` is where its files are.
     pub fn of(folder: &Path, files: Option<&Path>) -> Result<Reader, NotRead> {
-        let mut settings: Vec<gix::bstr::BString> = [
+        let mut settings: Vec<BString> = [
             // a ref below refs/replace/ shows one commit in the place of another, and this file says which commit comes before which without the commits
             "core.useReplaceRefs=false".to_string(),
             "core.commitGraph=false".to_string(),
@@ -638,7 +646,7 @@ impl Reader {
     fn entries(&self, index: &gix::index::State) -> Result<Vec<Tracked>, NotRead> {
         let mut out: Vec<Tracked> = Vec::with_capacity(index.entries().len());
         for entry in index.entries() {
-            let path = entry.path(index).to_str_lossy().into_owned();
+            let path = text(entry.path(index))?;
             let is = if entry.stage() == gix::index::entry::Stage::Unconflicted { Merge::Settled } else { Merge::Open };
             if entry.mode.is_sparse() {
                 let below = self.repository.index_from_tree(&entry.id).map_err(broken("a folder of a sparse checkout"))?;
@@ -675,7 +683,7 @@ impl Reader {
             if entry.status != gix::dir::entry::Status::Untracked {
                 continue;
             }
-            let path = entry.rela_path.to_str_lossy().into_owned();
+            let path = text(entry.rela_path.as_ref())?;
             match entry.disk_kind {
                 Some(gix::dir::entry::Kind::File | gix::dir::entry::Kind::Symlink) => out.push(Loose::File(path)),
                 Some(gix::dir::entry::Kind::Repository) => out.push(Loose::Repository(path)),
@@ -694,13 +702,13 @@ impl Reader {
             return Err(NotRead::NoFiles);
         }
         let index = self.index()?;
-        let mut names = Names(BTreeSet::new());
+        let mut names = Names(Vec::new());
         let stop = AtomicBool::new(false);
         let options = gix::status::index_worktree::Options { sorting: None, dirwalk_options: None, rewrites: None, ..Default::default() };
         self.repository
             .index_worktree_status(&index, None::<&BStr>, &mut names, FastEq, NoModules, &mut gix::progress::Discard, &stop, options)
             .map_err(broken("the checkout"))?;
-        Ok(names.0)
+        names.0.iter().map(|name| text(name.as_ref())).collect()
     }
 
     /// The files of the index that are other ones than those of the commit: `git diff --cached --name-only`.
@@ -733,7 +741,7 @@ struct Walked {
 }
 
 /// Takes the names of the files that changed.
-struct Names(BTreeSet<String>);
+struct Names(Vec<BString>);
 
 impl<'a> VisitEntry<'a> for Names {
     type ContentChange = ();
@@ -744,7 +752,7 @@ impl<'a> VisitEntry<'a> for Names {
             // the file is the same one, and only its time is another
             Found::Modification { status: EntryStatus::NeedsUpdate(_), .. } => {}
             Found::Modification { rela_path, status: EntryStatus::Conflict { .. } | EntryStatus::Change(_) | EntryStatus::IntentToAdd, .. } => {
-                self.0.insert(rela_path.to_str_lossy().into_owned());
+                self.0.push(rela_path.to_owned());
             }
             // these two come from a walk through the folders, which is switched off
             Found::DirectoryContents { .. } | Found::Rewrite { .. } => {}

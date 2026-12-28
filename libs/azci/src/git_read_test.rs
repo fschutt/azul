@@ -292,6 +292,21 @@ fn the_files_of_a_checkout_are_those_of_git() {
     assert_eq!(reader.added().unwrap(), added);
 }
 
+/// The Mac takes no such name.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_name_that_is_no_text_is_named_and_not_changed() {
+    use std::os::unix::ffi::OsStrExt;
+    let bed = Bed::new("read-latin");
+    let at = bed.folder("a");
+    commit(&at, &[("a", "1")]);
+    fs::write(at.join(std::ffi::OsStr::from_bytes(b"M\xfcller")), "x").unwrap();
+    let bad = NotRead::NotUtf8("M\u{fffd}ller".to_string());
+    assert_eq!((open(&at).loose(), open(&at).changed()), (Err(bad.clone()), Ok(BTreeSet::new())));
+    git(&at, &["add", "-A"], b"");
+    assert_eq!(open(&at).tracked(), Err(bad));
+}
+
 #[test]
 fn a_file_with_an_open_merge_is_there_once() {
     let bed = Bed::new("read-merge");
