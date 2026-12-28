@@ -729,7 +729,7 @@ _choco_install() {
   local spec pkg ver
   for spec in "$@"; do
     pkg="${spec%%=*}"; ver=""; [ "$spec" != "$pkg" ] && ver="${spec#*=}"
-    if choco list --exact --limit-output "$pkg" 2>/dev/null | grep -qi "^$pkg|"; then _pkg_mark_preinstalled "$pkg"; continue; fi
+    if grep -qi "^$pkg|" <<< "$(choco list --exact --limit-output "$pkg" 2>/dev/null)"; then _pkg_mark_preinstalled "$pkg"; continue; fi
     if [ -n "$ver" ]; then choco install "$pkg" --version "$ver" -y 2>/dev/null || true
     else choco install "$pkg" -y 2>/dev/null || true; fi
   done
@@ -2064,7 +2064,7 @@ lang_php() {
   # zend_module_entry that PHP rejects with "Invalid library". If a valid
   # extension already exists (php loads it), skip the rebuild; a from-scratch
   # target dir (fresh CI, or `rm -rf target/phpext`) always builds correctly.
-  if [ -f "$EXT_LIB" ] && php -d extension="$EXT_LIB" -m 2>/dev/null | grep -qi 'azul-dll'; then
+  if [ -f "$EXT_LIB" ] && grep -qi 'azul-dll' <<< "$(php -d extension="$EXT_LIB" -m 2>/dev/null)"; then
     echo "[php] reusing already-loadable extension at $EXT_LIB" >"$f"
   else
   # Build the extension (debug-server so the AZ_E2E runner is compiled in).

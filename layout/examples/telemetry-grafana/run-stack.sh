@@ -68,7 +68,7 @@ up)
     # without the token, so any HTTP response at all means it is listening.
     printf 'waiting for %-16s' "OTLP collector"
     for _ in $(seq 60); do
-        if curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4318/v1/metrics 2>/dev/null | grep -qE '^[1-5]'; then
+        if grep -qE '^[1-5]' <<< "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:4318/v1/metrics 2>/dev/null)"; then
             echo " ok"
             break
         fi

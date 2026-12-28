@@ -79,7 +79,7 @@ autofix_round() {
     echo "$out" | grep -A 40 "critical FFI safety errors" | head -80
     echo "$out" | tail -8
   fi
-  if echo "$out" | grep -q "Generated 0 patches"; then
+  if grep -q "Generated 0 patches" <<< "$out"; then
     return "$code"
   fi
   cargo run -r -p azul-doc -- autofix explain >/dev/null 2>&1

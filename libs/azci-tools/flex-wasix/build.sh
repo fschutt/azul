@@ -22,4 +22,4 @@ CC_FOR_BUILD="$build_cc" CC=wasixcc AR=wasixar RANLIB=wasixranlib M4=/usr/bin/m4
 make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" M4="$(command -v m4)"
 make install DESTDIR="$PWD/_dest" # the installed program, not a libtool wrapper: the row's "binary" is _dest/flex/bin/flex
 grep -aq "/usr/bin/m4" _dest/flex/bin/flex || { echo "flex-wasix: bin/flex looks for m4 in another place than the guest has it" >&2; exit 1; }
-head -c 4 _dest/flex/bin/flex | od -An -c | grep -q 'a   s   m' || { echo "flex-wasix: bin/flex is not a wasm module" >&2; exit 1; }
+grep -q 'a   s   m' <<< "$(head -c 4 _dest/flex/bin/flex | od -An -c)" || { echo "flex-wasix: bin/flex is not a wasm module" >&2; exit 1; }

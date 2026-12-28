@@ -226,7 +226,7 @@ step "the terms are shown and nothing is made without --accept-terms"
 refused "$base/terms.log" "$azproxy" cert "$host" --acme --network main --acme-directory "$directory"
 has 'has terms of service' "$base/terms.log"
 has '--accept-terms' "$base/terms.log"
-if ls "$AZPROXY_HOME/acme" | grep -q '^account-'; then fail "an account key was made before the terms were accepted"; fi
+if grep -q '^account-' <<< "$(ls "$AZPROXY_HOME/acme")"; then fail "an account key was made before the terms were accepted"; fi
 
 step "a redirect listener that is not on port 80: every server is named and nothing is written anywhere"
 refused "$base/wrong-port.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --wait 30
@@ -270,7 +270,7 @@ hasnt 'PRIVATE KEY' "$base/cert1.log"
 has 'you agreed to the terms of service' "$base/cert1.log"
 has 'one: ' "$base/cert1.log"
 has 'two: ' "$base/cert1.log"
-tail -n 1 "$base/cert1.log" | grep -q '^Next: azproxy status --network main' || fail "the last line is not the next step: $(tail -n 1 "$base/cert1.log")"
+grep -q '^Next: azproxy status --network main' <<< "$(tail -n 1 "$base/cert1.log")" || fail "the last line is not the next step: $(tail -n 1 "$base/cert1.log")"
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"
   sudo test -f "$root/sites/$host/tls/bundle.pem" || fail "$root has no certificate for $host"

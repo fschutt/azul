@@ -72,7 +72,7 @@ check "launchd: hook status sees the job" bash -c "'$AZDRIVE' hook status nightl
 check "launchd: hook install again ends well" az hook install nightly --yes --at 04:30 -- backup db sqlite "$db" --set mac
 launchctl kickstart "gui/$uid/$label" >/dev/null 2>&1
 # launchd starts the job with the environment of its plist only. The backup is on the drive when it worked.
-for _ in $(seq 1 60); do az backup list mac 2>/dev/null | grep -q 'mac' && break; sleep 1; done
+for _ in $(seq 1 60); do grep -q 'mac' <<< "$(az backup list mac 2>/dev/null)" && break; sleep 1; done
 check "launchd: launchd ran the job and the backup is on the drive" bash -c "'$AZDRIVE' backup list mac | grep -q 'mac'"
 note "launchd: the log of the job: $(head -3 "$WORK/state/azdrive-nightly.log" 2>/dev/null | tr '\n' ' ')"
 check "launchd: backup verify opens every chunk of what launchd made" az backup verify mac --secret-file "$SECRET"

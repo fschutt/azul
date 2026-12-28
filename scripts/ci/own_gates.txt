@@ -1,6 +1,7 @@
 # The gates of the source that `own_ci.py gates` runs for each push: `name | command`, from the top of the repository, in bash.
 # They are the commands of the jobs content_state_lint, check_crates and tools-list-check of .github/workflows, each one with a name of its own.
 release-contracts | python3 scripts/preflight_contracts.py
+registry-mirrors | python3 scripts/test_registry_mirrors.py
 demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
 site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
 dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py

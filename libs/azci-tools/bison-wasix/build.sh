@@ -20,5 +20,5 @@ make install DESTDIR="$PWD/_dest"
 cp -R _dest/bison/. "$AZCI_STAGE/"
 cp COPYING "$AZCI_STAGE/COPYING"
 grep -aq "/usr/bin/m4" "$AZCI_STAGE/bin/bison" || { echo "bison-wasix: bin/bison looks for m4 in another place than the guest has it" >&2; exit 1; }
-head -c 4 "$AZCI_STAGE/bin/bison" | od -An -c | grep -q 'a   s   m' || { echo "bison-wasix: bin/bison is not a wasm module" >&2; exit 1; }
+grep -q 'a   s   m' <<< "$(head -c 4 "$AZCI_STAGE/bin/bison" | od -An -c)" || { echo "bison-wasix: bin/bison is not a wasm module" >&2; exit 1; }
 echo "bison-wasix/build.sh: output $AZCI_STAGE/bin/bison"

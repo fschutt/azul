@@ -35,7 +35,7 @@ prepare() {
   local out="$1" program="$2" version="$3" serial="$4" commit="$5" next="$6"
   shift 6
   [ ! -e "$out" ] || die "$out exists: a release is never written over another one"
-  printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "the commit is 40 hex digits, not '$commit'"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "the commit is 40 hex digits, not '$commit'"
   python3 -B -I "$HERE/release_rows.py" whole "$program" "$@" # before anything is written
   mkdir -p "$out"
   bash "$HERE/make-manifest.sh" "$out" "$program" "$version" "$serial" "$next" - "$@"

@@ -28,5 +28,5 @@ WRAP
 chmod +x "$T/wcc"
 make -j"${AZCI_JOBS:-2}" CC="$T/wcc" AR=wasixar RANLIB=wasixranlib OPTIMIZATION=-O2 DEBUG= MALLOC=libc BUILD_TLS=no USE_SYSTEMD=no \
   CFLAGS="-pthread -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN" LDFLAGS="-pthread" valkey-server
-head -c 4 src/valkey-server | od -An -c | grep -q 'a   s   m' || { echo "valkey-wasix: src/valkey-server is not a wasm module" >&2; exit 1; }
+grep -q 'a   s   m' <<< "$(head -c 4 src/valkey-server | od -An -c)" || { echo "valkey-wasix: src/valkey-server is not a wasm module" >&2; exit 1; }
 echo "valkey-wasix/build.sh: output $ROOT/src/valkey-server"

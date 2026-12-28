@@ -83,7 +83,8 @@ for arch in x86_64 aarch64; do
   file="$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/stalwart"
   want=62; [ "$arch" = x86_64 ] || want=183
   [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
-  if readelf -l "$file" | grep -q INTERP; then die "$file is not static"; fi
+  parts="$(readelf -lW "$file")" || die "readelf cannot read $file"
+  if grep -q INTERP <<< "$parts"; then die "$file is not static"; fi
   pack="$WORK/pack-$arch"; mkdir -p "$pack"
   install -m 755 "$file" "$pack/stalwart"
   install -m 644 "$SRC/LICENSES/AGPL-3.0-only.txt" "$pack/LICENSE"
@@ -102,7 +103,7 @@ NOTICE
   sha="TOOL_SHA_$arch"
   checked "$OUT/stalwart-tool-$arch-linux.tar.xz" "${!sha}" "https://github.com/stalwartlabs/cli/releases/download/$CLI/stalwart-cli-$arch-unknown-linux-musl.tar.xz"
 done
-"$WORK/pack-$HOST/stalwart" --version | grep -qF "${VERSION#v}" || die "the build does not say ${VERSION#v}"
+grep -qF "${VERSION#v}" <<< "$("$WORK/pack-$HOST/stalwart" --version)" || die "the build does not say ${VERSION#v}"
 
 # the source: both trees, the forks at the commits of the lock file, and how it was built
 offer="$WORK/stalwart-source"; mkdir -p "$offer/forks"

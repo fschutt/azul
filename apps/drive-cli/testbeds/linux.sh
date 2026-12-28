@@ -222,7 +222,7 @@ bed_mariadb() {
   inside() { docker exec -e AZDRIVE_CONFIG_DIR="$WORK/config" -e AZDRIVE_STATE_DIR="$WORK/state-maria" azd-maria azdrive "$@"; }
   check "mariadb: backup db mariadb with a password file (mariadb-dump)" inside backup db mariadb shop --set mariadb-shop --host 127.0.0.1 --user root --password-file "$WORK/maria.pw"
   check "mariadb: backup verify opens every chunk" inside backup verify mariadb-shop --secret-file "$SECRET"
-  if inside backup verify mariadb-shop --secret-file "$SECRET" --json | grep -q 'mariadb-dump'; then pass "mariadb: the dump tool was mariadb-dump"; else fail "mariadb: the dump tool was not mariadb-dump"; fi
+  if grep -q 'mariadb-dump' <<< "$(inside backup verify mariadb-shop --secret-file "$SECRET" --json)"; then pass "mariadb: the dump tool was mariadb-dump"; else fail "mariadb: the dump tool was not mariadb-dump"; fi
   check "mariadb: restore db into a new database" inside restore db mariadb mariadb-shop --to shop_copy --with-access-to-other-databases --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
   equal "mariadb: the new database holds the same rows" 5000 "$(docker exec azd-maria mariadb -uroot -pazd-maria-secret -h127.0.0.1 -N -e 'select count(*) from shop_copy.orders' 2>/dev/null)"
   status "mariadb: a database that is there is refused (73)" 73 inside restore db mariadb mariadb-shop --to shop_copy --with-access-to-other-databases --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
@@ -238,7 +238,7 @@ bed_mongodb() {
   fi
   docker rm -f azd-mongo >/dev/null 2>&1
   docker run -d --name azd-mongo -p 127.0.0.1:27017:27017 mongo:7 >/dev/null || { fail "mongodb: the container starts"; return 0; }
-  for _ in $(seq 1 60); do docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null | grep -q 1 && break; sleep 1; done
+  for _ in $(seq 1 60); do grep -q 1 <<< "$(docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null)" && break; sleep 1; done
   check "mongodb: the server answers" bash -c "docker exec azd-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' | grep -q 1"
   docker exec azd-mongo mongosh --quiet --eval 'db.getSiblingDB("shop").orders.insertMany(Array.from({length:5000},(_, i)=>({_id:i, note:"row "+i})))' >/dev/null 2>&1
   check "mongodb: backup db mongodb (mongodump --archive)" az backup db mongodb shop --set mongodb-shop --host 127.0.0.1
@@ -286,7 +286,7 @@ show() {
   [ "$got" -eq 0 ] && pass "sample: ${*:2}" || fail "sample: ${*:2} (status $got)"
 }
 bed_sample() {
-  if ! az backup list postgres-shop 2>/dev/null | grep -q postgres-shop; then note "sample: no backup of postgres-shop, the postgres bed was not run before: skipped"; return 0; fi
+  if ! grep -q postgres-shop <<< "$(az backup list postgres-shop 2>/dev/null)"; then note "sample: no backup of postgres-shop, the postgres bed was not run before: skipped"; return 0; fi
   local pw="$WORK/pg.pw"
   cd "$WORK" || return 0
   show az whoami
