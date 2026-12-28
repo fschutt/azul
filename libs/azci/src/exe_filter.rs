@@ -3,6 +3,7 @@
 //!
 //! - every socket (a service of the user, asked over one, would do for the program what it may not do itself), but a connected pair of streams;
 //! - signals to a process that is not the first one of the program or its group, unless the kernel holds them back itself (Landlock from ABI 6);
+//! - the owner of a file or a socket, who gets a signal when something arrives there;
 //! - the limits and the turn of other processes;
 //! - what changes the mode, the times and the attributes of a file by its path: Landlock does not look at these;
 //! - the message queues and the shared memory that all programs of a user have together.
@@ -44,10 +45,11 @@ fn rules(signals: bool) -> Vec<(&'static str, Rule)> {
     rules.extend(["mq_open", "mq_unlink", "msgget", "msgctl", "msgsnd", "msgrcv", "semget", "semctl", "semop", "semtimedop", "shmget", "shmctl", "shmat"].map(|name| (name, Rule::No(NOT_THERE))));
     rules.extend([("prlimit64", Rule::Own(0)), ("setpriority", Rule::Own(1)), ("ioprio_set", Rule::Own(1))]);
     rules.extend(["sched_setaffinity", "sched_setattr", "sched_setparam", "sched_setscheduler"].map(|name| (name, Rule::Own(0))));
+    // Landlock holds back such a signal only when it is sent. The number is refused at once on every kernel, so a program behaves the same everywhere.
+    rules.extend([("fcntl", Rule::NoOwner), ("ioctl", Rule::NoOwnerOfSocket)]);
     if !signals {
         rules.extend([("kill", Rule::Own(0)), ("tgkill", Rule::First), ("rt_sigqueueinfo", Rule::First), ("rt_tgsigqueueinfo", Rule::First)]);
         rules.extend(["tkill", "pidfd_send_signal"].map(|name| (name, Rule::No(REFUSED))));
-        rules.extend([("fcntl", Rule::NoOwner), ("ioctl", Rule::NoOwnerOfSocket)]);
     }
     rules
 }

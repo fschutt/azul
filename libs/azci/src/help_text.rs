@@ -1472,6 +1472,8 @@ pub static COMMANDS: &[Cmd] = &[
             ("--at", "IP[:PORT]", "with server: the address of the machine that is asked"),
             ("--name", "MACHINE", "with server: the name of this machine in the network"),
             ("--allow-programs", "MACHINE", "with server: run the programs that this machine of the network sends"),
+            ("--id", "SHORT", "with server: the short id of the network, in place of typing it when azci asks"),
+            ("--close", "rdp|winrm", "with server: closes this way in, in the firewall, after a yes at the terminal"),
             ("--user", "NAME", "with setup: the user the lines make (azci-node)"),
         ],
         notes: &[
