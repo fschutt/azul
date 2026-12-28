@@ -84,6 +84,7 @@ fn cause_words(cause: &Cause) -> Words {
         Cause::NoTool(program) => Words::new("azworkspace-ci-why-no-tool").arg("name", program),
         Cause::MadeUp => Words::new("azworkspace-ci-why-made-up"),
         Cause::Target(name) => Words::new("azworkspace-ci-why-target").arg("name", name),
+        Cause::GitPackage { package, repository } => Words::new("azworkspace-ci-why-git-package").arg("name", package).arg("repository", repository),
         Cause::FromJob { program, maker } => Words::new("azworkspace-ci-why-from-job").arg("name", program).arg("job", maker),
         Cause::Container => Words::new("azworkspace-ci-why-container"),
         Cause::Services => Words::new("azworkspace-ci-why-services"),

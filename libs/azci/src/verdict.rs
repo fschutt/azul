@@ -71,6 +71,8 @@ pub enum Cause {
     FromJob { program: String, maker: String },
     /// A command checks Rust code for this target, and the store has no standard library for it.
     Target(String),
+    /// A package of `Cargo.lock` comes from this git repository, and the cargo of the store fetches none from git.
+    GitPackage { package: String, repository: String },
     Container,
     Services,
     /// A script, an action or a called workflow that was not read.
@@ -218,6 +220,7 @@ fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
     match &f.apart {
         Some(Apart::FromJob(maker)) => return Cause::FromJob { program: what(), maker: maker.clone() },
         Some(Apart::Target(target)) => return Cause::Target(target.clone()),
+        Some(Apart::Git(from)) => return Cause::GitPackage { package: from.package.clone(), repository: from.address.clone() },
         None => {}
     }
     match f.kind {
@@ -251,6 +254,7 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
     let apart = f.apart.as_ref().map(|apart| match apart {
         Apart::FromJob(maker) => (Lane::Native, format!("run the job on the native node that runs {maker}")),
         Apart::Target(_) => (Lane::Native, format!("run the job on a native node, or give the command --target {} to read the code for WebAssembly", crate::rust_target::STANDARD[0])),
+        Apart::Git(_) => (Lane::Native, "run the job on a native node: the cargo of WASM jobs takes packages from a registry only".to_string()),
     });
     let (lane, fix) = apart.unwrap_or_else(|| match (f.verdict, f.kind) {
         (Verdict::Native, _) if f.linux.is_some() => {

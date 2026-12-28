@@ -132,6 +132,7 @@ fn every_reason_has_words() {
         Cause::NoTool(name()),
         Cause::MadeUp,
         Cause::Target(name()),
+        Cause::GitPackage { package: name(), repository: "https://example.org/a".to_string() },
         Cause::FromJob { program: name(), maker: "build".to_string() },
         Cause::Container,
         Cause::Services,

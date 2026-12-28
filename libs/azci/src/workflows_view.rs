@@ -691,6 +691,7 @@ fn shown(cause: &Cause) -> Cause {
         Cause::NoTool(name) => Cause::NoTool(short(name)),
         Cause::MadeUp => Cause::MadeUp,
         Cause::Target(name) => Cause::Target(short(name)),
+        Cause::GitPackage { package, repository } => Cause::GitPackage { package: short(package), repository: short(repository) },
         Cause::FromJob { program, maker } => Cause::FromJob { program: short(program), maker: short(maker) },
         Cause::Container => Cause::Container,
         Cause::Services => Cause::Services,

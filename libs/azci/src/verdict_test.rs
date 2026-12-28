@@ -353,3 +353,22 @@ fn a_check_of_linux_code_goes_to_a_native_node_and_a_test_says_what_it_ran_as() 
     let row = jobs.as_array().unwrap().iter().find(|row| row["job"] == "test").unwrap();
     assert_eq!(row["rust_targets"], serde_json::json!([{"asked": "x86_64-unknown-linux-gnu", "checked": "wasm32-wasip1"}]));
 }
+
+#[test]
+fn a_cargo_command_whose_lock_file_names_a_git_repository_goes_to_a_native_node() {
+    let root = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-verdict-git-{}", std::process::id())));
+    std::fs::create_dir_all(root.join("alone")).unwrap();
+    let package = |source: &str| format!("version = 4\n[[package]]\nname = \"sheets\"\nversion = \"0.1.0\"\nsource = \"{source}\"\n");
+    std::fs::write(root.join("Cargo.lock"), package("git+https://example.org/team/office?rev=0a1b#0a1b2c3d")).unwrap();
+    std::fs::write(root.join("alone/Cargo.lock"), package("registry+https://github.com/rust-lang/crates.io-index")).unwrap();
+    let step = |name: &str, run: &str| format!("  {name}:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: {run}\n");
+    let text = ["jobs:\n".to_string(), step("whole", "cargo test -p own"), step("alone", "cd alone && cargo test"), step("style", "cargo fmt --check")].concat();
+    let options = Options { root: Some(root.to_path_buf()), ..Options::default() };
+    let workflow = workflow::read(&text, "t.yml", &options).unwrap();
+    let catalogue = sample();
+    let report = check(&workflow, &catalogue, Some(&root));
+    let verdicts = judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
+    let of_git = Cause::GitPackage { package: "sheets".to_string(), repository: "https://example.org/team/office".to_string() };
+    let named = |key: &str| job(&verdicts, key).blockers.iter().any(|one| one.cause == of_git && one.lane == Lane::Native);
+    assert_eq!((named("whole"), named("alone"), named("style")), (true, false, false), "{:?}", report.findings);
+}

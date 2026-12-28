@@ -36,6 +36,7 @@ use crate::{
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
+    cargo_git,
     rust_target::{self, Checked, Work},
     tool_version::{self, Fit, Ours, Program},
     verdict,
@@ -161,6 +162,8 @@ pub enum Apart {
     FromJob(String),
     /// It checks the code for this target, and the store has no standard library for it.
     Target(String),
+    /// It needs packages of this git repository, and the cargo of the store fetches none from git.
+    Git(cargo_git::Repository),
 }
 
 /// Whether a step can run in WASM, from what was found in it.
@@ -288,6 +291,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         before: BTreeSet::new(),
         target: TargetOf::default(),
         targets: BTreeMap::new(),
+        folder: cargo_git::Folder::default(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
@@ -531,6 +535,8 @@ struct Checker<'a> {
     target: TargetOf,
     /// By the key of the job.
     targets: BTreeMap<String, BTreeSet<Checked>>,
+    /// The folder that the command being read runs in.
+    folder: cargo_git::Folder,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
     commands: Vec<Ran>,
@@ -846,6 +852,18 @@ impl Checker<'_> {
         }
     }
 
+    /// The git repositories that a command of cargo takes packages from.
+    fn git_packages(&mut self, site: &Site, command: &Command, sub: &str) {
+        // a job of another system does not run here at all
+        let here = self.target.platform.as_ref().is_some_and(|platform| platform.os == Os::Linux);
+        let Some(root) = self.root.filter(|_| here) else { return };
+        for from in cargo_git::needed(root, &self.folder, command, sub) {
+            let more = if from.packages > 1 { format!(" and {} more", from.packages - 1) } else { String::new() };
+            let note = format!("{}{more} of Cargo.lock come from {}, and the cargo of the store takes packages from a registry only", from.package, from.address);
+            self.add_apart(site, "cargo", note, Apart::Git(from));
+        }
+    }
+
     /// The job that makes a program which this job took from an artifact before.
     fn maker_of(&self, site: &Site, program: &str) -> Option<String> {
         let mut taken = self.demands.iter().filter(|demand| demand.job == site.job && demand.kind == Ask::Artifact);
@@ -858,6 +876,7 @@ impl Checker<'_> {
         if let Some(work) = Work::of(sub) {
             self.rust_targets(site, command, work);
         }
+        self.git_packages(site, command, sub);
         if sub == "install" {
             // `cargo install -p x` has no crate name; the words that are not options are
             let crates: Vec<&str> = command
@@ -938,7 +957,14 @@ impl Checker<'_> {
         keep_line(&mut self.diagnostics, text);
     }
 
+    /// Reads a script. Its `cd` holds inside of it only.
     fn script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
+        let folder = self.folder.clone();
+        self.walk_script(site, path, depth, seen);
+        self.folder = folder;
+    }
+
+    fn walk_script(&mut self, site: &Site, path: &str, depth: usize, seen: &mut Vec<String>) {
         let path = &one_spelling(path);
         if !self.keeps(site, path.len()) {
             return;
@@ -1138,6 +1164,9 @@ impl Checker<'_> {
                     if let Some(file) = command.args.first().filter(|a| !a.contains('$')) {
                         self.script(site, file, depth, seen);
                     }
+                }
+                if command.program == "cd" {
+                    self.folder = self.folder.enter(command.args.first().map_or("", String::as_str));
                 }
             }
             Kind::Program => {
@@ -1536,6 +1565,7 @@ impl Checker<'_> {
                 via: None,
             };
             self.step_needs(&site, step);
+            self.folder = step.working_directory.as_deref().map_or_else(cargo_git::Folder::default, |to| cargo_git::Folder::default().enter(to));
             let env = |of: &BTreeMap<String, String>| of.get("CARGO_BUILD_TARGET").cloned();
             self.target.env = env(&step.env).or_else(|| env(&step.env_open)).or_else(|| env(&job.env)).or_else(|| env(&job.env_open));
             self.what(&site, workflow, &step.what, step.condition, windows);
@@ -1594,6 +1624,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         before: BTreeSet::new(),
         target: TargetOf { config: root.and_then(rust_target::of_config), ..TargetOf::default() },
         targets: BTreeMap::new(),
+        folder: cargo_git::Folder::default(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
