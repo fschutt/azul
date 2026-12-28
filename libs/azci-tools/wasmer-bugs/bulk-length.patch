@@ -4,7 +4,7 @@ memory.copy, memory.fill and memory.init checked their bounds with a branch only
 processor that guesses the branch wrong runs the copy for a moment beyond the memory of
 the program, and the program can measure what was read (Spectre v1, as RUSTSEC-2026-0639).
 
-Fork branch ci-wip/azci-engine-25 at dac55b9ee067, commits 7ca1ad3.
+Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 7ca1ad3.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after async-call-traps.patch.
 
 diff --git a/lib/vm/src/guard_len_test.rs b/lib/vm/src/guard_len_test.rs

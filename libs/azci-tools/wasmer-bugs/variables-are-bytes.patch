@@ -4,7 +4,7 @@ A variable that is not UTF-8 ended the program that called execve, and after vfo
 parent too, without a message. The list goes on as it is, and a list that cannot be read
 gives an error number.
 
-Fork branch ci-wip/azci-engine-25 at dac55b9ee067, commits 48e6f11.
+Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 48e6f11.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after end-leaves-started-programs.patch.
 
 diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs

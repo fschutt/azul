@@ -4,7 +4,7 @@ execve ended the calling program with 44 and without a message when its working 
 gone, as in a script that removes the folder it stands in. The folder was asked for and
 not used.
 
-Fork branch ci-wip/azci-engine-25 at dac55b9ee067, commits adc3ef5.
+Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits adc3ef5.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after unreadable-folder.patch.
 
 diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs

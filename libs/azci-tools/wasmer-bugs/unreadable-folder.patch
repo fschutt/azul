@@ -4,7 +4,7 @@ Opening a folder without the permission to read it worked, and only reading it f
 with EPERM. It gives EACCES at once, as on Linux, also in a stack of file systems and in a
 part of one.
 
-Fork branch ci-wip/azci-engine-25 at dac55b9ee067, commits b4df5f6, e578ef8, c35211c.
+Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits b4df5f6, e578ef8, c35211c.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after empty-environment.patch.
 
 diff --git a/lib/virtual-fs/Cargo.toml b/lib/virtual-fs/Cargo.toml
