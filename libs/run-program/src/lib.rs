@@ -4,7 +4,7 @@
 //! use std::time::Duration;
 //! use azlin_run_program::{End, Program, Run, Time};
 //!
-//! let ran = Run::new(Program::OnPath("git"), ["status", "--porcelain"], Time::AtMost(Duration::from_secs(10))).folder("/home/ada/letters").run();
+//! let ran = Run::new(Program::on_path("git"), ["status", "--porcelain"], Time::AtMost(Duration::from_secs(10))).folder("/home/ada/letters").run();
 //! match ran {
 //!     Ok(ran) if ran.end == End::Code(0) => println!("{}", ran.out.text()),
 //!     Ok(ran) => println!("git: {}, {}", ran.end, ran.err.text()),
@@ -17,7 +17,7 @@
 //! - A time limit. Whoever wants none writes down why ([`Time::NoLimit`]).
 //! - Both outputs are read while the program runs, and each is capped. A program that prints more keeps running, and [`Printed::rest`] says how many
 //!   bytes were dropped. Its input is written at the same time, so neither side waits for the other.
-//! - The input is closed. Input, or the terminal of the person, is given with [`Run::input`].
+//! - The input is closed. Bytes, a file, or our own input are given with [`Run::input`].
 //! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too. On Unix the program gets a session of its own: SIGTERM goes
 //!   to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session for itself leaves this group and lives on; its open pipe holds
 //!   nobody up for longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows it is a job object, which no child can leave, and there is no soft end.
@@ -47,11 +47,12 @@ mod sys_process;
 pub mod window_thread;
 
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     fmt,
     fs::File,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::Arc,
     time::Duration,
@@ -68,17 +69,37 @@ pub enum Program {
     File(PathBuf),
     /// The first one with this name in the folders of `PATH`. Folders of `PATH` that are empty or relative are left out: they would mean the folder
     /// that the program is started in, and that may hold files of a stranger.
-    OnPath(&'static str),
+    OnPath(Cow<'static, str>),
     /// As [`Program::OnPath`], then the folders where programs usually are ([`Places::PathAndUsual`]). For an app: one that is started from the Finder
     /// has a `PATH` without Homebrew.
-    Usual(&'static str),
+    Usual(Cow<'static, str>),
 }
 
 impl Program {
+    pub fn file(path: impl Into<PathBuf>) -> Program {
+        Program::File(path.into())
+    }
+
+    #[must_use]
+    pub const fn on_path(name: &'static str) -> Program {
+        Program::OnPath(Cow::Borrowed(name))
+    }
+
+    #[must_use]
+    pub const fn usual(name: &'static str) -> Program {
+        Program::Usual(Cow::Borrowed(name))
+    }
+
+    /// What a setting names: `/opt/git/bin/git` is that file, `git` is looked for on `PATH`.
+    #[must_use]
+    pub fn named(text: &str) -> Program {
+        if Path::new(text).components().count() > 1 { Program::File(text.into()) } else { Program::OnPath(Cow::Owned(text.to_string())) }
+    }
+
     fn name(&self) -> String {
         match self {
             Program::File(path) => path.display().to_string(),
-            Program::OnPath(name) | Program::Usual(name) => (*name).to_string(),
+            Program::OnPath(name) | Program::Usual(name) => name.to_string(),
         }
     }
 }
@@ -102,8 +123,9 @@ pub enum Input {
     File(File),
     /// What the caller writes into [`Running::input`]. Only with [`Run::start`].
     Written,
-    /// The terminal of the person who started us, for example for an editor. The program then stays in our session, and at its end only it is ended.
-    Terminal,
+    /// Our own input: the terminal, for example for an editor, or the pipe that we were given. The program then stays in our session, where Ctrl-C reaches
+    /// it too, and only the program itself is ended, not what it started.
+    Ours,
 }
 
 /// Where an output goes.
@@ -122,6 +144,7 @@ pub enum Output {
 pub struct Cap {
     pub bytes: usize,
     pub keep: Keep,
+    pub over: OverCap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,12 +157,18 @@ pub enum Keep {
 impl Cap {
     #[must_use]
     pub fn first(bytes: usize) -> Cap {
-        Cap { bytes, keep: Keep::First }
+        Cap { bytes, keep: Keep::First, over: OverCap::GoesOn }
     }
 
     #[must_use]
     pub fn last(bytes: usize) -> Cap {
-        Cap { bytes, keep: Keep::Last }
+        Cap { bytes, keep: Keep::Last, over: OverCap::GoesOn }
+    }
+
+    /// The program is ended as soon as this output is over the cap.
+    #[must_use]
+    pub fn ends_over(self) -> Cap {
+        Cap { over: OverCap::Ends, ..self }
     }
 }
 
@@ -176,7 +205,6 @@ pub struct Limits {
     pub grace: Duration,
     /// How long its outputs are read after it has ended.
     pub drain: Duration,
-    pub over_cap: OverCap,
 }
 
 /// 4 MiB of each output is kept unless the caller says otherwise.
@@ -210,7 +238,7 @@ impl Run {
             out: Output::Kept(Cap::first(KEPT_BYTES)),
             err: Output::Kept(Cap::first(KEPT_BYTES)),
             heard: None,
-            limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2), over_cap: OverCap::GoesOn },
+            limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2) },
         }
     }
 
@@ -280,13 +308,6 @@ impl Run {
     #[must_use]
     pub fn quiet(mut self, limit: Duration) -> Run {
         self.limits.quiet = Some(limit);
-        self
-    }
-
-    /// It is ended as soon as an output is over its cap.
-    #[must_use]
-    pub fn ends_over_cap(mut self) -> Run {
-        self.limits.over_cap = OverCap::Ends;
         self
     }
 
@@ -463,7 +484,7 @@ pub enum Rest {
 impl Printed {
     /// As text. Bytes that are no UTF-8 become `U+FFFD`.
     #[must_use]
-    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+    pub fn text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.bytes)
     }
 

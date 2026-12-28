@@ -12,7 +12,7 @@ use std::{
 
 use zeroize::Zeroizing;
 
-use crate::{Cap, Heard, Keep, Printed, Rest, Stream};
+use crate::{Cap, Heard, Keep, OverCap, Printed, Rest, Stream};
 
 /// When a program printed last, in milliseconds since its start.
 #[derive(Clone)]
@@ -104,8 +104,10 @@ impl Reader {
         Ok(Reader { kept, ended })
     }
 
-    pub fn is_over_cap(&self) -> bool {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).dropped > 0
+    /// Whether the program has to end, because it printed more than its cap.
+    pub fn has_enough(&self) -> bool {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.cap.over == OverCap::Ends && kept.dropped > 0
     }
 
     /// What was printed. Waits until `until` for the end of the output.

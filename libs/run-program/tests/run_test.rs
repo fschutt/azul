@@ -70,7 +70,7 @@ fn what_is_over_the_cap_is_counted_and_the_program_ends_by_itself() {
 
 #[test]
 fn a_program_can_end_as_soon_as_it_is_over_the_cap() {
-    let ran = child(&["say-and-wait"], LONG).out(Output::Kept(Cap::first(2))).ends_over_cap().run().unwrap();
+    let ran = child(&["say-and-wait"], LONG).out(Output::Kept(Cap::first(2).ends_over())).run().unwrap();
     assert_eq!((ran.end, ran.out.text().as_ref()), (End::TooMuch, "he"));
 }
 
@@ -127,12 +127,19 @@ fn the_caller_can_stop_it() {
 fn each_reason_for_no_start_has_its_own_word() {
     let why = |run: Run| run.run().unwrap_err().why;
     let there = std::env::temp_dir();
-    assert_eq!(why(Run::new(Program::OnPath("no-such-program-4711"), ["x"], LONG)), Why::NoSuchProgram);
+    assert_eq!(why(Run::new(Program::on_path("no-such-program-4711"), ["x"], LONG)), Why::NoSuchProgram);
     assert_eq!(why(Run::new(Program::File(there.join("no-such-program-4711")), ["x"], LONG)), Why::NoSuchProgram);
     assert_eq!(why(Run::new(Program::File("bin/tool".into()), ["x"], LONG)), Why::NotAbsolute);
     assert_eq!(why(child(&["code", "0"], LONG).folder(there.join("no-such-folder-4711"))), Why::NoFolder);
-    let missing = Run::new(Program::OnPath("no-such-program-4711"), ["x"], LONG).run().unwrap_err();
+    let missing = Run::new(Program::on_path("no-such-program-4711"), ["x"], LONG).run().unwrap_err();
     assert_eq!(missing.to_string(), "no-such-program-4711 is not on this machine");
+}
+
+#[test]
+fn a_setting_names_a_file_or_a_program_of_the_path() {
+    assert_eq!(Program::named("git"), Program::on_path("git"));
+    assert_eq!(Program::named("/opt/git/bin/git"), Program::file("/opt/git/bin/git"));
+    assert_eq!(Program::named("bin/git"), Program::file("bin/git"));
 }
 
 #[test]
@@ -241,7 +248,7 @@ mod on_unix {
 
     #[test]
     fn a_signal_and_a_missing_interpreter_have_their_own_words() {
-        let ran = Run::new(Program::OnPath("sh"), ["-c", "kill -9 $$"], LONG).run().unwrap();
+        let ran = Run::new(Program::on_path("sh"), ["-c", "kill -9 $$"], LONG).run().unwrap();
         assert_eq!(ran.end, End::Signal(9));
         let file = std::env::temp_dir().join(format!("run-program-script-{}", std::process::id()));
         std::fs::write(&file, "#!/no/such/shell\n").unwrap();

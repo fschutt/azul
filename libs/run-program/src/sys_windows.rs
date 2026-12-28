@@ -21,8 +21,8 @@ use crate::job::{own, Job};
 pub enum Life {
     OfThisThread,
     OfTheValue,
-    /// It uses the console of the person.
-    AtTheTerminal,
+    /// It reads our input, and uses our console.
+    InOurSession,
 }
 
 /// The job that holds a program and all that it starts; none for a program that lives on without us.
@@ -59,7 +59,7 @@ fn resume(process: u32) -> io::Result<()> {
 /// It starts suspended and runs when it is in the job, so it cannot start a child before that.
 pub fn start(command: &mut Command, life: Life) -> io::Result<(Child, Tree)> {
     let job = Job::new()?;
-    let window = if life == Life::AtTheTerminal { 0 } else { CREATE_NO_WINDOW };
+    let window = if life == Life::InOurSession { 0 } else { CREATE_NO_WINDOW };
     let mut child = command.creation_flags(CREATE_SUSPENDED | window).spawn()?;
     if let Err(error) = job.take(&child).and_then(|()| resume(child.id())) {
         let _ = child.kill();
