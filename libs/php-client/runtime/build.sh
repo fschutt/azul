@@ -34,6 +34,12 @@ CFLAGS_ALL="${OPT:--Oz} -DZEND_ENABLE_ZVAL_LONG64=1 -sSUPPORT_LONGJMP=wasm -sWAS
 
 note() { echo "[build] $*"; }
 
+right() { # right FILE PATH: whether PATH has the SHA-256 that sources.txt gives FILE
+  local sum
+  sum=$(awk -v file="$1" '$1 == file { print $2 }' "$here/sources.txt")
+  [ "${#sum}" = 64 ] && echo "$sum  $2" | sha256sum -c --quiet || { echo "[build] $2 has not the SHA-256 of $1" >&2; exit 1; }
+}
+
 fetch() {
   local file sum url rest
   while read -r file sum url rest; do
@@ -42,14 +48,16 @@ fetch() {
     if [ ! -f "$WORK/dl/$file" ]; then
       note "download $url"
       curl -fsSL --max-time 1800 -o "$WORK/dl/$file.part" "$url"
+      right "$file" "$WORK/dl/$file.part"
       mv "$WORK/dl/$file.part" "$WORK/dl/$file"
     fi
-    echo "$sum  $WORK/dl/$file" | sha256sum -c --quiet || { echo "[build] $file has another SHA-256" >&2; exit 1; }
+    right "$file" "$WORK/dl/$file"
   done < "$here/sources.txt"
 }
 
 unpack() { # unpack FILE FOLDER: once for each file
   [ -f "$2/.unpacked-$1" ] && return 0
+  right "$1" "$WORK/dl/$1"
   note "unpack $1"
   $NICE tar xJf "$WORK/dl/$1" -C "$2"
   : > "$2/.unpacked-$1"

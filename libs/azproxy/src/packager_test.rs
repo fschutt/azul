@@ -155,3 +155,78 @@ fn init_leaves_a_link_that_is_in_the_way_as_it_is() {
 fn the_version_that_the_packager_checks_min_azproxy_against_is_the_one_of_this_program() {
     assert_eq!(PROGRAM_VERSION, azlin_sdt::pack::AZPROXY_VERSION, "AzDrive packs with the constant of the file crate: the two move together");
 }
+
+/// A PHP site that asks for the browser, with `more` in its azproxy.json, packaged with `runtime`.
+fn for_the_browser(dir: &TempDir, more: &str, files: &[(&str, &str)], runtime: Runtime) -> Result<Built, Failure> {
+    let folder = dir.path().join("site");
+    let sha = "ab".repeat(32);
+    let text = format!(
+        r#"{{ "format": 3, "site": {{ "name": "P", "hosts": ["p.test"], "kind": "php", "php": {{ "runs": "browser" }} }}, "package": {{ "root": "app" }},
+  "run": {{ "runtime": {{ "tool": "php", "version": "8.3.38", "sha256": "sha256-{sha}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}", "-t", "/app"], "workdir": "/app",
+    "mounts": [{{ "guest": "/app", "from": "tree" }}] }}{more} }}"#
+    );
+    fs::create_dir_all(folder.join("app")).unwrap();
+    fs::write(folder.join(sitefile::FILE), text).unwrap();
+    for (path, text) in files {
+        let path = folder.join("app").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let out = dir.path().join("x.sdt");
+    let request = FolderRequest { folder: &folder, out: &out, version: None, allow: &[], now: 1_800_000_000, valid_days: None, php: PhpRequest { runtime, public: &[], agreed: None } };
+    let keys = OwnerKeys::generate(azul_crypto::Suite::DEFAULT, &mut OsRng).unwrap();
+    package_with(&Home::new(dir.path().join("home")), &request, &SdtLimits::default(), &keys, &mut azlin_sdt::pack::FixedLedger { site_id: [7; 16], highest: None }, &mut OsRng)
+}
+
+const PAGE: (&str, &str) = ("index.php", "<?php echo 'front';");
+
+/// A folder that is not there stands for a runtime that cannot be had.
+#[test]
+fn the_runtime_is_asked_for_only_when_the_pages_can_run_in_a_browser() {
+    let dir = TempDir::new("azproxy-packager-browser");
+    let gone = || Runtime::Folder(dir.path().join("gone"));
+    let failed = for_the_browser(&dir, "", &[PAGE], gone()).unwrap_err();
+    assert_eq!(failed.exit, exit::IO, "the failure keeps its exit status: {}", failed.message);
+
+    let other = TempDir::new("azproxy-packager-browser-cms");
+    let built = for_the_browser(&other, "", &[PAGE, ("wp-includes/version.php", "<?php")], gone()).unwrap();
+    assert!(built.made.warnings.iter().any(|warning| warning.contains("runs on the server: ")), "{:?}", built.made.warnings);
+}
+
+#[test]
+fn a_site_whose_php_stays_on_the_server_says_why() {
+    for (runtime, why) in [(Runtime::Nowhere, "this program can check no release"), (Runtime::NobodyToAsk, "a deploy key cannot say yes")] {
+        let dir = TempDir::new("azproxy-packager-browser-why");
+        let built = for_the_browser(&dir, "", &[PAGE], runtime).unwrap();
+        assert!(built.made.warnings.iter().any(|warning| warning.contains("runs on the server: ") && warning.contains(why)), "{:?}", built.made.warnings);
+    }
+}
+
+#[cfg(feature = "install")]
+mod release {
+    use super::*;
+    use crate::server_program::ServerSource;
+
+    fn source(base: &str, release: Option<String>) -> ServerSource {
+        ServerSource { base: base.to_string(), cache: PathBuf::from("/nowhere"), release, now: 1_800_000_000 }
+    }
+
+    #[test]
+    fn the_named_folder_wins_and_a_release_needs_the_key_that_checks_it() {
+        let home = Home::new(PathBuf::from("/nowhere"));
+        assert!(matches!(Runtime::of(Some("kit"), &home, &Env::default()), Runtime::Folder(folder) if folder == Path::new("kit")));
+        assert!(matches!(Runtime::of_source(source("https://tools.test", None)), Runtime::Nowhere));
+        assert!(matches!(Runtime::of_source(source("https://tools.test", Some("ab".to_string()))), Runtime::Release(from) if from.base == "https://tools.test"));
+    }
+
+    /// Nothing listens on port 1 of this computer.
+    #[test]
+    fn a_source_that_cannot_be_reached_stops_the_command_and_names_the_way_out() {
+        let dir = TempDir::new("azproxy-packager-browser-off");
+        let keys = azul_crypto::sig::sig_keygen(azul_crypto::registry::SUITE_STRONG_1024, &mut OsRng).unwrap().1;
+        let from = source("https://127.0.0.1:1", Some(hex(&keys.verify_keys().to_bytes())));
+        let failed = for_the_browser(&dir, "", &[PAGE], Runtime::Release(from)).unwrap_err();
+        assert_eq!((failed.exit, failed.code.as_str()), (exit::TRY_LATER, "source-unreachable"), "{}", failed.message);
+        assert!(failed.message.contains("cannot be reached") && failed.message.contains("--php-runtime DIR"), "{}", failed.message);
+    }
+}

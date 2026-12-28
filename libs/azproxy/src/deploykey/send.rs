@@ -575,7 +575,7 @@ impl Job<'_> {
         let folder = home.dir().join("uploads");
         perm::make_private_dir(&folder)?;
         let path = folder.join(format!("{}-{}.sdt", self.site(), hex(&nonce(rng)?)));
-        let request = FolderRequest { folder: self.folder, out: &path, version: Some(look.next), allow: self.allow, now, valid_days: None, php: PhpRequest { runtime: packager::Runtime::Nowhere, public: self.secret_ok, agreed: None } };
+        let request = FolderRequest { folder: self.folder, out: &path, version: Some(look.next), allow: self.allow, now, valid_days: None, php: PhpRequest { runtime: packager::Runtime::NobodyToAsk, public: self.secret_ok, agreed: None } };
         let keys = self.secret.keys().map_err(refused)?;
         // The number is the one that the servers said, whatever a computer that is thrown away after the job remembers.
         let built = packager::package_with(home, &request, &self.limits.sdt, &keys, &mut FixedLedger { site_id: look.site_id, highest: None }, rng);
@@ -600,7 +600,7 @@ impl Job<'_> {
         let words = || took.iter().map(|done| done.word()).collect::<Vec<_>>().join(", ");
         // The version is there, so this is no refusal.
         let did = if took.is_empty() { None } else { Some(done_by_most(&took).ok_or_else(|| Failure { exit: exit::FAILED, ..self.differ(&format!("what became of version {}: {}", ticket.version, words())) })?) };
-        Ok(Round { did, version: ticket.version, link: link.map(|_| (format!("https://{}/?azp-preview={token}", self.site()), until)), asked, notes: built.notes.clone() })
+        Ok(Round { did, version: ticket.version, link: link.map(|_| (format!("https://{}/?azp-preview={token}", self.site()), until)), asked, notes: built.notes.iter().cloned().chain(built.made.warnings.iter().map(|warning| format!("warning: {warning}"))).collect() })
     }
 }
 

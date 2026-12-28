@@ -413,3 +413,21 @@ fn it_follows_what_the_person_has_blocked() {
         connect("site.example", &at, &Arc::new(crate::certlook::browser_roots())).is_ok()
     });
 }
+
+/// A job cannot agree to public code, so the PHP goes back to the server, and the log of the job has to say it.
+#[test]
+fn a_job_says_that_the_php_of_its_site_runs_on_the_server() {
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live).to_text().to_string();
+    let docs = folder(&bed, "<h1>old</h1>");
+    let json = r#"{ "format": 3, "site": { "name": "P", "hosts": ["site.example.org"], "kind": "php", "php": { "runs": "browser" } }, "package": { "root": "app" },
+  "run": { "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-SHA" }, "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"], "workdir": "/app", "mounts": [{ "guest": "/app", "from": "tree" }] } }"#;
+    fs::write(docs.join("azproxy.json"), json.replace("SHA", &"ab".repeat(32))).unwrap();
+    fs::create_dir_all(docs.join("app")).unwrap();
+    fs::write(docs.join("app/index.php"), "<?php echo 1;").unwrap();
+    served(&[&bed.proxy], &|addresses| {
+        let at = format!("http://{}", addresses[0]);
+        let (code, out, err) = azproxy(&bed, &["deploy", docs.to_str().unwrap(), "--key-env", "AZPAGES_KEY", "--at", &at], &[("AZPAGES_KEY", secret.as_str())]);
+        assert!(err.contains("warning: the PHP of this site runs on the server: a deploy key cannot say yes"), "{code} {out}{err}");
+    });
+}

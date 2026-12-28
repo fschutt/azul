@@ -28,7 +28,7 @@ use azul_crypto::{
 };
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
-use crate::install::BINARY_MAX;
+use crate::{install::BINARY_MAX, package::browser::KIT_MAX_BYTES};
 
 /// The domain that the release key signs a manifest under (`azlin_sign`, `azlin_verify`).
 pub const DOMAIN: &str = "azlin-install-manifest v1";
@@ -379,12 +379,19 @@ pub fn php_for_browsers(source: &ServerSource) -> Result<Option<Vec<u8>>, Failur
     let release = newest(source)?;
     release.usable()?;
     let Some(file) = &release.php_for_browsers else { return Ok(None) };
-    let bytes = perm::read_capped(&keep(source, file, "php-browser")?, BINARY_MAX)?;
-    // It is read a second time, so it is compared a second time: every visitor runs these bytes.
-    if hex(&Suite::V1.digest(&[&bytes])) != file.sha256 {
-        return Err(refused("program-changed", format!("{} is not the file of the release any more", source.cache.join("php-browser").display())));
+    if file.size > KIT_MAX_BYTES {
+        return Err(bad(format!("{} has {} bytes, more than the runtime can have ({KIT_MAX_BYTES})", file.name, file.size)));
     }
-    Ok(Some(bytes))
+    read_again(&keep(source, file, "php-browser")?, file).map(Some)
+}
+
+/// The kept file. It is read a second time, so it is compared a second time: every visitor runs these bytes.
+fn read_again(kept: &Path, file: &Listed) -> Result<Vec<u8>, Failure> {
+    let bytes = perm::read_capped(kept, KIT_MAX_BYTES)?;
+    if hex(&Suite::V1.digest(&[&bytes])) != file.sha256 {
+        return Err(refused("program-changed", format!("{} is not the file of the release any more", kept.display())));
+    }
+    Ok(bytes)
 }
 
 /// The program for a server of `triple`: the kept one when the manifest names its SHA-256, else fetched and kept. The manifest passes
