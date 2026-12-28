@@ -91,6 +91,7 @@ pub fn serve(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Writ
         let _ = writeln!(err, "azproxy: {line}");
     };
     crate::serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log)?;
+    azrun::sys::say_ended();
     Ok(exit::OK)
 }
 
