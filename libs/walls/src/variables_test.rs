@@ -76,7 +76,6 @@ fn names_that_look_like_a_secret() {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 #[test]
 fn a_secret_lies_in_a_file_of_its_own_as_long_as_somebody_holds_it() {
     use std::os::unix::fs::PermissionsExt;
