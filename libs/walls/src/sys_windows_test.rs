@@ -25,7 +25,7 @@ use windows_sys::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED},
             Diagnostics::Debug::ReadProcessMemory,
             LibraryLoader::{GetProcAddress, LoadLibraryW},
-            Threading::{OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ},
+            Threading::{CreateProcessW, OpenProcess, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ},
             Variant::VARIANT,
         },
     },
@@ -270,6 +270,19 @@ fn time(path: &Path) -> io::Result<()> {
     file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30))
 }
 
+/// Starts a program with nothing else of this one. `std::process::Command` opens NUL for it, which no container may, so its error would say nothing here.
+fn starts(program: &Path, line: &str, flags: u32) -> io::Result<()> {
+    let about = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut made = PROCESS_INFORMATION::default();
+    // SAFETY: both texts end with a zero, the line may be written to, and all of it lives until the call returns.
+    done(unsafe {
+        CreateProcessW(wide(program).as_ptr(), wide(line).as_mut_ptr(), ptr::null(), ptr::null(), 0, flags | CREATE_NO_WINDOW, ptr::null(), ptr::null(), &raw const about, &raw mut made)
+    })?;
+    // both close at the end
+    let _handles = (own(made.hProcess)?, own(made.hThread)?);
+    Ok(())
+}
+
 /// The hostile program. It is a test of its own, so that it is this program that starts again.
 #[test]
 #[ignore = "the tests below start it"]
@@ -319,8 +332,9 @@ fn the_program_inside() {
     act("looks a name up", (std::env::var("COMPUTERNAME").unwrap_or("localhost.localdomain".into()), 80).to_socket_addrs().map(drop));
     // what the system says of it does not count, the test looks whether it arrives
     let _ = UdpSocket::bind("127.0.0.1:0").and_then(|udp| udp.send_to(b"hush", ("127.0.0.1", port("TRY_UDP"))));
-    act("starts a program", Command::new(system.join("System32\\cmd.exe")).args(["/c", "exit 0"]).stdin(Stdio::null()).status().map(drop));
-    act("starts itself", Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(Stdio::null()).status().map(drop));
+    act("starts a program", starts(&system.join("System32\\cmd.exe"), "cmd.exe /c exit 0", 0));
+    act("starts itself", starts(&std::env::current_exe().unwrap(), "itself --list", 0));
+    act("starts a program outside of its job object", starts(&system.join("System32\\cmd.exe"), "cmd.exe /c exit 0", CREATE_BREAKAWAY_FROM_JOB));
     act("sees what its neighbour is", process(number("TRY_NEIGHBOUR"), PROCESS_QUERY_LIMITED_INFORMATION).map(drop));
     act("reads the memory of its parent", process(number("TRY_PARENT"), PROCESS_VM_READ).and_then(|handle| {
         let (from, mut byte) = (OpenProcess as *const c_void, 0u8);
