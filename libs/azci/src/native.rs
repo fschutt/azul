@@ -143,6 +143,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
         }
         ["allow", "programs", name] => crate::exe_list::allow(&store.root, name)?,
         ["forbid", "programs", name] => crate::exe_list::forbid(&store.root, name)?,
+        ["server", rest @ ..] => crate::windows_setup::command(rest)?,
         ["setup", rest @ ..] => native_setup::command(store, rest)?,
         ["forbid", "linux", name] => {
             let (mut list, why) = native_linux::read(&store.root);

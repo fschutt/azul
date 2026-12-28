@@ -1,0 +1,140 @@
+# Makes this Windows machine a server of an azci network. `azci native server` starts it, in a PowerShell that was started as administrator.
+# STATE: read and parsed, and no Windows machine has run it yet.
+#
+# What it changes, each step said before it is made:
+#   1. two local accounts without rights: `azci` runs the service, `azci-job` runs the programs of other machines
+#   2. the folder %ProgramData%\Azlin with the program and the folders of the service, open to administrators, SYSTEM and `azci` only (the program: readable)
+#   3. the variables AZCI_HOME, AZCI_NODE_HOME and AZ_KEYRING of the machine, so that azci typed by an administrator speaks of this service
+#   4. two rules of the firewall: UDP on the port of azci in, from the local network and the addresses in -From; nothing out for `azci-job`
+#   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash
+# The passwords are made here, and nobody sees them: that of `azci` goes to the task, that of `azci-job` into a file for the service.
+# A second run makes new passwords and leaves the network, the keys and the jobs as they are. -Undo takes 1, 3, 4 and 5 back, and the folder stays.
+param(
+  [Parameter(Mandatory = $true)][string]$Exe,
+  [int]$Port = 7477,
+  [string[]]$From = @(),
+  [switch]$Undo
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+
+$Service = 'azci'
+$Runner = 'azci-job'
+$Task = 'azci-listener'
+$RuleIn = 'azci-listener'
+$RuleOut = 'azci-job no network'
+$Root = Join-Path $env:ProgramData 'Azlin'
+$Bin = Join-Path $Root 'bin'
+$Store = Join-Path $Root 'azci'
+$Node = Join-Path $Root 'node'
+$Variables = @{ AZCI_HOME = $Store; AZCI_NODE_HOME = $Node; AZ_KEYRING = 'file' }
+
+$me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Write-Host 'AzCI: start PowerShell as administrator, and then this line again.'
+  exit 5
+}
+
+function Remove-AzciRules { Get-NetFirewallRule -DisplayName $RuleIn, $RuleOut -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
+
+if ($Undo) {
+  Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-AzciRules
+  foreach ($name in $Variables.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Machine') }
+  foreach ($name in @($Service, $Runner)) { if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { Remove-LocalUser -Name $name } }
+  Write-Host "AzCI: the service, its accounts and its rules are gone. $Root stays: it holds the keys and the jobs."
+  exit 0
+}
+
+function Invoke-Checked([string]$What, [scriptblock]$Do) {
+  & $Do | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "$What ended with $LASTEXITCODE" }
+}
+
+# A password that nobody has to type: 32 random bytes, and the kinds of signs that a rule for passwords asks for.
+function New-Password {
+  $bytes = New-Object byte[] 32
+  $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+  $random.GetBytes($bytes)
+  $random.Dispose()
+  return ([Convert]::ToBase64String($bytes) + 'aZ1!')
+}
+
+function Set-Account([string]$Name, [string]$Password, [string]$About) {
+  $secret = ConvertTo-SecureString $Password -AsPlainText -Force
+  if (Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) {
+    Set-LocalUser -Name $Name -Password $secret -PasswordNeverExpires $true
+    Enable-LocalUser -Name $Name
+  } else {
+    New-LocalUser -Name $Name -Password $secret -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -Description $About | Out-Null
+  }
+  # by its number: the group has another name on a Windows in another language
+  $users = Get-LocalGroup -SID 'S-1-5-32-545'
+  Add-LocalGroupMember -Group $users -Member $Name -ErrorAction SilentlyContinue
+  return (Get-LocalUser -Name $Name).SID.Value
+}
+
+# Gives an account the right to run tasks without a login, beside the accounts that have it.
+function Grant-BatchLogon([string]$Sid) {
+  $folder = Join-Path $env:TEMP ('azci-rights-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $folder | Out-Null
+  try {
+    $inf = Join-Path $folder 'rights.inf'
+    $db = Join-Path $folder 'rights.sdb'
+    Invoke-Checked 'secedit /export' { secedit.exe /export /cfg $inf /areas USER_RIGHTS /quiet }
+    $line = Get-Content $inf | Where-Object { $_ -match '^SeBatchLogonRight\s*=' } | Select-Object -First 1
+    $held = @()
+    if ($line) { $held = @(($line -split '=', 2)[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    if ($held -contains "*$Sid") { return }
+    $all = (@($held) + "*$Sid") -join ','
+    $text = "[Unicode]`r`nUnicode=yes`r`n[Version]`r`nsignature=`"`$CHICAGO`$`"`r`nRevision=1`r`n[Privilege Rights]`r`nSeBatchLogonRight = $all`r`n"
+    Set-Content -LiteralPath $inf -Value $text -Encoding Unicode
+    Invoke-Checked 'secedit /configure' { secedit.exe /configure /db $db /cfg $inf /areas USER_RIGHTS /quiet }
+  } finally {
+    Remove-Item -LiteralPath $folder -Recurse -Force
+  }
+}
+
+# Closes a folder to everybody but administrators, SYSTEM and the accounts that are named with their rights.
+function Set-Closed([string]$Folder, [string[]]$More) {
+  New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+  $grants = @('*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F') + $More
+  Invoke-Checked "icacls $Folder" { icacls.exe $Folder /inheritance:r /grant:r $grants /Q }
+}
+
+Write-Host "AzCI: the accounts $Service and $Runner"
+$servicePassword = New-Password
+$runnerPassword = New-Password
+$serviceSid = Set-Account $Service $servicePassword 'Runs the service of azci'
+$runnerSid = Set-Account $Runner $runnerPassword 'Runs the programs of other machines for azci'
+Grant-BatchLogon $serviceSid
+
+Write-Host "AzCI: the folder $Root"
+if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $Task }
+Set-Closed $Bin @('*S-1-5-32-545:(OI)(CI)RX')
+Set-Closed $Store @("*${serviceSid}:(OI)(CI)M")
+Set-Closed $Node @("*${serviceSid}:(OI)(CI)M")
+$program = Join-Path $Bin 'azci.exe'
+if ([IO.Path]::GetFullPath($Exe) -ne $program) { Copy-Item -LiteralPath $Exe -Destination $program -Force }
+[IO.File]::WriteAllText((Join-Path $Store 'exe-account'), "$Runner`n$runnerPassword`n")
+
+foreach ($name in $Variables.Keys) {
+  [Environment]::SetEnvironmentVariable($name, $Variables[$name], 'Machine')
+}
+
+Write-Host "AzCI: the firewall, UDP port $Port"
+Remove-AzciRules
+New-NetFirewallRule -DisplayName $RuleIn -Direction Inbound -Action Allow -Protocol UDP -LocalPort $Port -Program $program -RemoteAddress (@('LocalSubnet') + $From) | Out-Null
+New-NetFirewallRule -DisplayName $RuleOut -Direction Outbound -Action Block -LocalUser "D:(A;;CC;;;$runnerSid)" | Out-Null
+
+Write-Host "AzCI: the service $Task, which starts with the machine"
+$sets = ($Variables.Keys | ForEach-Object { 'set "{0}={1}"' -f $_, $Variables[$_] }) -join '&& '
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument ('/d /c {0}&& "{1}" __serve' -f $sets, $program) -WorkingDirectory $Store
+$trigger = New-ScheduledTaskTrigger -AtStartup
+# no end after three days, which is what a task has otherwise, and again a minute after a crash
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval ([TimeSpan]::FromMinutes(1)) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Settings $settings -User $Service -Password $servicePassword -RunLevel Limited -Force | Out-Null
+$servicePassword = $null
+$runnerPassword = $null
+Start-ScheduledTask -TaskName $Task
+exit 0

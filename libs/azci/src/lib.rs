@@ -76,6 +76,7 @@ mod exe_list;
 mod exe_send;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exe_words;
+mod windows_setup;
 mod export;
 mod follow;
 mod help;
@@ -421,8 +422,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         retention::sweep_at_start(&store);
     }
     // a program for another machine: its words are its own, and it goes to a member of the network only
-    if args.first().is_some_and(|a| a == exe_send::WORD) {
-        return exe_send::command(&store, &args[1..]);
+    match args.first().map_or("", String::as_str) {
+        "run-program" => return exe_send::command(&store, &args[1..]),
+        _ => {}
     }
     let (via, args) = nodes::take_via(args)?;
     let (nodes, args) = take_nodes(&args)?;

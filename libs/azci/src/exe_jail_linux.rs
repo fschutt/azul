@@ -150,10 +150,13 @@ impl Raised {
     pub fn look(&mut self) -> Result<First, String> {
         let Some(status) = self.first.try_wait().map_err(|e| format!("waiting for the program: {e}"))? else { return Ok(First::Runs) };
         // the program cannot write this file: one that says anything else stands for a program that never ran
-        let told = fs::read_to_string(self.job.join("told")).unwrap_or_default();
+        let told = match fs::read_to_string(self.job.join("told")) {
+            Ok(told) => told,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(First::NotStarted(format!("its scope of systemd did not come up ({status})"))),
+            Err(e) => return Ok(First::NotStarted(format!("what its first process said cannot be read: {e}"))),
+        };
         if told != STARTS {
-            let why = told.strip_prefix(STARTS).unwrap_or(&told).trim().to_string();
-            return Ok(First::NotStarted(if why.is_empty() { format!("its scope of systemd did not come up ({status})") } else { why }));
+            return Ok(First::NotStarted(told.strip_prefix(STARTS).unwrap_or(&told).trim().to_string()));
         }
         Ok(match (status.code(), status.signal()) {
             (Some(code), _) => First::Code(code),
@@ -167,6 +170,7 @@ impl Raised {
         // systemd-run that hangs before its scope stands is in no scope
         // drop: one that ended already cannot be ended again
         let _ = self.first.kill();
+        // drop: how it ended was read before, or does not matter for a program that azci ended
         let _ = self.first.wait();
         left
     }

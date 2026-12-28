@@ -17,8 +17,6 @@ use crate::{
     remote, runner,
 };
 
-/// The word of the command.
-pub const WORD: &str = "run-program";
 const USAGE: &str = "usage: azci run-program --node NAME [--with PATH]... [--var NAME=VALUE]... [--timeout T] [--out DIR] -- PROGRAM [WORDS]";
 /// The most files that go along.
 const MOST_FILES: usize = 10_000;
