@@ -6,9 +6,8 @@
 //! - WMI and the task scheduler, which start a process outside the job object;
 //! - the other processes of its own account: they stand higher, so it can neither end nor write to them. It sees none in the list either.
 //!
-//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. It has two
-//! capabilities: to read the registry where every user may, without which no program in it starts another one, and to write records of its own for the tools that
-//! look at programs, without which PowerShell does not start.
+//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. The abilities that it
+//! has beside that are the list `MAY`, each with what does not work without it.
 //!
 //! Only a process of the account can put a program of that account into a container, so the service starts azci itself there (`first`), and that one makes the
 //! container, starts the program in it, counts what it has open and ends with its exit code.
@@ -77,10 +76,16 @@ impl Container {
     }
 }
 
-/// `registryRead` and `lpacInstrumentation`, which Windows knows by these numbers everywhere.
-const MAY: [&str; 2] = [
+/// The abilities that a program gets by name, each as the number that it has on every Windows.
+const MAY: [&str; 3] = [
+    // registryRead: reads the registry where every user may. Without it no program in the container starts another one (error 5).
     "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681",
+    // lpacInstrumentation: registers its own records for the tools that look at programs. Without it PowerShell ends with an error of its class PSEtwLog.
     "S-1-15-3-1024-3153509613-960666767-3724611135-2725662640-12138253-543910227-1950414635-4190290187",
+    // lpacCom: starts COM in its own process. Without it each thread of the pool of .NET ends at once, and PowerShell, dotnet and msbuild wait forever.
+    // It opens no service by itself: a service of COM has its own list of who may start it, and the standard list of Windows Server 2025 names no container.
+    // WMI, the task scheduler and the download service (BITS) are closed that way; tries_windows.py asks them.
+    "S-1-15-3-1024-2405443489-874036122-4286035555-1823921565-1746547431-2453885448-3625952902-991631256",
 ];
 const SE_GROUP_ENABLED: u32 = 4;
 
