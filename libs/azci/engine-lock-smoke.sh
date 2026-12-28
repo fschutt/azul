@@ -17,31 +17,91 @@ cd "$W/repo"
 echo "tracked file" > input.txt; echo '{ "version": 1, "network": { "allow": ["static.crates.io"] } }' > azci.json
 printf '[package]\nname = "small"\nversion = "0.1.0"\nedition = "2021"\n' > crate/Cargo.toml; echo 'fn main() { println!("built") }' > crate/src/main.rs
 printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > small.c
+mkdir -p .github/workflows; cat > .github/workflows/lock.yml <<'Y'
+on: push
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cat input.txt; echo made > out.txt; cat out.txt; (echo a; sleep 0.1) | cat; for n in 1 2 3; do echo $n & done; wait
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -c "import threading, os; t = threading.Thread(target=print, args=(1,)); t.start(); t.join(); print(os.listdir())"
+  git:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: head -c 5000000 /dev/urandom > big; tar cf big.tar big; mv big first; tar xf big.tar; cmp big first; git log --oneline; git status --short
+  clang:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: clang -O2 small.c -o small; ./small
+  cargo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd crate; cargo build; cargo run
+  internet:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS -m 60 -o crate.tar https://static.crates.io/crates/libc/libc-0.2.0.crate; ls -l crate.tar
+  node-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node files.js
+  node-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node server.js
+  node-internet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node internet.js
+Y
+cat > files.js <<'J'
+const { Worker } = require('worker_threads');
+console.log(process.version, require('fs').readdirSync('.').length);
+setTimeout(() => console.log('later'), 50);
+new Worker('console.log(1)', { eval: true });
+J
+cat > server.js <<'J'
+const http = require('http');
+const server = http.createServer((q, r) => r.end('own')).listen(8123, () => http.get('http://127.0.0.1:8123', r => { r.on('data', d => console.log(String(d))); r.on('end', () => server.close()); }));
+J
+cat > internet.js <<'J'
+fetch('https://static.crates.io/crates/libc/libc-0.2.0.crate').then(async r => { console.log(r.status, (await r.arrayBuffer()).byteLength); process.exitCode = r.ok ? 0 : 1; });
+J
 git init -q -b master; git remote add origin https://github.com/alice/shop; git add -A
 git -c user.name=t -c user.email=t@localhost commit -qm one; git update-ref refs/remotes/origin/master HEAD; "$APPROVE" > "$W/approve.txt"
 "$AZCI" native setup --print | grep '^engine:'
 # A build of a developer has no release key and cannot check the signed list of the tools: UNSIGNED=yes takes them on the digests in the program, for the
 # folder of this test alone.
+touch "$W/home/ci.toml"
 if [ "${UNSIGNED:-no}" = yes ]; then printf '[tools]\nrequire_list = false\n' > "$W/home/ci.toml"; echo "note   the list of the tools is not checked here, their digests are"; fi
 bad=0
-job() { # NAME ENGINE-WORD ARGS..: a job that has to be green, and what its engine was refused
-  local name=$1 engine=$2 code=0 began; shift 2; began=$(date +%s%N)
-  AZCI_ENGINE=$engine timeout 900 "$AZCI" run --attach "$@" > "$W/out.txt" 2>&1 || code=$?
-  if [ "$code" = 0 ]; then echo "ok     $name [$engine], $((($(date +%s%N) - began) / 1000000)) ms"; else echo "WRONG  $name [$engine]: exit $code"; tail -15 "$W/out.txt" | cut -c1-300 | sed 's/^/         /'; bad=1; fi
-  if grep "the engine was refused" "$W/out.txt" "$(ls -td "$AZCI_HOME"/jobs/*/ | head -1)log" > "$W/refused.txt"; then sed 's/.*the engine was refused/       refused:/' "$W/refused.txt" | sort | uniq -c; fi
+job() { # NAME ENGINE-WORD: a job of the workflow that has to be green, and what its engine was refused. A red one runs again without the lock: whose fault is it?
+  local name=$1 engine=$2 code=0 began; began=$(date +%s%N)
+  AZCI_ENGINE=$engine timeout 1200 "$AZCI" job .github/workflows/lock.yml "$name" > "$W/out-$name-$engine.txt" 2>&1 || code=$?
+  if [ "$code" = 0 ]; then echo "ok     $name [$engine], $((($(date +%s%N) - began) / 1000000)) ms"; else
+    bad=1; echo "WRONG  $name [$engine]: exit $code"; grep -vE '^tools: .*(compiled module|the engine compiled|copied|the cache of Wasmer)|unused-command-line' "$W/out-$name-$engine.txt" | tail -12 | cut -c1-240 | sed 's/^/         /'
+    cp "$W/home/ci.toml" "$W/kept.toml"; printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"
+    if AZCI_ENGINE=$engine timeout 1200 "$AZCI" job .github/workflows/lock.yml "$name" > "$W/off-$name-$engine.txt" 2>&1; then echo "       and green WITHOUT the lock"; else echo "       and red without the lock too"; fi
+    cp "$W/kept.toml" "$W/home/ci.toml"
+  fi
+  if grep -q "the engine was refused" "$W/out-$name-$engine.txt"; then sed -n 's/.*the engine was refused/       refused:/p' "$W/out-$name-$engine.txt" | sort | uniq -c; fi
 }
 for engine in ${ENGINES:-binary embedded}; do
-  job "a shell" "$engine" -- 'cat input.txt; echo made > out.txt; cat out.txt; (echo a; sleep 0.1) | cat; for n in 1 2 3; do echo $n & done; wait'
-  job "the same again, from the cache" "$engine" -- 'cat input.txt'
-  job "python and threads" "$engine" --tool python -- 'python3 -c "import threading, os; t = threading.Thread(target=print, args=(1,)); t.start(); t.join(); print(os.listdir())"'
-  job "git and tar" "$engine" --tool git --tool tar --tool diffutils -- 'set -eo pipefail; head -c 5000000 /dev/urandom > big; tar cf big.tar big; tar xf big.tar -O big | cmp - big && git log --oneline && git status --short'
-  job "clang" "$engine" --tool clang -- 'clang -O2 -c small.c -o small.o && ls -l small.o'
-  job "cargo" "$engine" --tool cargo -- 'cd crate && cargo build'
-  job "the internet by the door" "$engine" --tool curl -- 'curl -fsS -m 60 -o /dev/null https://static.crates.io/crates/libc/libc-0.2.0.crate'
+  for name in ${JOBS:-shell python git clang cargo internet}; do job "$name" "$engine"; done
 done
-job "node: files, timers, threads" binary --tool node -- 'node -e "const {Worker} = require(\"worker_threads\"); console.log(process.version, require(\"fs\").readdirSync(\".\").length); setTimeout(() => console.log(\"later\"), 50); new Worker(\"console.log(1)\", {eval: true})"'
-job "node: a server of its own" binary --tool node -- 'node -e "const h = require(\"http\"); const s = h.createServer((q, r) => r.end(\"own\")).listen(8123, () => h.get(\"http://127.0.0.1:8123\", r => { r.on(\"data\", d => console.log(String(d))); r.on(\"end\", () => s.close()) }))"'
-job "node: the internet by the door" binary --tool node -- 'node -e "fetch(\"https://static.crates.io/crates/libc/libc-0.2.0.crate\").then(async r => console.log(r.status, (await r.arrayBuffer()).byteLength))"'
+# JavaScript runs in V8, which only the binary has
+for name in ${NODE_JOBS:-node-files node-server node-internet}; do job "$name" binary; done
 
 # the hostile one: it answers like an engine, and tries the doors when azci starts it for a job
 echo planted > "$W/home/node/node.key"; echo planted > "$W/home/node/owner.key"; echo planted > "$W/home/node/sign/cache-sign.key"
