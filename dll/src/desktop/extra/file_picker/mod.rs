@@ -1,13 +1,9 @@
-//! Mobile async file-picker dispatcher.
+//! The file pickers of every system, as `azul-layout` finds them.
 //!
-//! Desktop builds use the synchronous `tfd` API in `layout/src/desktop/dialogs.rs::FileDialog`.
-//! On iOS and Android, OS pickers are modal/intent-based and blocking the UI thread deadlocks:
+//! - Desktop: the dialogs of the system open inside this process and answer later ([`macos`], [`windows`], [`linux`]).
+//! - iOS and Android: [`FilePickerHandle`]s that `UIDocumentPickerViewController` or an `ACTION_OPEN_DOCUMENT` activity fills in.
 //!
-//! 1. `FileDialog` returns a [`FilePickerHandle`] backed by dispatchers registered at startup via
-//!    [`ensure_file_picker_backend`].
-//! 2. Layout/event callbacks poll [`FilePickerHandle::poll`] each frame for completion.
-//! 3. Platform submodules (`UIDocumentPickerViewController` on iOS; `ACTION_OPEN_DOCUMENT` via JNI
-//!    on Android) write the result into the handle when dismissed.
+//! [`ensure_file_picker_backend`] installs them at the start of the app, before the first window.
 
 use azul_css::{corety::OptionString, AzString, OptionStringVec};
 // Re-exported from `azul_layout::desktop::dialogs` so platform submodules can import from `super`.
@@ -17,10 +13,21 @@ pub use azul_layout::desktop::dialogs::{FilePickerHandle, FilePickerStatus};
 pub mod android;
 #[cfg(target_os = "ios")]
 pub mod ios;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
-/// Registers this module's async dispatchers with `azul-layout` once (mobile only; desktop uses
-/// synchronous `tfd` and non-mobile calls return `Cancelled`).
+/// Installs the pickers of this system in `azul-layout`, once.
 pub fn ensure_file_picker_backend() {
+    #[cfg(target_os = "linux")]
+    install(linux::pick, linux::color);
+    #[cfg(target_os = "macos")]
+    install(macos::pick, macos::color);
+    #[cfg(target_os = "windows")]
+    install(windows::pick, windows::color);
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -39,7 +46,16 @@ pub fn ensure_file_picker_backend() {
     }
 }
 
-/// Starts an async open-file request on mobile and returns a `Pending` handle (desktop uses `tfd`).
+/// The second call finds the dialogs in place.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn install(
+    pick: fn(azul_layout::desktop::file_picker::PickRequest) -> azul_layout::desktop::native_dialog::PendingDialog<Vec<String>>,
+    color: fn(azul_layout::desktop::native_dialog::ColorRequest) -> azul_layout::desktop::native_dialog::PendingDialog<[u8; 3]>,
+) {
+    let _first = azul_layout::desktop::native_dialog::install(azul_layout::desktop::native_dialog::NativeDialogs { pick, color });
+}
+
+/// Starts an async open-file request on a phone and returns a `Pending` handle.
 #[allow(unused_variables)] // every cfg arm consumes the inputs
 pub fn apply_open_file(
     title: AzString,
@@ -72,7 +88,7 @@ pub fn apply_open_file(
 }
 
 /// Save-file request (unsupported on mobile until write-through document export lands; fails
-/// immediately with an unavailable error, while desktop uses `tfd`).
+/// immediately with an error that says so).
 #[allow(unused_variables)]
 pub fn apply_save_file(title: AzString, default_path: OptionString) -> FilePickerHandle {
     let handle = FilePickerHandle::new_pending();

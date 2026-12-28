@@ -5092,10 +5092,6 @@ version = "1.1.1"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.tfd]]
-version = "0.1.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.thiserror]]
 version = "2.0.21"
 criteria = "safe-to-deploy"

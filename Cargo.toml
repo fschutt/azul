@@ -281,9 +281,6 @@ azul-layout = { path = "layout" }
 # (turso-macros-azul, turso-ext-azul, turso-parser-azul, turso-core-azul, turso-sync-engine-azul), so that the whole
 # chain below turso-azul is the fork. After it no crate of the Rust API defines an unmangled symbol; the crates of the
 # tree use `turso_core` by `package = "turso-core-azul"`.
-# tfd: use crates.io 0.1.2 (fork published) — the runtime-dlopen Win32 dialog
-# resolver that links on every Windows target incl. legacy i686-rust9x. layout/
-# declares tfd = "0.1", which resolves to 0.1.2.
 
 # The deflate analysis and rebuild run many times slower unoptimised, and azlin-compress's and
 # azlin-storage's round-trip tests run them on every deflate input.

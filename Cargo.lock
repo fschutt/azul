@@ -3045,7 +3045,6 @@ dependencies = [
  "serde_json",
  "spmc",
  "symphonia",
- "tfd",
  "tikv-jemallocator",
  "tokio",
  "turso-azul",
@@ -3170,7 +3169,6 @@ dependencies = [
  "spmc",
  "strfmt",
  "taffy",
- "tfd",
  "thiserror 2.0.21",
  "tikv-jemalloc-sys",
  "tinyvec",
@@ -17555,17 +17553,6 @@ name = "text-size"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f18aa187839b2bdb1ad2fa35ead8c4c2976b64e4363c386d45ac0f7ee85c9233"
-
-[[package]]
-name = "tfd"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d974a520a8c470626f91d413605625b4fc814175e8b013ba7995b8f16863a78f"
-dependencies = [
- "jni 0.21.1",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
-]
 
 [[package]]
 name = "thiserror"

@@ -43,7 +43,7 @@ pub fn start(request_id: u64, channel: &EyedropperChannel) -> bool {
 }
 
 /// Converts `color` from its display color space to 8-bit sRGB channels.
-unsafe fn srgb_components(color: &NSColor) -> Option<ColorU> {
+pub(in crate::desktop) unsafe fn srgb_components(color: &NSColor) -> Option<ColorU> {
     let srgb = unsafe { NSColorSpace::sRGBColorSpace() };
     let c = unsafe { color.colorUsingColorSpace(&srgb) }?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=1 clamped

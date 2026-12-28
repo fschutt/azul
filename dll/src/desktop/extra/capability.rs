@@ -189,7 +189,7 @@ impl PlatformCapability {
                 "file pickers only: color picker and message boxes resolve as cancelled",
             )
         } else {
-            cap(true, "tfd", "")
+            cap(true, "dialogs of the system", "Linux needs xdg-desktop-portal")
         }
     }
 

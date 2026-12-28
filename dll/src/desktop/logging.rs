@@ -22,15 +22,6 @@ impl Drop for ResetOnDrop {
     }
 }
 
-/// Escape `<` and `>` so the panic dialog text renders as literal characters
-/// in `tinyfiledialogs` on Linux, which interprets the body as Pango markup.
-/// `&` is intentionally not escaped: doing so would double-escape any entity
-/// references that are already present in the input.
-#[cfg(any(target_os = "linux", test))]
-fn escape_dialog_html(s: &str) -> String {
-    s.replace('<', "&lt;").replace('>', "&gt;")
-}
-
 /// Most lines the fatal-error dialog shows before it summarises the rest.
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const DIALOG_MAX_LINES: usize = 30;
@@ -184,22 +175,15 @@ pub(super) fn set_up_panic_hooks() {
             && !telemetry_owns_crash
             && !unattended
         {
-            // tfd (tinyfiledialogs) is desktop-only; Android/iOS have no
-            // equivalent modal API from a Rust dep. Log to stderr instead;
-            // logcat/console will pick it up.
+            // A phone has no message box that waits; there the text is in the system's log.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 let bounded = bounded_dialog_text(&error_str);
-
-                #[cfg(not(target_os = "linux"))]
-                let dialog_str = &bounded;
-
-                #[cfg(target_os = "linux")]
-                let dialog_str = escape_dialog_html(&bounded);
-
-                tfd::MessageBox::new("Unexpected fatal error", &dialog_str)
-                    .with_icon(tfd::MessageBoxIcon::Info)
-                    .run_modal();
+                azul_layout::desktop::dialogs::MsgBox::ok(
+                    "Unexpected fatal error".into(),
+                    bounded.into(),
+                    azul_layout::desktop::dialogs::MsgBoxIcon::Error,
+                );
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             {
@@ -468,8 +452,7 @@ pub(super) fn builtin_stderr_logger_prints(level: log::Level) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_dialog_text, escape_dialog_html, write_record, DIALOG_MAX_LINES,
-        DIALOG_MAX_LINE_CHARS,
+        bounded_dialog_text, write_record, DIALOG_MAX_LINES, DIALOG_MAX_LINE_CHARS,
     };
     use crate::desktop::shell2::common::log_gate::stderr_capture::Capture;
 
@@ -532,35 +515,5 @@ mod tests {
             .iter()
             .all(|l| l.chars().count() <= DIALOG_MAX_LINE_CHARS + 1));
         assert!(text.contains("60 more line(s)"), "{text}");
-    }
-
-    #[test]
-    fn escapes_lt() {
-        assert_eq!(escape_dialog_html("<"), "&lt;");
-    }
-
-    #[test]
-    fn escapes_gt() {
-        assert_eq!(escape_dialog_html(">"), "&gt;");
-    }
-
-    #[test]
-    fn escapes_mixed_tag() {
-        assert_eq!(escape_dialog_html("<a>"), "&lt;a&gt;");
-    }
-
-    #[test]
-    fn leaves_plain_text_untouched() {
-        let plain = "panic at file.rs line 42 in thread main";
-        assert_eq!(escape_dialog_html(plain), plain);
-    }
-
-    #[test]
-    fn does_not_escape_ampersand() {
-        // Documents the intentional behavior: `&` is not escaped, so an input
-        // that already contains `&lt;` is double-escaped to `&lt;` only on the
-        // angle bracket, leaving the existing entity intact.
-        assert_eq!(escape_dialog_html("&lt;"), "&lt;");
-        assert_eq!(escape_dialog_html("a & b"), "a & b");
     }
 }

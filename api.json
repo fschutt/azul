@@ -19802,7 +19802,7 @@
             },
             "dialog": {
                 "doc": [
-                    "Native OS dialog wrappers (message boxes, file open/save, color picker) built on `tfd`."
+                    "Native OS dialog wrappers (message boxes, file open/save, color picker)."
                 ],
                 "priority": 48.0,
                 "classes": {
@@ -19848,7 +19848,7 @@
                     },
                     "MsgBox": {
                         "doc": [
-                            "Static-method namespace for `tfd`-backed message-box dialogs."
+                            "The message boxes of the system."
                         ],
                         "priority": 56.0,
                         "external": "azul_layout::desktop::dialogs::MsgBox",
@@ -19891,9 +19891,9 @@
                         "functions": {
                             "ok": {
                                 "doc": [
-                                    "\"Ok\" message box - title, message, icon. Quotes are stripped from the",
-                                    "message to work around `tfd` misinterpreting them as shell metacharacters",
-                                    "on some platforms."
+                                    "Shows a message with an OK button and waits for the person.",
+                                    "",
+                                    "Where the system has no message box (a Linux without `zenity` and `kdialog`), the message goes to stderr."
                                 ],
                                 "priority": 82.0,
                                 "fn_args": [
@@ -20024,7 +20024,7 @@
                     },
                     "FileDialog": {
                         "doc": [
-                            "Static-method namespace for `tfd`-backed file dialogs."
+                            "The file dialogs of the system."
                         ],
                         "priority": 55.0,
                         "external": "azul_layout::desktop::dialogs::FileDialog",
@@ -20245,7 +20245,10 @@
                             },
                             "save_bytes": {
                                 "doc": [
-                                    "Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web). Returns `false` if cancelled or failed.",
+                                    "Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web).",
+                                    "",
+                                    "It returns at once: `true` says that the dialog was asked for. An app that has to know whether the file was written calls",
+                                    "`export_bytes`.",
                                     "",
                                     "On a phone it returns `false` and logs why: the system's \"save as\" is asynchronous, so a phone app calls `export_bytes`, which",
                                     "answers once the bytes are written."
@@ -20275,7 +20278,7 @@
                                 "returns": {
                                     "type": "bool",
                                     "doc": [
-                                        "`true` if `save_bytes` succeeded or matched, or `false` otherwise."
+                                        "`true` when the dialog was asked for, `false` on a phone."
                                     ]
                                 },
                                 "fn_body": "azul_layout::desktop::dialogs::FileDialog::save_bytes(suggested_name, mime, bytes)"
@@ -20382,7 +20385,7 @@
                     },
                     "ColorPickerDialog": {
                         "doc": [
-                            "Static-method namespace for the `tfd`-backed color picker dialog."
+                            "The colour dialog of the system."
                         ],
                         "priority": 48.0,
                         "external": "azul_layout::desktop::dialogs::ColorPickerDialog",

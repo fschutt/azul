@@ -813,12 +813,10 @@ impl App {
         }
 
         if let Err(e) = err {
-            // Log and print errors to stderr on all platforms before msg_box (which no-ops on Linux without zenity/kdialog).
+            // Log and print errors to stderr on all platforms before the message box.
             crate::plog_error!("[azul] application exited with error: {:?}", e);
             eprintln!("[azul] application error: {:?}", e);
-            // Best-effort GUI dialog on desktop (only shows if a dialog backend
-            // like zenity/kdialog is present; the stderr line above is the
-            // guaranteed channel).
+            // The person sees a message box too, where the system has one.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             crate::desktop::dialogs::msg_box(&format!("Error: {:?}", e));
             debug_server::log(

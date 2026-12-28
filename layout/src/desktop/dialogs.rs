@@ -1,11 +1,8 @@
-//! Native OS dialog wrappers (message boxes, file open/save, color picker).
+//! The dialogs of the system: message boxes, files and folders, colours.
 //!
-//! Desktop targets back this with the `tfd` (tiny-file-dialogs) crate; on
-//! Android / iOS every method is a no-op that returns the "cancelled / safe
-//! default" answer (there is no equivalent of `tfd` on those platforms from
-//! a pure-Rust crate, and `tfd 0.1.0` does not cross-compile for them
-//! anyway). The public type surface is identical on every target so
-//! consumer code keeps compiling.
+//! The file and colour dialogs open inside this process and answer later, through the request queue ([`super::native_dialog`]). A
+//! message box waits for the person ([`super::message_box`]). On Android and iOS a message box returns its default answer at once
+//! and shows no window; the types are the same everywhere.
 
 use azul_core::{refany::RefAny, task::RequestId};
 use azul_css::{
@@ -14,18 +11,21 @@ use azul_css::{
     props::basic::color::{ColorU, OptionColorU},
     AzString, OptionStringVec, StringVec, U8Vec,
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tfd::{DefaultColorValue, MessageBoxIcon};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use super::file_picker::{self, PickAnswer, PickOp, PickRequest};
+use super::{
+    ask,
+    file_picker::{PickOp, PickRequest},
+    message_box::{self, Buttons, Message},
+    native_dialog::{self, ColorRequest, DialogAnswer},
+};
 use crate::{
     callbacks::ResumeCallback,
     file::{FilePath, FilePathVec, OptionFilePath},
     request,
 };
 
-/// Static-method namespace for `tfd`-backed message-box dialogs.
+/// The message boxes of the system.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
@@ -35,7 +35,7 @@ pub struct MsgBox {
     pub _reserved: u8,
 }
 
-/// Static-method namespace for `tfd`-backed file dialogs.
+/// The file dialogs of the system.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
@@ -45,7 +45,7 @@ pub struct FileDialog {
     pub _reserved: u8,
 }
 
-/// Static-method namespace for the `tfd`-backed color picker dialog.
+/// The colour dialog of the system.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
@@ -65,28 +65,6 @@ pub enum OkCancel {
     Cancel,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl From<tfd::OkCancel> for OkCancel {
-    #[inline]
-    fn from(e: tfd::OkCancel) -> Self {
-        match e {
-            tfd::OkCancel::Ok => Self::Ok,
-            tfd::OkCancel::Cancel => Self::Cancel,
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl From<OkCancel> for tfd::OkCancel {
-    #[inline]
-    fn from(e: OkCancel) -> Self {
-        match e {
-            OkCancel::Ok => Self::Ok,
-            OkCancel::Cancel => Self::Cancel,
-        }
-    }
-}
-
 /// Result of a Yes/No message box.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[repr(C)]
@@ -95,28 +73,6 @@ pub enum YesNo {
     Yes,
     /// User clicked the No / close button.
     No,
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl From<YesNo> for tfd::YesNo {
-    #[inline]
-    fn from(e: YesNo) -> Self {
-        match e {
-            YesNo::Yes => Self::Yes,
-            YesNo::No => Self::No,
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl From<tfd::YesNo> for YesNo {
-    #[inline]
-    fn from(e: tfd::YesNo) -> Self {
-        match e {
-            tfd::YesNo::Yes => Self::Yes,
-            tfd::YesNo::No => Self::No,
-        }
-    }
 }
 
 /// Icon to display in the message box.
@@ -131,19 +87,6 @@ pub enum MsgBoxIcon {
     Error,
     /// Question-mark prompt icon.
     Question,
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl From<MsgBoxIcon> for MessageBoxIcon {
-    #[inline]
-    fn from(e: MsgBoxIcon) -> Self {
-        match e {
-            MsgBoxIcon::Info => Self::Info,
-            MsgBoxIcon::Warning => Self::Warning,
-            MsgBoxIcon::Error => Self::Error,
-            MsgBoxIcon::Question => Self::Question,
-        }
-    }
 }
 
 impl Default for MsgBox {
@@ -163,9 +106,9 @@ impl MsgBox {
         Self { _reserved: 0 }
     }
 
-    /// "Ok" message box - title, message, icon. Quotes are stripped from the
-    /// message to work around `tfd` misinterpreting them as shell metacharacters
-    /// on some platforms.
+    /// Shows a message with an OK button and waits for the person.
+    ///
+    /// Where the system has no message box (a Linux without `zenity` and `kdialog`), the message goes to stderr.
     ///
     /// # Arguments
     ///
@@ -178,12 +121,7 @@ impl MsgBox {
     pub fn ok(title: AzString, message: AzString, icon: MsgBoxIcon) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            let mut msg = message.as_str().to_string();
-            msg = msg.replace('\"', "");
-            msg = msg.replace('\'', "");
-            tfd::MessageBox::new(title.as_str(), &msg)
-                .with_icon(icon.into())
-                .run_modal();
+            let _pressed = ask_message(&title, &message, icon, Buttons::Ok);
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -214,10 +152,11 @@ impl MsgBox {
     ) -> OkCancel {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            tfd::MessageBox::new(title.as_str(), message.as_str())
-                .with_icon(icon.into())
-                .run_modal_ok_cancel(default.into())
-                .into()
+            match ask_message(&title, &message, icon, Buttons::OkCancel) {
+                DialogAnswer::Chosen(()) => OkCancel::Ok,
+                DialogAnswer::Cancelled => OkCancel::Cancel,
+                DialogAnswer::NoDialog(_) | DialogAnswer::Failed(_) => default,
+            }
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -244,10 +183,11 @@ impl MsgBox {
     pub fn yes_no(title: AzString, message: AzString, icon: MsgBoxIcon, default: YesNo) -> YesNo {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            tfd::MessageBox::new(title.as_str(), message.as_str())
-                .with_icon(icon.into())
-                .run_modal_yes_no(default.into())
-                .into()
+            match ask_message(&title, &message, icon, Buttons::YesNo) {
+                DialogAnswer::Chosen(()) => YesNo::Yes,
+                DialogAnswer::Cancelled => YesNo::No,
+                DialogAnswer::NoDialog(_) | DialogAnswer::Failed(_) => default,
+            }
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -264,6 +204,16 @@ impl MsgBox {
     pub fn info(content: AzString) {
         Self::ok(AzString::from("Info"), content, MsgBoxIcon::Info);
     }
+}
+
+/// Shows a message box. Without one, or when it fails, the message and the reason go to stderr, so that the text is not lost.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn ask_message(title: &AzString, message: &AzString, icon: MsgBoxIcon, buttons: Buttons) -> DialogAnswer<()> {
+    let answer = message_box::show(Message { title: title.as_str(), text: message.as_str(), icon, buttons });
+    if let DialogAnswer::NoDialog(why) | DialogAnswer::Failed(why) = &answer {
+        eprintln!("{}: {}\n[azul][dialog] {why}", title.as_str(), message.as_str());
+    }
+    answer
 }
 
 impl Default for ColorPickerDialog {
@@ -326,32 +276,29 @@ impl ColorPickerDialog {
             }
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let color = {
-            let rgb = default_value
-                .into_option()
-                .map_or([0, 0, 0], |c| [c.r, c.g, c.b]);
-            let default_color = DefaultColorValue::RGB(rgb);
-            let result = tfd::ColorChooser::new(title.as_str())
-                .with_default_color(default_color)
-                .run_modal();
-            match result {
-                Some(r) => OptionColorU::Some(ColorU {
-                    r: r.1[0],
-                    g: r.1[1],
-                    b: r.1[2],
-                    a: ColorU::ALPHA_OPAQUE,
-                }),
-                None => OptionColorU::None,
-            }
-        };
-        // No native color picker exists on mobile; the request resolves as
-        // cancelled rather than never resolving.
+        {
+            let start = default_value.into_option().map_or([0, 0, 0], |c| [c.r, c.g, c.b]);
+            let dialog = native_dialog::color(ColorRequest { title: title.as_str().to_string(), start });
+            request::defer(data, on_result, Box::new(move || dialog.poll().map(color_result).map(RefAny::new)))
+        }
+        // A phone has no colour dialog: the request resolves as cancelled.
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let color = {
+        {
             let _ = (title, default_value);
-            OptionColorU::None
-        };
-        request::complete(data, on_result, ColorPickResult { color })
+            request::complete(data, on_result, ColorPickResult { color: OptionColorU::None })
+        }
+    }
+}
+
+/// The answer of a colour dialog. The result type has no place for a reason, so a missing dialog is said on stderr.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn color_result(answer: DialogAnswer<[u8; 3]>) -> ColorPickResult {
+    let color = answer.into_result().unwrap_or_else(|why| {
+        eprintln!("[azul][dialog] {why}");
+        None
+    });
+    ColorPickResult {
+        color: color.map(|[r, g, b]| ColorU { r, g, b, a: ColorU::ALPHA_OPAQUE }).into(),
     }
 }
 
@@ -551,22 +498,9 @@ impl ExportResult {
     }
 }
 
-/// The desktop's "save as": the dialog and the write. A cancel and a write that failed are two answers.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn desktop_export(suggested_name: &str, bytes: &[u8]) -> ExportResult {
-    let mut dialog = tfd::FileDialog::new("Save");
-    if !suggested_name.is_empty() {
-        dialog = dialog.with_path(suggested_name);
-    }
-    match dialog.save_file() {
-        Some(path) => written_export(&path, bytes),
-        None => ExportResult::new(OptionString::None),
-    }
-}
-
 /// Writes the export to the `path` the person chose: the name it has there, or why it is not there.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn written_export(path: &str, bytes: &[u8]) -> ExportResult {
+pub(super) fn written_export(path: &str, bytes: &[u8]) -> ExportResult {
     match crate::file::file_write(path, bytes) {
         Ok(_) => {
             let name = std::path::Path::new(path)
@@ -575,15 +509,6 @@ fn written_export(path: &str, bytes: &[u8]) -> ExportResult {
             ExportResult::new(OptionString::Some(AzString::from(name)))
         }
         Err(why) => ExportResult::failed(why.message),
-    }
-}
-
-/// The folder a desktop dialog answered, as a [`FolderPickResult`] (on a desktop a path is the locator).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn folder_of(opened: FileOpenResult) -> FolderPickResult {
-    FolderPickResult {
-        locator: opened.path.into_option().map(|p| AzString::from(p.as_str())).into(),
-        error: opened.error,
     }
 }
 
@@ -828,17 +753,6 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd]
 );
 
-/// Apply a [`FileTypeList`] filter to a `tfd::FileDialog`.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-// consumes the FileTypeList forwarded from the by-value FFI file-dialog API.
-#[allow(clippy::needless_pass_by_value)]
-fn apply_filter(mut dialog: tfd::FileDialog, filter: FileTypeList) -> tfd::FileDialog {
-    let v = filter.document_types.clone().into_library_owned_vec();
-    let patterns: Vec<&str> = v.iter().map(AzString::as_str).collect();
-    dialog = dialog.with_filter(&patterns, filter.document_descriptor.as_str());
-    dialog
-}
-
 /// A request as the pickers are asked it: the provider gets it as its
 /// request line, the system's dialog is built from it when it answers.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -867,171 +781,6 @@ fn pick_request(
                 )]
             }),
     }
-}
-
-/// What a provider's answer resumes a request with: the picked paths, the
-/// cancelled result, or - when the provider had no usable answer - what the
-/// system's dialog (`native`) answers for the same request.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn provider_answer<T>(
-    answer: PickAnswer,
-    picked: impl FnOnce(Vec<String>) -> T,
-    cancelled: T,
-    native: impl FnOnce() -> T,
-) -> T {
-    match answer {
-        PickAnswer::Selected(paths) => picked(paths),
-        PickAnswer::Cancelled => cancelled,
-        PickAnswer::Error(why) | PickAnswer::Unusable(why) => {
-            eprintln!("[azul][file-picker] {why}: the system's dialog answers");
-            native()
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn file_path(path: String) -> FilePath {
-    FilePath::new(AzString::from(path))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn path_target(path: String) -> SaveTarget {
-    SaveTarget {
-        kind: SaveTargetKind::Path,
-        path: OptionFilePath::Some(file_path(path)),
-        handle_id: 0,
-    }
-}
-
-/// A `tfd` dialog titled, placed and filtered as `pick` asks.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn tfd_dialog(pick: &PickRequest) -> tfd::FileDialog {
-    let mut dialog = tfd::FileDialog::new(&pick.title);
-    if let Some(location) = &pick.default_location {
-        dialog = dialog.with_path(location);
-    }
-    if let Some((descriptor, patterns)) = pick.filters.first() {
-        let filter = FileTypeList {
-            document_types: StringVec::from_vec(
-                patterns.iter().map(|p| AzString::from(p.as_str())).collect(),
-            ),
-            document_descriptor: AzString::from(descriptor.as_str()),
-        };
-        dialog = apply_filter(dialog, filter);
-    }
-    dialog
-}
-
-/// The system's answer to an open request: under an e2e run the mock store's
-/// (or cancelled, loudly - a real dialog would hang the test), else tfd's.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn desktop_open_file(pick: &PickRequest) -> FileOpenResult {
-    match request::mock::take_file_open("FileDialog::open_file") {
-        request::mock::Answer::Mocked(path) => FileOpenResult::new(path.map(FilePath::new).into()),
-        request::mock::Answer::Unmocked => FileOpenResult::new(OptionFilePath::None),
-        request::mock::Answer::NotArmed => {
-            FileOpenResult::new(tfd_dialog(pick).open_file().map(file_path).into())
-        }
-    }
-}
-
-/// [`desktop_open_file`] for a folder. macOS: our own script, not tfd's (its
-/// two-step conversion fails on every pick: see `macos_folder_script`).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn desktop_open_directory(pick: &PickRequest) -> FileOpenResult {
-    match request::mock::take_file_open("FileDialog::open_directory") {
-        request::mock::Answer::Mocked(path) => FileOpenResult::new(path.map(FilePath::new).into()),
-        request::mock::Answer::Unmocked => FileOpenResult::new(OptionFilePath::None),
-        request::mock::Answer::NotArmed => {
-            #[cfg(target_os = "macos")]
-            let picked = macos_choose_folder(&pick.title, pick.default_location.as_deref());
-            #[cfg(not(target_os = "macos"))]
-            let picked = tfd_dialog(pick).select_folder();
-            FileOpenResult::new(picked.map(file_path).into())
-        }
-    }
-}
-
-/// [`desktop_open_file`] for several files.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn desktop_open_multiple_files(pick: &PickRequest) -> FileOpenMultiResult {
-    let paths = match request::mock::take_file_open_multi() {
-        request::mock::Answer::Mocked(paths) => paths.into_iter().map(FilePath::new).collect(),
-        request::mock::Answer::Unmocked => Vec::new(),
-        request::mock::Answer::NotArmed => tfd_dialog(pick)
-            .with_multiple_selection(true)
-            .open_files()
-            .unwrap_or_default()
-            .into_iter()
-            .map(file_path)
-            .collect(),
-    };
-    FileOpenMultiResult::new(FilePathVec::from_vec(paths))
-}
-
-/// [`desktop_open_file`] for where to save: `pick.default_location` is the
-/// suggested file name.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn desktop_save_file(pick: &PickRequest) -> SaveTargetResult {
-    let target = match request::mock::take_save_file() {
-        request::mock::Answer::Mocked(path) => path.map(|p| path_target(p.as_str().to_string())),
-        request::mock::Answer::Unmocked => None,
-        request::mock::Answer::NotArmed => tfd_dialog(pick).save_file().map(path_target),
-    };
-    SaveTargetResult::new(target.into())
-}
-
-/// The `AppleScript` of the macOS folder picker: `choose folder`, its answer
-/// turned into a POSIX path IN THE SAME SCRIPT (a folder's ends in `/`).
-///
-/// tfd 0.1.2 runs `choose folder` alone and feeds its output to a second
-/// `osascript`: `POSIX path of alias Macintosh HD:Users:me:` - the alias
-/// unquoted, an `AppleScript` syntax error (-2740) - so every folder the user
-/// picked came back as "cancelled" (`AzCode`: "selecting a folder does
-/// nothing").
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn macos_folder_script(title: &str, default_path: Option<&str>) -> String {
-    use core::fmt::Write as _;
-    let mut script = format!(
-        "POSIX path of (choose folder with prompt \"{}\"",
-        applescript_text(title)
-    );
-    if let Some(path) = default_path.filter(|p| !p.is_empty()) {
-        let _ = write!(
-            script,
-            " default location (POSIX file \"{}\")",
-            applescript_text(path)
-        );
-    }
-    script.push(')');
-    script
-}
-
-/// `text` as the inside of an `AppleScript` string literal: the backslashes
-/// escaped first, then the quotes (tfd's order doubled the backslash of an
-/// escaped quote).
-#[cfg(any(target_os = "macos", test))]
-fn applescript_text(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// The macOS folder picker: `osascript` running [`macos_folder_script`].
-/// `None` when the user cancelled (osascript fails with -128) or the picker
-/// could not run.
-#[cfg(target_os = "macos")]
-fn macos_choose_folder(title: &str, default_path: Option<&str>) -> Option<String> {
-    let output = std::process::Command::new("osascript")
-        .arg("-e")
-        .arg(macos_folder_script(title, default_path))
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&output.stdout)
-        .trim_end_matches(['\n', '\r'])
-        .to_string();
-    (!path.is_empty()).then_some(path)
 }
 
 impl Default for FileDialog {
@@ -1078,24 +827,7 @@ impl FileDialog {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let pick = pick_request(PickOp::Open, &title, &default_path, &filter_list);
-            match file_picker::ask_preferred(&pick) {
-                Some(pending) => request::defer(
-                    data,
-                    on_result,
-                    Box::new(move || {
-                        let answer = pending.poll()?;
-                        Some(RefAny::new(provider_answer(
-                            answer,
-                            |paths| {
-                                FileOpenResult::new(paths.into_iter().next().map(file_path).into())
-                            },
-                            FileOpenResult::new(OptionFilePath::None),
-                            || desktop_open_file(&pick),
-                        )))
-                    }),
-                ),
-                None => request::complete(data, on_result, desktop_open_file(&pick)),
-            }
+            ask::files(pick, data, on_result, ask::opened)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1164,24 +896,7 @@ impl FileDialog {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let pick = pick_request(PickOp::OpenDirectory, &title, &default_path, &OptionFileTypeList::None);
-            match file_picker::ask_preferred(&pick) {
-                Some(pending) => request::defer(
-                    data,
-                    on_result,
-                    Box::new(move || {
-                        let answer = pending.poll()?;
-                        Some(RefAny::new(provider_answer(
-                            answer,
-                            |paths| {
-                                FileOpenResult::new(paths.into_iter().next().map(file_path).into())
-                            },
-                            FileOpenResult::new(OptionFilePath::None),
-                            || desktop_open_directory(&pick),
-                        )))
-                    }),
-                ),
-                None => request::complete(data, on_result, desktop_open_directory(&pick)),
-            }
+            ask::files(pick, data, on_result, ask::opened)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1245,22 +960,7 @@ impl FileDialog {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let pick = pick_request(PickOp::OpenDirectory, &title, &default_path, &OptionFileTypeList::None);
-            match file_picker::ask_preferred(&pick) {
-                Some(pending) => request::defer(
-                    data,
-                    on_result,
-                    Box::new(move || {
-                        let answer = pending.poll()?;
-                        Some(RefAny::new(folder_of(provider_answer(
-                            answer,
-                            |paths| FileOpenResult::new(paths.into_iter().next().map(file_path).into()),
-                            FileOpenResult::new(OptionFilePath::None),
-                            || desktop_open_directory(&pick),
-                        ))))
-                    }),
-                ),
-                None => request::complete(data, on_result, folder_of(desktop_open_directory(&pick))),
-            }
+            ask::files(pick, data, on_result, ask::folder)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1328,8 +1028,7 @@ impl FileDialog {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             drop(mime);
-            // the desktop's dialog is modal and answers here, like the other desktop requests
-            request::complete(data, on_result, desktop_export(suggested_name.as_str(), bytes.as_ref()))
+            ask::export(suggested_name.as_str(), bytes, data, on_result)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1374,26 +1073,7 @@ impl FileDialog {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let pick = pick_request(PickOp::OpenMultiple, &title, &default_path, &filter_list);
-            match file_picker::ask_preferred(&pick) {
-                Some(pending) => request::defer(
-                    data,
-                    on_result,
-                    Box::new(move || {
-                        let answer = pending.poll()?;
-                        Some(RefAny::new(provider_answer(
-                            answer,
-                            |paths| {
-                                FileOpenMultiResult::new(FilePathVec::from_vec(
-                                    paths.into_iter().map(file_path).collect(),
-                                ))
-                            },
-                            FileOpenMultiResult::new(FilePathVec::from_vec(Vec::new())),
-                            || desktop_open_multiple_files(&pick),
-                        )))
-                    }),
-                ),
-                None => request::complete(data, on_result, desktop_open_multiple_files(&pick)),
-            }
+            ask::files(pick, data, on_result, ask::opened_many)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1463,24 +1143,7 @@ impl FileDialog {
                 OptionString::Some(suggested_name)
             };
             let pick = pick_request(PickOp::Save, &title, &suggested, &OptionFileTypeList::None);
-            match file_picker::ask_preferred(&pick) {
-                Some(pending) => request::defer(
-                    data,
-                    on_result,
-                    Box::new(move || {
-                        let answer = pending.poll()?;
-                        Some(RefAny::new(provider_answer(
-                            answer,
-                            |paths| {
-                                SaveTargetResult::new(paths.into_iter().next().map(path_target).into())
-                            },
-                            SaveTargetResult::new(OptionSaveTarget::None),
-                            || desktop_save_file(&pick),
-                        )))
-                    }),
-                ),
-                None => request::complete(data, on_result, desktop_save_file(&pick)),
-            }
+            ask::files(pick, data, on_result, ask::target)
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1525,7 +1188,10 @@ impl FileDialog {
         }
     }
 
-    /// Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web). Returns `false` if cancelled or failed.
+    /// Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web).
+    ///
+    /// It returns at once: `true` says that the dialog was asked for. An app that has to know whether the file was written calls
+    /// `export_bytes`.
     ///
     /// On a phone it returns `false` and logs why: the system's "save as" is asynchronous, so a phone app calls `export_bytes`, which
     /// answers once the bytes are written.
@@ -1538,7 +1204,7 @@ impl FileDialog {
     ///
     /// # Returns
     ///
-    /// `true` if `save_bytes` succeeded or matched, or `false` otherwise.
+    /// `true` when the dialog was asked for, `false` on a phone.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -1555,14 +1221,15 @@ impl FileDialog {
         drop(mime);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            let mut dialog = tfd::FileDialog::new("Save");
-            if !suggested_name.as_str().is_empty() {
-                dialog = dialog.with_path(suggested_name.as_str());
+            extern "C" fn said(_: RefAny, _: crate::callbacks::CallbackInfo, result: RefAny) -> azul_core::callbacks::Update {
+                if let Some(why) = ExportResult::downcast(result).into_option().and_then(|r| r.error.into_option()) {
+                    eprintln!("[azul][dialog] {}", why.as_str());
+                }
+                azul_core::callbacks::Update::DoNothing
             }
-            match dialog.save_file() {
-                Some(path) => crate::file::file_write(&path, bytes.as_ref()).is_ok(),
-                None => false,
-            }
+            let on_result = ResumeCallback { cb: said, ctx: azul_core::refany::OptionRefAny::None };
+            let _request = ask::export(suggested_name.as_str(), bytes, RefAny::new(()), on_result);
+            true
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1628,14 +1295,8 @@ pub(crate) fn export_unavailable(suggested_name: &str) -> String {
 // Async file picker
 // ============================================================================
 //
-// `FileDialog::open_file` above BLOCKS until the user answers. That is fine
-// on the desktop (tfd runs a nested modal loop) and fatal on mobile: the iOS
-// document picker is sheet-modal and reports through a delegate on the main
-// thread, Android's is an `Intent` whose result arrives at
-// `onActivityResult` — blocking the UI thread waiting for either deadlocks
-// the app. So the mobile shape is a HANDLE the caller polls from its normal
-// callbacks, and the desktop answers the same handle synchronously so one
-// application code path works everywhere.
+// The pickers of a phone answer through a delegate on the main thread (iOS) or an activity result (Android). So a request
+// gets a HANDLE that the backend fills in later, and the request queue polls it. A desktop has its own path (`ask`).
 //
 // The OS plumbing lives in the dll (`desktop/extra/file_picker/{ios,android}`)
 // and cannot be called from here — azul-layout sits below azul-dll — so it is
@@ -1712,8 +1373,7 @@ impl FilePickerHandle {
         Self::with_status(FilePickerStatus::Pending)
     }
 
-    /// A handle that is ALREADY answered — what the desktop returns after its
-    /// synchronous dialog, and what a platform with no picker returns with an
+    /// A handle that is ALREADY answered: what a platform with no picker returns, with an
     /// `Error`. The first `poll` sees the answer.
     #[must_use]
     pub fn with_status(status: FilePickerStatus) -> Self {
@@ -1803,8 +1463,7 @@ impl Drop for FilePickerHandle {
     }
 }
 
-/// The OS file-picker plumbing a platform shell installs at startup — the
-/// async equivalent of the `tfd` calls above.
+/// The file pickers of a phone, which the platform's shell installs at startup.
 ///
 /// Each function must return
 /// IMMEDIATELY with a `Pending` handle it later resolves from the OS callback.
@@ -1863,77 +1522,18 @@ mod dialogs_mobile_test;
 mod dialogs_export_test;
 
 #[cfg(test)]
-mod macos_folder_picker_tests {
-    use super::macos_folder_script;
-
-    /// AzCode, 2026-10-07: "selecting a folder does absolutely nothing". tfd
-    /// 0.1.2 ran `choose folder` alone and fed its output to a SECOND
-    /// osascript, `POSIX path of alias Macintosh HD:Users:...:` - unquoted,
-    /// an AppleScript syntax error - so every folder picked on macOS came
-    /// back as "cancelled". The picked folder has to come back as a POSIX
-    /// path from the same script.
-    #[test]
-    fn the_macos_folder_picker_asks_for_the_posix_path_in_the_same_script() {
-        assert_eq!(
-            macos_folder_script("Open a folder", None),
-            "POSIX path of (choose folder with prompt \"Open a folder\")"
-        );
-        assert_eq!(
-            macos_folder_script("Say \"hi\" \\o/", Some("/Users/me/My \"Code\"")),
-            "POSIX path of (choose folder with prompt \"Say \\\"hi\\\" \\\\o/\" default location \
-             (POSIX file \"/Users/me/My \\\"Code\\\"\"))"
-        );
-        assert_eq!(
-            macos_folder_script("Open a folder", Some("")),
-            "POSIX path of (choose folder with prompt \"Open a folder\")",
-            "an empty default path is no default location"
-        );
-    }
-
-    /// The script is AppleScript macOS can compile (`osacompile` parses
-    /// without running it: no dialog opens). tfd's second step did not:
-    /// `osacompile -e 'POSIX path of alias Macintosh HD:Users:me:'` fails
-    /// with -2740.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_macos_folder_picker_script_is_valid_applescript() {
-        let out = std::env::temp_dir().join(format!(
-            "azul-folder-picker-{}.scpt",
-            std::process::id()
-        ));
-        for script in [
-            macos_folder_script("Open a folder", None),
-            macos_folder_script("Open \"a\" folder \\ here", Some("/tmp")),
-        ] {
-            let status = std::process::Command::new("osacompile")
-                .arg("-e")
-                .arg(&script)
-                .arg("-o")
-                .arg(&out)
-                .status()
-                .expect("osacompile runs");
-            assert!(status.success(), "{script}");
-        }
-        let _ = std::fs::remove_file(&out);
-    }
-}
-
-#[cfg(test)]
 mod autotest_generated {
     use super::*;
 
     // Every dialog entry point in this file (`MsgBox::ok`, `FileDialog::open_file`,
-    // `ColorPickerDialog::open`, `msg_box`, ...) ends in a `run_modal()` /
-    // `open_file()` call that blocks on a native modal window. Calling one from a
-    // test would hang the test binary forever (or shell out to zenity/kdialog on
-    // a headless box), so they are NEVER invoked here. Instead they are covered by
+    // `ColorPickerDialog::open`, `msg_box`, ...) opens a window of the system and
+    // waits for a person, so a test never calls one. Instead they are covered by
     // a signature guard (below) that type-checks the FFI surface without running
     // it, and by the android/iOS no-op contract tests, which exercise the branch
     // that genuinely returns without showing a dialog.
     //
-    // What IS exercised for real: the three const namespace constructors, the
-    // `tfd` enum conversions, and `apply_filter` — a pure builder that never
-    // opens anything.
+    // What IS exercised for real: the three const namespace constructors and the
+    // types of the requests. The asking itself is tested in `ask_test.rs`.
 
     fn s(value: &str) -> AzString {
         AzString::from(value.to_string())
@@ -2016,233 +1616,11 @@ mod autotest_generated {
     }
 
     // ---------------------------------------------------------------------
-    // Enum conversions to/from `tfd` (round-trip: encode == decode)
-    // ---------------------------------------------------------------------
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn ok_cancel_round_trips_through_tfd() {
-        for variant in [OkCancel::Ok, OkCancel::Cancel] {
-            let encoded: tfd::OkCancel = variant.into();
-            let decoded: OkCancel = encoded.into();
-            assert_eq!(decoded, variant, "round-trip lost {variant:?}");
-        }
-
-        // ... and the other direction, exhaustively.
-        assert_eq!(OkCancel::from(tfd::OkCancel::Ok), OkCancel::Ok);
-        assert_eq!(OkCancel::from(tfd::OkCancel::Cancel), OkCancel::Cancel);
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn yes_no_round_trips_through_tfd() {
-        for variant in [YesNo::Yes, YesNo::No] {
-            let encoded: tfd::YesNo = variant.into();
-            let decoded: YesNo = encoded.into();
-            assert_eq!(decoded, variant, "round-trip lost {variant:?}");
-        }
-
-        assert_eq!(YesNo::from(tfd::YesNo::Yes), YesNo::Yes);
-        assert_eq!(YesNo::from(tfd::YesNo::No), YesNo::No);
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn answer_enums_must_be_converted_by_variant_never_by_discriminant() {
-        // azul declares `OkCancel { Ok, Cancel }` (Ok = 0) but tfd declares
-        // `OkCancel { Cancel = 0, Ok = 1 }` — the discriminants are INVERTED.
-        // Same story for YesNo. So a `transmute` or an `as`-cast in place of the
-        // `From` impls would silently turn "Ok" into "Cancel", i.e. hand the caller
-        // the exact opposite of what the user clicked. This test pins the mismatch
-        // so nobody "optimises" the match arms into a cast.
-        assert_eq!(OkCancel::Ok as u8, 0);
-        assert_eq!(OkCancel::Cancel as u8, 1);
-        assert_eq!(tfd::OkCancel::Ok as u8, 1);
-        assert_eq!(tfd::OkCancel::Cancel as u8, 0);
-
-        assert_eq!(YesNo::Yes as u8, 0);
-        assert_eq!(YesNo::No as u8, 1);
-        assert_eq!(tfd::YesNo::Yes as u8, 1);
-        assert_eq!(tfd::YesNo::No as u8, 0);
-
-        // The conversions must follow the variant, not the number.
-        assert_eq!(tfd::OkCancel::from(OkCancel::Ok), tfd::OkCancel::Ok);
-        assert_eq!(tfd::YesNo::from(YesNo::Yes), tfd::YesNo::Yes);
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn msg_box_icon_maps_to_the_matching_tfd_icon() {
-        let mapping = [
-            (MsgBoxIcon::Info, MessageBoxIcon::Info),
-            (MsgBoxIcon::Warning, MessageBoxIcon::Warning),
-            (MsgBoxIcon::Error, MessageBoxIcon::Error),
-            (MsgBoxIcon::Question, MessageBoxIcon::Question),
-        ];
-        for (ours, theirs) in mapping {
-            assert_eq!(
-                MessageBoxIcon::from(ours),
-                theirs,
-                "wrong icon for {ours:?}"
-            );
-        }
-
-        // Injective: four distinct inputs must not collapse onto three icons.
-        let encoded: Vec<MessageBoxIcon> = mapping
-            .iter()
-            .map(|(ours, _)| MessageBoxIcon::from(*ours))
-            .collect();
-        for (i, a) in encoded.iter().enumerate() {
-            for b in encoded.iter().skip(i + 1) {
-                assert_ne!(a, b, "two MsgBoxIcon variants map to the same tfd icon");
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    // apply_filter — the only non-modal logic in this file
-    // ---------------------------------------------------------------------
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_with_no_patterns_does_not_panic() {
-        let dialog = apply_filter(tfd::FileDialog::new("title"), file_type_list(&[], ""));
-        assert!(dialog.filter_patterns().is_empty());
-        assert_eq!(dialog.filter_description(), "");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_with_a_default_constructed_string_vec_does_not_panic() {
-        // `StringVec::new()` is the empty/possibly-null-pointer case that
-        // `into_library_owned_vec` has to survive.
-        let filter = FileTypeList {
-            document_types: StringVec::new(),
-            document_descriptor: s("no types"),
-        };
-        let dialog = apply_filter(tfd::FileDialog::new("title"), filter);
-        assert!(dialog.filter_patterns().is_empty());
-        assert_eq!(dialog.filter_description(), "no types");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_preserves_patterns_verbatim_and_in_order() {
-        let filter = file_type_list(&["*.png", "*.jpg", "*.png", ""], "Images");
-        let dialog = apply_filter(tfd::FileDialog::new("title"), filter);
-
-        // Duplicates and the empty pattern survive: the filter is a pass-through,
-        // not a set.
-        assert_eq!(dialog.filter_patterns(), &["*.png", "*.jpg", "*.png", ""]);
-        assert_eq!(dialog.filter_description(), "Images");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_preserves_unicode_patterns() {
-        let patterns = [
-            "*.图片",         // CJK
-            "*.🎨",           // astral-plane emoji
-            "*.مِلَف",          // RTL with combining marks
-            "*.e\u{0301}xt",  // decomposed é — must not be normalised away
-            "*.\u{200B}zwsp", // zero-width space
-        ];
-        let filter = file_type_list(&patterns, "Ünïcödé — файлы 🎨");
-        let dialog = apply_filter(tfd::FileDialog::new("title"), filter);
-
-        assert_eq!(dialog.filter_patterns(), &patterns);
-        assert_eq!(dialog.filter_description(), "Ünïcödé — файлы 🎨");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_does_not_truncate_at_interior_nul_bytes() {
-        // A NUL is a legal Rust `str` byte but terminates a C string. `apply_filter`
-        // is pure Rust, so it must hand the bytes on intact rather than silently
-        // cutting the pattern short (a truncation here would turn "*.png\0evil" into
-        // a filter the caller never asked for).
-        let filter = file_type_list(&["*.pn\0g", "\0", "a\u{1}b\u{7f}"], "desc\0ription");
-        let dialog = apply_filter(tfd::FileDialog::new("title"), filter);
-
-        assert_eq!(
-            dialog.filter_patterns(),
-            &["*.pn\0g", "\0", "a\u{1}b\u{7f}"]
-        );
-        assert_eq!(dialog.filter_description(), "desc\0ription");
-        assert_eq!(dialog.filter_patterns()[0].len(), 6); // bytes kept, not cut at the NUL
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_passes_shell_metacharacters_through_unchanged() {
-        // Documents the ACTUAL behaviour: unlike `MsgBox::ok` (which strips quotes
-        // before handing the string to tfd), `apply_filter` sanitises nothing. If a
-        // sanitisation step is ever added, this test should be updated deliberately
-        // — it must not change by accident.
-        let hostile = ["\"", "'", "$(id)", "`id`", "a;b", "x\ny", "--", "*"];
-        let filter = file_type_list(&hostile, "\"quoted\" $(id)");
-        let dialog = apply_filter(tfd::FileDialog::new("title"), filter);
-
-        assert_eq!(dialog.filter_patterns(), &hostile);
-        assert_eq!(dialog.filter_description(), "\"quoted\" $(id)");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_survives_a_huge_filter_list() {
-        let patterns: Vec<String> = (0..2000).map(|i| format!("*.ext{i}")).collect();
-        let descriptor = "d".repeat(64 * 1024);
-        let filter = FileTypeList {
-            document_types: StringVec::from_vec(
-                patterns.iter().map(|p| s(p)).collect::<Vec<AzString>>(),
-            ),
-            document_descriptor: s(&descriptor),
-        };
-
-        let dialog = apply_filter(tfd::FileDialog::new("title"), filter);
-
-        assert_eq!(dialog.filter_patterns().len(), 2000);
-        assert_eq!(dialog.filter_patterns()[0], "*.ext0");
-        assert_eq!(dialog.filter_patterns()[1999], "*.ext1999");
-        assert_eq!(dialog.filter_description().len(), 64 * 1024);
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_overwrites_rather_than_appends() {
-        // tfd's `with_filter` assigns, so applying twice is last-write-wins. Worth
-        // pinning: an `open_file` caller that expects the two lists to merge would
-        // silently lose the first set of extensions.
-        let dialog = tfd::FileDialog::new("title");
-        let dialog = apply_filter(dialog, file_type_list(&["*.png"], "Images"));
-        let dialog = apply_filter(dialog, file_type_list(&["*.txt"], "Text"));
-
-        assert_eq!(dialog.filter_patterns(), &["*.txt"]);
-        assert_eq!(dialog.filter_description(), "Text");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    #[test]
-    fn apply_filter_leaves_the_rest_of_the_dialog_alone() {
-        // `open_multiple_files` sets the path + multi-select BEFORE calling
-        // apply_filter; the filter must not clobber either.
-        let dialog = tfd::FileDialog::new("title")
-            .with_path("/tmp/somewhere")
-            .with_multiple_selection(true);
-        let dialog = apply_filter(dialog, file_type_list(&["*.png"], "Images"));
-
-        assert_eq!(dialog.path(), "/tmp/somewhere");
-        assert!(dialog.multiple_selection());
-        assert_eq!(dialog.filter_patterns(), &["*.png"]);
-    }
-
-    // ---------------------------------------------------------------------
     // FileTypeList / OptionFileTypeList container invariants
     // ---------------------------------------------------------------------
 
     #[test]
     fn string_vec_round_trips_through_into_library_owned_vec() {
-        // This is the exact conversion `apply_filter` performs internally.
         let original: Vec<AzString> = vec![s("*.png"), s(""), s("*.🎨"), s("a\0b")];
         let round_tripped = StringVec::from_vec(original.clone()).into_library_owned_vec();
         assert_eq!(round_tripped, original);
@@ -2649,40 +2027,5 @@ mod provider_tests {
         let result = FileOpenResult::downcast(resumed_with(id)).into_option().expect("a result");
         assert!(result.path.into_option().is_none());
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_provider_without_a_usable_answer_hands_the_request_to_the_system_dialog() {
-        let mut asked = false;
-        let result = provider_answer(
-            file_picker::PickAnswer::Unusable("ended without an answer".to_string()),
-            |_| "picked",
-            "cancelled",
-            || {
-                asked = true;
-                "the system's dialog"
-            },
-        );
-        assert!(asked);
-        assert_eq!(result, "the system's dialog");
-        let mut asked = false;
-        let error = provider_answer(
-            file_picker::PickAnswer::Error("no keys".to_string()),
-            |_| "picked",
-            "cancelled",
-            || {
-                asked = true;
-                "the system's dialog"
-            },
-        );
-        assert!(asked, "the path-only API cannot carry the error: the system's dialog answers");
-        assert_eq!(error, "the system's dialog");
-        let cancelled = provider_answer(
-            file_picker::PickAnswer::Cancelled,
-            |_| "picked",
-            "cancelled",
-            || "the system's dialog",
-        );
-        assert_eq!(cancelled, "cancelled");
     }
 }

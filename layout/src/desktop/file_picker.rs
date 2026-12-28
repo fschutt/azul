@@ -343,15 +343,15 @@ pub struct PendingPick {
     _open: OpenPick,
 }
 
-/// The pickers of other programs that this process has open. They are its child processes, so the count is the process's as well.
+/// The file dialogs that are open for this process: pickers of other programs, and the dialogs of the system.
 static OPEN_PICKS: AtomicUsize = AtomicUsize::new(0);
 
 /// One of [`OPEN_PICKS`].
 #[derive(Debug)]
-struct OpenPick;
+pub(super) struct OpenPick;
 
 impl OpenPick {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let _before = OPEN_PICKS.fetch_add(1, Ordering::SeqCst);
         Self
     }
