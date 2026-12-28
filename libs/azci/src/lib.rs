@@ -76,6 +76,7 @@ mod forge_status;
 mod git;
 mod git_config;
 /// Repositories without the program: what is fetched, the files of a commit, and the packages that cargo takes from git.
+mod git_files;
 mod git_packages;
 mod git_tree;
 mod git_wire;

@@ -271,7 +271,7 @@ impl Packages {
 /// The variable by which the cargo of the store finds the copies, and only it: a `git clone` of the same address in the same step goes to the server.
 static VARIABLE: &str = "CARGO_GIT_COPIES";
 /// The folder of the copies in the folder of a run.
-static FOLDER: &str = "git";
+static FOLDER: &str = "git"; // git: the name of a folder and not of a program
 
 /// The way of one job to the packages of its `Cargo.lock`, by the rules that count for the job.
 #[derive(Debug)]

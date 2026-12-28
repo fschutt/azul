@@ -191,7 +191,7 @@ fn is_not_on_windows(name: &str) -> bool {
 }
 
 /// Judges the name of one entry of a folder. `is_windows` is an argument so that the rules of Windows have a test on every system.
-fn judged(name: &[u8], is_windows: bool) -> Result<&str, BadName> {
+pub fn judged(name: &[u8], is_windows: bool) -> Result<&str, BadName> {
     if name.is_empty() {
         return Err(BadName::Empty);
     }
