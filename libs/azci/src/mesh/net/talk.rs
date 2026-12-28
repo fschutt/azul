@@ -33,6 +33,8 @@ pub enum Ask {
     Leave { leave: Value, keys: String },
     /// A question about the sums of the jobs.
     Stats { ask: String },
+    /// Something about the watch: the body is a question of `azlin_watch::desk`.
+    Alert,
     /// A key for the secrets of one job.
     SealKey { n: String },
     /// A signed job. The envelope is the body, as JSON; behind its first `envelope` bytes come the sealed secrets.
@@ -161,6 +163,8 @@ pub enum Said {
     /// It was accepted. The body is the signed list.
     RelayAccepted { hints: Value },
     Stats { first: String },
+    /// The body is the answer of `azlin_watch::desk`.
+    Alert,
     SealKey { key: String, sig: String },
     /// The job is taken: its files are fetched now.
     Accepted,
@@ -203,6 +207,7 @@ impl Said {
             | Said::RelaySeen { .. }
             | Said::RelayAccepted { .. }
             | Said::Stats { .. }
+            | Said::Alert
             | Said::SealKey { .. }
             | Said::Accepted
             | Said::Started { .. }

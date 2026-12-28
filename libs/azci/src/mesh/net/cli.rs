@@ -33,6 +33,7 @@ use crate::{
 };
 
 use super::{
+    alert_net,
     blobs::BlobStore,
     client::{self, Caller},
     custody,
@@ -65,6 +66,8 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     let result = match sub {
         "serve" => serve_command(store, rest),
         "__serve" => daemon_command(store, rest),
+        "alert" => alert_net::command(store, rest),
+        alert_net::HIDDEN_WORD => alert_net::serve(store, rest),
         "__join" => super::over_ssh::command(store, rest),
         "create" if name == "network" => network::create_command(store, rest),
         "show" if name == "network" => network::show_command(rest),
@@ -1095,6 +1098,10 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                     continue;
                 }
                 let blob = blob_store.path(&found.id);
+                // This machine holds the record before the program is replaced: the watch asks it whether the owner signed the new one.
+                if let Err(why) = release::keep(&home, &envelope, &found, Some(&blob)) {
+                    notes.push(format!("the record of the release is not kept here: {why}"));
+                }
                 match release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
                     Ok(prev) => {
                         got = Some((found, envelope, target.name.clone(), prev));
@@ -1129,17 +1136,19 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    // this machine holds it now and hands it on
     let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
-    let _ = release::keep(&home, &envelope, &found, Some(&blob));
     let _ = std::fs::remove_file(&blob);
     // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
     let restarted = if crate::update::running_here(store) == 0 { listener::restart_after_update(store, &exe) } else { None };
+    let watch = alert_net::restart_after_update(store, &exe);
     if json_out {
-        crate::say_json(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}));
+        crate::say_json(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted, "watch": watch}));
     } else {
         crate::say(&format!("updated azci {current} -> {} (from {from}): {}", found.version, exe.display()));
         crate::say(&format!("the old file is {}; `azci update --rollback` puts it back.", prev.display()));
+        if let Some(line) = watch {
+            crate::say(&line);
+        }
         match restarted {
             Some(line) => crate::say(&line),
             None => crate::say("A running listener keeps the old version until it is started again: `azci join NAME` does that when no job runs here."),

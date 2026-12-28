@@ -364,7 +364,7 @@ pub static ASKS_FOR_A_START: [i32; 1] = [STARTS_AGAIN as i32];
 pub fn keeps_running(first: Option<&std::ffi::OsStr>, second: Option<&std::ffi::OsStr>) -> bool {
     let word = |word: Option<&std::ffi::OsStr>| word.and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_string();
     match word(first).as_str() {
-        "__serve" | "__ci-watch" => true,
+        "__serve" | "__ci-watch" | "__alert" => true,
         "mesh" => word(second) == "serve",
         _ => false,
     }
@@ -423,7 +423,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         "gui" => return gui_command(store.clone(), rest),
         "run" => return run_form(&store, rest, given),
-        "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" | "__join" => return mesh::command(&store, name, rest),
+        "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "alert" | "__serve" | "__alert" | "__join" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => node::command(&store, rest)?,
         "install" if rest.iter().any(|a| a == "--ssh" || a == "--lan") => return mesh::verbs::install(&store, rest),
@@ -554,6 +554,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         "wait" => return follow::wait_command(&store, rest),
         "watch" if ci_run::run_of(&store, rest).is_some() => return ci_run::watch_run(&store, rest),
+        #[cfg(feature = "mesh")]
+        "watch" if rest.iter().any(|word| word == "--alerts") => return mesh::net::alert_net::follow(&store, rest),
         "watch" => return follow::watch_command(&store, rest),
         "skill" => follow::skill("skill", rest)?,
         "install" if rest.first().is_some_and(|a| a == "claude") => {

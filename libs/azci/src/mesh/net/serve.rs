@@ -165,7 +165,7 @@ pub struct Server {
     nonces: Mutex<Nonces>,
     senders: Mutex<Senders>,
     /// The list of the members. Every link asks it at every record.
-    network: Arc<Network>,
+    pub(super) network: Arc<Network>,
     /// The keys that prove who this machine is.
     me: Arc<Me>,
     endpoint: Mutex<Option<Endpoint>>,
@@ -967,6 +967,7 @@ impl Server {
             Ask::JoinRelay { ask, code, fp, hint } => self.relay_stream(session, member, talk, (&ask, &code, &fp), hint).await,
             Ask::Leave { leave, keys } => self.leave_stream(session, member, &leave, &keys).await,
             Ask::Stats { ask } => super::stats_net::answer(self, &member.id_text(), talk, &ask).await,
+            Ask::Alert => super::alert_net::answer(self, member.id, talk, body).await,
             Ask::SealKey { n } => {
                 // a member that wants to send a job with secrets gets a key for them, made for that one job and signed
                 self.takes_from(&member.id_text())?;

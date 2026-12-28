@@ -1825,3 +1825,25 @@ async fn the_machines_of_a_network_hand_each_other_the_sums_of_their_jobs() {
 
 #[path = "loopback_rights_test.rs"]
 mod settings;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_tells_an_alert_over_its_link_and_a_stranger_to_the_text_is_refused() {
+    use azlin_watch::{
+        alert::{Alert, What},
+        desk::{Question as Words, Reply, MOST_WORDS},
+        signed::{NotTaken, Signed},
+    };
+    let kept = founder_home("alert-founder");
+    let founder = serve(kept.clone(), "founder", ShellExecutor::new("alert-exec"), Duration::from_secs(60)).await;
+    let (home, identity, _, _keep) = join_and_accept(&founder, "alert-member").await;
+    let (_caller, link) = dial(&home, &founder).await;
+    let alert = Alert { server: identity.id_text(), network: view(&home).id(), boot: 1, number: 1, at_ms: 1, version: String::new(), what: What::Ends, times: 1, evidence: Vec::new() };
+    let mut replies = Vec::new();
+    for signed in [Signed::sign(&alert, &identity.signing).unwrap(), Signed::sign(&Alert { network: "other".into(), ..alert }, &identity.signing).unwrap()] {
+        let words = serde_json::to_vec(&Words::Alert { signed }).unwrap();
+        let (said, reply) = link.ask(&Ask::Alert, &words, MOST_WORDS, Duration::from_secs(20)).await.unwrap();
+        assert!(matches!(said, Said::Alert), "{said:?}");
+        replies.push(serde_json::from_slice::<Reply>(&reply).unwrap());
+    }
+    assert_eq!(replies, [Reply::Taken, Reply::Refused { why: NotTaken::OtherNetwork }]);
+}
