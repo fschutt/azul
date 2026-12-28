@@ -367,7 +367,7 @@ pub fn delete(at: &dyn Remover, confirmed: ConfirmedDelete, journal: &VmJournal<
         Ok(file) => file,
         Err(words) => return Deletion::Refused(words),
     };
-    let ours = file.intents.iter().find(|i| i.seq == wanted.seq && i.name == wanted.name && i.server_id == wanted.server_id && i.provider == at.id());
+    let ours = file.intents.iter().find(|i| i.seq == wanted.seq && i.name == wanted.name && i.server_id == wanted.server_id && i.provider == wanted.provider && i.provider == at.id());
     let Some(ours) = ours else {
         return Deletion::Refused(Words::new("azworkspace-vm-delete-not-ours").arg("name", &wanted.name));
     };
