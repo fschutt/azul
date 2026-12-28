@@ -411,6 +411,10 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
     }
     names_and_network()?;
     no_rights()?;
+    match plan.what {
+        What::Job => {}
+        What::Machine { .. } => only_its_files(&crate::vm_host::FILES)?,
+    }
     own_filter::install(bound).map_err(|e| format!("the filter of system calls: {e}"))?;
     // step 12
     let first: Vec<CString> = plan.first.iter().map(words).collect::<Result<_, _>>()?;
@@ -682,6 +686,32 @@ fn landlock() -> Option<OwnedFd> {
         let rules = OwnedFd::from_raw_fd(rules as RawFd);
         (libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1, &raw const rule, 0u32) == 0).then_some(rules)
     }
+}
+
+/// Holds this process and all that come from it to these files with these rights of Landlock, where the kernel has them: for the program that makes a
+/// virtual machine, whose files are all known.
+fn only_its_files(files: &[(&str, u64)]) -> Done {
+    #[repr(C, packed)]
+    struct Below {
+        allowed: u64,
+        folder: i32,
+    }
+    // SAFETY: no struct and the flag that asks for the version.
+    if unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) } < 1 {
+        return Ok(());
+    }
+    // the thirteen rights of the first version
+    let handled: u64 = (1 << 13) - 1;
+    // SAFETY: the struct lives until the call returns, and the size is its own; the handle that it gives is owned once.
+    let rules = unsafe { OwnedFd::from_raw_fd(checked("Landlock", libc::syscall(libc::SYS_landlock_create_ruleset, &raw const handled, size_of::<u64>(), 0u32))? as RawFd) };
+    for (path, allowed) in files {
+        let there = handle(libc::AT_FDCWD, Path::new(path), NO_LINKS)?;
+        let rule = Below { allowed: *allowed, folder: there.as_raw_fd() };
+        // SAFETY: the struct lives until the call returns.
+        checked(path, unsafe { libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1, &raw const rule, 0u32) })?;
+    }
+    // SAFETY: plain numbers and a handle that lives.
+    checked("Landlock", unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0) }).map(drop)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -37,6 +37,16 @@ use crate::{
 
 /// The hidden word: the program that asks the machine for a step.
 pub const STEP: &str = "__machine-step";
+/// What Firecracker may do with its files, in the rights of Landlock: it reads all of them, runs itself, writes the empty disk, and makes its sockets.
+pub static FILES: [(&str, u64); 6] = {
+    const RUN: u64 = 1;
+    const WRITE: u64 = 1 << 1;
+    const READ: u64 = 1 << 2 | 1 << 3;
+    const REMOVE: u64 = 1 << 5;
+    const MAKE_SOCKET: u64 = 1 << 9;
+    // for a file only those of a file count: `READ_FILE`
+    [("/vm", READ), ("/vm/firecracker", RUN | 1 << 2), ("/vm/disk", 1 << 2 | WRITE), ("/vm/ways", READ | WRITE | REMOVE | MAKE_SOCKET), ("/dev", READ | WRITE), ("/proc", READ)]
+};
 /// What the kernel inside takes beside the memory of the job, and Firecracker beside that of the machine, in MB.
 const KERNEL_MB: u64 = 256;
 const PROGRAM_MB: u64 = 128;
