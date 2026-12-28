@@ -428,8 +428,9 @@ impl SystemCheck {
     }
 }
 
-/// Opens the dialog of the system with `why`.
+/// Opens the dialog of the system with `why`, in the language of the system.
 pub(crate) fn ask(info: &mut CallbackInfo, why: &Words) {
+    let _system = azul_appkit::l10n::for_system_dialog(info.get_system_style().language.id.as_str());
     info.request_biometric_auth(BiometricPrompt {
         reason: AzString::from(ws_look::say(why)),
         cancel_label: AzString::from(""),
