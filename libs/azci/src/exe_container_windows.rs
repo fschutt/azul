@@ -151,6 +151,11 @@ fn make(name: &str) -> Result<Container, String> {
     unsafe { CoTaskMemFree(path.cast()) };
     let folder = folder.parent().ok_or("the folder of the container has none above it")?;
     std::fs::remove_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
+    // When a program starts in a container, Windows changes its TEMP and LOCALAPPDATA to folders below the LOCALAPPDATA it is given, here
+    // `own\home\Packages\azci.job.x\AC\Temp`, and makes neither. They lie in the folder of the job, so they are counted and go with it
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("the program was given no LOCALAPPDATA")?;
+    let temp = std::path::Path::new(&local).join("Packages").join(name).join("AC").join("Temp");
+    std::fs::create_dir_all(&temp).map_err(|e| crate::fsio::io_error(&temp, &e))?;
     Ok(container)
 }
 

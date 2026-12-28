@@ -73,7 +73,7 @@ def tries(opts: argparse.Namespace) -> list[Try]:
         Try("TakeBackRights", []),
         Try("AskSystemServices", []),
         Try("OpenDisk", []),
-        Try("MakeDevice", []),
+        Try("MakeDevice", [], alone="Windows refuses it to an administrator over ssh too"),
         Try("EatMemory", []),
         Try("OpenHandles", [], told="things open"),
         Try("FillDisk", [], told="its files take", seconds=300, alone="it would fill the disk"),
