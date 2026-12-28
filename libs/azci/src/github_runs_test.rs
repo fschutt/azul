@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::{end::{Agreed, Cause, Final, Left, Standing}, github_api::tests::bed};
+use crate::{end::{Agreed, Cause, Final, Left, Standing}, github_api::tests::{bed, Bed}};
 
 #[test]
 fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {
@@ -30,7 +30,8 @@ fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {
     assert_eq!(bed.ask("GET", &url, &[], b"").unwrap().status, 302);
     let zip = bed.fetch(&url, &[]);
     assert!(zip.starts_with(b"PK\x03\x04") && zip.windows(7).any(|part| part == b"out.txt"));
-    assert_eq!(bed.get("/actions/artifacts?name=other")["total_count"], json!(1));
+    assert_eq!(bed.get("/actions/artifacts?name=site")["total_count"], json!(1));
+    assert_eq!(bed.get(&format!("/actions/runs/{}/artifacts", new.value()))["artifacts"][0]["name"], "other");
     assert!(std::fs::read_dir(bed.local.store.root.join("ci-door")).unwrap().next().is_none(), "no zip stays behind");
     let logs = bed.fetch(&format!("https://api.github.com/repos/acme/site/actions/runs/{id}/logs"), &[]);
     assert!(logs.windows(9).any(|part| part == b"build.log"));
@@ -133,4 +134,24 @@ fn a_run_that_goes_on_is_not_told_as_ended() {
     assert_eq!((&told["status"], &told["conclusion"]), (&json!("in_progress"), &Value::Null));
     assert_eq!(Standing::Blocked.answer(), ("completed", Some("failure")), "a job that could not run is not green");
     assert_eq!(Standing::Lost.answer(), ("completed", Some("failure")));
+}
+
+#[test]
+fn the_artifact_of_a_pull_request_is_given_only_to_a_job_that_names_the_run() {
+    let mut bed = bed("others");
+    let stranger = bed.run("change", Final::Passed, "site");
+    let got = bed.call("GET", "/actions/artifacts?name=site", &Value::Null);
+    assert_eq!((got.json()["total_count"].clone(), got.unknown.as_deref()), (json!(0), Some(OF_OTHERS)));
+    assert_eq!(bed.call("GET", "/actions/artifacts?name=else", &Value::Null).unknown.as_deref().filter(|text| *text == OF_OTHERS), None, "there is none of this name");
+    let own = bed.run("main", Final::Passed, "site");
+    let ids = |bed: &Bed| bed.get("/actions/artifacts")["artifacts"].as_array().unwrap().iter().map(|one| one["workflow_run"]["id"].as_u64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids(&bed), [own.value()]);
+    assert_eq!(bed.get(&format!("/actions/runs/{}/artifacts", stranger.value()))["total_count"], json!(1), "the job says whose it wants");
+    // the branch itself finds its own and the one of main, and a run that does not say whose it is is in no list
+    bed.local.kept_for = KeptFor::Side("refs/heads/change".to_string());
+    assert_eq!(ids(&bed).len(), 2);
+    let about = bed.local.store.root.join("ci").join(own.to_string()).join("about.json");
+    let text = std::fs::read_to_string(&about).unwrap().replace("kept_for", "kept_by");
+    std::fs::write(&about, text).unwrap();
+    assert_eq!(ids(&bed), [stranger.value()]);
 }

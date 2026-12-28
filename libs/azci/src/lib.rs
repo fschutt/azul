@@ -16,8 +16,10 @@ mod action_files;
 mod action_js;
 mod action_live;
 mod action_meta;
+mod action_tags;
 mod advise;
 pub mod approval;
+mod as_data;
 mod apt;
 mod agent;
 mod agentcfg;
@@ -85,6 +87,7 @@ pub mod install;
 #[cfg(feature = "install")]
 pub mod install_ask;
 mod inventory;
+mod person;
 mod plan;
 pub mod job;
 mod job_run;
@@ -149,10 +152,14 @@ mod lost;
 // `azci check --machine` and the refusal of other people's jobs read it next
 #[allow(dead_code)]
 mod lock_cases;
+mod lock_acts;
 mod lock_linux;
 mod lock_mac;
 #[allow(dead_code)]
 mod lock_tries;
+#[allow(dead_code)]
+mod lock_told;
+mod lock_try;
 mod lock_windows;
 mod retention;
 pub mod refusal;
@@ -249,12 +256,14 @@ mod system;
 pub mod terminal;
 mod verdict;
 mod static_reading;
+mod standing;
 pub mod stats;
 pub mod stats_cmd;
 mod step_class;
 mod step_adapter;
 mod step_place;
 mod step_plan;
+mod step_read;
 mod stepwise;
 mod tool_use;
 mod tool_version;
@@ -409,6 +418,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_box::TRY) => return own_jail::try_it(),
         Some(mac_box::GUARD) => return mac_box::guard(&args[1..]),
         Some(mac_ask::WORD) => return mac_ask::command(&args[1..]),
+        // one of the programs that try what the walls hold
+        Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -462,6 +473,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "export" => return export::command(rest),
         "check" => return check::command(rest),
         "__runs" => return runs_answer::command(&store, rest),
+        "__person" => return Ok(person::window::command()),
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
@@ -475,6 +487,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "stats" => return stats_cmd::command(&store, rest),
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
+        lock_try::WORD => return lock_try::command(&store.root),
         "__facts" => say(plan::facts_text().trim_end()),
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
         "__running" => say(&update::running_here(&store).to_string()),

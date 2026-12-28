@@ -2,6 +2,7 @@
 // commands through the program.
 
 use super::*;
+use crate::person::{Answer, Question};
 
 fn values(pairs: &[(&str, &str)]) -> Values {
     pairs
@@ -247,19 +248,19 @@ fn a_relay_sees_the_host_panic_of_its_run_past_the_cap_and_not_the_one_of_the_gu
 fn an_agent_gets_the_secrets_of_a_run_only_when_a_person_types_yes() {
     let mut wanted = Wanted::default();
     wanted.names.push("DEPLOY_TOKEN".to_string());
-    let mut never = |_: &str| -> Option<bool> { panic!("nobody is asked") };
-    assert_eq!(person_is_here(false, &wanted, &mut never), Ok(()));
-    assert_eq!(person_is_here(true, &Wanted::default(), &mut never), Ok(()));
-    let mut asked = Vec::new();
-    let mut nobody = |q: &str| {
-        asked.push(q.to_string());
-        None
-    };
-    let refusal = person_is_here(true, &wanted, &mut nobody).unwrap_err();
-    assert!(refusal.contains("person at a terminal"), "{refusal}");
-    assert!(asked[0].contains("DEPLOY_TOKEN") && !asked[0].contains("hunter2"), "{asked:?}");
-    assert!(person_is_here(true, &wanted, &mut |_| Some(false)).is_err());
-    assert_eq!(person_is_here(true, &wanted, &mut |_| Some(true)), Ok(()));
+    let mut never = |_: &Question| -> Answer { panic!("nobody is asked") };
+    assert_eq!(person_is_here(true, &Wanted::default(), &[], &mut never), Ok(()));
+    for agent in [false, true] {
+        let mut asked = Vec::new();
+        let refusal = person_is_here(agent, &wanted, &["NPM_TOKEN".to_string()], &mut |question| {
+            asked.push(question.clone());
+            Answer::Nobody("nobody is there".to_string())
+        });
+        assert!(refusal.unwrap_err().contains("nobody is there"));
+        assert!(asked.len() == 1 && asked[0].text.contains("DEPLOY_TOKEN, NPM_TOKEN") && asked[0].reason.contains("DEPLOY_TOKEN, NPM_TOKEN"), "{asked:?}");
+        assert!(person_is_here(agent, &wanted, &[], &mut |_| Answer::No).is_err());
+        assert_eq!(person_is_here(agent, &wanted, &[], &mut |_| Answer::Yes), Ok(()));
+    }
 }
 
 #[test]
@@ -277,6 +278,29 @@ fn a_value_that_a_step_blanks_is_blanked_from_that_line_on_and_in_both_outputs()
     // a job that is no step of a workflow prints what it prints
     assert!(matches!(Copied::of(relay(std::io::Cursor::new("::add-mask::abc\nabc\n"), fs::File::create(&out).unwrap(), Blanks::new(Vec::new(), None), None, None)), Copied::Whole));
     assert_eq!(fs::read_to_string(&out).unwrap(), "::add-mask::abc\nabc\n");
+}
+
+/// A step prints the value of a secret in base64, wherever the groups of three begin, and in hex.
+#[test]
+fn a_secret_that_a_step_prints_in_base64_is_blanked_in_the_log_and_named() {
+    const VALUE: &str = "wJalrXUtnFEMIK7MDENGbPxRfiCY";
+    let root = crate::action_bed::scratch("coded");
+    let mut values = Values::new();
+    add_search(&mut values, "DEPLOY_KEY", VALUE);
+    let base64 = |text: &str| crate::cache_goprog::base64_encode(text.as_bytes());
+    let text = [base64(VALUE), base64(&format!("a{VALUE}b")), base64(&format!("ab{VALUE}")), azul_crypto::vectors::encode_hex(VALUE.as_bytes())].map(|line| format!("it is {line}\n")).concat();
+    let blanks = Blanks::searching(vec![VALUE.to_string()], None, searched(&values), root.join(FOUND_FILE));
+    let log = root.join("log");
+    assert!(matches!(Copied::of(relay(std::io::Cursor::new(text.clone()), fs::File::create(&log).unwrap(), blanks, None, None)), Copied::Whole));
+    let kept = fs::read_to_string(&log).unwrap();
+    assert_eq!(kept.lines().count(), 4);
+    // only the letters that the neighbours of the value change can be left
+    assert!(kept.lines().all(|line| line.contains("***") && line.len() < "it is ***".len() + 9), "{kept}");
+    assert_eq!(take_found(&root), BTreeSet::from(["DEPLOY_KEY".to_string()]));
+    // without the search the coded value stands there as it is
+    let plain = Blanks::new(vec![VALUE.to_string()], None);
+    assert!(matches!(Copied::of(relay(std::io::Cursor::new(text.clone()), fs::File::create(&log).unwrap(), plain, None, None)), Copied::Whole));
+    assert_eq!(fs::read_to_string(&log).unwrap(), text);
 }
 
 #[test]
@@ -314,7 +338,7 @@ fn no_way_to_a_job_goes_past_the_list() {
 
 #[cfg(unix)]
 mod the_list {
-    use std::{cell::Cell, os::unix::fs::PermissionsExt, sync::Arc};
+    use std::{cell::{Cell, RefCell}, os::unix::fs::PermissionsExt, sync::Arc};
 
     use azlin_secrets::{KeyringError, MemoryKeyring, LOCAL_STORE};
 
@@ -328,6 +352,9 @@ mod the_list {
         home: Scratch,
         keyring: Arc<MemoryKeyring>,
         opened: Cell<usize>,
+        questions: Cell<usize>,
+        /// What the person of this computer answers.
+        says: RefCell<Answer>,
     }
 
     impl World {
@@ -335,7 +362,7 @@ mod the_list {
             let place = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests");
             let home = Scratch::new(place.join(format!("list-{name}-{}-{}", std::process::id(), crate::clock::now_ns())));
             crate::private::make_folder(&home).unwrap();
-            let world = World { home, keyring: Arc::new(MemoryKeyring::default()), opened: Cell::new(0) };
+            let world = World { home, keyring: Arc::new(MemoryKeyring::default()), opened: Cell::new(0), questions: Cell::new(0), says: RefCell::new(Answer::Yes) };
             crate::private::make_folder(&world.root()).unwrap();
             let store = Secrets::open(&world.root(), Box::new(world.keyring.clone())).unwrap();
             store.put(LOCAL_STORE, &Scope::Org, "GH_TOKEN", VALUE).unwrap();
@@ -367,8 +394,37 @@ mod the_list {
                 self.opened.set(self.opened.get() + 1);
                 Box::new(self.keyring.clone())
             };
-            ask(&Source { root: &root, has_keyring, keyring: &keyring, rule })
+            let person = |_: &Question| -> Answer {
+                self.questions.set(self.questions.get() + 1);
+                self.says.borrow().clone()
+            };
+            ask(&Source { root: &root, has_keyring, keyring: &keyring, rule, person: &person, caller: &nobody_known() })
         }
+    }
+
+    /// A caller that says nothing about itself: a person, or an agent that no list knows.
+    fn nobody_known() -> crate::agent::Caller {
+        crate::agent::strict_from(&|_| None)
+    }
+
+    #[test]
+    fn a_program_that_says_nothing_of_itself_gets_no_secret_for_a_command_without_a_person() {
+        let world = World::new("unknown");
+        *world.says.borrow_mut() = Answer::Nobody("nobody is there".to_string());
+        let from = [("NPM".to_string(), LOCAL_STORE.to_string(), "GH_TOKEN".to_string())];
+        for wanted in [token(), Wanted { names: Vec::new(), ..token() }] {
+            assert!(world.ask(true, |s| s.for_run_from(&wanted, &from, &[])).is_err());
+        }
+        assert!(world.ask(true, |s| s.for_here(&token())).is_err());
+        assert_eq!((world.questions.get(), world.opened.get()), (3, 0), "one question for a run, and nothing was read before the yes");
+        // the commits that an approval names get theirs, and the watcher reads its own
+        for needs in [Needs::TheApproval, Needs::Nobody] {
+            assert_eq!(world.ask(true, |s| s.for_here(&Wanted { needs, ..token() })).map(|got| got.len()), Ok(1));
+        }
+        assert_eq!(world.questions.get(), 3);
+        *world.says.borrow_mut() = Answer::Yes;
+        assert!(world.ask(true, |s| s.for_run_from(&token(), &from, &[])).is_ok());
+        assert_eq!(world.questions.get(), 4, "one question for all of it");
     }
 
     fn token() -> Wanted {
@@ -399,7 +455,7 @@ mod the_list {
         let home = Scratch::new(place.join(format!("no-ring-{}-{}", std::process::id(), crate::clock::now_ns())));
         let root = home.join("ci");
         crate::private::make_folder(&root).unwrap();
-        let source = Source { root: &root, has_keyring: true, keyring: &|| -> Box<dyn Keyring> { Box::new(NoRing) }, rule: &|_| Ok(Standing::NoNetwork) };
+        let source = Source { root: &root, has_keyring: true, keyring: &|| -> Box<dyn Keyring> { Box::new(NoRing) }, rule: &|_| Ok(Standing::NoNetwork), person: &|_| Answer::Yes, caller: &nobody_known() };
         let given = Wanted { given: Given(values(&[("GH_TOKEN", VALUE), ("OTHER", "not named")])), ..token() };
         // a fresh computer: no store was ever made
         assert_eq!(source.read(&given, HERE), Ok(values(&[("GH_TOKEN", VALUE)])));
@@ -412,11 +468,6 @@ mod the_list {
 
     fn is_named(why: &str) -> bool {
         why.contains("GH_TOKEN") && !why.contains(VALUE) && !why.contains("from the list")
-    }
-
-    /// The check who asks answers for an agent only at a terminal: it has a test of its own.
-    fn an_agent_runs_this() -> bool {
-        crate::agent::strict_caller().is_agent()
     }
 
     #[test]
@@ -433,9 +484,6 @@ mod the_list {
 
     #[test]
     fn without_a_list_the_window_reads_its_own_keyring_and_the_other_build_the_environment_of_the_run() {
-        if an_agent_runs_this() {
-            return;
-        }
         let world = World::new("none");
         let given = || Wanted { given: Given(values(&[("GH_TOKEN", "typed for this run")])), ..token() };
         for wanted in [token(), given()] {
@@ -495,7 +543,7 @@ mod the_list {
         let stranger = |_: &str| Ok(Standing::Stranger);
         for (world, has_keyring) in [(World::new("stranger").with_azworkspace(), true), (World::new("stranger-list").with_azworkspace(), false), (World::new("stranger-alone"), true)] {
             let why = world.ask_by(has_keyring, &stranger, |s| s.for_machine(&token(), "good")).unwrap_err();
-            assert!(is_named(&why) && (an_agent_runs_this() || why.contains("not in the network")), "{why}");
+            assert!(is_named(&why) && why.contains("not in the network"), "{why}");
             assert_eq!(world.opened.get(), 0, "the keyring was opened for a machine outside the network");
             assert!(!world.home.join("asked").exists(), "AzWorkspace was asked for a machine outside the network");
         }
@@ -503,9 +551,6 @@ mod the_list {
 
     #[test]
     fn a_run_reads_for_each_machine_only_the_names_that_its_settings_have() {
-        if an_agent_runs_this() {
-            return;
-        }
         let world = World::new("run-settings");
         let store = Secrets::open(&world.root(), Box::new(world.keyring.clone())).unwrap();
         store.put(LOCAL_STORE, &Scope::Org, "STORED", "stored value").unwrap();
@@ -526,9 +571,6 @@ mod the_list {
 
     #[test]
     fn a_run_over_machines_has_the_secrets_of_each_and_the_reason_of_the_one_without() {
-        if an_agent_runs_this() {
-            return;
-        }
         for has_keyring in [true, false] {
             let world = World::new("run").with_azworkspace();
             let machines = ["bad".to_string(), "good".to_string(), HERE.to_string()];

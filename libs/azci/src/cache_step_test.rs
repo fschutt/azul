@@ -63,7 +63,7 @@ fn codegen() -> StepSpec {
 }
 
 fn run_in(root: &Path, scope: Scope, now_s: u64) -> StepRun {
-    StepRun { root: root.to_path_buf(), scope, repo: "acme/widgets".to_string(), platform: "linux-x86_64-v3".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s }
+    StepRun { root: root.to_path_buf(), scope, repo: "acme/widgets".to_string(), of_ref: "side-1".to_string(), platform: "linux-x86_64-v3".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s }
 }
 
 /// A node: its signer, and the trust that believes the key of the node only.
@@ -322,6 +322,30 @@ fn a_pr_entry_is_not_used_by_a_push_run_and_a_push_entry_is_used_by_a_pr_run_tha
 }
 
 #[test]
+fn a_run_reads_what_the_main_branch_saved_and_nothing_of_another_ref() {
+    let (root, cache) = (checkout("refs-root"), folder("refs-cache"));
+    let (signer, trust) = node();
+    let store = LocalStepStore::open(&cache);
+    let spec = codegen();
+    // the variables of each run say a push to main; the commits say something else
+    let said = run_in(&root, Scope::Push, 1_000);
+    let stranger = said.clone().kept_for(&KeptFor::Pull("refs/pull/7/merge".to_string()));
+    assert_eq!(stranger.scope, Scope::Pr);
+    let (_, saved) = job(&spec, &stranger, &store, &trust, &signer);
+    assert!(saved.unwrap().saved);
+    let others = [KeptFor::Main, KeptFor::Side("refs/heads/feature".to_string()), KeptFor::Pull("refs/pull/8/merge".to_string()), KeptFor::Unsaid];
+    for kept_for in &others {
+        fs::remove_dir_all(root.join("gen")).unwrap();
+        let (miss, _) = job(&spec, &said.clone().kept_for(kept_for), &store, &trust, &signer);
+        // the main branch has saved its own by the second turn, and that one everybody reads
+        assert_eq!((miss.hit, miss.scope), if kept_for.is_main() { (false, Scope::Push) } else { (true, Scope::Push) }, "{kept_for:?}: {}", miss.line);
+    }
+    assert!(store.list().unwrap().len() <= 3);
+    assert!(store.remove("acme/widgets", "codegen", None).unwrap() >= 2, "both scopes, whatever the ref");
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
 fn an_entry_of_a_signer_outside_the_key_list_a_forged_text_and_a_changed_archive_are_refused() {
     let (root, cache) = (checkout("trust-root"), folder("trust-cache"));
     let (signer_a, trust_a) = node();
@@ -436,7 +460,7 @@ fn a_save_is_refused_for_a_credential_file_a_secret_value_a_missing_output_and_a
     let mut long = vec![b'a'; CHUNK - 5];
     long.extend_from_slice(b"s3cr3t-value-123456");
     fs::write(root.join("gen/log.txt"), &long).unwrap();
-    assert!(file_holds(&root.join("gen/log.txt"), &secret.secrets).unwrap());
+    assert!(file_holds(&root, "gen/log.txt", &secret.secrets).unwrap());
     fs::remove_file(root.join("gen/log.txt")).unwrap();
 
     fs::write(root.join("gen/big.bin"), noise(2 << 20, 7)).unwrap();

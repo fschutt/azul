@@ -1,4 +1,5 @@
-//! `--host-key SHA256:...`: the ssh host key that a person read on the other machine. The key with that fingerprint goes into the
+//! `--host-key SHA256:...`: the ssh host key that a person read on the other machine. Without it the first contact shows the fingerprint and
+//! asks ([`first_contact`]). The key with that fingerprint goes into the
 //! `known_hosts` of the store before ssh connects, and from then on ssh takes that key for the machine and no other. AzWorkspace keeps the
 //! keys that a person confirmed in the same file, so a machine that was confirmed in one of the two is confirmed in both.
 
@@ -28,12 +29,64 @@ pub(crate) struct Tools<'a> {
     pub scan: &'a dyn Fn() -> Result<String, String>,
     /// The fingerprint of such a line.
     pub fingerprint_of: &'a dyn Fn(&str) -> Option<String>,
+    /// The lines that the `known_hosts` of the person has for the machine.
+    pub known: &'a dyn Fn() -> String,
 }
 
 /// The type and the key of a line of `known_hosts`, without its hosts.
 fn key_of(line: &str) -> Option<(&str, &str)> {
     let mut words = line.split_whitespace().skip(1);
     Some((words.next()?, words.next()?))
+}
+
+/// Whether a person said that a key is the one of the machine; `None`: nobody is there to ask.
+pub(crate) type Ask<'a> = &'a mut dyn FnMut(&str) -> Option<bool>;
+
+/// The first contact with a machine whose key nobody named beforehand: shows the fingerprint and asks. A machine that is pinned already, or that the
+/// person's own ssh knows by the same key, is no first contact.
+pub(crate) fn first_contact_with(root: &Path, login: &str, port: u16, tools: &Tools, ask: Ask) -> Result<(), String> {
+    if node::pins_for(root, login, port).is_some() {
+        return Ok(());
+    }
+    let answer = (tools.scan)()?;
+    let shown: Vec<(&str, String)> = answer.lines().filter(|line| !line.trim().is_empty() && !line.starts_with('#')).filter_map(|line| Some((line, (tools.fingerprint_of)(line)?))).collect();
+    let known = (tools.known)();
+    let is_known = |line: &str| known.lines().filter(|line| !line.starts_with(['#', '@'])).filter_map(key_of).any(|own| key_of(line) == Some(own));
+    let wanted = match shown.iter().find(|(line, _)| is_known(line)) {
+        Some((_, fingerprint)) => fingerprint,
+        None => {
+            // a machine that the person's ssh knows by another key of the same kind is another machine now
+            let same_kind = |line: &str| known.lines().filter_map(key_of).any(|(kind, _)| key_of(line).is_some_and(|(of, _)| of == kind));
+            let warning = if shown.iter().any(|(line, _)| same_kind(line)) { "\nssh knows this machine by ANOTHER key" } else { "" };
+            let first = ["ssh-ed25519", "ecdsa-", "ssh-rsa"].iter().find_map(|kind| shown.iter().find(|(line, _)| key_of(line).is_some_and(|(of, _)| of.starts_with(kind))));
+            let (line, fingerprint) = first.ok_or_else(|| format!("{login} shows no key that ssh knows"))?;
+            let kind = key_of(line).map_or("", |(kind, _)| kind);
+            let text = format!("first contact with {login}, port {port}\n{kind} {fingerprint}{warning}");
+            match ask(&format!("{text}\nIs this the key of that machine? (there: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) Type yes:")) {
+                Some(true) => fingerprint,
+                Some(false) => return Err("the key was not confirmed. Nothing was sent".to_string()),
+                None => return Err(format!("{text}\nNobody is there to confirm the key, and nothing was sent. Read it on that machine and name it: --host-key SHA256:...")),
+            }
+        }
+    };
+    confirm_with(root, login, port, wanted, &Tools { scan: &|| Ok(answer.clone()), ..*tools })
+}
+
+/// [`first_contact_with`] the programs of ssh and the terminal of the person.
+pub fn first_contact(root: &Path, login: &str, port: u16) -> Result<(), String> {
+    with_ssh(login, port, |tools| first_contact_with(root, login, port, tools, &mut crate::secrets::ask_on_the_terminal))
+}
+
+fn with_ssh<T>(login: &str, port: u16, then: impl FnOnce(&Tools) -> T) -> T {
+    let host = login.rsplit_once('@').map_or(login, |(_, host)| host);
+    then(&Tools { scan: &|| keyscan(host, port), fingerprint_of: &keygen_fingerprint, known: &|| known_to_the_person(host, port) })
+}
+
+/// What the person's own file has for the machine; nothing when there is no such file.
+fn known_to_the_person(host: &str, port: u16) -> String {
+    let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
+    let out = Command::new("ssh-keygen").args(["-F", &name]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default()
 }
 
 /// Pins the key with the fingerprint `wanted` for the host of `login` at `port` in the `known_hosts` of the store at `root`.
@@ -81,8 +134,7 @@ pub(crate) fn confirm_with(root: &Path, login: &str, port: u16, wanted: &str, to
 
 /// [`confirm_with`] the programs of ssh on this computer.
 pub fn confirm(root: &Path, login: &str, port: u16, wanted: &str) -> Result<(), String> {
-    let host = login.rsplit_once('@').map_or(login, |(_, host)| host);
-    confirm_with(root, login, port, wanted, &Tools { scan: &|| keyscan(host, port), fingerprint_of: &keygen_fingerprint })
+    with_ssh(login, port, |tools| confirm_with(root, login, port, wanted, tools))
 }
 
 fn keyscan(host: &str, port: u16) -> Result<String, String> {

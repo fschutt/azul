@@ -93,7 +93,7 @@ fn read_script(script: &str, kind: Shell, root: &Path, depth: usize) -> Effects 
 }
 
 fn script_text(root: &Path, path: &str) -> Option<String> {
-    crate::fsio::read_text_capped(&root.join(path), LARGEST).ok()
+    crate::step_read::text_inside(root, path, LARGEST)
 }
 
 fn one(command: &Command, root: &Path, depth: usize, fx: &mut Effects) {

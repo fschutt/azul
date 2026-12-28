@@ -18,6 +18,7 @@ use crate::{
     github_graphql::{self, connection, nothing, page, Root},
     github_kept::{SetHere, ITEMS},
     github_more::MAY_APPROVE,
+    github_rights::{May, UNSAID},
     github_search,
 };
 
@@ -716,10 +717,14 @@ impl Asks<'_> {
             self.notes.insert(format!("no right for {name} in the run of a pull request"));
             return Err(REFUSED.to_string());
         }
-        match if self.person { None } else { self.local.rights.may_write(scopes) } {
-            Some(false) => return Err(REFUSED.to_string()),
-            None => _ = self.notes.insert(ALLOWED.to_string()),
-            Some(true) => {}
+        match if self.person { May::OfAPerson } else { self.local.rights.may_write(scopes) } {
+            May::No => return Err(REFUSED.to_string()),
+            May::Unsaid => {
+                self.notes.insert(UNSAID.to_string());
+                return Err(REFUSED.to_string());
+            }
+            May::OfAPerson => _ = self.notes.insert(ALLOWED.to_string()),
+            May::Yes => {}
         }
         Ok(())
     }

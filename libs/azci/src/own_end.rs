@@ -100,6 +100,8 @@ pub enum NoBox {
     NoYes(crate::mac_user::Lack),
     /// This azci has a variable with a password in its environment, and a job without a user of its own would read it.
     AzciHolds { variable: String },
+    /// In the last try of the box on this machine a job could do these.
+    LetThrough(Vec<crate::lock_cases::Case>),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
     /// The free megabytes of the disk, and what is needed.
@@ -365,6 +367,10 @@ impl fmt::Display for NoBox {
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),
+            NoBox::LetThrough(cases) => {
+                let cases: Vec<&str> = cases.iter().map(|case| case.words()).collect();
+                write!(f, "no native job runs here: in the last try of the box a job could {}. azci check --machine tries it again", cases.join(", "))
+            }
             NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box", program.display()),
             NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),

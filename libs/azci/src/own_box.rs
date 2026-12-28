@@ -493,6 +493,22 @@ static RUSTUP: [(&str, &str); 2] = [
     ("aarch64", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
 ];
 
+/// How a box has the folders that the jobs of a repository share: the jobs of the default branch leave there what the next ones begin with. All others
+/// read it, and what they write over it goes with their box.
+fn shared_with_the_next(keeps: bool) -> How {
+    if keeps { How::Write } else { How::Over }
+}
+
+/// The folders of cargo and the compile cache, which every box has.
+fn shared_folders(keeps: bool) -> [(Source, String, How); 3] {
+    let how = shared_with_the_next(keeps);
+    [
+        (Source::Cargo(Shared::Registry), format!("{HOME}/.cargo/registry"), how),
+        (Source::Cargo(Shared::Git), format!("{HOME}/.cargo/git"), how),
+        (Source::Cache, CACHE.to_string(), how),
+    ]
+}
+
 /// Fetches it once, and looks at its digest before every box that gets it. It runs in boxes only, and its folders are in the one that azci keeps for
 /// the cargo of the repository: nothing of the person's is written.
 fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
@@ -755,7 +771,19 @@ fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
 
 impl Sealed {
     /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
+    ///
+    /// # Errors
+    ///
+    /// The box cannot be made, or the last try of it on this machine found a way out.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
+        match crate::lock_told::faults(outside.store).as_slice() {
+            [] => Sealed::start_to_try(outside, needs, door, say),
+            faults => Err(NoBox::LetThrough(faults.to_vec())),
+        }
+    }
+
+    /// The same whatever the last try said: for the next try, and for nothing else.
+    pub fn start_to_try(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);
@@ -818,17 +846,15 @@ impl Sealed {
                 }
             }
         }
-        // what the jobs of the default branch leave for the next ones, and the others only read
-        let kept = if outside.keeps { How::Write } else { How::Over };
+        let kept = shared_with_the_next(outside.keeps);
         let mut mounts: Vec<(Source, String, How)> = vec![
             (Source::Checkout(PathBuf::new()), checkout.clone(), How::Write),
             (Source::Temporary, TEMPORARY.to_string(), How::Write),
             (Source::Seen, SEEN.to_string(), How::Write),
             (Source::Own("programs/sudo"), "/usr/bin/sudo".to_string(), How::Read),
             (Source::Own("programs/sudo"), "/usr/local/bin/sudo".to_string(), How::Read),
-            (Source::Cargo(Shared::Registry), format!("{HOME}/.cargo/registry"), kept),
-            (Source::Cargo(Shared::Git), format!("{HOME}/.cargo/git"), kept),
         ];
+        mounts.extend(shared_folders(outside.keeps));
         // a place reads the objects of the clone: by their full path, and never written
         let own_repository = outside.files.join(".git");
         mounts.extend(objects_of(outside.persons.unwrap_or(&own_repository)).into_iter().map(|path| (Source::Objects(path.clone()), path.display().to_string(), How::Read)));
@@ -878,7 +904,6 @@ impl Sealed {
             None => mounts.push((Source::Cargo(Shared::Rustup), format!("{HOME}/.rustup"), kept)),
         }
         mounts.extend(needs.node.clone().map(|folder| (Source::Node(folder), NODE.to_string(), How::Read)));
-        mounts.push((Source::Cache, CACHE.to_string(), kept));
         let limits = outside.limits;
         let sources = Sources { private: &guarded, files: &files, whose, own: &own, seen: &seen, temporary: outside.temporary, cargo: &cargo, cache: &outside.cache };
         let mounts = mounts.iter().map(|(source, to, how)| sources.mount(source, to, *how)).collect::<Result<Vec<Mount>, NoBox>>()?;
