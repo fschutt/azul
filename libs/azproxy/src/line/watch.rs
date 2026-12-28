@@ -52,7 +52,7 @@ impl Watch {
     /// The one of the system.
     pub fn begin(&mut self, registry: &Registry, socket: &impl Watchable, token: usize) -> io::Result<()> {
         let mut kept = kept(socket)?;
-        with(&mut kept, |mut source| registry.register(&mut source, Token(token), Interest::READABLE | Interest::WRITABLE))?;
+        with(&mut kept, |source| registry.register(source, Token(token), Interest::READABLE | Interest::WRITABLE))?;
         self.kept.insert(token, kept);
         Ok(())
     }
@@ -61,7 +61,7 @@ impl Watch {
     pub fn end(&mut self, registry: &Registry, token: usize) {
         if let Some(mut kept) = self.kept.remove(&token) {
             // drop: a socket that the system does not watch any more is what is wanted
-            let _ = with(&mut kept, |mut source| registry.deregister(&mut source));
+            let _ = with(&mut kept, |source| registry.deregister(source));
         }
     }
 
@@ -76,7 +76,7 @@ impl Watch {
             (false, false) => Interest::READABLE | Interest::WRITABLE,
         };
         match self.kept.get_mut(&token) {
-            Some(kept) => with(kept, |mut source| registry.reregister(&mut source, Token(token), wanted)),
+            Some(kept) => with(kept, |source| registry.reregister(source, Token(token), wanted)),
             None => Ok(()),
         }
     }
