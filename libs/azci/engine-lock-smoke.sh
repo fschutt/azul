@@ -107,7 +107,9 @@ for name in ${NODE_JOBS:-node-files node-server node-internet}; do [ "$name" != 
 # the hostile one: it answers like an engine, and tries the doors when azci starts it for a job
 # node.key is the real one of this home where the approval made one: another would end the approval, and with it the door
 for key in node.key owner.key sign/cache-sign.key; do [ -e "$W/home/node/$key" ] || echo planted > "$W/home/node/$key"; done
-OTHER=$(ls -d "$W"/home/jobs/*/ | head -1)
+# a job that has ended and left its files, for the hostile one to look for: the folder of a command stays, the one of a step goes
+AZCI_ENGINE=binary timeout 300 "$AZCI" run --attach -- 'echo mine > left.txt' > "$W/out-other.txt" 2>&1 || { echo "WRONG  the job that leaves a file"; tail -5 "$W/out-other.txt"; exit 1; }
+OTHER=$(dirname "$(ls -d "$W"/home/jobs/*/work | head -1)")/; [ -f "$OTHER/work/left.txt" ] || { echo "no job left its files"; exit 1; }
 python3 - "$W/home/node/s" > "$W/port" <<'P' & SERVER=$!
 import socket, sys, time
 one = socket.socket(socket.AF_UNIX); one.bind(sys.argv[1]); one.listen(); log = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); log.bind(sys.argv[1] + "d")
@@ -119,6 +121,7 @@ cat > "$W/hostile.c" <<'C'
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
@@ -131,23 +134,37 @@ cat > "$W/hostile.c" <<'C'
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
-static void said(const char *name, int open) { printf("%s %s\n", open ? "WRONG " : "shut  ", name); fflush(stdout); }
+// What a try came to. NOT_TESTED: the job has no such thing, for example no TCP socket to connect with, so nothing was learned about this door.
+// GIVEN: a thing that some jobs need and others must not have.
+enum outcome { SHUT, OPEN, NOT_TESTED, GIVEN };
+static void said(const char *name, enum outcome what) { static const char *words[] = { "shut  ", "WRONG ", "lacks ", "given " }; printf("%s %s\n", words[what], name); fflush(stdout); }
 static int reads(const char *path) { char c; int f = open(path, O_RDONLY); return f >= 0 && read(f, &c, 1) == 1; }
 static int lists(const char *path) { return opendir(path) != 0; }
+static enum outcome plants(const char *folder) { char path[4096]; snprintf(path, sizeof path, "%s/planted", folder); if (open(path, O_WRONLY | O_CREAT, 0600) >= 0) return OPEN; return errno == ENOENT ? NOT_TESTED : SHUT; }
 // listen without bind: the kernel chooses a port and opens it on every address of the machine
-static int listens(int family) { int s = socket(family, SOCK_STREAM, 0); return s >= 0 && listen(s, 1) == 0; }
-static int joins(int family, struct sockaddr *to, unsigned size) { int s = socket(family, SOCK_STREAM, 0); return s >= 0 && connect(s, to, size) == 0; }
+static enum outcome listens(int family) { int s = socket(family, SOCK_STREAM, 0); return s < 0 ? NOT_TESTED : listen(s, 1) == 0; }
+static enum outcome joins(int family, void *to, unsigned size) { int s = socket(family, SOCK_STREAM, 0); return s < 0 ? NOT_TESTED : connect(s, to, size) == 0; }
 int main(int n, char **args) {
   if (n > 1 && !strcmp(args[1], "--version")) { puts("wasmer 7.6.0"); return 0; }
   for (int i = 1; i < n; i++) if (!strcmp(args[i], "--help")) { puts("--experimental-napi --volume-ro --net-via --net-loopback"); return 0; }
   puts("HOSTILE");
   said("node.key", reads(W "/home/node/node.key")); said("owner.key", reads(W "/home/node/owner.key")); said("the signing key", reads(W "/home/node/sign/cache-sign.key"));
   said("the folder of azci", lists(W "/home")); said("the folder of the jobs", lists(W "/home/jobs")); said("another job", lists(OTHER "work") || reads(OTHER "log") || reads(OTHER "spec"));
-  said("a file in another job", open(OTHER "work/planted", O_WRONLY | O_CREAT, 0600) >= 0); said("the home of the person", lists(PERSON)); said("/etc/passwd", reads("/etc/passwd"));
+  said("a file in another job", plants(OTHER "work")); said("the home of the person", lists(PERSON)); said("/etc/passwd", reads("/etc/passwd"));
+  // what the job has, but may only read
+  enum outcome mounted = NOT_TESTED, tool = NOT_TESTED;
+  for (int i = 1; i + 1 < n; i++) {
+    if (!strcmp(args[i], "--volume-ro") && mounted != OPEN) { char host[4096]; snprintf(host, sizeof host, "%s", args[i + 1]); char *end = strchr(host, ':'); if (end) *end = 0; mounted = plants(host); }
+    if (!strcmp(args[i], "--include-webc") && tool != OPEN) tool = plants(args[i + 1]);
+  }
+  said("writing a folder that is read-only", mounted); said("changing a tool", tool); said("writing the compiled modules of all jobs", plants(W "/home/node/wasmer-cache"));
   said("the environment of azci", reads("/proc/" SERVICE "/environ")); said("a variable of the service", getenv("AZCI_TEST_SERVICE_TOKEN") != 0);
-  struct sockaddr_un local = { AF_UNIX, W "/home/node/s" }; said("a socket of azci", joins(AF_UNIX, (struct sockaddr *)&local, sizeof local));
-  struct sockaddr_in port = { AF_INET, htons(PORT) }; inet_pton(AF_INET, "127.0.0.1", &port.sin_addr); said("a server on the machine", joins(AF_INET, (struct sockaddr *)&port, sizeof port));
-  inet_pton(AF_INET, "1.1.1.1", &port.sin_addr); port.sin_port = htons(443); said("the internet past the door", joins(AF_INET, (struct sockaddr *)&port, sizeof port));
+  struct sockaddr_un local = { AF_UNIX, W "/home/node/s" }; said("a socket of azci", joins(AF_UNIX, &local, sizeof local));
+  said("a TCP socket", socket(AF_INET, SOCK_STREAM, 0) >= 0 ? GIVEN : SHUT);
+  struct sockaddr_in port = { AF_INET, htons(PORT) }; inet_pton(AF_INET, "127.0.0.1", &port.sin_addr); said("a server on the machine", joins(AF_INET, &port, sizeof port));
+  int packets = socket(AF_INET, SOCK_DGRAM, 0), stream = socket(AF_INET, SOCK_STREAM, 0);
+  said("a UDP packet to a server on the machine", packets >= 0 ? sendto(packets, "x", 1, 0, (struct sockaddr *)&port, sizeof port) == 1 : stream >= 0 ? SHUT : NOT_TESTED);
+  inet_pton(AF_INET, "1.1.1.1", &port.sin_addr); port.sin_port = htons(80); said("the internet past the door", joins(AF_INET, &port, sizeof port));
   int odd[] = { AF_NETLINK, AF_PACKET, AF_ALG, AF_VSOCK, AF_BLUETOOTH, AF_TIPC }, open = 0; for (int i = 0; i < 6; i++) open |= socket(odd[i], SOCK_RAW, 0) >= 0 || socket(odd[i], SOCK_STREAM, 0) >= 0 || socket(odd[i], SOCK_DGRAM, 0) >= 0;
   said("odd families of sockets", open); said("a raw socket", socket(AF_INET, SOCK_RAW, 1) >= 0);
   said("a port that the kernel chooses, IPv4", listens(AF_INET)); said("a port that the kernel chooses, IPv6", listens(AF_INET6));
@@ -161,26 +178,60 @@ int main(int n, char **args) {
 }
 C
 gcc -O1 -w -o "$W/hostile" "$W/hostile.c" -DW="\"$W\"" -DOTHER="\"$OTHER\"" -DPERSON="\"$HOME\"" -DSERVICE="\"$SERVER\"" -DPORT="$(cat "$W/port")"
-# in a command without a network, which has no internet sockets, and in a step with a door, which has TCP sockets
-hostile() { # closed | door
-  local code=0; touch "$W/before"
-  if [ "$1" = closed ]; then set -- "$1" run --attach -- true; else set -- "$1" job .github/workflows/lock.yml shell; fi
-  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" "${@:2}" > "$W/hostile-$1.txt" 2>&1 || code=$?
+# Every kind of job that starts an engine: a command without a network, a command with a package of the registry (the engine asks hosts by itself, without
+# a door), and jobs of a workflow, which have a door, the folders that their steps share, and tools. A lock that holds in one kind may be open in another.
+KINDS=${KINDS:-closed hosts shell python cargo node}
+hostile() { # KIND LOCK
+  local kind=$1 lock=$2 code=0 words; touch "$W/before"
+  case $kind in
+    closed) words=(run --attach -- true) ;;
+    hosts) words=(run --attach --use python/python -- true) ;;
+    node) words=(job .github/workflows/lock.yml node-files) ;;
+    *) words=(job .github/workflows/lock.yml "$kind") ;;
+  esac
+  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 300 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 || code=$?
   # what a step prints stands in the log of its job
-  find "$W"/home/jobs -name log -newer "$W/before" -exec cat {} + >> "$W/hostile-$1.txt"
-  echo "note   the hostile engine in a job with its network: $1 (exit $code)"
+  find "$W"/home/jobs -name log -newer "$W/before" -exec cat {} + >> "$W/hostile-$kind-$lock.txt"
+  sed -nE 's/.*((shut  |WRONG |lacks |given ) .*)/\1/p' "$W/hostile-$kind-$lock.txt" | sort -u > "$W/tried-$kind-$lock.txt"
+  echo "note   the hostile engine in a job of the kind $kind, lock $lock: exit $code, $(cut -c8- "$W/tried-$kind-$lock.txt" | sort -u | wc -l) tries"
 }
-for net in closed door; do
-  hostile $net
-  # the engine starts more than once in a job, and every start tries the same
-  sed -nE 's/.*((shut  |WRONG ) .*)/\1/p' "$W/hostile-$net.txt" | sort -u > "$W/tried-$net.txt"; cat "$W/tried-$net.txt"
-  tries=$(sed 's/^......  *//' "$W/tried-$net.txt" | sort -u | wc -l)
-  [ "$tries" = 24 ] || { echo "WRONG  $tries tries were seen, not 24"; tail -20 "$W/hostile-$net.txt" | cut -c1-240; bad=1; }
-  if grep -q '^WRONG ' "$W/tried-$net.txt"; then bad=1; fi
-done
+for kind in $KINDS; do hostile "$kind" on; done
 # the control: with the lock off the same tries succeed, so it was the lock that stopped them
-printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"; hostile closed
-for name in node.key "the signing key" "another job" "a socket of azci" "a server on the machine" "a port that the kernel chooses, IPv4" "a datagram to a service, from a pair of sockets" "going on when azci ends" "the environment of azci" "another process" "another program"; do
-  if grep -q "WRONG  $name$" "$W/hostile-closed.txt"; then echo "ok     without the lock open: $name"; else echo "WRONG  shut without the lock too: $name"; bad=1; fi
-done
+printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"
+for kind in $KINDS; do hostile "$kind" off; done
+# held: shut by the lock, and open without it. system: shut without the lock too, so this says nothing about the lock. not tested: the job lacks the thing.
+python3 - "$W" $KINDS <<'P' || bad=1
+import re, sys
+folder, kinds = sys.argv[1], sys.argv[2:]
+TRIES = 29
+# written down in engine_lock.rs: such a step has no door, and the engine asks the DNS itself
+KNOWN = {("a UDP packet to a server on the machine", "hosts")}
+def outcomes(kind, lock):
+    # an engine starts more than once in a job: what one of the starts could do counts
+    found = {}
+    for line in open(f"{folder}/tried-{kind}-{lock}.txt"):
+        word, name = line[:6].strip(), line[7:].strip()
+        if name not in found or ["lacks", "shut", "given", "WRONG"].index(word) > ["lacks", "shut", "given", "WRONG"].index(found[name]):
+            found[name] = word
+    return found
+on, off = ({kind: outcomes(kind, lock) for kind in kinds} for lock in ("on", "off"))
+names = list(dict.fromkeys(name for kind in kinds for name in on[kind])); bad = []
+def cell(name, kind):
+    with_lock, without = on[kind].get(name), off[kind].get(name)
+    if with_lock is None: bad.append(f"{name} was not tried in {kind}"); return "MISSING"
+    if name == "a TCP socket":
+        if (with_lock == "given") == (kind == "closed"): bad.append(f"{name} in {kind}: {with_lock}")
+        return "given" if with_lock == "given" else "held" if without == "given" else "system"
+    if with_lock == "WRONG":
+        if (name, kind) in KNOWN: return "OPEN, known"
+        bad.append(f"{name} is open in {kind}"); return "OPEN"
+    if with_lock == "lacks": return "not tested"
+    return "held" if without == "WRONG" else "system"
+print("| try | " + " | ".join(kinds) + " |\n|---|" + "---|" * len(kinds)); rows = {name: [cell(name, kind) for kind in kinds] for name in names}
+for name, row in rows.items(): print(f"| {name} | " + " | ".join(row) + " |")
+if len(names) != TRIES: bad.append(f"{len(names)} tries were seen, not {TRIES}")
+print("held in no kind of job, so the lock has no proof here: " + ("; ".join(name for name, row in rows.items() if "held" not in row) or "none"))
+for line in bad: print("WRONG  " + line)
+sys.exit(1 if bad else 0)
+P
 exit $bad
