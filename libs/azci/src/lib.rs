@@ -16,6 +16,7 @@ mod action_files;
 mod action_js;
 mod action_live;
 mod action_meta;
+mod action_tags;
 mod advise;
 pub mod approval;
 mod as_data;
