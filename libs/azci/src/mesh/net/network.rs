@@ -317,12 +317,13 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let json_out = take_flag(&mut args, "--json");
     let mode = firewall::take_mode(&mut args)?;
     let machine = take_value(&mut args, "--name")?;
-    if !take_flag(&mut args, custody::OWNER_KEY_HERE) {
-        custody::owner_key_belongs_here(&|name| std::env::var(name).ok())?;
-    }
+    let here = take_flag(&mut args, custody::OWNER_KEY_HERE);
     let usage = "usage: azci network create NAME [--name MACHINE] [--owner-key-here] [--json] [--firewall ask|yes|no]";
     let [asked] = args.as_slice() else { return Err(format!("{usage}; NAME is the name of the new network, for example home or office")) };
     let network = names::check(asked)?;
+    if !here {
+        custody::owner_key_belongs_here(&|name| std::env::var(name).ok())?;
+    }
     let home = Home::open()?;
     let have = create(&home, &network, &machine.unwrap_or_else(client::hostname))?;
     let installed = listener::install_here(store, mode);

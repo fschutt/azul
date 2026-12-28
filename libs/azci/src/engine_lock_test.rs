@@ -231,6 +231,8 @@ mod inside {
         let began = Instant::now();
         let filter = azlin_syscalls::compiled(azlin_syscalls::Machine::here().unwrap(), azlin_syscalls::Who::CiEngine(azlin_syscalls::Sockets { local: azlin_syscalls::Local::Open, datagrams: azlin_syscalls::Datagrams::Closed }), azlin_syscalls::Told::ToTheWatch);
         println!("a start: {without:?} without the lock, {with:?} with it (median of 40), {:?} of it for the {} steps of the filter", began.elapsed(), filter.len());
-        assert!(with < without + Duration::from_millis(50), "{without:?} {with:?}");
+        // a build without optimisation on a busy machine takes several times as long as a release
+        let most = Duration::from_millis(if cfg!(debug_assertions) { 250 } else { 25 });
+        assert!(with < without + most, "{without:?} {with:?}");
     }
 }
