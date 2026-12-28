@@ -299,6 +299,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::ChangeServerSheet(_)
         | Act::ChangeServer
         | Act::RemoveDomain(_)
+        | Act::MailMove(_)
         | Act::PickPersonDomain(_)
         | Act::PickWhose(_)
         | Act::AddMyself
@@ -326,9 +327,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Resume
         | Act::StartAgain
         | Act::GoTo(_)
-        | Act::Choose(_)
         | Act::QuickAddress
-        | Act::PickAnswer(_)
         | Act::Pick(_)
         | Act::NoDomain
         | Act::BackToList
@@ -340,7 +339,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::WaitYes
         | Act::WaitNo
         | Act::InstallNow
-        | Act::SkipStorage
         | Act::LookInstall(_)
         | Act::ApplyStep(..)
         | Act::KeepStep(..) => Wants::Nothing,

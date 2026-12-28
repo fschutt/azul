@@ -97,12 +97,12 @@ pub fn lines_now(all: Vec<Expected>, moved: MailMove, holder: &Holder) -> Vec<Ex
 ///
 /// # Errors
 ///
-/// `azworkspace-move-lines-by-hand`.
+/// `azworkspace-mailmove-lines-by-hand`.
 pub fn template_groups(domain: &Domain) -> Outcome<Option<&'static str>> {
     match (domain.mail_move, &domain.holder) {
         (MailMove::Moved, _) => Ok(None),
         (MailMove::Ahead, Holder::Nobody | Holder::Us) => Ok(Some("server,dkim")),
-        (MailMove::Ahead, Holder::Unknown | Holder::Other(_) | Holder::OtherAtOurName(_)) => Err(Words::new("azworkspace-move-lines-by-hand")),
+        (MailMove::Ahead, Holder::Unknown | Holder::Other(_) | Holder::OtherAtOurName(_)) => Err(Words::new("azworkspace-mailmove-lines-by-hand")),
     }
 }
 
@@ -205,10 +205,10 @@ impl Wait {
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
-            Wait::Server => "azworkspace-move-wait-server",
-            Wait::Lines => "azworkspace-move-wait-lines",
-            Wait::Mailbox => "azworkspace-move-wait-mailbox",
-            Wait::Look => "azworkspace-move-wait-look",
+            Wait::Server => "azworkspace-mailmove-wait-server",
+            Wait::Lines => "azworkspace-mailmove-wait-lines",
+            Wait::Mailbox => "azworkspace-mailmove-wait-mailbox",
+            Wait::Look => "azworkspace-mailmove-wait-look",
         }
     }
 }

@@ -551,9 +551,6 @@ impl Person {
 /// The pages of the first setup, in order. The numbers are the ones the user sees ("step 4 of 13").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Page {
-    Welcome,
-    Goal,
-    Storage,
     WebAddress,
     Server,
     Key,
@@ -561,17 +558,15 @@ pub enum Page {
     HostCheck,
     Install,
     DnsLines,
-    Waiting,
     FirstAddress,
+    /// New mail comes here from now on: last, by a press of its own.
+    MoveMail,
     Done,
 }
 
 impl Page {
     /// Every page, in order.
-    pub const ALL: [Page; 13] = [
-        Page::Welcome,
-        Page::Goal,
-        Page::Storage,
+    pub const ALL: [Page; 10] = [
         Page::WebAddress,
         Page::Server,
         Page::Key,
@@ -579,8 +574,8 @@ impl Page {
         Page::HostCheck,
         Page::Install,
         Page::DnsLines,
-        Page::Waiting,
         Page::FirstAddress,
+        Page::MoveMail,
         Page::Done,
     ];
 
@@ -590,7 +585,7 @@ impl Page {
         Page::ALL.iter().position(|&p| p == self).map_or(1, |i| i + 1)
     }
 
-    /// The page with the number `n` (1 to 13); out of range gives the nearest page.
+    /// The page with the number `n` (from 1); out of range gives the nearest page.
     #[must_use]
     pub fn from_number(n: usize) -> Page {
         Page::ALL[n.clamp(1, Page::ALL.len()) - 1]
@@ -600,48 +595,30 @@ impl Page {
     #[must_use]
     pub const fn chapter(self) -> Chapter {
         match self {
-            Page::Welcome | Page::Goal => Chapter::Start,
-            Page::Storage => Chapter::Storage,
             Page::WebAddress => Chapter::Address,
             Page::Server | Page::Key | Page::Fingerprint | Page::HostCheck => Chapter::Server,
             Page::Install => Chapter::SetUp,
-            Page::DnsLines | Page::Waiting => Chapter::Connect,
-            Page::FirstAddress | Page::Done => Chapter::FirstMail,
+            Page::DnsLines => Chapter::Connect,
+            Page::FirstAddress => Chapter::FirstMail,
+            Page::MoveMail | Page::Done => Chapter::Move,
         }
-    }
-
-    /// The pages that ask one quick question (never stored as a score).
-    #[must_use]
-    pub const fn has_quick_check(self) -> bool {
-        matches!(self, Page::Storage | Page::WebAddress | Page::Key)
     }
 }
 
 /// The chapters of the left rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Chapter {
-    Start,
-    Storage,
     Address,
     Server,
     SetUp,
     Connect,
     FirstMail,
+    Move,
 }
 
 impl Chapter {
     /// Every chapter, in order.
-    pub const ALL: [Chapter; 7] =
-        [Chapter::Start, Chapter::Storage, Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail];
-}
-
-/// What the first setup is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Goal {
-    /// Mail on the company's own address.
-    Mail,
-    /// Look at what the workspace has, nothing new.
-    Look,
+    pub const ALL: [Chapter; 6] = [Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail, Chapter::Move];
 }
 
 /// The answer to the storage question. Both fields may stay empty; there is no size and no medium.
@@ -689,16 +666,15 @@ pub struct Onboarding {
     pub page: Page,
     /// The furthest page reached (the rail lets the user go back to every page up to it).
     pub furthest: Page,
-    pub goal: Option<Goal>,
     pub storage: StorageAnswer,
-    /// The web address typed on page 4.
+    /// The web address typed on the first page.
     pub domain: String,
-    /// The server of pages 5 to 9.
+    /// The server of the setup.
     pub server: Option<Id>,
-    /// What was typed on pages 5 and 6 while there is no server yet.
+    /// What was typed about the server while there is no server yet.
     #[serde(default, skip_serializing_if = "TypedServer::is_empty")]
     pub typed: TypedServer,
-    /// The first address of page 12 (the part before the `@`).
+    /// The first address (the part before the `@`).
     pub first_address: String,
     /// The user stopped for now.
     pub stopped: bool,
@@ -708,9 +684,8 @@ pub struct Onboarding {
 impl Default for Onboarding {
     fn default() -> Onboarding {
         Onboarding {
-            page: Page::Welcome,
-            furthest: Page::Welcome,
-            goal: None,
+            page: Page::WebAddress,
+            furthest: Page::WebAddress,
             storage: StorageAnswer::default(),
             domain: String::new(),
             server: None,
@@ -757,7 +732,7 @@ impl Onboarding {
     /// finished.
     #[must_use]
     pub fn resume_page(&self) -> Option<Page> {
-        (!self.finished && (self.page > Page::Welcome || self.furthest > Page::Welcome)).then_some(self.page)
+        (!self.finished && (self.furthest > Page::WebAddress || !self.domain.is_empty())).then_some(self.page)
     }
 
     /// "Start again": the answers go; servers and domains made so far stay.

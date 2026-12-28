@@ -36,7 +36,7 @@
    },
    {
     "op": "azworkspace_scene",
-    "name": "onboarding-5"
+    "name": "onboarding-2"
    },
    {
     "op": "wait_frame"
