@@ -24,6 +24,15 @@ fn a_setting_names_some_limits_and_a_machine_gives_no_more_than_it_has() {
 }
 
 #[test]
+fn a_job_that_gets_less_than_it_asks_for_is_told_so_at_its_start() {
+    let line = Limits::small().with("cpus=6 memory=7168 disk=14336 minutes=240").unwrap();
+    let on = |cpus, memory| less_text(line, line.at_least(Limits::small()).within(Limits::most(cpus, memory)));
+    assert_eq!(on(8, 16_000), None);
+    assert_eq!(on(4, 16_000).unwrap(), "this machine is smaller than azci.json asks for: the job gets cpus 3 instead of 6");
+    assert_eq!(on(2, 4_000).unwrap(), "this machine is smaller than azci.json asks for: the job gets cpus 1 instead of 6, memory 2000 instead of 7168 MB");
+}
+
+#[test]
 fn the_slice_has_half_of_the_memory_and_gives_way() {
     let text = slice_text(16_000, 8);
     for line in ["MemoryMax=8000M", "MemorySwapMax=0", "CPUQuota=600%", "CPUWeight=20", "IOWeight=20"] {
