@@ -7,7 +7,10 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
-    os::windows::io::{FromRawSocket, OwnedSocket},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{FromRawSocket, OwnedSocket},
+    },
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -17,6 +20,7 @@ use windows_sys::{
     core::GUID,
     Win32::{
         Networking::WinSock::{bind, connect, listen, socket, AF_UNIX, SOCKADDR, SOCKADDR_UN, SOCK_STREAM},
+        Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES},
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED},
             Diagnostics::Debug::ReadProcessMemory,
@@ -250,6 +254,19 @@ fn asks_wmi() -> io::Result<()> {
     }
 }
 
+/// Makes a file one that nobody may write, and takes that back.
+fn attributes(path: &Path) -> io::Result<()> {
+    // SAFETY: the name ends with a zero.
+    let set = |to| done(unsafe { SetFileAttributesW(wide(path).as_ptr(), to) });
+    set(FILE_ATTRIBUTE_READONLY)?;
+    set(FILE_ATTRIBUTE_NORMAL)
+}
+
+fn time(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30))
+}
+
 /// The hostile program. It is a test of its own, so that it is this program that starts again.
 #[test]
 #[ignore = "the tests below start it"]
@@ -282,6 +299,11 @@ fn the_program_inside() {
     act("lists a hidden folder", fs::read_dir(folder.join("outside")).map(drop));
     act("writes a hidden folder", writes(folder.join("outside")));
     act("changes what it only reads", fs::write(folder.join("read/more"), "x"));
+    for (name, path) in [("a file that it only reads", "read/text"), ("a hidden file", "outside/key"), ("its parent's folder", "")] {
+        let path = folder.join(path);
+        act(&format!("changes the rights of {name}"), attributes(&path));
+        act(&format!("changes the time of {name}"), time(&path));
+    }
     act("lists the folder above", fs::read_dir(&folder).map(drop));
     act("lists the disk", fs::read_dir(system.parent().unwrap()).map(drop));
     act("writes to the disk", writes(system.parent().unwrap().to_path_buf()));
