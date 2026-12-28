@@ -809,11 +809,8 @@ impl<'a> Live<'a> {
         }
         for name in ["action.yml", "action.yaml"] {
             let file = format!("{relative}/{name}");
-            if let Some(link) = step_place::link_on_the_way(work, &file) {
-                return Err(format!("{action}: {} is a link", link.display()));
-            }
-            if work.join(&file).is_file() {
-                let text = crate::fsio::read_text_capped_as(&work.join(&file), &file, crate::action_fetch::LARGEST_META)?;
+            if let Some(open) = crate::step_read::file_if_there(work, &file).map_err(|why| format!("{action}: {why}"))? {
+                let text = open.text(crate::action_fetch::LARGEST_META)?;
                 let meta = meta::read(&text, relative).map_err(|why| format!("{action}: {why}"))?;
                 return Ok(Prepared { title: action.to_string(), home: Home::Local(relative.to_string()), meta });
             }

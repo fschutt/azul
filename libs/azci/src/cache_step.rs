@@ -42,6 +42,7 @@ use crate::{
     git::Repository,
     job_run::glob_match,
     standing::KeptFor,
+    step_read::{self, Stands},
 };
 
 /// The first line of the text a key is made of.
@@ -996,13 +997,12 @@ fn write_archive(root: &Path, files: &[FileInfo], to: &Path) -> Result<(), Strin
     let mut packer = zstd::bulk::Compressor::new(ZSTD_LEVEL).map_err(|e| format!("zstd: {e}"))?;
     let mut buffer = vec![0u8; CHUNK];
     for f in files {
-        let full = root.join(&f.path);
         out.write_all(&[1]).map_err(fail)?;
         put_u32(&mut out, u32::try_from(f.path.len()).map_err(|_| "a path is too long".to_string())?).map_err(fail)?;
         out.write_all(f.path.as_bytes()).map_err(fail)?;
         put_u32(&mut out, f.mode).map_err(fail)?;
         put_u64(&mut out, f.size).map_err(fail)?;
-        let mut file = fs::File::open(&full).map_err(|e| io_err(&full, e))?;
+        let mut file = step_read::file(root, &f.path)?.bytes();
         let mut left = f.size;
         while left > 0 {
             let want = usize::try_from(left.min(CHUNK as u64)).unwrap_or(CHUNK);
@@ -1707,36 +1707,22 @@ fn refused(record: &Record, why: &str) -> SaveReport {
 
 /// The files under the output paths, with their hashes. Errors name the file.
 fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, String> {
-    // a step can leave a link in the place of a folder that names any place of this machine
-    if let Some(link) = outputs.iter().find_map(|path| crate::step_place::link_on_the_way(root, path)) {
-        return Err(format!("{} is a link: an output holds files", link.display()));
-    }
     let mut found: BTreeMap<String, FileInfo> = BTreeMap::new();
     let mut stack: Vec<String> = outputs.to_vec();
     while let Some(path) = stack.pop() {
-        let full = root.join(&path);
-        let meta = fs::symlink_metadata(&full).map_err(|_| format!("the output {path} is missing after the job"))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("{path} is a link: an output holds files"));
-        }
-        if meta.is_dir() {
-            for item in fs::read_dir(&full).map_err(|e| io_err(&full, e))? {
-                let name = item.map_err(|e| io_err(&full, e))?.file_name().to_string_lossy().into_owned();
-                stack.push(format!("{path}/{name}"));
+        match step_read::below(root, &path)? {
+            Stands::Nothing => return Err(format!("the output {path} is missing after the job")),
+            Stands::Link(_) => return Err(format!("{path} is a link: an output holds files")),
+            Stands::Other(shown) => return Err(step_read::no_file(&shown)),
+            Stands::Folder(folder) => stack.extend(folder.names()?.iter().map(|name| format!("{path}/{}", name.to_string_lossy()))),
+            Stands::File(open) => {
+                if path.chars().any(char::is_control) {
+                    return Err(format!("{path:?} has a control character in its name"));
+                }
+                let (size, mode) = (open.size, open.mode);
+                let hash = cache::id_of_reader(HashRole::Content, open.bytes()).map_err(|e| format!("{path}: {e}"))?;
+                found.insert(path.clone(), FileInfo { path, hash, size, mode });
             }
-        } else {
-            if path.chars().any(char::is_control) {
-                return Err(format!("{path:?} has a control character in its name"));
-            }
-            #[cfg(unix)]
-            let mode = {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o777
-            };
-            #[cfg(not(unix))]
-            let mode = 0o644;
-            let hash = cache::file_id(HashRole::Content, &full).map_err(|e| io_err(&full, e))?;
-            found.insert(path.clone(), FileInfo { path, hash, size: meta.len(), mode });
         }
         if found.len() > MOST_FILES {
             return Err(format!("the outputs hold more than {MOST_FILES} files"));
@@ -1746,13 +1732,13 @@ fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, Str
 }
 
 /// Whether a file holds one of the values.
-fn file_holds(path: &Path, values: &[String]) -> Result<bool, String> {
+fn file_holds(root: &Path, path: &str, values: &[String]) -> Result<bool, String> {
     let needles: Vec<&[u8]> = values.iter().map(String::as_bytes).filter(|n| !n.is_empty()).collect();
     let Some(longest) = needles.iter().map(|n| n.len()).max() else { return Ok(false) };
-    let mut file = fs::File::open(path).map_err(|e| io_err(path, e))?;
+    let mut file = step_read::file(root, path)?.bytes();
     let (mut carry, mut chunk) = (Vec::<u8>::new(), vec![0u8; CHUNK]);
     loop {
-        let n = file.read(&mut chunk).map_err(|e| io_err(path, e))?;
+        let n = file.read(&mut chunk).map_err(|e| format!("{path}: {e}"))?;
         if n == 0 {
             return Ok(false);
         }
@@ -1814,7 +1800,7 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
         return Ok(refused(record, &format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
     }
     for f in &files {
-        if file_holds(&run.root.join(&f.path), &run.secrets)? {
+        if file_holds(&run.root, &f.path, &run.secrets)? {
             return Ok(refused(record, &format!("{} holds the value of a secret variable", f.path)));
         }
     }
