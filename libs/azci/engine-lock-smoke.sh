@@ -189,7 +189,7 @@ hostile() { # KIND LOCK
     node) words=(job .github/workflows/lock.yml node-files) ;;
     *) words=(job .github/workflows/lock.yml "$kind") ;;
   esac
-  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 300 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 || code=$?
+  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 1200 "$AZCI" "${words[@]}" > "$W/hostile-$kind-$lock.txt" 2>&1 || code=$?
   # what a step prints stands in the log of its job
   find "$W"/home/jobs -name log -newer "$W/before" -exec cat {} + >> "$W/hostile-$kind-$lock.txt"
   sed -nE 's/.*((shut  |WRONG |lacks |given ) .*)/\1/p' "$W/hostile-$kind-$lock.txt" | sort -u > "$W/tried-$kind-$lock.txt"

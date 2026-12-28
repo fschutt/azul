@@ -27,7 +27,7 @@ fn a_job_sees_the_shared_modules_and_what_it_writes_stays_with_it() {
     let seen = own.join("cache/compiled/cranelift-x").join(KEY);
     assert_eq!(fs::read(&seen).unwrap(), b"shared");
     assert!(fs::symlink_metadata(&seen).unwrap().is_symlink());
-    // the engine replaces a module as it does it, and makes another one
+    // what an engine does when it compiles: it puts a file of its own in the place of the link, and adds another module
     fs::remove_file(&seen).unwrap();
     fs::write(&seen, "own").unwrap();
     module(&own.join("cache"), OTHER, "own");

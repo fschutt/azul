@@ -306,7 +306,7 @@ impl Start {
         })
     }
 
-    /// Starts it, reads what it prints and waits for its end. Both streams have to be asked for, or go nowhere.
+    /// Starts it, reads both streams at the same time and waits for its end. Example: `wasmer --version` prints `wasmer 7.6.0`.
     pub fn output(mut self) -> io::Result<Output> {
         self.command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let Running { child, .. } = &mut self.spawn()?;

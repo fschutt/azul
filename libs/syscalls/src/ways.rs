@@ -66,7 +66,8 @@ fn done(result: libc::c_int) -> io::Result<()> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// Answers the calls of the process `child`, which was started with this listener and which nobody has waited for yet. `heard` gets what was refused.
+/// Answers the calls of the process `child`, which was started with this listener. Call it before `wait`: until then the number `child` belongs to this
+/// process alone. `heard` gets what was refused, for example `Refused::Address` for a connection to 127.0.0.1:5432.
 ///
 /// # Errors
 ///
