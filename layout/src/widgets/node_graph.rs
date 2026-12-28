@@ -1629,9 +1629,11 @@ fn render_node(
             x: PixelValue::const_px(200),
             y: PixelValue::const_px(100),
         })];
+    // The close button (22 px with its border) starts at the left padding edge of the node, 11 px
+    // from its left side. 218 px further, it covers 229 to 251: the right end of the 250 px wide node.
     const STYLE_TRANSFORM_14683950870521466298_ITEMS: &[StyleTransform] =
         &[StyleTransform::Translate(StyleTransformTranslate2D {
-            x: PixelValue::const_px(240),
+            x: PixelValue::const_px(218),
             y: PixelValue::const_px(-10),
         })];
     const STYLE_FONT_FAMILY_8122988506401935406_ITEMS: &[StyleFontFamily] =
@@ -9225,6 +9227,7 @@ mod audit_a3_solver_tests {
                 T::PaddingLeft,
                 T::PaddingRight,
                 T::Transform,
+                T::BoxSizing,
                 T::Width,
             ],
             "the properties of a node's box, in the order of the cascade"
