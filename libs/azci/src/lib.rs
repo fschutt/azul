@@ -165,6 +165,8 @@ mod native_linux;
 mod native_policy;
 mod native_setup;
 pub mod node;
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+mod node_bring;
 mod ssh_kex;
 pub mod environment;
 mod args;
@@ -458,6 +460,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "__cache" => cache_cmd::serve_stdio(rest)?,
         "__facts" => say(plan::facts_text().trim_end()),
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
+        #[cfg(feature = "mesh")]
+        node_bring::COMMAND => return machine_update::take_new(&store, rest),
         "__running" => say(&update::running_here(&store).to_string()),
         // what `run --node` calls on the node: on stdin the job's secrets, then its files
         // as a tar stream

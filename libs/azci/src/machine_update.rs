@@ -2,7 +2,7 @@
 //! back by itself when something is worse.
 //!
 //! The program that runs this is the OLD one: it is in memory and goes on when its file is replaced, so a new program that does not start decides nothing.
-//! Only a program that was checked against a signed text gets here: `release::stage` put it beside the old one as `azci.new`.
+//! Only a program that was checked against a signed text gets here: `release::stage` put it beside the old one as `azci.next`.
 //!
 //! When the machine goes down in the middle, a small service (`azci-update`) starts the KEPT program at the next boot, and it takes the update up
 //! (`azci update --continue`). A machine without a service manager does that at the next `azci update`.
@@ -23,7 +23,7 @@ use azlin_update_flow::{
     lock::{self, NoTurn, Turn},
 };
 
-use crate::{clock::now_ms, job::Store};
+use crate::{clock::now_ms, job::Store, mesh::net::release, node_bring};
 
 /// The service that takes an update up after the machine went down.
 pub const UNIT_NAME: &str = "azci-update";
@@ -59,7 +59,7 @@ impl Files {
         };
         Files {
             program: program.to_path_buf(),
-            new: beside(".new"),
+            new: beside(".next"),
             prev: beside(".prev"),
             serial: program.with_file_name(".azci.serial"),
             new_serial: program.with_file_name(".azci.serial.new"),
@@ -67,10 +67,10 @@ impl Files {
         }
     }
 
-    /// The files of the program that runs, also when it is the kept one.
+    /// The files of the program that runs, also when it is the kept one or one that was sent to a node.
     pub fn of_this_process() -> Result<Files, String> {
         let own = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("the file of this program is not known: {e}"))?;
-        let program = own.to_str().and_then(|path| path.strip_suffix(".prev")).map_or_else(|| own.clone(), PathBuf::from);
+        let program = own.to_str().and_then(|path| path.strip_suffix(".prev").or_else(|| path.strip_suffix(".new"))).map_or_else(|| own.clone(), PathBuf::from);
         Ok(Files::of(&program))
     }
 }
@@ -621,6 +621,83 @@ pub fn stay_without_a_terminal() {
     }
 }
 
+/// `azci __take-new RUN SHA384` on a node: puts the program in that was sent as `azci.new`. The answer is also kept in a file, for the one who sent it and
+/// lost the connection.
+pub fn take_new(store: &Store, args: &[String]) -> Result<u8, String> {
+    let (run, sha384) = match args {
+        [can] if can == node_bring::CAN => return Ok(0),
+        [run, sha384] if is_run(run) && sha384.len() == 96 && sha384.bytes().all(|b| b.is_ascii_hexdigit()) => (run, sha384),
+        _ => return Err(format!("usage: azci {} RUN SHA384", node_bring::COMMAND)),
+    };
+    stay_without_a_terminal();
+    let files = Files::of_this_process()?;
+    let turn = match turn(&files) {
+        Ok(turn) => turn,
+        // the file belongs to the update that runs
+        Err(why) => {
+            crate::say_json(&not_begun(run, &why.to_string()));
+            return Ok(1);
+        }
+    };
+    let keep = |answer: &serde_json::Value| crate::fsio::write_private(&files.state.join(node_bring::ANSWER), format!("{answer}\n"));
+    keep(&serde_json::json!({"v": 1, "run": run, "end": node_bring::RUNNING}))?;
+    let (answer, code) = match put_sent(&turn, &files, sha384, &mut ThisMachine::new(store)) {
+        Ok(report) => (named_run(run, answer(&report, "", &files.program)), u8::from(!matches!(report.end, End::Done { .. }))),
+        Err(why) => (not_begun(run, &why), 1),
+    };
+    let kept = keep(&answer);
+    crate::say_json(&answer);
+    // the one who asked has the answer; only a lost connection would need the file
+    if let Err(why) = kept {
+        eprintln!("AzCI: the answer was not kept: {why}");
+    }
+    Ok(code)
+}
+
+/// The word of a run is made by the azci that sends: letters, digits and `-`.
+fn is_run(word: &str) -> bool {
+    (1..=64).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn not_begun(run: &str, why: &str) -> serde_json::Value {
+    serde_json::json!({"v": 1, "run": run, "end": node_bring::NOT_BEGUN, "why": why})
+}
+
+fn named_run(run: &str, mut answer: serde_json::Value) -> serde_json::Value {
+    if let Some(answer) = answer.as_object_mut() {
+        answer.insert("run".to_string(), run.into());
+    }
+    answer
+}
+
+/// Puts the program in that was sent. It is copied first: another one can be sent while this one is tested.
+fn put_sent(turn: &Turn, files: &Files, sha384: &str, machine: &mut dyn Machine) -> Result<Report, String> {
+    // before anything is written: the files of an update that was broken off are still needed
+    if let Some(open) = unfinished(files)? {
+        return Err(NoUpdate::NotBegun(NotBegun::Unfinished(open)).to_string());
+    }
+    let mut sent = files.program.as_os_str().to_os_string();
+    sent.push(".new");
+    let sent = PathBuf::from(sent);
+    let (from, to) = (release::version_of(&files.program).unwrap_or_else(|_| "?".to_string()), release::version_of(&sent)?);
+    let _ = fs::remove_file(&files.new_serial); // drop: of a release that was not put in; a sent program has no serial
+    release::stage(&sent, &files.program, &to, release::Digest::Id(&format!("sha384:{sha384}"))).map_err(|why| why.to_string())?;
+    let report = bring(turn, files.clone(), &from, &to, machine, &mut say_step).map_err(|why| why.to_string())?;
+    if matches!(report.end, End::Done { .. }) {
+        let _ = fs::remove_file(&sent); // drop: a second copy of the program that runs now
+    }
+    Ok(report)
+}
+
+/// An update that was broken off ended now: the one who sent the program reads that in the same file.
+fn tell_sender(files: &Files, report: &Report) {
+    let file = files.state.join(node_bring::ANSWER);
+    let Ok(bytes) = crate::fsio::read_capped(&file, 64 << 10) else { return };
+    let Ok(kept) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
+    let Some(run) = kept.get("run").and_then(serde_json::Value::as_str).filter(|run| is_run(run) && kept.get("end").and_then(serde_json::Value::as_str) == Some(node_bring::RUNNING)) else { return };
+    let _ = crate::fsio::write_private(&file, format!("{}\n", named_run(run, answer(report, "", &files.program)))); // drop: `azci update` on the machine says it too
+}
+
 /// `azci update --continue`: takes up the update that was broken off. The kept program does it, when it is there: the new one may be the fault.
 pub fn continue_command(store: &Store, json_out: bool) -> Result<u8, String> {
     stay_without_a_terminal();
@@ -641,6 +718,7 @@ pub fn continue_command(store: &Store, json_out: bool) -> Result<u8, String> {
     let Some(report) = go_on(files.clone(), &mut ThisMachine::new(store), &mut say_step).map_err(|why| why.to_string())? else {
         return Ok(0);
     };
+    tell_sender(&files, &report);
     if json_out {
         crate::say_json(&answer(&report, "", &files.program));
     }

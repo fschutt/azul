@@ -69,3 +69,10 @@ fn one_that_is_not_known_counts_as_changed() {
 fn one_without_a_version_stops_nobody() {
     assert_eq!(go(&[("a", Turnout::NoVersion("no file".into())), ("b", Turnout::Current)], &[], AfterFault::TakeAllBack).0, ["no-version", "current", "updated"]);
 }
+
+#[test]
+fn one_that_does_not_answer_is_not_good_and_stops_nobody() {
+    let (words, calls) = go(&[("a", Turnout::NotTried("no answer".into()))], &[], AfterFault::LeaveGood);
+    assert_eq!(words, ["not-tried", "updated", "updated"]);
+    assert_eq!(calls, ["update a", "update b", "watch b", "update c", "watch c"]);
+}

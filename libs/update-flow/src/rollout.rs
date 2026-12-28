@@ -8,6 +8,8 @@ pub enum Turnout {
     Updated,
     /// It ran it already.
     Current,
+    /// Nothing was changed there, for a reason of its own: it does not answer, or it works. The others go on.
+    NotTried(String),
     /// There is no new version for it.
     NoVersion(String),
     /// It keeps its old version, or has it again: why.
@@ -50,6 +52,7 @@ impl Step {
             Step::Ended(Turnout::Updated) => "updated",
             Step::Ended(Turnout::Current) => "current",
             Step::Ended(Turnout::NoVersion(_)) => "no-version",
+            Step::Ended(Turnout::NotTried(_)) => "not-tried",
             Step::Ended(Turnout::Old(_)) => "old",
             Step::Ended(Turnout::Broken(_)) => "broken",
             Step::Ended(Turnout::NotKnown(_)) => "not-known",
@@ -63,7 +66,7 @@ impl Step {
     pub const fn is_good(&self) -> bool {
         match self {
             Step::Ended(Turnout::Updated | Turnout::Current | Turnout::NoVersion(_)) => true,
-            Step::Updating | Step::Watching | Step::Ended(Turnout::Old(_) | Turnout::Broken(_) | Turnout::NotKnown(_)) | Step::TakenBack | Step::Skipped => false,
+            Step::Updating | Step::Watching | Step::Ended(Turnout::NotTried(_) | Turnout::Old(_) | Turnout::Broken(_) | Turnout::NotKnown(_)) | Step::TakenBack | Step::Skipped => false,
         }
     }
 }
@@ -107,7 +110,7 @@ pub fn run(machines: &mut dyn Machines, names: &[String], after: AfterFault, on:
             }
         }
         let step = Step::Ended(turnout);
-        failed = !step.is_good();
+        failed = !step.is_good() && !matches!(step, Step::Ended(Turnout::NotTried(_)));
         on(name, &step);
         out.push((name.clone(), step));
     }

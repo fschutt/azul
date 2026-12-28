@@ -119,7 +119,12 @@ impl SshTransport for ScriptedSsh {
         let mut st = self.state.lock().unwrap();
         st.targets.push(target.clone());
         st.runs.push(script.to_string());
-        st.answers.pop_front().unwrap_or_else(|| panic!("unexpected ssh.run: {script}"))
+        let mut answer = st.answers.pop_front().unwrap_or_else(|| panic!("unexpected ssh.run: {script}"));
+        // an update names its run, and the node says it back
+        if let (Ok(out), Some(run)) = (&mut answer, script.split_whitespace().find(|word| word.starts_with("run-"))) {
+            out.stdout = out.stdout.replace("RUN", run);
+        }
+        answer
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, _timeout: Duration) -> WordsOutcome<()> {
@@ -453,9 +458,7 @@ fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
         Ok(ok(format!("{}  azci.new\n", program.sha384))),
         Ok(ok("0\n")), // running again
         Ok(ok("")), // store_check
-        Ok(ok("")), // swap
-        Ok(ok(format!("{}  azci\n", program.sha384))),
-        Ok(ok("hello from AzCI\n")), // smoke
+        Ok(ok(r#"{"run":"RUN","end":"done"}"#)),
         Ok(ok("")), // the mark of the install goes
         Ok(ok(facts_after)),
     ]);
@@ -482,7 +485,7 @@ fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
     assert!(matches!(outcome, UpdateOutcome::Failed(ref msg) if msg.contains("sha384")), "{outcome:?}");
     assert!(state.lock().unwrap().runs.iter().any(|r| r.contains("rm -f")));
 
-    // 5. Smoke rollback
+    // 5. The new program is bad
     let (ssh, state) = ScriptedSsh::new(vec![
         Ok(ok(facts)),
         Ok(ok("0\n")),
@@ -491,15 +494,12 @@ fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
         Ok(ok(format!("{}  azci.new\n", program.sha384))),
         Ok(ok("0\n")), // running again
         Ok(ok("")), // store_check
-        Ok(ok("")), // swap
-        Ok(ok(format!("{}  azci\n", program.sha384))),
-        Ok(fail(1, "boom")), // smoke fails
-        Ok(ok("")), // restore
+        Ok(ok(r#"{"run":"RUN","end":"went-back","why":"job: boom"}"#)),
     ]);
     let fleet = TransportFleet::new(&ssh, &store, known_hosts);
     let outcome = update::update_node(&fleet, "box1", &programs, false);
-    assert!(matches!(outcome, UpdateOutcome::Failed(ref msg) if msg.contains("old program is back")), "{outcome:?}");
-    assert!(state.lock().unwrap().runs.iter().any(|r| r.contains("mv -f azci.prev azci")));
+    assert!(matches!(outcome, UpdateOutcome::WentBack(ref why) if why.contains("boom")), "{outcome:?}");
+    assert!(state.lock().unwrap().runs.last().unwrap().contains("__take-new"));
 }
 
 /// The mesh folder `dir` of a machine without a keyring.

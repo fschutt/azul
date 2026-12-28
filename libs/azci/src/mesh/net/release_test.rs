@@ -278,16 +278,16 @@ mod swap {
         assert_eq!(prev, dir.join("azci.prev"));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
         assert!(fs::read_to_string(&prev).unwrap().contains("0.1.0"));
-        assert!(!dir.join("azci.new").exists(), "the copy beside it is gone");
+        assert!(!dir.join("azci.next").exists(), "the copy beside it is gone");
         // the kept one is put beside it for the way back, and stays itself
         assert_eq!(stage_kept(&exe).unwrap(), "0.1.0");
-        assert!(fs::read_to_string(dir.join("azci.new")).unwrap().contains("0.1.0"));
+        assert!(fs::read_to_string(dir.join("azci.next")).unwrap().contains("0.1.0"));
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
         // what lies there does not run: the program stays
-        fs::remove_file(dir.join("azci.new")).unwrap();
+        fs::remove_file(dir.join("azci.next")).unwrap();
         fs::write(dir.join("azci.prev"), "a part of a pro").unwrap();
         assert!(stage_kept(&exe).unwrap_err().contains("nothing was changed"));
-        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.next").exists());
     }
 
     #[test]
@@ -299,8 +299,8 @@ mod swap {
         crate::scratch::write_exe(&new, &format!("#!/bin/sh\n: > '{}'\necho azci 0.1.1\n", mark.display())).unwrap();
         let sha256 = crate::runtime::sha256(&new).unwrap();
         for other in [Digest::Sha256(&"0".repeat(64)), Digest::Id("sha384:0")] {
-            assert_eq!(install(&new, &exe, "0.1.1", other), Err(NotReplaced::OtherBytes(dir.join("azci.new"))));
-            assert!(!mark.exists() && !dir.join("azci.new").exists() && !dir.join("azci.prev").exists());
+            assert_eq!(install(&new, &exe, "0.1.1", other), Err(NotReplaced::OtherBytes(dir.join("azci.next"))));
+            assert!(!mark.exists() && !dir.join("azci.next").exists() && !dir.join("azci.prev").exists());
         }
         install(&new, &exe, "0.1.1", Digest::Sha256(&sha256)).unwrap();
         assert!(mark.exists());
@@ -350,7 +350,7 @@ mod swap {
         let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
         assert!(matches!(why, NotReplaced::DoesNotFit(_)) && why.to_string().contains("nothing was changed"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
-        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.next").exists());
         assert!(!dir.join("azci.prev").exists());
     }
 
@@ -373,7 +373,7 @@ mod swap {
         let why = swap_in(&new, &exe, "0.1.1").unwrap_err();
         assert!(matches!(why, NotReplaced::DoesNotFit(_)) && why.to_string().contains("nothing was changed"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
-        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.next").exists());
         assert!(!dir.join("azci.prev").exists());
         let said_nothing = program(&dir, "plain", "");
         assert!(swap_in(&said_nothing, &exe, "0.1.1").is_err());
@@ -390,7 +390,7 @@ mod swap {
         assert_eq!(why, NotReplaced::IllegalInstruction);
         assert!(why.to_string().contains("the program is unchanged"), "{why}");
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
-        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.next").exists());
         // a file that does not run for another reason does not say it
         fs::write(&new, "#!/bin/sh\nexit 3\n").unwrap();
         let other = swap_in(&new, &exe, "0.1.1").unwrap_err();
@@ -405,7 +405,7 @@ mod swap {
         fs::write(&new, b"not a program").unwrap();
         assert!(swap_in(&new, &exe, "0.1.1").is_err());
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
-        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.next").exists());
     }
 
     #[test]

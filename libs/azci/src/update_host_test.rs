@@ -61,7 +61,7 @@ fn text_of(file: &Path) -> String {
 /// That nothing beside the program was changed, and that it is the one of the start.
 fn untouched(here: &Here) {
     assert!(text_of(&here.program).contains("installed"));
-    for name in ["azci.new", "azci.prev"] {
+    for name in ["azci.next", "azci.prev"] {
         assert!(!here.program.with_file_name(name).exists(), "{name}");
     }
 }

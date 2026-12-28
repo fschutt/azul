@@ -427,7 +427,10 @@ struct FakeFleet {
     running: RefCell<VecDeque<Option<usize>>>,
     digests: RefCell<VecDeque<Option<String>>>,
     send: Result<String, String>,
-    swap: Result<(), String>,
+    /// What the node says to the update, `RUN` stands for the word of the run; none is a lost connection.
+    bring: Option<String>,
+    answers: RefCell<VecDeque<Option<String>>>,
+    run: RefCell<String>,
     restore: Result<(), String>,
     smoke: Result<(), String>,
     store_check: Result<(), String>,
@@ -452,6 +455,10 @@ fn new() -> String {
     "b".repeat(96)
 }
 
+const DONE: &str = r#"{"run":"RUN","end":"done","tests":{"good":3,"bad_before":[],"not_tested":[]}}"#;
+const RUNS: &str = r#"{"run":"RUN","end":"running"}"#;
+const WENT_BACK: &str = r#"{"run":"RUN","end":"went-back","why":"job: no line"}"#;
+
 /// A node on the old build that takes the new program without a complaint.
 fn fleet() -> FakeFleet {
     FakeFleet {
@@ -460,7 +467,9 @@ fn fleet() -> FakeFleet {
         running: RefCell::new(VecDeque::from([Some(0)])),
         digests: RefCell::new(VecDeque::from([Some(old()), Some(new())])),
         send: Ok(new()),
-        swap: Ok(()),
+        bring: Some(DONE.to_string()),
+        answers: RefCell::new(VecDeque::from([None])),
+        run: RefCell::new(String::new()),
         restore: Ok(()),
         smoke: Ok(()),
         store_check: Ok(()),
@@ -492,9 +501,19 @@ impl Fleet for FakeFleet {
         self.log.borrow_mut().push(format!("send {}", file.display()));
         self.send.clone()
     }
-    fn swap(&self, _: &str) -> Result<(), String> {
-        self.log.borrow_mut().push("swap".to_string());
-        self.swap.clone()
+    fn bring(&self, _: &str, run: &str, sha384: &str) -> Option<String> {
+        self.log.borrow_mut().push(format!("bring {}", &sha384[..4]));
+        *self.run.borrow_mut() = run.to_string();
+        self.bring.as_ref().map(|text| text.replace("RUN", run))
+    }
+    fn answer(&self, _: &str) -> Option<String> {
+        self.log.borrow_mut().push("answer".to_string());
+        next(&self.answers).map(|text| text.replace("RUN", &self.run.borrow()))
+    }
+    fn pause(&self) {}
+    fn back(&self, _: &str) -> Result<(), String> {
+        self.log.borrow_mut().push("back".to_string());
+        Ok(())
     }
     fn restore(&self, _: &str) -> Result<(), String> {
         self.log.borrow_mut().push("restore".to_string());
@@ -551,10 +570,10 @@ fn a_node_is_updated_in_the_order_that_keeps_the_old_program_until_the_end() {
     let outcome = update_node(&fleet, "box", &programs, false);
     assert_eq!(
         fleet.said(),
-        ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "swap", "digest", "smoke", "proven", "facts"]
+        ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "bring bbbb", "proven", "facts"]
     );
     let Outcome::Updated(line) = &outcome else { panic!("{outcome:?}") };
-    assert!(line.starts_with(&format!("{BOX} -> {HERE} (x86_64-unknown-linux-musl, x86-64-v3, sha384 checked before and after")), "{line}");
+    assert!(line.starts_with(&format!("{BOX} -> {HERE} (x86_64-unknown-linux-musl, x86-64-v3, tested before and after")), "{line}");
     assert!(line.contains("~/.local/bin/azci.prev"), "{line}");
     assert!(outcome.is_ok());
     assert!(outcome.text("box").starts_with("box: "));
@@ -617,8 +636,8 @@ fn the_sha384_of_the_sent_program_is_kept_after_an_update_and_for_a_node_that_ha
 #[test]
 fn nothing_is_kept_when_the_update_fails_or_is_planned() {
     let mut failing = fleet();
-    failing.smoke = Err("the smoke job failed".to_string());
-    assert!(matches!(update_node(&failing, "box", &programs, false), Outcome::Failed(_)));
+    failing.bring = Some(WENT_BACK.to_string());
+    assert!(matches!(update_node(&failing, "box", &programs, false), Outcome::WentBack(_)));
     assert!(failing.kept.borrow().is_empty());
     let planned = fleet();
     assert!(matches!(update_node(&planned, "box", &programs, true), Outcome::Planned(_)));
@@ -642,7 +661,7 @@ fn a_copy_with_another_digest_is_deleted_and_nothing_is_replaced() {
     let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
     assert!(why.contains("nothing was replaced"), "{why}");
     assert_eq!(fleet.said().last().unwrap(), "discard");
-    assert!(!fleet.said().contains(&"swap".to_string()));
+    assert!(!fleet.said().iter().any(|said| said.starts_with("bring")));
 }
 
 #[test]
@@ -653,39 +672,54 @@ fn a_copy_that_fails_is_deleted() {
 }
 
 #[test]
-fn a_rename_that_fails_deletes_the_copy_and_keeps_the_old_program() {
-    let fleet = FakeFleet { swap: Err("no space".to_string()), ..fleet() };
-    let outcome = update_node(&fleet, "box", &programs, false);
-    assert_eq!(outcome, Outcome::Failed("no space".to_string()));
-    assert_eq!(fleet.said().last().unwrap(), "discard");
-    assert!(!fleet.said().contains(&"restore".to_string()));
+fn a_new_program_that_was_not_put_in_is_deleted_there() {
+    for end in ["stayed-old", "not-begun"] {
+        let fleet = FakeFleet { bring: Some(format!(r#"{{"run":"RUN","end":"{end}","why":"no space"}}"#)), ..fleet() };
+        assert_eq!(update_node(&fleet, "box", &programs, false), Outcome::Failed("no space".to_string()));
+        assert_eq!(fleet.said().last().unwrap(), "discard");
+    }
 }
 
 #[test]
-fn a_smoke_job_that_fails_puts_the_old_program_back() {
-    let fleet = FakeFleet { smoke: Err("the smoke job failed; its log:\nbad".to_string()), ..fleet() };
+fn a_bad_program_that_went_back_says_why_and_the_mark_of_the_install_stays() {
+    let fleet = FakeFleet { bring: Some(WENT_BACK.to_string()), ..fleet() };
     let outcome = update_node(&fleet, "box", &programs, false);
-    let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
-    assert!(why.contains("the old program is back"), "{why}");
-    assert_eq!(why.matches("the smoke job failed").count(), 1, "{why}");
-    assert_eq!(fleet.said().last().unwrap(), "restore");
-    assert!(!outcome.is_ok());
+    assert_eq!(outcome, Outcome::WentBack("job: no line".to_string()));
+    assert!(!outcome.is_ok() && !fleet.said().contains(&"proven".to_string()));
+}
+
+#[test]
+fn after_a_lost_connection_the_answer_of_the_node_counts() {
+    let lost = |answers: &[Option<&str>]| FakeFleet { bring: None, answers: RefCell::new(answers.iter().map(|text| text.map(String::from)).collect()), ..fleet() };
+    let node = lost(&[None, Some(RUNS), Some(DONE)]);
+    assert!(matches!(update_node(&node, "box", &programs, false), Outcome::Updated(_)));
+    assert_eq!(node.said().iter().filter(|said| *said == "answer").count(), 3);
+    assert_eq!(node.said().iter().filter(|said| said.starts_with("bring")).count(), 1);
+    assert!(matches!(update_node(&lost(&[Some(RUNS), Some(WENT_BACK)]), "box", &programs, false), Outcome::WentBack(_)));
+    // the answer of an earlier run is none of this one
+    let other = r#"{"run":"earlier","end":"done"}"#;
+    let Outcome::Failed(why) = update_node(&lost(&[Some(other)]), "box", &programs, false) else { panic!() };
+    assert!(why.contains("before the update began"), "{why}");
+    // a node that stays away can have the new program: that is not called unchanged
+    let Outcome::Open(why) = update_node(&lost(&[None]), "box", &programs, false) else { panic!() };
+    assert!(why.contains("connection was lost"), "{why}");
 }
 
 #[test]
 fn a_smoke_job_and_a_restore_that_both_fail_say_both() {
-    let fleet = FakeFleet { smoke: Err("boom".to_string()), restore: Err("read-only".to_string()), ..fleet() };
+    let fleet = FakeFleet { smoke: Err("boom".to_string()), restore: Err("read-only".to_string()), unproven: true, digests: RefCell::new(VecDeque::from([Some(new())])), ..fleet() };
     let Outcome::Failed(why) = update_node(&fleet, "box", &programs, false) else { panic!() };
     assert!(why.contains("boom") && why.contains("could not be put back: read-only"), "{why}");
 }
 
 #[test]
-fn a_program_there_that_is_not_the_one_sent_is_put_back() {
-    let fleet = fleet();
-    *fleet.digests.borrow_mut() = VecDeque::from([Some(old())]);
-    let Outcome::Failed(why) = update_node(&fleet, "box", &programs, false) else { panic!() };
-    assert!(why.contains("not the one that was sent") && why.contains("the old program is back"), "{why}");
-    assert!(!fleet.said().contains(&"smoke".to_string()));
+fn a_node_that_goes_back_ends_the_run_and_a_silent_one_does_not() {
+    let ended = |first: &FakeFleet| {
+        let mut nodes = Nodes { fleet: first, programs: &programs, dry_run: false };
+        rollout::run(&mut nodes, &["a", "b"].map(String::from), AfterFault::LeaveGood, &mut |_, _| {}).into_iter().map(|(_, step)| step.word()).collect::<Vec<_>>()
+    };
+    assert_eq!(ended(&FakeFleet { bring: Some(WENT_BACK.to_string()), ..fleet() }), ["old", "skipped"]);
+    assert_eq!(ended(&FakeFleet { facts: RefCell::new(VecDeque::from([None])), ..fleet() }), ["not-tried", "not-tried"]);
 }
 
 #[test]

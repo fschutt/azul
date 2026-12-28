@@ -217,3 +217,53 @@ fn a_test_ends_in_its_time_and_says_the_last_line() {
     // more than the pipe holds
     assert_eq!(run("head -c 300000 /dev/zero | tr '\\0' x", 20_000).unwrap().len() as u64, MOST_SAID);
 }
+
+/// A node: the program that was sent beside the one that works.
+fn sent(dir: &Path, new: &str) -> (Files, String) {
+    let files = Files::of(&dir.join("azci"));
+    write_exe(&files.program, &says("0.1.0", "old")).unwrap();
+    let sent = dir.join("azci.new");
+    write_exe(&sent, new).unwrap();
+    let id = crate::replicate::sha384_of(&sent).unwrap();
+    (files, id.strip_prefix("sha384:").unwrap().to_string())
+}
+
+#[test]
+fn a_sent_program_is_put_in_and_a_broken_one_goes_back() {
+    let dir = folder("sent");
+    let (files, id) = sent(&dir, &says("0.2.0", "new"));
+    let report = put_sent(&turn(&files).unwrap(), &files, &id, &mut Made::default()).unwrap();
+    assert!(matches!(report.end, End::Done { .. }), "{report:?}");
+    assert_eq!((report.from.as_str(), report.to.as_str()), ("0.1.0", "0.2.0"));
+    assert!(text(&files.program).contains("0.2.0") && text(&files.prev).contains("0.1.0") && !dir.join("azci.new").exists());
+
+    let dir = folder("sent-broken");
+    let (files, id) = sent(&dir, &says("0.2.0", "broken"));
+    let report = put_sent(&turn(&files).unwrap(), &files, &id, &mut Made::default()).unwrap();
+    assert!(matches!(report.end, End::WentBack { .. }), "{report:?}");
+    assert!(text(&files.program).contains("0.1.0"));
+}
+
+#[test]
+fn a_sent_program_with_other_bytes_changes_nothing() {
+    let dir = folder("sent-other");
+    let (files, _) = sent(&dir, &says("0.2.0", "new"));
+    let why = put_sent(&turn(&files).unwrap(), &files, &"0".repeat(96), &mut Made::default()).unwrap_err();
+    assert!(why.contains("azci.next"), "{why}");
+    assert!(text(&files.program).contains("0.1.0") && !files.prev.exists() && !files.new.exists());
+}
+
+#[test]
+fn the_sender_reads_the_end_of_an_update_that_was_broken_off() {
+    let dir = folder("sent-cut");
+    let (files, id) = sent(&dir, &says("0.2.0", "new"));
+    let answer = files.state.join(node_bring::ANSWER);
+    crate::fsio::write_private(&answer, r#"{"run":"r1","end":"running"}"#).unwrap();
+    let report = put_sent(&turn(&files).unwrap(), &files, &id, &mut Made::default()).unwrap();
+    tell_sender(&files, &report);
+    assert_eq!(node_bring::read("r1", &text(&answer)), node_bring::Said::Done { notes: Vec::new() });
+    // an answer that was given stays
+    crate::fsio::write_private(&answer, r#"{"run":"r2","end":"went-back","why":"w"}"#).unwrap();
+    tell_sender(&files, &report);
+    assert_eq!(node_bring::read("r2", &text(&answer)), node_bring::Said::WentBack("w".to_string()));
+}

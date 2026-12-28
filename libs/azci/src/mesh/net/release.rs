@@ -421,7 +421,7 @@ pub fn replaceable(exe: &Path) -> Result<(), NotReplaced> {
     }
 }
 
-/// Puts `file` beside the program at `exe`, as `<exe>.new`: the copy must have the `digest` of the signed text, and it is run once with
+/// Puts `file` beside the program at `exe`, as `<exe>.next`: the copy must have the `digest` of the signed text, and it is run once with
 /// `--version` (which must say `azci <version>`, with or without the build part `+g<commit>` after the version). `machine_update` then puts it in.
 pub fn stage(file: &Path, exe: &Path, version: &str, digest: Digest) -> Result<PathBuf, NotReplaced> {
     replaceable(exe)?;
