@@ -160,7 +160,7 @@ struct FakeRuns {
     stopped: RefCell<Vec<Code>>,
     /// The runs whose process ended without a summary.
     died: RefCell<BTreeMap<Code, WentAway>>,
-    /// The runs of which nobody can say whether they go, and why.
+    /// The runs whose state cannot be read, and why.
     silent: RefCell<BTreeMap<Code, String>>,
 }
 
@@ -480,7 +480,7 @@ fn a_damaged_state_file_runs_what_it_does_not_show_and_stays_under_another_name(
 fn a_state_file_that_cannot_be_read_is_no_first_look() {
     let root = scratch("unreadable");
     let (_, git) = a_state_file(&root);
-    // a folder and a link that leads nowhere: no user can read them, root neither
+    // a folder and a link without a target: reading them fails for every user, also for root
     let mut places = vec![root.join("folder.state")];
     fs::create_dir(&places[0]).unwrap();
     #[cfg(unix)]
