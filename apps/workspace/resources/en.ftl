@@ -498,7 +498,7 @@ azworkspace-rules-delete-without-rule = Old mail can only be deleted after copyi
 # Cloudflare
 azworkspace-cf-url-refused = The address of the Cloudflare service must start with https.
 azworkspace-cf-unreachable = Cloudflare cannot be reached.
-azworkspace-cf-token-denied = Cloudflare did not accept the token (code { $code }). It needs the permissions “Zone: Read” and “DNS: Edit” for this domain.
+azworkspace-cf-token-denied = Cloudflare did not accept the token, code { $code }. It needs the permissions “Zone: Read” and “DNS: Edit” for this domain.
 azworkspace-cf-token-inactive = The token is not active. Cloudflare says: { $status }.
 azworkspace-cf-error = Cloudflare answered with an error ({ $code }): { $message }
 azworkspace-cf-rate-limited = Too many requests to Cloudflare. Try again in { $seconds } seconds.

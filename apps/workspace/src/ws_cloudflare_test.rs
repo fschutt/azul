@@ -162,7 +162,7 @@ fn the_spf_line_that_is_written_keeps_who_sends_for_the_domain_today() {
         },
         _ => None,
     });
-    assert_eq!(written.as_deref(), Some("v=spf1 include:_spf.google.com include:mailgun.org ~all"));
+    assert_eq!(written.as_deref(), Some("v=spf1 include:_spf.google.com mx include:mailgun.org ~all"));
 }
 
 #[test]
@@ -218,8 +218,10 @@ fn at(name: &str) -> Ws {
     let mut ws = window();
     let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
     let server = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()).expect("a mail server");
+    let domain = ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain");
+    // its mail has moved: all the lines are due
+    (domain.provider, domain.mail_move) = (Some(name.to_string()), azworkspace_core::mail_move::MailMove::Moved);
     ws.workspace.plan_mail_records(CASE_NO_TEMPLATE, &server).expect("the lines");
-    ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some(name.to_string());
     ws.domain_view(CASE_NO_TEMPLATE);
     open(&mut ws, Some(CASE_NO_TEMPLATE.to_string()));
     ws
