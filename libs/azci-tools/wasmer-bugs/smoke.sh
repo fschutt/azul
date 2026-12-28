@@ -5,10 +5,13 @@ set -uo pipefail
 W="$1"
 BUGS="$(cd "$(dirname "$0")" && pwd)"
 D="$2/run-$$"
+# the processor of the engine; one for another processor than this computer's runs in qemu-user, where no time and no memory says anything
+CPU="${AZCI_TARGET:-$(uname -m)}"; CPU="${CPU%%-*}"
+emulated=0; [ "$CPU" = "$(uname -m)" ] || [ "$CPU$(uname -m)" = aarch64arm64 ] || emulated=1
 mkdir -p "$D/home" "$D/link" "$D/spawn" "$D/readdir"
 export WASMER_DIR="$D/home"
 failed=0
-result() { # result <name> <0 = passed>
+result() { # result <name> <0 = passed>; a name with $( ) in it: keep the status in a variable first, $? would be the one of the $( )
   if [ "$2" -eq 0 ]; then echo "  ok   $1"; else echo "  FAIL $1"; failed=1; fi
 }
 
@@ -36,7 +39,7 @@ for compiler in cranelift singlepass; do
   result "the $compiler compiler runs a module" $?
 done
 
-case "$(uname -m)" in
+case "$CPU" in
   arm64 | aarch64)
     python3 "$BUGS/arm64-far-call.py" 1400 "$D/far.wasm"
     got="$("$W" run --cranelift --disable-cache "$D/far.wasm" --invoke go 2>&1 | head -n 1)"
@@ -67,7 +70,8 @@ if command -v wasixcc >/dev/null; then
   wasixcc "$BUGS/spawn-open-fd.c" -o "$D/spawn/spawn-open-fd.wasm"
   out="$("$W" run "$D/spawn/spawn-open-fd.wasm" --volume "$D/spawn:/app" 2>&1)"
   grep -q 'child ran' <<<"$out"
-  result "posix_spawn opens onto a used descriptor (#7236): $(tr '\n' ' ' <<<"$out" | cut -c1-120)" $?
+  status=$?
+  result "posix_spawn opens onto a used descriptor (#7236): $(tr '\n' ' ' <<<"$out" | cut -c1-120)" $status
   wasixcc "$BUGS/readdir-big.c" -o "$D/readdir/readdir-big.wasm"
   out="$(perl -e 'alarm shift; exec @ARGV' 120 "$W" run "$D/readdir/readdir-big.wasm" --volume "$D/readdir:/app" 2>&1)"
   status=$?
@@ -81,7 +85,7 @@ if command -v wasixcc >/dev/null; then
     rss="$(awk '/VmRSS/ {print int($2 / 1024)}' /proc/$wp/status)"
     threads="$(awk '/Threads/ {print $2}' /proc/$wp/status)"
     wait $wp
-    [ -n "$rss" ] && [ "$rss" -lt 1000 ]
+    [ -n "$rss" ] && { [ $emulated = 1 ] || [ "$rss" -lt 1000 ]; }
     result "threads left waiting by an ended process are stopped: after 24 children $rss MB, $threads threads" $?
   fi
   # a file that is spawned again is not read and hashed again; a file changed under the same path runs the bytes that are on disk
@@ -97,31 +101,31 @@ if command -v wasixcc >/dev/null; then
   [ "$wrong" = 0 ] && grep -q 'exec-cache: all steps ran the bytes on disk' <<<"$out"
   result "a changed file runs the bytes on disk (exec cache): $wrong wrong steps" $?
   median="$(awk '/spawn ms:/ {print $6}' <<<"$out")"
-  [ -n "$median" ] && [ "${median%.*}" -lt 30 ]
+  [ -n "$median" ] && { [ $emulated = 1 ] || [ "${median%.*}" -lt 30 ]; }
   result "a spawn of a 60 MB file that was spawned before takes under 30 ms (exec cache): median ${median:-none} ms" $?
 else
   echo "  skip posix_spawn (#7236), the big directory, the waiting threads and the exec cache: no wasixcc to compile the reproductions"
 fi
 
-# the node tool needs Wasmer's N-API, which is not a default feature. There is no V8 to link
-# for AArch64 Linux, so that build is without it.
-if [ "$(uname -sm)" = "Linux aarch64" ]; then
-  echo "  skip node and its workers: this Wasmer has no N-API"
-else
-  url="$(python3 -c 'import json, sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"))' "$BUGS/../tools.json")"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$D/node.webc" "$url"
-  got="$("$W" run --experimental-napi "$D/node.webc" --entrypoint node -- -e 'console.log(6 * 7)' 2>&1 | tail -n 1)"
-  [ "$got" = 42 ]
-  result "runs the node tool, got: $(cut -c1-120 <<<"$got")" $?
-  cp "$BUGS/napi-worker.js" "$D/"
-  got="$(perl -e 'alarm shift; exec @ARGV' 180 "$W" run --experimental-napi "$D/node.webc" --entrypoint node --volume "$D:/w" -- /w/napi-worker.js 2>&1 | tail -n 1)"
-  [ "$got" = "worker 42" ]
-  result "a Worker starts in node, got: $(cut -c1-120 <<<"$got")" $?
-  cp "$BUGS/napi-busy-worker.js" "$D/"
-  got="$(perl -e 'alarm shift; exec @ARGV' 180 "$W" run --experimental-napi "$D/node.webc" --entrypoint node --volume "$D:/w" -- /w/napi-busy-worker.js 2>&1 | tail -n 1)"
-  [ "$got" = "worker terminated" ]
-  result "terminate() ends a busy Worker, got: $(cut -c1-120 <<<"$got")" $?
-fi
+# the node tool needs Wasmer's N-API, which is not a default feature
+read -r url want < <(python3 -c 'import json, sys; s = next(t["source"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"); print(s["url"], s["sha256"])' "$BUGS/../tools.json")
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$D/node.webc" "$url"
+python3 -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$D/node.webc" "$want"
+result "the node tool is the file that tools.json names" $?
+got="$("$W" run --experimental-napi "$D/node.webc" --entrypoint node -- -e 'console.log(6 * 7)' 2>&1 | tail -n 1)"
+[ "$got" = 42 ]
+status=$?
+result "runs the node tool, got: $(cut -c1-120 <<<"$got")" $status
+cp "$BUGS/napi-worker.js" "$D/"
+got="$(perl -e 'alarm shift; exec @ARGV' 180 "$W" run --experimental-napi "$D/node.webc" --entrypoint node --volume "$D:/w" -- /w/napi-worker.js 2>&1 | tail -n 1)"
+[ "$got" = "worker 42" ]
+status=$?
+result "a Worker starts in node, got: $(cut -c1-120 <<<"$got")" $status
+cp "$BUGS/napi-busy-worker.js" "$D/"
+got="$(perl -e 'alarm shift; exec @ARGV' 180 "$W" run --experimental-napi "$D/node.webc" --entrypoint node --volume "$D:/w" -- /w/napi-busy-worker.js 2>&1 | tail -n 1)"
+[ "$got" = "worker terminated" ]
+status=$?
+result "terminate() ends a busy Worker, got: $(cut -c1-120 <<<"$got")" $status
 
 [ $failed -eq 0 ] && echo "wasmer smoke: ok"
 exit $failed

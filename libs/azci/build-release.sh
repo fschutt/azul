@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build-release.sh SHA OUT_DIR
 #
-# Builds the azci of a release for Linux, on a Linux x86_64 build host without root:
+# Builds the azci of a release for Linux, on a Linux build host of either processor, without root:
 #   OUT_DIR/azci-x86_64-linux-x86-64-v2    for every processor since about 2009
 #   OUT_DIR/azci-x86_64-linux-x86-64-v3    for those with AVX2
 #   OUT_DIR/azci-aarch64-linux
@@ -21,7 +21,8 @@ die() { printf 'build-release.sh: %s\n' "$*" >&2; exit 2; }
 SHA="$1"
 case "$SHA" in *[!0-9a-f]*) die "the commit must be its full id" ;; esac
 [ "${#SHA}" = 40 ] || die "the commit must be its full id (40 digits)"
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "the build host must be Linux on x86_64"
+HOST="$(uname -m)"
+case "$(uname -s)-$HOST" in Linux-x86_64 | Linux-aarch64) ;; *) die "the build host must be Linux on x86_64 or aarch64" ;; esac
 [ ! -e "$2/built.txt" ] || die "$2 holds a build already: give a new folder"
 mkdir -p "$2"
 OUT="$(cd "$2" && pwd)"
@@ -61,10 +62,13 @@ headers aarch64 http://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-d
 # The compiler of the C code: the clang inside zig, one pinned file, so that a host with another clang makes the same bytes. The clang of the host
 # is not asked.
 ZIG=0.17.1
-ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
-archive="$WORK/deb/zig-x86_64-linux-$ZIG.tar.xz"
+case "$HOST" in
+  x86_64) ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+  aarch64) ZIG_SHA256=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+esac
+archive="$WORK/deb/zig-$HOST-linux-$ZIG.tar.xz"
 if ! echo "$ZIG_SHA256  $archive" | sha256sum -c --quiet - 2> /dev/null; then
-  curl -fsSL --retry 3 -o "$archive.part" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
+  curl -fsSL --retry 3 -o "$archive.part" "https://ziglang.org/download/$ZIG/zig-$HOST-linux-$ZIG.tar.xz"
   echo "$ZIG_SHA256  $archive.part" | sha256sum -c --quiet - || die "the zig of ziglang.org is not the pinned file"
   mv "$archive.part" "$archive"
 fi
@@ -155,8 +159,11 @@ for level in $LEVELS; do
   esac
 done
 version="$(sed -n '1,/^\[features\]/s/^version = "\(.*\)"$/\1/p' libs/azci/Cargo.toml)"
-if [ -f "$OUT/azci-x86_64-linux-x86-64-v2" ]; then
-  said="$("$OUT/azci-x86_64-linux-x86-64-v2" --version | head -1)"
+# the program for the processor of this host says what it is
+own="$OUT/azci-$HOST-linux"
+[ "$HOST" != x86_64 ] || own="$own-x86-64-v2"
+if [ -f "$own" ]; then
+  said="$("$own" --version | head -1)"
   [ "$said" = "azci $version+g${SHA:0:12}" ] || die "the program says '$said', and not version $version of ${SHA:0:12}"
 fi
 {
