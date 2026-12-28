@@ -1,7 +1,8 @@
 //! The room on the disk that a native job on a Mac needs before it starts.
 //!
-//! It comes from the job and not from a number for all: the `disk` of the line `native` in azci.json, else what the last run of the same job took. A job
-//! that nobody has measured starts when there is room at all, may take what is there, and is measured by that.
+//! It comes from the job and not from a number for all: what the last run of the same job took on this Mac, else the `disk` of the line `native` in
+//! azci.json, which is the most that any job of the repository may take. One with neither starts when there is room at all, may take what is there, and is
+//! measured by that.
 
 use std::{collections::BTreeMap, fmt, path::{Path, PathBuf}};
 
@@ -54,9 +55,9 @@ fn known(store: &Path) -> BTreeMap<String, u64> {
 
 /// What the job `name` needs. `line`: the disk that its repository names, in MB.
 pub fn need(store: &Path, name: &str, line: Option<u64>) -> Need {
-    match (line, known(store).get(name)) {
-        (Some(megabytes), _) => Need { megabytes, from: From::Line },
-        (None, Some(took)) => Need { megabytes: took.saturating_add(took / 4).max(LEAST_MB), from: From::LastRun },
+    match (known(store).get(name), line) {
+        (Some(took), _) => Need { megabytes: took.saturating_add(took / 4).max(LEAST_MB), from: From::LastRun },
+        (None, Some(megabytes)) => Need { megabytes, from: From::Line },
         (None, None) => Need { megabytes: LEAST_MB, from: From::Unmeasured },
     }
 }

@@ -2,15 +2,16 @@ use super::*;
 use crate::scratch::Scratch;
 
 #[test]
-fn the_need_comes_from_the_line_then_from_the_last_run() {
+fn the_need_comes_from_the_last_run_then_from_the_line() {
     let store = Scratch::new(std::env::temp_dir().join(format!("azci-mac-room-{}", std::process::id())));
     std::fs::create_dir_all(&*store).unwrap();
     assert_eq!(need(&store, "a/b build", None), Need { megabytes: LEAST_MB, from: From::Unmeasured });
+    assert_eq!(need(&store, "a/b build", Some(3000)), Need { megabytes: 3000, from: From::Line });
     note(&store, "a/b build", 4000).unwrap();
     note(&store, "a/b other", 1).unwrap();
     assert_eq!(need(&store, "a/b build", None), Need { megabytes: 5000, from: From::LastRun });
     assert_eq!(need(&store, "a/b other", None).megabytes, LEAST_MB);
-    assert_eq!(need(&store, "a/b build", Some(3000)), Need { megabytes: 3000, from: From::Line });
+    assert_eq!(need(&store, "a/b build", Some(3000)).from, From::LastRun, "the line is the most for every job of the repository");
 }
 
 #[test]

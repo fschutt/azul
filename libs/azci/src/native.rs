@@ -332,7 +332,7 @@ pub fn run(
         files: &folder,
         net,
         limits,
-        need: mac_room::need(&store.root, &job, own_lane::disk_of(line)),
+        need: mac_room::need(&store.root, &job, None),
         sender: Sender::Own(said_for(&native_linux::read(&store.root).0, repo)),
         trying: Trying::No,
         stop: &|| false,
