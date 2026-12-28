@@ -522,7 +522,7 @@ fn a_server_that_does_not_stay_up_gets_its_old_data_back_and_the_failed_data_is_
     assert_eq!(server.read(|s| (s.link.clone(), s.data_format.clone(), s.running, s.port25_open, s.marker.is_none(), s.mails)), (OLD.to_string(), OLD.to_string(), true, true, true, 42));
     assert_eq!(server.read(|s| s.kept.len()), 1);
     assert!(server.read(|s| s.scripts.iter().any(|t| t.lines().any(|l| l == "RESTORE=1"))));
-    assert_eq!(finish.lines().len(), 2);
+    assert_eq!(finish.lines().len(), 3, "the version, the copy, the data of the failed try");
     assert!(events.iter().any(|(s, e)| *s == UpStep::Health && matches!(e, Event::Failed(_))));
     assert!(events.iter().any(|(s, e)| *s == UpStep::Rollback && matches!(e, Event::Done(_))));
 }
