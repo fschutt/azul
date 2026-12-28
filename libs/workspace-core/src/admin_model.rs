@@ -25,6 +25,7 @@ use crate::{
     runners::Runners,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
     limits::{cap_text, Limits},
+    mail_move::{lines_now, Holder, MailMove},
     policy::PeerRule,
     record::{Header, Kind, SUITE_PLAIN},
     ssh::{valid_host, HostKey, HostKeyRecord},
@@ -315,6 +316,12 @@ pub struct Domain {
     /// What the relay that sends the mail of the domain wants in the SPF line (`mailgun.org`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spf_include: Option<String>,
+    /// Whether a person has said that the mail comes here ([`crate::mail_move`]).
+    #[serde(default)]
+    pub mail_move: MailMove,
+    /// Who has the mail today, from the last look.
+    #[serde(default)]
+    pub holder: Holder,
 }
 
 /// What stands before the id of an account that is none of the people.
@@ -336,7 +343,7 @@ fn is_local_part(text: &str, limits: &Limits) -> bool {
 impl Domain {
     /// A domain of which nothing is decided yet.
     pub(crate) fn named(name: &str) -> Domain {
-        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None }
+        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None, mail_move: MailMove::Ahead, holder: Holder::Unknown }
     }
 }
 
@@ -1007,6 +1014,8 @@ impl Workspace {
         self.servers.retain(|s| s.id != id);
         for domain in self.domains.iter_mut().filter(|domain| domain.mail_server.as_deref() == Some(id)) {
             (domain.mail_server, domain.checked_at) = (None, 0);
+            // the mail moves anew to the next one
+            (domain.mail_move, domain.holder) = (MailMove::Ahead, Holder::Unknown);
             domain.dkim.clear();
             domain.records.clear();
             for mail in self.people.iter_mut().filter_map(|person| person.mail.as_mut()).filter(|mail| mail.is_at(&domain.name)) {
@@ -1071,6 +1080,8 @@ impl Workspace {
         let spec = MailSpec { domain: entry.name.clone(), server_ip: ipv4, dkim: entry.dkim.clone(), dmarc: entry.dmarc };
         let mut next = mail_records(&spec);
         crate::mail_relay::with_relay_spf(&mut next, &entry.spf_include.as_deref().into_iter().collect::<Vec<_>>());
+        // what would change the mail as it runs today comes after a press of its own
+        next = lines_now(next, entry.mail_move, &entry.holder);
         for record in &mut next {
             if let Some(old) = entry.records.iter().find(|o| o.fqdn == record.fqdn && o.kind == record.kind && o.value == record.value) {
                 record.state = old.state.clone();
@@ -1078,6 +1089,14 @@ impl Workspace {
         }
         entry.records = next;
         Ok(())
+    }
+
+    /// What the mail of `domain` needs in DNS, as far as it is known.
+    #[must_use]
+    pub fn mail_spec(&self, domain: &str) -> Option<MailSpec> {
+        let entry = self.domain(domain)?;
+        let server_ip = entry.mail_server.as_deref().and_then(|id| self.server(id)).and_then(|server| server.ipv4.clone());
+        Some(MailSpec { domain: entry.name.clone(), server_ip, dkim: entry.dkim.clone(), dmarc: entry.dmarc })
     }
 
     /// The lines `domain` has to have, as they are copied and written ([`crate::dns_records::to_have`]).
@@ -1586,6 +1605,7 @@ pub fn sample() -> Workspace {
             DkimKey { selector: "v1-rsa-20261209".to_string(), algorithm: DkimAlgorithm::Rsa, public_key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxoifQE8pJ9KLIVa".to_string() },
         ];
         d.checked_at = 1_800_000_000;
+        (d.mail_move, d.holder) = (MailMove::Moved, Holder::Us);
     }
     let _ = workspace.plan_mail_records(&domain, &server);
     if let Some(d) = workspace.domain_mut(&domain) {

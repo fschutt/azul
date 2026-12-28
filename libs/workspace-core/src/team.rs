@@ -46,6 +46,7 @@ use crate::{
     group_policy::Policy,
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, Groups, Membership, EVERYONE_ID},
     limits::Limits,
+    mail_move::MailMove,
     networks::Network,
     pages::{Page, PageMode},
     runners::SecretRef,
@@ -227,6 +228,7 @@ struct SharedDomain {
     dmarc: DmarcPolicy,
     dkim: Vec<DkimKey>,
     spf_include: Option<String>,
+    mail_move: MailMove,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -295,7 +297,7 @@ pub fn shared(workspace: &Workspace) -> BTreeMap<Key, Value> {
         put(Kind::Server, server.id.clone(), value_of(&shared_server(server)));
     }
     for domain in &workspace.domains {
-        let shared = SharedDomain { mail_server: domain.mail_server.clone(), path: domain.path, dmarc: domain.dmarc, dkim: domain.dkim.clone(), spf_include: domain.spf_include.clone() };
+        let shared = SharedDomain { mail_server: domain.mail_server.clone(), path: domain.path, dmarc: domain.dmarc, dkim: domain.dkim.clone(), spf_include: domain.spf_include.clone(), mail_move: domain.mail_move };
         put(Kind::Domain, domain.name.clone(), value_of(&shared));
     }
     for network in &workspace.networks.list {
@@ -1135,9 +1137,9 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
             workspace.domains.len() - 1
         });
         let Some(domain) = workspace.domains.get_mut(at) else { continue };
-        let before = (domain.mail_server.clone(), domain.dmarc, domain.dkim.clone(), domain.spf_include.clone());
-        (domain.mail_server, domain.path, domain.dmarc, domain.dkim, domain.spf_include) = (shared.mail_server, shared.path, shared.dmarc, shared.dkim, shared.spf_include);
-        let is_as_before = before == (domain.mail_server.clone(), domain.dmarc, domain.dkim.clone(), domain.spf_include.clone());
+        let before = (domain.mail_server.clone(), domain.dmarc, domain.dkim.clone(), domain.spf_include.clone(), domain.mail_move);
+        (domain.mail_server, domain.path, domain.dmarc, domain.dkim, domain.spf_include, domain.mail_move) = (shared.mail_server, shared.path, shared.dmarc, shared.dkim, shared.spf_include, shared.mail_move);
+        let is_as_before = before == (domain.mail_server.clone(), domain.dmarc, domain.dkim.clone(), domain.spf_include.clone(), domain.mail_move);
         // The lines of the domain follow from these, and are planned on each computer.
         if let Some(server) = domain.mail_server.clone().filter(|_| !is_as_before) {
             if let Err(why) = workspace.plan_mail_records(&name, &server) {
