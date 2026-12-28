@@ -873,12 +873,7 @@ fn caller_proof(inner: &Inner, id: &PublicLinkId) -> Result<CallerProof> {
 // ==== The sharer's half ====
 
 fn note_key(ready: &Ready, epoch: u32) -> Result<Zeroizing<[u8; 32]>> {
-    let key = match ready.epoch.checked_sub(epoch) {
-        Some(0) => Some(&ready.key),
-        Some(back) => ready.older.get(back as usize - 1),
-        None => None,
-    };
-    key.map(|key| blake3_derive_key(NOTE_KEY, key.as_bytes())).ok_or_else(|| corrupt("a link", "the key of its epoch is gone"))
+    ready.key_of(epoch).map(|key| blake3_derive_key(NOTE_KEY, key.as_bytes())).ok_or_else(|| corrupt("a link", "the key of its epoch is gone"))
 }
 
 fn open_note(ready: &Ready, id: &PublicLinkId, doc: &Doc) -> Result<Note> {

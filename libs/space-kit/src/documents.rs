@@ -63,7 +63,7 @@ use crate::{
     people::{People, PeopleOp},
     places::{Kept, LOOKED_AT_MAX},
     service::Inner,
-    space::Space,
+    space::{Ready, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, now, random, read, seal, unb64, unseal, Result},
 };
 
@@ -524,25 +524,24 @@ impl Space {
         if name.is_empty() || name.len() > DOCUMENT_NAME_MAX {
             return Err(invalid(format!("a document has a name of 1 to {DOCUMENT_NAME_MAX} bytes")));
         }
-        let keys = self.document_keys()?;
-        let first = keys.first().ok_or_else(|| corrupt("a space", "it has no key"))?;
-        let tag = blake3_keyed(&blake3_derive_key(FOLDER_KEY, first.1.as_bytes()), name.as_bytes());
+        let ready = self.ready()?;
+        let tag = blake3_keyed(&blake3_derive_key(FOLDER_KEY, ready.first_key()?.as_bytes()), name.as_bytes());
         let mut folder = [0u8; 16];
         folder.copy_from_slice(tag.get(..16).unwrap_or(&[0; 16]));
-        let me = Me::Member(Arc::clone(&self.svc), keys);
+        let me = Me::Member(Arc::clone(&self.svc), keys_of(&ready));
         let mut doc = Document::over(Arc::clone(&self.svc.host.drive), self.id, folder, me)?;
         doc.refresh()?;
         Ok(doc)
     }
 
-    /// The keys of the space with their epochs, the first one first.
     fn document_keys(&self) -> Result<Vec<(u32, DriveKey)>> {
-        let ready = self.ready()?;
-        let all = std::iter::once(ready.key.clone()).chain(ready.older.iter().cloned());
-        let mut out: Vec<(u32, DriveKey)> = (1..=ready.epoch).rev().zip(all).collect();
-        out.reverse();
-        Ok(out)
+        Ok(keys_of(&self.ready()?))
     }
+}
+
+/// The keys of the space that are known, each with its epoch, the newest one last.
+fn keys_of(ready: &Ready) -> Vec<(u32, DriveKey)> {
+    (1..=ready.epoch).filter_map(|epoch| Some((epoch, ready.key_of(epoch)?.clone()))).collect()
 }
 
 impl Document {

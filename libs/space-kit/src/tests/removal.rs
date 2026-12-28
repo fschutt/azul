@@ -333,7 +333,7 @@ fn the_older_keys_stay_through_many_changes() {
     assert_eq!(list_all(space.bucket.as_ref(), "o/").unwrap().len(), 1, "one box holds all of them");
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
-    assert_eq!((again.ready().unwrap().older.len(), again.links().unwrap().len()), (4, 1));
+    assert_eq!((again.ready().unwrap().older.known().len(), again.links().unwrap().len()), (4, 1));
 
     let last = again.log("web").unwrap().read(1, 10).unwrap()[4].number;
 
@@ -355,6 +355,28 @@ fn the_older_keys_stay_through_many_changes() {
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
     assert_eq!(again.stamp().unwrap().epoch, 6);
+}
+
+/// The file with the older keys can arrive later than the entry that names the new key. The space that is open has them as soon as the file is there: the
+/// program is not started again for it.
+#[test]
+fn older_keys_that_arrive_late_are_taken_when_they_come() {
+    let dir = folder();
+    let pc = Computer::new(dir.path(), "owner");
+    let owner = pc.connect().unwrap();
+    let space = owner.space("books", true).unwrap();
+    space.log("web").unwrap().append("line of key 1").unwrap();
+    owner.invite_device().unwrap();
+    owner.withdraw(&owner.invitations().unwrap()[0].id).unwrap();
+    space.log("web").unwrap().append("line of key 2").unwrap();
+    let at = list_all(space.bucket.as_ref(), "o/").unwrap()[0].key.clone();
+    let late = space.bucket.get(&at).unwrap();
+    space.bucket.delete(&at).unwrap();
+    let again = pc.connect().unwrap().space("books", false).unwrap();
+    let why = again.log("web").map(|_| ()).unwrap_err();
+    assert!(matches!(&why, DriveError::Corrupt { key, .. } if *key == at) && why.to_string().contains("have not arrived yet"), "{why}");
+    space.bucket.put(&at, &late).unwrap();
+    assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 2);
 }
 
 /// Something that makes a new key due, and no pass over the spaces: the program stopped.
