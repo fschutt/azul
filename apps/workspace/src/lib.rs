@@ -538,6 +538,7 @@ impl Manager {
     /// the tests of the screens build them from.
     #[cfg(test)]
     pub(crate) fn for_test(config: PathBuf, updates: UpdatesSection) -> Manager {
+        crate::l10n::stay_english();
         let places = places_for(config, &updates);
         let azlin_dir = places.azlin_dir.clone();
         Manager {

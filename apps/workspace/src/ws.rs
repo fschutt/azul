@@ -1239,6 +1239,8 @@ impl Ws {
     }
 
     fn on(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
+        #[cfg(test)]
+        crate::l10n::stay_english();
         let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
         let monitor = crate::ws_monitor::MonitorState::new(&workspace.monitor, services.sample_dns.is_none(), services.http.clone());
         Ws {
