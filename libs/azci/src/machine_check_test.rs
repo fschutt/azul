@@ -113,11 +113,23 @@ fn linux_services_ports_and_walls() {
 }
 
 #[test]
-fn defender_is_told_and_never_changed() {
+fn the_check_says_what_defender_does_with_the_folder_of_the_jobs() {
     let stopped = about(&with(WINDOWS, "AZ-defender-stopped=2"), About::Defender);
     assert_eq!(stopped.level, Level::Look);
     assert!(stopped.what.contains("2 programs") && matches!(stopped.press, Press::Do(_)));
     assert_eq!(about(&with(WINDOWS, "AZ-defender-folders=on"), About::Defender).level, Level::Look);
+    let set = |by: &str, left: &str| with(WINDOWS, &format!("AZ-jobs-folder=D:\\azci\\azci\\jobs\nAZ-defender-set-by={by}\nAZ-defender-left-out={left}"));
+    let watch = |by: &str, left: &str| set(by, left).defender_jobs;
+    assert_eq!(read(WINDOWS).unwrap().defender_jobs, None);
+    assert_eq!(watch("person", ""), Some(Watch::Full));
+    assert_eq!(watch("person", "d:\\azci\\azci\\jobs"), Some(Watch::JobsLeftOut));
+    assert_eq!(watch("person", "D:"), Some(Watch::MoreLeftOut));
+    assert_eq!(watch("person", "D:\\azci\\azci\\jobs|D:\\azci"), Some(Watch::MoreLeftOut));
+    assert_eq!(watch("company", ""), Some(Watch::SetByCompany));
+    assert_eq!(about(&set("person", ""), About::Defender).level, Level::Fine);
+    assert_eq!(about(&set("person", "D:\\azci\\azci\\jobs"), About::Defender).press, Press::Type("azci native server --defender full".to_string()));
+    assert_eq!(about(&set("person", "D:"), About::Defender).level, Level::Look);
+    assert!(about(&set("company", ""), About::Defender).what.contains("Your company"));
 }
 
 #[test]

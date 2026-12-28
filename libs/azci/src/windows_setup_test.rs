@@ -35,6 +35,8 @@ fn a_way_in_is_closed_only_when_nobody_uses_it() {
     assert_eq!(parse(&["--close", "rdp"]), Ok(Wanted::Close(Remote::Rdp)));
     assert_eq!(parse(&["--close", "winrm"]), Ok(Wanted::Close(Remote::WinRm)));
     assert!(parse(&["--close", "ssh"]).is_err() && parse(&["--close"]).is_err());
+    assert_eq!(parse(&["--defender", "jobs-left-out"]), Ok(Wanted::Defender(Choice::JobsLeftOut)));
+    assert!(parse(&["--defender", "off"]).is_err() && parse(&["--defender"]).is_err());
     assert_eq!(Remote::Rdp.may_close(&facts("")), May::Yes);
     assert_eq!(Remote::Rdp.may_close(&facts("AZ-came=rdp")), May::InUse);
     assert_eq!(Remote::Rdp.may_close(&facts("AZ-rdp-in-use=yes")), May::InUse);

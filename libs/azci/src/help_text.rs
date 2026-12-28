@@ -1445,6 +1445,7 @@ pub static COMMANDS: &[Cmd] = &[
             "azci native server --join NAME --at IP --name MACHINE --allow-programs MACHINE",
             "azci native server",
             "azci native server --close rdp",
+            "azci native server --defender jobs-left-out",
             "azci native server --undo",
             "sudo azci native box",
             "sudo azci native box --undo",
@@ -1463,6 +1464,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("allow the Mac", "azci native allow macos"),
             ("a newer azci for the service of this Windows machine", "azci native server"),
             ("Remote Desktop closed in the firewall of this Windows machine, after a yes", "azci native server --close rdp"),
+            ("Defender leaves the folder of the jobs out, after a yes; full takes that back", "azci native server --defender jobs-left-out"),
             ("run the programs that the machine laptop sends", "azci native allow programs laptop"),
         ],
         flags: &[

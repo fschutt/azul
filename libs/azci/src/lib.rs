@@ -88,6 +88,7 @@ mod exe_send;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exe_words;
 pub mod machine_check;
+mod defender_set;
 mod windows_setup;
 mod export;
 mod follow;

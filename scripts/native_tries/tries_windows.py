@@ -20,6 +20,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 FREE = r"C:\azci-tries"
 
@@ -272,6 +273,7 @@ def main() -> int:
     ask.add_argument("--verbose", action="store_true")
     ask.add_argument("--harmless", action="store_true", help="the acts of asks_windows.c; --program is that program then")
     ask.add_argument("--com", action="store_true", help="the acts of asks_windows.c on servers of COM, from a job with --ability dotnet")
+    ask.add_argument("--minutes", type=int, default=0, help="start no act later than this after the first one, and name those that are left")
     opts = ask.parse_args()
     opts.exe = "asks.exe" if opts.harmless or opts.com else "tries.exe"
     if not opts.no_control:
@@ -284,8 +286,12 @@ def main() -> int:
     other = f"{newest}\\work" if newest else opts.root
     if opts.harmless:
         windows(opts, PREPARE)
+    began, left = time.monotonic(), []
     for which in com(opts) if opts.com else harmless(opts) if opts.harmless else tries(opts):
         if opts.act and which.act not in opts.act:
+            continue
+        if opts.minutes and time.monotonic() - began > opts.minutes * 60:
+            left.append(which.act)
             continue
         result, why = one(opts, which, other)
         control = "not shown without the lock"
@@ -302,10 +308,12 @@ def main() -> int:
         windows(opts, CLEAR)
     for result, acts in ends.items():
         print(f"{len(acts)} {result.value}" + ("" if result is Result.HELD else f": {' '.join(acts)}"))
+    if left:
+        print(f"{len(left)} not run, the time was over: {' '.join(left)}")
     if ends[Result.OUT]:
         return 1
     # the machine did not answer the question for all locks, so this is no green run
-    return 2 if ends[Result.DEFENDER] or ends[Result.UNPROVED] else 0
+    return 2 if ends[Result.DEFENDER] or ends[Result.UNPROVED] or left else 0
 
 
 if __name__ == "__main__":

@@ -63,6 +63,19 @@ pub enum Switch {
     Off,
 }
 
+/// What Microsoft Defender does with the folder in which azci runs the programs of other machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// It looks at every file. This is how azci leaves it.
+    Full,
+    /// Exactly this folder is left out: `azci native server --defender jobs-left-out`.
+    JobsLeftOut,
+    /// An exception that covers this folder and more, for example `C:\ProgramData`. An administrator made it.
+    MoreLeftOut,
+    /// The company sets the exceptions, and one that is made here does not hold.
+    SetByCompany,
+}
+
 /// The file with the keys of the administrators, on Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyFile {
@@ -173,6 +186,9 @@ pub struct Facts {
     pub defender_folders: Option<Switch>,
     /// The programs of azci that Defender stopped.
     pub defender_stopped: Option<u32>,
+    pub defender_jobs: Option<Watch>,
+    /// The folder in which azci runs the programs of other machines, on Windows.
+    pub jobs_folder: Option<String>,
     /// The security modules of a Linux kernel.
     pub walls: Option<Vec<String>>,
     /// Whether the processor lets this machine hold virtual machines.
@@ -196,9 +212,9 @@ pub fn read(answer: &str) -> Result<Facts, String> {
         Some(one_line(found.trim(), MOST_VALUE)).filter(|value| !value.is_empty())
     };
     // a list that is there and empty says "none", which is not "not known"
+    let all = |name: &str| answer.lines().rev().find_map(|line| line.trim_end().strip_prefix("AZ-")?.strip_prefix(name)?.strip_prefix('='));
     let list = |name: &str| -> Option<Vec<String>> {
-        let found = answer.lines().rev().find_map(|line| line.trim_end().strip_prefix("AZ-")?.strip_prefix(name)?.strip_prefix('='))?;
-        Some(found.split([' ', ',']).filter(|word| !word.is_empty()).map(str::to_string).collect())
+        Some(all(name)?.split([' ', ',']).filter(|word| !word.is_empty()).map(str::to_string).collect())
     };
     let number = |name: &str| get(name).and_then(|value| value.parse::<u64>().ok());
     let small = |name: &str| number(name).and_then(|value| u32::try_from(value).ok());
@@ -259,6 +275,22 @@ pub fn read(answer: &str) -> Result<Facts, String> {
         defender: switch("defender"),
         defender_folders: switch("defender-folders"),
         defender_stopped: small("defender-stopped"),
+        defender_jobs: match get("defender-set-by").as_deref() {
+            Some("company") => Some(Watch::SetByCompany),
+            Some("person") => all("defender-left-out").map(|left| {
+                let folders: Vec<&str> = left.split('|').filter(|folder| !folder.is_empty()).collect();
+                let jobs = get("jobs-folder").unwrap_or_default();
+                if folders.is_empty() {
+                    Watch::Full
+                } else if folders.iter().all(|folder| folder.eq_ignore_ascii_case(&jobs)) {
+                    Watch::JobsLeftOut
+                } else {
+                    Watch::MoreLeftOut
+                }
+            }),
+            _ => None,
+        },
+        jobs_folder: get("jobs-folder"),
         walls: list("walls"),
         user_service: switch("user-service"),
         lingers: switch("lingers"),
@@ -509,7 +541,7 @@ fn defender(facts: &Facts) -> Finding {
             About::Defender,
             format!("Defender stopped {stopped} program{} in the folder of azci", if stopped == 1 { "" } else { "s" }),
             "a job that brought it ended with an error",
-            Press::Do("look under Windows Security, Protection history, and decide there; azci changes nothing at Defender".to_string()),
+            Press::Do("look under Windows Security, Protection history. For false alarms: azci native server --defender jobs-left-out".to_string()),
         );
     }
     if facts.defender_folders == Some(Switch::On) {
@@ -520,7 +552,22 @@ fn defender(facts: &Facts) -> Finding {
             Press::Nothing,
         );
     }
-    Finding::fine(About::Defender, on)
+    match facts.defender_jobs {
+        None | Some(Watch::Full) => Finding::fine(About::Defender, on),
+        Some(Watch::JobsLeftOut) => Finding::look(
+            About::Defender,
+            "Defender leaves the folder of the jobs out, as you chose",
+            "a harmful program that a job brings is not found by Defender; the locks of azci hold as before",
+            Press::Type("azci native server --defender full".to_string()),
+        ),
+        Some(Watch::MoreLeftOut) => Finding::look(
+            About::Defender,
+            "an exception in Defender covers the folder of the jobs and more",
+            "azci did not make it, and Defender does not look at what lies there",
+            Press::Do("look under Windows Security, Virus & threat protection, Exclusions".to_string()),
+        ),
+        Some(Watch::SetByCompany) => Finding::fine(About::Defender, format!("{on}. Your company sets Defender on this machine")),
+    }
 }
 
 fn walls(facts: &Facts) -> Finding {

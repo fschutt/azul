@@ -11,6 +11,10 @@ function Say([string]$Name, $Value) {
 # one question that fails says nothing, and the others go on
 function Ask([scriptblock]$Question) { try { & $Question } catch { [Console]::Error.WriteLine("azci check: $($_.Exception.Message)") } }
 
+# the folder of the service: AZCI_HOME of the machine, or the usual one when there is no service yet
+$store = [Environment]::GetEnvironmentVariable('AZCI_HOME', 'Machine')
+if (-not $store) { $store = Join-Path $env:ProgramData 'Azlin\azci' }
+
 Say 'system' 'windows'
 Ask {
   $os = Get-CimInstance Win32_OperatingSystem
@@ -102,9 +106,23 @@ Ask {
   $set = Get-MpPreference
   Say 'defender' $(if ($state.RealTimeProtectionEnabled) { 'on' } else { 'off' })
   Say 'defender-folders' $(if ([int]$set.EnableControlledFolderAccess -eq 1) { 'on' } else { 'off' })
-  $ours = Join-Path $env:ProgramData 'Azlin'
-  $stopped = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { @($_.Resources) -like "*$ours*" })
+  $jobs = Join-Path $store 'jobs'
+  $stopped = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object { (@($_.Resources) -join '|').IndexOf((Split-Path -Parent $store), [StringComparison]::OrdinalIgnoreCase) -ge 0 })
   Say 'defender-stopped' $stopped.Count
+  Say 'jobs-folder' $jobs
+  # Windows shows the exceptions to administrators only
+  if (-not $isAdministrator) { return }
+  # who decides about exceptions: a rule of the company that ignores those made here, or a list that comes from there, or the tamper protection for exceptions
+  $rules = @(
+    @('Policies\Microsoft\Windows Defender', 'DisableLocalAdminMerge'), @('Policies\Microsoft\Windows Defender\Exclusions', 'Exclusions_Paths'),
+    @('Microsoft\Windows Defender\Policy Manager', 'DisableLocalAdminMerge'), @('Microsoft\Windows Defender\Features', 'TPExclusions'))
+  $company = @($rules | Where-Object { $there = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\$($_[0])" -ErrorAction SilentlyContinue; $there -and $there.PSObject.Properties[$_[1]] -and [int]$there.($_[1]) -eq 1 })
+  $list = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Policy Manager' -ErrorAction SilentlyContinue
+  if ($list -and $list.PSObject.Properties['ExcludedPaths'] -and $list.ExcludedPaths) { $company += 'ExcludedPaths' }
+  Say 'defender-set-by' $(if ($company.Count -gt 0) { 'company' } else { 'person' })
+  # the exceptions that cover the folder of the jobs: this folder itself, one above it, or a pattern such as C:\*\Azlin
+  $covers = @(@($set.ExclusionPath) | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') } | Where-Object { "$jobs\" -like (($_ -replace '\[', '`[') + '\*') })
+  Say 'defender-left-out' ($covers -join '|')
 }
 Ask {
   $here = @('git', 'cargo', 'node', 'python', 'docker' | Where-Object { Get-Command "$_.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\WindowsApps\*' } })

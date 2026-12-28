@@ -9,13 +9,16 @@ use std::{
     time::Duration,
 };
 
-use crate::machine_check::{self, Door, Facts, Level, Switch, Way};
+use crate::{
+    defender_set::{self, Choice},
+    machine_check::{self, Door, Facts, Level, Switch, Way},
+};
 
 const CLOSE: &str = include_str!("windows_close.ps1");
 const CLOSE_TIME: Duration = Duration::from_secs(120);
 const MOST_ANSWER: u64 = 64 * 1024;
 const SCRIPT: &str = include_str!("windows_setup.ps1");
-const USAGE: &str = "usage: azci native server --join NAME --at IP[:PORT] [--id SHORT] [--name MACHINE] [--allow-programs MACHINE] [--folder D:\\azci], and later azci native server, azci native server --close rdp, or azci native server --undo";
+const USAGE: &str = "usage: azci native server --join NAME --at IP[:PORT] [--id SHORT] [--name MACHINE] [--allow-programs MACHINE] [--folder D:\\azci], and later azci native server, azci native server --close rdp, azci native server --defender full|jobs-left-out, or azci native server --undo";
 
 /// What the person asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +28,8 @@ enum Wanted {
     Again,
     /// One way in is closed in the firewall, after a yes.
     Close(Remote),
+    /// What Defender does with the folder of the jobs.
+    Defender(Choice),
     Join { network: String, at: String, id: Option<String>, name: Option<String>, programs: Option<String>, folder: Option<String> },
 }
 
@@ -93,6 +98,7 @@ fn parse(args: &[&str]) -> Result<Wanted, String> {
         [] => return Ok(Wanted::Again),
         ["--undo"] => return Ok(Wanted::Undo),
         ["--close", word] => return Remote::of(word).map(Wanted::Close).ok_or_else(|| format!("{word:?}: azci closes rdp or winrm")),
+        ["--defender", word] => return Choice::of(word).map(Wanted::Defender).ok_or_else(|| format!("{word:?}: Defender looks at every file (full), or leaves the folder of the jobs out (jobs-left-out)")),
         _ => {}
     }
     let (mut network, mut at, mut id, mut name, mut programs, mut folder) = (None, None, None, None, None, None);
@@ -133,22 +139,30 @@ pub fn command(args: &[&str]) -> Result<(), String> {
     if let Wanted::Close(remote) = wanted {
         return close(remote);
     }
+    if let Wanted::Defender(choice) = wanted {
+        return defender_set::choose(choice);
+    }
+    // first, since the set-up forgets with its last step where the folder is
+    let defender = if wanted == Wanted::Undo { defender_set::undo() } else { Ok(()) };
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut more = Vec::new();
     match &wanted {
         Wanted::Undo => more.push("-Undo".to_string()),
-        Wanted::Again | Wanted::Close(_) => {}
+        Wanted::Again | Wanted::Close(_) | Wanted::Defender(_) => {}
         Wanted::Join { at, .. } => more.extend(["-From".to_string(), address(at)?.ip().to_string(), "-Port".to_string(), crate::mesh::settings::LISTENER_PORT.to_string(), "-Later".to_string()]),
     }
     let root = match &wanted {
         Wanted::Join { folder: Some(folder), .. } => std::path::PathBuf::from(folder),
-        Wanted::Join { folder: None, .. } | Wanted::Undo | Wanted::Again | Wanted::Close(_) => std::env::var_os("ProgramData").map(std::path::PathBuf::from).ok_or("the variable ProgramData is not set")?.join("Azlin"),
+        Wanted::Join { folder: None, .. } | Wanted::Undo | Wanted::Again | Wanted::Close(_) | Wanted::Defender(_) => std::env::var_os("ProgramData").map(std::path::PathBuf::from).ok_or("the variable ProgramData is not set")?.join("Azlin"),
     };
     if matches!(wanted, Wanted::Join { .. }) {
         // the script refuses it when the service of this machine has another folder already
         more.extend(["-Folder".to_string(), root.display().to_string()]);
     }
-    run_script(&me, &more)?;
+    let done = run_script(&me, &more);
+    // the script printed its own reasons, so the one of Defender is the one to give back
+    defender?;
+    done?;
     let Wanted::Join { network, at, id, name, programs, folder: _ } = wanted else { return Ok(()) };
     // from here on azci speaks of the service: the same folders, and no task of its own, since the script made one
     let program = root.join("bin").join("azci.exe");
@@ -209,7 +223,7 @@ fn close(remote: Remote) -> Result<(), String> {
 }
 
 /// A yes is a typed y; the end of the input and everything else is a no.
-fn is_yes(line: &str) -> bool {
+pub(crate) fn is_yes(line: &str) -> bool {
     matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
 }
 
