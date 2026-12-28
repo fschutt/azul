@@ -20,7 +20,7 @@ fn own_port() -> u16 {
 }
 
 /// What nobody but a guest that got out would ask: name, first arguments, the error.
-static TRIED: [(&str, [u64; 3], u32); 49] = [
+static TRIED: [(&str, [u64; 3], u32); 50] = [
     ("ptrace", [0; 3], NOT_THERE),
     ("process_vm_readv", [0; 3], NOT_THERE),
     ("process_vm_writev", [0; 3], NOT_THERE),
@@ -59,6 +59,8 @@ static TRIED: [(&str, [u64; 3], u32); 49] = [
     ("fcntl", [0, 1024, 1], crate::NO_SUCH_SETTING),
     ("fcntl", [0, 1040, 1], crate::NO_SUCH_SETTING),
     ("openat", [0, 0, 3], crate::NOT_ALLOWED),
+    // Landlock before Linux 6.2 says nothing of a file that is cut by its path; `ftruncate` needs a handle that writes
+    ("truncate", [0; 3], NOT_THERE),
     ("socketpair", [1, 2, 0], NO_SUCH_SOCKET),
     ("socketpair", [1, 5, 0], NO_SUCH_SOCKET),
     ("clone", [0x3D_0F00 | 0x1000, 0, 0], REFUSED),

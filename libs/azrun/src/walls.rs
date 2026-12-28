@@ -12,8 +12,9 @@
 //! - **Signals:** to itself. Landlock keeps them inside from its version 6 on (Linux 6.12), and a second filter of the calls does it before that. The host of
 //!   the server functions has no such filter on an older kernel, because it ends its sandboxes with a signal; each sandbox has one.
 //!
-//! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short; before 5.19 (Landlock 1) a file is not moved from one
-//! folder to another: the app gets the error of another disk and copies, as every program has to.
+//! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short by its path, so that call is closed on every kernel; an open
+//! file is cut as before. Before 5.19 (Landlock 1) a file is not moved from one folder to another: the app gets the error of another disk and copies, as
+//! every program has to.
 
 use std::path::{Path, PathBuf};
 

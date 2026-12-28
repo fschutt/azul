@@ -166,7 +166,7 @@ fn the_list_of_the_engine_is_a_part_of_the_other_one_and_every_name_of_it_is_kno
 fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() {
     for machine in [Machine::X86_64, Machine::Arm64] {
         for who in [Who::Engine, Who::Host] {
-            for name in ["ptrace", "process_vm_readv", "process_vm_writev", "unshare", "setns", "mount", "chroot", "keyctl", "add_key", "bpf", "userfaultfd", "perf_event_open", "vmsplice", "tee", "memfd_create", "execveat", "pidfd_getfd", "shmget", "msgget", "mq_open", "inotify_init1", "io_setup"] {
+            for name in ["ptrace", "process_vm_readv", "process_vm_writev", "unshare", "setns", "mount", "chroot", "keyctl", "add_key", "bpf", "userfaultfd", "perf_event_open", "vmsplice", "tee", "memfd_create", "execveat", "pidfd_getfd", "shmget", "msgget", "mq_open", "inotify_init1", "io_setup", "truncate"] {
                 assert_eq!(engine(machine, who, name, [0; 3]), (TELL, NOT_THERE), "{name}");
             }
             for family in (0..60).filter(|family| ![1, 2, 10].contains(family)) {
