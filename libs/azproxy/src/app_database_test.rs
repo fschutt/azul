@@ -2,6 +2,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
+    control::database_came,
     fixtures::{container_with, keyset, small_site, Keyset, HOST, PROGRAM, SITE},
     limits::Limits,
     plan::{Mode, Plan, Rollout},
@@ -82,6 +83,29 @@ fn a_new_site_on_a_file_stays_a_preview_until_it_has_an_address() {
     let after = crate::rollout::take(&bench.site, &Limits::default(), &shared);
     assert!(after.is_none() && bench.is_live() && shared.get().is_some(), "{after:?}");
     assert_eq!(status_line(&bench.site), None);
+}
+
+#[test]
+fn a_version_that_waited_for_its_address_goes_live_by_itself_when_the_owner_did_not_stage_it() {
+    let kept = |put: Put| {
+        let bench = bench();
+        assert!(matches!(bench.put(3, ON_A_FILE, put), Accepted::Staged { .. }));
+        assert_eq!(database_came(&bench.site).unwrap(), None, "it still waits");
+        bench
+    };
+    let bench = kept(Put::AsSet);
+    bench.give_an_address();
+    assert_eq!(database_came(&bench.site).unwrap(), Some(3));
+    assert!(bench.is_live() && bench.site.floor().unwrap() == 3 && Plan::load(&bench.site).unwrap().mode == Mode::Auto);
+    assert_eq!(database_came(&bench.site).unwrap(), None, "once");
+    // The owner staged it, or his rollout says what everybody gets.
+    let bench = kept(Put::Staged);
+    bench.give_an_address();
+    assert!(database_came(&bench.site).unwrap().is_none() && !bench.is_live());
+    let bench = kept(Put::AsSet);
+    bench.plan(3);
+    bench.give_an_address();
+    assert!(database_came(&bench.site).unwrap().is_none() && !bench.is_live());
 }
 
 #[test]
