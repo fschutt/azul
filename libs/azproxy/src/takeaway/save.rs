@@ -1,0 +1,258 @@
+//! Puts what [`super::look`] lists into one folder of its own, before anything on the server is deleted.
+//!
+//! On the disk of the server the files are linked and not copied, so that a server that is nearly full can let go of azproxy too; elsewhere they are
+//! copied when there is room. The folder has a name with `.part` until it is whole. Whoever sees `DATE-TIME` without it may delete the rest.
+
+use std::{
+    fs, io,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+    timefmt::{size, utc},
+};
+
+use super::{below, is_file, look, plain, places, secrets, trouble, version_of, Listing, SiteHas};
+use crate::{catchup::SIGNED_FILE, store::Store};
+
+/// What stays free on a disk that files are copied to.
+const LEAVE_FREE: u64 = 64 * 1024 * 1024;
+/// The bytes that are copied at once.
+const BLOCK: usize = 1024 * 1024;
+
+/// What came of the files of one run.
+#[derive(Default)]
+struct Run {
+    /// The paths of links, sockets and pipes, which are not kept, with the target of a link.
+    others: Vec<String>,
+}
+
+impl Run {
+    /// Puts the tree `from` at `to`, which is made. Nothing there is followed.
+    fn tree(&mut self, from: &Path, to: &Path) -> Result<(), Failure> {
+        let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
+        while let Some((source, target)) = pending.pop() {
+            folder(&target)?;
+            for (name, kind) in entries_of_any_name(&source)? {
+                let (here, there) = (source.join(&name), target.join(&name));
+                if kind.is_dir() {
+                    pending.push((here, there));
+                } else if kind.is_file() {
+                    file(&here, &there)?;
+                } else {
+                    let leads = if kind.is_symlink() { fs::read_link(&here).map_err(|error| trouble(&here, &error))?.display().to_string() } else { "no file".to_string() };
+                    self.others.push(format!("{} -> {}", one_line(&here.display().to_string()), one_line(&leads)));
+                }
+            }
+            // The names in a folder are on the disk only when the folder is.
+            sync(&target)?;
+        }
+        Ok(())
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+}
+
+/// The entries of a folder in an app's data: a name there can be any bytes.
+fn entries_of_any_name(dir: &Path) -> Result<Vec<(std::ffi::OsString, fs::FileType)>, Failure> {
+    fs::read_dir(dir)
+        .and_then(|entries| entries.map(|entry| entry.and_then(|entry| Ok((entry.file_name(), entry.file_type()?)))).collect::<io::Result<Vec<_>>>())
+        .map_err(|error| trouble(dir, &error))
+}
+
+fn folder(path: &Path) -> Result<(), Failure> {
+    fs::DirBuilder::new().mode(0o700).create(path).map_err(|error| trouble(path, &error))
+}
+
+fn sync(dir: &Path) -> Result<(), Failure> {
+    fs::File::open(dir).and_then(|dir| dir.sync_all()).map_err(|error| trouble(dir, &error))
+}
+
+/// The same file under a second name; a copy where the disk is another one or takes no more names for it.
+fn file(from: &Path, to: &Path) -> Result<(), Failure> {
+    if fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    // Any refusal of the link ends in a copy, and what is really wrong (no room, a disk that cannot be read) stops that.
+    let mut source = fs::File::open(from).map_err(|error| trouble(from, &error))?;
+    let meta = source.metadata().map_err(|error| trouble(from, &error))?;
+    let looked = fs::symlink_metadata(from).map_err(|error| trouble(from, &error))?;
+    if !meta.is_file() || !looked.is_file() || (meta.ino(), meta.dev()) != (looked.ino(), looked.dev()) {
+        return Err(Failure::new(exit::FAILED, "link", format!("{} changed while it was read", from.display())));
+    }
+    let mut target = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to).map_err(|error| trouble(to, &error))?;
+    let mut buffer = vec![0u8; BLOCK];
+    let mut copied = 0u64;
+    loop {
+        let read = io::Read::read(&mut source, &mut buffer).map_err(|error| trouble(from, &error))?;
+        if read == 0 {
+            break;
+        }
+        io::Write::write_all(&mut target, &buffer[..read]).map_err(|error| trouble(to, &error))?;
+        copied += read as u64;
+    }
+    if copied != meta.len() {
+        return Err(Failure::new(exit::FAILED, "short-copy", format!("{} has {} bytes and {copied} were read", from.display(), meta.len())));
+    }
+    target.sync_all().map_err(|error| trouble(to, &error))
+}
+
+/// Whether there is room at `to` for what does not lie on the same disk.
+fn room(listing: &Listing, sources: &[&Path], to: &Path) -> Result<(), Failure> {
+    let disk = |path: &Path| fs::metadata(path).map(|meta| meta.dev());
+    let target = disk(to).map_err(|error| trouble(to, &error))?;
+    if sources.iter().all(|source| disk(source).is_ok_and(|disk| disk == target)) {
+        return Ok(());
+    }
+    let needed: u64 = listing.sites.iter().map(|site| site.version.map_or(0, |(_, amount)| amount.bytes) + site.replaced.bytes + site.data.iter().map(|(_, amount)| amount.bytes).sum::<u64>()).sum();
+    let free = azrun::files::free(to).ok_or_else(|| Failure::new(exit::FAILED, "disk", format!("the system does not say how much is free at {}", to.display())))?;
+    if needed.saturating_add(LEAVE_FREE) > free {
+        return Err(Failure::new(exit::FAILED, "disk", format!("{} lies on another disk with {} free, and {} have to go there", to.display(), size(free), size(needed))));
+    }
+    Ok(())
+}
+
+/// Saves everything that [`super::look`] lists below `to` and gives the folder: `to/DATE-TIME`. `None` when there is nothing to keep; then no folder is
+/// made. The services must not run: a database in a file that is written to meanwhile would be kept half.
+///
+/// # Errors
+///
+/// Every failure leaves the server as it was: the part that was made is taken away again.
+pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<Option<PathBuf>, Failure> {
+    let listing = look(root, runner, None)?;
+    if listing.has_nothing() {
+        return Ok(None);
+    }
+    if let Some(parent) = to.parent() {
+        perm::make_dir(parent, 0o755)?;
+    }
+    if below(to, &[])?.is_none() {
+        folder(to)?;
+    }
+    let meta = fs::symlink_metadata(to).map_err(|error| trouble(to, &error))?;
+    if meta.mode() & 0o077 != 0 {
+        return Err(Failure::config("dir-too-open", format!("{} is open to other users: chmod 700 it", to.display())));
+    }
+    let mut sources = vec![root];
+    sources.extend(runner);
+    let there: Vec<&Path> = sources.into_iter().filter(|path| path.is_dir()).collect();
+    room(&listing, &there, to)?;
+    let stamp: String = utc(now).chars().map(|c| match c { ' ' => '-', ':' => '.', c => c }).collect();
+    let taken = |name: &str| fs::symlink_metadata(to.join(name)).is_ok() || fs::symlink_metadata(to.join(format!("{name}.part"))).is_ok();
+    let name = std::iter::once(stamp.clone()).chain((2..1000).map(|number| format!("{stamp}-{number}"))).find(|name| !taken(name)).ok_or_else(|| Failure::new(exit::FAILED, "exists", format!("{} is full of folders of this second", to.display())))?;
+    let (part, whole) = (to.join(format!("{name}.part")), to.join(&name));
+    folder(&part)?;
+    let done = fill(root, runner, &listing, &part, &whole, now).and_then(|()| fs::rename(&part, &whole).map_err(|error| trouble(&whole, &error))).and_then(|()| sync(to));
+    if let Err(failure) = done {
+        // The folder was made above and holds second names and copies: the originals are where they were.
+        let left = if part.exists() { fs::remove_dir_all(&part).err() } else { None };
+        return Err(match left {
+            Some(error) => Failure { message: format!("{}. Part of a copy is left in {} ({error})", failure.message, part.display()), ..failure },
+            None => failure,
+        });
+    }
+    Ok(Some(whole))
+}
+
+fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, now: u64) -> Result<(), Failure> {
+    let mut run = Run::default();
+    let places = places(root, runner)?;
+    for site in &listing.sites {
+        let to = part.join(&site.host);
+        folder(&to)?;
+        let place = places.get(&site.host).and_then(|place| place.folder.as_deref());
+        let version = place.map(version_of).transpose()?.flatten().and_then(|(_, name)| place.map(|from| from.join("versions").join(name)));
+        if let Some(dir) = version {
+            if is_file(&dir.join(SIGNED_FILE))? {
+                file(&dir.join(SIGNED_FILE), &to.join("site.sdt"))?;
+            } else {
+                run.tree(&dir, &to.join("version"))?;
+            }
+        }
+        if let Some(runner) = runner {
+            for (folder, name) in [("mounts", "data"), ("old", "replaced")] {
+                if let Some(from) = below(runner, &[folder, &site.host])? {
+                    run.tree(&from, &to.join(name))?;
+                }
+            }
+        }
+        let keys = secrets(root, &site.host, place)?.keys;
+        if !keys.is_empty() {
+            folder(&to.join("keys"))?;
+            for key in &keys {
+                file(&root.join("secrets").join(&site.host).join(key), &to.join("keys").join(key))?;
+            }
+            sync(&to.join("keys"))?;
+        }
+        if let Some(visitors) = place.map(|from| crate::visitor::journal::file(&Store::new(from))) {
+            if is_file(&visitors)? {
+                file(&visitors, &to.join("visitors.txt"))?;
+            }
+        }
+        sync(&to)?;
+    }
+    if !run.others.is_empty() {
+        perm::write_file(&part.join("not-kept.txt"), format!("{}\n", run.others.join("\n")).as_bytes(), 0o600, false)?;
+    }
+    perm::write_file(&part.join("PUT-BACK.txt"), how_to(root, runner, listing, part, whole, !run.others.is_empty(), now).as_bytes(), 0o600, false)?;
+    sync(part)
+}
+
+/// The commands that put it back, for a person who reads the folder a year later.
+#[allow(clippy::too_many_arguments)]
+fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, others: bool, now: u64) -> String {
+    let user_of = |folder: &Path| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    // A service of the system has a folder and a user of the same name; one of a user has its files in his home.
+    let of_the_system = root.starts_with("/var/lib");
+    let owner = |folder: &Path| if of_the_system { format!(" -o {0} -g {0}", user_of(folder)) } else { String::new() };
+    let mut text = format!(
+        "This is what azproxy kept when it was taken away from this server on {} UTC.\n\nTo put a website back, install azproxy on a server first (azproxy install USER@HOST, with --runner for a website with an app). Copy this\nfolder there, go into it and run the commands of the website{}, in this order.\n",
+        utc(now),
+        if of_the_system { " as root" } else { "" }
+    );
+    for site in &listing.sites {
+        let host = &site.host;
+        text.push_str(&format!("\n== {host}\n{}\n", site.kept_text()));
+        if !site.keys.is_empty() {
+            let (root, own) = (root.display(), owner(root));
+            text.push_str(&format!("  # the keys of the app; in a network on every server\n  install -d -m 0700{own} {root}/secrets {root}/secrets/{host}\n  install -m 0600{own} {host}/keys/* {root}/secrets/{host}/\n"));
+        }
+        if let Some(runner) = runner.filter(|_| !site.data.is_empty()) {
+            let (own, at, user) = (owner(runner), runner.display(), user_of(runner));
+            text.push_str(&format!("  # the files of the app\n  install -d -m 0750{own} {at}/mounts {at}/mounts/{host}\n  cp -R {host}/data/. {at}/mounts/{host}/\n  chown -R {user}:{user} {at}/mounts/{host}\n  find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
+        }
+        if site.version.is_some() {
+            text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file()));
+        }
+        if site.visitors {
+            text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(root), root = root.display()));
+        }
+        if !site.passwords.is_empty() {
+            text.push_str(&format!("  # these passwords were not kept, give them again: {}\n  azproxy set --site {host} --secret NAME --network NETWORK\n", site.passwords.iter().map(|name| plain(name)).collect::<Vec<_>>().join(", ")));
+        }
+        if site.certificate {
+            text.push_str(&format!("  # the certificate was not kept, ask for a new one\n  azproxy cert {host} --acme --accept-terms\n"));
+        }
+    }
+    if others {
+        text.push_str("\nnot-kept.txt names the links in the folders of the apps. A link is not kept.\n");
+    }
+    text
+}
+
+fn how_to_deploy(site: &SiteHas, whole: &Path, signed: bool) -> String {
+    let host = &site.host;
+    if !signed {
+        return format!("  # the server had no signed file of the website: {host}/version holds its pages as they were served. Deploy the folder that it was made from\n");
+    }
+    format!("  # the website, on your own computer\n  scp root@SERVER:{}/{host}/site.sdt {host}.sdt\n  azproxy deploy {host}.sdt --site {host}\n", whole.display())
+}
+
+#[cfg(test)]
+#[path = "save_test.rs"]
+mod tests;

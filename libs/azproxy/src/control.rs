@@ -545,7 +545,7 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 }
 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
-/// Nothing is deleted. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
+/// The files of its app stay where they are, and of its secrets only [`drop_keys`] go. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
 pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
@@ -557,6 +557,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
         crate::pause::forget(store, host)?;
+        drop_keys(store, host)?;
         return Ok(format!("site {host} was not there"));
     }
     // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
@@ -579,7 +580,22 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
     }
     // Last: while the folder is there, the pause is.
     crate::pause::forget(store, host)?;
+    drop_keys(store, host)?;
     Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
+}
+
+/// Deletes what opens a door elsewhere and is of no use to a site that is gone: the private key of its certificate, and the passwords of other
+/// services. The own keys of its app stay with its files, which cannot be read without them.
+fn drop_keys(store: &Store, host: &str) -> Result<(), Failure> {
+    let root = store.root();
+    for path in crate::takeaway::doors(root, host)? {
+        let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        match gone {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
+            Ok(()) | Err(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Writes the settings of a `proxy` record, after every one of them was checked the way `--limit` is.

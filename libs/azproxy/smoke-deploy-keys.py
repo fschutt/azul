@@ -117,7 +117,7 @@ class Bed:
             with open(f"{self.out}/{name}.log", "w") as f:
                 f.write(journal.stdout)
             self.service("start", name)
-            self.owner("remove", name, "--uninstall", "--yes")
+            self.owner("remove", name, "--yes")
         if self.sshd:
             self.sshd.send_signal(signal.SIGTERM)
         self.log.close()

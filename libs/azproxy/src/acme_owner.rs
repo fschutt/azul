@@ -35,7 +35,7 @@
 //! `azproxy acme off HOST` ([`run_off`]) takes a site off ACME on every server; the certificate in place serves until it ends.
 //!
 //! Which servers get the key: the ones the command is given (a network, or one proxy). A server that is taken out of a network still holds
-//! the key; `azproxy remove --uninstall` deletes it with the folder, and a person who removes a server without that makes a new account
+//! the key; `azproxy remove` deletes it with the folder, and a person who only forgets a server makes a new account
 //! (`cert HOST --acme --new-account`) so that the key it holds is good for nothing.
 
 use std::io::Write;
