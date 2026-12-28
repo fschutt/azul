@@ -7,7 +7,7 @@ use azworkspace_core::{
     admin_model::{NewServer, ServerRole},
     limits::Limits,
     team::Kind,
-    team_file,
+    team_file::{self, Standing},
 };
 
 use super::*;
@@ -205,6 +205,26 @@ fn a_member_gives_himself_nothing() {
     assert!(!file.state.refused.is_empty());
 }
 
+/// The keys of a space that the keyring of this computer has.
+fn space_keys(desk: &Desk) -> usize {
+    desk.keys.names().iter().filter(|name| name.starts_with("azul-storage/spaces/")).count()
+}
+
+/// Nothing of the list is left on the computer of somebody who was taken out: not in the window, not in its two files, and no key.
+fn has_forgotten(desk: &Desk, ws: &Ws) {
+    let file = ws.team.file.as_ref().unwrap();
+    assert_eq!((file.standing, file.me(), &file.state, file.news.len()), (Standing::Out, None, &Team::default(), 0));
+    assert!(team::has_nothing(&ws.workspace) && ws.actor().is_empty(), "{:?}", ws.workspace.people);
+    assert!(ws.team.service.is_none() && ws.team.computers.is_empty() && ws.team.arrivals.is_empty() && ws.team.told.is_empty());
+    assert_eq!(space_keys(desk), 0, "{:?}", desk.keys);
+    desk.save(ws);
+    for name in [azworkspace_core::admin_model::path_in(desk.dir.path()), desk.dir.path().join(team_file::FILE)] {
+        let kept = std::fs::read_to_string(&name).unwrap();
+        assert!(!kept.contains("example.org") && !kept.contains("192.0.2.1"), "{}: {kept}", name.display());
+    }
+    assert!(!due(ws, u64::MAX), "it has nothing to look with");
+}
+
 /// Anna takes him out. His computer says so, his program reads nothing new, and the folder as it was before brings him nothing.
 #[test]
 fn whoever_is_taken_out_is_out() {
@@ -216,9 +236,11 @@ fn whoever_is_taken_out_is_out() {
     anna.workspace.remove_person("ben@example.org").unwrap();
     look(&mut anna);
     assert!(anna.team.computers.iter().all(|computer| computer.own));
+    assert_eq!(space_keys(&at_ben), 1, "premise: he has a key");
     act(&mut ben, TeamAct::Look);
     assert!(ben.is_stranger() && ben.actor_role().is_none(), "{:?}", ben.team.problem);
     assert_eq!(ben.stranger_words().key, "azworkspace-team-ended");
+    has_forgotten(&at_ben, &ben);
     anna.workspace.name = "After him".to_string();
     look(&mut anna);
     // somebody who can write into the folder puts the old state back
@@ -282,6 +304,7 @@ fn a_second_computer_of_the_same_person() {
     act(&mut anna, TeamAct::RemoveComputer(other));
     act(&mut ws, TeamAct::Look);
     assert!(ws.is_stranger());
+    has_forgotten(&laptop, &ws);
 }
 
 /// A workspace of one person works as before, without any place, and the timer asks nothing.
@@ -906,7 +929,7 @@ fn whoever_is_put_in_again_with_an_older_workspace_takes_nothing_away() {
     look(&mut ben);
     assert_eq!(ben.workspace.servers.len(), 2);
     // he was taken out, and the list still names him
-    ben.team.file.as_mut().unwrap().ended = true;
+    ben.team.file.as_mut().unwrap().standing = Standing::Closed;
     at_ben.save(&ben);
     std::fs::write(&path, backup).unwrap();
     let mut again = at_ben.start();

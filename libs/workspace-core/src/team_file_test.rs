@@ -36,7 +36,9 @@ fn the_file_is_kept_and_one_that_cannot_be_read_is_an_error_and_stays() {
     save(dir.path(), &file).unwrap();
     assert_eq!(load(dir.path()), Ok(Some(file.clone())));
     assert_eq!(file.me(), Some(("person-2".to_string(), Role::Admin)));
-    assert_eq!(TeamFile { ended: true, ..file }.me(), None);
+    for standing in [Standing::Closed, Standing::Out] {
+        assert_eq!(TeamFile { standing, ..file.clone() }.me(), None);
+    }
     for text in ["", "{}", "[1]"] {
         std::fs::write(dir.path().join(FILE), text).unwrap();
         assert_eq!(load(dir.path()).unwrap_err().key, "azworkspace-team-not-read", "{text}");

@@ -6,7 +6,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use azlin_space_kit::{CodeState, Host, MemberInfo, Rank, Role as SpaceRole, Service, ServiceFolder, Space, Unfinished, Work, Written};
+use azlin_space_kit::{AccountInfo, CodeState, Host, MemberInfo, Rank, Role as SpaceRole, Service, ServiceFolder, Space, Unfinished, Work, Written};
 use azul_storage::{
     config::{keyring_key, DriveAuth, DriveEntry, DriveLocation, DrivesFile},
     keyring::KeyringStore,
@@ -18,7 +18,7 @@ use azworkspace_core::{
     admin_model::{Id, Role},
     secret_stores::Zeroizing,
     team::{self, Change, Key, Said, Team},
-    team_file::{Place, TeamFile},
+    team_file::{Place, Standing, TeamFile},
     words::Words,
 };
 
@@ -359,6 +359,32 @@ pub(crate) struct Found {
     pub(crate) problem: Option<Stop>,
 }
 
+impl Found {
+    /// Before anything was looked at.
+    fn new(file: TeamFile, service: Service) -> Found {
+        Found {
+            file,
+            service,
+            waits: false,
+            arrivals: Vec::new(),
+            strangers: Vec::new(),
+            codes: Vec::new(),
+            tried: Vec::new(),
+            ran_out: Vec::new(),
+            computers: Vec::new(),
+            undone: Vec::new(),
+            sent: Vec::new(),
+            unread: Vec::new(),
+            signed: Vec::new(),
+            overtaken: Vec::new(),
+            history: History::GoesOn,
+            door: Door::Open,
+            code: None,
+            problem: None,
+        }
+    }
+}
+
 impl std::fmt::Debug for Found {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Found(line {}, waits: {}, arrivals: {:?}, code: {})", self.file.state.read, self.waits, self.arrivals, self.code.is_some())
@@ -495,8 +521,12 @@ fn work(job: &Job) -> Result<Found, Stop> {
         })?,
     };
     let info = service.info()?;
-    // Whoever was taken out may not ask for the members any more: for this computer the workspace has ended.
-    let members = if info.active { service.members()? } else { Vec::new() };
+    // Whoever may not act in the account is answered nothing more: for this computer the workspace has ended.
+    if !info.active {
+        let file = job.file.clone().ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
+        return Ok(ended(job, &service, &info, file));
+    }
+    let members = service.members()?;
     let mut file = match &job.file {
         Some(file) => file.clone(),
         None => {
@@ -508,32 +538,9 @@ fn work(job: &Job) -> Result<Found, Stop> {
             TeamFile::new(job.place.clone(), &me.id, account)
         }
     };
-    file.ended = !info.active;
+    file.standing = Standing::In;
     let is_owner = members.iter().any(|member| member.id == file.member && member.rank == Rank::Owner);
-    let mut found = Found {
-        file,
-        service: service.clone(),
-        waits: false,
-        arrivals: Vec::new(),
-        strangers: Vec::new(),
-        codes: Vec::new(),
-        tried: Vec::new(),
-        ran_out: Vec::new(),
-        computers: Vec::new(),
-        undone: Vec::new(),
-        sent: Vec::new(),
-        unread: Vec::new(),
-        signed: Vec::new(),
-        overtaken: Vec::new(),
-        history: History::GoesOn,
-        door: Door::Open,
-        code: None,
-        problem: None,
-    };
-    if found.file.ended {
-        found.file.read_at = job.now;
-        return Ok(found);
-    }
+    let mut found = Found::new(file, service.clone());
     let is_new = found.file.state.read == 0;
     let mut space = service.space(team::SPACE, is_share);
     let mut taken = TakenOut::Nobody;
@@ -561,7 +568,8 @@ fn work(job: &Job) -> Result<Found, Stop> {
         }
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) => {
             // Before the first line: nobody let him in yet. After it: the role was taken.
-            (found.waits, found.file.ended, found.file.read_at) = (is_new, !is_new, job.now);
+            found.file.standing = if is_new { Standing::In } else { Standing::Closed };
+            (found.waits, found.file.read_at) = (is_new, job.now);
             return Ok(found);
         }
         Err(e) => return Err(Stop::Drive(e)),
@@ -620,6 +628,21 @@ fn work(job: &Job) -> Result<Found, Stop> {
     trouble.of(ended);
     found.problem = trouble.0.or_else(|| service.unfinished().into_iter().next().map(Stop::Unfinished));
     Ok(found)
+}
+
+/// What a computer has that may not act in the account. One that was taken out gives its keys up; it has not ended before they are gone, so that the next
+/// look does it again.
+fn ended(job: &Job, service: &Service, info: &AccountInfo, file: TeamFile) -> Found {
+    let mut found = Found::new(file, service.clone());
+    found.file.read_at = job.now;
+    found.file.standing = Standing::Closed;
+    if !info.locked_down {
+        match service.forget_device() {
+            Ok(()) => found.file.standing = Standing::Out,
+            Err(why) => found.problem = Some(Stop::Drive(why)),
+        }
+    }
+    found
 }
 
 /// Two histories that contradict each other, and nobody has decided which one is right.

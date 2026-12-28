@@ -33,6 +33,19 @@ pub enum Place {
     Drive(String),
 }
 
+/// How the person here stands to the shared workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// The signed list says who the person is.
+    #[default]
+    In,
+    /// The space is closed for the person, or the account is locked down. That can end again, so what was read is kept, and nobody sees it.
+    Closed,
+    /// This computer was taken out of the account: it comes back only with a new code, and keeps nothing of the list.
+    Out,
+}
+
 /// See the head of the module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamFile {
@@ -45,9 +58,8 @@ pub struct TeamFile {
     pub state: Team,
     /// When it was read last, in seconds since 1970.
     pub read_at: u64,
-    /// The member was taken out.
     #[serde(default)]
-    pub ended: bool,
+    pub standing: Standing,
     /// What the person here has to know of the changes of the others, and was not told yet: nobody was signed in when they came.
     #[serde(default)]
     pub news: Vec<Words>,
@@ -57,13 +69,16 @@ impl TeamFile {
     /// Of a member who has read nothing yet.
     #[must_use]
     pub fn new(place: Place, member: &str, account: &str) -> TeamFile {
-        TeamFile { header: Header::plain(RecordKind::File, VERSION), place, member: member.to_string(), account: account.to_string(), state: Team::default(), read_at: 0, ended: false, news: Vec::new() }
+        TeamFile { header: Header::plain(RecordKind::File, VERSION), place, member: member.to_string(), account: account.to_string(), state: Team::default(), read_at: 0, standing: Standing::In, news: Vec::new() }
     }
 
     /// The person here, as the signed list says: the address (empty for the one who made the space and is no person of it) and the role.
     #[must_use]
     pub fn me(&self) -> Option<(String, Role)> {
-        if self.ended { None } else { self.state.person_of(&self.member) }
+        match self.standing {
+            Standing::In => self.state.person_of(&self.member),
+            Standing::Closed | Standing::Out => None,
+        }
     }
 }
 
