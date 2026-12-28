@@ -188,7 +188,7 @@ pub fn is_signed_text(row: &Row) -> bool {
 }
 
 /// Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list.
-static MANIFEST_PROGRAMS: [&str; 1] = ["azproxy"];
+static MANIFEST_PROGRAMS: [&str; 2] = ["azproxy", "stalwart"];
 
 /// The list of what a store holds: a `tool` line for each row of `tools` (a row that holds a signed text of its own is left out, and so is one of
 /// [`MANIFEST_PROGRAMS`]), a `module` line for each row of `artifacts`. A row that a line fails to carry is an error that names it.
