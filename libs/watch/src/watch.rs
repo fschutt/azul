@@ -334,7 +334,7 @@ impl Watch {
         // the folder above says that the file is replaced or made; a program is followed to its file
         for path in [Some(place.path.clone()), fs::canonicalize(&place.path).ok()].into_iter().flatten() {
             if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
-                // drop: as above
+                // drop: a folder that the kernel does not tell of is read again every few minutes in any case
                 let _ = notice.listen(above, Some(name), at);
             }
         }
@@ -463,7 +463,7 @@ impl Watch {
                 hasher.update(&piece[..count]);
                 self.slow.open = Some((path, file, hasher));
             }
-            // the next one; the kernel or the next round says what is with this one
+            // drop: a program that cannot be read now is read again in the next round, and the kernel says what happened to it
             Err(_) => {}
         }
     }

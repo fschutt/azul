@@ -67,6 +67,7 @@ impl Walk {
                 Some(Ok(entry)) => match entry.file_type() {
                     Ok(kind) if kind.is_dir() && self.waiting.len() < MOST_WAITING => self.waiting.push(entry.path()),
                     Ok(kind) if kind.is_file() => self.file(&entry),
+                    // drop: a name that is gone again, or a link, is no program with rights
                     Ok(_) | Err(_) => {}
                 },
             }

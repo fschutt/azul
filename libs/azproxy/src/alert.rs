@@ -214,10 +214,10 @@ mod here {
         fn ask(&self, server: &str, question: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
             let words = format!("alert\n{}", String::from_utf8_lossy(question));
             let (first, body) = self.peer(server)?.ask(&self.me, &words, MOST_WORDS, wait).map_err(|why| why.to_string())?;
-            if first == "ok" {
-                Ok(body)
-            } else {
-                Err("its azproxy does not know the watch: it is older".to_string())
+            match first.as_str() {
+                "ok" => Ok(body),
+                // an older azproxy refuses the question
+                other => Err(format!("its azproxy does not know the watch: {}", azlin_watch::prompt::plain(other, 80))),
             }
         }
     }
