@@ -67,7 +67,9 @@ fn page(paragraphs: usize, preferences: AccessibilityPreferences) -> LayoutWindo
     let styled = StyledDom::create(&mut dom, azul_css::parser2::new_from_str(CSS).0);
     let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a window");
     lw.current_window_state = state();
-    lw.set_system_style(std::sync::Arc::new(SystemStyle { preferences, ..SystemStyle::default() }));
+    let mut style = SystemStyle::default();
+    style.preferences = preferences;
+    lw.set_system_style(std::sync::Arc::new(style));
     lw.set_system_animations(false);
     lw.settings.window.patch_verify = true;
     lw.layout_and_generate_display_list(
