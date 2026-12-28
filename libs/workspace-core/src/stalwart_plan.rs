@@ -627,11 +627,11 @@ if [ "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" = activ
     done
     if ! cli query Domain --json --fields name 2>/dev/null | grep -q "\"$DOMAIN\""; then echo "AZ-DRIFT=domain:$DOMAIN"; DRIFT=$((DRIFT + 1)); fi
     if [ -z "$(cli query DkimSignature --json --fields selector 2>/dev/null || true)" ]; then echo 'AZ-DRIFT=dkim:none'; DRIFT=$((DRIFT + 1)); fi
-@@POSTMASTER_LOOK@@@@REGISTER_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
+@@POSTMASTER_LOOK@@@@DOORS_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
     exit 0
   fi
   REPAIRED=0
-@@POSTMASTER_REPAIR@@@@REGISTER_REPAIR@@  if [ "$REPAIRED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
+@@POSTMASTER_REPAIR@@@@DOORS_REPAIR@@  if [ "$REPAIRED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
   exit 0
 fi
 if [ "${MODE:-apply}" = check ]; then
@@ -649,7 +649,7 @@ cat > "$TMP/without-certificate.ndjson" <<'PLAN'
 if [ -z "$(cli query Certificate --json --fields id 2>/dev/null)" ]; then PLAN="$TMP/with-certificate.ndjson"; else PLAN="$TMP/without-certificate.ndjson"; fi
 cli apply --file "$PLAN" --dry-run >/dev/null
 cli apply --file "$PLAN"
-@@REGISTER_FIRST@@echo 'AZ-STATE=changed'
+@@DOORS_FIRST@@echo 'AZ-STATE=changed'
 "#;
 
 const FIREWALL: &str = r#"@@PRELUDE@@PORTS='@@PORTS@@'
@@ -904,9 +904,9 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("LISTENER_NAMES", &listener_names()),
                 ("POSTMASTER_LOOK", &crate::stalwart_postmaster::look()),
                 ("POSTMASTER_REPAIR", &crate::stalwart_postmaster::repair()),
-                ("REGISTER_LOOK", &crate::stalwart_register::look()),
-                ("REGISTER_REPAIR", &crate::stalwart_register::repair()),
-                ("REGISTER_FIRST", &crate::stalwart_register::first()),
+                ("DOORS_LOOK", &crate::stalwart_doors::look()),
+                ("DOORS_REPAIR", &crate::stalwart_doors::repair()),
+                ("DOORS_FIRST", &crate::stalwart_doors::first()),
                 ("RECOVERY", RECOVERY_SESSION),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
@@ -1049,7 +1049,7 @@ pub fn drift_word(code: &str) -> Words {
         "domain" => "azworkspace-drift-domain",
         "dkim" => "azworkspace-drift-dkim",
         "account" => "azworkspace-drift-account",
-        "register" => "azworkspace-drift-register",
+        "doors" => "azworkspace-drift-doors",
         "drive" => "azworkspace-drift-drive",
         "rules" => "azworkspace-drift-rules",
         "credentials" => "azworkspace-drift-credentials",
