@@ -704,6 +704,16 @@ impl Workspace {
     /// }
     /// ```
     ///
+    /// With the proof it does:
+    ///
+    /// ```
+    /// use azlin_mesh::heard::Everybody;
+    /// use azworkspace_core::{admin_model::Workspace, pages::PagesCtx, pages_backend::Removal};
+    /// fn forget(workspace: &mut Workspace, c: &PagesCtx<'_>, page: &Everybody<'_, Removal>) {
+    ///     let _ = workspace.remove_page(c, page);
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// The actor may not; the page is not there; a server of its networks was not asked, because it joined since (`-remove-not-asked`).

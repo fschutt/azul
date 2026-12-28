@@ -75,6 +75,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"], optional = true }
 
 [dev-dependencies]
+# For the example that a secret text is not saved: without serde it would fail for want of the crate, not of the trait.
+serde = { version = "1", features = ["derive"] }
 # The STREAM construction of the `aead` crate, to show that `aead::stream_nonce` gives its bytes.
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc", "stream"] }
 

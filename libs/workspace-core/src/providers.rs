@@ -661,6 +661,15 @@ pub fn retry_after(reply: &HttpReply) -> u64 {
 /// }
 /// ```
 ///
+/// The same without it does:
+///
+/// ```
+/// use azworkspace_core::{limits::Limits, providers::{connect, ProviderId, SavedKey, Site}, timing::SystemPace};
+/// fn asks(key: &SavedKey, http: &dyn azul_storage::transport::Transport) {
+///     let _ = connect(key, &Site::Production, http, &SystemPace, Limits::default());
+/// }
+/// ```
+///
 /// Its values are not printed, and there is no silent copy of it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SavedKey {

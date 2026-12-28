@@ -1,11 +1,17 @@
 //! The one secret text of the code base: a password, a token, a pasted key, a recovery code.
 //!
 //! The text is lent to a closure and to nothing else ([`SecretText::with`]), it is wiped when the value goes, and there is no way to print,
-//! save or silently copy it: these do not compile.
+//! save or silently copy it: these do not compile. After each comes the same with another last line, which does: so the forbidden line is
+//! the reason.
 //!
 //! ```compile_fail,E0277
 //! let key = azul_crypto::SecretText::new("k");
 //! println!("{key}");
+//! ```
+//!
+//! ```
+//! let key = azul_crypto::SecretText::new("k");
+//! println!("{key:?}");
 //! ```
 //!
 //! ```compile_fail,E0277
@@ -13,9 +19,19 @@
 //! saves(&azul_crypto::SecretText::new("k"));
 //! ```
 //!
+//! ```
+//! fn saves<T: serde::Serialize>(_: &T) {}
+//! saves(&azul_crypto::SecretText::new("k").is_empty());
+//! ```
+//!
 //! ```compile_fail,E0599
 //! let key = azul_crypto::SecretText::new("k");
 //! let second = key.clone();
+//! ```
+//!
+//! ```
+//! let key = azul_crypto::SecretText::new("k");
+//! let second = key.duplicate();
 //! ```
 //!
 //! The text does not leave the closure as a reference:
@@ -23,6 +39,11 @@
 //! ```compile_fail
 //! let key = azul_crypto::SecretText::new("k");
 //! let text: &str = key.with(|text| text);
+//! ```
+//!
+//! ```
+//! let key = azul_crypto::SecretText::new("k");
+//! let text: String = key.with(|text| text.to_uppercase());
 //! ```
 //!
 //! What the closure makes of it, it may:

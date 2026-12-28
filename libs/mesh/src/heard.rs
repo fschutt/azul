@@ -9,7 +9,8 @@
 //! not part of the "everybody". So the proof gives out its subject only against the servers there are now ([`Everybody::still`]); with a new one
 //! among them the answer is [`Still::NotAsked`], and the change has to go to that server too. A server that left since then changes nothing.
 //!
-//! An `Ok(())` is no proof:
+//! An `Ok(())` is no proof. (After each example that does not compile comes the same with another line, which does: so the forbidden line is
+//! the reason.)
 //!
 //! ```compile_fail,E0308
 //! use azlin_mesh::heard::Everybody;
@@ -17,6 +18,16 @@
 //! fn forget_page(_: &Everybody<'_, Removal>) {}
 //! let result: Result<(), String> = Ok(());
 //! if let Ok(done) = result {
+//!     forget_page(&done);
+//! }
+//! ```
+//!
+//! ```
+//! use azlin_mesh::heard::{Everybody, Heard, Stand};
+//! struct Removal(String);
+//! fn forget_page(_: &Everybody<'_, Removal>) {}
+//! let result = Heard::nobody(Removal("a page".to_string()));
+//! if let Stand::Everybody(done) = result.stand() {
 //!     forget_page(&done);
 //! }
 //! ```
@@ -33,6 +44,16 @@
 //! }
 //! ```
 //!
+//! ```
+//! use azlin_mesh::heard::Everybody;
+//! struct Removal(String);
+//! struct Pause(String);
+//! fn forget_page(_: &Everybody<'_, Removal>) {}
+//! fn paused(proof: &Everybody<'_, Removal>) {
+//!     forget_page(proof);
+//! }
+//! ```
+//!
 //! What it is about is not read without the servers of now:
 //!
 //! ```compile_fail,E0616
@@ -42,10 +63,24 @@
 //! }
 //! ```
 //!
+//! ```
+//! use azlin_mesh::heard::{Everybody, Still};
+//! fn page<'a>(proof: &'a Everybody<'a, String>) -> &'a str {
+//!     match proof.still(|_| vec!["edge-1"]) {
+//!         Still::All(page) => page,
+//!         Still::NotAsked(_) => "",
+//!     }
+//! }
+//! ```
+//!
 //! And no list of names is what servers confirmed:
 //!
 //! ```compile_fail,E0451
 //! let heard = azlin_mesh::heard::Heard { what: "a page", rows: Vec::new() };
+//! ```
+//!
+//! ```
+//! let heard = azlin_mesh::heard::Heard::nobody("a page");
 //! ```
 
 use crate::answer::{Answer, Answers, Cause, End, Left, Sent};

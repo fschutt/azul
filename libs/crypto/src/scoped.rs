@@ -3,12 +3,19 @@
 //! The two come out together ([`Scoped::with`]), so a request takes its target from the key it is sent with. There is no second argument
 //! that could name another target, and a key for something else is a case of its own ([`Typed::Elsewhere`]) and no empty text.
 //!
-//! The secret alone cannot be had:
+//! The two are not taken apart from outside. A field that shows what was typed asks for the secret by name ([`Scoped::secret`]). After each
+//! example that does not compile comes the same with another line, which does: so the forbidden line is the reason.
 //!
 //! ```compile_fail,E0616
 //! use azul_crypto::{Scoped, SecretText};
 //! let key = Scoped::new("kestrel.test", SecretText::new("k"));
 //! let secret = &key.secret;
+//! ```
+//!
+//! ```
+//! use azul_crypto::{Scoped, SecretText};
+//! let key = Scoped::new("kestrel.test", SecretText::new("k"));
+//! let secret = key.secret();
 //! ```
 //!
 //! And no case can be forgotten where a field is asked:
@@ -19,6 +26,17 @@
 //!     match typed {
 //!         Typed::Nothing => false,
 //!         Typed::Here(_) => true,
+//!     }
+//! }
+//! ```
+//!
+//! ```
+//! use azul_crypto::scoped::Typed;
+//! fn is_there(typed: Typed<'_, String>) -> bool {
+//!     match typed {
+//!         Typed::Nothing => false,
+//!         Typed::Here(_) => true,
+//!         Typed::Elsewhere(_) => false,
 //!     }
 //! }
 //! ```
