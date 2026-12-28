@@ -9,6 +9,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::Workspace,
     cf_access::{RIGHT_DNS_EDIT, RIGHT_ZONE_READ, TOKENS_PAGE},
@@ -223,7 +224,7 @@ fn way_part(st: &ConnectUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
             rows.push(ws_look::secret_field(
                 app,
                 key(ConnectField::Token),
-                st.drafts.token.as_str(),
+                &SecretText::new(st.drafts.token.as_str()),
                 "azworkspace-pageconnect-token",
                 "azworkspace-pageconnect-token-placeholder",
                 "workspace-connect-token",
@@ -239,7 +240,7 @@ fn way_part(st: &ConnectUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
             rows.push(ws_look::secret_field(
                 app,
                 key(ConnectField::ProviderKey),
-                st.drafts.provider_key.as_str(),
+                &SecretText::new(st.drafts.provider_key.as_str()),
                 "azworkspace-pageconnect-provider-key-field",
                 "azworkspace-pageconnect-provider-key-placeholder",
                 "workspace-connect-provider-key-field",
@@ -476,7 +477,7 @@ fn step_row(st: &ConnectUi, model: &Workspace, app: &RefAny, step: Step) -> Dom 
             parts.push(ws_look::secret_field(
                 app,
                 key(ConnectField::OwnerKey),
-                st.drafts.owner_key.as_str(),
+                &SecretText::new(st.drafts.owner_key.as_str()),
                 "azworkspace-pageconnect-owner-key",
                 "azworkspace-pageconnect-owner-key-placeholder",
                 "workspace-connect-owner-key",

@@ -74,6 +74,17 @@ impl SecretText {
         self.with(|text| SecretText::new(text.trim()))
     }
 
+    /// Wipes the text: there is none in it then.
+    pub fn clear(&mut self) {
+        self.0.zeroize();
+    }
+
+    /// Whether there is no text in it, or white space only.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+
     /// Whether there is no text in it.
     #[must_use]
     pub fn is_empty(&self) -> bool {

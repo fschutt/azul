@@ -522,12 +522,11 @@ fn from_form(ws: &mut Ws) -> Option<(RelayEntry, Secret, Target)> {
             return None;
         }
     };
-    let typed = ws.drafts.mail.relay_secret.trim();
-    if typed.is_empty() || typed.chars().any(char::is_control) {
+    let typed = ws.drafts.mail.relay_secret.with(|text| Some(text.trim()).filter(|text| !text.is_empty() && !text.chars().any(char::is_control)).map(Secret::new));
+    let Some(secret) = typed else {
         fail(ws, Words::new("azworkspace-relay-secret-invalid"));
         return None;
-    }
-    let secret = Secret::new(typed);
+    };
     match server_of(ws, &form.domain) {
         Ok(target) => Some((entry, secret, target)),
         Err(words) => {

@@ -70,7 +70,7 @@ fn an_empty_account_becomes_a_workspace_of_two() {
     assert!(message.contains("Anna invites you") && message.contains(APP_PAGE) && message.contains("Join team"), "{message}");
     let mut ben = signed_in(&at_ben);
     act(&mut ben, TeamAct::OpenJoin);
-    ben.drafts.team_code = message;
+    ben.drafts.team_code = azul_crypto::SecretText::new(message);
     act(&mut ben, TeamAct::JoinNext);
     let found = ben.join.found.clone().unwrap();
     assert_eq!((found.by.as_str(), found.name.as_str(), found.role), ("Anna", "Ben", Role::Member));

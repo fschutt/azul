@@ -56,7 +56,7 @@ fn a_key_is_one_word_of_a_sane_length() {
         assert!(token(&ws, CASE_CONNECT).is_err(), "{bad:?}");
     }
     paste(&mut ws, CASE_CONNECT, &format!("  {SAMPLE_CF_TOKEN}  "));
-    assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Typed(key))) if key.expose() == SAMPLE_CF_TOKEN));
+    assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Typed(key))) if key.with(|_, text| text == SAMPLE_CF_TOKEN)));
     for empty in ["", "   "] {
         paste(&mut ws, CASE_CONNECT, empty);
         assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved(_)))), "the saved token is taken");
@@ -195,7 +195,7 @@ fn taking_the_key_away_empties_the_field_and_the_card() {
     paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     press(&mut ws, Act::CfForget(CASE_CONNECT.to_string()));
-    assert!(ws.drafts.cf_token.text().is_empty());
+    assert!(ws.drafts.cf_token.is_none());
     assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle);
 }
 
@@ -325,10 +325,10 @@ fn a_key_pasted_for_one_domain_is_not_in_the_field_of_the_next_one() {
     paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
-    assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN, "the same domain once more");
+    assert!(ws.drafts.cf_token.as_ref().is_some_and(|key| key.with(|_, text| text == SAMPLE_CF_TOKEN)), "the same domain once more");
     let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
     press(&mut ws, Act::OpenDomain(CASE_NO_TEMPLATE.to_string()));
-    assert!(ws.drafts.cf_token.text().is_empty(), "the key of Cloudflare is not sent to GoDaddy");
+    assert!(ws.drafts.cf_token.is_none(), "the key of Cloudflare is not sent to GoDaddy");
     assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle, "without its key it is to be checked again");
 }
 
@@ -354,7 +354,7 @@ fn a_page_that_opens_the_names_of_a_domain_empties_the_field_too() {
     let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
     press(&mut ws, Act::Mail(crate::ws_mail_work::MailAct::Reputation(crate::ws_mail_reputation::RepAct::FixDns(CASE_NO_TEMPLATE.to_string()))));
     assert_eq!(current_domain(&ws).as_deref(), Some(CASE_NO_TEMPLATE));
-    assert!(ws.drafts.cf_token.text().is_empty());
+    assert!(ws.drafts.cf_token.is_none());
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn nothing_of_the_old_company_stays_on_the_card_when_another_one_keeps_the_names
     // the key that is being pasted for another domain stays
     paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     company_changed(&mut ws, CASE_NO_TEMPLATE);
-    assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN);
+    assert!(ws.drafts.cf_token.as_ref().is_some_and(|key| key.with(|_, text| text == SAMPLE_CF_TOKEN)));
     // an answer of Gandi that was still on its way
     let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), key: KeyFrom::Saved(ws.saved_tokens), result: Ok(Works::At(ProviderId::Gandi)) };
     ws_jobs::apply(&mut ws, late);
@@ -431,7 +431,7 @@ fn after_a_sign_out_the_key_is_checked_again() {
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
     ws.lock();
-    assert!(ws.drafts.cf_token.text().is_empty());
+    assert!(ws.drafts.cf_token.is_none());
     assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
 }
 
@@ -455,7 +455,7 @@ fn a_saved_token_that_was_replaced_while_the_write_waited_is_checked_before_the_
     let keyring = ws.services.keyring.as_ref();
     let write = |token: &str| {
         keyring.set(&entry, token).expect("the keyring of the sample");
-        write_from(&net, keyring, &Limits::default(), &wanted, Company::Cloudflare, KeyFrom::Saved(ws.saved_tokens), false)
+        write_from(&net, keyring, &Limits::default(), &wanted, Company::Cloudflare, &KeyFrom::Saved(ws.saved_tokens), false)
     };
     assert_eq!(write("old-token-0123456789").expect_err("a token that has run out").key, "azworkspace-cf-token-inactive");
     assert!(sim.records(&zone).is_empty(), "nothing was written with it");
@@ -490,4 +490,21 @@ fn a_changed_keychain_is_checked_again_before_anything_is_written() {
         ws_jobs::apply(&mut ws, late);
         assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "a check of the token that was there before");
     }
+}
+
+#[test]
+fn a_key_for_another_domain_or_another_company_is_no_key() {
+    let ws = window();
+    let keyring = ws.services.keyring.as_ref();
+    let what = |domain: &str, company: Company| KeyFor { domain: domain.to_string(), company };
+    let typed = KeyFrom::Typed(Arc::new(pasted(&what("one.example", Company::Cloudflare), SAMPLE_CF_TOKEN).expect("a key")));
+    assert!(typed.read(keyring, &what("one.example", Company::Cloudflare)).is_ok());
+    for other in [what("two.example", Company::Cloudflare), what("one.example", Company::Other(ProviderId::Gandi))] {
+        assert_eq!(typed.read(keyring, &other).expect_err("not for this").key, "azworkspace-cf-no-token");
+    }
+    let entry = azworkspace_core::connect::zone_token_entry("one.example");
+    keyring.set(&entry, SAMPLE_CF_TOKEN).expect("the keyring of the sample");
+    let saved = KeyFrom::Saved(ws.saved_tokens);
+    assert!(saved.read(keyring, &what("one.example", Company::Cloudflare)).is_ok());
+    assert!(saved.read(keyring, &what("one.example", Company::Other(ProviderId::Gandi))).is_err(), "a saved token is one of Cloudflare");
 }

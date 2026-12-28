@@ -14,7 +14,7 @@ fn window() -> Ws {
 }
 
 #[test]
-fn the_secrets_among_the_drafts_print_as_stars_whether_filled_or_not() {
+fn the_secrets_among_the_drafts_are_not_printed() {
     let mut drafts = MailDrafts::default();
     drafts.set(MailField::Purpose, "Mail for my bakery");
     drafts.set(MailField::Token, "token-AAAA1111");
@@ -25,13 +25,10 @@ fn the_secrets_among_the_drafts_print_as_stars_whether_filled_or_not() {
     drafts.set(MailField::RelayUser, "sender");
     drafts.set(MailField::RelaySecret, "relay-DDDD4444");
     let shown = format!("{drafts:?}");
-    for secret in ["token-AAAA1111", "secret-BBBB2222", "consumer-CCCC3333", "relay-DDDD4444"] {
+    for secret in ["token-AAAA1111", "app-key-1234", "secret-BBBB2222", "consumer-CCCC3333", "relay-DDDD4444"] {
         assert!(!shown.contains(secret), "{shown}");
     }
-    assert_eq!(shown.matches("***").count(), 4, "{shown}");
-    assert!(shown.contains("Mail for my bakery") && shown.contains("app-key-1234") && shown.contains("smtp.example.net"), "the texts that are no secret show");
-    let empty = format!("{:?}", MailDrafts::default());
-    assert_eq!(empty.matches("***").count(), 4, "{empty}");
+    assert!(shown.contains("Mail for my bakery") && shown.contains("smtp.example.net"), "the texts that are no secret show");
 }
 
 #[test]

@@ -545,7 +545,7 @@ fn of_move(ws: &Ws, act: &MoveAct) -> Wants {
     match act {
         MoveAct::SaveKey => touches(),
         // a typed key takes the place of the one that is kept
-        MoveAct::Start if ws.mover.key_kept && !ws.drafts.move_key.0.trim().is_empty() => touches(),
+        MoveAct::Start if ws.mover.key_kept && !ws.drafts.move_key.is_blank() => touches(),
         MoveAct::Start
         | MoveAct::Open(_)
         | MoveAct::Close

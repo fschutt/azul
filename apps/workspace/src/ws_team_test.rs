@@ -116,7 +116,7 @@ pub(crate) fn has_read(ws: &mut Ws) {
 
 fn says_yes(ws: &mut Ws, message: &str) {
     act(ws, TeamAct::OpenJoin);
-    ws.drafts.team_code = message.to_string();
+    ws.drafts.team_code = azul_crypto::SecretText::new(message);
     act(ws, TeamAct::JoinNext);
     assert!(ws.team.file.is_none(), "it is only looked at");
     has_read(ws);

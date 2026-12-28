@@ -349,10 +349,10 @@ fn a_server_with_a_password_is_added_without_a_look_at_a_key() {
     type_password(&mut ws, "kestrel-7");
     assert!(loses(&ws));
     go(&mut ws, VmAct::Add);
-    assert_eq!(ws.ssh_ui.drafts.password, "kestrel-7", "nobody gets it before the code is confirmed");
+    assert!(ws.ssh_ui.drafts.password == azul_crypto::SecretText::new("kestrel-7"), "nobody gets it before the code is confirmed");
     assert!(matches!(ws.sheet, Sheet::HostKey { changed: false, .. }), "{:?} {:?} {:?}", ws.sheet, ws.notice, added(&ws).map(|server| &server.host_key));
     press(&mut ws, Act::ConfirmHostKey);
-    assert_eq!((notice(&ws), ws.ssh_ui.drafts.password.as_str()), (Some("azworkspace-first-login-done"), ""));
+    assert_eq!((notice(&ws), ws.ssh_ui.drafts.password.is_empty()), (Some("azworkspace-first-login-done"), true));
     assert_eq!(added(&ws).map(lets_in), Some(LetsIn::Yes), "it was looked at with the key");
     let id = ws.vm.added.clone();
     finish(&mut ws);
@@ -379,7 +379,7 @@ fn a_password_that_was_refused_can_be_typed_again_on_the_same_page() {
     assert_eq!(notice(&ws), Some("azworkspace-vmp-password-empty"));
     type_password(&mut ws, "kestrel-7");
     go(&mut ws, VmAct::LogIn);
-    assert_eq!((added(&ws).map(lets_in), ws.ssh_ui.drafts.password.as_str()), (Some(LetsIn::Yes), ""));
+    assert_eq!((added(&ws).map(lets_in), ws.ssh_ui.drafts.password.is_empty()), (Some(LetsIn::Yes), true));
 }
 
 #[test]
@@ -388,10 +388,10 @@ fn a_password_is_gone_after_a_sign_out_and_after_cancel() {
     go(&mut ws, VmAct::Own);
     type_password(&mut ws, "kestrel-7");
     ws.lock();
-    assert_eq!(ws.ssh_ui.drafts.password, "");
+    assert!(ws.ssh_ui.drafts.password.is_empty());
     type_password(&mut ws, "kestrel-7");
     press(&mut ws, Act::Flow(FlowAct::Discard(Flow::Server)));
-    assert_eq!(ws.ssh_ui.drafts.password, "");
+    assert!(ws.ssh_ui.drafts.password.is_empty());
 }
 
 // ---- what the server is for ----

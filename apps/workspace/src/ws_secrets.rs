@@ -12,7 +12,6 @@
 //! or its work is done. A token or a value is in a job and nowhere else.
 
 use std::{
-    fmt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,6 +19,7 @@ use std::{
 use azci::{refusal::Refusal, rights::Standing};
 use azul_storage::keyring::KeyringStore;
 use azul_storage_azul::azul_keyring::AppKeyrings;
+use azul_crypto::SecretText;
 use azworkspace_core::{
     runners::RunnersCtx,
     secret_stores::{Access, Caps, CheckError, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
@@ -101,72 +101,56 @@ pub(crate) enum SecretField {
     NewValue,
 }
 
-/// The texts typed in this section. `Debug` prints the token and the values as `***`.
-#[derive(Clone, Default)]
+/// The texts typed in this section.
+#[derive(Debug, Default)]
 pub(crate) struct SecretDrafts {
     pub(crate) store_name: String,
     pub(crate) store_address: String,
-    pub(crate) store_token: String,
+    pub(crate) store_token: SecretText,
     pub(crate) name: String,
     pub(crate) target: String,
-    pub(crate) value: String,
-    pub(crate) new_value: String,
-}
-
-impl fmt::Debug for SecretDrafts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretDrafts")
-            .field("store_name", &self.store_name)
-            .field("store_address", &self.store_address)
-            .field("name", &self.name)
-            .field("target", &self.target)
-            .field("secrets", &"***")
-            .finish()
-    }
+    pub(crate) value: SecretText,
+    pub(crate) new_value: SecretText,
 }
 
 impl SecretDrafts {
     /// The text of `field`.
     #[cfg(test)]
-    pub(crate) fn get(&self, field: SecretField) -> &str {
+    pub(crate) fn get(&self, field: SecretField) -> String {
         match field {
-            SecretField::StoreName => &self.store_name,
-            SecretField::StoreAddress => &self.store_address,
-            SecretField::StoreToken => &self.store_token,
-            SecretField::Name => &self.name,
-            SecretField::Target => &self.target,
-            SecretField::Value => &self.value,
-            SecretField::NewValue => &self.new_value,
+            SecretField::StoreName => self.store_name.clone(),
+            SecretField::StoreAddress => self.store_address.clone(),
+            SecretField::StoreToken => self.store_token.with(str::to_string),
+            SecretField::Name => self.name.clone(),
+            SecretField::Target => self.target.clone(),
+            SecretField::Value => self.value.with(str::to_string),
+            SecretField::NewValue => self.new_value.with(str::to_string),
         }
     }
 
     /// Keeps `text` as the text of `field`.
     pub(crate) fn set(&mut self, field: SecretField, text: &str) {
-        let slot = match field {
-            SecretField::StoreName => &mut self.store_name,
-            SecretField::StoreAddress => &mut self.store_address,
-            SecretField::StoreToken => &mut self.store_token,
-            SecretField::Name => &mut self.name,
-            SecretField::Target => &mut self.target,
-            SecretField::Value => &mut self.value,
-            SecretField::NewValue => &mut self.new_value,
-        };
-        secrets_flow::wipe(slot);
-        slot.push_str(text);
+        match field {
+            SecretField::StoreName => self.store_name = text.to_string(),
+            SecretField::StoreAddress => self.store_address = text.to_string(),
+            SecretField::StoreToken => self.store_token = SecretText::new(text),
+            SecretField::Name => self.name = text.to_string(),
+            SecretField::Target => self.target = text.to_string(),
+            SecretField::Value => self.value = SecretText::new(text),
+            SecretField::NewValue => self.new_value = SecretText::new(text),
+        }
     }
 
     /// Wipes the token and the values; the names stay.
     pub(crate) fn wipe_secrets(&mut self) {
-        for slot in [&mut self.store_token, &mut self.value, &mut self.new_value] {
-            secrets_flow::wipe(slot);
+        for secret in [&mut self.store_token, &mut self.value, &mut self.new_value] {
+            secret.clear();
         }
     }
 
-    /// Wipes every text: the token and the values are overwritten with zeros first.
+    /// Wipes every text.
     pub(crate) fn wipe(&mut self) {
-        for slot in [&mut self.store_name, &mut self.store_address, &mut self.store_token, &mut self.name, &mut self.target, &mut self.value, &mut self.new_value] {
-            secrets_flow::wipe(slot);
-        }
+        *self = SecretDrafts::default();
     }
 }
 
@@ -573,7 +557,7 @@ fn open_sheet(ws: &mut Ws, sheet: SecretSheet) {
 /// The form of a new secret as a input.
 fn put_input(ws: &Ws) -> PutInput {
     let drafts = &ws.drafts.secrets;
-    PutInput { name: drafts.name.clone(), kind: ws.secrets_ui.scope, target: drafts.target.clone(), value: Zeroizing::new(drafts.value.clone()) }
+    PutInput { name: drafts.name.clone(), kind: ws.secrets_ui.scope, target: drafts.target.clone(), value: drafts.value.with(|value| Zeroizing::new(value.to_string())) }
 }
 
 /// What the buttons of the stores and the kept secrets do.
@@ -605,7 +589,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
                 return;
             }
             let drafts = &ws.drafts.secrets;
-            let input = ConnectInput { name: drafts.store_name.clone(), kind: ws.secrets_ui.kind, address: drafts.store_address.clone(), token: Zeroizing::new(drafts.store_token.clone()) };
+            let input = ConnectInput { name: drafts.store_name.clone(), kind: ws.secrets_ui.kind, address: drafts.store_address.clone(), token: drafts.store_token.with(|token| Zeroizing::new(token.to_string())) };
             ws.notice = None;
             start(ws, "azworkspace-busy-store-connect", Call::Connect(input), out);
         }
@@ -648,7 +632,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
                 return;
             }
             let Some((key, expected)) = ws.secrets_ui.shown.as_ref().map(|s| (s.key.clone(), s.version)) else { return };
-            let value = Zeroizing::new(ws.drafts.secrets.new_value.clone());
+            let value = ws.drafts.secrets.new_value.with(|value| Zeroizing::new(value.to_string()));
             ws.notice = None;
             start(ws, "azworkspace-busy-kept-work", Call::Edit { key, expected, value }, out);
         }
@@ -723,7 +707,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Err(words) => {
                     // a token the store would not take is not kept: the field is cleared with the refusal
                     if matches!(words.key.as_str(), "azworkspace-store-err-account-token" | "azworkspace-store-err-token-rejected") {
-                        secrets_flow::wipe(&mut ws.drafts.secrets.store_token);
+                        ws.drafts.secrets.store_token.clear();
                     }
                     ws.notice = Some(words);
                 }
@@ -776,7 +760,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Ok(shown) => {
                     let same = ws.secrets_ui.shown.as_ref().is_some_and(|before| before.key == shown.key);
                     if !same || why == CheckFor::Show {
-                        secrets_flow::wipe(&mut ws.drafts.secrets.new_value);
+                        ws.drafts.secrets.new_value.clear();
                     }
                     ws.secrets_ui.shown = Some(shown);
                     ws.secrets_ui.conflict = None;

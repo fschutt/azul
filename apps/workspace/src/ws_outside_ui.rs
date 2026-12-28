@@ -6,6 +6,7 @@ use azul_appkit::{
     pieces,
 };
 use azproxy::outside::{hosts_command, outcome::Kind, settings::Previews};
+use azul_crypto::SecretText;
 use azworkspace_core::{admin_model::Workspace, checks::Level};
 
 use crate::{
@@ -198,7 +199,7 @@ fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not
                 text(OutField::Host, "azworkspace-outside-host", "azworkspace-outside-host-ph", "workspace-outside-host"),
                 text(OutField::Port, "azworkspace-outside-port", "azworkspace-outside-port-ph", "workspace-outside-port"),
                 text(OutField::User, "azworkspace-outside-user", "azworkspace-outside-user-ph", "workspace-outside-user"),
-                secret_field(app, Field::Out(OutField::Password), st.text(OutField::Password), "azworkspace-outside-password", if kept { "azworkspace-outside-password-kept" } else { "azworkspace-outside-password-ph" }, "workspace-outside-password", FIELD),
+                secret_field(app, Field::Out(OutField::Password), &SecretText::new(st.text(OutField::Password)), "azworkspace-outside-password", if kept { "azworkspace-outside-password-kept" } else { "azworkspace-outside-password-ph" }, "workspace-outside-password", FIELD),
                 text(OutField::From, "azworkspace-outside-from", "azworkspace-outside-from-ph", "workspace-outside-from"),
                 text(OutField::PerHour, "azworkspace-outside-per-hour", "azworkspace-outside-per-hour-ph", "workspace-outside-per-hour"),
             ],

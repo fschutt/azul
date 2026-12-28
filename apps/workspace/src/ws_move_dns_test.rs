@@ -41,7 +41,7 @@ fn open(ws: &mut Ws) {
 }
 
 fn key_in(ws: &mut Ws, text: &str) {
-    ws.drafts.move_key.0 = text.to_string();
+    ws.drafts.move_key = azul_crypto::SecretText::new(text);
 }
 
 /// The key typed, "Start" pressed: the zone is made and the old lines are read.
@@ -200,7 +200,7 @@ fn a_wrong_key_makes_no_zone_and_is_kept_nowhere() {
     assert_eq!(ws.mover.phase, Phase::Intro, "the first page again, with the reason");
     assert!(ws.mover.problem.is_some());
     assert_eq!(world.account().desk.creates(), 0);
-    assert!(ws.drafts.move_key.0.is_empty(), "the key left the field");
+    assert!(ws.drafts.move_key.is_empty(), "the key left the field");
     assert_eq!(ws.services.keyring.get(KEY_ENTRY).expect("readable"), None);
     assert!(saved_step(&ws).is_none());
 }
@@ -210,7 +210,7 @@ fn a_key_that_works_is_kept_in_the_key_store_only_and_a_zone_is_made_once() {
     let (ws, world) = started();
     assert_eq!(ws.mover.phase, Phase::Review);
     assert_eq!(world.account().desk.creates(), 1);
-    assert!(ws.drafts.move_key.0.is_empty(), "the key left the field");
+    assert!(ws.drafts.move_key.is_empty(), "the key left the field");
     assert_eq!(ws.services.keyring.get(KEY_ENTRY).expect("readable").as_deref(), Some(SAMPLE_CF_TOKEN));
     assert!(ws.mover.key_kept);
     assert_eq!(saved_step(&ws), Some(CoreStep::Copy), "the state is saved before the user does anything else");
@@ -220,11 +220,7 @@ fn a_key_that_works_is_kept_in_the_key_store_only_and_a_zone_is_made_once() {
 }
 
 #[test]
-fn a_key_that_is_typed_prints_as_stars_and_never_as_its_text() {
-    let mut draft = KeyDraft(SAMPLE_CF_TOKEN.to_string());
-    assert_eq!(format!("{draft:?}"), "KeyDraft(***)");
-    draft.0.clear();
-    assert_eq!(format!("{draft:?}"), "KeyDraft(empty)");
+fn a_key_that_is_typed_is_never_printed() {
     let (mut ws, _world) = window();
     key_in(&mut ws, SAMPLE_CF_TOKEN);
     assert!(!format!("{:?}", ws.drafts).contains(SAMPLE_CF_TOKEN));
@@ -615,7 +611,7 @@ fn a_new_key_is_checked_and_replaces_the_one_in_the_key_store() {
     press(&mut ws, act(MoveAct::SaveKey));
     assert!(ws.mover.key_kept);
     assert!(ws.mover.problem.is_none());
-    assert!(ws.drafts.move_key.0.is_empty());
+    assert!(ws.drafts.move_key.is_empty());
     assert_eq!(ws.services.keyring.get(KEY_ENTRY).expect("readable").as_deref(), Some(SAMPLE_CF_TOKEN));
 }
 

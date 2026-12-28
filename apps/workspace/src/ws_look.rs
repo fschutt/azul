@@ -21,6 +21,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azul_crypto::SecretText;
 use azworkspace_core::{checks::Level, words::Words};
 
 use crate::{
@@ -379,20 +380,27 @@ struct FieldRef {
     field: Field,
 }
 
-fn keep(data: &mut RefAny, text: &str) -> Update {
+/// What stands in a field. The copy the field gave is wiped: it may be a secret.
+fn text_in(mut text: azul::str::String) -> SecretText {
+    let secret = SecretText::new(text.as_str());
+    text.zeroize();
+    secret
+}
+
+fn keep(data: &mut RefAny, text: &SecretText) -> Update {
     let Some((mut app, field)) = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field.clone())) else {
         return Update::DoNothing;
     };
-    ws_actions::keep_draft(&mut app, &field, text)
+    text.with(|text| ws_actions::keep_draft(&mut app, &field, text))
 }
 
 extern "C" fn on_input(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let update = keep(&mut data, state.get_text().as_str());
+    let update = keep(&mut data, &text_in(state.get_text()));
     OnTextInputReturn { update, valid: TextInputValid::Yes }
 }
 
 extern "C" fn on_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
-    let kept = keep(&mut data, state.get_text().as_str());
+    let kept = keep(&mut data, &text_in(state.get_text()));
     let left = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field.clone()));
     match left {
         Some((mut app, field)) => ws_actions::left(&mut app, &mut info, &field),
@@ -409,7 +417,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputS
             let taken = data.downcast_ref::<FieldRef>().map(|r| (r.app.clone(), r.field.clone()));
             match taken {
                 Some((mut app, field)) => {
-                    ws_actions::keep_draft(&mut app, &field, state.get_text().as_str());
+                    text_in(state.get_text()).with(|text| ws_actions::keep_draft(&mut app, &field, text));
                     ws_actions::enter_in(&mut app, &mut info, &field)
                 }
                 None => Update::DoNothing,
@@ -437,13 +445,13 @@ pub(crate) fn path_field(app: &RefAny, which: Field, value: &str, label: &str, p
 /// The same for a secret (a key that is pasted): the line shows bullets and copy and cut are refused. The button beside it shows the text,
 /// to look for a typing error, until it is pressed again or the page or the sheet is left.
 #[must_use]
-pub(crate) fn secret_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+pub(crate) fn secret_field(app: &RefAny, which: Field, value: &SecretText, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
     secret_line(app, which, value, label, placeholder, id, css, Takes::OnPress)
 }
 
 /// The same, and it has the keyboard as soon as it is on the screen.
 #[must_use]
-pub(crate) fn first_secret_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+pub(crate) fn first_secret_field(app: &RefAny, which: Field, value: &SecretText, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
     secret_line(app, which, value, label, placeholder, id, css, Takes::AtOnce)
 }
 
@@ -455,11 +463,11 @@ enum Takes {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn secret_line(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str, takes: Takes) -> Dom {
+fn secret_line(app: &RefAny, which: Field, value: &SecretText, label: &str, placeholder: &str, id: &str, css: &str, takes: Takes) -> Dom {
     let readable = app.clone().downcast_ref::<crate::Manager>().is_some_and(|m| m.ws.readable == which);
     let (kind, words, icon) = if readable { (TextInputKind::Text, "azworkspace-eye-hide", "visibility_off") } else { (TextInputKind::Password, "azworkspace-eye-show", "visibility") };
     let eye = icon_button(app, words, icon, &format!("{id}-eye"), Act::Reveal(which.clone()));
-    let input = input_of(kind, app, which, value, label, placeholder, id);
+    let input = value.with(|text| input_of(kind, app, which, text, label, placeholder, id));
     let input = match takes {
         Takes::OnPress => input,
         Takes::AtOnce => input.with_attribute(azul::dom::AttributeType::Autofocus),
@@ -487,14 +495,19 @@ fn input_of(kind: TextInputKind, app: &RefAny, which: Field, value: &str, label:
         .with_id(s(id))
 }
 
+/// The box for a secret of several lines.
+pub(crate) fn secret_area(app: &RefAny, which: Field, value: &SecretText, label: &str, placeholder: &str, id: &str) -> Dom {
+    value.with(|text| area(app, which, text, label, placeholder, id))
+}
+
 extern "C" fn on_area_input(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
-    let update = keep(&mut data, state.get_text().as_str());
+    let update = keep(&mut data, &text_in(state.get_text()));
     OnTextInputReturn { update, valid: TextInputValid::Yes }
 }
 
 /// What stands in the box when it is left: a text that came in whole (pasted, dropped) counts like a typed one.
 extern "C" fn on_area_blur(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> Update {
-    keep(&mut data, state.get_text().as_str())
+    keep(&mut data, &text_in(state.get_text()))
 }
 
 /// A labelled box for a text of many lines (a pasted key) that keeps what is typed in the drafts.

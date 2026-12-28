@@ -6,6 +6,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
@@ -115,8 +116,8 @@ fn database(st: &NewUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
     if picked == Pick::New {
         rows.push(text(app, NewField::DbAddress, &st.db_address, "azworkspace-databases-address", "azworkspace-newsite-data-address-ph", "workspace-newsite-db-address"));
     }
-    let password = st.db_password.as_ref().map_or("", azworkspace_core::stalwart_plan::Secret::expose);
-    rows.push(secret_field(app, Field::NewSite(NewField::DbPassword), password, "azworkspace-newsite-data-password", "azworkspace-newsite-data-password-ph", "workspace-newsite-db-password", FIELD));
+    let password = st.db_password.as_ref().map(|password| SecretText::new(password.expose())).unwrap_or_default();
+    rows.push(secret_field(app, Field::NewSite(NewField::DbPassword), &password, "azworkspace-newsite-data-password", "azworkspace-newsite-data-password-ph", "workspace-newsite-db-password", FIELD));
     rows
 }
 

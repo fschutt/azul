@@ -701,7 +701,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
         }
         RecoveryAct::Save => {
             let Some(code) = ws.recovery.code.clone() else { return };
-            if !recovery::is_same(&ws.drafts.recovery_code, &code) {
+            if !ws.drafts.recovery_code.with(|typed| recovery::is_same(typed, &code)) {
                 ws.recovery.problem = Some(Words::new("azworkspace-recovery-typed-other"));
                 return;
             }
@@ -820,7 +820,7 @@ pub(crate) fn file_field(ws: &Ws, app: &RefAny) -> Dom {
 
 /// The field for the code, on the sheet and on the login screen.
 pub(crate) fn code_field(ws: &Ws, app: &RefAny) -> Dom {
-    field(app, Field::RecoveryCode, &ws.drafts.recovery_code, "azworkspace-recovery-code", "azworkspace-recovery-code-placeholder", "workspace-recovery-code", "gap: 3px; align-items: stretch;")
+    ws.drafts.recovery_code.with(|text| field(app, Field::RecoveryCode, text, "azworkspace-recovery-code", "azworkspace-recovery-code-placeholder", "workspace-recovery-code", "gap: 3px; align-items: stretch;"))
 }
 
 pub(crate) fn problem(words: &Words) -> Dom {

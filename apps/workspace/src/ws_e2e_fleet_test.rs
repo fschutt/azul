@@ -7,7 +7,7 @@ use azworkspace_core::{connect::ConnectFix, limits::Limits};
 use super::*;
 use crate::{
     ws::Services,
-    ws_cloudflare::{Company, KeyFor, PastedKey},
+    ws_cloudflare::{Company, KeyFor},
     ws_connect::{ConnectSheet, Row, Servers},
     ws_guide::Step as Guide,
 };
@@ -198,7 +198,7 @@ fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
     let flow = ws.connect_ui.flow;
     ws.lock();
     assert_eq!((ws.sheet, ws.pending_key.is_none(), ws.connect_ui.token.is_none()), (Sheet::None, true, true));
-    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token == PastedKey::None);
+    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token.is_none());
     assert!(ws.connect_ui.flow > flow, "an answer of the flow of before goes nowhere");
     assert!(!ws.services.gate.is_open());
 }
@@ -251,7 +251,7 @@ fn a_wrong_address_of_a_server_is_corrected_in_its_form() {
     scene(&mut ws, "first-server");
     let id = ws.workspace.servers[0].id.clone();
     press(&mut ws, Act::ChangeServerSheet(id.clone()));
-    assert_eq!((ws.draft(&Field::ServerHost), ws.draft(&Field::ServerPort)), ("203.0.113.7", "22"));
+    assert_eq!((ws.draft(&Field::ServerHost).as_str(), ws.draft(&Field::ServerPort).as_str()), ("203.0.113.7", "22"));
     type_in(&mut ws, Field::ServerHost, "203.0.113.8");
     press(&mut ws, Act::ChangeServer);
     confirm(&mut ws);

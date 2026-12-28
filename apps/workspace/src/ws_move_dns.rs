@@ -21,7 +21,7 @@
 //! file of the workspace, in no log, and in no saved state. The saved state of a move (names and
 //! lines of DNS, no secret) is a file per domain in the folder of the workspace.
 
-use std::{collections::BTreeMap, fmt, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use azul_storage::transport::Transport;
 use azworkspace_core::{
@@ -50,30 +50,15 @@ const KEY_MAX: usize = 256;
 /// The most rows of the table the sheet draws. The rest is counted, never silently dropped.
 pub(crate) const ROWS_SHOWN: usize = 40;
 
-/// The key being typed. It prints as `***`, never as its text.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct KeyDraft(pub(crate) String);
-
-/// What was typed is wiped when the draft is replaced or goes with its sheet.
-impl Drop for KeyDraft {
-    fn drop(&mut self) {
-        drop(Secret::from_string(std::mem::take(&mut self.0)));
-    }
-}
-
-impl fmt::Debug for KeyDraft {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.0.is_empty() { "KeyDraft(empty)" } else { "KeyDraft(***)" })
-    }
-}
-
 /// The key typed, as a secret, or why it cannot be one.
-fn secret_of(text: &str) -> Result<Secret, Words> {
-    let text = text.trim();
-    if text.is_empty() || text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
-        return Err(Words::new("azworkspace-cf-token-shape"));
-    }
-    Ok(Secret::new(text))
+fn secret_of(typed: &azul_crypto::SecretText) -> Result<Secret, Words> {
+    typed.with(|text| {
+        let text = text.trim();
+        if text.is_empty() || text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
+            return Err(Words::new("azworkspace-cf-token-shape"));
+        }
+        Ok(Secret::new(text))
+    })
 }
 
 /// The page of the sheet.
@@ -850,9 +835,9 @@ fn start(ws: &mut Ws, account: Option<String>, out: &mut Vec<Effect>) {
     if ws.mover.phase != Phase::Intro || ws.running > 0 {
         return;
     }
-    let typed = !ws.drafts.move_key.0.trim().is_empty();
+    let typed = !ws.drafts.move_key.is_blank();
     let key = if typed {
-        match secret_of(&ws.drafts.move_key.0) {
+        match secret_of(&ws.drafts.move_key) {
             Ok(key) => Some(key),
             Err(why) => {
                 ws.mover.problem = Some(why);
@@ -865,7 +850,7 @@ fn start(ws: &mut Ws, account: Option<String>, out: &mut Vec<Effect>) {
         ws.mover.problem = Some(Words::new("azworkspace-move-key-needed"));
         return;
     };
-    ws.drafts.move_key.0.clear();
+    ws.drafts.move_key.clear();
     ws.mover.problem = None;
     // the page changes before the job goes: a second press finds the work running and does nothing
     ws.mover.phase = Phase::Starting;
@@ -974,14 +959,14 @@ fn save_key(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.running > 0 || matches!(ws.mover.phase, Phase::Idle | Phase::Opening | Phase::Intro | Phase::Starting) {
         return;
     }
-    let key = match secret_of(&ws.drafts.move_key.0) {
+    let key = match secret_of(&ws.drafts.move_key) {
         Ok(key) => key,
         Err(why) => {
             ws.mover.problem = Some(why);
             return;
         }
     };
-    ws.drafts.move_key.0.clear();
+    ws.drafts.move_key.clear();
     ws.mover.problem = None;
     let job = WsJob::Move(Box::new(Job::Key { domain: ws.mover.domain.clone(), key, services: ws.services.clone() }));
     work(ws, "azworkspace-move-busy-key", job, out);

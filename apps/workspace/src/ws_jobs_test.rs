@@ -302,7 +302,7 @@ fn a_confirmed_key_is_remembered_and_the_first_setup_goes_on_to_the_look_at_the_
 #[test]
 fn a_key_that_was_pasted_is_the_one_of_the_next_server_and_its_text_is_let_go() {
     let mut ws = window_with(CASE_CONNECT, Services::sample());
-    ws.drafts.key_text = "pasted".to_string();
+    ws.drafts.key_text = azul_crypto::SecretText::new("pasted");
     let key = KeyRef {
         label: "mail".to_string(),
         path: "/keys/mail.key".to_string(),
@@ -319,7 +319,7 @@ fn a_key_that_was_pasted_is_the_one_of_the_next_server_and_its_text_is_let_go() 
     apply(&mut ws, WsResult::KeyReady(Ok(key.clone())));
     assert_eq!((&ws.pending_key, &ws.sheet), (&Some(key), &Sheet::None));
     assert!(ws.drafts.key_text.is_empty());
-    ws.drafts.key_text = "pasted again".to_string();
+    ws.drafts.key_text = azul_crypto::SecretText::new("pasted again");
     apply(&mut ws, WsResult::KeyReady(Err(Words::new("azworkspace-ssh-key-invalid"))));
     assert!(ws.drafts.key_text.is_empty(), "the text is let go whatever came of it");
     assert!(ws.notice.is_some());
@@ -334,7 +334,7 @@ fn a_late_made_key_leaves_a_pasted_one_and_the_open_sheet_alone() {
     let own = KeyRef { label: "own".to_string(), generated: false, ..made.clone() };
     ws.pending_key = Some(own.clone());
     ws.sheet = Sheet::Key;
-    ws.drafts.key_text = "half a key".to_string();
+    ws.drafts.key_text = azul_crypto::SecretText::new("half a key");
     apply(&mut ws, WsResult::KeyReady(Ok(made)));
     assert_eq!((&ws.pending_key, &ws.sheet, ws.drafts.key_text.as_str()), (&Some(own), &Sheet::Key, "half a key"));
 }

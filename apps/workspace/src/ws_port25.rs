@@ -593,8 +593,8 @@ fn save_key(ws: &mut Ws, out: &mut Vec<Effect>) {
     let Some(way) = Way::of(entry) else { return };
     let drafts = &ws.drafts.mail;
     let made = match way.key_kind() {
-        KeyKind::Token => port25_ticket::token_key(&drafts.token),
-        KeyKind::OvhKey => port25_ticket::ovh_key(&drafts.ovh_app, &drafts.ovh_secret, &drafts.ovh_consumer, &drafts.ovh_region),
+        KeyKind::Token => drafts.token.with(port25_ticket::token_key),
+        KeyKind::OvhKey => drafts.ovh_app.with(|app| drafts.ovh_secret.with(|secret| drafts.ovh_consumer.with(|consumer| port25_ticket::ovh_key(app, secret, consumer, &drafts.ovh_region)))),
     };
     match made {
         Ok(key) => {
@@ -866,7 +866,7 @@ fn key_form(ws: &Ws, app: &RefAny, entry: &'static Unblock) -> Vec<Dom> {
     match way.key_kind() {
         KeyKind::Token => out.push(secret_field(app, Field::Mail(MailField::Token), &drafts.token, "azworkspace-port25-key-token", "azworkspace-port25-key-token-placeholder", "workspace-ticket-token", "gap: 3px; max-width: 420px;")),
         KeyKind::OvhKey => {
-            out.push(field(app, Field::Mail(MailField::OvhApp), &drafts.ovh_app, "azworkspace-port25-key-ovh-app", "azworkspace-port25-key-ovh-app-placeholder", "workspace-ticket-ovh-app", "gap: 3px; max-width: 420px;"));
+            out.push(drafts.ovh_app.with(|text| field(app, Field::Mail(MailField::OvhApp), text, "azworkspace-port25-key-ovh-app", "azworkspace-port25-key-ovh-app-placeholder", "workspace-ticket-ovh-app", "gap: 3px; max-width: 420px;")));
             out.push(secret_field(app, Field::Mail(MailField::OvhSecret), &drafts.ovh_secret, "azworkspace-port25-key-ovh-secret", "azworkspace-port25-key-ovh-secret-placeholder", "workspace-ticket-ovh-secret", "gap: 3px; max-width: 420px;"));
             out.push(secret_field(app, Field::Mail(MailField::OvhConsumer), &drafts.ovh_consumer, "azworkspace-port25-key-ovh-consumer", "azworkspace-port25-key-ovh-consumer-placeholder", "workspace-ticket-ovh-consumer", "gap: 3px; max-width: 420px;"));
             out.push(field(app, Field::Mail(MailField::OvhRegion), &drafts.ovh_region, "azworkspace-port25-key-ovh-region", "azworkspace-port25-key-ovh-region-placeholder", "workspace-ticket-ovh-region", "gap: 3px; width: 140px;"));

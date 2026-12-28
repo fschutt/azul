@@ -184,9 +184,3 @@ fn a_question_that_nobody_waits_for_leaves_nothing_open() {
     assert_eq!(system.password_field(), None);
     drop(ask_one(&system));
 }
-
-#[test]
-fn a_typed_password_is_never_printed() {
-    let draft = crate::ws_person_ui::PasswordDraft::of("right");
-    assert_eq!(format!("{draft:?}"), "PasswordDraft(***)");
-}

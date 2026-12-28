@@ -11,7 +11,6 @@ use crate::{
     has_id,
     ws_access::LastSave,
     ws_actions::{reduce, Act},
-    ws_cloudflare::PastedKey,
     ws_e2e::press,
     ws_flow::Flow,
     ws_login::{LoginAct, Refusal, Step},
@@ -47,7 +46,7 @@ fn signed_in(name: &str) -> (Mac, TempDir, Ws, String) {
 fn write_down(ws: &mut Ws) -> String {
     press(ws, Act::Recovery(RecoveryAct::Open));
     let code = ws.recovery.code.as_ref().expect("a code").to_string();
-    ws.drafts.recovery_code = code.clone();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code.clone());
     press(ws, Act::Recovery(RecoveryAct::Save));
     assert_eq!(ws.recovery.is_made, Some(true));
     code
@@ -102,13 +101,13 @@ fn a_new_account_and_a_recovery_code_ask_who_it_is() {
     assert!(ws.login.shown() && ws.login.refusal().is_some() && !ws.services.gate.is_open());
     assert_eq!(AccountsHere::load(home.path()).all().count(), 1, "none was made");
     login(&mut ws, LoginAct::AskCode);
-    ws.drafts.recovery_code = code.clone();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code.clone());
     login(&mut ws, LoginAct::Recover);
     assert!(ws.login.shown() && ws.login.refusal().is_some() && !ws.services.gate.is_open());
     assert_eq!((mac.dialogs(), ws.login.locked), (before + 2, Some(Why::Away)));
 
     mac.at_dialog(AtDialog::ShowsHimself);
-    ws.drafts.recovery_code = code;
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     login(&mut ws, LoginAct::Recover);
     assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
 }
@@ -133,7 +132,7 @@ fn only_his_code_comes_in(computer: AtDialog, refusal: &Refusal) {
     assert!(ws.person_left(Why::Away));
     let with_code = |ws: &mut Ws, code: &str| {
         login(ws, LoginAct::AskCode);
-        ws.drafts.recovery_code = code.to_string();
+        ws.drafts.recovery_code = azul_crypto::SecretText::new(code.to_string());
         login(ws, LoginAct::Recover);
     };
 
@@ -253,25 +252,26 @@ fn the_person_finds_his_place_and_what_he_typed() {
 fn no_secret_stays_in_the_memory_of_a_locked_window() {
     let (_mac, _home, mut ws, _id) = signed_in("lock-secrets");
     let owner = crate::ws_cloudflare::KeyFor { domain: "example.org".to_string(), company: crate::ws_cloudflare::Company::Cloudflare };
-    let secret = || SECRET.to_string();
+    let secret = || azul_crypto::SecretText::new(SECRET);
+    let text = || SECRET.to_string();
     ws.drafts.key_text = secret();
     ws.drafts.recovery_code = secret();
     ws.drafts.team_code = secret();
-    ws.drafts.cf_token = PastedKey::typed(&owner, SECRET);
-    ws.drafts.move_key.0 = secret();
+    ws.drafts.cf_token = crate::ws_cloudflare::pasted(&owner, SECRET);
+    ws.drafts.move_key = secret();
     ws.drafts.buy.key = secret();
-    ws.drafts.drive.upload_secret.0 = secret();
+    ws.drafts.drive.upload_secret = secret();
     (ws.drafts.mail.token, ws.drafts.mail.relay_secret) = (secret(), secret());
     (ws.drafts.mail.ovh_app, ws.drafts.mail.ovh_secret, ws.drafts.mail.ovh_consumer) = (secret(), secret(), secret());
     (ws.drafts.secrets.store_token, ws.drafts.secrets.value, ws.drafts.secrets.new_value) = (secret(), secret(), secret());
     ws.drafts.secrets.name = "NPM_TOKEN".to_string();
     ws.drafts.domain = "example.org".to_string();
     (ws.ssh_ui.drafts.password, ws.ssh_ui.drafts.name) = (secret(), "Laptop".to_string());
-    ws.connect_ui.drafts.token = secret().into();
-    ws.connect_ui.drafts.provider_key = secret().into();
-    ws.connect_ui.drafts.owner_key = secret().into();
+    ws.connect_ui.drafts.token = text().into();
+    ws.connect_ui.drafts.provider_key = text().into();
+    ws.connect_ui.drafts.owner_key = text().into();
     ws.connect_ui.drafts.host = "www.example.org".to_string();
-    ws.zone_ui.token = secret().into();
+    ws.zone_ui.token = text().into();
     ws.zone_ui.search = "mail".to_string();
     assert!(ws.person_left(Why::Suspended));
 
@@ -280,9 +280,9 @@ fn no_secret_stays_in_the_memory_of_a_locked_window() {
         &drafts.key_text,
         &drafts.recovery_code,
         &drafts.team_code,
-        &drafts.move_key.0,
+        &drafts.move_key,
         &drafts.buy.key,
-        &drafts.drive.upload_secret.0,
+        &drafts.drive.upload_secret,
         &drafts.mail.token,
         &drafts.mail.relay_secret,
         &drafts.mail.ovh_app,
@@ -292,15 +292,20 @@ fn no_secret_stays_in_the_memory_of_a_locked_window() {
         &drafts.secrets.value,
         &drafts.secrets.new_value,
         &ws.ssh_ui.drafts.password,
+    ];
+    for (n, secret) in gone.into_iter().enumerate() {
+        assert!(secret.is_empty(), "the secret number {n}");
+    }
+    let gone = [
         &*connect.token,
         &*connect.provider_key,
         &*connect.owner_key,
         &*ws.zone_ui.token,
     ];
     for (n, text) in gone.into_iter().enumerate() {
-        assert!(text.is_empty(), "the secret number {n}");
+        assert!(text.is_empty(), "the text number {n}");
     }
-    assert!(matches!(drafts.cf_token, PastedKey::None));
+    assert!(drafts.cf_token.is_none());
     let stays = (drafts.secrets.name.as_str(), drafts.domain.as_str(), connect.host.as_str(), ws.zone_ui.search.as_str(), ws.ssh_ui.drafts.name.as_str());
     assert_eq!(stays, ("NPM_TOKEN", "example.org", "www.example.org", "mail", "Laptop"));
 }
@@ -311,7 +316,7 @@ fn no_invitation_stays_in_a_locked_window() {
     let (_mac, _home, mut ws, _id) = signed_in("lock-invitation");
     for flow in [Flow::Invite, Flow::Join] {
         ws.flows.open(flow);
-        ws.drafts.team_code = SECRET.to_string();
+        ws.drafts.team_code = azul_crypto::SecretText::new(SECRET);
         assert!(ws.person_left(Why::Away));
         assert!(ws.flows.shown().is_none() && ws.team.code.is_none() && ws.join.found.is_none() && ws.drafts.team_code.is_empty(), "{flow:?}");
         login(&mut ws, LoginAct::LogIn);

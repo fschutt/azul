@@ -182,7 +182,7 @@ fn no_secret_is_touched_without_a_proof() {
     ws.databases_ui.drafts.secret_value = Secret::new("typed");
     ws.connect_ui.drafts.token.push_str("typed");
     ws.mover.key_kept = true;
-    ws.drafts.move_key.0 = "typed".to_string();
+    ws.drafts.move_key = azul_crypto::SecretText::new("typed");
     let id = || "one".to_string();
     let acts = vec![
         show(),

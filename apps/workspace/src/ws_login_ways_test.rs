@@ -44,7 +44,7 @@ fn save(ws: &Ws) {
 fn write_down(ws: &mut Ws) -> String {
     press(ws, Act::Recovery(RecoveryAct::Open));
     let code = ws.recovery.code.as_ref().unwrap().to_string();
-    ws.drafts.recovery_code = code.clone();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code.clone());
     press(ws, Act::Recovery(RecoveryAct::Save));
     assert_eq!(ws.recovery.is_made, Some(true));
     code
@@ -297,10 +297,10 @@ fn by_code(cell: Cell, name: &str) {
         return;
     }
     press(&mut ws, login(LoginAct::AskCode));
-    ws.drafts.recovery_code = "0000".to_string();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new("0000");
     press(&mut ws, login(LoginAct::Recover));
     is_open(&ws, name);
-    ws.drafts.recovery_code = family.code.clone();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(family.code.clone());
     press(&mut ws, login(LoginAct::Recover));
     if matches!(cell.lies, Lies::Refused | Lies::Closed | Lies::Mistyped | Lies::Locked) {
         is_open(&ws, name);
@@ -323,7 +323,7 @@ fn a_new_computer_shows_the_way_on_and_the_way_back() {
     press(&mut ws, login(LoginAct::AskCopy));
     for (path, code, words) in [("", "", "azworkspace-copy-no-file"), ("", "1234", "azworkspace-copy-no-file"), ("/nowhere/AzWorkspace.azworkspace", " ", "azworkspace-recovery-not-typed")] {
         ws.drafts.recovery_path = path.to_string();
-        ws.drafts.recovery_code = code.to_string();
+        ws.drafts.recovery_code = azul_crypto::SecretText::new(code.to_string());
         press(&mut ws, login(LoginAct::Recover));
         assert_eq!(step_words(&ws), words);
         is_open(&ws, words);

@@ -9,6 +9,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
@@ -221,7 +222,7 @@ fn add_form(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     rows.push(secret_field(
         app,
         key(DatabaseField::SecretValue),
-        st.drafts.secret_value.expose(),
+        &SecretText::new(st.drafts.secret_value.expose()),
         "azworkspace-databases-secret-value",
         "azworkspace-databases-secret-value-ph",
         "workspace-database-secret-value",
@@ -365,7 +366,7 @@ fn rotate_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny,
     rows.push(secret_field(
         app,
         key(DatabaseField::SecretValue),
-        st.drafts.secret_value.expose(),
+        &SecretText::new(st.drafts.secret_value.expose()),
         "azworkspace-databases-secret-value",
         "azworkspace-databases-secret-value-ph",
         "workspace-database-secret-value",

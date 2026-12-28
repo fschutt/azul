@@ -1138,7 +1138,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
             // the typed text moves into the job and is wiped when the job lets it go
-            let pasted = Secret::from_string(std::mem::take(&mut ws.drafts.key_text));
+            let pasted = std::mem::take(&mut ws.drafts.key_text).with(Secret::new);
             if pasted.expose().trim().is_empty() {
                 ws.notice = Some(Words::new("azworkspace-server-key-empty"));
             } else {
@@ -1262,7 +1262,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CfForget(domain) => {
-            ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
+            ws.drafts.cf_token = None;
             let view = ws.domain_view(&domain);
             view.cf = Cf::Idle;
             view.cf_key = ws_cloudflare::KeyCheck::Open;
@@ -1423,7 +1423,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
-                ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
+                ws.drafts.cf_token = None;
                 // the page may have been opened without a pick from the list: then `open` sees no other domain
                 ws_cloudflare::leave_zone(ws);
                 ws_cloudflare::open(ws, None);
@@ -1481,7 +1481,7 @@ pub(crate) fn field_cap(ws: &Ws, field: &Field) -> usize {
 pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) -> Update {
     let Some(mut m) = app.downcast_mut::<Manager>() else { return Update::DoNothing };
     let max = field_cap(&m.ws, field);
-    let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
+    let capped = azworkspace_core::secret_stores::Zeroizing::new(azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0);
     m.ws.keep_draft(field, &capped);
     m.ws.field = field.clone();
     let is_address = matches!(field, Field::NewSite(crate::ws_newsite::NewField::DbAddress) | Field::Databases(crate::ws_databases::DatabaseField::Address));

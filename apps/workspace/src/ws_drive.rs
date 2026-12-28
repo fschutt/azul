@@ -16,6 +16,7 @@
 
 use std::path::Path;
 
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::{Action, Install, StepStatus},
     advanced::{self, AdvancedRequest},
@@ -63,32 +64,32 @@ pub(crate) enum DriveField {
     Folder,
     /// The id of the upload key.
     UploadId,
-    /// The upload key itself: in memory only, and it prints as `***`.
+    /// The upload key itself: in memory only.
     UploadSecret,
 }
 
 /// The texts typed in the form. Nothing of it is kept by typing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct DriveDrafts {
     pub(crate) bucket: String,
     pub(crate) region: String,
     pub(crate) key: String,
     pub(crate) folder: String,
     pub(crate) upload_id: String,
-    pub(crate) upload_secret: crate::ws_move_dns::KeyDraft,
+    pub(crate) upload_secret: SecretText,
 }
 
 impl DriveDrafts {
     /// The draft of `field`.
     #[cfg(test)]
-    pub(crate) fn get(&self, field: DriveField) -> &str {
+    pub(crate) fn get(&self, field: DriveField) -> String {
         match field {
-            DriveField::Bucket => &self.bucket,
-            DriveField::Region => &self.region,
-            DriveField::Key => &self.key,
-            DriveField::Folder => &self.folder,
-            DriveField::UploadId => &self.upload_id,
-            DriveField::UploadSecret => &self.upload_secret.0,
+            DriveField::Bucket => self.bucket.clone(),
+            DriveField::Region => self.region.clone(),
+            DriveField::Key => self.key.clone(),
+            DriveField::Folder => self.folder.clone(),
+            DriveField::UploadId => self.upload_id.clone(),
+            DriveField::UploadSecret => self.upload_secret.with(str::to_string),
         }
     }
 
@@ -102,7 +103,7 @@ impl DriveDrafts {
             DriveField::UploadId => (&mut self.upload_id, server_key::MAX_KEY_CHARS),
             DriveField::UploadSecret => {
                 // the text before is wiped
-                self.upload_secret = crate::ws_move_dns::KeyDraft(cap_text(text, server_key::MAX_KEY_CHARS, "azworkspace-limit-name").0);
+                self.upload_secret = SecretText::new(cap_text(text, server_key::MAX_KEY_CHARS, "azworkspace-limit-name").0);
                 return;
             }
         };

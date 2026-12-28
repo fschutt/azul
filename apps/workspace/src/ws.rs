@@ -17,6 +17,7 @@ use azul_storage::{
     transport::Transport,
 };
 use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::{self, TypedServer, Workspace},
     advanced::AdvancedView,
@@ -395,30 +396,30 @@ pub(crate) enum Field {
 }
 
 /// The drafts, one per field.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Drafts {
     pub(crate) server_name: String,
     pub(crate) server_host: String,
     pub(crate) server_port: String,
     pub(crate) server_user: String,
     /// A pasted private key. In memory only: never in `workspace.json`, a log or a command line.
-    pub(crate) key_text: String,
+    pub(crate) key_text: SecretText,
     pub(crate) domain: String,
     /// A name the user would like to buy, typed on the page "I have no domain yet".
     pub(crate) idea: String,
     /// The key pasted for Cloudflare: in memory only, never in `workspace.json`, a log or a command line.
-    pub(crate) cf_token: crate::ws_cloudflare::PastedKey,
+    pub(crate) cf_token: Option<azul_crypto::Scoped<crate::ws_cloudflare::KeyFor>>,
     /// One name server typed for "Check now" (empty: the zone's own).
     pub(crate) name_server: String,
     pub(crate) first_address: String,
     pub(crate) person_name: String,
     /// The recovery code as it is typed again, or typed to come back.
-    pub(crate) recovery_code: String,
-    pub(crate) local_password: crate::ws_person_ui::PasswordDraft,
+    pub(crate) recovery_code: SecretText,
+    pub(crate) local_password: SecretText,
     pub(crate) account_name: String,
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
-    pub(crate) team_code: String,
+    pub(crate) team_code: SecretText,
     pub(crate) invite_name: String,
     pub(crate) own_name: String,
     /// The folder a copy of the workspace goes to, or the file one comes from.
@@ -433,8 +434,8 @@ pub(crate) struct Drafts {
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
     pub(crate) mail: crate::ws_mail_work::MailDrafts,
     pub(crate) vm_end_name: String,
-    /// The key of the Cloudflare account for the move of a domain's DNS: in memory only, and it prints as `***`.
-    pub(crate) move_key: crate::ws_move_dns::KeyDraft,
+    /// The key of the Cloudflare account for the move of a domain's DNS: in memory only.
+    pub(crate) move_key: SecretText,
     /// The zone file pasted for the move of a domain's DNS.
     pub(crate) move_file: String,
     /// The texts of the form of the copy to the drive (the key is the public half).
@@ -448,53 +449,53 @@ pub(crate) struct Drafts {
 impl Drafts {
     /// The draft of `field`.
     #[cfg(test)]
-    pub(crate) fn get(&self, field: &Field) -> &str {
+    pub(crate) fn get(&self, field: &Field) -> String {
         match field {
-            Field::None => "",
-            Field::ServerName => &self.server_name,
-            Field::ServerHost => &self.server_host,
-            Field::ServerPort => &self.server_port,
-            Field::ServerUser => &self.server_user,
-            Field::KeyText => &self.key_text,
-            Field::Domain => &self.domain,
-            Field::Idea => &self.idea,
-            Field::CfToken(_) => self.cf_token.text(),
-            Field::NameServer => &self.name_server,
-            Field::FirstAddress => &self.first_address,
-            Field::PersonName => &self.person_name,
-            Field::RecoveryCode => &self.recovery_code,
-            Field::LocalPassword => self.local_password.text(),
-            Field::AccountName => &self.account_name,
-            Field::TeamFolder => &self.team_folder,
-            Field::TeamCode => &self.team_code,
-            Field::InviteName => &self.invite_name,
-            Field::OwnName => &self.own_name,
-            Field::RecoveryPath => &self.recovery_path,
-            Field::PersonLocal => &self.person_local,
-            Field::GroupQuery => &self.group_query,
-            Field::GroupName => &self.group_name,
+            Field::None => String::new(),
+            Field::ServerName => self.server_name.clone(),
+            Field::ServerHost => self.server_host.clone(),
+            Field::ServerPort => self.server_port.clone(),
+            Field::ServerUser => self.server_user.clone(),
+            Field::KeyText => self.key_text.with(str::to_string),
+            Field::Domain => self.domain.clone(),
+            Field::Idea => self.idea.clone(),
+            Field::CfToken(_) => self.cf_token.as_ref().map_or_else(String::new, |key| key.with(|_, text| text.to_string())),
+            Field::NameServer => self.name_server.clone(),
+            Field::FirstAddress => self.first_address.clone(),
+            Field::PersonName => self.person_name.clone(),
+            Field::RecoveryCode => self.recovery_code.with(str::to_string),
+            Field::LocalPassword => self.local_password.with(str::to_string),
+            Field::AccountName => self.account_name.clone(),
+            Field::TeamFolder => self.team_folder.clone(),
+            Field::TeamCode => self.team_code.with(str::to_string),
+            Field::InviteName => self.invite_name.clone(),
+            Field::OwnName => self.own_name.clone(),
+            Field::RecoveryPath => self.recovery_path.clone(),
+            Field::PersonLocal => self.person_local.clone(),
+            Field::GroupQuery => self.group_query.clone(),
+            Field::GroupName => self.group_name.clone(),
             Field::Mail(field) => self.mail.get(*field),
-            Field::VmEndName => &self.vm_end_name,
+            Field::VmEndName => self.vm_end_name.clone(),
             Field::Drive(field) => self.drive.get(*field),
-            Field::MoveKey => &self.move_key.0,
-            Field::MoveFile => &self.move_file,
+            Field::MoveKey => self.move_key.with(str::to_string),
+            Field::MoveFile => self.move_file.clone(),
             Field::Buy(field) => self.buy.get(*field),
             Field::Secrets(field) => self.secrets.get(*field),
-            Field::Deploy(_) | Field::SiteKeys(_) => "",
+            Field::Deploy(_) | Field::SiteKeys(_) => String::new(),
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
-            Field::PageConnect(_) | Field::Zone(_) => "",
+            Field::PageConnect(_) | Field::Zone(_) => String::new(),
             // the texts of the requests and of a rule are kept by their screens (`Ws::draft`)
-            Field::Requests(_) | Field::Rule(_) => "",
+            Field::Requests(_) | Field::Rule(_) => String::new(),
             // the texts of the networks are kept by their screen (`Ws::draft`)
-            Field::Networks(_) => "",
+            Field::Networks(_) => String::new(),
             // the texts of the databases are kept by their screen (`Ws::draft`)
-            Field::Databases(_) | Field::Adv(_) | Field::Out(_) => "",
+            Field::Databases(_) | Field::Adv(_) | Field::Out(_) => String::new(),
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
-            Field::Runners(_) | Field::Ssh(_) => "",
+            Field::Runners(_) | Field::Ssh(_) => String::new(),
             // the texts of the pages and of a new site are kept by their screens (`Ws::draft`)
-            Field::Pages(_) | Field::File(_) | Field::NewSite(_) => "",
+            Field::Pages(_) | Field::File(_) | Field::NewSite(_) => String::new(),
             // the texts of "Add server" are kept by its flow (`Ws::draft`)
-            Field::Vm(_) | Field::CiRepository => "",
+            Field::Vm(_) | Field::CiRepository => String::new(),
         }
     }
 
@@ -506,24 +507,24 @@ impl Drafts {
             Field::ServerHost => &mut self.server_host,
             Field::ServerPort => &mut self.server_port,
             Field::ServerUser => &mut self.server_user,
-            Field::KeyText => &mut self.key_text,
+            Field::KeyText => return self.key_text = SecretText::new(text),
             Field::Domain => &mut self.domain,
             Field::Idea => &mut self.idea,
             Field::CfToken(owner) => {
-                self.cf_token = crate::ws_cloudflare::PastedKey::typed(owner, text);
+                self.cf_token = crate::ws_cloudflare::pasted(owner, text);
                 return;
             }
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
-            Field::RecoveryCode => &mut self.recovery_code,
+            Field::RecoveryCode => return self.recovery_code = SecretText::new(text),
             Field::LocalPassword => {
-                self.local_password = crate::ws_person_ui::PasswordDraft::of(text);
+                self.local_password = SecretText::new(text);
                 return;
             }
             Field::AccountName => &mut self.account_name,
             Field::TeamFolder => &mut self.team_folder,
-            Field::TeamCode => &mut self.team_code,
+            Field::TeamCode => return self.team_code = SecretText::new(text),
             Field::InviteName => &mut self.invite_name,
             Field::OwnName => &mut self.own_name,
             Field::RecoveryPath => &mut self.recovery_path,
@@ -539,7 +540,7 @@ impl Drafts {
                 self.drive.set(*field, text);
                 return;
             }
-            Field::MoveKey => &mut self.move_key.0,
+            Field::MoveKey => return self.move_key = SecretText::new(text),
             Field::MoveFile => &mut self.move_file,
             Field::Buy(field) => {
                 self.buy.set(*field, text);

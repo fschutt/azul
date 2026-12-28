@@ -66,7 +66,7 @@ fn window(steps: bool) -> (Ws, Arc<Writing>) {
 fn type_key(ws: &mut Ws, id: &str) {
     let _opened = ws_actions::reduce(ws, act(DriveAct::Sheet(DriveSheet::UploadKey)));
     ws.drafts.drive.upload_id = format!(" {id}\n");
-    ws.drafts.drive.upload_secret.0 = SECRET.to_string();
+    ws.drafts.drive.upload_secret = azul_crypto::SecretText::new(SECRET);
 }
 
 fn notice(ws: &Ws) -> Option<&str> {
@@ -87,7 +87,7 @@ fn a_key_goes_to_the_server_and_only_its_last_characters_stay_here() {
     let kept = serde_json::to_string(&ws.workspace).expect("the workspace");
     assert!(!kept.contains(SECRET) && !kept.contains("AZKFIRST0001"), "{kept}");
     assert!(!format!("{:?}", ws.drafts).contains(SECRET));
-    assert!(ws.drafts.drive.upload_id.is_empty() && ws.drafts.drive.upload_secret.0.is_empty());
+    assert!(ws.drafts.drive.upload_id.is_empty() && ws.drafts.drive.upload_secret.is_empty());
     assert!(!crate::ws_e2e::state_json(&ws).contains(SECRET) && !crate::ws_e2e::state_json(&ws).contains("AZKFIRST"));
 }
 
