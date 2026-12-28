@@ -1,4 +1,4 @@
-//! The container of one program of another machine: an AppContainer of Windows without any capability, in its strict form, as browsers use it for a page.
+//! The container of one program of another machine: an AppContainer of Windows in its strict form, as browsers use it for a page.
 //!
 //! What it closes, each tried on Windows Server 2025 where the account alone left it open:
 //! - files: the program writes only in the folders that name its container. An account alone may write in `C:\ProgramData`, `C:\Windows\Temp` and others;
@@ -6,7 +6,8 @@
 //! - WMI and the task scheduler, which start a process outside the job object;
 //! - the other processes of its own account: they stand higher, so it can neither end nor write to them. It sees none in the list either.
 //!
-//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system.
+//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. The one capability that
+//! it has is to read the registry where every user may: without it no program in it can start another one.
 //!
 //! Only a process of the account can put a program of that account into a container, so the service starts azci itself there (`first`), and that one makes the
 //! container, starts the program in it, counts what it has open and ends with its exit code.
@@ -18,7 +19,7 @@ use windows_sys::Win32::{
     Security::{
         FreeSid,
         Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath},
-        PSID, SECURITY_CAPABILITIES,
+        PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
     },
     System::{
         Com::CoTaskMemFree,
@@ -33,6 +34,7 @@ use windows_sys::Win32::{
 };
 
 use crate::{
+    exe_account_windows,
     exe_jail_windows::{failed, text_of, wide, Held},
     exe_words,
 };
@@ -73,6 +75,10 @@ impl Container {
         text_of(self.0)
     }
 }
+
+/// `registryRead`, a capability that Windows knows by this number everywhere.
+const READS_REGISTRY: &str = "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681";
+const SE_GROUP_ENABLED: u32 = 4;
 
 /// How often the first process counts what the program has open.
 const LOOK_MS: u32 = 250;
@@ -154,7 +160,9 @@ fn run(args: &[String]) -> Result<u32, String> {
     let mut handles = vec![input, output, error];
     handles.sort_unstable();
     handles.dedup();
-    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, ..Default::default() };
+    let reads = exe_account_windows::sid(READS_REGISTRY)?;
+    let mut has = [SID_AND_ATTRIBUTES { Sid: reads.0, Attributes: SE_GROUP_ENABLED }];
+    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, Capabilities: has.as_mut_ptr(), CapabilityCount: 1, Reserved: 0 };
     let mut attributes = Attributes::new(4)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
     // not what every program in a container may open, only what is open to all of them by name
