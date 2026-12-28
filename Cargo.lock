@@ -2803,6 +2803,7 @@ dependencies = [
 name = "azlin-trust"
 version = "0.1.0"
 dependencies = [
+ "azlin-run-program",
  "azul-core",
  "azul-css",
  "serde_json",
