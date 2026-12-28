@@ -1781,25 +1781,16 @@ fn list_outputs(finished: &Finished) -> Result<Listed, String> {
     }
     let (mut manifest, mut paths, mut total) = (Manifest::default(), Vec::new(), 0u64);
     for name in &finished.outputs {
-        let path = finished.work.join(name);
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
-        if !meta.is_file() {
-            return Err(format!("{name} is no file any more"));
-        }
-        total = total.saturating_add(meta.len());
+        // a job can leave a link to a file of this machine in the place of its file, of a folder above it and of its whole folder
+        let open = crate::step_read::file(&finished.work, name)?;
+        let (size, exec) = (open.size, open.mode & 0o111 != 0);
+        total = total.saturating_add(size);
         if total > MAX_OUTPUT_BYTES {
             return Err(format!("they are over {} GiB", MAX_OUTPUT_BYTES >> 30));
         }
-        let id = blobs::id_of_file(&path)?;
-        #[cfg(unix)]
-        let exec = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o111 != 0
-        };
-        #[cfg(not(unix))]
-        let exec = false;
-        manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size: meta.len(), exec, link: None });
-        paths.push((id, path));
+        let id = crate::replicate::sha384_of_reader(open.bytes()).map_err(|e| format!("{name}: {e}"))?;
+        manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size, exec, link: None });
+        paths.push((id, finished.work.join(name)));
     }
     let list = manifest.to_bytes();
     if list.len() > MAX_OUTPUT_LIST {

@@ -264,7 +264,7 @@ fn a_change_needs_the_right_that_its_kind_needs() {
     assert!(!refused(&bed, comment) && refused(&bed, pull) && refused(&bed, issue));
     assert_eq!((bed.call("POST", "/issues", &json!({"title": "t"})).status, bed.call("PATCH", "/issues/1000001", &json!({"title": "t"})).status, bed.call("POST", "/issues/7/labels", &json!({"labels": ["a"]})).status), (403, 403, 200));
     (bed.local.rights, bed.local.pull) = (crate::github_rights::Rights::Unsaid, false);
-    assert!(graphql(&bed, comment, Value::Null).1.unknown.unwrap().contains("rights of the token"));
+    assert!(refused(&bed, comment) && graphql(&bed, comment, Value::Null).1.unknown.unwrap().contains("permissions:"));
 }
 
 #[test]

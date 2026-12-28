@@ -1050,6 +1050,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-lan",
+ "azlin-local-account",
  "azlin-lookalike",
  "azlin-mesh",
  "azlin-mesh-requests",
@@ -1890,6 +1891,18 @@ dependencies = [
  "azlin-seams",
  "subtle",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-local-account"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-local-authentication",
+ "zeroize",
 ]
 
 [[package]]
@@ -2869,6 +2882,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-directory",
  "azlin-keyfind",
+ "azlin-local-account",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-secrets",

@@ -1,8 +1,8 @@
 //! What the token of a job may do, as the `permissions:` of its workflow say it (`github_api.rs`).
 //!
 //! GitHub refuses a call that the workflow did not ask the right for, and so does azci: a job that passes here and is refused there would be no
-//! news to anybody until it matters. A workflow that says nothing gets what the settings of the repository say at GitHub, and nobody knows them here:
-//! the call is answered, and the step is approximated.
+//! news to anybody until it matters. A workflow that says nothing gets what the settings of the repository say at GitHub, and nobody knows them here.
+//! It may read then, which is what GitHub gives a new repository, and a refused write says which line is missing.
 
 use serde_yaml::Value as Yaml;
 
@@ -37,15 +37,31 @@ impl Rights {
         own.or_else(|| field(&yaml, "permissions")).map_or(Rights::Unsaid, read)
     }
 
-    /// Whether the token may write to one of the scopes; `None`: the workflow does not say.
-    pub fn may_write(&self, scopes: &[&str]) -> Option<bool> {
+    /// Whether the token may write to one of the scopes.
+    pub fn may_write(&self, scopes: &[&str]) -> May {
         match self {
-            Rights::Unsaid => None,
-            Rights::All => Some(true),
-            Rights::Writes(list) => Some(list.iter().any(|scope| scopes.contains(&scope.as_str()))),
+            Rights::Unsaid => May::Unsaid,
+            Rights::All => May::Yes,
+            Rights::Writes(list) if list.iter().any(|scope| scopes.contains(&scope.as_str())) => May::Yes,
+            Rights::Writes(_) => May::No,
         }
     }
 }
+
+/// What a token may do with a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum May {
+    Yes,
+    No,
+    /// The workflow has no `permissions:`: the call is refused, and at GitHub the settings of the repository decide.
+    Unsaid,
+    /// It is the token of a person: only GitHub knows what that one may.
+    OfAPerson,
+}
+
+/// What the report says of a write that is refused because the workflow asks for no right.
+pub static UNSAID: &str = "the workflow has no permissions: line, so its token only reads here";
 
 /// Whether the checkouts of a job keep no login for the pushes after them (`persist-credentials: false`).
 pub fn keeps_no_login(file: &str, job: &str) -> bool {

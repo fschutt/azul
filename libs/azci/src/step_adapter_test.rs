@@ -16,7 +16,7 @@ fn spec() -> StepSpec {
 }
 
 fn run_in(root: &Path) -> Run {
-    Run { root: root.to_path_buf(), scope: Scope::Push, repo: "o/r".to_string(), platform: "linux-x86_64-test".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s: 1000 }
+    Run { root: root.to_path_buf(), scope: Scope::Push, repo: "o/r".to_string(), of_ref: String::new(), platform: "linux-x86_64-test".to_string(), busted: Vec::new(), secrets: Vec::new(), now_s: 1000 }
 }
 
 #[test]
