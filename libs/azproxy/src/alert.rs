@@ -160,13 +160,17 @@ mod here {
     use azlin_watch::{
         alert::Wall,
         desk::MOST_WORDS,
+        lookout::{Fetch, Own, Page},
         packages,
         tell::Line,
-        watch::{self, Depth, Host, Service, Setup},
+        watch::{self, Connects, Depth, Host, Service, Setup},
     };
 
     use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
-    use crate::peers::peer::Peer;
+    use crate::{
+        peers::peer::Peer,
+        server_program::{self, ServerSource},
+    };
 
     /// What azproxy knows of its own programs.
     struct Azproxy;
@@ -231,6 +235,32 @@ mod here {
         }
     }
 
+    /// The releases of azproxy. The lists of advisories about programs of others are asked by azci, on one server of a network.
+    struct Releases {
+        cache: PathBuf,
+    }
+
+    impl Fetch for Releases {
+        fn get(&self, _: &str, _: Option<&str>) -> Result<Page, String> {
+            Err("azci asks the lists of advisories: azci alert programs".to_string())
+        }
+
+        fn post(&self, _: &str, _: &str) -> Result<String, String> {
+            Err("azci asks the lists of advisories: azci alert programs".to_string())
+        }
+
+        fn own(&self) -> Result<Vec<Own>, String> {
+            let source = ServerSource {
+                base: std::env::var(server_program::SOURCE_VARIABLE).ok().filter(|base| !base.is_empty()).unwrap_or_else(|| server_program::DEFAULT_SOURCE.to_string()),
+                cache: self.cache.clone(),
+                release: server_program::RELEASE_KEY.map(str::to_string),
+                now: azlin_watch::now_ms() / 1_000,
+            };
+            let (_, manifest) = server_program::newest_text(&source).map_err(|failure| failure.message)?;
+            Ok(vec![Own { program: "azproxy".to_string(), version: env!("CARGO_PKG_VERSION").to_string(), manifest }])
+        }
+    }
+
     /// The watch, until it is asked to end.
     pub(super) fn serve(store: &Store, network: Option<&str>, desk: Desk) -> Result<(), Failure> {
         let own_error = |error: std::io::Error| failed(error.to_string());
@@ -250,17 +280,19 @@ mod here {
                 Arc::new(Links { root: store.root().to_path_buf(), network: network.to_string(), me, peers: Mutex::default() })
             }
         };
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
         let setup = Setup {
             root: PathBuf::from("/"),
             proc: PathBuf::from("/proc"),
-            home: std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute()),
             programs: std::iter::once(program).chain(runner.is_file().then_some(runner)).collect(),
             key_files: Vec::new(),
+            key_folders: [Some(store.acme_dir()), store.link_key_file().parent().map(PathBuf::from), home.as_ref().map(|home| home.join(".ssh"))].into_iter().flatten().collect(),
+            home,
             services: vec![
-                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All },
-                Service { program: "azproxy", word: super::SERVE, starts: &["dpkg", "dpkg-query"], depth: Depth::Children },
-                // an app of a site is an engine, and an engine starts nothing but itself
-                Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All },
+                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+                Service { program: "azproxy", word: super::SERVE, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
+                // an app of a site is an engine, and an engine starts nothing but itself; the runner asks its apps and the door of the database, here
+                Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::Here },
             ],
             version: concat!(env!("CARGO_PKG_VERSION")).to_string(),
             account,
@@ -268,6 +300,7 @@ mod here {
             keys: Arc::new(store.link_key()?),
             host: Box::new(Azproxy),
             packages: packages::here(),
+            fetch: Some(Box::new(Releases { cache: store.root().join("programs") })),
         };
         watch::run(setup, line, Arc::new(|text: &str| println!("{text}"))).map_err(failed)
     }

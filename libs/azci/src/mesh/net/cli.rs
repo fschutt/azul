@@ -1061,7 +1061,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
         let caller = Caller::new(&bound.endpoint, &home, &identity)?;
         let blob_store = BlobStore::open(home.blobs_dir())?;
-        let mut got: Option<(release::Release, Value, String, std::path::PathBuf)> = None;
+        let mut got: Option<(release::Release, String, std::path::PathBuf)> = None;
         let mut notes: Vec<String> = Vec::new();
         let mut failure: Option<String> = None;
         'kinds: for (at, kind) in kinds.iter().enumerate() {
@@ -1104,7 +1104,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                 }
                 match release::install(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
                     Ok(prev) => {
-                        got = Some((found, envelope, target.name.clone(), prev));
+                        got = Some((found, target.name.clone(), prev));
                         break 'kinds;
                     }
                     Err(release::NotReplaced::IllegalInstruction) if at + 1 < kinds.len() => {
@@ -1128,7 +1128,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     for note in &notes {
         eprintln!("AzCI: {note}");
     }
-    let Some((found, envelope, from, prev)) = got else {
+    let Some((found, from, prev)) = got else {
         if json_out {
             crate::say_json(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}));
         } else {

@@ -28,8 +28,6 @@ use azul_crypto::{
 };
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
-use crate::install::BINARY_MAX;
-
 /// The domain that the release key signs a manifest under (`azlin_sign`, `azlin_verify`).
 pub const DOMAIN: &str = "azlin-install-manifest v1";
 
@@ -41,6 +39,9 @@ pub static SOURCE_VARIABLE: &str = "AZLIN_INSTALL_SOURCE";
 
 /// The public key of the release (5,248 hex digits), when this build was made with one.
 pub static RELEASE_KEY: Option<&str> = option_env!("AZPROXY_RELEASE_PUBLIC_KEY");
+
+/// The largest program that is read or sent, in bytes.
+pub const BINARY_MAX: u64 = 256 * 1024 * 1024;
 
 /// A manifest is a few lines.
 pub const MANIFEST_MAX: u64 = 1 << 20;
@@ -335,7 +336,17 @@ pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
 ///
 /// As [`fetch`], and (78, `manifest-older`) for a serial below one that was seen.
 pub fn newest(source: &ServerSource) -> Result<Release, Failure> {
-    let release = parse_release(&signed_manifest(source)?, source.now)?;
+    newest_text(source).map(|(release, _)| release)
+}
+
+/// The same with the text of the manifest, whose lines `hole ...` say which versions have a hole.
+///
+/// # Errors
+///
+/// As [`newest`].
+pub fn newest_text(source: &ServerSource) -> Result<(Release, String), Failure> {
+    let text = signed_manifest(source)?;
+    let release = parse_release(&text, source.now)?;
     let file = source.cache.join("azproxy.serial");
     let seen = perm::read_capped(&file, 64).ok().and_then(|bytes| String::from_utf8(bytes).ok()).and_then(|text| text.trim().parse::<u128>().ok()).unwrap_or(0);
     if release.serial < seen {
@@ -345,7 +356,7 @@ pub fn newest(source: &ServerSource) -> Result<Release, Failure> {
         std::fs::create_dir_all(&source.cache).map_err(|error| Failure::io(&source.cache.display().to_string(), &error))?;
         perm::write_file(&file, format!("{}\n", release.serial).as_bytes(), 0o644, true)?;
     }
-    Ok(release)
+    Ok((release, text))
 }
 
 /// The program `part` of `release` for a server of `triple`: the kept one when it has the SHA-256 of the release, else fetched and

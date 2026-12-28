@@ -18,10 +18,11 @@ use azlin_watch::{
     board::Board,
     command::{Program, Switch},
     desk::{rings, Desk, Kept, MOST_WORDS},
+    lookout::{self, Fetch, Own, Page},
     packages,
     prompt::prompt,
     tell::Line,
-    watch::{self, Depth, Host, Service, Setup},
+    watch::{self, Connects, Depth, Host, Service, Setup},
 };
 use azul_crypto::{
     hash::{HashAlg, Hasher},
@@ -46,6 +47,7 @@ use super::{
 use crate::{
     clock::now_ms,
     hook,
+    https::{Call, Client},
     job::Store,
     mesh::{listener, settings},
     program_source,
@@ -230,16 +232,18 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let identity = keys::load_or_create(&home)?;
     let network = Arc::new(Network::open(&home)?.ok_or_else(|| client::no_network(&home))?);
     let desk = desk_of(&home, &identity.id(), network.clone())?;
+    let user_home = crate::nodehome::home_folder();
     let setup = Setup {
         root: PathBuf::from("/"),
         proc: PathBuf::from("/proc"),
-        home: crate::nodehome::home_folder(),
+        key_folders: std::iter::once(home.dir.clone()).chain(user_home.as_ref().map(|user| user.join(".ssh"))).collect(),
+        home: user_home,
         programs: vec![std::env::current_exe().map_err(s)?],
         key_files: Vec::new(),
         services: vec![
-            Service { program: "azci", word: listener::HIDDEN_WORD, starts: &STARTS, depth: Depth::Children },
+            Service { program: "azci", word: listener::HIDDEN_WORD, starts: &STARTS, depth: Depth::Children, connects: Connects::NotLimited },
             // the watch itself asks the package manager, and nothing else
-            Service { program: "azci", word: HIDDEN_WORD, starts: &["dpkg", "dpkg-query"], depth: Depth::Children },
+            Service { program: "azci", word: HIDDEN_WORD, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
         ],
         version: crate::update::build(),
         account: account()?,
@@ -247,9 +251,52 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
         keys: Arc::new(identity.signing),
         host: Box::new(Azci { home: home.clone(), store: store.root.clone(), network }),
         packages: packages::here(),
+        fetch: Some(Box::new(Lists { client: Client::allowing(&[("api.github.com".to_string(), "the server of the advisories offers no hybrid key exchange")])?, store: store.root.clone() })),
     };
     watch::run(setup, Arc::new(Links::new(store, &home)?), Arc::new(|line: &str| crate::say(line)))?;
     Ok(0)
+}
+
+/// The lists of advisories, over the client that every request of azci takes. A question says nothing about this machine but its address.
+struct Lists {
+    client: Client,
+    store: PathBuf,
+}
+
+/// The most bytes of a list: the hundred newest advisories of a large project are 1 to 2 MB.
+const MOST_LIST: u64 = 16 << 20;
+
+impl Lists {
+    fn send(&self, method: &str, url: &str, headers: &[(&str, String)], body: Option<&[u8]>) -> Result<crate::https::Reply, String> {
+        let reply = self.client.send(&Call { method, url, headers, body, seconds: 60, most: MOST_LIST, redirects: 0 })?;
+        match reply.status {
+            200 | 304 => Ok(reply),
+            status => Err(format!("status {status}")),
+        }
+    }
+}
+
+impl Fetch for Lists {
+    fn get(&self, address: &str, mark: Option<&str>) -> Result<Page, String> {
+        let mut headers = vec![("user-agent", "azci".to_string())];
+        headers.extend(mark.map(|mark| ("if-none-match", mark.to_string())));
+        let reply = self.send("GET", address, &headers, None)?;
+        if reply.status == 304 {
+            return Ok(Page::Same);
+        }
+        let mark = reply.header("etag").map(str::to_string);
+        Ok(Page::New { mark, text: String::from_utf8_lossy(&reply.body).into_owned() })
+    }
+
+    fn post(&self, address: &str, json: &str) -> Result<String, String> {
+        let headers = [("user-agent", "azci".to_string()), ("content-type", "application/json".to_string())];
+        Ok(String::from_utf8_lossy(&self.send("POST", address, &headers, Some(json.as_bytes()))?.body).into_owned())
+    }
+
+    fn own(&self) -> Result<Vec<Own>, String> {
+        let manifest = program_source::text_of_newest(&program_source::Source::of_this_computer(&self.store))?;
+        Ok(vec![Own { program: "azci".to_string(), version: crate::update::build(), manifest }])
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -379,7 +426,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
 ///
 /// What is wrong, in one sentence.
 pub fn said(store: &Store, words: &[String]) -> Result<Vec<String>, String> {
-    azlin_watch::command::run(&Here::open(store)?, words)
+    let here = Here::open(store)?;
+    match words {
+        [word] if word == "programs" => Ok(lookout::lines(&here.desk, now_ms())),
+        [word, file] if word == "programs" => lookout::take(&here.desk, Path::new(file)),
+        _ => azlin_watch::command::run(&here, words),
+    }
 }
 
 /// What a hook reads about an alert.

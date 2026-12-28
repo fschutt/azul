@@ -97,7 +97,6 @@ pub mod http2;
 pub mod app_install;
 #[cfg(feature = "install")]
 pub mod install;
-#[cfg(feature = "install")]
 pub mod server_program;
 #[cfg(feature = "install")]
 pub mod fleet;
