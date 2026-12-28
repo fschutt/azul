@@ -129,6 +129,7 @@
         }
       }
     },
+    "emulate": { "type": "array", "items": { "enum": ["x64", "arm64"] }, "description": "The processors whose programs a native job may run by the emulator (qemu) of the machine. Such a job says emulated in its result. Without it azci starts only programs that are built for the machine." },
     "commit_status": { "type": "boolean", "description": "true: the service of azci (azci run ci:push --on-push) writes the result of each workflow beside its commit, on GitHub, GitLab or Forgejo. Counts after azci config approve." },
     "environments": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": "The jobs with one of these in `environment:` run, although their reviewers at GitHub are not asked. A job with another one does not run. Counts after azci config approve." },
     "hooks": {

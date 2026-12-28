@@ -149,7 +149,7 @@ static MANAGERS: [Manager; 10] = [
 static WHOLE: [&str; 4] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "uv.lock"];
 
 /// Where the packages of the images of GitHub's runners come from.
-static UBUNTU: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
+static UBUNTU: [&str; 3] = ["archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"];
 /// Where GitHub sends who asks for a file of a release.
 static RELEASES: [&str; 2] = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 

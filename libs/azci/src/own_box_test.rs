@@ -1,11 +1,16 @@
 use super::*;
 
 #[test]
-fn a_label_of_github_names_the_release() {
-    assert_eq!(release_of("ubuntu-22.04").codename, "jammy");
-    for label in ["ubuntu-24.04", "ubuntu-latest", "self-hosted"] {
-        assert_eq!(release_of(label).codename, "noble", "{label}");
+fn a_label_of_github_names_the_release_and_the_machine_the_processor() {
+    for (machine, word) in [("x86_64", "amd64"), ("aarch64", "arm64")] {
+        for (label, codename) in [("ubuntu-22.04", "jammy"), ("ubuntu-22.04-arm", "jammy"), ("ubuntu-24.04-arm", "noble"), ("ubuntu-latest", "noble"), ("self-hosted", "noble")] {
+            let release = release_of(label, machine).unwrap();
+            assert_eq!(release.codename, codename, "{label}");
+            assert!(release.file.ends_with(&format!("-{word}.tar.gz")), "{label} on {machine}: {}", release.file);
+        }
     }
+    let why = release_of("ubuntu-latest", "riscv64").err().unwrap();
+    assert_eq!(why, "azci has no base system of Ubuntu noble for riscv64");
     assert!(RELEASES.iter().all(|release| release.sha256.len() == 64 && release.file.contains(release.folder)));
 }
 

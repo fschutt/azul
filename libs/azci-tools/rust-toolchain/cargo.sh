@@ -8,7 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$PWD"
 TOP="$(dirname "$SRC")"
-SDK="$TOP/wasi-sdk-34.0-x86_64-linux"
+case "$(uname -m)" in aarch64 | arm64) SDK="$TOP/wasi-sdk-34.0-arm64-linux" ;; *) SDK="$TOP/wasi-sdk-34.0-x86_64-linux" ;; esac
 S="$SDK/share/wasi-sysroot"
 HOST=wasm32-wasip1-threads
 RUST=1.100.1

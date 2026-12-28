@@ -85,6 +85,11 @@ fn index(plan: &Plan, name: &str) -> usize {
     plan.jobs.iter().position(|j| j.name == name).unwrap_or_else(|| panic!("no job {name}"))
 }
 
+/// The machines of a test for a plain command, which is one for the processor of the machine that runs the test.
+fn of_here(nodes: &str) -> String {
+    nodes.replace("\"x64\"", &format!("\"{}\"", arch_name(this_arch())))
+}
+
 fn node_of<'a>(plan: &'a Plan, name: &str) -> &'a str {
     let placed = plan.placed[index(plan, name)].as_ref().unwrap_or_else(|| panic!("{name} is not placed"));
     &plan.nodes[placed.node].name
@@ -1537,9 +1542,9 @@ fn a_command_that_needs_kvm_is_planned_on_a_node_with_kvm_only() {
     let costs = Costs::parse(COSTS, "c.toml").unwrap();
     let options = Arguments { seconds: Some(60), ..Arguments::default() };
     let command = "qemu-system-x86_64 -enable-kvm -m 1G disk.img";
-    let with = FakeNetwork::parse(KVM_NODES, "n.toml").unwrap();
+    let with = FakeNetwork::parse(&of_here(KVM_NODES), "n.toml").unwrap();
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &with).unwrap(), 0);
-    let without = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\n", "n.toml").unwrap();
+    let without = FakeNetwork::parse(&of_here("[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\n"), "n.toml").unwrap();
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &without).unwrap(), 3);
     // the same words inside bash -c, and a command with no flag for it
     assert_eq!(plan_command(&options, "bash -c 'qemu-kvm disk.img'", &catalogue(), &costs, &without).unwrap(), 3);
@@ -1626,9 +1631,9 @@ fn a_command_with_a_linux_step_that_starts_an_iso_needs_the_device_and_the_list(
     let costs = Costs::parse(COSTS, "c.toml").unwrap();
     let options = Arguments { seconds: Some(60), ..Arguments::default() };
     let command = "@linux --timeout 600 qemu-system-x86_64 -cdrom azci.iso -boot d";
-    let with = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap();
+    let with = FakeNetwork::parse(&of_here(LINUX_NODES), "n.toml").unwrap();
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &with).unwrap(), 0);
-    let listed_only = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"listed\"\ncores = 8\nnative_linux = [\"qemu-system-x86_64\"]\n", "n.toml").unwrap();
+    let listed_only = FakeNetwork::parse(&of_here("[[node]]\narch = \"x64\"\nname = \"listed\"\ncores = 8\nnative_linux = [\"qemu-system-x86_64\"]\n"), "n.toml").unwrap();
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &listed_only).unwrap(), 3);
     // the same program without a guest to start needs the list only
     assert_eq!(plan_command(&options, "@linux qemu-system-x86_64 --version", &catalogue(), &costs, &listed_only).unwrap(), 0);
@@ -1762,9 +1767,9 @@ fn a_command_with_a_linux_step_is_planned_on_a_node_that_listed_its_program_only
     let costs = Costs::parse(COSTS, "c.toml").unwrap();
     let options = Arguments { seconds: Some(60), ..Arguments::default() };
     let command = "@linux --timeout 60 qemu-img info disk.img";
-    let with = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap();
+    let with = FakeNetwork::parse(&of_here(LINUX_NODES), "n.toml").unwrap();
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &with).unwrap(), 0);
-    let without = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\n", "n.toml").unwrap();
+    let without = FakeNetwork::parse(&of_here("[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\n"), "n.toml").unwrap();
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &without).unwrap(), 3);
     assert_eq!(plan_command(&options, "@linux qemu-nbd -c x", &catalogue(), &costs, &with).unwrap(), 3);
 }

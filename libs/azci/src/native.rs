@@ -247,6 +247,7 @@ pub fn run(
     let mut words = command.split_whitespace();
     let name = words.next().ok_or("a native step names a program")?;
     let program = program_in(folder, name)?;
+    crate::processor::Machine::here().check(&program).map_err(|why| why.with_member(store))?;
     // WASM cannot set the bit that lets a file run
     #[cfg(unix)]
     {

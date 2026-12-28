@@ -187,7 +187,7 @@ fn a_long_key_is_shortened_for_a_job_line() {
 #[cfg(unix)]
 #[test]
 fn a_link_in_the_work_folder_leads_neither_a_restore_nor_a_save_out_of_it() {
-    let (work, kept, outside) = (scratch("link-work"), scratch("link-cache"), scratch("link-outside"));
+    let (work, kept, outside) = (scratch("way-work"), scratch("way-cache"), scratch("way-outside"));
     let cache = DirCache { root: kept.to_path_buf() };
     put(&work, "s/deps/id", "mine");
     let paths = words(&["s/deps"]);

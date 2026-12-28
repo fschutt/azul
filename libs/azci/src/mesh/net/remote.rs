@@ -180,12 +180,27 @@ fn note(job: &Job, record: &mut Record, text: &str) {
 }
 
 async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Result<(), String> {
+    while let Some(why) = run_on(setup, store, job, record).await {
+        // taken: the member after it is asked once, and nobody after that
+        let Some(next) = record.next.take() else {
+            end_fault(job, &Fault::TurnedAway(why), Status::Failed, Some(127));
+            return Ok(());
+        };
+        end_note(job, &format!("{} did not take the job ({why}); {next} is asked", record.node));
+        record.node = next;
+        remote::write(job, record).map_err(|e| format!("the record of the job: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Runs the job on the member of the record. The reason comes back when that member turned it away and nothing of it ran.
+async fn run_on(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Option<String> {
     let target = match client::target_named(&setup.home, &setup.identity.id(), Some(&record.node)) {
         Ok(target) => target,
         // a list that cannot be read just now says nothing about the machine
         Err(NoTarget::NotRead(why)) => {
             cannot_ask(job, record, why);
-            return Ok(());
+            return None;
         }
         Err(why @ (NoTarget::NoNetwork | NoTarget::NotInList(_) | NoTarget::Alone | NoTarget::Several(_))) => {
             if record.job.is_some() {
@@ -195,14 +210,14 @@ async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Re
                 let line = format!("{why}\nNext: azci list shows the machines this one can send a job to");
                 end_fault(job, &Fault::TurnedAway(line), Status::Failed, Some(127));
             }
-            return Ok(());
+            return None;
         }
     };
     let bound = match endpoint::bind(&setup.identity, setup.relay.as_deref(), setup.lan).await {
         Ok(bound) => bound,
         Err(why) => {
             cannot_ask(job, record, format!("no connection can be made from this machine: {why}"));
-            return Ok(());
+            return None;
         }
     };
     let ready = BlobStore::open(setup.home.blobs_dir()).and_then(|blobs| Caller::new(&bound.endpoint, &setup.home, &setup.identity).map(|caller| (blobs, caller)));
@@ -211,16 +226,18 @@ async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Re
         Err(why) => {
             cannot_ask(job, record, why);
             bound.endpoint.close().await;
-            return Ok(());
+            return None;
         }
     };
     let sent = if record.job.is_none() { send(setup, store, job, record, &caller, &target, &blob_store).await } else { Start::Runs };
+    let mut turned_away = None;
     match sent {
         Start::Runs => attach_until_ended(setup, job, record, &caller, &target, &blob_store).await,
         Start::Ended => {}
+        Start::TurnedAway(why) => turned_away = Some(why),
     }
     bound.endpoint.close().await;
-    Ok(())
+    turned_away
 }
 
 /// This machine cannot talk to the box at all. A job that never left goes to another machine. One with a code has begun, and it does not, whatever is wrong
@@ -244,6 +261,8 @@ enum Start {
     Runs,
     /// The job ended here (it could not be sent, it was cancelled first, or nobody knows whether it began): the state says how.
     Ended,
+    /// The box did not take it, and nothing of it ran.
+    TurnedAway(String),
 }
 
 /// Sends the files and the job to the box and writes its code into the record.
@@ -306,6 +325,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
     match code {
         Ok((code, keeper)) => {
             record.job = Some(code);
+            record.log_from = job.log_bytes();
             record.note = keeper.note(&target.name);
             let _ = remote::write(job, record);
             ci_remote::forget_fault(job);
@@ -316,8 +336,8 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
         }
         Err((Begun::No, why)) => {
             note(job, record, "");
-            end_fault(job, &Fault::TurnedAway(why), Status::Failed, Some(127));
-            Start::Ended
+            ci_remote::forget_fault(job);
+            Start::TurnedAway(why)
         }
         // nobody knows how it ends there, and nobody starts it a second time by himself
         Err((Begun::Maybe | Begun::NotKnown, why)) => {
@@ -348,7 +368,7 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, calle
     let Some(code) = record.job.clone() else { return };
     let (mut wait, mut last_answer) = (FOLLOW_RETRY[0], Instant::now());
     loop {
-        match attach_once(setup, job, caller, target, blob_store, &code, &mut last_answer).await {
+        match attach_once(setup, job, caller, target, blob_store, (&code, record.log_from), &mut last_answer).await {
             Ok(Attached::Renew) => wait = FOLLOW_RETRY[0],
             Ok(Attached::Ended(outcome)) => {
                 // what a machine says that was taken out while it ran the job does not count
@@ -440,14 +460,15 @@ enum Attached {
     Renew,
 }
 
-/// One connection: the log from the byte this folder has, until the box says the job has ended. A cancel that is asked for goes
+/// One connection: the log from the byte this folder has (what was in the log before the job began there does not count), until the box says the job has ended. A cancel that is asked for goes
 /// to the box over the same connection.
-async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, code: &str, last_answer: &mut Instant) -> Result<Attached, Follow> {
+async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, (code, log_from): (&str, u64), last_answer: &mut Instant) -> Result<Attached, Follow> {
     let link = caller.call(target).await.map_err(|none| Follow::Broken(none.into()))?;
     let called = Instant::now();
     *last_answer = called;
     let mut log = fs::OpenOptions::new().create(true).append(true).open(job.log_path()).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
-    let offset = log.metadata().map_or(0, |m| m.len());
+    let here = log.metadata().map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?.len();
+    let offset = here.saturating_sub(log_from);
     let work = job.work();
     let attaching = client::attach(&link, &setup.identity, blob_store, code, offset, Some(&work), &mut log, now_s());
     tokio::pin!(attaching);

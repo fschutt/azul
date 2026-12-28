@@ -323,6 +323,8 @@ pub struct File {
     pub hooks: BTreeMap<String, String>,
     /// `pages.artifact`: the pages become one signed file (`sdt`) or stay a folder.
     pub pages_folder: bool,
+    /// `emulate`: the processors whose programs the native jobs may run by an emulator that the machine has. It opens nothing, so nobody approves it.
+    pub emulate: BTreeSet<crate::workflow::Arch>,
 }
 
 /// A JSON value whose objects have no key twice.
@@ -678,7 +680,7 @@ fn pass_without(value: &Value, file: &mut File) -> Result<(), String> {
 }
 
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "pass_without", "commit_status", "environments"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native", "emulate", "pass_without", "commit_status", "environments"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
@@ -699,6 +701,11 @@ fn read_value(value: &Value) -> Result<File, String> {
             return Err("environments: each is the name of an environment, as the job writes it".to_string());
         }
         file.asks.insert(Ask::Environment(name.to_string()));
+    }
+    if let Some(value) = map.get("emulate") {
+        for entry in list(value, "emulate")? {
+            file.emulate.insert(crate::plan::arch_of(text(entry, "emulate")?).ok_or("emulate is a list of processors: x64, arm64")?);
+        }
     }
     if let Some(value) = map.get("commit_status") {
         if value.as_bool().ok_or("commit_status is true or false")? {

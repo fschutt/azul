@@ -214,6 +214,7 @@ fn runs(wasmer: &Path) -> bool {
 pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
     if let Some(named) = std::env::var_os("AZCI_WASMER").filter(|v| !v.is_empty()) {
         let named = PathBuf::from(named);
+        crate::processor::Machine::here().check(&named).map_err(|why| format!("AZCI_WASMER: {why}"))?;
         return if runs(&named) {
             Ok(named)
         } else {
@@ -224,6 +225,7 @@ pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
     if !is_pinned_build(store) {
         once(store, FETCH_WAIT, &|| is_pinned_build(store), &|| fetch(store))?;
     }
+    crate::processor::Machine::here().check(&own).map_err(|why| why.to_string())?;
     if !runs(&own) {
         return Err(format!("{} does not run on this machine{}", own.display(), what_to_check()));
     }

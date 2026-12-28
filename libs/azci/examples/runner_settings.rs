@@ -3,7 +3,8 @@
 //!
 //! - `runner_settings found DIR` makes a network of three machines in `DIR`: `pc` holds the owner key and listens on UDP port `BASE`, `box`
 //!   on `BASE + 1`, `agent` sends (`BASE` is the variable of that name, 7611 without it). `AZCI_HOME=DIR/box azci mesh serve --port 7612`
-//!   starts one.
+//!   starts one. With `HOSTS=ADDRESS,ADDRESS,ADDRESS` the three are on
+//!   machines of their own and each listens on UDP port `BASE`: the folder of a name goes to the machine of its address.
 //! - `runner_settings save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]`, with the
 //!   `AZCI_HOME` of the machine that has the owner key: what is not named is the default.
 //! - `runner_settings show`: what each machine follows.
@@ -46,6 +47,13 @@ fn found(dir: &Path) -> Result<(), String> {
         Ok(text) => text.parse().map_err(|e| format!("BASE={text:?}: {e}"))?,
         Err(_) => 7611,
     };
+    let places: Vec<SocketAddr> = match std::env::var("HOSTS") {
+        Ok(text) => text.split(',').map(|host| host.parse().map(|ip| SocketAddr::new(ip, base)).map_err(|e| format!("HOSTS={text:?}: {e}"))).collect::<Result<_, _>>()?,
+        Err(_) => (base..).take(3).map(|port| SocketAddr::from(([127, 0, 0, 1], port))).collect(),
+    };
+    if places.len() != 3 {
+        return Err(format!("HOSTS names {} addresses, not 3", places.len()));
+    }
     let mut homes = Vec::new();
     for name in ["pc", "box", "agent"] {
         let store = Store::open_at(dir.join(name))?;
@@ -66,13 +74,13 @@ fn found(dir: &Path) -> Result<(), String> {
         if *name != "pc" {
             drop(members::accept_first(home, &view.name, &view.owner, &list)?);
         }
-        for (port, (other, _, identity)) in (base..).zip(&homes) {
+        for (place, (other, _, identity)) in places.iter().zip(&homes) {
             if other != name {
-                client::remember(home, &identity.id_text(), &[SocketAddr::from(([127, 0, 0, 1], port))])?;
+                client::remember(home, &identity.id_text(), &[*place])?;
             }
         }
     }
-    println!("the network bed: pc on port {base}, box on port {}, agent", base + 1);
+    println!("the network bed: pc on {}, box on {}, agent on {}", places[0], places[1], places[2]);
     Ok(())
 }
 

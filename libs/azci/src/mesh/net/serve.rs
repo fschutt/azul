@@ -1070,13 +1070,14 @@ impl Server {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = super::super::settings::disk_free_kb(&self.home.dir).map_or(0, |kb| kb / 1024);
         let running = MAX_JOBS - self.jobs.available_permits().min(MAX_JOBS);
+        let full = if running >= MAX_JOBS { format!("it runs {running} jobs already") } else { String::new() };
         let releases = release::summary(&self.home, &view.owner);
         let kvm = crate::kvm::probe();
         let about = json!({
             "name": self.name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
             "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
-            "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": view.serial, "founder": self.owner.is_some(),
-            "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "hints": self.hints_now(), "rights": rights,
+            "jobs": running, "full": full, "azci": env!("CARGO_PKG_VERSION"), "epoch": view.serial, "founder": self.owner.is_some(),
+            "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "emulators": crate::processor::emulators(), "hints": self.hints_now(), "rights": rights,
             "programs": crate::exe_box::pong_part(self.store.as_ref(), &member.id_text()),
             "ci": ci_net::pong_part(self.store.as_ref(), self.ci_slots, self.ci_slots - self.ci_jobs.available_permits().min(self.ci_slots)),
         });

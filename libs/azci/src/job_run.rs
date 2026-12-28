@@ -40,7 +40,9 @@ use crate::{
     lanes::{LaneModel, Reason},
     native_linux,
     own_end::{BoxEnd, Limit, NoAnswer},
-    own_lane, runner, secrets,
+    own_lane,
+    processor::{Emulation, Machine, Runs},
+    runner, secrets,
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     standing::KeptFor,
@@ -408,6 +410,9 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         let (name, paths) = crate::ci_pages::upload_of(with);
         return Act::Upload { name, paths, must: true, hidden: Hidden::Taken };
     }
+    if is(crate::processor::ACTION) {
+        return Act::Own("programs of other processors run by the emulator that this machine has".to_string(), Vec::new());
+    }
     if is("actions/configure-pages") {
         return Act::Own("the address of the pages is the one that azproxy serves".to_string(), Vec::new());
     }
@@ -747,6 +752,14 @@ pub trait Exec {
     }
     /// Runs `command` (a shell command line) in the folder, at most `limit_s` seconds.
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String>;
+    /// Looks at the programs that `script` names by their path, which begins in the folder `dir`, before the step runs. The error is why it does not start.
+    fn judge(&mut self, _script: &str, _dir: Option<&str>) -> Result<Runs, String> {
+        Ok(Runs::Itself)
+    }
+    /// The program of another processor that the kernel refused in the middle of a step, which printed `tail`.
+    fn foreign(&self, _tail: &[String], _dir: Option<&str>) -> Option<String> {
+        None
+    }
     /// The job has `total` steps and is about to start the first: whoever follows the job may be told how far it is.
     fn begin(&mut self, _total: usize) {}
     /// A step has ended (also one that was left out): whoever follows the job may be told.
@@ -1013,11 +1026,14 @@ pub struct NativeExec {
     keeper: Option<crate::door_guest::Keeper>,
     step: Option<(usize, String, bool)>,
     said: crate::door::Said,
+    /// Whether the job asks for programs of other processors by an emulator. In the own lane its place says it.
+    emulation: Emulation,
+    machine: Machine,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None, keeper: None, step: None, said: crate::door::Said::default() }
+        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None, keeper: None, step: None, said: crate::door::Said::default(), emulation: Emulation::default(), machine: Machine::here() }
     }
 
     /// In the place of the own lane, with a job of the store that shows the log while the steps run.
@@ -1054,6 +1070,15 @@ impl NativeExec {
     pub fn with_logs(mut self, store: Store) -> NativeExec {
         self.logs = Some(store);
         self
+    }
+
+    pub fn with_emulation(mut self, emulation: Emulation) -> NativeExec {
+        self.emulation = emulation;
+        self
+    }
+
+    fn with_member(&self, foreign: &crate::processor::Foreign) -> String {
+        self.logs.as_ref().map_or_else(|| foreign.to_string(), |store| foreign.with_member(store))
     }
 
     pub fn with_owner(mut self, owner: crate::landlock::JobOwner) -> NativeExec {
@@ -1271,6 +1296,19 @@ impl Exec for NativeExec {
 
     fn has_own_place(&self) -> bool {
         self.own.is_some()
+    }
+
+    fn judge(&mut self, script: &str, dir: Option<&str>) -> Result<Runs, String> {
+        let wanted = self.own.as_ref().map_or(&self.emulation, |own| &own.emulation);
+        let runs = self.machine.check_script(script, &self.work, Path::new(dir.unwrap_or("")), wanted).map_err(|foreign| self.with_member(&foreign))?;
+        if let (Runs::Emulated(by), Some(own)) = (&runs, &self.own) {
+            own_lane::note_emulated(&own.record.job, by);
+        }
+        Ok(runs)
+    }
+
+    fn foreign(&self, tail: &[String], dir: Option<&str>) -> Option<String> {
+        self.machine.refused_in(tail, &self.work, Path::new(dir.unwrap_or(""))).map(|foreign| self.with_member(&foreign))
     }
 
     fn stands_in(&mut self, tools: &[&str], asked: &str) -> Option<Result<String, String>> {
@@ -2287,7 +2325,13 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
     }
     let flags = image.iter().flat_map(|image| &image.flags).map(String::as_str);
     let names = crate::ci_secrets::marked_in(plan.job_env.iter().chain(&step_env).map(|(_, value)| value.as_str()).chain(flags));
-    let ran = exec.give(&names).and_then(|()| exec.run(&format!("bash {WORK}/step.{number}.sh"), limit_s));
+    // PowerShell and Python name their programs in another way
+    let runs = if matches!(kind_of(interpreter), shell::Shell::Bash) { exec.judge(script, dir) } else { Ok(Runs::Itself) };
+    let emulated = match &runs {
+        Ok(Runs::Emulated(by)) => Some(by.clone()),
+        Ok(Runs::Itself) | Err(_) => None,
+    };
+    let ran = runs.and_then(|_| exec.give(&names)).and_then(|()| exec.run(&format!("bash {WORK}/step.{number}.sh"), limit_s));
     let (notes, refused) = if docker.is_empty() { (Vec::new(), Vec::new()) } else { (docker_run::take_lines(&work, docker_run::NOTES), docker_run::take_lines(&work, docker_run::REFUSED)) };
     match ran {
         Ok(mut ran) => {
@@ -2324,9 +2368,16 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
                 if let Some(program) = missing.filter(|program| !report.reason.contains(program.as_str())) {
                     report.reason.push_str(&format!("; the program {program} is not in the guest"));
                 }
+                if let Some(why) = exec.foreign(&report.tail, dir) {
+                    report.reason.push_str(&format!("; {why}"));
+                }
                 if let Some(code) = ran.log {
                     report.reason.push_str(&format!("; the whole log: azci logs {code}"));
                 }
+            }
+            if let Some(by) = &emulated {
+                let after = if report.reason.is_empty() { "" } else { "; " };
+                report.reason.push_str(&format!("{after}emulated: {by}"));
             }
         }
         Err(why) => {
@@ -2918,7 +2969,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         return crate::offload::command(store, node, offer, &secrets, &senders_of(&plan), job.reusable.is_some());
     }
     if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job).or_else(|| own_lane::other_processor(job))) {
-        return Err(format!("the job {}: {why}", job.id));
+        let who = own_lane::other_processor(job).map(|_| format!(". {}", crate::processor::who_has(store, job.platform.arch))).unwrap_or_default();
+        return Err(format!("the job {}: {why}{who}", job.id));
     }
     if !native {
         crate::services::tools(&job.services).map_err(|why| format!("the job {}: {why}", job.id))?;
@@ -2949,7 +3001,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
             Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules, &kept_for)?),
-            None => NativeExec::new(checkout),
+            None => NativeExec::new(checkout).with_emulation(own_lane::emulation_of(&plan, &root)?),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
         // the door is the only way out of the box

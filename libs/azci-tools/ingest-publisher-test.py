@@ -99,6 +99,8 @@ assert len(calls) == 2 and calls[0] == "unshare -n true" and calls[1].startswith
 assert "WASMER_CACHE_DIR=" in calls[1] and "HOME=" in calls[1] and "PATH=" in calls[1], calls[1]
 dirs = [line for line in log2 if line.startswith("WASMER_DIR=")]
 assert len(dirs) == 2 and "azci-netless-" in dirs[0] and "azci-netless-" not in dirs[1], dirs
+proof = {t["name"]: {"sha384": "sha384:" + hashlib.sha384((out2 / t["file"]).read_bytes()).hexdigest(), "proven": True, "cases": {}} for t in t2.values()}
+(out2 / "conformance.json").write_text(json.dumps({"all_cases_of_a_tool": True, "tools": proof}))  # the record of the conformance suite is not the matter here
 code, said = dry_run(out2)
 assert code == 0 and "2 objects" in said, (code, said)
 print("ok: with a namespace the publisher row runs through sudo -n unshare -n, offline is true, the other row runs as before, and upload.py takes it")

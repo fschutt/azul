@@ -61,8 +61,9 @@ const PROGRAMS: &str = "/usr/local/lib/azci";
 const NODE: &str = "/opt/azci-node";
 const SOCKET: &str = "door.sock";
 
-/// A release of Ubuntu that a label of GitHub means.
+/// A release of Ubuntu that a label of GitHub means, for one kind of processor.
 struct Release {
+    machine: &'static str,
     codename: &'static str,
     folder: &'static str,
     file: &'static str,
@@ -70,10 +71,12 @@ struct Release {
 }
 
 /// The base systems, with the digests of the list SHA256SUMS that the "Ubuntu CD Image Automatic Signing Key (2012)" has signed (checked on
-/// 22 December 2026).
-static RELEASES: [Release; 2] = [
-    Release { codename: "noble", folder: "24.04", file: "ubuntu-base-24.04.5-base-amd64.tar.gz", sha256: "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86" },
-    Release { codename: "jammy", folder: "22.04", file: "ubuntu-base-22.04.5-base-amd64.tar.gz", sha256: "242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a" },
+/// 22 December 2026, those of ARM on 28 December 2026).
+static RELEASES: [Release; 4] = [
+    Release { machine: "x86_64", codename: "noble", folder: "24.04", file: "ubuntu-base-24.04.5-base-amd64.tar.gz", sha256: "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86" },
+    Release { machine: "x86_64", codename: "jammy", folder: "22.04", file: "ubuntu-base-22.04.5-base-amd64.tar.gz", sha256: "242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a" },
+    Release { machine: "aarch64", codename: "noble", folder: "24.04", file: "ubuntu-base-24.04.5-base-arm64.tar.gz", sha256: "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2" },
+    Release { machine: "aarch64", codename: "jammy", folder: "22.04", file: "ubuntu-base-22.04.5-base-arm64.tar.gz", sha256: "075d4abd2817a5023ab0a82f5cb314c5ec0aa64a9c0b40fd3154ca3bfdae979f" },
 ];
 
 /// Programs of GitHub's image (`apt` in its toolset files), without those that need a service or bring a graphics driver: a job that names one of
@@ -119,6 +122,8 @@ pub struct Needs {
     pub packages: Vec<String>,
     /// The folder of the pinned Node, when an action of the job sets Node up.
     pub node: Option<PathBuf>,
+    /// Whether its steps run programs of other processors by an emulator of the machine.
+    pub emulation: crate::processor::Emulation,
 }
 
 /// The folders of a job outside.
@@ -206,7 +211,7 @@ impl Step {
 
 impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
-    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
+    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, handlers: own_jail::Handlers, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
         let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
         let upper = made(own.join("box"))?;
         for part in ["up", "work", "root", "up/etc"] {
@@ -240,7 +245,7 @@ impl Raised {
             pass_on(&socket.join(SOCKET), door)?;
             first.extend([format!("{SEEN}/{SOCKET}"), port]);
         }
-        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, socket: socket.clone(), first };
+        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, handlers, socket: socket.clone(), first };
         let file = own.join("plan.json");
         private::write(&file, serde_json::to_string(&plan).map_err(|e| e.to_string())?).map_err(|e| fsio::io_error(&file, &e))?;
         let mut command = Command::new("systemd-run");
@@ -376,7 +381,7 @@ pub const TRY: &str = "__box-try";
 
 /// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
 pub fn possible(store: &Path) -> Result<(), NoBox> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if !cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) {
         return Err(NoBox::System);
     }
     if cfg!(test) {
@@ -400,9 +405,10 @@ pub fn possible(store: &Path) -> Result<(), NoBox> {
 // ---------------------------------------------------------------------------------------------------------------
 // the images
 
-fn release_of(label: &str) -> &'static Release {
+/// The base system of a label for the processor `machine`: a box runs the programs of the machine it is on.
+fn release_of(label: &str, machine: &str) -> Result<&'static Release, String> {
     let codename = apt_index::image_of(label).map_or("noble", |image| image.codename);
-    RELEASES.iter().find(|release| release.codename == codename).unwrap_or(&RELEASES[0])
+    RELEASES.iter().find(|release| release.codename == codename && release.machine == machine).ok_or_else(|| format!("azci has no base system of Ubuntu {codename} for {machine}"))
 }
 
 fn key(parts: &[&str]) -> String {
@@ -411,14 +417,20 @@ fn key(parts: &[&str]) -> String {
     id[id.len() - 16..].to_string()
 }
 
+/// `24.04`: the release of Ubuntu that a label means.
+fn folder_of(label: &str) -> &'static str {
+    release_of(label, std::env::consts::ARCH).map_or("", |release| release.folder)
+}
+
 /// The folder of the layers of the images, below that of the boxes.
 const LAYERS: &str = "layers";
 /// How long a layer stays that no job used, in seconds.
 const LAYER_S: u64 = 8 * 86_400;
 /// What a box may take that installs packages.
 const IMAGE_LIMITS: Limits = Limits { cpus: 2, memory: 2048, disk: 10 * 1024, files: 1_000_000, processes: 512, open: 4096, log: 50, minutes: IMAGE_SECONDS / 60 };
-/// Where Ubuntu has its packages: the only hosts that such a box reaches. apt checks what comes by the keys of the base system.
-static ARCHIVES: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
+/// Where Ubuntu has its packages: the only hosts that such a box reaches. The packages of ARM are on a host of their own.
+/// apt checks what comes by the keys of the base system.
+static ARCHIVES: [&str; 3] = ["archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"];
 
 /// The layer `key`, made by `make` in a folder of its own when it is not there. Two jobs that need it make it once.
 fn layer(folder: &Path, key: &str, make: impl FnOnce(&Path) -> Result<(), String>) -> Result<PathBuf, String> {
@@ -452,7 +464,7 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
             let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
             let own = canonical(&own)?;
             let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
-            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
+            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, own_jail::Handlers::Empty, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
             let log = own.join("made.txt");
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
@@ -542,7 +554,7 @@ fn last_lines(text: &str) -> String {
 
 /// The layers of the image for `needs`, the top one first, made when they are not there.
 fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<Vec<PathBuf>, String> {
-    let release = release_of(&needs.label);
+    let release = release_of(&needs.label, std::env::consts::ARCH)?;
     let context = folder.join("context");
     private::make_folder(&context).map_err(|e| fsio::io_error(&context, &e))?;
     let archive = context.join(release.file);
@@ -903,13 +915,13 @@ impl Sealed {
             let file = own.join(own_limits::WRITER);
             private::write(&file, writes.name()).map_err(|e| fsio::io_error(&file, &e))?;
         }
-        let raised = Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?;
+        let raised = Raised::up(&name, &own, image, mounts, limits, if needs.emulation.box_is_closed() { own_jail::Handlers::Empty } else { own_jail::Handlers::OfTheMachine }, door.map(|door| (seen.as_path(), door)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
         let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), repositories, watch, _room: room };
         made.raised.rest().map_err(NoBox::Lost)?;
-        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
+        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", folder_of(&needs.label), began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
         let writes = own_limits::Writes { own, ..writes };
