@@ -233,5 +233,5 @@ pub(super) fn check(password: &Zeroizing<String>) -> Checked {
 }
 
 #[cfg(test)]
-#[path = "local_account_pam_test.rs"]
-mod local_account_pam_test;
+#[path = "pam_test.rs"]
+mod tests;
