@@ -105,7 +105,7 @@ fn the_first_look_reads_the_stores_and_the_secrets_of_the_active_one() {
 fn the_look_is_asked_for_only_by_the_open_tab_of_a_real_run() {
     let mut b = bench();
     b.ws.open_section(Section::Runners);
-    let stores = b.ws.views().iter().position(|view| *view == View::Stores).expect("a tab");
+    let stores = b.ws.views().iter().position(|view| *view == View::Secrets).expect("a tab");
     // a sample run never looks by itself
     b.ws.open_section(Section::Runners);
     b.ws.tab = stores;

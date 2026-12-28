@@ -691,7 +691,7 @@ pub(crate) enum Sheet {
     Move(crate::ws_move_dns_sheets::MoveSheet),
     /// The confirmation of a purchase ("Get a domain").
     Buy(crate::ws_buy::BuySheet),
-    /// A form or a question of the stores of secrets (the Stores tab of the Runners section).
+    /// A form or a question of the stores of secrets (the page Secrets).
     Secrets(crate::ws_secrets::SecretSheet),
     /// A sheet of the SSH keys (the removal of an old key).
     Ssh(crate::ws_sshkeys::SshSheet),
@@ -928,7 +928,7 @@ pub(crate) struct Ws {
     pub(crate) mover: crate::ws_move_dns::MoveUi,
     /// What "Get a domain" holds: the seller, the key, the price, the purchase, the journals, the expiry.
     pub(crate) buy: crate::ws_buy::BuyUi,
-    /// What the Stores tab holds: the stores and secrets that were read, the value on the screen.
+    /// What the page Secrets holds: the stores and secrets that were read, the value on the screen.
     pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
     /// What the Runs tab holds: the runs that were read, and the one that is open.
     pub(crate) runs_ui: crate::ws_runs::RunsUi,
@@ -1451,7 +1451,7 @@ impl Ws {
             return false;
         }
         match (self.section, self.view()) {
-            (Section::Runners, View::Stores) => true,
+            (Section::Runners, View::Secrets) => true,
             (Section::Domains, _) => crate::ws_buy::offer_visible(self),
             (Section::Servers, View::Servers) => self.shows_programs() && self.servers_wait_for_keys(),
             (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
