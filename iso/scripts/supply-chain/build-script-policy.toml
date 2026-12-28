@@ -530,7 +530,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "bundled: cc-compiles the shipped sqlite3.c and copies the shipped bindgen bindings into OUT_DIR (bindgen runs only under buildtime_bindgen); without bundled it finds a system sqlite via pkg-config/vcpkg; reads SQLITE_MAX_*, LIBSQLITE3_* knobs; no network"
-reviewed = ["0.38.2:43403a6333e1abb9e07690fa0741a6e88924bc3270c0dc1a17239772590f0ede"]
+reviewed = ["0.39.1:b2a1af723685d347314b0cb588378d4bec62d1728704ff4d8f47834dc1fa66cf"]
 
 [crate."memchr"]  # build-dependency
 allow = true
