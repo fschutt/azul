@@ -35,7 +35,7 @@ use crate::{
     instance::{Instance, Reached},
     logs,
     mounts,
-    runner::Runner,
+    runner::{Entry, Runner},
     stands::Stands,
     words::runs_as_code,
 };
@@ -550,12 +550,18 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         },
     };
     let patience = if request.header(crate::bridge::PATIENT).is_some() { Duration::from_secs(limits.start_wait_seconds) } else { Duration::ZERO };
-    let instance = match runner.lookup_patiently(site, version, patience) {
-        Ok(instance) => instance,
+    let entry = match runner.enter(site, version, patience) {
+        Ok(entry) => entry,
         Err(refusal) => {
             refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);
             return false;
         }
+    };
+    // One budget for all waits for the app. The time that the visitor takes for his body is not one of them.
+    let patience = patience.saturating_sub(started.elapsed());
+    let (instance, admitted) = match entry {
+        Entry::Admitted(inflight) => (Arc::clone(inflight.instance()), Ok(inflight)),
+        Entry::Closed(instance, refusal) => (instance, Err(refusal)),
     };
     let stands = || instance.stands();
     let Some(_connected) = instance.connect(limits.share_of_a_site()) else {
@@ -571,6 +577,8 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     if framing == Framing::None && matches!(request.method.as_str(), "GET" | "HEAD") {
         if let Some(found) = mount_file(&instance, request) {
+            // The app has no part in it, and a long download holds no version back that is on its way out.
+            drop(admitted);
             answer_file(&instance, request, found, writer, started);
             return true;
         }
@@ -580,6 +588,13 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return true;
         }
     }
+    let inflight = match admitted {
+        Ok(inflight) => inflight,
+        Err(refusal) => {
+            refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);
+            return framing == Framing::None;
+        }
+    };
     let run_limits = &instance.plan.run.limits;
     let body_cap = run_limits.body_mb.saturating_mul(1024 * 1024);
     let id = request_id(request);
@@ -609,21 +624,6 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
         return false;
     }
-    // The process may have ended since the look above: who waits for a start waits for this one too.
-    let until = started + patience;
-    let admitted = loop {
-        match instance.admit() {
-            Err(refusal) if refusal.app == Stands::Starting && Instant::now() < until && instance.wait_ready(until.saturating_duration_since(Instant::now())).is_ok() => {}
-            settled => break settled,
-        }
-    };
-    let inflight = match admitted {
-        Ok(inflight) => inflight,
-        Err(refusal) => {
-            refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);
-            return true;
-        }
-    };
     let mut beside = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
     let mut seconds = run_limits.queue_seconds;
     // A page that the proxy asks for to keep it is a reader's: visitors may wait for it.
