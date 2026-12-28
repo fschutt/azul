@@ -28,8 +28,8 @@ fn every_vendor_is_one_line_for_every_role_in_every_order() {
             let list = lines(role, sort, &nothing);
             let mut seen = ids(&list);
             seen.sort_unstable();
-            assert_eq!(seen, VENDORS.iter().map(|vendor| vendor.id).collect::<Vec<_>>(), "{role:?} {sort:?}");
-            assert!(list.iter().all(|line| line.lights.role == role && line.network.id == line.vendor.id));
+            assert_eq!(seen, VENDORS.iter().filter(|vendor| runs(vendor, role)).map(|vendor| vendor.id).collect::<Vec<_>>(), "{role:?} {sort:?}");
+            assert!(list.iter().all(|line| line.lights.role == role && Some(line.network.id) == line.vendor.network().map(|row| row.id)));
             assert_eq!(lines(role, sort, &nothing), list, "always the same list");
         }
     }
@@ -44,7 +44,7 @@ fn the_list_starts_with_the_lowest_price_and_the_person_can_sort_it_by_name() {
     let at = |id: &str| ids(&by_price).iter().position(|other| *other == id).unwrap();
     assert_eq!(at("buyvm") + 1, at("vultr"));
     let by_name = lines(Role::Mail, Sort::Name, &nothing);
-    assert_eq!(ids(&by_name), ["buyvm", "digitalocean", "hetzner", "linode", "netcup", "vultr"]);
+    assert_eq!(ids(&by_name), ["buyvm", "digitalocean", "hetzner", "linode", "netcup", "vultr", "worldstream"]);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_list_for_a_mail_server_starts_with_who_lets_mail_out_first() {
     let out: Vec<MailOut> = list.iter().map(Line::mail_out).collect();
     assert!(out.windows(2).all(|pair| pair[0] <= pair[1]), "{out:?}");
     assert_eq!((list[0].vendor.id, out[0]), ("netcup", MailOut::BySwitch));
-    assert_eq!(of(&list, "hetzner").mail_out(), MailOut::AfterMonth, "the cheapest one sends nothing for a month");
+    assert_eq!(of(&list, "hetzner").mail_out(), MailOut::AfterMonth, "a cheap one sends nothing for a month");
     assert_eq!(list.last().unwrap().vendor.id, "digitalocean", "no mail out at all comes last");
 }
 
@@ -73,7 +73,8 @@ fn a_port_that_is_closed_without_a_known_way_is_never_told_as_one_that_opens() {
 #[test]
 fn the_role_changes_the_lights_and_nothing_else() {
     let (mail, runner) = (lines(Role::Mail, Sort::Name, &nothing), lines(Role::Runner, Sort::Name, &nothing));
-    assert_eq!(ids(&mail), ids(&runner));
+    // Windows runs no websites and no mail
+    assert_eq!([&ids(&mail)[..], &["worldstream-windows"]].concat(), ids(&runner));
     // DigitalOcean cannot send mail but runs a runner: HTTPS out is open
     assert_eq!(of(&mail, "digitalocean").lights.outbound.light, Light::Closed);
     assert_eq!(of(&runner, "digitalocean").lights.outbound.light, Light::Open);

@@ -257,10 +257,10 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
     /// Whether it takes passwords, when a look or the app said so last.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "TakesPasswords::is_not_said")]
     pub passwords: TakesPasswords,
     /// The password of the login, which also opens the console of the provider.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "LoginPassword::is_not_said")]
     pub login_password: LoginPassword,
     /// What was done on it from this app, the newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -304,6 +304,12 @@ pub struct NewServer {
     pub port: u16,
     pub user: String,
     pub roles: Vec<ServerRole>,
+}
+
+impl LoginPassword {
+    fn is_not_said(&self) -> bool {
+        matches!(self, LoginPassword::NotSaid)
+    }
 }
 
 /// The ids of the lines of [`Server::door_checks`].

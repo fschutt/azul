@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use azworkspace_core::{
     admin_model,
+    checks::Fix,
     key_store::MemoryKeyStore,
     ssh_audit::{AuditReport, AuditedKey},
     ssh_keys::generate_in_store,
@@ -397,4 +398,49 @@ fn a_file_that_a_server_needs_is_not_deleted_under_another_name() {
     let words = delete(None, None, &[real.display().to_string()], &needed, None).unwrap_err();
     assert_eq!((words.key.as_str(), words.get("servers")), ("azworkspace-key-delete-signs-in", Some("web")));
     assert!(real.exists());
+}
+
+/// The lines about the way into a server, by their ids, with what can be done about them.
+fn door(ws: &Ws) -> Vec<(String, Option<Fix>)> {
+    let checks = &ws.workspace.servers[0].checks;
+    checks.iter().filter(|check| matches!(check.id.as_str(), "passwords" | "login-password")).map(|check| (check.id.clone(), check.fix)).collect()
+}
+
+/// After the first sign-in the page of the server says what is still open, and each press asks before it changes something.
+#[test]
+fn a_mailed_password_is_named_until_it_is_replaced() {
+    let mut ws = window(Services::sample());
+    ws.workspace.servers[0].key = Some(made());
+    let server = ws.workspace.servers[0].id.clone();
+    let next = apply(&mut ws, KeyAnswer::FirstLogin { server: server.clone(), result: Ok(FirstIn::KeyAdded) });
+    assert!(next.save);
+    assert_eq!(door(&ws), [("login-password".to_string(), Some(Fix::NewPassword))]);
+    let _next = apply(&mut ws, KeyAnswer::Passwords { server: server.clone(), to: Passwords::On, result: Ok(()) });
+    assert_eq!(door(&ws), [("passwords".to_string(), Some(Fix::PasswordsOff)), ("login-password".to_string(), Some(Fix::NewPassword))]);
+    for (fix, sheet) in [(Fix::PasswordsOff, KeySheet::PasswordOff { server: server.clone() }), (Fix::NewPassword, KeySheet::NewPassword { server: server.clone() })] {
+        crate::ws_e2e::press(&mut ws, crate::ws_actions::Act::ServerFix(server.clone(), fix));
+        assert_eq!(ws.sheet, Sheet::Ssh(SshSheet::Key(sheet)), "a question comes first");
+    }
+    let mut out = Vec::new();
+    reduce(&mut ws, KeyAct::NewPassword(server.clone()), &mut out);
+    assert!(matches!(job(&mut out), Some(KeyJob::NewPassword { .. })) && ws.sheet == Sheet::None);
+    // a refusal leaves the line
+    let _next = apply(&mut ws, KeyAnswer::NewPassword { server: server.clone(), result: Err(Words::new("azworkspace-login-password-refused").arg("host", "h")) });
+    assert_eq!(ws.workspace.servers[0].login_password, LoginPassword::Typed);
+    let _next = apply(&mut ws, KeyAnswer::NewPassword { server: server.clone(), result: Ok(()) });
+    let _next = apply(&mut ws, KeyAnswer::Passwords { server, to: Passwords::Off, result: Ok(()) });
+    assert_eq!(door(&ws), [("passwords".to_string(), None), ("login-password".to_string(), None)], "nothing is left to press");
+}
+
+/// The password that the app made is shown on a press, and it is nowhere once the sheet is closed.
+#[test]
+fn the_kept_password_is_shown_and_goes_with_the_sheet() {
+    let mut ws = window(Services::sample());
+    let server = ws.workspace.servers[0].id.clone();
+    let _next = apply(&mut ws, KeyAnswer::ShowPassword { server: server.clone(), result: Ok(Secret::new("abc.def")) });
+    assert!(matches!(&ws.sheet, Sheet::Password { password, shown: PasswordShown::Kept, .. } if password == "abc.def"));
+    ws.lock();
+    assert_eq!(ws.sheet, Sheet::None);
+    let _next = apply(&mut ws, KeyAnswer::ShowPassword { server, result: Err(Words::new("azworkspace-login-password-none").arg("host", "h")) });
+    assert_eq!((ws.sheet.clone(), ws.notice.as_ref().map(|words| words.key.as_str())), (Sheet::None, Some("azworkspace-login-password-none")));
 }
