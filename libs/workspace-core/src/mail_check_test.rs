@@ -122,3 +122,14 @@ fn an_address_or_a_password_that_could_leave_its_line_is_not_asked() {
     let bad = [Account { address: "a'; id@example.org".into(), password: Secret::new("x") }, Account { address: "b@example.org".into(), password: Secret::new("x\nurl = \"file:///etc/passwd\"") }];
     assert_eq!(signed_in(&checked(&server, &ALL, &bad, 2)), 2, "the test mailboxes only");
 }
+
+/// Stalwart refuses the sixth connection in a second from one address: a check that is refused for its own haste would take an update back.
+#[test]
+fn every_smtp_connection_waits_a_moment_first() {
+    let server = Server::new(Sick::Nothing);
+    let _checked = checked(&server, &ALL, &[], 2);
+    let scripts = server.scripts.lock().unwrap();
+    let asks: Vec<&str> = scripts.iter().flat_map(|script| script.lines()).filter(|line| line.contains("smtp://") || line.contains("smtps://")).collect();
+    assert!(asks.len() >= 4, "{asks:?}");
+    assert!(asks.iter().all(|line| line.contains("smtp -K") || line.contains("smtp -o") || line.contains("smtp \"smtp://")), "{asks:?}");
+}

@@ -207,7 +207,8 @@ fn mail_update_live() {
         assert!(why.key.starts_with(key) && back_at.contains("1.3.2") && !backup.is_empty(), "{plant:?}: {why} {back_at}");
         assert!(version().contains("1.3.2") && nothing_left());
         assert_eq!(mails(&bed, &anna, marked), 1, "{plant:?}: the mail is where it was");
-        assert!(check.run().unwrap().works(), "{plant:?}: mail works again");
+        let again = check.run().unwrap();
+        assert!(again.works(), "{plant:?}: mail works again: {again:#?}");
     }
 
     // ---- the update

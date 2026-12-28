@@ -221,10 +221,12 @@ echo "AZ-LEFT=$(testers | wc -l | tr -d ' ')"
 const ASK: &str = r#"T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 ask() { curl -s --max-time 20 --resolve "$HOST:993:127.0.0.1" --resolve "$HOST:465:127.0.0.1" --resolve "$HOST:443:127.0.0.1" "$@"; }
+# the server takes five connections in a second from one address: the check stays below
+smtp() { sleep 0.3; ask "$@"; }
 code() { C=0; "$@" >/dev/null 2>&1 || C=$?; }
 one() {
   code ask -K "$T/a$1" "imaps://$HOST/" -X NOOP; echo "AZ-IMAP=$1 $C"
-  code ask -K "$T/a$1" "smtps://$HOST:465" -X NOOP; echo "AZ-SMTP=$1 $C"
+  code smtp -K "$T/a$1" "smtps://$HOST:465" -X NOOP; echo "AZ-SMTP=$1 $C"
 }
 # the path of an smtp address is the name curl greets with; without one it is the name of the file, and a server refuses a name without a dot
 letter() {
@@ -234,7 +236,7 @@ letter() {
 hand_in() {
   # hand_in <number> <from> <to> <subject>: as a mail program, signed in
   letter "$2" "$3" "$4"
-  code ask -K "$T/a$1" "smtps://$HOST:465/probe.example.net" --mail-from "$2" --mail-rcpt "$3" -T "$T/mail"
+  code smtp -K "$T/a$1" "smtps://$HOST:465/probe.example.net" --mail-from "$2" --mail-rcpt "$3" -T "$T/mail"
 }
 take() {
   # take <number> <subject>: the mail is there; it is read into $T/got and deleted
@@ -309,9 +311,9 @@ impl MailCheck<'_> {
         // as another server hands it in: no sign-in, on the port for other servers
         if let Some(first) = all.first() {
             let to = sh_quote(&first.address);
-            let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode ask \"smtp://127.0.0.1:25/probe.example.net\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\""); // drop: a String takes every line
+            let _ = writeln!(s, "letter probe@example.net {to} {nonce}xin\ncode smtp \"smtp://127.0.0.1:25/probe.example.net\" --mail-from probe@example.net --mail-rcpt {to} -T \"$T/mail\"\necho \"AZ-IN=$C\""); // drop: a String takes every line
         }
-        s.push_str("letter probe@example.net stranger@azlin.invalid stranger\necho \"AZ-STRANGER=$(ask -o /dev/null -w '%{response_code}' 'smtp://127.0.0.1:25/probe.example.net' --mail-from probe@example.net --mail-rcpt stranger@azlin.invalid -T \"$T/mail\" 2>/dev/null || true)\"\n");
+        s.push_str("letter probe@example.net stranger@azlin.invalid stranger\necho \"AZ-STRANGER=$(smtp -o /dev/null -w '%{response_code}' 'smtp://127.0.0.1:25/probe.example.net' --mail-from probe@example.net --mail-rcpt stranger@azlin.invalid -T \"$T/mail\" 2>/dev/null || true)\"\n");
         if !all.is_empty() {
             s.push_str("for w in cal card; do echo \"AZ-DAV=$w $(ask -K \"$T/a0\" -X PROPFIND -H 'Depth: 0' -o /dev/null -w '%{http_code}' \"https://$HOST/dav/$w/\" 2>/dev/null || true)\"; done\n");
             let waits: Vec<String> = ring.iter().map(|(from, to)| format!("{from}:{to}:{nonce}x{from}x")).chain([format!("in:0:{nonce}xin")]).collect();
