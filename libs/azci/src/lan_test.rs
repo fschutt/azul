@@ -50,9 +50,10 @@ fn the_variable_and_the_file_turn_the_lan_off() {
 #[test]
 fn the_service_answers_with_its_name_and_only_while_an_sshd_runs() {
     let asks = |to: SocketAddr| azlin_lan::discover(&DiscoverSettings { targets: vec![to], bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), wait: Duration::from_millis(500) }).unwrap();
-    let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let at = free.local_addr().unwrap();
-    drop(free);
+    // The service closes its socket after each round and binds the same port again. A port that the system hands out to anybody (from 32768 on
+    // Linux) could go to another test in between, so this one lies below: the first that is free, counted from a place of this process.
+    let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap();
+    let at = (first..first + 200).map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port))).find(|at| UdpSocket::bind(at).is_ok()).unwrap();
     let settings = AnnounceSettings { bind: at, join_group: false, seconds: 1 };
     let (stop, looked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
     let serving = {
