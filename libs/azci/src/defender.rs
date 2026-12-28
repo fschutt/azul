@@ -128,7 +128,7 @@ fn events(ms: u64) -> Result<Vec<String>, String> {
     let found = unsafe { EvtQuery(0, log.as_ptr(), ask.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
     if found == 0 {
         // a Windows Server from which Defender was removed has no such log
-        // SAFETY: the call takes nothing.
+        // SAFETY: the call has no arguments.
         return if unsafe { GetLastError() } == ERROR_EVT_CHANNEL_NOT_FOUND { Ok(Vec::new()) } else { Err(failed("the event log of Defender")) };
     }
     let found = Open(found);
@@ -137,7 +137,7 @@ fn events(ms: u64) -> Result<Vec<String>, String> {
         let (mut one, mut count) = (0, 0);
         // SAFETY: there is room for one event, as the call is told, and the pointers are to local values.
         if unsafe { EvtNext(found.0, 1, &raw mut one, 2000, 0, &raw mut count) } == 0 {
-            // SAFETY: the call takes nothing.
+            // SAFETY: the call has no arguments.
             return if unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS { Ok(all) } else { Err(failed("the next event of Defender")) };
         }
         let one = Open(one);

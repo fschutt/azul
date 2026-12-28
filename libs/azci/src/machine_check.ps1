@@ -1,4 +1,4 @@
-# What azci asks a Windows machine about itself. It reads and changes nothing. What it cannot read it leaves out: a line that is missing means
+# What azci asks a Windows machine about itself. It only reads. What it cannot read it leaves out: a line that is missing means
 # "not known". `azci check --machine` runs it, and `machine_check.rs` reads the lines. It is read by PowerShell 5.1.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -8,7 +8,7 @@ function Say([string]$Name, $Value) {
   if ($text.Length -gt 300) { $text = $text.Substring(0, 300) }
   [Console]::Out.WriteLine("AZ-$Name=$text")
 }
-# one question that fails says nothing, and the others go on
+# a question that fails leaves its lines out, and the others go on
 function Ask([scriptblock]$Question) { try { & $Question } catch { [Console]::Error.WriteLine("azci check: $($_.Exception.Message)") } }
 
 # the folder of the service: AZCI_HOME of the machine, or the usual one when there is no service yet
@@ -47,7 +47,7 @@ Ask { Say 'winrm-in-use' $(if (Get-Process -Name wsmprovhost -ErrorAction Silent
 $profiles = @()
 Ask { $script:profiles = @(Get-NetConnectionProfile | ForEach-Object { if ($_.NetworkCategory -eq 'DomainAuthenticated') { 'Domain' } else { [string]$_.NetworkCategory } } | Sort-Object -Unique); Say 'profiles' ($script:profiles -join ',') }
 
-# open: the firewall lets everybody in on this port, with the profile that is active; some: named addresses only; closed: nobody
+# open: the firewall lets everybody in on this port, with the profile that is active; some: named addresses only; closed: no address
 function Get-Door([int]$Port) {
   if ($profiles.Count -eq 0) { throw 'the active network profile is not known' }
   foreach ($name in $profiles) {
@@ -93,7 +93,7 @@ Ask {
   $ways = @(@{ publickey = 'pubkeyauthentication'; password = 'passwordauthentication'; 'keyboard-interactive' = 'kbdinteractiveauthentication' }.GetEnumerator() | Where-Object { $set -contains "$($_.Value) yes" } | ForEach-Object { $_.Key } | Sort-Object)
   Say 'ssh-ways' $(if ($ways.Count -eq 0) { 'none' } else { $ways -join ',' })
 }
-# the key of an administrator counts only in a file that nobody else may write
+# the key of an administrator counts only in a file that administrators and the system alone may write
 Ask {
   $file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
   if (-not (Test-Path -LiteralPath $file)) { Say 'ssh-key-file' 'missing'; return }

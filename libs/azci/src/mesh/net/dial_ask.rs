@@ -1,7 +1,7 @@
 //! Which machine answers at an address: `azci join NAME --at IP` for a person who types and cannot type a key of 64 letters. The machine shows its key in
 //! the handshake, as every endpoint of iroh does; azci reads it there and hangs up.
 //!
-//! What is read says who answers, and nothing about whether that is the right one, as with a machine that is found on the local network. The person
+//! What is read says who answers. Whether that is the right machine it cannot say, as with a machine that is found on the local network. The person
 //! types the id that the serving machine shows for its network, and a person there compares the code of the request.
 
 use std::{
@@ -28,7 +28,7 @@ use super::{keys::Identity, limits::CONNECT_TIMEOUT, stranger};
 const BEFORE_THE_KEY: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
 /// What stands before the 32 bytes of the secret half in PKCS #8 (RFC 8410).
 const BEFORE_THE_SECRET: [u8; 16] = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
-/// A name for the handshake alone: it is not sent, and nobody looks it up.
+/// A name for the handshake alone: it stays on this machine and is not looked up.
 const NAME: &str = "azci.invalid";
 
 /// Keeps the key that the other side showed, after its signature of the handshake was right.
@@ -70,7 +70,7 @@ impl ServerCertVerifier for Keeps {
     }
 }
 
-/// A key for this one question: the other side ends a handshake without one. It is not the key of this machine, which nobody unknown has to hear.
+/// A key for this one question: the other side ends a handshake without one. It is not the key of this machine, which only members are told.
 fn throwaway() -> Result<Arc<CertifiedKey>, String> {
     let secret = Identity::generate()?.secret;
     let shown = CertificateDer::from([BEFORE_THE_KEY.as_slice(), secret.public().as_bytes()].concat());
@@ -83,7 +83,7 @@ fn throwaway() -> Result<Arc<CertifiedKey>, String> {
 ///
 /// # Errors
 ///
-/// Nobody answers there, or something that is no azci.
+/// No answer came from there, or one of another program than azci.
 pub async fn ask(address: SocketAddr) -> Result<EndpointId, String> {
     let text = |why: &dyn std::fmt::Display| format!("asking {address} who it is: {why}");
     // the strict provider of the tree and the check of Ed25519 of ring, which iroh uses for the same handshake

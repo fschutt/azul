@@ -1,7 +1,7 @@
 //! The list of the machines whose programs run here: the file `native-programs` of the store. A missing file is an empty list, and an empty list
 //! takes nobody's program.
 //!
-//! The person at this machine writes it (`azci native allow programs NAME`), and nothing else does: no message of the network, no setting of its
+//! The person at this machine writes it (`azci native allow programs NAME`), and there is no other way: no message of the network, no setting of its
 //! owner, no job. A line names a machine by the id of its keys, so another machine that gets the same name later is not on the list.
 
 use std::{
@@ -32,7 +32,7 @@ fn parse(text: &str) -> Vec<Allowed> {
     text.lines().filter_map(line).collect()
 }
 
-/// The list as it is now. An error: the file is not taken (a link, another owner, others may write in it), which counts as nobody allowed.
+/// The list as it is now. An error: the file is not taken (a link, another owner, others may write in it), and then no machine is allowed.
 pub fn read(root: &Path) -> Result<Vec<Allowed>, String> {
     let path = path(root);
     let Some(file) = private::open_checked(&path)? else { return Ok(Vec::new()) };
@@ -76,7 +76,7 @@ pub fn admit(root: &Path, sender: &str) -> Result<(), No> {
     if list.is_empty() {
         return Err(No::Off);
     }
-    // an empty id is one that nobody proved
+    // an empty id stands for a sender whose key was not checked
     if !sender.is_empty() && list.iter().any(|one| one.id == sender) { Ok(()) } else { Err(No::Sender) }
 }
 

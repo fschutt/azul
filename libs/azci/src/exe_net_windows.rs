@@ -59,7 +59,7 @@ struct Rights(PSECURITY_DESCRIPTOR);
 
 impl Drop for Rights {
     fn drop(&mut self) {
-        // SAFETY: Windows gave it out, and nothing else gives it back.
+        // SAFETY: Windows gave it out, and this value alone gives it back.
         unsafe { LocalFree(self.0) };
     }
 }
@@ -68,7 +68,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// `S-1-5-21-...`, and nothing that could end the list of rights it is written into.
+/// Whether the text is a number of an account such as `S-1-5-21-1-2-3-1001`. It is written into a list of rights, where a `)` would end the entry.
 fn is_sid(text: &str) -> bool {
     text.len() < 200 && text.strip_prefix("S-1-").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
 }
@@ -87,7 +87,7 @@ pub fn off(account: &str) -> Result<(), String> {
     if is_sid(account) { change(Some(account)) } else { Err("no number of an account".to_string()) }
 }
 
-/// All of it or nothing: the old filters go, and with an account the new ones stand.
+/// In one step: the old filters go, and with an account the new ones stand. After an error the old ones are still there.
 fn change(account: Option<&str>) -> Result<(), String> {
     let mut engine: HANDLE = ptr::null_mut();
     // SAFETY: null stands for this machine, for the person who is signed in and for a usual session.

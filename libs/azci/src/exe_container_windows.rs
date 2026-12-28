@@ -60,7 +60,7 @@ pub struct Container(PSID);
 
 impl Drop for Container {
     fn drop(&mut self) {
-        // SAFETY: Windows gave it out in `of`, and nothing else gives it back.
+        // SAFETY: Windows gave it out in `of`, and this value alone gives it back.
         unsafe { FreeSid(self.0) };
     }
 }
@@ -167,7 +167,7 @@ pub fn first(args: &[String]) -> ! {
     std::process::exit(code.cast_signed())
 }
 
-/// Makes the container known to Windows. The account is new and nobody has used it, so a container that is there already is somebody else's.
+/// Makes the container known to Windows. The account was made for this program, so a container with this name that is there already is a sign of a mix-up, and the start ends.
 fn make(name: &str) -> Result<Container, String> {
     let (wide_name, mut made) = (wide(name), ptr::null_mut());
     // SAFETY: the texts end with a zero, no capability is given, and the pointer is to a local value.
@@ -176,7 +176,7 @@ fn make(name: &str) -> Result<Container, String> {
         return Err(format!("the container: {code:#x}"));
     }
     let container = Container(made);
-    // Windows gives it a folder below the one of the account, which nobody counts. The program has those of its job
+    // Windows gives it a folder below the one of the account, and azci does not count what is written there. The program has the folders of its job
     let (number, mut path) = (wide(container.text()?), ptr::null_mut());
     // SAFETY: the text ends with a zero, and the pointer is to a local value.
     let code = unsafe { GetAppContainerFolderPath(number.as_ptr(), &raw mut path) };

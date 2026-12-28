@@ -1,4 +1,4 @@
-# What azci asks a Linux machine about itself. It reads and changes nothing, needs no root, and leaves out what it cannot read:
+# What azci asks a Linux machine about itself. It only reads, needs no root, and leaves out what it cannot read:
 # a line that is missing means "not known". `azci check --machine` runs it here or over ssh, and `machine_check.rs` reads the lines.
 say() { printf 'AZ-%s=%s\n' "$1" "$(printf '%s' "$2" | tr -d '\000-\037' | cut -c1-300)"; }
 has() { command -v "$1" >/dev/null 2>&1; }

@@ -9,11 +9,11 @@
 #   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash. What it says is in azci\service.log
 #   6. the task `azci-look`, which runs as SYSTEM when the service asks: it ends what a program of another machine left
 #      running, counts it, removes its account, and makes an account of its own for the next program, without a network
-#   7. on the first folder of the disk: programs in a strict container of Windows may see that it is there, and nothing in it. Without that `dir` does not work
-# An account or a folder with this name that this script did not make stops it, and nothing is changed.
+#   7. on the first folder of the disk: programs in a strict container of Windows may see that it is there, but not list it. Without that `dir` does not work
+# An account or a folder with this name that this script did not make stops it before the first change.
 # -Folder takes another folder than %ProgramData%\Azlin, for example D:\azci on a disk for data. A later run finds it by the variable AZCI_HOME of the machine.
 # -Later leaves the task standing still, for a machine that joins first; -Start then starts it and waits until it listens.
-# The password is made here, and nobody sees it: it goes to the task.
+# The password is made here and goes to the task. It is not printed and not kept elsewhere.
 # A second run makes a new password and leaves the network, the keys, the jobs and the addresses of the firewall as they are. -Undo takes all but 2 back, and the folder stays.
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
@@ -196,7 +196,7 @@ function Start-Listener {
   exit 6
 }
 
-# A password that nobody has to type: 32 random bytes, and the kinds of signs that a rule for passwords asks for.
+# A password for the task, never typed by a person: 32 random bytes, and the kinds of signs that a rule for passwords asks for.
 function New-Password {
   $bytes = New-Object byte[] 32
   $random = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -328,7 +328,7 @@ Set-BatchLogon $serviceSid $true
 
 Write-Host "AzCI: the folder $Root"
 Stop-Azci
-# the outer one first: after it nobody else puts anything into it
+# the outer one first: once it is closed, only administrators can put something into it
 Set-Closed $Root '(A;OICI;0x1200a9;;;BU)'
 Set-Closed $Bin '(A;OICI;0x1200a9;;;BU)'
 Set-Closed $Store "(A;OICI;0x1301bf;;;$serviceSid)"
@@ -336,7 +336,7 @@ Set-Closed $Node "(A;OICI;0x1301bf;;;$serviceSid)"
 Set-Closed $Seen "(A;OICI;0x1200a9;;;$serviceSid)"
 $program = Join-Path $Bin 'azci.exe'
 $again = [IO.Path]::GetFullPath($Exe) -eq $program
-# a program loads libraries from its own folder, so nothing else stays there
+# a program loads libraries from its own folder, so old files go
 foreach ($item in @(Get-ChildItem -LiteralPath $Bin -Force)) {
   if ($again -and $item.FullName -eq $program) { continue }
   Remove-Item -LiteralPath $item.FullName -Recurse -Force

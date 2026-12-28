@@ -91,7 +91,7 @@ fn both_ways_of_a_password_are_seen() {
 fn the_traps_of_ssh_on_windows() {
     assert_eq!(looks(&with(WINDOWS, "AZ-ssh-key-file=loose")), [About::SshKeyFile]);
     assert_eq!(looks(&with(WINDOWS, "AZ-ssh=closed")), [About::SshReach]);
-    // a machine without ssh hears nothing of it: azci does not need it
+    // a machine without ssh gets no finding about ssh: azci does not need it
     let off = read(&WINDOWS.replace("AZ-ssh=open\nAZ-ssh-ways=publickey\nAZ-ssh-key-file=good", "AZ-ssh=missing\nAZ-ssh-key-file=loose")).unwrap();
     assert_eq!(looks(&off), []);
 }

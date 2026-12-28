@@ -28,7 +28,7 @@ const MOST_VARIABLES: usize = 64;
 const MOST_WORD_BYTES: usize = 32 << 10;
 /// The most characters of a detail in a reason.
 const MOST_DETAIL: usize = 300;
-/// How long a program runs when nobody says it, and the longest that one may.
+/// How long a program runs without `--timeout`, and the longest that one may.
 pub const USUAL_SECONDS: u64 = 30 * 60;
 pub const MOST_SECONDS: u64 = 5 * 3600;
 
@@ -57,7 +57,7 @@ pub struct Kind {
 #[must_use]
 pub enum FileSays {
     Program(Kind),
-    /// A library of Windows (a DLL): nothing starts it.
+    /// A library of Windows (a DLL): other programs load it, it has no start of its own.
     Library,
     /// A program for a processor or a system that azci has no name for.
     Other,
@@ -198,17 +198,17 @@ fn of_head(head: &[u8]) -> FileSays {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum No {
-    /// Nobody at the machine allowed programs of any other machine.
+    /// The list of the machine is empty: it takes programs only after `azci native allow programs NAME` was typed there.
     Off,
     /// The person at the machine allowed other machines, and the sender is none of them.
     Sender,
     /// The program is for another system or another processor.
     Wrong { program: Kind, machine: Kind },
-    /// The machine takes programs and nothing else (Windows).
+    /// The machine takes ready-made programs only, for example no shell command (Windows).
     OnlyPrograms,
     /// Secrets came with the program: they never go along.
     Secrets,
-    /// The machine has nothing that would hold a program: what is missing.
+    /// A wall that would hold a program is missing on the machine, for example Landlock on an old Linux: which one.
     NoWalls(String),
     /// The list of the machine is not taken: who else could write in it, or that it cannot be read.
     List(String),

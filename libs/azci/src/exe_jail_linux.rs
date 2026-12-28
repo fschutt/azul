@@ -1,4 +1,4 @@
-//! The walls of a program of another machine on Linux. Nothing here needs root or a namespace.
+//! The walls of a program of another machine on Linux. They work for a user without root, also where the system forbids namespaces.
 //!
 //! - a scope of the systemd of this user, in the slice of all native jobs: memory, processors, the number of processes, and the time after which systemd
 //!   ends it even when azci is gone. All that the program starts stands in it, and it ends in one go;
@@ -227,7 +227,7 @@ fn enter(start: &Start, mut told: &fs::File) -> Result<std::convert::Infallible,
     Err(format!("{}: {}", start.program.file_name().unwrap_or_default().to_string_lossy(), command.exec()))
 }
 
-/// The process stands in the scope, and the kernel has its limits: a systemd that may not set one says nothing.
+/// The process stands in the scope, and the kernel has its limits: a systemd that may not set one leaves it out without an error, so azci reads the limits back.
 fn limits_hold(scope: &str) -> Result<(), String> {
     let text = fs::read_to_string("/proc/self/cgroup").map_err(|e| format!("/proc/self/cgroup: {e}"))?;
     let at = text.lines().find_map(|line| line.strip_prefix("0::/")).ok_or("the machine has no cgroup v2")?;
@@ -282,7 +282,7 @@ fn fence(version: u32, own: &[PathBuf]) -> Result<(), String> {
     // SAFETY: the struct lives until the call returns, and `size` is within it.
     let made = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &raw const rules, size, 0u32) };
     let made = i32::try_from(made).ok().filter(|fd| *fd >= 0).ok_or_else(|| system("landlock_create_ruleset"))?;
-    // SAFETY: the call returned a new descriptor that nothing else owns.
+    // SAFETY: the call returned a new descriptor, and this value alone owns it.
     let set = unsafe { OwnedFd::from_raw_fd(made) };
     for path in READ {
         // a folder that this machine does not have stays closed
@@ -311,7 +311,7 @@ fn open_to(set: &OwnedFd, path: &Path, allowed: u64) -> Result<(), String> {
     if fd < 0 {
         return Err(failed());
     }
-    // SAFETY: open returned a new descriptor that nothing else owns.
+    // SAFETY: open returned a new descriptor, and this value alone owns it.
     let held = unsafe { OwnedFd::from_raw_fd(fd) };
     let rule = Beneath { allowed, folder: held.as_raw_fd() };
     // SAFETY: the struct is the one that the kernel names for this kind of rule, and lives until the call returns.

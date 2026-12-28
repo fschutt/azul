@@ -74,7 +74,7 @@ fn open(folder: &fs::File, name: &OsStr, rights: u32) -> io::Result<fs::File> {
     let about = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: folder.as_raw_handle(), ObjectName: &raw const called, ..Default::default() };
     let (mut handle, mut done) = (ptr::null_mut(), IO_STATUS_BLOCK::default());
     let how = FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT;
-    // SAFETY: the folder is open, the name and the structs live until the call returns, and nothing is made.
+    // SAFETY: the folder is open, the name and the structs live until the call returns, and the call only opens what is there.
     let status = unsafe { NtCreateFile(&raw mut handle, rights | SYNCHRONIZE, &raw const about, &raw mut done, ptr::null(), 0, OF_ALL, FILE_OPEN, how, ptr::null(), 0) };
     if status < 0 {
         // SAFETY: the call takes a number.
@@ -84,7 +84,7 @@ fn open(folder: &fs::File, name: &OsStr, rights: u32) -> io::Result<fs::File> {
     Ok(unsafe { fs::File::from_raw_handle(handle) })
 }
 
-/// Opens what stands at a name in a folder, a link itself; `None`: nothing stands there.
+/// Opens what stands at a name in a folder, a link itself; `None`: the name is free.
 pub fn look(folder: &fs::File, name: &OsStr) -> io::Result<Option<fs::File>> {
     match open(folder, name, FILE_GENERIC_READ) {
         Ok(file) => Ok(Some(file)),

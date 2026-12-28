@@ -1,4 +1,4 @@
-//! `azci check --machine`: what this machine can take for azci, and what is worth a look on it. A probe reads the machine and changes nothing
+//! `azci check --machine`: what this machine can take for azci, and what is worth a look on it. A probe only reads the machine
 //! (`machine_check.sh`, `machine_check.ps1`: lines `AZ-NAME=VALUE`), [`read`] makes [`Facts`] of the lines, and [`judge`] makes findings of the facts.
 //!
 //! The parts are apart so that a window has the same check: it runs [`LINUX_PROBE`] over its own ssh connection, and [`read`] and [`judge`] do the rest.
@@ -42,7 +42,7 @@ pub enum Way {
 pub enum Door {
     /// The service does not run.
     Off,
-    /// It runs, and the firewall lets nobody in.
+    /// It runs, and the firewall lets no address in.
     Closed,
     /// Named addresses only.
     Some,
@@ -368,7 +368,7 @@ pub enum Press {
     Type(String),
     /// A page of the maker of a program.
     Page(&'static str),
-    /// Nothing that a line does: a bigger machine, another way in.
+    /// Something that no command does, for example ordering a bigger machine or coming in another way.
     Do(String),
 }
 
@@ -459,7 +459,7 @@ fn disk(kb: u64) -> Finding {
     Finding::fine(About::Disk, format!("{} free on the disk", gb(kb)))
 }
 
-/// A service for remote work that nobody needs for azci.
+/// A service for remote work, such as Remote Desktop. azci works without it.
 fn remote_way(about: About, way: Way, name: &str, word: &str, door: Option<Door>, came: Option<Way>, in_use: Option<Switch>) -> Finding {
     match door {
         None => Finding::unknown(about, format!("whether {name} is open: not known"), Press::Type("azci check --machine in a PowerShell that was started as administrator".to_string())),
@@ -499,7 +499,7 @@ fn ssh_password(facts: &Facts) -> Finding {
     Finding::look(About::SshPassword, what, "strangers can try passwords there", press)
 }
 
-/// The services of a Linux machine that nobody leaves open to everybody on purpose.
+/// The services of a Linux machine that are open to everybody only by mistake, for example a database.
 const PRIVATE_PORTS: [(u16, &str); 9] = [
     (111, "rpcbind"),
     (2375, "Docker without a sign-in"),
@@ -767,7 +767,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// Whether these arguments are ones of `azci check --machine`; nothing is asked.
+/// Whether these arguments are ones of `azci check --machine`. It looks at the words only.
 #[cfg(test)]
 pub fn accepts(args: &[String]) -> Result<(), String> {
     parse(args).map(|_| ())

@@ -17,7 +17,7 @@ pub(crate) fn pipe(at: &Path) {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", io::Error::last_os_error());
 }
 
-/// What the file of the person holds: nothing that azci keeps or hands on may have it.
+/// What the file of the person holds. The tests look for these words in all that azci keeps or hands on, and must not find them.
 pub(crate) static OF_THE_PERSON: &str = "the key of the person";
 
 /// Whether a file in a folder holds what is the person's.
@@ -170,7 +170,7 @@ fn a_junction_is_a_link_and_leads_nowhere() {
     // the folder of the job itself
     junction(&work.join("moved"), &outside);
     assert!(below(&work.join("moved"), "node.key").err().unwrap().contains("is a link"));
-    // what a removal takes: the junction, and nothing behind it
+    // a removal takes the junction itself and leaves the folder that it leads to
     remove_below(&work, "job").unwrap();
     assert!(!work.join("job").exists() && outside.join("node.key").is_file());
 }

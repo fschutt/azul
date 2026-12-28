@@ -34,7 +34,7 @@ fn the_list_is_asked_first_and_then_the_program() {
     let root = store("order");
     let here = Kind::here().unwrap();
     let other = Kind { cpu: if here.cpu == Cpu::X86_64 { Cpu::Arm64 } else { Cpu::X86_64 }, ..here };
-    // somebody who is not on the list learns nothing of the machine, and nothing of its own question
+    // a sender who is not on the list hears only that, not which system the machine has and not whether the question was a good one
     assert_eq!(takes(&root, "aa", "@azci-exe nonsense"), Err(No::Off));
     exe_list::add(&root, exe_list::Allowed { id: "aa".to_string(), name: "mac".to_string() }).unwrap();
     assert_eq!(takes(&root, "bb", &question(other)), Err(No::Sender));

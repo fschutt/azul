@@ -1,8 +1,8 @@
 //! What still runs under the account of the programs, seen by the system itself.
 //!
 //! The service has no rights over other accounts, so Windows does not tell it whose a process is, and a process of the account can hide from everybody of
-//! its own account or end the one that looks. So the set-up makes a second task, `azci-look`, which runs as SYSTEM. The service may start it and tell it
-//! nothing. It ends every process of the accounts that programs had until none is left, removes the folders that a job closed to the service, removes those
+//! its own account or end the one that looks. So the set-up makes a second task, `azci-look`, which runs as SYSTEM. The service may start it, but not
+//! choose what it does. It ends every process of the accounts that programs had until none is left, removes the folders that a job closed to the service, removes those
 //! accounts, makes a new one for the next program (`exe_account_windows`), and writes what it found into `Azlin\look\last`, a file that only the system writes. An answer that does not come, that is old or that cannot be read is no answer: something may be left.
 
 use std::{
@@ -69,7 +69,7 @@ impl Found {
 }
 
 fn since_start() -> u64 {
-    // SAFETY: the call takes nothing.
+    // SAFETY: the call has no arguments.
     unsafe { GetTickCount64() }
 }
 
@@ -222,7 +222,7 @@ fn lend(name: windows_sys::core::PCWSTR) -> Result<(), String> {
     let mut on = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
     on.Privileges[0].Luid = which;
     on.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    // SAFETY: the struct lives until the call returns. The call also succeeds when it lent nothing, so the last error is asked as well.
+    // SAFETY: the struct lives until the call returns. The call also succeeds when the right was not given, so the last error is asked as well.
     let done = unsafe { AdjustTokenPrivileges(token.0, 0, &raw const on, 0, ptr::null_mut(), ptr::null_mut()) != 0 && GetLastError() == ERROR_SUCCESS };
     if done { Ok(()) } else { Err(failed("only the system may look")) }
 }

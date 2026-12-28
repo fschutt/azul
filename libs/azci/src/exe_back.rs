@@ -1,10 +1,10 @@
 //! The files that a program of another machine wrote, on their way back.
 //!
-//! The program had the folder `work` for itself, and nothing in it is what it seems to be: a file can be a link to a key of azci, and `work` itself can be a
+//! The program had the folder `work` for itself, so a name in it can lead elsewhere: a file can be a link to a key of azci, and `work` itself can be a
 //! junction to another folder. So azci copies what changed, through open folders and only plain files (`step_read`), into a folder that the program never
 //! had, `back`. That one takes the place of `work`, and what the program had is removed. Whoever reads the files after that reads those of azci.
 //!
-//! All of it happens when nothing of the job runs any more.
+//! All of it happens after the last process of the job has ended.
 
 use std::{
     collections::BTreeMap,
@@ -68,7 +68,7 @@ fn each_file(root: &Path, file: &mut dyn FnMut(String, step_read::Open) -> Resul
                 Stands::Folder(_) if deep >= MOST_DEEP => return Err(format!("{path}: more than {MOST_DEEP} folders inside each other")),
                 Stands::Folder(inner) => todo.push((inner, format!("{path}/"), deep + 1)),
                 Stands::Link(_) | Stands::Other(_) => left_out.push(path),
-                // nothing runs any more: it stood in the list, and it is gone
+                // the program has ended, so this file should still be there: it stood in the list a moment ago
                 Stands::Nothing => return Err(format!("{path} went away while it was read")),
             }
         }
@@ -137,7 +137,7 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
-/// Puts `back` in the place of `work`, an empty folder when there is none. After an error `work` is still the folder of the program, and nobody may read it.
+/// Puts `back` in the place of `work`, an empty folder when there is none. After an error `work` is still the folder of the program, and must not be read as the result.
 pub fn exchange(job: &Path) -> Result<(), String> {
     let (work, back, spent) = (job.join("work"), job.join(BACK), job.join(SPENT));
     if fs::symlink_metadata(&spent).is_err() && fs::symlink_metadata(&work).is_ok() {

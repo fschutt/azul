@@ -1,6 +1,6 @@
 //! `azci native server --defender full|jobs-left-out`: what Microsoft Defender does with the folder in which azci runs the programs of other machines. The person at
 //! the machine decides: by default Defender looks at every file there. With `jobs-left-out` it leaves out exactly this folder, after a yes at the
-//! keyboard. Where a company sets Defender, azci says so and changes nothing.
+//! keyboard. Where a company sets Defender, azci says so and leaves it as it is.
 
 use std::{
     io::{BufRead, IsTerminal, Read},

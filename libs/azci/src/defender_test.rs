@@ -51,7 +51,7 @@ fn many_files_are_one_sentence() {
     assert_eq!(sentence(&[]), None);
 }
 
-/// The event log can be read, and an hour with a folder that nobody has is quiet.
+/// The event log can be read, and for a folder that does not exist it has no entry.
 #[test]
 fn the_event_log_is_read() {
     events(3_600_000).unwrap();

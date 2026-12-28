@@ -1,5 +1,5 @@
 //! An account of its own for each program of another machine. The system makes it, before the program and after the one before it is gone with all that it had:
-//! its processes, its folder below `C:\Users` and its part of the registry. So no program meets anything of another one, and nothing that it leaves starts again.
+//! its processes, its folder below `C:\Users` and its part of the registry. So a program never finds files, processes or settings of the one before, and what it set to start by itself goes with its account.
 //!
 //! The service cannot make accounts, and it cannot say which one it wants: it starts the task of `exe_look_windows`, which does all of this in one go. The name
 //! and the password of the new account stand in `Azlin\look\account`, which only the system writes and the service reads.

@@ -38,7 +38,7 @@ struct Rights(PSECURITY_DESCRIPTOR);
 
 impl Drop for Rights {
     fn drop(&mut self) {
-        // SAFETY: Windows gave it out in `Rights::of`, and nothing else gives it back.
+        // SAFETY: Windows gave it out in `Rights::of`, and this value alone gives it back.
         unsafe { LocalFree(self.0) };
     }
 }
@@ -69,12 +69,12 @@ struct Open(HANDLE);
 
 impl Drop for Open {
     fn drop(&mut self) {
-        // SAFETY: the handle is open, and nothing else closes it.
+        // SAFETY: the handle is open, and this value alone closes it.
         unsafe { CloseHandle(self.0) };
     }
 }
 
-/// Closes this process, and what it makes from now on. A second time changes nothing.
+/// Closes this process, and what it makes from now on. It can be called again.
 pub fn close() -> Result<(), String> {
     let new_things = Rights::of(NEW_THINGS)?;
     let default = TOKEN_DEFAULT_DACL { DefaultDacl: new_things.entries()? };

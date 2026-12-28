@@ -49,7 +49,7 @@ const COUNT_EVERY: Duration = Duration::from_secs(2);
 const MOST_BACK: usize = 19_999;
 
 /// What a program gets of the machine.
-// each system reads what it has: Windows knows no signals, and macOS starts nothing
+// each system reads what it has: Windows knows no signals, and on macOS azci refuses programs of other machines
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Most {
@@ -67,7 +67,7 @@ pub struct Most {
 }
 
 /// What the walls get to start a program.
-// each system reads what it has: Windows knows no signals, and macOS starts nothing
+// each system reads what it has: Windows knows no signals, and on macOS azci refuses programs of other machines
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct Plan<'a> {
     pub job: &'a Path,
@@ -87,7 +87,7 @@ pub struct Plan<'a> {
 }
 
 /// How the first process ended, as the walls say it.
-// each system reads what it has: Windows knows no signals, and macOS starts nothing
+// each system reads what it has: Windows knows no signals, and on macOS azci refuses programs of other machines
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
@@ -124,7 +124,7 @@ pub fn pong_part(store: Option<&Store>, sender: &str) -> serde_json::Value {
     serde_json::json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "build": crate::system::windows_build(), "refuses": refuses.map(|no| no.to_json())})
 }
 
-/// Whether the programs of this sender run here. The list comes first: a machine that is not on it learns nothing else.
+/// Whether the programs of this sender run here. The list comes first, so a machine that is not on it hears only that.
 fn admit(root: &Path, sender: &str) -> Result<(), No> {
     exe_list::admit(root, sender)?;
     walls().map_err(No::NoWalls)
@@ -239,7 +239,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     listed
 }
 
-/// Windows ends a program that broke a rule with one of its own numbers in place of an exit code, and nothing is printed then.
+/// Windows ends a program that broke a rule with one of its own numbers in place of an exit code, for example c0000005 for a wrong address, and prints no text.
 fn crash(code: i32) -> Option<String> {
     let number = code.cast_unsigned();
     let why = match number {
@@ -270,7 +270,7 @@ fn settle(state: &mut State, ended: &Ended) {
     };
 }
 
-/// Removes what the program had. A folder that stays takes room and nothing else, so it is said and the end of the job stands.
+/// Removes what the program had. A folder that stays costs only room on the disk, so the log says it and the job keeps its result.
 fn clean(job: &Job) {
     if let Err(why) = exe_back::clean(&job.dir, &jail::remove) {
         eprintln!("AzCI: what the program of job {} had is not all gone: {why}", job.code);
@@ -369,7 +369,7 @@ pub fn reap(job: &Job) {
             eprintln!("AzCI: the folder of job {}: {why}", job.code);
         }
         clean(job);
-        // drop: without the mark the next look ends nothing once more
+        // drop: with the mark still there the next start of the service goes over this job once more, and finds it clean
         let _ = crate::private::write(&done, "");
     }
 }

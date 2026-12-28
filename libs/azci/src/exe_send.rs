@@ -1,7 +1,7 @@
 //! `azci run-program --node NAME -- PROGRAM WORDS...`: a program that this machine built runs on another machine of the network, and its log and its exit
 //! code are here.
 //!
-//! What goes along is the program, the files that `--with` names and the variables that `--var` names. Nothing of the environment of this machine and no
+//! What goes along is the program, the files that `--with` names and the variables that `--var` names. The variables of this machine stay here, and no
 //! secret does. `cargo test --target x86_64-pc-windows-gnu` runs its tests there with
 //! `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER="azci run-program --node NAME --"`, on an x86-64 and on an ARM64 machine alike.
 

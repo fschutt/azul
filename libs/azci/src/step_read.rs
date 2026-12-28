@@ -182,7 +182,7 @@ impl Folder {
         // the listing has a place of its own in the folder, so it is opened once more
         let again = crate::step_place::open_in(&self.held, c".", libc::O_RDONLY | libc::O_DIRECTORY, 0).map_err(failed)?;
         let raw = again.into_raw_fd();
-        // SAFETY: `raw` is an open folder that nothing else owns; the stream owns it from here on.
+        // SAFETY: `raw` is an open folder of this function alone; the stream owns it from here on.
         let stream = unsafe { libc::fdopendir(raw) };
         if stream.is_null() {
             let why = io::Error::last_os_error();
@@ -319,7 +319,7 @@ pub fn at(path: &Path) -> Result<Stands, String> {
     Folder::open(above)?.at(name)
 }
 
-/// The file at `rel` below `root`; `None` when nothing is there.
+/// The file at `rel` below `root`; `None` when there is no such name.
 pub fn file_if_there(root: &Path, rel: &str) -> Result<Option<Open>, String> {
     match below(root, rel)? {
         Stands::File(open) => Ok(Some(open)),

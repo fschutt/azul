@@ -189,8 +189,8 @@ pub fn command(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// What is worth a look on the machine, and one key press for each way in that is open to everybody. The machine is a server already: nothing here
-/// makes the set-up fail.
+/// What is worth a look on the machine, and one key press for each way in that is open to everybody. The machine is a server already, so an error here
+/// is printed and the set-up still counts as done.
 fn look_around() {
     let facts = match machine_check::here() {
         Ok(facts) => facts,
@@ -299,7 +299,7 @@ fn with_script<T>(script: &str, run: impl FnOnce(&std::path::Path) -> Result<T, 
     let file = folder.join("azci.ps1");
     // PowerShell 5 reads a file without the mark as the old character set
     let done = std::fs::write(&file, format!("\u{feff}{script}")).map_err(|e| crate::fsio::io_error(&file, &e)).and_then(|()| run(&file));
-    // drop: a script that stays in the temporary folder of the person holds nothing secret
+    // drop: a script that stays in the temporary folder of the person has no secret in it
     let _ = std::fs::remove_dir_all(&folder);
     done
 }

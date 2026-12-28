@@ -5,7 +5,7 @@
 //! - a container of its own (`exe_container_windows`): it writes in the folders of its job only and has no network. The filters of `exe_net_windows` close the
 //!   network to the account once more;
 //! - a job object: memory, processors, the number of processes, no way out of it, no clipboard and no switch-off. It ends with the last handle, so also when azci is
-//!   killed. The first process is put in while it still stands still, so nothing of it ever runs outside;
+//!   killed. The first process is put in before its first instruction runs, so all that it starts is inside too;
 //! - a desktop of its own, so it has no window in common with azci;
 //! - after it, the system itself ends everything that still runs under that account, counts it and removes the account (`exe_look_windows`). So there is one
 //!   program at a time.
@@ -74,7 +74,7 @@ pub struct Held(pub HANDLE);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: the handle is open, and nothing else closes it.
+        // SAFETY: the handle is open, and this value alone closes it.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -243,7 +243,7 @@ struct Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
-        // SAFETY: `make` opened it, and nothing else closes it.
+        // SAFETY: `make` opened it, and this value alone closes it.
         unsafe { CloseDesktop(self.handle) };
         for sid in &self.let_in {
             if let Err(why) = let_use(station(), SE_WINDOW_OBJECT, sid, REVOKE_ACCESS, 0, "the window station") {
@@ -362,7 +362,7 @@ fn variables(plan: &Plan<'_>, account: &Account) -> Vec<(String, String)> {
     out
 }
 
-/// Gives the account and the container the folders that the program writes, and nothing above them. The program needs both.
+/// Gives the account and the container the folders that the program writes, and not the folders above them. The program needs both.
 fn hand_over(account: &Account, container: &str, folders: [&Path; 3]) -> Result<(), String> {
     for folder in folders {
         let done = Command::new("icacls").arg(folder).args(["/grant", &format!("*{}:(OI)(CI)M", account.sid), &format!("*{container}:(OI)(CI)M"), "/T", "/C", "/Q"]).stdin(Stdio::null()).output().map_err(|e| format!("icacls: {e}"))?;
@@ -380,7 +380,7 @@ fn plain(path: &Path) -> PathBuf {
 
 pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
     let alone = fsio::lock_file_for(&account_lock()?, FOR_A_LOOK)?.ok_or("another program of another machine runs here, and there is one at a time")?;
-    // what an azci left that was killed goes, and this program gets an account that nobody had before
+    // what an azci left that was killed goes, and this program gets a new account
     if exe_look_windows::left() == Left::Programs {
         return Err("whether a program of an earlier job still runs here is not known, or it could not be ended".to_string());
     }
