@@ -17,6 +17,16 @@ fn put(dir: &Path, path: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+/// The parts are there.
+#[derive(Debug)]
+struct Here(Parts);
+
+impl PartsSource for Here {
+    fn parts(&self) -> azlin_sdt::Result<Answer> {
+        Ok(Answer::Parts(Box::new(self.0.clone())))
+    }
+}
+
 /// A runtime of a few bytes.
 fn kit(dir: &Path) -> Kit {
     let mut sums = String::new();
@@ -58,8 +68,8 @@ fn package(dir: &Path, text: &str, public: &[String], statements: &[String], agr
     put(dir, sitefile::FILE, text);
     let meta = sitefile::parse(text, PROGRAM).unwrap_or_else(|error| panic!("{error}\n{text}")).meta;
     let found = walk(&dir.join("app"), &Excludes::default(), &[], &SdtLimits::default()).unwrap();
-    let kit = kit(&dir.join("kit"));
-    BrowserPhp { kit: &kit, public, settings_table_ok, statements, agreed }.add(&meta, &found.files, &BTreeMap::from([("/css/a.css".to_string(), 2)]), &SdtLimits::default())
+    let source = Here(Parts { kit: kit(&dir.join("kit")), statements: statements.to_vec() });
+    BrowserPhp { source: &source, public, settings_table_ok, agreed }.add(&meta, &found.files, &BTreeMap::from([("/css/a.css".to_string(), 2)]), &SdtLimits::default())
 }
 
 /// The names in the archive, with the bytes of the ones that are in it.
@@ -461,9 +471,9 @@ fn the_package_has_the_files_and_the_server_puts_the_page_script_into_its_pages(
     small(dir.path());
     fs::remove_file(dir.path().join("app/config/db.php")).unwrap();
     put(dir.path(), sitefile::FILE, &site_file(ROUTES));
-    let kit = kit(&dir.path().join("kit"));
+    let source = Here(Parts { kit: kit(&dir.path().join("kit")), statements: Vec::new() });
     let code = code_in(&package(dir.path(), &site_file(ROUTES), &[], &[], None, false).unwrap_err());
-    let browser = BrowserPhp { kit: &kit, public: &[], settings_table_ok: false, statements: &[], agreed: Some(&code) };
+    let browser = BrowserPhp { source: &source, public: &[], settings_table_ok: false, agreed: Some(&code) };
     let out = dir.path().join("x.sdt");
     let request = pack::Request { folder: dir.path(), out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy 0.3.0", program_version: PROGRAM, browser: Some(&browser) };
     let owner = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();
@@ -479,4 +489,35 @@ fn the_package_has_the_files_and_the_server_puts_the_page_script_into_its_pages(
     let names: Vec<&str> = opened.index.entries.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(names.iter().filter(|name| name.starts_with("files/_azl/rt/")).count(), 4);
     assert!(names.iter().any(|name| name.starts_with("variants/br/_azl/app/") && name.ends_with(".pak")), "{names:?}");
+}
+
+/// The runtime of [`kit`] in one file, as `pack.mjs` writes it.
+fn packed(parts: &[(&str, &str)]) -> Vec<u8> {
+    let list: String = parts.iter().map(|(name, text)| format!("file {name} {}\n", text.len())).collect();
+    let bytes: String = parts.iter().map(|(_, text)| *text).collect();
+    format!("azlin-php-browser 1\n{list}\n{bytes}").into_bytes()
+}
+
+#[test]
+fn the_one_file_of_a_release_is_the_runtime_or_nothing() {
+    let parts = [("LICENSES.txt", "words"), ("php.js", "js\n\nmore"), ("php.wasm", "wasm"), ("php.wasm.br", "br")];
+    let good = packed(&parts);
+    let kit = Kit::unpack(&good).unwrap();
+    let files: BTreeMap<&str, &[u8]> = kit.files.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+    assert_eq!(files, BTreeMap::from([("LICENSES.txt", &b"words"[..]), ("php.js", b"js\n\nmore"), ("php.wasm", b"wasm")]));
+    assert_eq!(kit.wasm_br.as_deref(), Some(&b"br"[..]));
+    let more = [good.clone(), b"x".to_vec()].concat();
+    let twice = packed(&[parts[0], parts[1], parts[2], parts[2]]);
+    let later = String::from_utf8(good.clone()).unwrap().replace("browser 1", "browser 2").into_bytes();
+    let huge = b"azlin-php-browser 1\nfile php.wasm 18446744073709551615\n\n".to_vec();
+    for (bytes, why) in [(&good[..good.len() - 1], "not whole"), (&more, "more in it"), (&twice, "twice"), (&packed(&parts[..2]), "php.wasm is missing"), (&later, "another version"), (&huge, "not whole"), (b"", "no end"), (&[b'a'; 4096], "no end")] {
+        let failure = Kit::unpack(bytes).unwrap_err();
+        assert!(failure.message.contains(why), "{why}: {}", failure.message);
+    }
+}
+
+#[test]
+fn a_file_of_a_release_that_is_larger_than_the_runtime_can_be_is_refused() {
+    let refused = Kit::unpack(&vec![b'a'; usize::try_from(KIT_MAX_BYTES).unwrap() + 1]).unwrap_err();
+    assert!(refused.message.contains("larger than the runtime can be"), "{}", refused.message);
 }

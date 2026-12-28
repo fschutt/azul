@@ -1,0 +1,11 @@
+{"@type":"upsert","matchOn":["name"],"object":"Domain","value":{"dom":{"certificateManagement":{"@type":"Manual"},"dkimManagement":{"@type":"Automatic"},"dnsManagement":{"@type":"Manual"},"name":"example.org"}}}
+{"@type":"create","object":"Certificate","value":{"cert":{"certificate":{"@type":"File","filePath":"/etc/stalwart/tls/cert.pem"},"privateKey":{"@type":"File","filePath":"/etc/stalwart/tls/key.pem"}}}}
+{"@type":"update","object":"SystemSettings","value":{"defaultCertificateId":"#cert","defaultDomainId":"#dom","defaultHostname":"mail.example.org"}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-smtp":{"bind":{"[::]:25":true},"implicitTls":false,"name":"smtp","protocol":"smtp"}}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-submission":{"bind":{"[::]:587":true},"implicitTls":false,"name":"submission","protocol":"smtp"}}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-submissions":{"bind":{"[::]:465":true},"implicitTls":true,"name":"submissions","protocol":"smtp"}}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-imaps":{"bind":{"[::]:993":true},"implicitTls":true,"name":"imaps","protocol":"imap"}}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-http":{"bind":{"[::]:80":true},"implicitTls":false,"name":"http","protocol":"http"}}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-https":{"bind":{"[::]:443":true},"implicitTls":true,"name":"https","protocol":"http"}}}
+{"@type":"upsert","matchOn":["name"],"object":"NetworkListener","value":{"ln-admin":{"bind":{"127.0.0.1:8080":true},"implicitTls":false,"name":"admin","protocol":"http"}}}
+{"@type":"upsert","matchOn":["name","domainId"],"object":"Account","value":{"grp-postmaster":{"@type":"Group","domainId":"#dom","name":"postmaster"}}}

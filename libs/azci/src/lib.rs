@@ -779,7 +779,8 @@ fn run_form(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8
 }
 
 /// `azci run`, here or (with `node`) on a member of the mesh, where the job is a job of this machine that follows the job there.
-fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Given) -> Result<u8, String> {
+fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secrets::Given) -> Result<u8, String> {
+    let node = goes.map(|goes| goes.node);
     let mut run = parse_run(args)?;
     run.wanted.given = given.clone();
     let caller = agent::caller();
@@ -838,7 +839,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
     let secrets = secrets_of(&run.wanted, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
-    let job = match node {
+    let job = match goes {
         None if run.native => {
             let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), |_| Ok(()))?;
             own_lane::note_command(&job, &here)?;
@@ -852,8 +853,8 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
             runner::note_repo(&job, &checkout)?;
             job
         }
-        Some(member) => {
-            let job = remote::prepare(store, member, &run.spec, run.out.as_deref(), &checkout)?;
+        Some(goes) => {
+            let job = remote::prepare(store, goes, &run.spec, run.out.as_deref(), &checkout)?;
             if let Some(question) = &question {
                 native_sent::note_question(&job, question).map_err(|why| runner::failed(&job, why))?;
             }
@@ -1057,7 +1058,14 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     }
     let (at, why) = plan::best(&job, &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
     eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
-    crate::run(store, args, (at > 0).then_some(nodes[at].name.as_str()), given)
+    if at == 0 {
+        return crate::run(store, args, None, given);
+    }
+    // the member after it, should this one be full or gone when the job comes
+    let node = nodes.swap_remove(at).name;
+    nodes.remove(0);
+    let next = plan::best(&job, &nodes).ok().map(|(next, _)| nodes[next].name.as_str());
+    crate::run(store, args, Some(remote::Goes { node: &node, next }), given)
 }
 
 /// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.

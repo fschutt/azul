@@ -103,6 +103,12 @@ fn a_program_of_another_processor_does_not_start_although_a_handler_would_run_it
     for (machine, own) in [(&intel, "intel"), (&arm, "arm"), (&intel, "text"), (&bed.machine(this_arch()), "run.sh"), (&intel, "nowhere")] {
         assert_eq!(machine.check(&at(own)), Ok(()), "{own}");
     }
+    // a pipe that nobody writes to does not hold the look at it
+    #[cfg(unix)]
+    {
+        assert!(std::process::Command::new("mkfifo").arg(at("pipe")).status().unwrap().success());
+        assert_eq!(intel.check(&at("pipe")), Ok(()));
+    }
     // a script that an emulated program reads
     fs::write(at("script"), format!("#!{}\n", at("arm").display())).unwrap();
     assert_eq!(intel.check(&at("script")).unwrap_err().cpu, Cpu::Arm64);

@@ -66,7 +66,7 @@ use crate::{
     cli::{say, Env},
     home::Home,
     limits::Limits,
-    packager::{file_valid_days, package_folder, say_made, FolderRequest, PhpRequest},
+    packager::{file_valid_days, package_folder, say_made, FolderRequest, PhpRequest, Runtime},
     relay::backend::{BackendKind, ENGINES},
 };
 
@@ -1094,7 +1094,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         return Ok(exit::OK);
     };
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
-    let built = package_folder(home, &FolderRequest { folder: &outcome.build_dir, out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)?, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &outcome.secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
+    let built = package_folder(home, &FolderRequest { folder: &outcome.build_dir, out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)?, php: PhpRequest { runtime: Runtime::of(parsed.value("php-runtime"), home, env), public: &outcome.secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
