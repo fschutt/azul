@@ -24,13 +24,19 @@
 //! has the empty environment only, `azci native setup --print` shows it, and so does the log of each job.
 //!
 //! What stays open: before Linux 6.12 (Landlock 6) the engine can send signals to its own threads by a call that also takes those of other processes of
-//! this user (`tgkill`). It reads the files below `/usr/lib` and the numbers of the machine in `/proc`.
+//! this user (`tgkill`). It reads the files below `/usr/lib` and the numbers of the machine in `/proc`. In a job without a door it has UDP, to ask the
+//! DNS, and nobody looks where that goes: the filter does not see an address, and Landlock has no rule for UDP.
 //!
 //! # macOS
 //!
 //! `sandbox-exec` puts a profile of the system over the engine (`engine_lock_mac.rs`): the same folders, the same addresses, no other program, no
-//! service of the system. There is no list of system calls. The network inside of a job is held to its folder by its path. Apple calls the program
-//! deprecated and ships it; where it is gone, no WASM job runs without the switch.
+//! service of the system by its name (the look-up of names is `mDNSResponder`, by its socket and for a job without a door only). There is no list of
+//! system calls. The network inside of a job is held to its folder by its path. Apple calls the program deprecated and ships it; where it is gone, no
+//! WASM job runs without the switch.
+//!
+//! What stays open: by the number of a process everybody reads the command line and the environment of the other programs of the same user, and no
+//! profile closes that. So a program that got out of the engine can read a token that the person has in the environment of a program. The engine also
+//! reads the libraries, the settings of the system below `/System` and `/usr/share`, and the names, sizes and dates of all files.
 //!
 //! # Windows
 //!
@@ -145,7 +151,7 @@ pub fn state(lock: Result<Lock, String>) -> String {
             let gap = if landlock < 6 { "; before Linux 6.12 it can send signals to other processes of this user" } else { "" };
             format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci{gap}")
         }
-        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls".to_string(),
+        Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls; it can read the command lines and environments of the other programs of this user".to_string(),
         Ok(lock @ (Lock::Off | Lock::NotBuilt)) => lock.warning().unwrap_or_default().to_string(),
         Err(why) => why,
     }

@@ -112,9 +112,6 @@ sched_getparam
 sched_getscheduler
 sched_yield
 select
-sendmmsg
-sendmsg
-sendto
 set_robust_list
 set_tid_address
 shutdown
@@ -139,6 +136,9 @@ waitid
 write
 writev
 [asked]
+sendmmsg
+sendmsg
+sendto
 setsockopt
 prctl
 prlimit64
@@ -192,6 +192,3 @@ signalfd4
 [ci-asked]
 connect
 bind
-sendto
-sendmsg
-sendmmsg

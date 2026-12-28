@@ -157,12 +157,9 @@ const ODD_SENDS: u32 = 0x2000_0001;
 fn families(who: Who) -> &'static [u32] {
     match who {
         // the internet by type and protocol, in `asked`
-        Who::Job { .. } => &[LOCAL],
+        Who::Job { .. } | Who::Host => &[LOCAL],
         // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as
-        Who::Engine => &[2, 10],
-        Who::Host => &[LOCAL],
-        // by family and type, in `asked`
-        Who::CiEngine(_) => &[],
+        Who::Engine | Who::CiEngine(_) => &[],
     }
 }
 /// `AF_NETLINK` with protocol 0: how a program asks for the list of the interfaces.
@@ -256,6 +253,26 @@ fn argument(number: u32) -> Step {
     Step { code: LOAD, yes: 0, no: 0, k: 16 + 8 * number }
 }
 
+/// The sockets of an engine for the internet: TCP, and UDP where it asks the DNS by itself. The rules of Landlock for ports look at plain TCP only, so
+/// any other type or protocol would reach every port of the machine.
+fn internet(datagrams: Datagrams, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
+    let by_protocol = |protocols: &[u32], word: u32| {
+        let mut out = vec![argument(2)];
+        protocols.iter().for_each(|protocol| out.extend(when(*protocol, &[answer(word)])));
+        out.push(answer(refused(NO_SUCH_SOCKET)));
+        out
+    };
+    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+    then.extend(when(STREAM, &by_protocol(&OF_STREAMS, OPEN)));
+    then.extend(when(DATAGRAM, &match datagrams {
+        Datagrams::Open => by_protocol(&[0, 17], OPEN),
+        // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
+        Datagrams::Closed => by_protocol(&[0], NO_SUCH_SOCKET),
+    }));
+    then.push(answer(refused(NO_SUCH_SOCKET)));
+    [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
+}
+
 /// The rest of the filter for one of the calls that look at their arguments. `refused` is what a call meets that nobody makes by accident.
 fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
     let mut out = Vec::new();
@@ -290,24 +307,20 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
                 // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
                 // That is refused like the others and not told: each app that looks up a name does it.
                 Who::Engine => {
+                    out.extend(internet(Datagrams::Closed, &refused));
                     out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)]));
                     out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
                 }
                 Who::Host => {}
                 Who::CiEngine(sockets) => {
-                    let of_a_type = |kinds: &[u32]| {
-                        let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-                        kinds.iter().for_each(|kind| then.extend(when(*kind, &[answer(OPEN)])));
-                        then.push(answer(refused(NO_SUCH_SOCKET)));
-                        then
-                    };
-                    let internet: &[u32] = match sockets.datagrams {
-                        Datagrams::Open => &[STREAM, DATAGRAM],
-                        Datagrams::Closed => &[STREAM],
-                    };
-                    [2, 10].iter().for_each(|family| out.extend(when(*family, &of_a_type(internet))));
+                    out.extend(internet(sockets.datagrams, &refused));
                     match sockets.local {
-                        Local::Open => out.extend(when(LOCAL, &of_a_type(&[STREAM]))),
+                        Local::Open => {
+                            let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+                            then.extend(when(STREAM, &[answer(OPEN)]));
+                            then.push(answer(refused(NO_SUCH_SOCKET)));
+                            out.extend(when(LOCAL, &then));
+                        }
                         // the C library looks for a name service on this machine that way
                         Local::Closed => out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)])),
                     }
@@ -333,6 +346,7 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         }
         // azci looks at the address and does it: always the watch, whoever hears of the refusals
         "connect" | "bind" => out.push(answer(TELL)),
+        // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
             let (odd, word) = match who {

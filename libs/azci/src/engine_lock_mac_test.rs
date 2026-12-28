@@ -23,6 +23,16 @@ fn no_path_stands_in_the_text_of_the_profile() {
     assert!(named.iter().any(|(_, path)| *path == odd.canonicalize().unwrap()));
 }
 
+#[test]
+fn what_the_base_of_apple_opens_is_closed_after_it() {
+    let (text, _) = profile(Path::new("/bin/cat"), &Reach::nothing(Lock::Mac)).unwrap();
+    let base = text.find("(import \"system.sb\")").unwrap();
+    for rule in ["(deny mach-lookup)", "(deny mach-register)", "(deny network-outbound (literal \"/private/var/run/syslog\"))", "(deny process-fork)", "(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))"] {
+        assert!(text.rfind(rule).unwrap_or(0) > base, "{rule}: {text}");
+    }
+    assert!(!text.contains("(allow mach") && !text.contains("(allow sysctl"), "{text}");
+}
+
 /// Plain programs of the system in the place of the engine.
 #[test]
 fn a_program_behind_the_profile_reads_and_writes_only_its_job() {
@@ -39,6 +49,7 @@ fn a_program_behind_the_profile_reads_and_writes_only_its_job() {
         ("/bin/ls", vec![at("node")], false),
         ("/usr/bin/touch", vec![at("work/new")], true),
         ("/usr/bin/touch", vec![at("node/new")], false),
+        ("/bin/cat", vec!["/private/etc/passwd".to_string()], false),
         ("/usr/bin/env", vec!["/usr/bin/true".to_string()], false),
     ] {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
