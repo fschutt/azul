@@ -35,8 +35,8 @@ fn the_state_says_when_there_is_no_lock() {
     assert_eq!(Lock::with(Setting::Off), Ok(Lock::Off));
     assert!(state(Ok(Lock::Off)).contains("WITHOUT its lock"));
     assert!(state(Ok(Lock::NotBuilt)).contains("WITHOUT a lock"));
-    assert!(state(Ok(Lock::Linux { landlock: 3 })).contains("signals"));
-    assert!(!state(Ok(Lock::Linux { landlock: 6 })).contains("signals"));
+    // the lock has no gap on an older kernel that a person has to know of
+    assert_eq!(state(Ok(Lock::Linux { landlock: 3 })).replace("Landlock 3", "Landlock 6"), state(Ok(Lock::Linux { landlock: 6 })));
     let refused = state(Err(Refusal::NoLandlock.to_string()));
     assert!(refused.contains("WASM jobs are refused") && refused.contains("engine_lock = \"off\""), "{refused}");
     let settings = |text: &str| crate::mesh::settings::parse(text, "ci.toml").jobs_engine_lock;
