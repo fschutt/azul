@@ -8,7 +8,7 @@ use std::{
 };
 
 use azlin_sdt::{suite::Suite, text::hex};
-use azlin_walls::{start, Answer, Files, Io, Lack, Limits, May, Memory, Net, NotStarted, Offers, OwnProcess, Parent, Started, System, User, Variables, Who, Words};
+use azlin_walls::{start, Answer, Around, Files, Io, Lack, Limits, May, Memory, Net, NotStarted, Offers, OwnProcess, Parent, Started, System, User, Variables, Who, Words};
 
 use crate::{engine::Line, walls::Walls};
 
@@ -18,12 +18,14 @@ fn accepts(lack: Lack) -> Answer {
         Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Accept,
         Lack::CutsFiles
         | Lack::EveryPort
+        | Lack::ListensAnywhere
         | Lack::EveryDatagram
         | Lack::OtherStreams
         | Lack::SendsThatConnect
         | Lack::SocketsOfOthers
         | Lack::SignalsToOthers
         | Lack::CommandLinesOfOthers
+        | Lack::AttributesOfFiles
         | Lack::SharedUser
         | Lack::MemoryOfTheMachine => Answer::Refuse,
     }
@@ -55,6 +57,7 @@ pub fn begin(line: &Line, walls: &Walls, memory_mib: Option<u64>, stdin: Io) -> 
         variables.set(name, value).map_err(|why| invalid(format!("the variable {name}: {why:?}")))?;
     }
     let may = May {
+        around: Around::TheMachine,
         files: Files { run: walls.run.clone(), read: walls.read.clone(), write: walls.write.clone(), sockets: Vec::new(), system: System::Libraries, own_process: OwnProcess::Closed },
         hidden: Vec::new(),
         net: Net::Closed,

@@ -150,10 +150,16 @@ impl Secret {
 
     /// Puts the secret into a new file in `folder`, which the user of this process alone may read. The file goes with the value that is given back.
     ///
+    /// No program of others may write in the folder above `folder`: it could put a link to another place where `folder` was.
+    ///
     /// # Errors
     ///
-    /// The error of the system; also for a file that is there already, and for a link in its place.
+    /// The error of the system; also for a file that is there already, and for a link in its place. `Unsupported` on Windows, where nothing here sets who
+    /// may read the file.
     pub fn file(&self, folder: &Path, name: &str) -> io::Result<SecretFile> {
+        if cfg!(not(unix)) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

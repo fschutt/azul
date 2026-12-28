@@ -9,7 +9,7 @@ use std::{
     thread::JoinHandle,
 };
 
-use crate::{compiled, last, Machine, Refused, Step, Told, Who};
+use crate::{compiled, last, name_of, Machine, Refused, Step, Told, Who};
 
 const SET_FILTER: libc::c_ulong = 1;
 /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP gets slower.
@@ -171,15 +171,15 @@ pub(crate) struct Asked {
 
 /// `struct seccomp_notif_resp`.
 #[repr(C)]
-pub(crate) struct Answered {
+struct Answered {
     pub id: u64,
     pub value: i64,
     pub error: i32,
     pub flags: u32,
 }
 
-pub(crate) const RECEIVE: libc::c_ulong = 0xC050_2100;
-pub(crate) const ANSWER: libc::c_ulong = 0xC018_2101;
+const RECEIVE: libc::c_ulong = 0xC050_2100;
+const ANSWER: libc::c_ulong = 0xC018_2101;
 /// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop costs the server nothing.
 pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
@@ -203,7 +203,126 @@ impl Drop for Watching {
     }
 }
 
-/// Answers the refused calls of the process with this listener, and says each to `heard` before the process goes on.
+/// `struct seccomp_notif` is answered only while its call waits (`SECCOMP_IOCTL_NOTIF_ID_VALID`).
+const STILL_WAITS: libc::c_ulong = 0x4008_2102;
+
+/// Fails when nobody waits for the answer any more: the number of a thread can be somebody else's by then.
+fn still_waits(listener: &OwnedFd, id: u64) -> io::Result<()> {
+    // SAFETY: the kernel reads one number.
+    if unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), STILL_WAITS, &raw const id) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// A copy of the socket that is the first argument of the call. What was read of the process before this counts only when this comes back well.
+pub(crate) fn socket_of(asked: &Asked, listener: &OwnedFd, process: &OwnedFd) -> io::Result<OwnedFd> {
+    let socket = i32::try_from(asked.arguments[0] & 0xFFFF_FFFF).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
+    // SAFETY: plain numbers.
+    let socket = new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), socket, 0u32) })?;
+    still_waits(listener, asked.id)?;
+    Ok(socket)
+}
+
+/// The descriptor that a call has just made.
+fn new(made: libc::c_long) -> io::Result<OwnedFd> {
+    if made < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: it is new and nobody else's.
+    Ok(unsafe { OwnedFd::from_raw_fd(RawFd::try_from(made).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?) })
+}
+
+/// A handle on the process with this number.
+pub(crate) fn handle(process: u32) -> io::Result<OwnedFd> {
+    // SAFETY: plain numbers.
+    new(unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0u32) })
+}
+
+/// On which sockets an engine may listen, besides those of this machine that it could bind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listens {
+    /// On one that has a port: the rules of Landlock have looked at it when it was bound.
+    OnItsPort,
+    /// On none of the internet.
+    Nowhere,
+}
+
+/// What became of a `listen`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Listened {
+    Done,
+    Refused,
+}
+
+/// Makes the `listen` that a process asked for, on a copy of its socket.
+///
+/// A socket at rest that has a port was given it by `bind`, and keeps it: the kernel takes the port of a failed `connect` away again. So whatever another
+/// thread does with the socket meanwhile, this never opens a port of the system's choice.
+pub(crate) fn listened(socket: &OwnedFd, waiting: u64, listens: Listens) -> io::Result<Listened> {
+    /// `TCP_CLOSE` and `TCP_LISTEN`, the first byte of `struct tcp_info`.
+    const AT_REST: [u8; 2] = [7, 10];
+    if option(socket, libc::SOL_SOCKET, libc::SO_DOMAIN)? != libc::AF_UNIX {
+        let has_a_port = || Ok::<bool, io::Error>(AT_REST.contains(&option(socket, libc::IPPROTO_TCP, libc::TCP_INFO)?.to_ne_bytes()[0]) && port(socket)? != 0);
+        if listens == Listens::Nowhere || !has_a_port()? {
+            return Ok(Listened::Refused);
+        }
+    }
+    let waiting = libc::c_int::try_from(waiting & 0xFFFF_FFFF).unwrap_or(libc::c_int::MAX);
+    // SAFETY: plain numbers.
+    if unsafe { libc::listen(socket.as_raw_fd(), waiting) } == 0 { Ok(Listened::Done) } else { Err(io::Error::last_os_error()) }
+}
+
+/// The first four bytes of a setting of a socket.
+fn option(socket: &OwnedFd, level: libc::c_int, name: libc::c_int) -> io::Result<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut length = libc::socklen_t::try_from(size_of::<libc::c_int>()).unwrap_or(4);
+    // SAFETY: the kernel writes at most `length` bytes into `value`.
+    let done = unsafe { libc::getsockopt(socket.as_raw_fd(), level, name, (&raw mut value).cast(), &raw mut length) };
+    if done == 0 { Ok(value) } else { Err(io::Error::last_os_error()) }
+}
+
+/// The port that a socket of the internet has on this machine; 0 for none.
+fn port(socket: &OwnedFd) -> io::Result<u16> {
+    // SAFETY: the struct holds numbers only, all zero is a value of it.
+    let mut address: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+    let mut length = libc::socklen_t::try_from(size_of::<libc::sockaddr_in6>()).unwrap_or(28);
+    // SAFETY: the kernel writes at most `length` bytes into `address`. The port stands at the same place for IPv4.
+    let done = unsafe { libc::getsockname(socket.as_raw_fd(), (&raw mut address).cast(), &raw mut length) };
+    if done == 0 { Ok(u16::from_be(address.sin6_port)) } else { Err(io::Error::last_os_error()) }
+}
+
+/// The number of the process that a thread belongs to.
+fn process_of(thread: u32) -> io::Result<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{thread}/status"))?;
+    status.lines().find_map(|line| line.strip_prefix("Tgid:")?.trim().parse().ok()).ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// What the watch of an engine says to a call: `listen` is made here when the socket has a port, and everything else is refused.
+fn judged(asked: &Asked, listener: &OwnedFd, machine: Machine) -> Result<(), Said> {
+    if u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine)) != Some("listen") {
+        return Err(Said::Refused(asked.refused(machine)));
+    }
+    let process = handle(process_of(asked.pid)?)?;
+    let socket = socket_of(asked, listener, &process)?;
+    match listened(&socket, asked.arguments[1], Listens::OnItsPort)? {
+        Listened::Done => Ok(()),
+        Listened::Refused => Err(Said::Refused(Refused::Address)),
+    }
+}
+
+/// Why a call did not happen.
+pub(crate) enum Said {
+    /// It was allowed, and the system said no.
+    System(io::Error),
+    Refused(Refused),
+}
+
+impl From<io::Error> for Said {
+    fn from(why: io::Error) -> Said {
+        Said::System(why)
+    }
+}
+
+/// Answers the calls of the process with this listener. A `listen` on a socket that has a port is made for it. Everything else is refused and said to
+/// `heard` before the process goes on.
 ///
 /// # Errors
 ///
@@ -212,23 +331,31 @@ pub fn watch(listener: OwnedFd, mut heard: impl FnMut(Refused) + Send + 'static)
     let machine = here()?;
     let (stop, stopped) = UnixStream::pair()?;
     let thread = std::thread::Builder::new().name("refused-calls".to_string()).stack_size(STACK).spawn(move || {
-        for _ in 0..MOST {
-            let Some(refused) = next(&listener, &stopped, machine, &mut heard) else { return };
-            // The process may have ended while it waited: then nobody takes the answer.
-            let answer = Answered { id: refused.0, value: 0, error: -refused.1.error(), flags: 0 };
-            // SAFETY: the kernel reads one struct of this size.
-            unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), ANSWER, &raw const answer) };
+        let mut refusals = 0;
+        while refusals < MOST {
+            let Some(asked) = receive(&listener, &stopped) else { return };
+            answer(&listener, asked.id, judged(&asked, &listener, machine), &mut |refused| {
+                refusals += 1;
+                heard(refused);
+            });
         }
     })?;
     Ok(Watching { stop: Some(stop), thread: Some(thread) })
 }
 
-/// Waits for the next refused call. `None`: the watch is over.
-fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut impl FnMut(Refused)) -> Option<(u64, Refused)> {
-    let asked = receive(listener, stopped)?;
-    let refused = asked.refused(machine);
-    heard(refused);
-    Some((asked.id, refused))
+/// Gives the process its answer, after a refusal was said to `heard`.
+pub(crate) fn answer(listener: &OwnedFd, id: u64, said: Result<(), Said>, heard: &mut impl FnMut(Refused)) {
+    let error = match said {
+        Ok(()) => 0,
+        Err(Said::System(why)) => why.raw_os_error().unwrap_or(libc::EACCES),
+        Err(Said::Refused(refused)) => {
+            heard(refused);
+            refused.error()
+        }
+    };
+    let answer = Answered { id, value: 0, error: -error, flags: 0 };
+    // SAFETY: the kernel reads one struct of this size. The process may have ended while it waited: then nobody takes the answer.
+    unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), ANSWER, &raw const answer) };
 }
 
 impl Asked {

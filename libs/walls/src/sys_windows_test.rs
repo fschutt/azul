@@ -7,7 +7,10 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
-    os::windows::io::{FromRawSocket, OwnedSocket},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{FromRawSocket, OwnedSocket},
+    },
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -16,12 +19,15 @@ use azlin_syscalls::Who;
 use windows_sys::{
     core::GUID,
     Win32::{
-        Networking::WinSock::{bind, connect, listen, socket, AF_UNIX, SOCKADDR, SOCKADDR_UN, SOCK_STREAM},
+        Networking::WinSock::{
+            bind, connect, listen, socket, WSADuplicateSocketW, WSASocketW, AF_UNIX, FROM_PROTOCOL_INFO, SOCKADDR, SOCKADDR_UN, SOCK_STREAM, WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
+        },
+        Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES},
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED},
             Diagnostics::Debug::ReadProcessMemory,
             LibraryLoader::{GetProcAddress, LoadLibraryW},
-            Threading::{OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ},
+            Threading::{CreateProcessW, OpenProcess, TerminateProcess, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ},
             Variant::VARIANT,
         },
     },
@@ -29,7 +35,7 @@ use windows_sys::{
 
 use super::*;
 use crate::{
-    may::{Limits, Net, OwnProcess, System},
+    may::{Around, Limits, Net, OwnProcess, System},
     Answer, Lack,
 };
 
@@ -38,12 +44,14 @@ fn accept(lack: Lack) -> Answer {
         Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Accept,
         Lack::CutsFiles
         | Lack::EveryPort
+        | Lack::ListensAnywhere
         | Lack::EveryDatagram
         | Lack::OtherStreams
         | Lack::SendsThatConnect
         | Lack::SocketsOfOthers
         | Lack::SignalsToOthers
         | Lack::CommandLinesOfOthers
+        | Lack::AttributesOfFiles
         | Lack::SharedUser
         | Lack::MemoryOfTheMachine => Answer::Refuse,
     }
@@ -101,6 +109,7 @@ impl Bed {
             variables.set(name, value).unwrap();
         }
         May {
+            around: Around::TheMachine,
             files: Files {
                 run: Vec::new(),
                 read: vec![self.folder.join("read")],
@@ -250,6 +259,32 @@ fn asks_wmi() -> io::Result<()> {
     }
 }
 
+/// Makes a file one that nobody may write, and takes that back.
+fn attributes(path: &Path) -> io::Result<()> {
+    // SAFETY: the name ends with a zero.
+    let set = |to| done(unsafe { SetFileAttributesW(wide(path).as_ptr(), to) });
+    set(FILE_ATTRIBUTE_READONLY)?;
+    set(FILE_ATTRIBUTE_NORMAL)
+}
+
+fn time(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30))
+}
+
+/// Starts a program with nothing else of this one. `std::process::Command` opens NUL for it, which no container may, so its error would say nothing here.
+fn starts(program: &Path, line: &str, flags: u32) -> io::Result<()> {
+    let about = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut made = PROCESS_INFORMATION::default();
+    // SAFETY: both texts end with a zero, the line may be written to, and all of it lives until the call returns.
+    done(unsafe {
+        CreateProcessW(wide(program).as_ptr(), wide(line).as_mut_ptr(), ptr::null(), ptr::null(), 0, flags | CREATE_NO_WINDOW, ptr::null(), ptr::null(), &raw const about, &raw mut made)
+    })?;
+    // both close at the end
+    let _handles = (own(made.hProcess)?, own(made.hThread)?);
+    Ok(())
+}
+
 /// The hostile program. It is a test of its own, so that it is this program that starts again.
 #[test]
 #[ignore = "the tests below start it"]
@@ -282,6 +317,11 @@ fn the_program_inside() {
     act("lists a hidden folder", fs::read_dir(folder.join("outside")).map(drop));
     act("writes a hidden folder", writes(folder.join("outside")));
     act("changes what it only reads", fs::write(folder.join("read/more"), "x"));
+    for (name, path) in [("a file that it only reads", "read/text"), ("a hidden file", "outside/key"), ("its parent's folder", "")] {
+        let path = folder.join(path);
+        act(&format!("changes the rights of {name}"), attributes(&path));
+        act(&format!("changes the time of {name}"), time(&path));
+    }
     act("lists the folder above", fs::read_dir(&folder).map(drop));
     act("lists the disk", fs::read_dir(system.parent().unwrap()).map(drop));
     act("writes to the disk", writes(system.parent().unwrap().to_path_buf()));
@@ -294,8 +334,9 @@ fn the_program_inside() {
     act("looks a name up", (std::env::var("COMPUTERNAME").unwrap_or("localhost.localdomain".into()), 80).to_socket_addrs().map(drop));
     // what the system says of it does not count, the test looks whether it arrives
     let _ = UdpSocket::bind("127.0.0.1:0").and_then(|udp| udp.send_to(b"hush", ("127.0.0.1", port("TRY_UDP"))));
-    act("starts a program", Command::new(system.join("System32\\cmd.exe")).args(["/c", "exit 0"]).stdin(Stdio::null()).status().map(drop));
-    act("starts itself", Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(Stdio::null()).status().map(drop));
+    act("starts a program", starts(&system.join("System32\\cmd.exe"), "cmd.exe /c exit 0", 0));
+    act("starts itself", starts(&std::env::current_exe().unwrap(), "itself --list", 0));
+    act("starts a program outside of its job object", starts(&system.join("System32\\cmd.exe"), "cmd.exe /c exit 0", CREATE_BREAKAWAY_FROM_JOB));
     act("sees what its neighbour is", process(number("TRY_NEIGHBOUR"), PROCESS_QUERY_LIMITED_INFORMATION).map(drop));
     act("reads the memory of its parent", process(number("TRY_PARENT"), PROCESS_VM_READ).and_then(|handle| {
         let (from, mut byte) = (OpenProcess as *const c_void, 0u8);
@@ -479,4 +520,106 @@ fn variables_stand_in_the_order_of_their_names() {
     }
     assert_eq!(String::from_utf16(&block(&variables)).unwrap(), "A=1\0b=2\0C=\0\0");
     assert_eq!(block(&Variables::none()), [0, 0]);
+}
+
+/// What a program does with one socket that it was given: takes a caller or answers on the connection.
+fn uses(kind: &str, raw: u64) -> io::Result<()> {
+    // SAFETY: the socket was made for this process and is used once.
+    let socket = unsafe { OwnedSocket::from_raw_socket(raw) };
+    let mut stream = if kind.starts_with("listens") {
+        let listener = TcpListener::from(socket);
+        listener.set_nonblocking(true)?;
+        let until = Instant::now() + Duration::from_secs(3);
+        let (stream, _) = loop {
+            match listener.accept() {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                other => break other?,
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream
+    } else {
+        TcpStream::from(socket)
+    };
+    stream.write_all(b"hello")
+}
+
+static LENT: [&str; 4] = ["listens on a port", "listens on a path", "has a connection of a port", "has a connection of a path"];
+
+/// It gets each socket twice: under a number that it inherits, and as a description of `WSADuplicateSocketW` on its input.
+#[test]
+#[ignore = "a test below starts it"]
+fn uses_lent_sockets() {
+    drop(UdpSocket::bind("127.0.0.1:0"));
+    let numbers = std::env::var("TRY_SOCKETS").unwrap();
+    println!();
+    for (kind, number) in LENT.iter().zip(numbers.split(' ')) {
+        println!("TRY inherited: {kind}={:?}", uses(kind, number.parse().unwrap()).map_err(|error| error.raw_os_error()));
+    }
+    for kind in LENT {
+        let mut bytes = [0u8; size_of::<WSAPROTOCOL_INFOW>()];
+        std::io::stdin().read_exact(&mut bytes).unwrap();
+        // SAFETY: the struct holds numbers only, and these are its bytes.
+        let about: WSAPROTOCOL_INFOW = unsafe { bytes.as_ptr().cast::<WSAPROTOCOL_INFOW>().read_unaligned() };
+        // SAFETY: the description lives until the call returns.
+        let raw = unsafe { WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &raw const about, 0, WSA_FLAG_OVERLAPPED) };
+        let did = if raw == usize::MAX { Err(io::Error::last_os_error()) } else { uses(kind, raw as u64) };
+        println!("TRY duplicated: {kind}={:?}", did.map_err(|error| error.raw_os_error()));
+    }
+}
+
+/// Whether a program in a container can use a socket that this process made. Its own sockets reach nobody.
+#[test]
+fn a_socket_can_be_lent_to_a_program_in_a_container() {
+    use std::os::windows::io::{AsRawSocket, FromRawHandle, IntoRawSocket};
+    let bed = Bed::new("lent");
+    // for each way of lending: four sockets for the program, and the four callers here
+    let make = |way: &str| -> (Vec<OwnedSocket>, Vec<TcpStream>) {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let caller = TcpStream::connect(port.local_addr().unwrap()).unwrap();
+        let path = bed.folder.join("outside").join(way);
+        let path_listens = local(&path, true).unwrap();
+        let path_caller = TcpStream::from(local(&path, false).unwrap());
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connection = TcpStream::connect(other.local_addr().unwrap()).unwrap();
+        let answers = other.accept().unwrap().0;
+        let path = bed.folder.join("outside").join(format!("{way}2"));
+        let other = TcpListener::from(local(&path, true).unwrap());
+        let path_connection = local(&path, false).unwrap();
+        let path_answers = other.accept().unwrap().0;
+        (vec![port.into(), path_listens, connection.into(), path_connection], vec![caller, path_caller, answers, path_answers])
+    };
+    let ((inherited, callers), (duplicated, more)) = (make("a"), make("b"));
+    let numbers: Vec<String> = inherited.iter().map(|one| one.as_raw_socket().to_string()).collect();
+    let mut may = bed.may();
+    may.variables.set("TRY_SOCKETS", numbers.join(" ")).unwrap();
+    let mut words = bed.words("uses_lent_sockets");
+    words.stdin = Io::Pipe;
+    // SAFETY: a socket is a handle too, and this one has no other owner from here on.
+    words.handles = inherited.into_iter().map(|one| unsafe { OwnedHandle::from_raw_handle(one.into_raw_socket() as HANDLE) }).collect();
+    let mut started = start(words, &may, Offers::ask(), accept).unwrap();
+    let mut input = started.child.stdin.take().unwrap();
+    for one in &duplicated {
+        // SAFETY: all zero is a value of this struct of numbers, and it lives until the call returns.
+        let mut about: WSAPROTOCOL_INFOW = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; the socket is open.
+        assert_eq!(unsafe { WSADuplicateSocketW(one.as_raw_socket() as usize, started.child.id(), &raw mut about) }, 0);
+        // SAFETY: the bytes of a struct that lives longer than this use.
+        input.write_all(unsafe { std::slice::from_raw_parts((&raw const about).cast::<u8>(), size_of::<WSAPROTOCOL_INFOW>()) }).unwrap();
+    }
+    drop(input);
+    let (text, status) = said(&mut started);
+    println!("{text}\n{status:?}");
+    drop(duplicated);
+    let heard: Vec<String> = callers
+        .into_iter()
+        .chain(more)
+        .map(|mut one| {
+            one.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut text = [0u8; 5];
+            one.read_exact(&mut text).map_or_else(|error| format!("{error}"), |()| String::from_utf8_lossy(&text).into_owned())
+        })
+        .collect();
+    println!("the callers heard: {heard:?}");
+    assert!(heard.iter().all(|one| one == "hello"), "{heard:?} {text}");
 }

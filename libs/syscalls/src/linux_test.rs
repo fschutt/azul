@@ -80,6 +80,11 @@ fn the_process_inside() {
     // What an engine does every day.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    // a socket without a port gets none by listening
+    // SAFETY: plain numbers; the socket is closed by its new owner.
+    let nameless = unsafe { OwnedFd::from_raw_fd(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)) };
+    // SAFETY: a plain number.
+    assert_eq!((unsafe { libc::listen(nameless.as_raw_fd(), 1) }, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EACCES)));
     std::thread::spawn(|| std::thread::sleep(Duration::from_millis(1))).join().unwrap();
     assert!(std::fs::read("/proc/self/maps").is_ok());
 }
@@ -174,6 +179,7 @@ fn every_call_outside_the_list_is_refused_and_counted() {
         let wanted = Refused::of(number_of(name, machine).unwrap(), &[arguments[0], arguments[1], arguments[2], 0, 0, 0], machine);
         assert!(heard.contains(&wanted), "{name}: {heard:?}");
     }
+    assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 1, "only the socket without a port: {heard:?}");
     assert!(heard.contains(&Refused::Socket(17)) && !heard.contains(&Refused::Socket(1)), "{heard:?}");
     // The program and its C library ask for nothing else: a list that lacks a call would show here.
     let known: Vec<u32> = TRIED.iter().filter_map(|(name, ..)| number_of(name, machine)).collect();

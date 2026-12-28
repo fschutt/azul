@@ -11,7 +11,7 @@ const ME: u32 = 1000;
 
 fn may(calls: Who, net: Net) -> May {
     let files = Files { run: Vec::new(), read: vec!["/app".into()], write: Vec::new(), sockets: Vec::new(), system: System::Libraries, own_process: OwnProcess::Closed };
-    May { files, hidden: Vec::new(), net, calls, user: User::OfItsOwn(ME), limits: Limits { open: 64, file: 1 << 20, memory: Memory::HeldByTheCaller }, variables: Variables::none() }
+    May { around: Around::TheMachine, files, hidden: Vec::new(), net, calls, user: User::OfItsOwn(ME), limits: Limits { open: 64, file: 1 << 20, memory: Memory::HeldByTheCaller }, variables: Variables::none() }
 }
 
 fn on(version: u32) -> Offers {
@@ -37,8 +37,12 @@ fn accept_all(_: Lack) -> Answer {
 #[test]
 fn an_engine_of_a_step_needs_nothing_newer_than_linux_6_12() {
     let locks = locks(&may(step(), by_the_watch()), on(6), ME);
-    assert!(locks.iter().all(|(_, lock)| matches!(lock, Lock::Held(_))), "{locks:?}");
-    assert!(locks.judged(accept_none).is_ok());
+    // the engine sets the rights and times of files for its guests by their paths, and no kernel holds that
+    let Err(NotStarted::NotAccepted(lacks)) = locks.judged(accept_none) else { panic!("{locks:?}") };
+    assert_eq!(lacks, [(Which::Attributes, Lack::AttributesOfFiles)]);
+    let mut boxed = may(step(), by_the_watch());
+    boxed.around = Around::ABox;
+    assert!(super::locks(&boxed, on(6), ME).judged(accept_none).is_ok());
     assert_eq!(locks.ports, Lock::Held(By::Watch));
 }
 
@@ -96,7 +100,9 @@ fn a_program_that_makes_local_sockets_needs_landlock_9_or_a_box() {
     let job = Who::Job { bound: false };
     assert_eq!(locks(&may(job, some_ports()), on(8), ME).services, Lock::NotOffered(Lack::SocketsOfOthers));
     assert_eq!(locks(&may(job, some_ports()), on(9), ME).services, Lock::Held(By::Landlock(9)));
-    assert_eq!(locks(&may(job, Net::OfItsBox), on(8), ME).services, Lock::Held(By::Box));
+    // a network of its own is no root of its own: the sockets lie in folders
+    assert_eq!(locks(&may(job, Net::OfItsBox), on(8), ME).services, Lock::NotOffered(Lack::SocketsOfOthers));
+    assert_eq!(locks(&May { around: Around::ABox, ..may(job, Net::OfItsBox) }, on(8), ME).services, Lock::Held(By::Box));
     assert_eq!(locks(&may(Who::Engine, some_ports()), on(1), ME).services, Lock::Held(By::Filter));
 }
 
@@ -132,6 +138,19 @@ fn an_open_proc_is_told() {
     open.files.read.push("/proc".into());
     assert_eq!(locks(&open, on(12), ME).words_of_others, Lock::NotOffered(Lack::CommandLinesOfOthers));
     open.files.read.clear();
+    open.files.run.push("/proc/1".into());
+    assert_eq!(locks(&open, on(12), ME).words_of_others, Lock::NotOffered(Lack::CommandLinesOfOthers));
+    open.files.run.clear();
     open.files.system = System::Programs;
     assert_eq!(locks(&open, on(12), ME).words_of_others, Lock::NotOffered(Lack::CommandLinesOfOthers));
+    open.net = Net::OfItsBox;
+    assert_eq!(locks(&open, on(12), ME).words_of_others, Lock::NotOffered(Lack::CommandLinesOfOthers), "a network of its own is no box");
+    open.around = Around::ABox;
+    assert_eq!(locks(&open, on(12), ME).words_of_others, Lock::Held(By::Box));
+}
+
+#[test]
+fn a_program_of_a_job_listens_and_pings_past_the_rules_for_ports() {
+    let locks = locks(&may(Who::Job { bound: false }, some_ports()), on(12), ME);
+    assert_eq!((locks.ports, locks.datagrams), (Lock::NotOffered(Lack::ListensAnywhere), Lock::NotOffered(Lack::EveryDatagram)));
 }

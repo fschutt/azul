@@ -2,12 +2,12 @@ use azlin_syscalls::Who;
 
 use super::*;
 use crate::{
-    may::{Files, Limits, Memory, User},
+    may::{Around, Files, Limits, Memory, User},
     variables::Variables,
 };
 
 fn may(files: Files, net: Net) -> May {
-    May { files, hidden: Vec::new(), net, calls: Who::Engine, user: User::Shared, limits: Limits { open: 64, file: 1 << 20, memory: Memory::HeldByTheCaller }, variables: Variables::none() }
+    May { around: Around::TheMachine, files, hidden: Vec::new(), net, calls: Who::Engine, user: User::Shared, limits: Limits { open: 64, file: 1 << 20, memory: Memory::HeldByTheCaller }, variables: Variables::none() }
 }
 
 fn files(system: System) -> Files {
@@ -41,6 +41,23 @@ fn no_version_opens_more_than_the_copies_before() {
         assert_eq!(of(&plan, "/etc/ssl/certs"), before(READ), "{version}");
         assert_eq!(of(&plan, "/proc"), 0, "{version}");
     }
+}
+
+/// The whole list: a path that somebody adds shows here.
+#[test]
+fn a_program_with_the_libraries_gets_these_paths_and_no_others() {
+    let mut files = files(System::Libraries);
+    (files.run, files.read, files.write, files.sockets) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let plan = Plan::of(Path::new("/engine"), &may(files, Net::Closed), 12);
+    let below = |rights: u64| plan.rules.iter().filter_map(|rule| match rule { Rule::Below { path, rights: has, .. } if *has == rights => path.to_str(), _ => None }).collect::<Vec<_>>();
+    assert_eq!(below(RUN), ["/engine", "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1"]);
+    let read = [
+        "/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache", "/etc/localtime", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/ssl/certs", "/usr/share/zoneinfo",
+        "/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/sys/vm/overcommit_memory", "/sys/devices/system/cpu",
+    ];
+    assert_eq!(below(READ), read);
+    assert_eq!(below(OF_A_DEVICE), ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"]);
+    assert_eq!(plan.rules.len(), 5 + read.len() + 4);
 }
 
 #[test]

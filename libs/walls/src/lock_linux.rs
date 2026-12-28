@@ -5,12 +5,20 @@ use azlin_syscalls::{Machine, Who};
 use crate::{
     asks::{Asks, Meets},
     lock::{By, Fault, Field, Lack, Lock, Locks},
-    may::{May, Memory, Net, System, User},
+    may::{Around, May, Memory, Net, System, User},
     offers::{Filter, Landlock, Offers},
 };
 
+/// `SOCK_STREAM`, `SOCK_DGRAM` and `SOCK_SEQPACKET`.
 const TCP: u64 = 1;
 const UDP: u64 = 2;
+const PACKETS: u64 = 5;
+/// The ping of IPv4 and of IPv6.
+static PING: [u64; 2] = [1, 58];
+/// They change a file by its path. No version of Landlock looks at them.
+static ATTRIBUTES: [&str; 14] = [
+    "chmod", "fchmodat", "fchmodat2", "utime", "utimes", "futimesat", "utimensat", "setxattr", "lsetxattr", "setxattrat", "removexattr", "lremovexattr", "removexattrat", "file_setattr",
+];
 /// IPv4 and IPv6.
 static INTERNET: [u64; 2] = [2, 10];
 /// SCTP, SMC and MPTCP.
@@ -32,17 +40,31 @@ pub fn locks(may: &May, offers: Offers, me: u32) -> Locks {
     let closed = |asks: &Asks, kind: u64, protocol: u64| INTERNET.iter().all(|family| asks.call("socket", [*family, kind, protocol, 0, 0, 0]) == Meets::Refusal);
     let watched = |asks: &Asks| ["connect", "bind"].iter().all(|call| asks.call(call, [0; 6]) == Meets::TheWatch);
     let is_ci = matches!(may.calls, Who::CiEngine(_));
+    let in_a_box = may.around == Around::ABox;
+    // a `listen` without a `bind` takes a port that no rule names; the watch refuses that
+    let listens_anywhere = |asks: &Asks| asks.call("listen", [0; 6]) == Meets::Open;
 
     let ports = match &may.net {
         Net::OfItsBox => Lock::Held(By::Box),
-        Net::ByTheWatch { .. } => by_filter(&|asks| if is_ci && watched(asks) { Lock::Held(By::Watch) } else { Lock::Refused(Fault::NetWithoutItsCalls) }),
+        Net::ByTheWatch { .. } => by_filter(&|asks| if is_ci && watched(asks) && !listens_anywhere(asks) { Lock::Held(By::Watch) } else { Lock::Refused(Fault::NetWithoutItsCalls) }),
         Net::Closed | Net::Only { .. } if is_ci => Lock::Refused(Fault::NetWithoutItsCalls),
-        Net::Closed => by_filter(&|asks| if closed(asks, TCP, 0) { Lock::Held(By::Filter) } else { from(4, Lack::EveryPort) }),
-        Net::Only { .. } => from(4, Lack::EveryPort),
+        Net::Closed | Net::Only { .. } => by_filter(&|asks| match may.net {
+            Net::Closed if closed(asks, TCP, 0) => Lock::Held(By::Filter),
+            _ if version >= 4 && listens_anywhere(asks) => Lock::NotOffered(Lack::ListensAnywhere),
+            _ => from(4, Lack::EveryPort),
+        }),
     };
     let datagrams = match &may.net {
         Net::OfItsBox => Lock::Held(By::Box),
-        Net::Closed | Net::Only { .. } | Net::ByTheWatch { .. } => by_filter(&|asks| if closed(asks, UDP, 0) { Lock::Held(By::Filter) } else { from(10, Lack::EveryDatagram) }),
+        Net::Closed | Net::Only { .. } | Net::ByTheWatch { .. } => by_filter(&|asks| {
+            // Landlock looks at UDP only
+            let ping = PING.iter().any(|protocol| !closed(asks, UDP, *protocol));
+            match (ping, closed(asks, UDP, 0) && closed(asks, UDP, 17)) {
+                (true, _) => Lock::NotOffered(Lack::EveryDatagram),
+                (false, true) => Lock::Held(By::Filter),
+                (false, false) => from(10, Lack::EveryDatagram),
+            }
+        }),
     };
     let streams = match &may.net {
         Net::OfItsBox => Lock::Held(By::Box),
@@ -63,26 +85,33 @@ pub fn locks(may: &May, offers: Offers, me: u32) -> Locks {
         }),
     };
     let services = by_filter(&|asks| {
-        if asks.call("socket", [1, TCP, 0, 0, 0, 0]) == Meets::Refusal {
-            Lock::Held(By::Filter)
-        } else if watched(asks) {
-            Lock::Held(By::Watch)
-        } else if may.net == Net::OfItsBox {
-            Lock::Held(By::Box)
-        } else {
-            from(9, Lack::SocketsOfOthers)
+        let opens = |call: &str, kind: u64| asks.call(call, [1, kind, 0, 0, 0, 0]) != Meets::Refusal;
+        // a datagram goes to any socket by its path, without a `connect`, and also from one end of a pair
+        let datagrams = opens("socket", UDP) || opens("socketpair", UDP);
+        let others = opens("socket", TCP) || opens("socket", PACKETS);
+        match (datagrams, others) {
+            (false, false) => Lock::Held(By::Filter),
+            (false, true) if watched(asks) => Lock::Held(By::Watch),
+            _ if in_a_box => Lock::Held(By::Box),
+            _ => from(9, Lack::SocketsOfOthers),
         }
     });
-    let opens_processes = may.files.system == System::Programs || may.files.read.iter().chain(&may.files.write).any(|path| path.starts_with("/proc"));
+    let named = may.files.run.iter().chain(&may.files.read).chain(&may.files.write);
+    // a path that leads there under another name is a fault at the start
+    let opens_processes = may.files.system == System::Programs || named.into_iter().any(|path| path.starts_with("/proc"));
     Locks {
         files: landlock(from(3, Lack::CutsFiles)),
+        attributes: match in_a_box {
+            true => Lock::Held(By::Box),
+            false => by_filter(&|asks| if ATTRIBUTES.iter().all(|call| asks.call(call, [0; 6]) == Meets::Refusal) { Lock::Held(By::Filter) } else { Lock::NotOffered(Lack::AttributesOfFiles) }),
+        },
         ports: landlock(ports),
         datagrams: landlock(datagrams),
         streams: landlock(streams),
         services: landlock(services),
         calls: by_filter(&|_| Lock::Held(By::Filter)),
         processes: landlock(from(6, Lack::SignalsToOthers)),
-        words_of_others: landlock(match (opens_processes, may.net == Net::OfItsBox) {
+        words_of_others: landlock(match (opens_processes, in_a_box) {
             (false, _) => Lock::Held(By::Landlock(version)),
             (true, true) => Lock::Held(By::Box),
             (true, false) => Lock::NotOffered(Lack::CommandLinesOfOthers),

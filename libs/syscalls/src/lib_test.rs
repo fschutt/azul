@@ -181,6 +181,13 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("mmap", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
+            // a pair of datagrams sends to every socket of this machine by its path
+            let pair = if who == Who::Engine { TELL } else { OPEN };
+            assert_eq!((engine(machine, who, "socketpair", [1, 2, 0]).0, engine(machine, who, "socketpair", [1, 5, 0]).0), (pair, pair));
+            // with a listener or without: nobody but the watch looks whether the socket has a port
+            let listen = if who == Who::Engine { TELL } else { OPEN };
+            assert_eq!(engine(machine, who, "listen", [3, 1, 0]), (listen, listen));
+            assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, pair);
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
             // TCP_ULP and SO_ATTACH_FILTER; SO_REUSEPORT and TCP_NODELAY are what the engine sets
             assert_eq!((engine(machine, who, "setsockopt", [3, 6, 31]), engine(machine, who, "setsockopt", [3, 1, 26])), ((TELL, NO_SUCH_OPTION), (TELL, NO_SUCH_OPTION)));
@@ -230,7 +237,7 @@ fn the_engine_of_a_step_makes_no_process_and_asks_before_it_connects() {
         // a thread, and a process
         assert_eq!((ask(closed, "clone", [0x3D_0F00, 0, 0, 0]), ask(closed, "clone", [17, 0, 0, 0]), ask(closed, "clone", [0x3D_0F00 | 1 << 28, 0, 0, 0])), (OPEN, REFUSED, REFUSED));
         // with a listener or without: nobody but the watch answers these
-        assert_eq!((ask(closed, "connect", [3, 0, 16, 0]), ask(closed, "bind", [3, 0, 16, 0])), (TELL, TELL));
+        assert_eq!((ask(closed, "connect", [3, 0, 16, 0]), ask(closed, "bind", [3, 0, 16, 0]), ask(closed, "listen", [3, 1, 0, 0])), (TELL, TELL, TELL));
         // the flags of a type do not change it
         let stream = 1 | 0o2000 | 0o2000000;
         assert_eq!((ask(closed, "socket", [2, stream, 0, 0]), ask(closed, "socket", [2, 2, 0, 0]), ask(closed, "socket", [2, 3, 0, 0]), ask(closed, "socket", [1, stream, 0, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
@@ -327,7 +334,7 @@ fn what_is_looked_at_does_not_stand_among_the_open_ones() {
     for asked in part_of(ENGINE, "asked") {
         assert!(!["open", "host", "ci"].iter().any(|open| part_of(ENGINE, open).any(|name| name == asked)), "{asked}");
     }
-    for name in ["setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
+    for name in ["listen", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
         assert!(part_of(ENGINE, "asked").any(|asked| asked == name), "{name}");
     }
 }

@@ -14,16 +14,28 @@ use crate::variables::Variables;
 /// What a program may do. There is no default: every field is a decision.
 #[derive(Debug)]
 pub struct May {
+    /// Where this process already is, before it starts the program.
+    pub around: Around,
     pub files: Files,
     /// What the program must never see: keys, settings, the folders of others. An open folder that holds one of them, or lies in one, is a
     /// [`crate::Fault`]. They do not have to exist yet.
     pub hidden: Vec<PathBuf>,
     pub net: Net,
-    /// The list of system calls. It also says whether the program may make other processes: only that of a job lets it.
+    /// The list of system calls. It also says whether the program may make other processes: only that of a job lets it. Windows has no such list, and there no
+    /// program makes another process yet.
     pub calls: Who,
     pub user: User,
     pub limits: Limits,
     pub variables: Variables,
+}
+
+/// What the caller has put around this process. The crate takes his word for it: it looks at nothing of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Around {
+    /// The machine itself, with its files and its processes.
+    TheMachine,
+    /// A box with a root of its own, in which there are no files and sockets of others that matter, and with processes of its own.
+    ABox,
 }
 
 /// The open files. Folders are open with all that is below them.
@@ -32,7 +44,8 @@ pub struct Files {
     /// Programs that may be started, besides the one that is started here.
     pub run: Vec<PathBuf>,
     pub read: Vec<PathBuf>,
-    /// Read, written, made and removed. Devices are never made, and nothing in here can be started unless `run` names it too.
+    /// Read, written, made and removed. Devices are never made. A program in here is not started by its path unless `run` names it too; the
+    /// loader of the system can still read one into itself, which gives it no more than the program that asked for it has.
     pub write: Vec<PathBuf>,
     /// Sockets of this machine, or folders with some, that the program may connect to.
     pub sockets: Vec<PathBuf>,
@@ -61,13 +74,14 @@ pub enum OwnProcess {
 /// Where the program may connect to and listen, of the internet and of this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Net {
+    /// On Windows a TCP connect is not refused at once then: it ends after 21 seconds with "timed out" (10060).
     Closed,
     /// TCP on these ports, and UDP to the last ones.
     Only { listen: Vec<u16>, connect: Vec<u16>, datagrams: Vec<u16> },
     /// The watch over its calls makes the connections after a look at the address. For [`Who::CiEngine`], and nothing else goes with that list.
     /// `local`: the folder with the unix sockets that it may use.
     ByTheWatch { to: To, local: Option<PathBuf> },
-    /// Not locked here: the program is in a box with a network of its own.
+    /// Not locked here: the program is in a box with a network of its own. That says nothing of its files and processes ([`May::around`]).
     OfItsBox,
 }
 
@@ -87,6 +101,8 @@ pub enum User {
     /// This number, which nothing else on the machine has that matters. The process that starts it has to be that user already.
     OfItsOwn(u32),
     /// Windows: an AppContainer with this name, at most 64 characters. Its number comes from the name alone, so the programs of one name share their files.
+    /// The part of the kernel that draws windows (win32k) is closed to it. So a program that needs `user32.dll` does not begin: it ends with 0xC0000142. Not
+    /// only programs with a window need it, `shell32.dll`, `shlwapi.dll` and `ole32.dll` load it too.
     Container(String),
     /// The same as other programs, whose processes and files the system then does not keep from it. The other locks have to.
     Shared,
@@ -168,7 +184,8 @@ impl fmt::Debug for Words {
 /// What happens to the program when the thread that started it ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parent {
-    /// The system ends it.
+    /// The system ends it. The programs of a job can switch this off ([`Who::Job`]), and what they start does not have it: their control group is what
+    /// ends all of them.
     TakesItAlong,
     /// It goes on.
     LeavesIt,

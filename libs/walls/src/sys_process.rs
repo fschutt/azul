@@ -159,9 +159,17 @@ fn user_of(number: u32) -> io::Result<u32> {
 fn members(group: i32) -> io::Result<Vec<u32>> {
     let mut found = vec![0 as libc::pid_t; 4096];
     let room = libc::c_int::try_from(std::mem::size_of_val(found.as_slice())).map_err(|_| io::ErrorKind::InvalidInput)?;
-    // SAFETY: the call writes at most `room` bytes into `found`, which lives until it returns.
-    let count = unsafe { libc::proc_listpgrppids(group, found.as_mut_ptr().cast(), room) };
-    let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
+    // SAFETY: the call writes at most `room` bytes into `found`, which lives until it returns; the number of the last error belongs to this thread.
+    let count = unsafe {
+        *libc::__error() = 0;
+        libc::proc_listpgrppids(group, found.as_mut_ptr().cast(), room)
+    };
+    let error = io::Error::last_os_error();
+    let count = usize::try_from(count).unwrap_or(0);
+    // it says 0 for a failure too
+    if count == 0 && error.raw_os_error() != Some(0) {
+        return Err(error);
+    }
     Ok(found.into_iter().take(count).filter_map(|number| u32::try_from(number).ok()).filter(|number| *number > 0).collect())
 }
 
@@ -195,6 +203,8 @@ fn end_what_it_left(process: &Process, number: i32) -> Ended {
         Ok(_) => return Ended::Gone,
         Err(error) => return Ended::Failed(error.kind()),
     }
+    // a file with these words can be damaged: without a moment nobody can say who came first
+    let Some(began) = process.began() else { return Ended::Failed(io::ErrorKind::InvalidData) };
     let members = match members(number) {
         Ok(members) if members.is_empty() => return Ended::Gone,
         Ok(members) => members,
@@ -203,7 +213,7 @@ fn end_what_it_left(process: &Process, number: i32) -> Ended {
     // SAFETY: a plain number.
     let us = unsafe { libc::getuid() };
     for member in members {
-        match Process::of(member).and_then(|member| Ok((member.began() >= process.began(), user_of(member.number())? == us))) {
+        match Process::of(member).and_then(|member| Ok((member.began().is_some_and(|moment| moment >= began), user_of(member.number())? == us))) {
             Ok((true, true)) => {}
             Ok((false, _) | (_, false)) => return Ended::NotItsGroup,
             // it has ended since
@@ -216,11 +226,33 @@ fn end_what_it_left(process: &Process, number: i32) -> Ended {
 
 #[cfg(unix)]
 fn end_its_group(number: i32) -> Ended {
-    // SAFETY: both calls only read.
-    match unsafe { (libc::getpgid(number), libc::getpgrp()) } {
-        (group, own) if group == number && own != number => signalled(-number),
-        _ => Ended::NoGroup,
+    // SAFETY: the call only reads.
+    match (group_of(number), unsafe { libc::getpgrp() }) {
+        (Ok(group), own) if group == number && own != number => signalled(-number),
+        (Ok(_), _) => Ended::NoGroup,
+        (Err(error), _) if error.kind() == io::ErrorKind::NotFound => Ended::Gone,
+        (Err(error), _) => Ended::Failed(error.kind()),
     }
+}
+
+/// The group of a process.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn group_of(number: i32) -> io::Result<i32> {
+    // SAFETY: the call only reads.
+    match unsafe { libc::getpgid(number) } {
+        group @ 0.. => Ok(group),
+        _ => Err(match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(libc::ESRCH) => io::ErrorKind::NotFound.into(),
+            error => error,
+        }),
+    }
+}
+
+/// The group of a process, also of one that has ended and that nobody has waited for: `getpgid` of macOS does not find that one.
+#[cfg(target_os = "macos")]
+fn group_of(number: i32) -> io::Result<i32> {
+    let about = about(u32::try_from(number).map_err(|_| io::ErrorKind::NotFound)?)?;
+    i32::try_from(about.pbi_pgid).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 /// The handle is taken first and the process looked at after it: a handle never leads to a later process with the same number.
