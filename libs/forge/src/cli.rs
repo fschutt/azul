@@ -12,15 +12,15 @@
 //! Desktop only. A phone cannot start a program: [`DoorProblem::Unavailable`].
 
 use std::{
-    io::{Read, Write},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+pub use azlin_run_program::End;
+use azlin_run_program::{Cap, Input, Output, Program, Rest, Run, Stop, Time, Why, Zeroizing};
 
 use crate::{
     error::{DoorProblem, ForgeError},
@@ -101,15 +101,20 @@ pub struct CliJob {
 }
 
 /// What a child did.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliOutput {
-    /// The exit code; `None` when it was stopped by a signal or by us.
-    pub code: Option<i32>,
+    /// [`End::OverTime`] after [`CliJob::timeout`]; [`End::TooMuch`] when more than [`CliJob::max_stdout`] bytes came.
+    pub end: End,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    /// More than `max_stdout` bytes came; the child was stopped.
-    pub stdout_truncated: bool,
-    pub timed_out: bool,
+}
+
+impl CliOutput {
+    /// A child that ended so and printed nothing.
+    #[must_use]
+    pub fn silent(end: End) -> Self {
+        CliOutput { end, stdout: Vec::new(), stderr: Vec::new() }
+    }
 }
 
 /// Why a child did not run to an end we can read.
@@ -130,7 +135,7 @@ pub trait Spawner: Send + Sync {
     fn run(&self, job: &CliJob) -> Result<CliOutput, SpawnError>;
 }
 
-/// The real thing: `std::process`, with threads that feed stdin and drain stdout and stderr.
+/// The real thing: [`Run`], which ends the child together with what it started.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessSpawner {
     cancel: Option<Arc<AtomicBool>>,
@@ -146,112 +151,29 @@ impl ProcessSpawner {
     }
 }
 
-/// Keeps at most `max` bytes of what `reader` gives and drains the rest (so the child never
-/// blocks on a full pipe). Sets `overflow` when more than `max` came.
-fn read_capped<R: Read>(reader: Option<R>, max: usize, overflow: &AtomicBool) -> Vec<u8> {
-    let mut kept = Vec::new();
-    let Some(mut reader) = reader else {
-        return kept;
-    };
-    let mut buf = [0u8; 8192];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let room = max.saturating_sub(kept.len());
-                if n > room {
-                    overflow.store(true, Ordering::Relaxed);
-                }
-                kept.extend_from_slice(buf.get(..n.min(room)).unwrap_or_default());
-            }
-        }
-    }
-    kept
-}
-
 impl Spawner for ProcessSpawner {
     fn run(&self, job: &CliJob) -> Result<CliOutput, SpawnError> {
-        let mut command = Command::new(&job.program);
-        command
-            .args(&job.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut run = Run::new(Program::named(&job.program), &job.args, Time::AtMost(job.timeout))
+            .input(Input::Bytes(Zeroizing::new(job.stdin.clone())))
+            .out(Output::Kept(Cap::first(job.max_stdout).ends_over()))
+            .err(Output::Kept(Cap::first(job.max_stderr)));
         for (name, value) in &job.env {
-            command.env(name, value);
+            run = run.variable(name, value);
         }
-        let mut child = azlin_start_mode::no_console_window(&mut command).spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                SpawnError::NotFound
-            } else {
-                SpawnError::Failed(e.to_string())
-            }
-        })?;
-        // The body goes in on its own thread (a big body must not block the draining), and the
-        // pipe is closed when the thread ends: the child sees the end of its input.
-        let stdin = child.stdin.take();
-        let body = job.stdin.clone();
-        let writer = thread::spawn(move || {
-            if let Some(mut pipe) = stdin {
-                let _ = pipe.write_all(&body);
-            }
-        });
-        let overflow = Arc::new(AtomicBool::new(false));
-        let stdout_pipe = child.stdout.take();
-        let stdout_flag = Arc::clone(&overflow);
-        let max_out = job.max_stdout;
-        let out_reader = thread::spawn(move || read_capped(stdout_pipe, max_out, &stdout_flag));
-        let stderr_pipe = child.stderr.take();
-        let stderr_flag = Arc::new(AtomicBool::new(false));
-        let max_err = job.max_stderr;
-        let err_reader = thread::spawn(move || read_capped(stderr_pipe, max_err, &stderr_flag));
-
-        let started = Instant::now();
-        let mut timed_out = false;
-        let mut cancelled = false;
-        let mut failure: Option<String> = None;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {}
-                Err(e) => {
-                    failure = Some(e.to_string());
-                    let _ = child.kill();
-                    break child.wait().ok();
-                }
-            }
-            let cancel_set = self
-                .cancel
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed));
-            if cancel_set {
-                cancelled = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            if overflow.load(Ordering::Relaxed) || started.elapsed() >= job.timeout {
-                timed_out = !overflow.load(Ordering::Relaxed);
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            thread::sleep(Duration::from_millis(10));
+        let cancelled = || match &self.cancel {
+            Some(flag) if flag.load(Ordering::Relaxed) => Stop::Now,
+            _ => Stop::GoOn,
         };
-        let _ = writer.join();
-        let stdout = out_reader.join().unwrap_or_default();
-        let stderr = err_reader.join().unwrap_or_default();
-        if cancelled {
-            return Err(SpawnError::Cancelled);
+        let ran = run.run_until(&cancelled).map_err(|not| match not.why {
+            Why::NoSuchProgram | Why::NeedsDeveloperTools => SpawnError::NotFound,
+            _ => SpawnError::Failed(not.to_string()),
+        })?;
+        match (ran.end, ran.out.rest) {
+            (End::Stopped, _) => Err(SpawnError::Cancelled),
+            // it ended by itself in the moment in which it was over the cap
+            (End::Code(_), Rest::Dropped(_)) => Ok(CliOutput { end: End::TooMuch, stdout: ran.out.bytes, stderr: ran.err.bytes }),
+            (end, _) => Ok(CliOutput { end, stdout: ran.out.bytes, stderr: ran.err.bytes }),
         }
-        if let Some(why) = failure {
-            return Err(SpawnError::Failed(why));
-        }
-        Ok(CliOutput {
-            code: status.and_then(|s| s.code()),
-            stdout,
-            stderr,
-            stdout_truncated: overflow.load(Ordering::Relaxed),
-            timed_out,
-        })
     }
 }
 
@@ -355,15 +277,18 @@ impl ApiTransport for CliTransport {
             SpawnError::Cancelled => ForgeError::Cancelled,
             SpawnError::Failed(why) => ForgeError::Transport(cap_text(&why, MAX_MESSAGE_LEN).0),
         })?;
-        if out.timed_out {
-            return Err(ForgeError::Transport(String::from(
-                "the CLI did not answer in time",
-            )));
-        }
-        if out.stdout_truncated {
-            return Err(ForgeError::Limit(String::from(
-                "the CLI's answer is bigger than the cap",
-            )));
+        match out.end {
+            End::OverTime(_) => {
+                return Err(ForgeError::Transport(String::from(
+                    "the CLI did not answer in time",
+                )));
+            }
+            End::TooMuch => {
+                return Err(ForgeError::Limit(String::from(
+                    "the CLI's answer is bigger than the cap",
+                )));
+            }
+            End::Code(_) | End::Signal(_) | End::Quiet(_) | End::Stopped | End::NotKnown(_) => {}
         }
         match parse_include(&out.stdout) {
             Some(reply) => Ok(reply),
@@ -603,7 +528,7 @@ pub fn probe(
         return Err(DoorProblem::Failed(String::from("the host is no plausible name")));
     }
     let run = |args: &[&str]| -> Result<CliOutput, DoorProblem> {
-        spawner
+        let out = spawner
             .run(&CliJob {
                 program: program.to_string(),
                 args: args.iter().map(|a| (*a).to_string()).collect(),
@@ -617,7 +542,12 @@ pub fn probe(
                 SpawnError::NotFound => DoorProblem::NotInstalled,
                 SpawnError::Cancelled => DoorProblem::Failed(String::from("cancelled")),
                 SpawnError::Failed(why) => DoorProblem::Failed(cap_text(&why, MAX_MESSAGE_LEN).0),
-            })
+            })?;
+        match out.end {
+            End::Code(_) => Ok(out),
+            // without a whole answer it is not known which version it is, or who is signed in
+            end => Err(DoorProblem::Failed(format!("{program} {end}"))),
+        }
     };
     let version_out = run(&["--version"])?;
     let version_text = String::from_utf8_lossy(&version_out.stdout).to_string();
