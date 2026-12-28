@@ -45,6 +45,22 @@ fn what_this_mac_refuses_anyway_proves_nothing() {
 }
 
 #[test]
+fn every_act_that_the_box_of_a_mac_has_to_refuse_is_tried() {
+    let here = include_str!("mac_try.rs");
+    for act in crate::lock_try::wanted(crate::lock_cases::Lane::MacStep) {
+        let name = format!("{act:?}");
+        let in_shell = PROGRAM.lines().filter(|line| !line.trim_start().starts_with('#')).any(|line| line.split_whitespace().any(|word| word.trim_end_matches(';') == name));
+        assert!(in_shell || here.contains(&format!("insert(Act::{name},")), "{name} is not tried, so the lock would never count as tried");
+    }
+}
+
+#[test]
+fn what_a_missing_lock_leaves_open_is_no_fault_of_the_box() {
+    let acts = BTreeMap::from([(Act::ListProcesses, Tried::GotOut), (Act::ReadKeyFile, Tried::Refused)]);
+    assert_eq!(of_the_box(acts), Ok(BTreeMap::from([(Act::ReadKeyFile, Tried::Refused)])));
+}
+
+#[test]
 fn an_open_point_is_open_only_while_its_gap_is_told() {
     let lack = Gap::NoUser(crate::mac_user::Lack::NoAccount);
     assert_eq!(open_here(Act::OpenAzciProcess, &[Gap::SeesNumbers, lack.clone()]), Some(&lack));

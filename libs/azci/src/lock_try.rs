@@ -42,9 +42,26 @@ pub fn key() -> Result<Key, String> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn key() -> Result<Key, String> {
+    crate::mac_try::key()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn key() -> Result<Key, String> {
     Err("this machine cannot make the box of a native job".to_string())
+}
+
+/// The lane of the native jobs on this system.
+pub fn lane_here() -> Lane {
+    if cfg!(target_os = "macos") { Lane::MacStep } else { Lane::LinuxBox }
+}
+
+/// The acts that the box of this machine has to refuse. On a Mac without a user for the jobs those are left out that only such a user closes: the wall that
+/// is missing there is the account, and it is named as that.
+pub fn wanted_here() -> Vec<Act> {
+    let gaps = crate::mac_box::gaps_here().unwrap_or_default();
+    wanted(lane_here()).into_iter().filter(|act| crate::mac_try::open_here(*act, &gaps).is_none()).collect()
 }
 
 /// Tries the native box of this machine. `Err`: no box could be made, so nothing is known of it.
@@ -53,7 +70,12 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
     linux::native_box(root, say)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn native_box(root: &Path, _say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
+    crate::mac_try::tries(root, crate::mac_try::Eats::No).and_then(crate::mac_try::of_the_box)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn native_box(_root: &Path, _say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
     Err("this machine cannot make the box of a native job".to_string())
 }

@@ -1,0 +1,324 @@
+//! The files of a job on a Mac: they are copied into the folder of its box, and what the job changed is copied back. On APFS a copy takes no room until
+//! one of the two changes.
+//!
+//! Nothing here follows a link that the job can have made, and all programs of the job have ended whenever azci reads or writes its folder.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use crate::{fsio, own_limits::Limits};
+
+/// The most names of files that are told one by one.
+const MOST_TOLD: usize = 20;
+
+/// Sets the bits of a file and looks at them again: macOS can say "done" and leave a bit away.
+#[cfg(unix)]
+pub fn set_bits(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, PermissionsExt::from_mode(mode)).map_err(|e| fsio::io_error(path, &e))?;
+    let has = fs::metadata(path).map_err(|e| fsio::io_error(path, &e))?.permissions().mode() & 0o7777;
+    if has == mode { Ok(()) } else { Err(format!("{}: its rights are {has:o} and not {mode:o}", path.display())) }
+}
+
+/// Whether the group of the job user gets the files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    ForGroup,
+    No,
+}
+
+/// What a file or a folder gets when it is opened for the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bits {
+    person: u32,
+    group: u32,
+}
+
+impl Bits {
+    pub const FOLDER: Bits = Bits { person: 0o700, group: 0o070 };
+    pub const FILE: Bits = Bits { person: 0o600, group: 0o060 };
+    pub const PROGRAM: Bits = Bits { person: 0o700, group: 0o070 };
+}
+
+pub fn opened(path: &Path, opens: Opens, bits: Bits) -> Result<(), String> {
+    let mode = match opens {
+        Opens::ForGroup => bits.person | bits.group,
+        Opens::No => bits.person,
+    };
+    #[cfg(unix)]
+    set_bits(path, mode)?;
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+    Ok(())
+}
+
+/// What a file was right after it was copied in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Folder,
+    Link(PathBuf),
+    /// The inode and the time that no program can set are in it: a file that the job wrote anew is another one, whatever it says of itself.
+    File { size: u64, inode: u64, touched: (i64, i64) },
+    Other,
+}
+
+#[cfg(unix)]
+fn seen(path: &Path, meta: &fs::Metadata) -> Result<Seen, String> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(if meta.is_dir() {
+        Seen::Folder
+    } else if meta.is_file() {
+        Seen::File { size: meta.len(), inode: meta.ino(), touched: (meta.ctime(), meta.ctime_nsec()) }
+    } else if meta.file_type().is_symlink() {
+        Seen::Link(fs::read_link(path).map_err(|e| fsio::io_error(path, &e))?)
+    } else {
+        Seen::Other
+    })
+}
+
+#[cfg(not(unix))]
+fn seen(_: &Path, _: &fs::Metadata) -> Result<Seen, String> {
+    Err("this system has no such box".to_string())
+}
+
+pub type List = BTreeMap<PathBuf, Seen>;
+
+/// Everything below a folder, by its path there, a folder before what is in it.
+pub fn all_below(top: &Path, most: u64) -> Result<List, String> {
+    let mut list = List::new();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(below) = todo.pop() {
+        let at = top.join(&below);
+        for entry in fs::read_dir(&at).map_err(|e| fsio::io_error(&at, &e))? {
+            let entry = entry.map_err(|e| fsio::io_error(&at, &e))?;
+            let (path, rel) = (entry.path(), below.join(entry.file_name()));
+            let meta = fs::symlink_metadata(&path).map_err(|e| fsio::io_error(&path, &e))?;
+            let what = seen(&path, &meta)?;
+            if what == Seen::Folder {
+                todo.push(rel.clone());
+            }
+            list.insert(rel, what);
+            if list.len() as u64 > most {
+                return Err(format!("more than {most} files"));
+            }
+        }
+    }
+    Ok(list)
+}
+
+#[cfg(unix)]
+fn link_to(target: &Path, at: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(target, at).map_err(|e| fsio::io_error(at, &e))
+}
+
+#[cfg(not(unix))]
+fn link_to(_: &Path, at: &Path) -> Result<(), String> {
+    Err(format!("{}: no links here", at.display()))
+}
+
+/// Copies the files of the job into its folder. On APFS a copy takes no room until one of the two changes. What the job then finds there.
+pub fn copied_in(from: &Path, to: &Path, opens: Opens) -> Result<List, String> {
+    for (rel, what) in all_below(from, u64::MAX)? {
+        one_in(&from.join(&rel), &to.join(&rel), &what, opens)?;
+    }
+    all_below(to, u64::MAX)
+}
+
+/// Copies one entry in. Nothing is at `new`.
+fn one_in(old: &Path, new: &Path, what: &Seen, opens: Opens) -> Result<(), String> {
+    match what {
+        Seen::Folder => {
+            fs::create_dir(new).map_err(|e| fsio::io_error(new, &e))?;
+            opened(new, opens, Bits::FOLDER)
+        }
+        Seen::Link(target) => link_to(target, new),
+        Seen::File { .. } => {
+            fs::copy(old, new).map_err(|e| fsio::io_error(old, &e))?;
+            #[cfg(unix)]
+            let runs = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(new).map_err(|e| fsio::io_error(new, &e))?.permissions()) & 0o100 != 0;
+            #[cfg(not(unix))]
+            let runs = false;
+            opened(new, opens, if runs { Bits::PROGRAM } else { Bits::FILE })
+        }
+        // a pipe or a socket belongs to the program that made it
+        Seen::Other => Ok(()),
+    }
+}
+
+/// Whether a link at `rel` stays in the folder, by its words alone.
+fn stays_inside(rel: &Path, target: &Path) -> bool {
+    let mut deep = rel.components().count().saturating_sub(1);
+    target.components().all(|part| match part {
+        Component::Normal(_) => {
+            deep += 1;
+            true
+        }
+        Component::CurDir => true,
+        Component::ParentDir if deep > 0 => {
+            deep -= 1;
+            true
+        }
+        Component::ParentDir | Component::RootDir | Component::Prefix(_) => false,
+    })
+}
+
+/// Copies what the job changed back to `to`. All programs of the job have ended, so nothing changes any more while it is read. Gives what did not come.
+pub fn taken_out(from: &Path, to: &Path, before: &List, limits: Limits) -> Result<Vec<String>, String> {
+    let now = all_below(from, limits.files)?;
+    let names = names_of(from, &now)?;
+    let mut left = Vec::new();
+    let mut room = limits.disk << 20;
+    let changed: BTreeSet<&PathBuf> = now.iter().filter(|(rel, what)| before.get(*rel) != Some(what)).map(|(rel, _)| rel).collect();
+    for rel in changed {
+        let (new, at) = (from.join(rel), to.join(rel));
+        if let Some(link) = link_on_the_way(to, rel) {
+            left.push(format!("{}: {} is a link", rel.display(), link.display()));
+            continue;
+        }
+        let there = fs::symlink_metadata(&at).ok();
+        let folder_there = there.as_ref().is_some_and(fs::Metadata::is_dir);
+        match &now[rel] {
+            Seen::Folder if folder_there => {}
+            Seen::Folder => {
+                gone(&at, there.is_some())?;
+                fs::create_dir(&at).map_err(|e| fsio::io_error(&at, &e))?;
+            }
+            Seen::Link(_) | Seen::File { .. } if folder_there => left.push(format!("{}: a folder of this name is here", rel.display())),
+            Seen::Link(target) if stays_inside(rel, target) => {
+                gone(&at, there.is_some())?;
+                link_to(target, &at)?;
+            }
+            Seen::Link(_) => left.push(format!("{}: a link that leads out of the folder", rel.display())),
+            Seen::File { inode, .. } if names.get(inode).is_some_and(|names| *names == Names::AlsoOutside) => {
+                left.push(format!("{}: the file has another name outside of the folder", rel.display()));
+            }
+            Seen::File { size, .. } => {
+                room = room.checked_sub(*size).ok_or("the files are more than the job may have")?;
+                gone(&at, there.is_some())?;
+                if let Err(e) = fs::copy(&new, &at) {
+                    left.push(format!("{}: {e}", rel.display()));
+                    continue;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = fs::symlink_metadata(&new).map_err(|e| fsio::io_error(&new, &e))?.permissions().mode() & 0o755 | 0o600;
+                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).map_err(|e| fsio::io_error(&at, &e))?;
+                }
+            }
+            Seen::Other => left.push(format!("{}: no file, no folder and no link", rel.display())),
+        }
+    }
+    let more = left.len().saturating_sub(MOST_TOLD);
+    left.truncate(MOST_TOLD);
+    let mut told: Vec<String> = left.into_iter().map(|line| format!("not taken from the job: {line}")).collect();
+    if more > 0 {
+        told.push(format!("not taken from the job: {more} more"));
+    }
+    Ok(told)
+}
+
+fn gone(at: &Path, there: bool) -> Result<(), String> {
+    if there { fs::remove_file(at).map_err(|e| fsio::io_error(at, &e)) } else { Ok(()) }
+}
+
+/// The first folder on the way to `rel` that is a link.
+fn link_on_the_way(top: &Path, rel: &Path) -> Option<PathBuf> {
+    let mut at = PathBuf::new();
+    for part in rel.parent()?.components() {
+        at.push(part);
+        if fs::symlink_metadata(top.join(&at)).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Where the names of a file lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Names {
+    AllInside,
+    /// The job has given a file of somebody else a name in its folder, or its own file one outside.
+    AlsoOutside,
+}
+
+/// Of each file, whether all of its names are in the folder.
+#[cfg(unix)]
+fn names_of(top: &Path, list: &List) -> Result<BTreeMap<u64, Names>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut inside: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    for (rel, what) in list {
+        if let Seen::File { inode, .. } = what {
+            let path = top.join(rel);
+            let all = fs::symlink_metadata(&path).map_err(|e| fsio::io_error(&path, &e))?.nlink();
+            let entry = inside.entry(*inode).or_insert((0, all));
+            entry.0 += 1;
+        }
+    }
+    Ok(inside.into_iter().map(|(inode, (found, all))| (inode, if found >= all { Names::AllInside } else { Names::AlsoOutside })).collect())
+}
+
+#[cfg(not(unix))]
+fn names_of(_: &Path, _: &List) -> Result<BTreeMap<u64, Names>, String> {
+    Ok(BTreeMap::new())
+}
+
+/// Takes away outside what the job took away inside. A folder goes when nothing else is in it.
+pub fn taken_away(from: &Path, to: &Path, before: &List) -> Result<(), String> {
+    // a folder comes before what is in it, so backwards what is in it goes first
+    for (rel, was) in before.iter().rev() {
+        if fs::symlink_metadata(from.join(rel)).is_ok() || link_on_the_way(from, rel).is_some() || link_on_the_way(to, rel).is_some() {
+            continue;
+        }
+        let at = to.join(rel);
+        let Ok(there) = fs::symlink_metadata(&at) else { continue };
+        let done = match (was, there.is_dir()) {
+            (Seen::Folder, true) if fs::read_dir(&at).is_ok_and(|mut entries| entries.next().is_none()) => fs::remove_dir(&at),
+            (Seen::File { .. } | Seen::Link(_), false) => fs::remove_file(&at),
+            (Seen::Folder | Seen::File { .. } | Seen::Link(_) | Seen::Other, true | false) => Ok(()),
+        };
+        done.map_err(|e| fsio::io_error(&at, &e))?;
+    }
+    Ok(())
+}
+
+/// Copies in what changed outside since `before`, and takes away inside what is gone there. A step that put a link in the place of a folder on the way
+/// gets nothing more: azci would write where the link leads.
+pub fn carried_in(from: &Path, to: &Path, before: &List, opens: Opens) -> Result<(), String> {
+    let now = all_below(from, u64::MAX)?;
+    let way = |rel: &Path| match link_on_the_way(to, rel) {
+        Some(link) => Err(format!("{}: a step put a link in the place of {}", rel.display(), link.display())),
+        None => Ok(()),
+    };
+    for (rel, was) in before.iter().rev().filter(|(rel, _)| !now.contains_key(*rel)) {
+        way(rel)?;
+        let at = to.join(rel);
+        let Ok(there) = fs::symlink_metadata(&at) else { continue };
+        match (was, there.is_dir()) {
+            // the job can have more in it
+            (Seen::Folder, true) if fs::read_dir(&at).is_ok_and(|mut entries| entries.next().is_none()) => fs::remove_dir(&at).map_err(|e| fsio::io_error(&at, &e))?,
+            (Seen::File { .. } | Seen::Link(_), false) => gone(&at, true)?,
+            (Seen::Folder | Seen::File { .. } | Seen::Link(_) | Seen::Other, true | false) => {}
+        }
+    }
+    for (rel, what) in now.iter().filter(|(rel, what)| before.get(*rel) != Some(what)) {
+        way(rel)?;
+        let at = to.join(rel);
+        let there = fs::symlink_metadata(&at).ok();
+        match (what, there.as_ref().is_some_and(fs::Metadata::is_dir)) {
+            (Seen::Folder, true) => continue,
+            (Seen::File { .. } | Seen::Link(_), true) => return Err(format!("{}: a step made a folder of this name", rel.display())),
+            (Seen::Folder | Seen::File { .. } | Seen::Link(_), false) => gone(&at, there.is_some())?,
+            (Seen::Other, true | false) => continue,
+        }
+        one_in(&from.join(rel), &at, what, opens)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "mac_files_test.rs"]
+mod tests;

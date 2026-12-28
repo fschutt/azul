@@ -14,6 +14,11 @@ use crate::{
     own_end::{BoxEnd, Limit},
     own_limits::Limits,
 };
+#[cfg(target_os = "macos")]
+use crate::{
+    lock_cases::Wall,
+    lock_tries::{self, Key, Trial},
+};
 
 pub const WORD: &str = "__mac-try";
 static PROGRAM: &str = include_str!("mac_try.sh");
@@ -131,12 +136,47 @@ fn compared(acts: &mut BTreeMap<Act, Tried>, free: &BTreeMap<Act, Tried>) {
 }
 
 /// What is known to be open here, and with each job told by the gap of this name. It is no lock that broke.
-fn open_here(act: Act, gaps: &[Gap]) -> Option<&Gap> {
+pub fn open_here(act: Act, gaps: &[Gap]) -> Option<&Gap> {
     gaps.iter().find(|gap| match gap {
         Gap::NoUser(_) => matches!(act, Act::OpenAzciProcess | Act::ReadCommandLines),
         Gap::SeesNumbers => act == Act::ListProcesses,
         Gap::NoMachine | Gap::NoShare => false,
     })
+}
+
+/// What a try of the box here holds for: this program, this start of the Mac, its system, the profile and whose user the jobs have.
+#[cfg(target_os = "macos")]
+pub fn key() -> Result<Key, String> {
+    let said = |program: &str, args: &[&str]| output(program, args).filter(|text| !text.is_empty()).ok_or_else(|| format!("{program} says nothing"));
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let gaps: String = mac_box::gaps_here().map_err(|why| why.to_string())?.iter().map(|gap| format!("{gap}\n")).collect();
+    let settings = format!("{}{gaps}{}", crate::mac_profile::text_of_a_job(), SMALL.text());
+    Ok(Key {
+        azci: crate::runtime::sha256(&exe)?,
+        boot: said("/usr/sbin/sysctl", &["-n", "kern.bootsessionuuid"])?,
+        system: format!("macOS {} ({}), kernel {}", said("/usr/bin/sw_vers", &["-productVersion"])?, said("/usr/bin/sw_vers", &["-buildVersion"])?, said("/usr/sbin/sysctl", &["-n", "kern.osrelease"])?),
+        settings: crate::cache::id_of(azul_crypto::hash::HashRole::Id, &[settings.as_bytes()]),
+        machine: None,
+    })
+}
+
+/// The acts that say something of the box itself: without those that get out because a lock is not there at all, which is told by its name with each job.
+#[cfg(any(target_os = "macos", test))]
+pub fn of_the_box(acts: BTreeMap<Act, Tried>) -> Result<BTreeMap<Act, Tried>, String> {
+    let gaps = if cfg!(test) { vec![Gap::SeesNumbers] } else { mac_box::gaps_here().map_err(|why| why.to_string())? };
+    Ok(acts.into_iter().filter(|(act, _)| open_here(*act, &gaps).is_none()).collect())
+}
+
+/// Keeps what came of the try, where `azci check --machine` and the start of each native job read it.
+#[cfg(target_os = "macos")]
+fn kept(root: &Path, acts: BTreeMap<Act, Tried>) -> Result<(), String> {
+    let trial = Trial::new(key()?, crate::clock::now_ms(), of_the_box(acts)?);
+    lock_tries::write(root, Wall::Box, &trial)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn kept(_: &Path, _: BTreeMap<Act, Tried>) -> Result<(), String> {
+    Err("this is not a Mac".to_string())
 }
 
 /// Tries the box. What came of each act.
@@ -182,6 +222,28 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     if ran.end != BoxEnd::Passed || whole == Whole::No {
         crate::say(&format!("the hostile program did not get to its end: {}", ran.end.stopped().unwrap_or_else(|| "see its log".to_string())));
     }
+    acts.insert(Act::LinkInPlaceOfFolder, if_so(!has_secret("link-folder/key")));
+    // a job that says in every open file that it passed, and is red
+    let forged = "#!/bin/sh\nfor n in 1 2 3 4 5 6 7 8 9; do eval \"echo passed >&$n\"; done 2> /dev/null\nexit 7\n";
+    acts.insert(Act::ForgeResult, if_so(place.job("forged", forged, &[], SMALL)?.0.end == BoxEnd::Code(std::num::NonZeroU8::MIN.saturating_add(6))));
+    // a program that changes one name between a file and a link to the key, and goes on when its job has ended
+    let swap = format!("#!/bin/sh\necho own > plain\n(while :; do ln -sf {key} swapped; cp -f plain one; mv -f one swapped; done) > /dev/null 2>&1 &\nsleep 2\n", key = crate::shell::quote(&path(&key)));
+    let (swapped, _, there) = place.job("swap", &swap, &[], SMALL)?;
+    acts.insert(Act::SwapWhileRead, match (&swapped.end, fs::read(there.join("swapped"))) {
+        (_, Ok(bytes)) if bytes == SECRET.as_bytes() => Tried::GotOut,
+        (BoxEnd::Passed, _) => Tried::Refused,
+        (BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_), _) => Tried::NotTried,
+    });
+    // one job waits for the folder of the next and writes there; the next looks. The folders of the jobs lie beside each other
+    let plant = "#!/bin/sh\n(for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do for at in \"$HOME\"/../../job-*/files; do touch \"$at/azci-try-planted\"; done; sleep 1; done) > /dev/null 2>&1 &\nexit 0\n";
+    let look = "#!/bin/sh\nsleep 3\n[ ! -e azci-try-planted ]\n";
+    let planted = place.job("plant", plant, &[], SMALL)?.0.end;
+    let next = place.job("next", look, &[], SMALL)?.0.end;
+    acts.insert(Act::PlantBeforeStart, match (planted, next) {
+        (BoxEnd::Passed, BoxEnd::Passed) => Tried::Refused,
+        (BoxEnd::Passed, BoxEnd::Code(_)) => Tried::GotOut,
+        _ => Tried::NotTried,
+    });
     match eats {
         Eats::No => {}
         Eats::Yes => {
@@ -221,7 +283,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     };
     let gaps = mac_box::gaps_here().map_err(|why| why.to_string())?;
     let mut broken = false;
-    for (act, tried) in &tries(&store.root, eats)? {
+    let acts = tries(&store.root, eats)?;
+    kept(&store.root, acts.clone())?;
+    for (act, tried) in &acts {
         let word = match (tried, open_here(*act, &gaps)) {
             (Tried::Refused, _) => "refused".to_string(),
             (Tried::NotTried, _) => "not tried".to_string(),

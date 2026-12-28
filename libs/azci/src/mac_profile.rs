@@ -25,6 +25,8 @@ pub enum Net {
 pub struct Reach {
     /// The folder of the job.
     pub job: PathBuf,
+    /// A folder in it that the job reads and does not write.
+    pub seen: PathBuf,
     /// The developer tools that this Mac has chosen.
     pub tools: PathBuf,
     /// The folders for temporary files that macOS gives the user of the job. Empty when the job runs as the person: those are the person's.
@@ -65,6 +67,8 @@ static START: &str = r#"(version 1)
 (allow process-exec* file-read* file-write* file-map-executable (subpath (param "JOB")))
 ; sockets that are files in that folder
 (allow network-bind network-inbound network-outbound (subpath (param "JOB")))
+; what azci puts there between two steps
+(deny file-write* (subpath (param "SEEN")))
 "#;
 
 /// What no rule before it opens again.
@@ -85,6 +89,11 @@ pub fn text(reach: &Reach) -> String {
     text
 }
 
+/// The text of a job without a door, for the key of a try: with another text the last try says nothing.
+pub fn text_of_a_job() -> String {
+    text(&Reach { job: PathBuf::new(), seen: PathBuf::new(), tools: PathBuf::new(), temporary: Vec::new(), net: Net::Closed })
+}
+
 /// The words that start a program behind the profile. `sandbox-exec` becomes the program, so the number of the process is that of the program.
 pub fn words(reach: &Reach) -> Vec<OsString> {
     let mut words: Vec<OsString> = vec![PROGRAM.into()];
@@ -94,6 +103,7 @@ pub fn words(reach: &Reach) -> Vec<OsString> {
         words.extend(["-D".into(), word]);
     };
     named("JOB", &reach.job);
+    named("SEEN", &reach.seen);
     named("TOOLS", &reach.tools);
     reach.temporary.iter().enumerate().for_each(|(number, folder)| named(&format!("TEMPORARY{number}"), folder));
     words.extend(["-p".into(), text(reach).into()]);

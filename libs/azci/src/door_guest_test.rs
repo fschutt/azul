@@ -141,7 +141,7 @@ fn a_native_step_finds_the_door_in_its_variables() {
     assert!(keeper.answers() && names == ["GITHUB_TOKEN"] && !packed.is_empty());
     let folder = root.join("job");
     fs::create_dir_all(&folder).unwrap();
-    let (variables, pass) = keeper.let_native_in(&folder, 2, "a step").unwrap().unwrap();
+    let (variables, pass) = keeper.let_native_in(&folder, Path::new(crate::own_box::SEEN), 2, "a step").unwrap().unwrap();
     let of = |name: &str| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.clone()).unwrap();
     assert!(of("https_proxy").starts_with("http://azci:") && of("https_proxy").contains("@127.0.0.1:") && of("NO_PROXY").contains("localhost"));
     let trusted = fs::read_to_string(of("SSL_CERT_FILE")).unwrap();

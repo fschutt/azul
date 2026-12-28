@@ -119,6 +119,14 @@ pub struct Needs {
     pub packages: Vec<String>,
     /// The folder of the pinned Node, when an action of the job sets Node up.
     pub node: Option<PathBuf>,
+    pub rust: Rust,
+}
+
+/// Whether a step calls cargo, rustc or rustup. A Mac asks for it: the box on Linux has them always.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rust {
+    Asked,
+    NotAsked,
 }
 
 /// The folders of a job outside.
@@ -188,9 +196,23 @@ struct Raised {
 pub struct Step {
     pub command: Command,
     told: PathBuf,
+    /// Why it cannot be asked for.
+    never: Option<String>,
 }
 
 impl Step {
+    /// A step that is its command, in a box that needs nobody to ask.
+    pub fn of(command: Result<Command, String>) -> Step {
+        match command {
+            Ok(command) => Step { command, told: PathBuf::new(), never: None },
+            Err(why) => Step { command: Command::new("false"), told: PathBuf::new(), never: Some(why) },
+        }
+    }
+
+    pub fn asked(self) -> Result<Command, String> {
+        self.never.map_or(Ok(self.command), Err)
+    }
+
     /// How it ended, when the program that asked for it came to its end by itself.
     fn answer(&self, asker: Ended) -> BoxEnd {
         let told = fsio::read_text_capped(&self.told, 64 << 10);
@@ -264,7 +286,7 @@ impl Raised {
         command.arg(own_jail::STEP).arg(&self.socket).arg(file).arg(&told).stdin(Stdio::null());
         // a step that cannot be asked for has no answer, whatever lies there. This says why
         let told = asked.map_or_else(|why| { eprintln!("AzCI: {why}"); PathBuf::new() }, |()| told);
-        Step { command, told }
+        Step { command, told, never: None }
     }
 
     /// Runs a step in the box, which is awake, and says how it ended. `time`: how long it may take, and the limit that this is. `started` gets the process
@@ -488,9 +510,10 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
 
 /// The rustup of a machine that has none, for each kind of processor: the installer of the Rust project, which is rustup itself when it has that
 /// name. The digests are those that the project publishes beside the files of version 1.29.3.
-static RUSTUP: [(&str, &str); 2] = [
-    ("x86_64", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"),
-    ("aarch64", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
+static RUSTUP: [(&str, &str, &str); 3] = [
+    ("linux", "x86_64-unknown-linux-gnu", "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"),
+    ("linux", "aarch64-unknown-linux-gnu", "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"),
+    ("macos", "aarch64-apple-darwin", "63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f"),
 ];
 
 /// How a box has the folders that the jobs of a repository share: the jobs of the default branch leave there what the next ones begin with. All others
@@ -511,9 +534,10 @@ fn shared_folders(keeps: bool) -> [(Source, String, How); 3] {
 
 /// Fetches it once, and looks at its digest before every box that gets it. It runs in boxes only, and its folders are in the one that azci keeps for
 /// the cargo of the repository: nothing of the person's is written.
-fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
-    let (machine, sha256) = RUSTUP.iter().find(|(machine, _)| *machine == std::env::consts::ARCH).ok_or("azci knows no rustup for this kind of processor")?;
-    let url = format!("https://static.rust-lang.org/rustup/archive/1.29.3/{machine}-unknown-linux-gnu/rustup-init");
+pub fn bring_rustup(folder: &Path) -> Result<PathBuf, String> {
+    let here = |system: &str, machine: &str| system == std::env::consts::OS && machine.starts_with(std::env::consts::ARCH);
+    let (_, machine, sha256) = RUSTUP.iter().find(|(system, machine, _)| here(system, machine)).ok_or("azci knows no rustup for this kind of processor")?;
+    let url = format!("https://static.rust-lang.org/rustup/archive/1.29.3/{machine}/rustup-init");
     let file = folder.join("rustup-1.29.3");
     if crate::runtime::sha256(&file).is_ok_and(|digest| digest == *sha256) {
         return Ok(file);
@@ -617,6 +641,10 @@ pub fn name_of(job: &Path) -> String {
 
 /// Takes the box `name` of an earlier job away when it still stands, and says what is left of it.
 pub fn gone_from(name: &str) -> Left {
+    // a job on a Mac writes in a copy, never in the place that it came from, and the next job there ends what an earlier one left
+    if cfg!(target_os = "macos") {
+        return Left::Nothing;
+    }
     // no box has another name
     let plain = name.strip_prefix("azci-").is_some_and(|code| code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     if plain { gone(name) } else { Left::Nothing }
@@ -1009,7 +1037,7 @@ impl Drop for Sealed {
 }
 
 /// The objects that the repository `common` takes from another one, as a place does from the clone.
-fn objects_of(common: &Path) -> Vec<PathBuf> {
+pub fn objects_of(common: &Path) -> Vec<PathBuf> {
     let list = fsio::read_text_capped(&common.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
     // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
     list.lines().map(PathBuf::from).filter(|path| path.is_absolute() && path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file()).collect()

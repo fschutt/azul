@@ -94,6 +94,10 @@ pub enum NoBox {
     IntelMac,
     /// The sandbox profile of a Mac does not hold.
     Profile(crate::mac_box::NoProfile),
+    /// The person at this Mac has not let native jobs run here.
+    NotAllowed,
+    /// `azci run --native`: it would copy a checkout of the person in and out.
+    MacCommand,
     /// A job of somebody else needs a user of its own on a Mac.
     NoUser(crate::mac_user::Lack),
     /// Without that user a job of the person needs a yes for its repository.
@@ -104,6 +108,8 @@ pub enum NoBox {
     LetThrough(Vec<crate::lock_cases::Case>),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
+    /// The free megabytes of the disk of a Mac, what the job needs and how that is known, and what stays free beside it.
+    NoRoom { free: u64, needs: u64, from: crate::mac_room::From, stays: u64 },
     /// The free megabytes of the disk, and what is needed.
     Disk { free: u64, needs: u64 },
     FewFiles { percent: u64 },
@@ -356,6 +362,8 @@ impl fmt::Display for NoBox {
         match self {
             NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 only"),
             NoBox::IntelMac => f.write_str("native jobs need a Mac with Apple silicon"),
+            NoBox::NotAllowed => f.write_str("this Mac runs no native jobs. The person at it lets it: azci native allow macos"),
+            NoBox::MacCommand => f.write_str("on a Mac a job of a workflow runs natively, and a single command does not"),
             NoBox::Profile(why) => write!(f, "{CLOSED} {why}"),
             NoBox::NoUser(lack) => write!(f, "a native job of somebody else runs as a user of its own, and {lack}"),
             NoBox::NoYes(lack) => write!(
@@ -373,6 +381,7 @@ impl fmt::Display for NoBox {
             }
             NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box", program.display()),
             NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
+            NoBox::NoRoom { free, needs, from, stays } => write!(f, "the disk has {free} MB free. The job needs {needs} MB ({from}), and {stays} MB stay free beside it"),
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),
             NoBox::Cancelled => f.write_str("the job was cancelled while it waited for room on this machine"),
             NoBox::Lost(why) => why.fmt(f),

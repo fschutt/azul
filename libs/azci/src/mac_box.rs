@@ -10,7 +10,8 @@
 //! 3. the profile is tried: a program has to start in it, and must not read a file beside the folder. Without that nothing of the job starts;
 //! 4. the program runs, while its time, memory, processes, log and disk are watched;
 //! 5. everything that the job started is ended, also what left its process group. While one of them is left nothing is read;
-//! 6. what the job changed is copied back. No link is followed, and a file that has a name outside of the folder is not taken;
+//! 6. what the job changed is copied back ([`crate::mac_files`]). No link is followed, and a file that has a name outside of the folder is not taken.
+//!    A CI job has more steps: 4 to 6 come again for each, and what azci itself changed between two steps goes in before the next;
 //! 7. the folder is removed.
 //!
 //! When azci itself is ended in the middle, a guard does 5 and 7 ([`Guard`]).
@@ -20,10 +21,10 @@
 //! sandbox may write both, and one in a narrow sandbox none.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::{Cell, RefCell},
     ffi::OsString,
     fmt, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -31,7 +32,9 @@ use std::{
 use crate::{
     fsio,
     mac_ask::{self, Planted},
+    mac_files::{all_below, carried_in, copied_in, opened, taken_away, taken_out, Bits, List, Opens},
     mac_profile::{self, Net, Reach},
+    mac_room::Need,
     mac_shared::{self, Shared},
     mac_user::{self, JobUser, Tools},
     own_end::{BoxEnd, Left, Limit, Lost, NoAnswer, NoBox, NotStarted, Refused},
@@ -44,6 +47,8 @@ pub static FOLDER: &str = "mac-box";
 /// Below the folder of a job: its files, and its home with the temporary files.
 static FILES: &str = "files";
 static HOME: &str = "home";
+/// What azci puts there for the job to read.
+static SEEN: &str = "seen";
 /// Programs of azci that stand before those of the system.
 static PROGRAMS: &str = "programs";
 /// `mktemp` of macOS does not ask for TMPDIR but the system for the folder of the user, which a job does not have when it runs as the person.
@@ -76,8 +81,6 @@ const TRY_WAIT: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(500);
 /// How long the end of all programs may take.
 const END_WAIT: Duration = Duration::from_secs(30);
-/// The most names of files that are told one by one.
-const MOST_TOLD: usize = 20;
 
 /// Whose job it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +123,7 @@ impl fmt::Display for Gap {
     }
 }
 
-/// A job, as it is asked for.
+/// A job of one program.
 pub struct Wanted<'a> {
     pub store: &'a Path,
     /// The files of the job: they are copied in, and what changed comes back.
@@ -227,46 +230,364 @@ impl fmt::Display for NoProfile {
     }
 }
 
-/// Runs a job in its box.
-pub fn run(wanted: &Wanted, say: &mut dyn FnMut(&str)) -> Ran {
-    let mut ran = Ran { end: BoxEnd::Cancelled, gaps: Vec::new(), told: Vec::new() };
-    ran.end = held(wanted, &mut ran.gaps, &mut ran.told, say).unwrap_or_else(BoxEnd::from);
-    ran
+/// What a box is made of.
+pub struct Making<'a> {
+    pub store: &'a Path,
+    /// The files of the job: they are copied in, and what changed comes back.
+    pub files: &'a Path,
+    pub net: Net,
+    pub limits: Limits,
+    /// The room on the disk that it needs before it starts.
+    pub need: Need,
+    pub sender: Sender,
+    pub trying: Trying,
+    pub stop: &'a dyn Fn() -> bool,
 }
 
-fn held(wanted: &Wanted, gaps: &mut Vec<Gap>, told: &mut Vec<String>, say: &mut dyn FnMut(&str)) -> Result<BoxEnd, NotStarted> {
-    let me = may_start()?;
-    let (user, lacks) = user_for(wanted.sender, mac_user::look(me), me)?;
-    if let (User::Person { .. }, Some(variable)) = (&user, holds(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()))) {
-        // the kernel leaves the environment of an azci out that is signed with `restrict`
-        match Planted::start()?.environment() {
-            mac_ask::Seen::Planted => return Err(NoBox::AzciHolds { variable }.into()),
-            mac_ask::Seen::Closed => {}
+/// Whether the box is made to try it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trying {
+    Yes,
+    /// A job runs in it: none does while the last try says that something gets out.
+    No,
+}
+
+/// How long a program may run, and the limit that this is.
+pub type Time = (Duration, Limit);
+
+/// What watches a program that runs.
+pub struct Watching<'a> {
+    pub time: Time,
+    /// The file that its output goes to.
+    pub log: &'a Path,
+    pub stop: &'a dyn Fn() -> bool,
+    /// Gets the number of the program when it has started.
+    pub started: &'a mut dyn FnMut(u32),
+}
+
+/// A box that stands, for one program after the other. It goes when this is dropped, and a guard takes it away when azci is ended.
+///
+/// All programs of a step have ended before azci reads what it wrote, so a program that a step leaves running does not live until the next one.
+pub struct Stand {
+    user: User,
+    /// The folder of the jobs, and the one of this job in it.
+    base: PathBuf,
+    job: PathBuf,
+    outside: PathBuf,
+    limits: Limits,
+    reach: Reach,
+    variables: Vec<(&'static str, OsString)>,
+    /// The files outside as they were when azci last looked: what is other then goes in before the next step.
+    known: RefCell<List>,
+    shared: RefCell<Shared>,
+    guard: Option<Guard>,
+    /// What its files took on the disk when it began, and the most since, in MB.
+    begun: u64,
+    most: Cell<u64>,
+    lock: fs::File,
+    down: Down,
+    pub gaps: Vec<Gap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Down {
+    NotYet,
+    Is,
+}
+
+impl Stand {
+    /// Makes the box and tries it.
+    ///
+    /// # Errors
+    ///
+    /// A lock does not hold, the disk has no room, or an earlier job cannot be taken away. Nothing of the job has run then.
+    pub fn up(making: &Making, say: &mut dyn FnMut(&str)) -> Result<Stand, NotStarted> {
+        let me = may_start()?;
+        match making.trying {
+            Trying::Yes => {}
+            Trying::No => match crate::lock_told::faults(making.store).as_slice() {
+                [] => {}
+                faults => return Err(NoBox::LetThrough(faults.to_vec()).into()),
+            },
+        }
+        let (user, gaps) = user_for(making.sender, mac_user::look(me), me)?;
+        if let (User::Person { .. }, Some(variable)) = (&user, holds(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()))) {
+            // the kernel leaves the environment of an azci out that is signed with `restrict`
+            match Planted::start()?.environment() {
+                mac_ask::Seen::Planted => return Err(NoBox::AzciHolds { variable }.into()),
+                mac_ask::Seen::Closed => {}
+            }
+        }
+        for gap in &gaps {
+            say(&format!("this job has {gap}"));
+        }
+        let base = match &user {
+            User::Separate(user) => user.place.clone(),
+            User::Person { .. } => {
+                let base = making.store.join(FOLDER);
+                private::make_folder(&base).map_err(|e| fsio::io_error(&base, &e))?;
+                base
+            }
+        };
+        let base = base.canonicalize().map_err(|e| fsio::io_error(&base, &e))?;
+        let lock = alone(&base.join(LOCK), making.stop)?;
+        swept(&base, &user)?;
+        let limits = making.need.fits(&base, making.limits)?;
+        let job = base.join(name());
+        let tools = Tools::here();
+        let temporary = match &user {
+            User::Separate(account) => account.temporary.clone(),
+            User::Person { .. } => Vec::new(),
+        };
+        let reach = Reach { job: job.clone(), seen: job.join(SEEN), tools: tools.folder(), temporary, net: making.net };
+        let variables = variables(&job, &tools);
+        let shared = Shared::begin()?.into();
+        // from here on what is made goes with it, also when the rest fails
+        let mut stand = Stand { user, base, job, outside: making.files.to_path_buf(), limits, reach, variables, known: RefCell::default(), shared, guard: None, begun: 0, most: Cell::new(0), lock, down: Down::NotYet, gaps };
+        stand.furnish()?;
+        Ok(stand)
+    }
+
+    fn opens(&self) -> Opens {
+        match self.user {
+            User::Separate(_) => Opens::ForGroup,
+            User::Person { .. } => Opens::No,
         }
     }
-    for gap in &lacks {
-        say(&format!("this job has {gap}"));
-    }
-    *gaps = lacks;
-    let base = match &user {
-        User::Separate(user) => user.place.clone(),
-        User::Person { .. } => {
-            let base = wanted.store.join(FOLDER);
-            private::make_folder(&base).map_err(|e| fsio::io_error(&base, &e))?;
-            base
+
+    fn furnish(&mut self) -> Result<(), NotStarted> {
+        let opens = self.opens();
+        let (home, seen) = (self.job.join(HOME), self.seen());
+        for folder in [&self.job, &self.files(), &home, &self.temp(), &seen, &seen.join(PROGRAMS)] {
+            private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
+            opened(folder, opens, Bits::FOLDER)?;
         }
+        for (file, text, bits) in [(self.job.join(MARK), "", Bits::FILE), (self.base.join(PLANTED), "planted", Bits::FILE), (home.join(".gitconfig"), GIT, Bits::FILE), (seen.join(PROGRAMS).join("mktemp"), MKTEMP, Bits::PROGRAM)] {
+            private::write(&file, text).map_err(|e| fsio::io_error(&file, &e))?;
+            opened(&file, opens, bits)?;
+        }
+        self.guard = Some(Guard::start(&self.user, &self.job, &self.lock)?);
+        copied_in(&self.outside, &self.files(), opens)?;
+        self.objects()?;
+        self.known = all_below(&self.outside, u64::MAX)?.into();
+        let inside = |rest: Vec<OsString>| self.inside(rest);
+        tried(&inside, &self.job.join(MARK), &self.base.join(PLANTED)).map_err(NoBox::Profile)?;
+        match self.user {
+            User::Separate(_) => closed_to_job(&inside, &seen.join(PROGRAMS).join("ask"), opens)?,
+            // it is open, and the person has said yes to that
+            User::Person { .. } => {}
+        }
+        self.begun = self.takes()?;
+        self.most.set(self.begun);
+        Ok(())
+    }
+
+    /// A place takes the objects of the clone, which the job cannot read: it gets a copy of them beside its files.
+    fn objects(&self) -> Result<(), String> {
+        let list = self.files().join(".git/objects/info/alternates");
+        let named = crate::own_box::objects_of(&self.files().join(".git"));
+        if named.is_empty() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for (number, objects) in named.iter().enumerate() {
+            let own = self.job.join(format!("objects-{number}"));
+            private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
+            opened(&own, self.opens(), Bits::FOLDER)?;
+            copied_in(objects, &own, self.opens())?;
+            text.push_str(&format!("{}\n", own.display()));
+        }
+        fs::write(&list, text).map_err(|e| fsio::io_error(&list, &e))
+    }
+
+    /// Where the files of the job lie in the box.
+    pub fn files(&self) -> PathBuf {
+        self.job.join(FILES)
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.job.join(HOME)
+    }
+
+    /// For temporary files, from step to step.
+    pub fn temp(&self) -> PathBuf {
+        self.home().join("temp")
+    }
+
+    /// The folder where azci puts what the job reads and does not write.
+    pub fn seen(&self) -> PathBuf {
+        self.job.join(SEEN)
+    }
+
+    /// Puts a program of azci before those of the system, under all of these names.
+    pub fn puts(&self, from: &Path, names: &[&str]) -> Result<(), String> {
+        for name in names {
+            let to = self.seen().join(PROGRAMS).join(name);
+            fs::copy(from, &to).map_err(|e| fsio::io_error(&to, &e))?;
+            opened(&to, self.opens(), Bits::PROGRAM)?;
+        }
+        Ok(())
+    }
+
+    /// The words that start a program in the box, with the variables that azci makes and no other.
+    fn inside(&self, rest: Vec<OsString>) -> Vec<OsString> {
+        let mut words = self.user.words();
+        words.extend(["/usr/bin/env".into(), "-i".into()]);
+        words.extend(self.variables.iter().map(|(name, value)| {
+            let mut word = OsString::from(format!("{name}="));
+            word.push(value);
+            word
+        }));
+        words.extend(mac_profile::words(&self.reach));
+        words.extend(rest);
+        words
+    }
+
+    /// The command that runs `words` in the folder of the files. More variables go in by a file: the words of a program are open to all users of this Mac.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written, or a variable has a name that no shell takes.
+    pub fn command(&self, words: &[&str], more: &[(String, String)]) -> Result<Command, String> {
+        let start = self.seen().join("start");
+        private::write(&start, start_text(more)?).map_err(|e| fsio::io_error(&start, &e))?;
+        // what azci put there since the last step is for its own user alone until now
+        for entry in fs::read_dir(self.seen()).map_err(|e| fsio::io_error(&self.seen(), &e))?.flatten().filter(|entry| entry.path().is_file()) {
+            opened(&entry.path(), self.opens(), Bits::FILE)?;
+        }
+        let words = self.inside(["/bin/sh".into(), start.into()].into_iter().chain(words.iter().map(Into::into)).collect());
+        let mut command = mac_profile::command(&words).ok_or("no program")?;
+        command.current_dir(self.files()).stdin(Stdio::null());
+        Ok(command)
+    }
+
+    /// Runs a program to its end, with everything that it starts, and brings back what it wrote.
+    pub fn run(&self, command: Command, watching: &mut Watching, told: &mut Vec<String>) -> BoxEnd {
+        self.ran(command, watching, told).unwrap_or_else(BoxEnd::from)
+    }
+
+    fn ran(&self, mut command: Command, watching: &mut Watching, told: &mut Vec<String>) -> Result<BoxEnd, NotStarted> {
+        carried_in(&self.outside, &self.files(), &self.known.borrow(), self.opens())?;
+        let before = all_below(&self.files(), u64::MAX)?;
+        let has = match &self.user {
+            User::Separate(_) => 0,
+            // the kernel counts all processes of the user
+            User::Person { uid } => processes().map_err(|why| format!("the processes of this Mac are not known: {why}"))?.iter().filter(|one| one.uid == *uid).count() as u64,
+        };
+        limited(&mut command, self.limits, has);
+        let child = command.spawn().map_err(|e| NotStarted::NoProgram { program: command.get_program().to_string_lossy().into_owned(), why: e.to_string() })?;
+        (watching.started)(child.id());
+        self.shared.borrow_mut().saw(child.id());
+        let mut end = self.watched(child, watching);
+        if now_of_job(&self.user, &self.job).is_ok_and(|there| !there.is_empty()) {
+            told.push("programs that the step left running were ended with it".to_string());
+        }
+        match end_all(&self.user, &self.job) {
+            Left::Nothing => {}
+            // what one of them writes meanwhile could be anything, so nothing is taken
+            Left::Programs => return Ok(BoxEnd::NoAnswer(NoAnswer::Box(Lost::GoesOn))),
+        }
+        // a list that cannot be read leaves them there, and the person is told
+        match processes().and_then(|lives| self.shared.borrow().removed(&self.user, &lives)) {
+            Ok(left) => told.extend(left),
+            Err(why) => told.push(format!("shared memory that the job made can still be here: {why}")),
+        }
+        match self.user {
+            User::Separate(_) => {
+                // nobody but azci and this user gets through the folder above. Files of azci are there too, which the user may not change: a file that cannot be
+                // read is told below
+                let words: Vec<OsString> = self.user.words().into_iter().chain(["/bin/chmod", "-R", "-P", "ugo+rwX"].map(Into::into)).chain([self.files().into()]).collect();
+                quiet(&words)?;
+            }
+            User::Person { .. } => {}
+        }
+        let back = taken_out(&self.files(), &self.outside, &before, self.limits).and_then(|left| taken_away(&self.files(), &self.outside, &before).map(|()| left));
+        match back {
+            Ok(left) => told.extend(left),
+            Err(why) => {
+                told.push(format!("what the job wrote did not come back: {why}"));
+                if end == BoxEnd::Passed {
+                    end = BoxEnd::NotStarted(NotStarted::NotReady(format!("the step passed, and its files are not here: {why}")));
+                }
+            }
+        }
+        *self.known.borrow_mut() = all_below(&self.outside, u64::MAX)?;
+        self.most.set(self.most.get().max(self.takes()?));
+        Ok(end)
+    }
+
+    fn takes(&self) -> Result<u64, String> {
+        counted(&du(&self.user, &self.job)).map(|(megabytes, _)| megabytes)
+    }
+
+    /// The megabytes by which the job has grown.
+    pub fn grew(&self) -> u64 {
+        self.most.get().saturating_sub(self.begun)
+    }
+
+    /// Ends and removes everything of the job. `Err`: what stays, and no other job starts before it is gone.
+    fn cleared(&mut self) -> Result<(), String> {
+        let done = cleared(&self.job, &self.user).and_then(|()| emptied(&self.user));
+        self.down = Down::Is;
+        self.guard = None;
+        done.map_err(|why| format!("what the job left is still here, and no other job starts before it is gone: {why}"))
+    }
+
+    /// Takes the box down, and says what stays.
+    pub fn down(mut self) -> Vec<String> {
+        self.cleared().err().into_iter().collect()
+    }
+}
+
+impl Drop for Stand {
+    fn drop(&mut self) {
+        match self.down {
+            Down::Is => {}
+            Down::NotYet => {
+                if let Err(why) = self.cleared() {
+                    eprintln!("AzCI: {why}");
+                }
+            }
+        }
+    }
+}
+
+/// The small script that starts a program with more variables than those of the box.
+fn start_text(more: &[(String, String)]) -> Result<String, String> {
+    let mut text = String::new();
+    for (name, value) in more {
+        let mut letters = name.chars();
+        let good = letters.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && letters.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !good {
+            return Err(format!("a step on a Mac cannot have a variable of the name {name:?}"));
+        }
+        text.push_str(&format!("export {name}={}\n", crate::shell::quote(value)));
+    }
+    Ok(text + "exec \"$@\"\n")
+}
+
+/// Runs a job of one program in its box: for the try of it.
+pub fn run(wanted: &Wanted, say: &mut dyn FnMut(&str)) -> Ran {
+    let mut told = Vec::new();
+    let making = Making { store: wanted.store, files: wanted.files, net: wanted.net, limits: wanted.limits, need: Need::of_a_try(wanted.limits), sender: wanted.sender, trying: Trying::Yes, stop: wanted.stop };
+    let stand = match Stand::up(&making, say) {
+        Ok(stand) => stand,
+        Err(why) => return Ran { end: why.into(), gaps: Vec::new(), told },
     };
-    let base = base.canonicalize().map_err(|e| fsio::io_error(&base, &e))?;
-    let lock = alone(&base.join(LOCK), wanted.stop)?;
-    swept(&base, &user)?;
-    own_limits::disk_has_room(&base, wanted.limits, &base)?;
-    let job = base.join(name());
-    let ran = in_folder(wanted, &user, &base, &job, &lock, told);
-    // whatever happened, nothing of the job stays: what does is told, and the next job does not start before it is gone
-    if let Err(why) = cleared(&job, &user).and_then(|()| emptied(&user)) {
-        told.push(format!("what the job left is still here, and no other job starts before it is gone: {why}"));
-    }
-    ran
+    let gaps = stand.gaps.clone();
+    let end = (|| -> Result<BoxEnd, NotStarted> {
+        let output = private::create(wanted.log).map_err(|e| fsio::io_error(wanted.log, &e))?;
+        let errors = output.try_clone().map_err(|e| fsio::io_error(wanted.log, &e))?;
+        let program = stand.files().join(wanted.program).display().to_string();
+        let words: Vec<&str> = std::iter::once(program.as_str()).chain(wanted.args.iter().copied()).collect();
+        let mut command = stand.command(&words, &[])?;
+        command.stdout(output).stderr(errors);
+        let minutes = wanted.limits.minutes;
+        let mut watching = Watching { time: (Duration::from_secs(minutes * 60), Limit::JobTime { minutes }), log: wanted.log, stop: wanted.stop, started: &mut |_| {} };
+        Ok(stand.run(command, &mut watching, &mut told))
+    })();
+    told.extend(stand.down());
+    Ran { end: end.unwrap_or_else(BoxEnd::from), gaps, told }
 }
 
 /// One job at a time: "all programs of the user" are those of one job.
@@ -384,93 +705,6 @@ pub fn quiet(words: &[OsString]) -> Result<bool, String> {
     command.status().map(|status| status.success()).map_err(|e| format!("{}: {e}", words[0].to_string_lossy()))
 }
 
-fn in_folder(wanted: &Wanted, user: &User, base: &Path, job: &Path, lock: &fs::File, told: &mut Vec<String>) -> Result<BoxEnd, NotStarted> {
-    let made = |path: &Path| private::make_folder(path).map_err(|e| fsio::io_error(path, &e));
-    let (files, home, programs) = (job.join(FILES), job.join(HOME), job.join(PROGRAMS));
-    let opens = match user {
-        User::Separate(_) => Opens::ForGroup,
-        User::Person { .. } => Opens::No,
-    };
-    for folder in [job, &files, &home, &programs] {
-        made(folder)?;
-        opened(folder, opens, Bits::FOLDER)?;
-    }
-    for (file, text, bits) in [(job.join(MARK), "", Bits::FILE), (base.join(PLANTED), "planted", Bits::FILE), (home.join(".gitconfig"), GIT, Bits::FILE), (programs.join("mktemp"), MKTEMP, Bits::PROGRAM)] {
-        private::write(&file, text).map_err(|e| fsio::io_error(&file, &e))?;
-        opened(&file, opens, bits)?;
-    }
-    let before = copied_in(wanted.files, &files, opens)?;
-    let program = files.join(wanted.program);
-    let tools = Tools::here();
-    let temporary = match user {
-        User::Separate(account) => account.temporary.clone(),
-        User::Person { .. } => Vec::new(),
-    };
-    let reach = Reach { job: job.to_path_buf(), tools: tools.folder(), temporary, net: wanted.net };
-    let variables = variables(&programs, &home, &tools);
-    let inside = |rest: Vec<OsString>| -> Vec<OsString> {
-        let mut words = user.words();
-        words.extend(["/usr/bin/env".into(), "-i".into()]);
-        words.extend(variables.iter().map(|(name, value)| {
-            let mut word = OsString::from(format!("{name}="));
-            word.push(value);
-            word
-        }));
-        words.extend(mac_profile::words(&reach));
-        words.extend(rest);
-        words
-    };
-    tried(&inside, &job.join(MARK), &base.join(PLANTED)).map_err(NoBox::Profile)?;
-    match user {
-        User::Separate(_) => closed_to_job(&inside, &programs.join("ask"), opens)?,
-        // it is open, and the person has said yes to that
-        User::Person { .. } => {}
-    }
-    let words = inside(std::iter::once(program.into_os_string()).chain(wanted.args.iter().map(Into::into)).collect());
-    let output = private::create(wanted.log).map_err(|e| fsio::io_error(wanted.log, &e))?;
-    let errors = output.try_clone().map_err(|e| fsio::io_error(wanted.log, &e))?;
-    let mut command = mac_profile::command(&words).ok_or_else(|| "no program".to_string())?;
-    command.current_dir(&files).stdin(Stdio::null()).stdout(output).stderr(errors);
-    let has = match user {
-        User::Separate(_) => 0,
-        // the kernel counts all processes of the user
-        User::Person { uid } => processes().map_err(|why| format!("the processes of this Mac are not known: {why}"))?.iter().filter(|one| one.uid == *uid).count() as u64,
-    };
-    limited(&mut command, wanted.limits, has);
-    let mut shared = Shared::begin()?;
-    // first the guard: there is no moment in which the job runs and nobody would end it
-    let guard = Guard::start(user, job, lock)?;
-    let child = command.spawn().map_err(|e| NotStarted::NoProgram { program: wanted.program.display().to_string(), why: e.to_string() })?;
-    shared.saw(child.id());
-    let mut end = watched(child, wanted, user, base, job, &mut shared);
-    match end_all(user, job) {
-        Left::Nothing => {}
-        // what one of them writes meanwhile could be anything, so nothing is taken
-        Left::Programs => return Ok(BoxEnd::NoAnswer(NoAnswer::Box(Lost::GoesOn))),
-    }
-    drop(guard);
-    // a list that cannot be read leaves them there, and the person is told
-    match processes().and_then(|lives| shared.removed(user, &lives)) {
-        Ok(left) => told.extend(left),
-        Err(why) => told.push(format!("shared memory that the job made can still be here: {why}")),
-    }
-    if let User::Separate(_) = user {
-        let words: Vec<OsString> = user.words().into_iter().chain(["/bin/chmod", "-R", "-P", "u+rwX,go+rX"].map(Into::into)).chain([files.clone().into()]).collect();
-        // files of azci are there too, which it may not change: a file that cannot be read is told below
-        quiet(&words)?;
-    }
-    match taken_out(&files, wanted.files, &before, wanted.limits) {
-        Ok(left) => told.extend(left),
-        Err(why) => {
-            told.push(format!("what the job wrote did not come back: {why}"));
-            if end == BoxEnd::Passed {
-                end = BoxEnd::NotStarted(NotStarted::NotReady(format!("the step passed, and its files are not here: {why}")));
-            }
-        }
-    }
-    Ok(end)
-}
-
 /// A process of azci beside the job: when azci is ended in the middle of it, by whatever signal, this one ends the job and removes its folder. It hears of
 /// it because the system closes the pipe between the two.
 struct Guard(Child);
@@ -536,15 +770,36 @@ fn away_from_terminal(command: &mut Command) {
 #[cfg(not(unix))]
 fn away_from_terminal(_: &mut Command) {}
 
-/// The environment of the job. Nothing of the one of this user goes along.
-fn variables(programs: &Path, home: &Path, tools: &Tools) -> Vec<(&'static str, OsString)> {
-    let mut path = OsString::from(programs);
-    for folder in tools.programs().into_iter().chain(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from)) {
+/// The variables that azci makes for each program of a job. Nothing of its own environment goes along.
+fn variables(job: &Path, tools: &Tools) -> Vec<(&'static str, OsString)> {
+    let home = job.join(HOME);
+    let mut path = OsString::from(job.join(SEEN).join(PROGRAMS));
+    for folder in [home.join(".cargo/bin"), home.join(".local/bin")].into_iter().chain(tools.programs()).chain(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from)) {
         path.push(":");
         path.push(folder);
     }
-    let own = [("PATH", path), ("HOME", home.into()), ("TMPDIR", home.into()), ("LANG", "en_US.UTF-8".into()), ("GIT_CONFIG_NOSYSTEM", "1".into())];
+    let own = [
+        ("PATH", path),
+        ("HOME", home.clone().into()),
+        ("TMPDIR", home.join("temp").into()),
+        ("LANG", "en_US.UTF-8".into()),
+        ("SHELL", "/bin/bash".into()),
+        ("CARGO_HOME", home.join(".cargo").into()),
+        ("RUSTUP_HOME", home.join(".rustup").into()),
+        // its other way asks a service of the system for the certificates, which is closed to a job
+        ("RUSTUP_USE_CURL", "1".into()),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        // the files belong to azci, and git would refuse them for that
+        ("GIT_CONFIG_COUNT", "1".into()),
+        ("GIT_CONFIG_KEY_0", "safe.directory".into()),
+        ("GIT_CONFIG_VALUE_0", "*".into()),
+    ];
     own.into_iter().chain(tools.variables().map(|(name, value)| (name, value.into()))).collect()
+}
+
+/// Whether azci itself makes the variable for each program of a job on a Mac.
+pub fn is_made_here(name: &str) -> bool {
+    ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "SHELL", "USER", "LOGNAME", "PWD", "CARGO_HOME", "RUSTUP_HOME", "SDKROOT", "DEVELOPER_DIR"].contains(&name)
 }
 
 /// Tries the profile: a program starts behind it and reads a file of the job, and it does not read the one beside the folder.
@@ -602,63 +857,65 @@ fn judged(code: Option<i32>) -> Result<(), NoProfile> {
     }
 }
 
-/// Waits for the program and looks at its limits.
-fn watched(mut child: Child, wanted: &Wanted, user: &User, base: &Path, job: &Path, shared: &mut Shared) -> BoxEnd {
-    let limits = wanted.limits;
-    let until = Instant::now() + Duration::from_secs(limits.minutes * 60);
-    // it looks at the free room and at the log; the files of the job are counted here, by the user who may read them
-    let writes = Writes { boxes: base.to_path_buf(), ..Writes::default() };
-    let mut watch = Watch::new(limits, writes, wanted.log.to_path_buf());
-    let mut looked = Instant::now();
-    let mut count = Count::new();
-    let over = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return match (status.code(), system::signal_of(&status)) {
-                    (Some(code), _) => code_of(code),
-                    (None, Some(signal)) => BoxEnd::Signal(signal),
-                    (None, None) => BoxEnd::NoAnswer(NoAnswer::NotKnown),
+impl Stand {
+    /// Waits for the program and looks at its limits.
+    fn watched(&self, mut child: Child, watching: &Watching) -> BoxEnd {
+        let (limits, user, base, job, mut shared) = (self.limits, &self.user, &self.base, &self.job, self.shared.borrow_mut());
+        let until = Instant::now() + watching.time.0;
+        // it looks at the free room and at the log; the files of the job are counted here, by the user who may read them
+        let writes = Writes { boxes: base.clone(), ..Writes::default() };
+        let mut watch = Watch::new(limits, writes, watching.log.to_path_buf());
+        let mut looked = Instant::now();
+        let mut count = Count::new();
+        let over = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return match (status.code(), system::signal_of(&status)) {
+                        (Some(code), _) => code_of(code),
+                        (None, Some(signal)) => BoxEnd::Signal(signal),
+                        (None, None) => BoxEnd::NoAnswer(NoAnswer::NotKnown),
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => break BoxEnd::NoAnswer(NoAnswer::NotKnown),
+            }
+            if (watching.stop)() {
+                break BoxEnd::Cancelled;
+            }
+            if Instant::now() > until {
+                break BoxEnd::Limit(watching.time.1.clone());
+            }
+            if let Some(limit) = watch.over() {
+                break BoxEnd::Limit(limit);
+            }
+            if let Some(limit) = count.over(user, job, limits) {
+                break BoxEnd::Limit(limit);
+            }
+            if looked.elapsed() >= LOOK {
+                looked = Instant::now();
+                match now_of_job(user, job) {
+                    Ok(there) if megabytes(&there) > limits.memory => break BoxEnd::Limit(Limit::Memory { megabytes: limits.memory }),
+                    Ok(there) => there.iter().for_each(|one| shared.saw(one.pid)),
+                    Err(why) => break BoxEnd::Limit(Limit::NotCounted(why)),
+                }
+                match shared.has(user) {
+                    Ok(has) if has > mac_shared::MOST => break BoxEnd::Limit(Limit::SharedObjects { most: mac_shared::MOST as u64 }),
+                    Ok(_) => {}
+                    Err(why) => break BoxEnd::Limit(Limit::NotCounted(why)),
                 }
             }
-            Ok(None) => {}
-            Err(_) => break BoxEnd::NoAnswer(NoAnswer::NotKnown),
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        match end_all(user, job) {
+            Left::Nothing => {}
+            Left::Programs => return BoxEnd::NoAnswer(NoAnswer::Box(Lost::GoesOn)),
         }
-        if (wanted.stop)() {
-            break BoxEnd::Cancelled;
+        let until = Instant::now() + Duration::from_secs(10);
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if Instant::now() > until {
-            break BoxEnd::Limit(Limit::JobTime { minutes: limits.minutes });
-        }
-        if let Some(limit) = watch.over() {
-            break BoxEnd::Limit(limit);
-        }
-        if let Some(limit) = count.over(user, job, limits) {
-            break BoxEnd::Limit(limit);
-        }
-        if looked.elapsed() >= LOOK {
-            looked = Instant::now();
-            match now_of_job(user, job) {
-                Ok(there) if megabytes(&there) > limits.memory => break BoxEnd::Limit(Limit::Memory { megabytes: limits.memory }),
-                Ok(there) => there.iter().for_each(|one| shared.saw(one.pid)),
-                Err(why) => break BoxEnd::Limit(Limit::NotCounted(why)),
-            }
-            match shared.has(user) {
-                Ok(has) if has > mac_shared::MOST => break BoxEnd::Limit(Limit::SharedObjects { most: mac_shared::MOST as u64 }),
-                Ok(_) => {}
-                Err(why) => break BoxEnd::Limit(Limit::NotCounted(why)),
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    match end_all(user, job) {
-        Left::Nothing => {}
-        Left::Programs => return BoxEnd::NoAnswer(NoAnswer::Box(Lost::GoesOn)),
+        over
     }
-    let until = Instant::now() + Duration::from_secs(10);
-    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    over
 }
 
 /// Counts the files of the job again and again, beside everything else.
@@ -678,7 +935,7 @@ impl Count {
 
     fn over(&mut self, user: &User, job: &Path, limits: Limits) -> Option<Limit> {
         if self.runs.is_none() && Instant::now() >= self.next {
-            let words: Vec<OsString> = user.words().into_iter().chain(["/usr/bin/du", "-a", "-k", "-x", "-P"].map(Into::into)).chain([job.into()]).collect();
+            let words = du(user, job);
             self.began = Instant::now();
             match std::thread::Builder::new().name("azci-count".to_string()).spawn(move || counted(&words)) {
                 Ok(runs) => self.runs = Some(runs),
@@ -695,6 +952,11 @@ impl Count {
             Err(why) => Some(Limit::NotCounted(why)),
         }
     }
+}
+
+/// The words that count the files of a job, as the user who may read them.
+fn du(user: &User, job: &Path) -> Vec<OsString> {
+    user.words().into_iter().chain(["/usr/bin/du", "-a", "-k", "-x", "-P"].map(Into::into)).chain([job.into()]).collect()
 }
 
 /// Runs `du -a`: the megabytes, and the number of the files.
@@ -991,257 +1253,6 @@ fn limited(command: &mut Command, limits: Limits, has: u64) {
 
 #[cfg(not(unix))]
 fn limited(_: &mut Command, _: Limits, _: u64) {}
-
-// ---------------------------------------------------------------------------------------------------------------
-// the files
-
-/// Sets the bits of a file and looks at them again: macOS can say "done" and leave a bit away.
-#[cfg(unix)]
-pub fn set_bits(path: &Path, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, PermissionsExt::from_mode(mode)).map_err(|e| fsio::io_error(path, &e))?;
-    let has = fs::metadata(path).map_err(|e| fsio::io_error(path, &e))?.permissions().mode() & 0o7777;
-    if has == mode { Ok(()) } else { Err(format!("{}: its rights are {has:o} and not {mode:o}", path.display())) }
-}
-
-/// Whether the group of the job user gets the files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opens {
-    ForGroup,
-    No,
-}
-
-/// What a file or a folder gets when it is opened for the group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Bits {
-    person: u32,
-    group: u32,
-}
-
-impl Bits {
-    const FOLDER: Bits = Bits { person: 0o700, group: 0o070 };
-    const FILE: Bits = Bits { person: 0o600, group: 0o060 };
-    const PROGRAM: Bits = Bits { person: 0o700, group: 0o070 };
-}
-
-fn opened(path: &Path, opens: Opens, bits: Bits) -> Result<(), String> {
-    let mode = match opens {
-        Opens::ForGroup => bits.person | bits.group,
-        Opens::No => bits.person,
-    };
-    #[cfg(unix)]
-    set_bits(path, mode)?;
-    #[cfg(not(unix))]
-    let _ = (path, mode);
-    Ok(())
-}
-
-/// What a file was right after it was copied in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Seen {
-    Folder,
-    Link(PathBuf),
-    /// The inode and the time that no program can set are in it: a file that the job wrote anew is another one, whatever it says of itself.
-    File { size: u64, inode: u64, touched: (i64, i64) },
-    Other,
-}
-
-#[cfg(unix)]
-fn seen(path: &Path, meta: &fs::Metadata) -> Result<Seen, String> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(if meta.is_dir() {
-        Seen::Folder
-    } else if meta.is_file() {
-        Seen::File { size: meta.len(), inode: meta.ino(), touched: (meta.ctime(), meta.ctime_nsec()) }
-    } else if meta.file_type().is_symlink() {
-        Seen::Link(fs::read_link(path).map_err(|e| fsio::io_error(path, &e))?)
-    } else {
-        Seen::Other
-    })
-}
-
-#[cfg(not(unix))]
-fn seen(_: &Path, _: &fs::Metadata) -> Result<Seen, String> {
-    Err("this system has no such box".to_string())
-}
-
-type List = BTreeMap<PathBuf, Seen>;
-
-/// Everything below a folder, by its path there, a folder before what is in it.
-fn all_below(top: &Path, most: u64) -> Result<List, String> {
-    let mut list = List::new();
-    let mut todo = vec![PathBuf::new()];
-    while let Some(below) = todo.pop() {
-        let at = top.join(&below);
-        for entry in fs::read_dir(&at).map_err(|e| fsio::io_error(&at, &e))? {
-            let entry = entry.map_err(|e| fsio::io_error(&at, &e))?;
-            let (path, rel) = (entry.path(), below.join(entry.file_name()));
-            let meta = fs::symlink_metadata(&path).map_err(|e| fsio::io_error(&path, &e))?;
-            let what = seen(&path, &meta)?;
-            if what == Seen::Folder {
-                todo.push(rel.clone());
-            }
-            list.insert(rel, what);
-            if list.len() as u64 > most {
-                return Err(format!("more than {most} files"));
-            }
-        }
-    }
-    Ok(list)
-}
-
-#[cfg(unix)]
-fn link_to(target: &Path, at: &Path) -> Result<(), String> {
-    std::os::unix::fs::symlink(target, at).map_err(|e| fsio::io_error(at, &e))
-}
-
-#[cfg(not(unix))]
-fn link_to(_: &Path, at: &Path) -> Result<(), String> {
-    Err(format!("{}: no links here", at.display()))
-}
-
-/// Copies the files of the job into its folder. On APFS a copy takes no room until one of the two changes. What the job then finds there.
-fn copied_in(from: &Path, to: &Path, opens: Opens) -> Result<List, String> {
-    for (rel, what) in all_below(from, u64::MAX)? {
-        let (old, new) = (from.join(&rel), to.join(&rel));
-        match what {
-            Seen::Folder => {
-                fs::create_dir(&new).map_err(|e| fsio::io_error(&new, &e))?;
-                opened(&new, opens, Bits::FOLDER)?;
-            }
-            Seen::Link(target) => link_to(&target, &new)?,
-            Seen::File { .. } => {
-                fs::copy(&old, &new).map_err(|e| fsio::io_error(&old, &e))?;
-                #[cfg(unix)]
-                let runs = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&new).map_err(|e| fsio::io_error(&new, &e))?.permissions()) & 0o100 != 0;
-                #[cfg(not(unix))]
-                let runs = false;
-                opened(&new, opens, if runs { Bits::PROGRAM } else { Bits::FILE })?;
-            }
-            // a pipe or a socket belongs to the program that made it
-            Seen::Other => {}
-        }
-    }
-    all_below(to, u64::MAX)
-}
-
-/// Whether a link at `rel` stays in the folder, by its words alone.
-fn stays_inside(rel: &Path, target: &Path) -> bool {
-    let mut deep = rel.components().count().saturating_sub(1);
-    target.components().all(|part| match part {
-        Component::Normal(_) => {
-            deep += 1;
-            true
-        }
-        Component::CurDir => true,
-        Component::ParentDir if deep > 0 => {
-            deep -= 1;
-            true
-        }
-        Component::ParentDir | Component::RootDir | Component::Prefix(_) => false,
-    })
-}
-
-/// Copies what the job changed back to `to`. All programs of the job have ended, so nothing changes any more while it is read. Gives what did not come.
-fn taken_out(from: &Path, to: &Path, before: &List, limits: Limits) -> Result<Vec<String>, String> {
-    let now = all_below(from, limits.files)?;
-    let names = names_of(from, &now)?;
-    let mut left = Vec::new();
-    let mut room = limits.disk << 20;
-    let changed: BTreeSet<&PathBuf> = now.iter().filter(|(rel, what)| before.get(*rel) != Some(what)).map(|(rel, _)| rel).collect();
-    for rel in changed {
-        let (new, at) = (from.join(rel), to.join(rel));
-        if let Some(link) = link_on_the_way(to, rel) {
-            left.push(format!("{}: {} is a link", rel.display(), link.display()));
-            continue;
-        }
-        let there = fs::symlink_metadata(&at).ok();
-        let folder_there = there.as_ref().is_some_and(fs::Metadata::is_dir);
-        match &now[rel] {
-            Seen::Folder if folder_there => {}
-            Seen::Folder => {
-                gone(&at, there.is_some())?;
-                fs::create_dir(&at).map_err(|e| fsio::io_error(&at, &e))?;
-            }
-            Seen::Link(_) | Seen::File { .. } if folder_there => left.push(format!("{}: a folder of this name is here", rel.display())),
-            Seen::Link(target) if stays_inside(rel, target) => {
-                gone(&at, there.is_some())?;
-                link_to(target, &at)?;
-            }
-            Seen::Link(_) => left.push(format!("{}: a link that leads out of the folder", rel.display())),
-            Seen::File { inode, .. } if names.get(inode).is_some_and(|names| *names == Names::AlsoOutside) => {
-                left.push(format!("{}: the file has another name outside of the folder", rel.display()));
-            }
-            Seen::File { size, .. } => {
-                room = room.checked_sub(*size).ok_or("the files are more than the job may have")?;
-                gone(&at, there.is_some())?;
-                if let Err(e) = fs::copy(&new, &at) {
-                    left.push(format!("{}: {e}", rel.display()));
-                    continue;
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = fs::symlink_metadata(&new).map_err(|e| fsio::io_error(&new, &e))?.permissions().mode() & 0o755 | 0o600;
-                    fs::set_permissions(&at, fs::Permissions::from_mode(mode)).map_err(|e| fsio::io_error(&at, &e))?;
-                }
-            }
-            Seen::Other => left.push(format!("{}: no file, no folder and no link", rel.display())),
-        }
-    }
-    let more = left.len().saturating_sub(MOST_TOLD);
-    left.truncate(MOST_TOLD);
-    let mut told: Vec<String> = left.into_iter().map(|line| format!("not taken from the job: {line}")).collect();
-    if more > 0 {
-        told.push(format!("not taken from the job: {more} more"));
-    }
-    Ok(told)
-}
-
-fn gone(at: &Path, there: bool) -> Result<(), String> {
-    if there { fs::remove_file(at).map_err(|e| fsio::io_error(at, &e)) } else { Ok(()) }
-}
-
-/// The first folder on the way to `rel` that is a link.
-fn link_on_the_way(top: &Path, rel: &Path) -> Option<PathBuf> {
-    let mut at = PathBuf::new();
-    for part in rel.parent()?.components() {
-        at.push(part);
-        if fs::symlink_metadata(top.join(&at)).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// Where the names of a file lie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Names {
-    AllInside,
-    /// The job has given a file of somebody else a name in its folder, or its own file one outside.
-    AlsoOutside,
-}
-
-/// Of each file, whether all of its names are in the folder.
-#[cfg(unix)]
-fn names_of(top: &Path, list: &List) -> Result<BTreeMap<u64, Names>, String> {
-    use std::os::unix::fs::MetadataExt;
-    let mut inside: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
-    for (rel, what) in list {
-        if let Seen::File { inode, .. } = what {
-            let path = top.join(rel);
-            let all = fs::symlink_metadata(&path).map_err(|e| fsio::io_error(&path, &e))?.nlink();
-            let entry = inside.entry(*inode).or_insert((0, all));
-            entry.0 += 1;
-        }
-    }
-    Ok(inside.into_iter().map(|(inode, (found, all))| (inode, if found >= all { Names::AllInside } else { Names::AlsoOutside })).collect())
-}
-
-#[cfg(not(unix))]
-fn names_of(_: &Path, _: &List) -> Result<BTreeMap<u64, Names>, String> {
-    Ok(BTreeMap::new())
-}
 
 #[cfg(test)]
 #[path = "mac_box_test.rs"]

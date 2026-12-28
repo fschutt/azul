@@ -21,14 +21,20 @@ use std::{
 
 use crate::{
     job::Store,
-    mac_box::{self, Sender, Wanted, Yes},
+    door_guest::Keeper,
+    mac_box::{self, Making, Sender, Stand, Trying, Watching, Yes},
+    mac_files, mac_job,
     mac_profile::Net,
+    mac_room,
     native_linux, native_policy, native_setup,
-    own_end::BoxEnd,
+    own_end::{BoxEnd, Limit},
+    own_lane,
     own_limits::Limits,
     split::Outcome,
 };
 
+/// How long the door of a step stands at the most.
+const STEP_LIMIT: Duration = Duration::from_secs(6 * 3600);
 /// The one runner type there is.
 const MACOS: &str = "macos";
 /// The flag by which the person lets the jobs of one repository run without a user of their own. It names what they can do then.
@@ -203,8 +209,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             list.macos = Some(allowed);
             native_linux::write(&store.root, &list)?;
             crate::say(
-                "this machine now runs @macos steps of your repositories. Such a step is a program that a job \
-                 built. It runs in a sandbox, with a folder of its own and without a network.",
+                "this machine now runs @macos steps and Mac jobs of your repositories. Each \
+                 of them runs in a sandbox, with a folder of its own, and reaches the hosts that azci.json names.",
             );
             lines_of_lane(&list).iter().for_each(|line| crate::say(line));
         }
@@ -288,7 +294,7 @@ pub fn run(
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = fs::metadata(&program).map_err(|e| crate::fsio::io_error(&program, &e))?.permissions().mode() & 0o7777;
-        mac_box::set_bits(&program, mode | 0o100)?;
+        mac_files::set_bits(&program, mode | 0o100)?;
     }
     if !has_room(allowed) {
         waiting();
@@ -300,24 +306,66 @@ pub fn run(
     let below = program.strip_prefix(&folder).map_err(|_| format!("{name:?} is not in the job's folder"))?;
     let args: Vec<&str> = words.collect();
     let began = Instant::now();
-    let wanted = Wanted {
+    let done = |end: &BoxEnd| Outcome { job: None, passed: *end == BoxEnd::Passed, millis: began.elapsed().as_millis() as u64, ending: ending(end) };
+    // the same door as that of a job on Linux, with the hosts that azci.json names and the person has approved. A checkout without that has no network
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let opened = match own_lane::admitted(&store.root, &here) {
+        Ok(let_in) => {
+            let rules = crate::azci_approve::load_of(&store.root, &let_in.top, &let_in.common, None, &crate::azci_approve::recorded)?.rules;
+            Some((Keeper::for_words(store, &let_in, ("a step on a Mac", command), STEP_LIMIT.as_secs(), &crate::azci_approve::recorded)?, own_lane::in_its_box(&let_in.repo, &rules)?))
+        }
+        Err(why) => {
+            say(&format!("this step has no network: {why}"));
+            None
+        }
+    };
+    let (keeper, line) = opened.map_or((None, Limits::small()), |(keeper, line)| (Some(keeper), line));
+    keeper.iter().flat_map(|keeper| &keeper.notes).for_each(|note| say(note));
+    let net = match keeper.as_ref().and_then(Keeper::address) {
+        Some(door) => Net::Door(mac_job::port_of(&door).map_err(|why| why.to_string())?),
+        None => Net::Closed,
+    };
+    let job = format!("{} @macos {name}", repo.unwrap_or("no repository"));
+    let limits = Limits::here(line)?;
+    let making = Making {
         store: &store.root,
         files: &folder,
-        program: below,
-        args: &args,
-        net: Net::Closed,
-        limits: Limits::here(Limits::small())?,
+        net,
+        limits,
+        need: mac_room::need(&store.root, &job, own_lane::disk_of(line)),
         sender: Sender::Own(said_for(&native_linux::read(&store.root).0, repo)),
-        log,
+        trying: Trying::No,
         stop: &|| false,
     };
-    let ran = mac_box::run(&wanted, say);
-    ran.told.iter().for_each(|line| say(line));
-    Ok(Outcome { job: None, passed: ran.end == BoxEnd::Passed, millis: began.elapsed().as_millis() as u64, ending: ending(&ran.end) })
+    let stand = match Stand::up(&making, say) {
+        Ok(stand) => stand,
+        Err(why) => return Ok(done(&why.into())),
+    };
+    let pass = match &keeper {
+        Some(keeper) => keeper.let_native_in(&stand.seen(), &stand.seen(), 1, name)?,
+        None => None,
+    };
+    let variables = pass.as_ref().map_or_else(Vec::new, |(variables, _)| mac_job::in_the_box(variables, &[], &stand.seen(), &stand.home()));
+    let output = crate::private::create(log).map_err(|e| crate::fsio::io_error(log, &e))?;
+    let errors = output.try_clone().map_err(|e| crate::fsio::io_error(log, &e))?;
+    let program = stand.files().join(below).display().to_string();
+    let words: Vec<&str> = std::iter::once(program.as_str()).chain(args).collect();
+    let mut started = stand.command(&words, &variables)?;
+    started.stdout(output).stderr(errors);
+    let mut told = Vec::new();
+    let mut watching = Watching { time: (Duration::from_secs(limits.minutes * 60), Limit::JobTime { minutes: limits.minutes }), log, stop: &|| false, started: &mut |_| {} };
+    let end = stand.run(started, &mut watching, &mut told);
+    if let (Some(keeper), Some((_, pass))) = (&keeper, &pass) {
+        told.extend(keeper.end(pass).refused.iter().map(|line| format!("closed: {line}")));
+    }
+    mac_room::note(&store.root, &job, stand.grew())?;
+    told.extend(stand.down());
+    told.iter().for_each(|line| say(line));
+    Ok(done(&end))
 }
 
 /// Whether the person let the jobs of this repository run without a user of their own.
-fn said_for(list: &native_linux::List, repo: Option<&str>) -> Yes {
+pub fn said_for(list: &native_linux::List, repo: Option<&str>) -> Yes {
     match repo.and_then(native_linux::repo_name) {
         Some(repo) if list.may_read.contains(&repo) => Yes::Said,
         Some(_) | None => Yes::NotSaid,

@@ -201,10 +201,11 @@ fn push_settings(repository: &str, token: &str, trusted: &str) -> String {
     out + &format!("[http \"https://{}/\"]\n\tsslCAInfo = {trusted}\n", crate::door::OWN_GIT)
 }
 
-/// Whether a native job of this machine can have a door. Its programs have to take a certificate from a file, which those of a Mac and of Windows do
-/// not all do, and a machine that reaches the internet over a proxy of its own keeps that one.
+/// Whether a native job of this machine can have a door. Its programs have to take a certificate from a file, which those of Windows do not all do, and a
+/// machine that reaches the internet over a proxy of its own keeps that one. On a Mac the programs that ask the keychain do not get to GitHub through it:
+/// the box closes the service of the certificates. git, curl, cargo, node and python read the file.
 pub fn native_has_one() -> bool {
-    cfg!(target_os = "linux") && !PROXIES.iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())) && roots_of_the_machine().is_some()
+    cfg!(any(target_os = "linux", target_os = "macos")) && !PROXIES.iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())) && roots_of_the_machine().is_some()
 }
 
 /// For a job of another machine: the runs and the releases are there.
@@ -311,10 +312,15 @@ impl Keeper {
 
     /// The door of a command of the native lane, which has no workflow and no secret.
     pub fn for_a_command(store: &Store, of: &crate::own_lane::Admitted, job: &crate::job::Job, seconds: u64, find: crate::azci_approve::Find) -> Result<Keeper, String> {
+        Keeper::for_words(store, of, (&job.code.to_string(), &job.spec().command), seconds, find)
+    }
+
+    /// The same for words that no job of the store has: a step on a Mac. `named`: the name of the job in the notes, and the words.
+    pub fn for_words(store: &Store, of: &crate::own_lane::Admitted, named: (&str, &str), seconds: u64, find: crate::azci_approve::Find) -> Result<Keeper, String> {
         let mut facts = Facts::of_job(&of.top);
         facts.set("repository", of.repo.clone());
-        let (name, text) = (job.code.to_string(), job.spec().command);
-        let opening = Opening { store, root: &of.top, clone: &of.common, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
+        let (name, text) = named;
+        let opening = Opening { store, root: &of.top, clone: &of.common, facts: &facts, workflow: "a command", job: name, work: Work::Command(text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
         let loaded = crate::azci_approve::load_of(&store.root, &of.top, &of.common, None, find)?;
         Keeper::open(&opening, loaded, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
     }
@@ -380,8 +386,9 @@ impl Keeper {
         }
     }
 
-    /// Lets a step of a native job in: the variables by which its programs find the door. `folder` is one of the job, outside of its files.
-    pub fn let_native_in(&self, folder: &Path, number: usize, label: &str) -> Result<Option<(Vec<(String, String)>, Pass)>, String> {
+    /// Lets a step of a native job in: the variables by which its programs find the door. `folder` is one of the job, outside of its files, and `inside` what
+    /// the step calls it.
+    pub fn let_native_in(&self, folder: &Path, inside: &Path, number: usize, label: &str) -> Result<Option<(Vec<(String, String)>, Pass)>, String> {
         let Some(door) = &self.door else { return Ok(None) };
         let trusted = folder.join("trusted.pem");
         if !trusted.exists() {
@@ -399,7 +406,7 @@ impl Keeper {
         // `gh auth login` and `gh auth setup-git` write down who the job is: beside the job, and not where the owner has his own
         let settings = folder.join("gitconfig");
         if !settings.exists() {
-            crate::fsio::write_whole(&settings, push_settings(&self.own.0, &self.own.1, &format!("{}/trusted.pem", crate::own_box::SEEN)).as_bytes())?;
+            crate::fsio::write_whole(&settings, push_settings(&self.own.0, &self.own.1, &inside.join("trusted.pem").display().to_string()).as_bytes())?;
         }
         out.push(("GIT_CONFIG_GLOBAL".to_string(), settings.display().to_string()));
         out.push(("GH_CONFIG_DIR".to_string(), folder.join("gh").display().to_string()));

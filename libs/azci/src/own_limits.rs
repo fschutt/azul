@@ -34,8 +34,9 @@ pub struct Limits {
 
 /// The names in a setting, in the order of the fields.
 static NAMES: [&str; 8] = ["cpus", "memory", "disk", "files", "processes", "open", "log", "minutes"];
-/// What stays free beside the most that a box may take, and below which a running one ends, in MB.
-pub const FLOOR_MB: u64 = 5 * 1024;
+/// What stays free beside the most that a box may take, and below which a running one ends, in MB. A Mac keeps less: its disks are small, and what a job
+/// needs is known there before it starts (`mac_room.rs`).
+pub const FLOOR_MB: u64 = if cfg!(target_os = "macos") { 2 * 1024 } else { 5 * 1024 };
 /// The hundredths of the files that a disk can have which are free before a box starts.
 pub const FILES_FREE: u64 = 10;
 /// The slice that all boxes stand in.

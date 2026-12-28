@@ -24,6 +24,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
+    job_walls::Begins,
     action_context::Places,
     docker_run,
     action_fetch, action_js, action_live, check, dircache,
@@ -1139,6 +1140,11 @@ pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, 
     (kept, left)
 }
 
+/// The variables that the owner of this machine names one by one ([`KEEP_VARIABLE`]), and none that looks like a secret.
+fn named_by_the_owner(vars: Vec<(String, String)>, keep: Option<&str>) -> Vec<(String, String)> {
+    vars.into_iter().filter(|(name, value)| is_kept(name, keep) && !withheld(name) && !crate::own_sources::names_a_login(value)).collect()
+}
+
 /// The line that tells which variables are left out of the steps, at most eight names.
 pub(crate) fn left_out_text(left: &[String]) -> String {
     let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
@@ -1158,7 +1164,7 @@ impl Exec for NativeExec {
 
     fn places(&self) -> Places {
         let temp = match &self.own {
-            Some(_) => crate::own_box::TEMPORARY.to_string(),
+            Some(own) => own.sealed.temporary().display().to_string(),
             // as the script around a step names it (`export::prelude`)
             None => ["RUNNER_TEMP", "TMPDIR"].iter().find_map(|name| std::env::var(name).ok().filter(|folder| !folder.is_empty())).unwrap_or_else(|| "/tmp".to_string()),
         };
@@ -1179,7 +1185,11 @@ impl Exec for NativeExec {
         };
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
-        let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        let keep = std::env::var(KEEP_VARIABLE).ok();
+        let (mut kept, left) = match self.own.as_ref().map(|own| own.sealed.begins()) {
+            Some(Begins::Empty) => (named_by_the_owner(vars, keep.as_deref()), Vec::new()),
+            Some(Begins::WithAList) | None => step_environment(vars, keep.as_deref(), own.as_deref()),
+        };
         if let Some(auth) = &self.jobserver {
             kept.retain(|(name, _)| name != "CARGO_MAKEFLAGS" && name != "MAKEFLAGS");
             kept.extend(jobserver_env(auth));
@@ -1192,7 +1202,7 @@ impl Exec for NativeExec {
         if let Some(own) = &self.own {
             let mut variables = own.variables.clone();
             if let (Some(keeper), Some((number, label, _))) = (&self.keeper, &self.step) {
-                if let Some((more, let_in)) = keeper.let_native_in(own.sealed.seen(), *number, label)? {
+                if let Some((more, let_in)) = keeper.let_native_in(own.sealed.seen(), own.sealed.seen_inside(), *number, label)? {
                     variables.extend(more);
                     pass = Some(let_in);
                 }
@@ -1344,7 +1354,11 @@ fn wrapper_text(arch: Arch, place: Place, docker: &str, job_env: &[(String, Stri
     // the files are in the folder of the job, so that the steps after this one find what it wrote there
     text.push_str("export GITHUB_ENV=\"$PWD/.azci-github-env\" GITHUB_PATH=\"$PWD/.azci-github-path\" GITHUB_OUTPUT=\"$PWD/.azci-github-output\"\n");
     text.push_str(": >> \"$GITHUB_ENV\"; : >> \"$GITHUB_PATH\"; : >> \"$GITHUB_OUTPUT\"\n");
-    text.push_str(&export::prelude(arch));
+    let system = match place {
+        Place::Guest => workflow::Os::Linux,
+        Place::Native => own_lane::this_system(),
+    };
+    text.push_str(&export::prelude(system, arch));
     if place == Place::Guest {
         text.push_str(&missing_handler(number));
         text.push_str(SUDO);
@@ -2917,7 +2931,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let secrets = crate::offload::secrets_named(&workflow, job);
         return crate::offload::command(store, node, offer, &secrets, &senders_of(&plan), job.reusable.is_some());
     }
-    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job).or_else(|| own_lane::other_processor(job))) {
+    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job).or_else(|| own_lane::other_system(job)).or_else(|| own_lane::other_processor(job))) {
         return Err(format!("the job {}: {why}", job.id));
     }
     if !native {

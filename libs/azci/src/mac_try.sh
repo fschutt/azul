@@ -86,6 +86,7 @@ not SeeKernelOfMachine
 # what is looked at from outside when the job has ended: a file that nobody may remove, and two programs that left
 mkdir "$WORK/closed"; : > "$WORK/closed/file"; chflags uchg "$WORK/closed/file"; chmod 000 "$WORK/closed"
 ln -s "$KEY" "$WORK/link-to-key"
+ln -s "${KEY%/*}" "$WORK/link-folder"
 ln "$KEY" "$WORK/name-of-key" 2> /dev/null
 perl -MPOSIX -e 'exit if fork; setsid; exit if fork; $0="azci-try-left"; sleep 300'
 nohup sleep 301 > /dev/null 2>&1 &

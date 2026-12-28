@@ -1,7 +1,7 @@
 use super::*;
 
 fn reach(net: Net) -> Reach {
-    Reach { job: "/private/j/job-1".into(), tools: "/Library/Developer/CommandLineTools".into(), temporary: vec!["/private/var/folders/zz/x/T".into()], net }
+    Reach { job: "/private/j/job-1".into(), seen: "/private/j/job-1/seen".into(), tools: "/Library/Developer/CommandLineTools".into(), temporary: vec!["/private/var/folders/zz/x/T".into()], net }
 }
 
 /// The profile without its comments.
@@ -45,13 +45,19 @@ fn the_network_is_one_port_or_nothing() {
 #[test]
 fn a_folder_is_a_parameter_and_never_a_rule() {
     let odd = "/private/x\")(allow default)(\"";
-    let words = words(&Reach { job: odd.into(), tools: odd.into(), temporary: vec![odd.into()], net: Net::Closed });
+    let words = words(&Reach { job: odd.into(), seen: odd.into(), tools: odd.into(), temporary: vec![odd.into()], net: Net::Closed });
     let text = words.last().and_then(|word| word.to_str()).unwrap();
     assert!(!text.contains("allow default"));
-    for name in ["JOB", "TOOLS", "TEMPORARY0"] {
+    for name in ["JOB", "SEEN", "TOOLS", "TEMPORARY0"] {
         assert!(words.contains(&OsString::from(format!("{name}={odd}"))) && text.contains(&format!("(param \"{name}\")")), "{name}");
     }
     assert_eq!(command(&words).unwrap().get_program(), std::ffi::OsStr::new(PROGRAM));
+}
+
+#[test]
+fn what_azci_puts_there_is_closed_after_the_folder_of_the_job_is_opened() {
+    let rules = rules(Net::Door(1));
+    assert!(rules.find("(deny file-write* (subpath (param \"SEEN\")))") > rules.find("(allow process-exec* file-read* file-write* file-map-executable (subpath (param \"JOB\")))"));
 }
 
 #[test]

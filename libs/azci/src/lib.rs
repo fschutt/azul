@@ -153,6 +153,7 @@ mod lost;
 #[allow(dead_code)]
 mod lock_cases;
 mod lock_acts;
+mod job_walls;
 mod lock_linux;
 mod lock_mac;
 #[allow(dead_code)]
@@ -169,8 +170,11 @@ mod job_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_ask;
 mod mac_box;
+mod mac_files;
+mod mac_job;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_profile;
+mod mac_room;
 mod mac_shared;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_try;
