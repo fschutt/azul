@@ -100,8 +100,9 @@ pub(crate) enum WsJob {
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
     /// Look at the server: system, space, ports.
     HostCheck { server: String, target: Target, services: Services },
-    /// Put the mail program on the server: what is not there yet is done, what is there is left. The signed list of the approved version is
-    /// asked for first and kept in `lists`; a sample run has none and asks nobody.
+    /// Installs the mail server. Steps that an earlier run finished are kept, the others are done now. First the job downloads the signed
+    /// list that names the approved version (for example 1.4.0) and saves it in the folder `lists`. A run with sample data has `None` there
+    /// and uses the version built into the app.
     Install { server: String, target: Target, domain: String, install: Box<Install>, lists: Option<PathBuf>, services: Services },
     /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
     /// (whether the mail ports answer). It changes nothing.
@@ -302,7 +303,7 @@ pub(crate) enum WsResult {
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
     Released { refresh: Box<Refresh>, list: Option<Box<Approved>> },
-    /// The signed list of the approved version, asked for before an installation.
+    /// The signed list that names the approved version, downloaded at the start of an installation.
     MailList(Box<Approved>),
     /// What a server said about its versions and its system.
     Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },

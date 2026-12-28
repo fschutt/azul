@@ -127,7 +127,8 @@ async function putRelease(world, serial, files = {}) {
   return { manifest, sig };
 }
 
-// The list of the mail server: the text and its signature, and no file (the servers of the customers download from the project).
+// Puts the signed list of the mail server into the store: the text and its signature. The program files stay at the Stalwart project, where each mail
+// server downloads them; so /install/stalwart/manifest answers 200 and /install/stalwart/stalwart-server-x86_64-linux answers 404.
 async function putMailList(world, serial) {
   const text = Buffer.from(`azlin-mail-server 1\nprogram stalwart\nserial ${serial}\nissued 1798490362\nversion v1.4.0\ntool v2.0.1\n`);
   const sig = pattern(4765, serial % 200);
