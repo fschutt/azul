@@ -77,11 +77,13 @@ fn the_screen_says_the_name_and_its_buttons_and_nothing_else() {
     for phone in [false, true] {
         let mut said = Vec::new();
         texts(&screen(&window(phone), &app()), &mut said);
-        let may_say = ["Azlin Workspace", "Create new account", "Log in", "Restore workspace"];
+        let may_say = ["Welcome to", "AZLIN", "Workspace", "Create new account", "Log in", "Restore workspace"];
         for text in &said {
             assert!(text.trim().is_empty() || may_say.contains(&text.as_str()), "phone: {phone}: {text:?} is said");
         }
-        assert!(said.iter().any(|text| text == "Azlin Workspace"), "phone: {phone}: {said:?}");
+        for text in ["Welcome to", "AZLIN", "Workspace"] {
+            assert!(said.iter().any(|have| have == text), "phone: {phone}: {text}: {said:?}");
+        }
     }
 }
 

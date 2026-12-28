@@ -237,6 +237,13 @@ pub fn set_locale(locale: &str) -> FluentWordsGuard {
     localizer.enter_words(locale)
 }
 
+/// What a dialog of the system says of ours is in the language of the system, as the rest of that dialog is, whatever language the app has: the words are
+/// said in `system` (a BCP 47 tag, `system_style.language.id`; empty says English) until the guard drops.
+#[must_use = "the language is said until this guard drops"]
+pub fn for_system_dialog(system: &str) -> FluentWordsGuard {
+    set_locale(if system.is_empty() { "en-US" } else { system })
+}
+
 /// The language [`t`] translates into: the one of the words the engine set for what runs here
 /// (the window's, in a callback and a layout pass), English where none are set.
 #[must_use]
