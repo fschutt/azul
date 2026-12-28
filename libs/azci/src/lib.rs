@@ -1012,6 +1012,10 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
     }
     let mut run = parse_run(args)?;
     if run.native {
+        let (wanted, own) = (plan::arch_name(run.arch), plan::arch_name(plan::this_arch()));
+        if wanted != own {
+            return Err(format!("the command is for {wanted}, and a native command runs on the machine that starts it, which is {own}. {}", processor::who_has(store, run.arch)));
+        }
         eprintln!("AzCI: on here: a native command runs on the machine that starts it");
         return crate::run(store, args, None, given);
     }
@@ -1033,6 +1037,8 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         };
         if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
             report.state = plan::State::Refuses(why.to_string());
+        } else if report.state == plan::State::Open && !report.full.is_empty() {
+            report.state = plan::State::Refuses(report.full.clone());
         }
         nodes.push(report);
     }
