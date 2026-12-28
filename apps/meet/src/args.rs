@@ -4,7 +4,7 @@
 //! `--name <name>` and one switch per `AZMEET_*` environment variable ([`SWITCHES`]: `--worker`,
 //! `--join`, `--identity-file`, `--relay`, `--relay-only`, `--test-tone`, ...). A switch wins
 //! over its variable; the variable is still read when the switch is not given, so older scripts
-//! keep working. `-h` / `--help` lists them all. A script (or a screenshot run) opens AzMeet
+//! keep working ([`TYPED_ONLY`] names the exception). `-h` / `--help` lists them all. A script (or a screenshot run) opens AzMeet
 //! where it wants, in the look it wants. Pure: no azul types (appkit's plain modules only),
 //! unit-tested here.
 
@@ -59,7 +59,7 @@ pub enum Takes {
 pub struct Switch {
     /// `--relay`.
     pub flag: &'static str,
-    /// `AZMEET_RELAY`.
+    /// `AZMEET_RELAY`: its variable, and the name the app asks for its value by.
     pub var: &'static str,
     pub takes: Takes,
     /// One line for `--help`.
@@ -215,6 +215,11 @@ pub const SWITCHES: &[Switch] = &[
     },
 ];
 
+/// The switches that count only when they are typed, by [`Switch::var`]. `--identity-file` moves this device's private key out of
+/// the keyring into a plain file. As a variable it could stand in a shell profile for months, and AzMeet would sign with the key in
+/// that file each time without a word; typed, it is a decision about this one start.
+pub const TYPED_ONLY: &[&str] = &["AZMEET_IDENTITY_FILE"];
+
 /// What the command line asked for.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Args {
@@ -233,10 +238,14 @@ pub struct Args {
 
 impl Args {
     /// The value of `var` (`AZMEET_RELAY`): its switch (`--relay`), else what `env` says of the
-    /// variable; trimmed, `None` when neither is set or the value is blank.
+    /// variable; trimmed, `None` when neither is set or the value is blank. For a switch of
+    /// [`TYPED_ONLY`] the environment is not asked.
     pub fn setting_with(&self, var: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
         if let Some(value) = self.switches.get(var) {
             return Some(value.clone());
+        }
+        if TYPED_ONLY.contains(&var) {
+            return None;
         }
         env(var)
             .map(|value| value.trim().to_string())
@@ -332,10 +341,11 @@ pub fn usage() -> String {
         } else {
             format!("{} {shown}", switch.flag)
         };
-        text.push_str(&option_line(&left, &format!("{} ({})", switch.help, switch.var)));
+        let source = if TYPED_ONLY.contains(&switch.var) { "only as a switch" } else { switch.var };
+        text.push_str(&option_line(&left, &format!("{} ({source})", switch.help)));
     }
     text.push_str(
-        "\nEach AzMeet switch but --name reads the environment variable in brackets when it is \
+        "\nAn AzMeet switch with an environment variable in brackets reads that variable when it is \
          not given\n(\"1\" for a switch without a value, AZMEET_ECHO_CANCEL=0 for --no-echo-cancel).\n",
     );
     text
