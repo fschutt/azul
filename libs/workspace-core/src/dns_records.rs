@@ -19,7 +19,7 @@ use crate::{
 pub enum Role {
     /// An address of a server (`A` or `AAAA`): the value must be among the addresses.
     Address,
-    /// The mail exchanger (`MX`): the host must be among the exchangers.
+    /// The mail exchanger (`MX`): the host must be the first one that is asked.
     MailExchanger,
     /// The SPF record: one record that lets the mail server send.
     Spf,
@@ -307,8 +307,7 @@ fn judge(record: &Expected, found: &[String], siblings: &[String]) -> State {
         }
         Role::MailExchanger => {
             let wanted = record.value.split_whitespace().last().unwrap_or_default();
-            let hosts: Vec<&str> = found.iter().filter_map(|f| f.split_whitespace().last()).collect();
-            if hosts.iter().any(|h| h.eq_ignore_ascii_case(wanted)) {
+            if gets_the_mail(found, wanted) {
                 State::Found
             } else if found.is_empty() {
                 State::Missing
@@ -374,6 +373,19 @@ fn judge(record: &Expected, found: &[String], siblings: &[String]) -> State {
     }
 }
 
+/// Whether new mail goes to `host`: no other host of the `MX` lines `found` stands before it or beside it (the smallest number is asked first).
+fn gets_the_mail(found: &[String], host: &str) -> bool {
+    let is_ours = |line: &&String| line.split_whitespace().last().is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case(host.trim_end_matches('.')));
+    let number = |line: &String| line.split_whitespace().next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
+    let ours = found.iter().filter(is_ours).map(number).min();
+    let others = found.iter().filter(|line| !is_ours(line)).map(number).min();
+    match (ours, others) {
+        (Some(ours), Some(other)) => ours < other,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 /// `Found` for exactly one record that starts with `prefix`; `Missing` for none; `Wrong` for several.
 fn one_policy_record(found: &[String], prefix: &str, what: &str) -> State {
     match txt_starting(found, prefix).as_slice() {
@@ -391,9 +403,10 @@ fn lets_somebody_send(line: &str) -> bool {
     })
 }
 
-/// The includes of the wanted SPF line that the line `there` lacks.
+/// What the wanted SPF line has and the line `there` lacks: an include, and our own server where the line names companies only.
 fn missing_includes<'a>(wanted: &'a str, there: &str) -> Vec<&'a str> {
-    wanted.split_whitespace().filter(|term| term.starts_with("include:")).filter(|include| !there.split_whitespace().any(|term| term.trim_start_matches('+').eq_ignore_ascii_case(include))).collect()
+    let names_a_server = there.split_whitespace().map(|term| term.trim_start_matches(['+', '~', '-', '?'])).any(|term| ["a", "mx"].contains(&term) || ["a:", "mx:", "ip4:", "ip6:"].iter().any(|start| term.starts_with(start)));
+    wanted.split_whitespace().filter(|term| term.starts_with("include:") || (*term == "mx" && !names_a_server)).filter(|include| !there.split_whitespace().any(|term| term.trim_start_matches('+').eq_ignore_ascii_case(include))).collect()
 }
 
 /// The one SPF line that is there and lets somebody send, with what it lacks of the wanted one put in: whoever sends for the domain today goes on

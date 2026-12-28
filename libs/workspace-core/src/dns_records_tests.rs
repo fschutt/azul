@@ -136,12 +136,18 @@ fn an_mx_record_that_names_another_host_is_wrong_and_shows_what_is_there() {
 }
 
 #[test]
-fn the_priority_of_the_mx_record_does_not_matter_only_the_host() {
+fn the_host_that_is_asked_first_gets_the_mail() {
     let mut records = mail_records(&spec());
     let mut dns = dns_with_everything(&records);
-    dns.set("example.org", Kind::Mx, &["20 MAIL.example.org", "5 other.example.net"]);
+    dns.set("example.org", Kind::Mx, &["5 MAIL.example.org", "20 other.example.net"]);
     verify(&dns, &mut records);
     assert_eq!(state_of(&records, Role::MailExchanger), State::Found);
+    // the old company stands before ours, or beside it: it still gets mail
+    for old in ["5 other.example.net", "10 other.example.net"] {
+        dns.set("example.org", Kind::Mx, &["10 mail.example.org", old]);
+        verify(&dns, &mut records);
+        assert_eq!(state_of(&records, Role::MailExchanger), State::Wrong(format!("10 mail.example.org, {old}")), "{old}");
+    }
 }
 
 #[test]
@@ -193,7 +199,7 @@ fn whoever_sends_for_a_domain_today_goes_on_sending_when_a_relay_comes_in() {
         verify(&dns, &mut records);
         to_have(&records).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
     };
-    assert_eq!(line("v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
+    assert_eq!(line("v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com mx include:mailgun.org ~all");
     assert_eq!(line("v=spf1 ip4:203.0.113.7 -ALL"), "v=spf1 ip4:203.0.113.7 include:mailgun.org -ALL");
     assert_eq!(line("v=spf1 mx redirect=_spf.example.net"), "v=spf1 mx include:mailgun.org redirect=_spf.example.net");
     assert_eq!(line("v=spf1 a"), "v=spf1 a include:mailgun.org");
