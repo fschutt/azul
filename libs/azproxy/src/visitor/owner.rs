@@ -550,7 +550,21 @@ mod remote {
         let access = next(site, &ids, read.held.as_ref(), change, now, rng)?;
         let left = read.held.as_ref().map(|held| held.servers.iter().filter(|id| !ids.contains(id)).cloned().collect()).unwrap_or_default();
         let text = access::sign(&access, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
-        let answers = outcome::somebody(hand_out(ssh, home, &names, &text, rng, err), "access-not-given", "the settings")?;
+        // Noted before the first server is told: a command that is cut off may have changed one.
+        let family = access.family();
+        let before = if trust == Trust::Nothing { None } else { Some(known::newest(home, site, &family)?) };
+        match before {
+            Some(_) => note_if_newer(home, site, &access)?,
+            None => known::begin_newest(home, site, &family, access.serial)?,
+        }
+        let answers = match outcome::somebody(hand_out(ssh, home, &names, &text, rng, err), "access-not-given", "the settings") {
+            Ok(answers) => answers,
+            Err(failure) => {
+                // It is known of every server that it has them not.
+                known::note_newest(home, site, &family, before.unwrap_or(0))?;
+                return Err(failure);
+            }
+        };
         let mut told = answers.rows().iter().map(|(_, answer)| answer.clone()).chain(not_told.iter().map(|(_, answer)| answer.clone()));
         let labels: Vec<&str> = names.iter().map(String::as_str).chain(not_told.iter().map(|(name, _)| name.as_str())).collect();
         let answers = Answers::ask(&labels, |_| told.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
@@ -559,7 +573,6 @@ mod remote {
         if access.settings.mode != Mode::Anonymous || !answers.split().done.is_empty() {
             note(home, site, Some(&access))?;
         }
-        note_if_newer(home, site, &access)?;
         Ok(Report { access, answers, left })
     }
 

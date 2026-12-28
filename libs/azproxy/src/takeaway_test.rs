@@ -20,6 +20,7 @@ pub(super) fn server() -> (TempDir, PathBuf, PathBuf) {
     write(site.root(), &format!("versions/{v2}/{SIGNED_FILE}"), "signed");
     write(&site.bundle_file(), "", "");
     write(&crate::visitor::journal::file(&site), "", "");
+    write(&crate::visitor::access::file(&site), "", "people");
     for (name, value) in [("APP_KEY", "a"), ("DB_PASSWORD", "b"), (crate::outside::settings::FILE, "c")] {
         write(&root, &format!("secrets/{HOST}/{name}"), value);
     }
@@ -51,6 +52,7 @@ fn the_list_has_every_website_with_what_is_kept_and_what_goes() {
     assert_eq!(shop.data.iter().map(|(name, amount)| (name.as_str(), amount.files)).collect::<Vec<_>>(), [("data.sqlite", 1), ("uploads", 1)]);
     assert_eq!((shop.replaced.files, shop.keys.clone(), shop.certificate), (1, vec!["APP_KEY".to_string()], true));
     assert!(shop.passwords.contains(&"DB_PASSWORD".to_string()) && shop.passwords.len() == 2, "{shop:?}");
+    assert!(shop.access && !listing.sites[0].access && shop.kept_text().contains("the settings of the sign-in"), "{}", shop.kept_text());
     assert_eq!(Listing::parse(&listing.to_json().to_string()), Some(listing.clone()));
     assert_eq!(look(&root, Some(&runner), Some(HOST)).unwrap().sites.len(), 1);
 }
@@ -75,4 +77,22 @@ fn only_what_opens_a_door_elsewhere_goes_with_a_website() {
     let ends: Vec<&str> = gone.iter().filter_map(|path| path.file_name()?.to_str()).collect();
     assert!(ends.contains(&"DB_PASSWORD") && !ends.contains(&"APP_KEY") && gone.len() == 3, "{gone:?}");
     assert!(doors(&root, "blog.example.org").unwrap().is_empty());
+}
+
+/// What an older folder of the site called the password of its relay can be a key of the app by now: the list and the removal read the same folder.
+#[test]
+fn the_newest_settings_of_the_relay_say_which_name_is_a_password() {
+    let (_dir, root, runner) = server();
+    let relay = |folder: &str, name: &str| write(&root, &format!("sites/{folder}/relay/config.toml"), &format!("secret_name = \"{name}\"\n"));
+    for name in ["OLD_WORD", "NEW_WORD"] {
+        write(&root, &format!("secrets/{HOST}/{name}"), "x");
+    }
+    relay(&format!(".removed/{HOST}-1700000000"), "OLD_WORD");
+    relay(HOST, "NEW_WORD");
+    assert!(Store::new(root.join("sites").join(HOST)).relay_dir().join("config.toml").is_file());
+    let shop = look(&root, Some(&runner), Some(HOST)).unwrap().sites.remove(0);
+    assert!(shop.passwords.contains(&"NEW_WORD".to_string()) && shop.keys.contains(&"OLD_WORD".to_string()), "{shop:?}");
+    fs::rename(root.join("sites").join(HOST), root.join(format!("sites/.removed/{HOST}-1800000000"))).unwrap();
+    let gone: Vec<String> = doors(&root, HOST).unwrap().iter().filter_map(|path| Some(path.file_name()?.to_str()?.to_string())).collect();
+    assert!(gone.contains(&"NEW_WORD".to_string()) && !gone.contains(&"OLD_WORD".to_string()), "{gone:?}");
 }

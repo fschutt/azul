@@ -1968,7 +1968,7 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         How::Forget => crate::visitor::owner::Asks::Nothing,
     };
     crate::visitor::owner::leaves(ssh, &home, name, asks)?;
-    let removed = farewell::remove(ssh, &home, name, how, env.now)?;
+    let removed = farewell::remove(ssh, &home, name, how, found.as_ref(), env.now)?;
     note_leaving(&home, name, &[])?;
     if json {
         err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
