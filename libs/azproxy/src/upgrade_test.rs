@@ -37,12 +37,12 @@ impl Hands for Memory {
         if self.lost.contains(&name.to_string()) {
             return Err(Failure::new(exit::TRY_LATER, "ssh-unreachable", "it did not answer"));
         }
-        Ok(self.upgrades.get(name).cloned().unwrap_or(Outcome::Done(Vec::new())))
+        Ok(self.upgrades.get(name).cloned().unwrap_or(Outcome::Done(Vec::new(), None)))
     }
 
     fn back(&mut self, name: &str) -> Result<Outcome, Failure> {
         self.asked.push(format!("back {name}"));
-        self.backs.remove(name).unwrap_or(Ok(Outcome::Done(Vec::new())))
+        self.backs.remove(name).unwrap_or(Ok(Outcome::Done(Vec::new(), None)))
     }
 
     fn watch(&mut self, name: &str, _sites: &[SiteCheck]) -> Result<Option<Why>, Failure> {
@@ -66,7 +66,7 @@ fn every_server_is_watched_before_the_next_one_follows() {
     let done = rollout(&mut hands, &names(&["a", "b", "c"]), &mut |name, step| heard.push(format!("{name} {step:?}")));
     assert!(done.complete());
     assert_eq!(hands.asked, ["upgrade a", "watch a", "upgrade b", "watch b", "upgrade c", "watch c"]);
-    assert_eq!(heard, ["a Updating", "a Watching", "a Updated", "b Updating", "b Watching", "b Updated", "c Updating", "c Watching", "c Updated"]);
+    assert_eq!(heard, ["a Updating", "a Watching(None)", "a Updated", "b Updating", "b Watching(None)", "b Updated", "c Updating", "c Watching(None)", "c Updated"]);
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn write(path: &Path, text: &str) {
 /// `NOUNIT` prints no unit, `MUTE` cannot ask.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; case \" $* \" in *' --gap '*) cat \"{dir}/gap\" 2>/dev/null; exit 0 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -307,7 +307,7 @@ fn both_programs_and_their_units_are_replaced_and_kept() {
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
     let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")];
-    assert_eq!(server.run(Task::Upgrade, &sent).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Upgrade, &sent).unwrap(), Outcome::Done(site(200, 200), None));
     assert_eq!((server.version("bin/azproxy").as_str(), server.version("bin/azrun").as_str()), ("azproxy 0.3.0", "azrun 0.3.0"));
     assert_eq!((server.version("bin/azproxy.prev").as_str(), server.version("bin/azrun.prev").as_str()), ("azproxy 0.2.0", "azrun 0.1.0"));
     assert_eq!((server.unit("unit").as_str(), server.unit("unit.prev").as_str()), ("unit of 0.3.0", "unit of 0.2.0"));
@@ -316,11 +316,39 @@ fn both_programs_and_their_units_are_replaced_and_kept() {
 }
 
 #[test]
+fn a_page_that_became_much_shorter_brings_the_old_program_back() {
+    let page = |server: &Server, program: &str, bytes: u32| fs::write(server.at("codes").join(program), format!("AZ-HTTP=200\nAZ-BYTES={bytes}\n")).unwrap();
+    for (after, stays) in [(4000, true), (3000, true), (2999, false), (0, false)] {
+        let server = Server::new();
+        page(&server, "azproxy 0.2.0", 4000);
+        page(&server, "azproxy 0.3.0", after);
+        let outcome = server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+        if stays {
+            assert_eq!(outcome, Outcome::Done(site(200, 200), None));
+        } else {
+            assert_eq!(outcome, Outcome::RolledBack { why: Why::Shorter { site: "pages.test".to_string(), before: 4000, after }, sites: site(200, 200) });
+            assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
+        }
+    }
+}
+
+#[test]
+fn what_visitors_saw_of_the_restart_is_told() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    fs::write(server.at("gap"), "AZ-GAP=41 2 430\n").unwrap();
+    let outcome = server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+    let gap = Gap { asked: 41, failed: 2, longest_ms: 430 };
+    assert_eq!(outcome, Outcome::Done(site(200, 200), Some(gap)));
+    assert_eq!(Step::Watching(Some(gap)).text(), "updated, 2 of 41 test requests failed during the restart, 0.4 s at most; its sites are asked once more");
+}
+
+#[test]
 fn a_rollback_starts_the_kept_programs_and_a_second_one_has_nothing_to_start() {
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
-    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200), None));
     assert_eq!((server.version("bin/azproxy").as_str(), server.unit("unit").as_str()), ("azproxy 0.2.0", "unit of 0.2.0"));
     assert_eq!(server.run(Task::Back, &[]).unwrap_err().code, "nothing-kept");
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
@@ -343,7 +371,7 @@ fn a_program_that_listens_late_is_kept_and_one_that_never_does_is_taken_back() {
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
     server.listens_after("azproxy 0.3.0", 6);
-    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200), None));
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.3.0");
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
@@ -370,7 +398,7 @@ fn a_site_that_the_new_program_does_not_know_counts_as_gone() {
     let server = Server::new();
     server.answers("azproxy 0.2.0", "401");
     server.answers("azproxy 0.3.0", "403");
-    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(..)));
 }
 
 #[test]
@@ -390,7 +418,7 @@ fn a_new_program_that_hangs_is_taken_back() {
     server.answers("azproxy 0.3.0", "200");
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
     server.hangs("azproxy 0.3.0");
-    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(0, 200)));
+    assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(0, 200), None));
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
 }
 
@@ -400,7 +428,7 @@ fn an_update_repairs_a_proxy_that_hangs() {
     let server = Server::new();
     server.hangs("azproxy 0.2.0");
     server.answers("azproxy 0.3.0", "200");
-    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(0, 200)));
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(0, 200), None));
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.3.0");
 }
 
@@ -413,7 +441,7 @@ fn a_rollback_starts_the_pair_that_ran_before_the_last_update() {
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")]).unwrap();
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0")]).unwrap();
     assert!(!server.at("bin/azrun.prev").exists() && !server.at("runit.prev").exists(), "what the last update left alone keeps nothing");
-    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(..)));
     assert_eq!((server.version("bin/azproxy").as_str(), server.version("bin/azrun").as_str()), ("azproxy 0.3.0", "azrun 0.3.0"));
     // the same after an update that failed: nothing of an earlier release is offered
     server.answers("azproxy 0.5.0", "502");
@@ -460,7 +488,7 @@ fn a_server_refuses_a_release_that_is_older_than_the_one_it_had() {
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.3.0");
     // a rollback is no older release, and the same release may come again after it
     server.run(Task::Back, &[]).unwrap();
-    assert!(matches!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")], 10).unwrap(), Outcome::Done(..)));
     let long = u128::from(u64::MAX) * 100;
     server.answers("azproxy 0.4.0", "200");
     server.run_release(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0")], long + 1).unwrap();
@@ -480,7 +508,7 @@ fn a_site_that_is_gone_or_has_lost_its_certificate_brings_the_old_program_back()
         server.shows("azproxy 0.2.0", before);
         server.shows("azproxy 0.3.0", after);
         let done = server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
-        assert_eq!(matches!(done, Outcome::Done(_)), stays, "{before} -> {after}: {done:?}");
+        assert_eq!(matches!(done, Outcome::Done(..)), stays, "{before} -> {after}: {done:?}");
     }
 }
 
@@ -530,7 +558,7 @@ fn the_way_back_leaves_a_program_under_the_name_at_every_moment() {
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
     let bin = server.at("bin/azproxy");
     write(&server.at("path/mv"), &format!("#!/bin/sh\n/bin/mv \"$@\"; R=$?\n[ -x {} ] || echo gone >> {}\nexit $R\n", bin.display(), server.at("gone").display()));
-    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(..)));
     assert!(!server.at("gone").exists());
 }
 
@@ -607,7 +635,7 @@ fn lost() -> azworkspace_core::words::Outcome<Output> {
 fn a_lost_connection_reads_the_answer_that_the_script_left() {
     let ended = |text: &str| output(0, text, "");
     for (answer, expected) in [
-        ("AZ-RESULT=done\nAZ-SITE=x 200 200\nAZ-EXIT=0\n", Outcome::Done(vec![SiteCheck { site: "x".to_string(), before: 200, after: 200 }])),
+        ("AZ-RESULT=done\nAZ-SITE=x 200 200\nAZ-EXIT=0\n", Outcome::Done(vec![SiteCheck { site: "x".to_string(), before: 200, after: 200 }], None)),
         ("AZ-WHY=service azproxy.service\nAZ-RESULT=broken\nAZ-EXIT=0\n", Outcome::Broken { why: Why::Service("azproxy.service".to_string()) }),
         ("\nAZ-EXIT=137\n", Outcome::Unknown { why: "the server did not say how it ended".to_string() }),
     ] {
@@ -635,7 +663,7 @@ fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
     let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), done(), output(0, "", ""), lost()]);
     let world = World::new(&ssh);
-    assert!(matches!(world.upgrade(&ssh).unwrap(), Outcome::Done(_)));
+    assert!(matches!(world.upgrade(&ssh).unwrap(), Outcome::Done(..)));
     assert_eq!(ssh.copies().len(), 1);
     let sent = ssh.scripts().into_iter().find(|text| text.contains("TASK=upgrade")).unwrap();
     assert!(sent.contains(&format!("WANT_PROXY='{}'", world.new)) && sent.contains("SERIAL=9\n"));
@@ -667,7 +695,7 @@ fn a_site_that_was_down_before_does_not_stop_an_update() {
     let server = Server::new();
     server.answers("azproxy 0.2.0", "503");
     server.answers("azproxy 0.3.0", "503");
-    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(503, 503)));
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(503, 503), None));
 }
 
 #[test]
@@ -731,10 +759,10 @@ fn an_app_that_starts_has_its_time_and_one_that_never_does_goes_back() {
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
     server.starts_for("azproxy 0.3.0", 12);
-    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200), None));
     // and on the way back the old app starts as well
     server.starts_for("azproxy 0.2.0", 12);
-    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(..)));
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
     server.starts_for("azproxy 0.3.0", 10_000);
@@ -768,7 +796,7 @@ fn a_rollout_takes_back_only_its_own_programs() {
     let before = server.files();
     assert_eq!(server.run_only(Task::Back, &[], 7, &["a".repeat(64), "b".repeat(64)]).unwrap_err().code, "not-this");
     assert_eq!(server.files(), before);
-    assert!(matches!(server.run_only(Task::Back, &[], 7, &["a".repeat(64), sha("bin/azproxy")]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run_only(Task::Back, &[], 7, &["a".repeat(64), sha("bin/azproxy")]).unwrap(), Outcome::Done(..)));
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
 }
 
@@ -780,8 +808,8 @@ fn a_runner_that_somebody_stopped_stays_stopped_and_stops_no_update() {
     fs::write(server.at("stopped-azrun.service"), "").unwrap();
     server.answers("azproxy 0.3.0", "200");
     server.answers("azproxy 0.4.0", "200");
-    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(_)));
-    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0"), server.send(Part::Runner, "0.4.0")]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(..)));
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0"), server.send(Part::Runner, "0.4.0")]).unwrap(), Outcome::Done(..)));
     assert_eq!(server.version("bin/azrun"), "azrun 0.4.0");
     assert!(!fs::read_to_string(server.at("systemctl.log")).unwrap().contains("restart azrun.service"));
 }
@@ -794,11 +822,11 @@ fn the_app_runner_comes_with_its_engine_and_its_php_and_goes_back_with_its_engin
     server.answers("azproxy 0.3.0", "200");
     let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0"), server.send(Part::Engine, "7.6.0"), server.send(Part::Php, "8.4")];
     let php = server.at("tools").join(&sent[3].sha256);
-    assert_eq!(server.run(Task::Upgrade, &sent).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.run(Task::Upgrade, &sent).unwrap(), Outcome::Done(site(200, 200), None));
     assert_eq!((server.version("bin/wasmer").as_str(), server.version("bin/wasmer.prev").as_str()), ("wasmer 7.6.0", "wasmer 7.0.0"));
     assert_eq!(hex(&Suite::V1.digest(&[&fs::read(&php).unwrap()])), sent[3].sha256);
     assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Engine, "7.6.0"), server.send(Part::Php, "8.4")]).unwrap(), Outcome::Unchanged);
-    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(..)));
     assert_eq!((server.version("bin/azproxy").as_str(), server.version("bin/azrun").as_str(), server.version("bin/wasmer").as_str()), ("azproxy 0.2.0", "azrun 0.1.0", "wasmer 7.0.0"));
     assert!(php.exists() && !server.at("bin/wasmer.prev").exists(), "a package stays, and what was taken back is not kept");
 }
@@ -810,7 +838,7 @@ fn a_new_engine_alone_starts_the_runner_again_and_a_bad_one_goes_back() {
     let server = Server::new();
     server.run(Task::Upgrade, &[server.send(Part::Engine, "7.6.0")]).unwrap();
     assert_eq!((server.version("bin/wasmer").as_str(), restarts(&server)), ("wasmer 7.6.0", 1));
-    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(..)));
     assert_eq!((server.version("bin/wasmer").as_str(), restarts(&server)), ("wasmer 7.0.0", 2));
     let done = server.run(Task::Upgrade, &[server.send(Part::Engine, "7.6.0-DOWN")]).unwrap();
     assert!(matches!(&done, Outcome::RolledBack { why: Why::Service(name), .. } if name == "azrun.service"), "{done:?}");

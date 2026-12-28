@@ -430,13 +430,14 @@ static ACME_CHECK_FLAGS: [Flag; 5] = [
 
 static CHECK_FLAGS: [Flag; 2] = [Flag { name: "site", value: Some("HOST"), help: "refuse a certificate that does not name this host" }, LIMIT_FLAG];
 
-static PROBE_FLAGS: [Flag; 6] = [
+static PROBE_FLAGS: [Flag; 7] = [
     Flag { name: "port", value: Some("N"), help: "the port to ask (required)" },
     Flag { name: "host", value: Some("ADDRESS"), help: "the address to ask (default 127.0.0.1)" },
     Flag { name: "path", value: Some("PATH"), help: "the path to ask for (default /)" },
     Flag { name: "site", value: Some("HOST"), help: "the site to ask for, by its host name" },
     Flag { name: "seconds", value: Some("N"), help: "how long an answer may take: from 1 to 120 seconds; default 5" },
     Flag { name: "tls", value: None, help: "ask the HTTPS listener which certificate it shows for --site" },
+    Flag { name: "gap", value: Some("FILE"), help: "ask --site five times a second until FILE is there and ten answers were good" },
 ];
 
 
@@ -825,7 +826,7 @@ pub static COMMANDS: [Command; 46] = [
         examples: &[],
     },
     Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--site HOST] [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER, AZ-CERT-DAYS and AZ-CERT-SELF (whether it is its own issuer). Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },
-    Command { name: "probe", summary: "ask a server for a path and print the HTTP status", usage: "probe --port N [--host ADDRESS] [--path PATH] [--site HOST] [--seconds N] [--tls]", details: "Prints AZ-HTTP=<status>. With --tls it prints AZ-TLS=trusted, shown or none: whether the HTTPS listener shows a certificate for the site, and whether browsers trust it. Exit status 75 when nothing answers. install and update use it to check the service.", flags: &PROBE_FLAGS, positionals: 0, examples: &["azproxy probe --port 8080"] },
+    Command { name: "probe", summary: "ask a server for a path and print the HTTP status", usage: "probe --port N [--host ADDRESS] [--path PATH] [--site HOST] [--seconds N] [--tls | --gap FILE]", details: "Prints AZ-HTTP=<status> and AZ-BYTES=<length of the page>. With --gap it prints AZ-GAP=<asked> <failed> <longest time without a good answer in ms>. With --tls it prints AZ-TLS=trusted, shown or none: whether the HTTPS listener shows a certificate for the site, and whether browsers trust it. Exit status 75 when nothing answers. install and update use it to check the service.", flags: &PROBE_FLAGS, positionals: 0, examples: &["azproxy probe --port 8080"] },
     Command { name: "help", summary: "this text, or the text of one command", usage: "help [COMMAND | limits]", details: "`azproxy help limits` prints every cap and how to change it.", flags: &[], positionals: 1, examples: &[] },
     Command { name: "version", summary: "print the version", usage: "version", details: "Prints `azproxy VERSION`.", flags: &[], positionals: 0, examples: &[] },
 ];

@@ -68,6 +68,7 @@ fn why_words(why: &Why) -> Words {
     match why {
         Why::Service(name) => Words::new("azworkspace-fleet-why-service").arg("service", name),
         Why::Site(name) => Words::new("azworkspace-fleet-why-site").arg("site", name),
+        Why::Shorter { site, .. } => Words::new("azworkspace-fleet-why-shorter").arg("site", site),
         Why::Other(_) => Words::new("azworkspace-fleet-why-other"),
     }
 }
@@ -81,7 +82,7 @@ fn short(why: &str) -> String {
 fn step_of(step: &Went) -> Step {
     match step {
         Went::Updating => Step::Updating,
-        Went::Watching => Step::Watching,
+        Went::Watching(_) => Step::Watching,
         Went::Updated => Step::Updated,
         Went::Current => Step::Current,
         Went::RolledBack(why) => Step::RolledBack(why_words(why)),
@@ -220,7 +221,7 @@ impl FleetBackend for AzproxyFleet {
             .map(|name| {
                 on(name, &Step::Updating);
                 let step = match upgrade::roll_back_now(ssh.as_ref(), &home, name) {
-                    Ok(upgrade::Outcome::Done(_)) => Step::TakenBack,
+                    Ok(upgrade::Outcome::Done(..)) => Step::TakenBack,
                     // the programs of before did not run, and what ran until now runs again
                     Ok(upgrade::Outcome::RolledBack { why, .. }) => Step::Failed(why.text()),
                     Ok(upgrade::Outcome::Broken { why }) => Step::Broken(why_words(&why)),

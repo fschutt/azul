@@ -5085,6 +5085,7 @@ azworkspace-fleet-step-unknown = Program unknown
 azworkspace-fleet-step-no-program = No matching program in the release
 azworkspace-fleet-why-service = Rolled back: { $service } did not stay up
 azworkspace-fleet-why-site = Rolled back: { $site } stopped answering
+azworkspace-fleet-why-shorter = Rolled back: the first page of { $site } was much shorter than before
 azworkspace-fleet-why-other = Rolled back
 azworkspace-fleet-done = Up to date: { $network }
 azworkspace-fleet-stopped = The update failed on { $server }. All servers run the previous version again.

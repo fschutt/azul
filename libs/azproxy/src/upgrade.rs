@@ -75,11 +75,37 @@ pub struct SiteCheck {
     pub after: u16,
 }
 
+/// What the visitors of the first site saw of a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap {
+    /// Requests that were made for the test, five in a second.
+    pub asked: u32,
+    pub failed: u32,
+    /// The longest time without a good answer, in milliseconds.
+    pub longest_ms: u64,
+}
+
+impl Gap {
+    fn read(text: &str) -> Option<Gap> {
+        let mut words = text.split(' ');
+        Some(Gap { asked: words.next()?.parse().ok()?, failed: words.next()?.parse().ok()?, longest_ms: words.next()?.parse().ok()? })
+    }
+
+    /// The words of the command line.
+    #[must_use]
+    pub fn text(self) -> String {
+        match self.failed {
+            0 => format!("none of {} test requests failed during the restart", self.asked),
+            failed => format!("{failed} of {} test requests failed during the restart, {}.{} s at most", self.asked, self.longest_ms / 1000, self.longest_ms % 1000 / 100),
+        }
+    }
+}
+
 /// What a change of the programs of one server did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The new programs run, and the sites answer as before.
-    Done(Vec<SiteCheck>),
+    /// The new programs run, and the sites answer as before. The gap is what visitors saw of the restart; none when it was not measured.
+    Done(Vec<SiteCheck>, Option<Gap>),
     /// The server had the programs already.
     Unchanged,
     /// The new programs failed, for the reason `why`; the old ones run again.
@@ -99,6 +125,8 @@ pub enum Why {
     Service(String),
     /// A site that answered does not answer any more.
     Site(String),
+    /// The first page of a site became much shorter: its length in bytes before and after.
+    Shorter { site: String, before: u64, after: u64 },
     /// Another word of the script.
     Other(String),
 }
@@ -108,6 +136,13 @@ impl Why {
         match text.split_once(' ') {
             Some(("service", name)) => Why::Service(name.to_string()),
             Some(("site", name)) => Why::Site(name.to_string()),
+            Some(("shorter", rest)) => {
+                let words: Vec<&str> = rest.split(' ').collect();
+                match (words.as_slice(), words.get(1).and_then(|n| n.parse().ok()), words.get(2).and_then(|n| n.parse().ok())) {
+                    ([site, _, _], Some(before), Some(after)) => Why::Shorter { site: (*site).to_string(), before, after },
+                    _ => Why::Other(text.to_string()),
+                }
+            }
             _ => Why::Other(text.to_string()),
         }
     }
@@ -118,6 +153,7 @@ impl Why {
         match self {
             Why::Service(name) => format!("{name} did not stay up"),
             Why::Site(name) => format!("{name} stopped answering"),
+            Why::Shorter { site, before, after } => format!("the first page of {site} had {before} bytes and has {after} now"),
             Why::Other(word) => word.clone(),
         }
     }
@@ -224,7 +260,7 @@ ask() {{
   N=0
   for S in "$@"; do
     (
-      "$PROBE" probe --host "$HOST" --port "$PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-HTTP=//p' > "$D/$S"
+      "$PROBE" probe --host "$HOST" --port "$PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | awk -F= '/^AZ-HTTP=/ {{ h = $2 }} /^AZ-BYTES=/ {{ b = $2 }} END {{ if (h != "") print h, b }}' > "$D/$S"
       if [ -n "$TLS_PORT" ]; then "$PROBE" probe --tls --host "$TLS_HOST" --port "$TLS_PORT" --site "$S" --seconds {SITE_SECONDS} 2>/dev/null | sed -n 's/^AZ-TLS=//p' > "$D.tls/$S"; fi
     ) &
     N=$((N + 1))
@@ -232,7 +268,11 @@ ask() {{
   done
   wait
 }}
-code() {{ C=$(cat "$1/$2" 2>/dev/null); echo "${{C:-0}}"; }}
+code() {{ C=$(cat "$1/$2" 2>/dev/null); C=${{C%% *}}; echo "${{C:-0}}"; }}
+# the length of a page; nothing when the program that asked does not tell it
+bytes() {{ sed -n 's/^200 \([0-9][0-9]*\)$/\1/p' "$1/$2" 2>/dev/null; }}
+# BEFORE AFTER: a page that was there is not a quarter shorter
+long() {{ [ -z "$1" ] || [ -z "$2" ] || [ $(($2 * 4)) -ge $(($1 * 3)) ]; }}
 # BEFORE AFTER: a page or a redirect stays one, any other answer stays an answer; 421 is a site that is gone. What gave none before is not asked for
 same() {{
   if [ "$1" -gt 0 ] && [ "$1" != 421 ] && [ "$2" = 421 ]; then return 1; fi
@@ -259,9 +299,16 @@ up() {{
 }}
 # the runner starts again only when it or its engine changed: every app of the server would start with it. One that somebody stopped stays stopped
 start() {{
+  rm -f -- "$STAGE/restarted"
+  for S in $SITES; do
+    case "$(code "$STAGE/before" "$S")" in 2*|3*) ;; *) continue ;; esac
+    "$PROBE" probe --host "$HOST" --port "$PORT" --site "$S" --gap "$STAGE/restarted" > "$STAGE/gap" 2>/dev/null &
+    break
+  done
   {systemctl} daemon-reload
   if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER$WANT_ENGINE" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
   {systemctl} restart "$SERVICE"
+  : > "$STAGE/restarted"
 }}
 healthy() {{
   # the runner has to run when it ran before, or was started again
@@ -284,7 +331,7 @@ healthy() {{
     STARTS=1
     for S in $LEFT; do
       cp "$STAGE/round/$S" "$STAGE/after/$S" 2>/dev/null
-      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then
+      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")" || ! long "$(bytes "$STAGE/before" "$S")" "$(bytes "$STAGE/round" "$S")"; then
         BAD="$BAD $S"
         [ "$(code "$STAGE/round" "$S")" = 503 ] || STARTS=0
       fi
@@ -300,7 +347,10 @@ healthy() {{
     fi
     sleep 3
   done
-  for S in $BAD; do WHY="site $S"; break; done
+  for S in $BAD; do
+    if same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" && safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then WHY="shorter $S $(bytes "$STAGE/before" "$S") $(bytes "$STAGE/round" "$S")"; else WHY="site $S"; fi
+    break
+  done
   return 1
 }}
 said() {{ for S in $SITES; do echo "AZ-SITE=$S $(code "$STAGE/before" "$S") $(code "$STAGE/after" "$S")"; done; }}
@@ -389,6 +439,8 @@ main() {{
   start
   if healthy; then
     echo 'AZ-RESULT=done'
+    # every site was asked since then, and that waits for it
+    sed -n '/^AZ-GAP=/p' "$STAGE/gap" 2>/dev/null
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
     if [ "$TASK" = back ]; then each forget
     elif printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
@@ -415,7 +467,7 @@ SAID=$(main 2>/dev/null < /dev/null) || RC=$?
 printf '%s\n' "$SAID"
 printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
 # and it stays in the folder until it was read
-rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/gap" "$STAGE/restarted" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
 if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
@@ -482,7 +534,7 @@ fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
         .collect();
     let why = || Why::read(&pick(output, "AZ-WHY").unwrap_or_default());
     Ok(match pick(output, "AZ-RESULT").as_deref() {
-        Some("done") => Outcome::Done(sites),
+        Some("done") => Outcome::Done(sites, pick(output, "AZ-GAP").as_deref().and_then(Gap::read)),
         Some("unchanged") => Outcome::Unchanged,
         Some("back") => Outcome::RolledBack { why: why(), sites },
         Some("broken") => Outcome::Broken { why: why() },
@@ -685,8 +737,8 @@ fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[Strin
 pub enum Step {
     /// The programs are on their way to it.
     Updating,
-    /// It runs the new programs; the run waits and asks its sites again before the others follow.
-    Watching,
+    /// It runs the new programs; the run waits and asks its sites again before the others follow. With what visitors saw of the restart.
+    Watching(Option<Gap>),
     /// It runs the new programs.
     Updated,
     /// It ran them already.
@@ -713,7 +765,8 @@ impl Step {
     pub fn text(&self) -> String {
         match self {
             Step::Updating => "updating".to_string(),
-            Step::Watching => "updated; its sites are asked once more".to_string(),
+            Step::Watching(None) => "updated; its sites are asked once more".to_string(),
+            Step::Watching(Some(gap)) => format!("updated, {}; its sites are asked once more", gap.text()),
             Step::Updated => "updated".to_string(),
             Step::Current => "up to date already".to_string(),
             Step::RolledBack(why) => format!("went back to the program of before: {}", why.text()),
@@ -781,9 +834,9 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
         let step = match hands.upgrade(name) {
             Ok(Outcome::Unchanged) => Step::Current,
             Ok(Outcome::NoProgram) => Step::NoProgram,
-            Ok(Outcome::Done(sites)) => {
+            Ok(Outcome::Done(sites, gap)) => {
                 changed.push(name.clone());
-                on(name, &Step::Watching);
+                on(name, &Step::Watching(gap));
                 match hands.watch(name, &sites) {
                     Ok(None) => Step::Updated,
                     Ok(Some(why)) => Step::RolledBack(why),
@@ -810,9 +863,9 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
             let Some(at) = servers.iter().position(|(have, _)| have == name) else { continue };
             let was = servers[at].1.clone();
             servers[at].1 = match (hands.back(name), was) {
-                (Ok(Outcome::Done(_)), Step::RolledBack(why)) => Step::RolledBack(why),
-                (Ok(Outcome::Done(_)), Step::Unknown(why)) => Step::RolledBack(Why::Other(why)),
-                (Ok(Outcome::Done(_)), _) => Step::TakenBack,
+                (Ok(Outcome::Done(..)), Step::RolledBack(why)) => Step::RolledBack(why),
+                (Ok(Outcome::Done(..)), Step::Unknown(why)) => Step::RolledBack(Why::Other(why)),
+                (Ok(Outcome::Done(..)), _) => Step::TakenBack,
                 (Ok(Outcome::Broken { why }), _) => Step::Broken(why),
                 // the programs of before failed as well, and the new ones run again
                 (Ok(Outcome::RolledBack { why, .. }), _) => Step::Unknown(format!("the programs of before did not run ({}), the new ones run again", why.text())),
@@ -862,7 +915,7 @@ impl Hands for Fleet<'_> {
         // one lost connection is no reason to take a server back, and neither is one error of a site: the last answer counts
         let mut answer = watch(self.ssh, self.home, name, sites);
         for _ in 1..WATCH_TIMES {
-            if !matches!(answer, Ok(Some(Why::Site(_))) | Err(_)) {
+            if !matches!(answer, Ok(Some(Why::Site(_) | Why::Shorter { .. })) | Err(_)) {
                 break;
             }
             std::thread::sleep(self.wait);
@@ -889,7 +942,7 @@ impl Step {
     pub const fn word(&self) -> &'static str {
         match self {
             Step::Updating => "updating",
-            Step::Watching => "watching",
+            Step::Watching(_) => "watching",
             Step::Updated => "updated",
             Step::Current => "current",
             Step::RolledBack(_) => "rolled-back",
@@ -974,7 +1027,7 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, names
         let (mut worst, mut rows) = (exit::OK, Vec::new());
         for name in names {
             let step = match roll_back_now(ssh, home, name) {
-                Ok(Outcome::Done(_)) => Step::TakenBack,
+                Ok(Outcome::Done(..)) => Step::TakenBack,
                 Ok(Outcome::RolledBack { why, .. }) => Step::Failed(format!("the programs of before did not run ({}), the new ones run again", why.text())),
                 Ok(Outcome::Broken { why }) => Step::Broken(why),
                 Ok(Outcome::Unknown { why }) => Step::Unknown(why),

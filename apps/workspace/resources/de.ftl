@@ -5085,6 +5085,7 @@ azworkspace-fleet-step-no-program = Kein passendes Programm in der Version
 azworkspace-fleet-step-skipped = Nicht aktualisiert
 azworkspace-fleet-why-service = Update zurückgenommen: { $service } lief nicht stabil
 azworkspace-fleet-why-site = Update zurückgenommen: { $site } antwortete nicht mehr
+azworkspace-fleet-why-shorter = Update zurückgenommen: Die Startseite von { $site } war viel kürzer als vorher
 azworkspace-fleet-why-other = Update zurückgenommen
 azworkspace-fleet-done = Aktuell: { $network }
 azworkspace-fleet-stopped = Die Aktualisierung ist auf { $server } fehlgeschlagen. Auf allen Servern läuft wieder die vorherige Version.

@@ -84,10 +84,51 @@ fn probe_reads_the_status_of_whatever_answers_and_fails_when_nothing_does() {
     let mut out = Vec::new();
     probe("127.0.0.1", port, "/x", &mut out).unwrap();
     server.join().unwrap();
-    assert_eq!(lines(out), ["AZ-HTTP=503"]);
+    assert_eq!(lines(out), ["AZ-HTTP=503", "AZ-BYTES=0"]);
     let none = probe("127.0.0.1", port, "/", &mut Vec::new()).unwrap_err();
     assert_eq!((none.exit, none.code.as_str()), (75, "no-answer"));
     assert_eq!(probe("127.0.0.1", 1, "no slash", &mut Vec::new()).unwrap_err().exit, 64);
+}
+
+#[test]
+fn probe_counts_the_bytes_of_a_page_behind_its_head() {
+    for length in [0usize, 10, 4096, 100_000] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0u8; 512]).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n").unwrap();
+            stream.write_all(&vec![0xe4; length]).unwrap();
+        });
+        let mut out = Vec::new();
+        probe("127.0.0.1", port, "/", &mut out).unwrap();
+        server.join().unwrap();
+        assert_eq!(lines(out), ["AZ-HTTP=200".to_string(), format!("AZ-BYTES={length}")]);
+    }
+}
+
+/// The answers `script` (`+` good, `-` none), one every 200 ms; the restart is over before the answer number `sign`.
+fn gap(script: &str, sign: usize) -> Gap {
+    let at = std::cell::Cell::new(0);
+    let start = std::time::Instant::now();
+    let answers: Vec<char> = script.chars().collect();
+    let mut good = || {
+        let now = at.get();
+        at.set(now + 1);
+        Ok(answers.get(now).copied().unwrap_or('+') == '+')
+    };
+    gap_of(&mut good, &|| at.get() >= sign, &mut |_| {}, &mut || start + GAP_EVERY * u32::try_from(at.get()).unwrap()).unwrap()
+}
+
+#[test]
+fn the_gap_of_a_restart_is_counted_until_ten_answers_are_good_again() {
+    assert_eq!(gap("+++---", 4), Gap { asked: 16, failed: 3, longest: Duration::from_millis(800) });
+    // good answers from before the restart do not end it
+    assert_eq!(gap("++++++++++++++++++++-", 20), Gap { asked: 31, failed: 1, longest: Duration::from_millis(400) });
+    let never = gap(&"-".repeat(10_000), 0);
+    assert_eq!(never.asked, never.failed);
+    assert!(never.longest >= GAP_AFTER && never.longest <= GAP_AFTER + GAP_EVERY * 2);
 }
 
 #[test]
