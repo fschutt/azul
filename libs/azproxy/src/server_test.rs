@@ -732,6 +732,31 @@ fn on_the_plain_listener_the_host_names_the_site_and_a_lone_site_answers_every_h
     none.finish();
 }
 
+/// After a break-in a worker of somebody else lives in the browsers, and the browser asks for its script after each page. The first time after the word
+/// `clean` it hears that every worker of the site goes; then it does not hear it again, so the site may have a worker of its own.
+#[test]
+fn after_the_word_clean_a_browser_that_asks_for_a_foreign_worker_removes_all_workers_once() {
+    use crate::webclient::switch::Told;
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &[("index.html", b"<h1>front</h1>"), ("own.js", b"mine")]))));
+    let running = Running::start(Arc::clone(&shared), Limits::default());
+    let ask = |path: &str, more: &str| talk(running.addr, format!("GET {path} HTTP/1.1\r\nHost: example.test\r\n{more}Connection: close\r\n\r\n").as_bytes());
+    let worker = "Service-Worker: script\r\n";
+    assert!(!ask("/x/sw.js", worker).contains("Clear-Site-Data") && ask("/own.js", worker).ends_with("mine"), "nobody said clean");
+    shared.desk.tell(Told { clean: 7, ..Told::default() });
+    for path in ["/x/sw.js", "/own.js", "/"] {
+        let answer = ask(path, worker);
+        assert!(answer.starts_with("HTTP/1.1 404") && answer.contains("\r\nClear-Site-Data: \"storage\"\r\n") && answer.contains("\r\nSet-Cookie: azp-clean=7; Max-Age=34560000; Path=/; HttpOnly; SameSite=Lax\r\n"), "{path}: {answer}");
+        assert!(answer.contains("Cache-Control: no-store"), "{answer}");
+        assert!(ask(path, &format!("{worker}Cookie: azp-clean=6\r\n")).contains("Clear-Site-Data"), "it knows an older start only");
+        assert!(!ask(path, &format!("{worker}Cookie: a=b; azp-clean=7\r\n")).contains("Clear-Site-Data"), "{path}");
+        assert!(!ask(path, "").contains("Clear-Site-Data"), "{path}: a page or a file is as it was");
+    }
+    assert!(ask("/own.js", &format!("{worker}Cookie: azp-clean=7\r\n")).ends_with("mine"));
+    assert!(!ask(crate::webclient::WORKER_PATH, worker).contains("Clear-Site-Data"), "ours hears it in its own way");
+    running.finish();
+}
+
 /// The answer of a site over a socket that is in a rollout: the old version is live, `percent` of the buckets get the new one.
 fn rollout_running(dir: &TempDir, percent: u8) -> (Running, String) {
     let old = Arc::new(decoded(dir, "old", 1, &[("index.html", b"<h1>old</h1>")]));

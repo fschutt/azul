@@ -834,7 +834,9 @@ fn the_php_template_packages_and_a_folder_without_php_files_does_not() {
     write_template(dir.path(), "php");
     let out = out_dir.path().join("x.sdt");
     assert_eq!(run(dir.path(), &out).unwrap().kind, Kind::Wasix);
-    fs::remove_file(dir.path().join("app/index.php")).unwrap();
+    for name in ["app/index.php", "app/azrun-router.php"] {
+        fs::remove_file(dir.path().join(name)).unwrap();
+    }
     put(dir.path(), "app/readme.txt", "x");
     fails(run(dir.path(), &out), "sdt-pack-file", "the folder after -t (/) holds no .php file");
 }
@@ -1153,7 +1155,7 @@ fn a_site_whose_php_runs_in_the_browser_gets_the_files_for_it_and_the_page_scrip
     assert!(made.warnings.contains(&"a word".to_string()));
     assert_eq!(entry_text(&out, &made, "files/_azl/rt/1/php.wasm").unwrap().len(), 1200);
     let (_, opened) = open(&out, &made);
-    assert_eq!(opened.meta.run.as_ref().unwrap().command, ["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-S", "127.0.0.1:${PORT}", "-t", "/app"]);
+    assert_eq!(opened.meta.run.as_ref().unwrap().command, ["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-S", "127.0.0.1:${PORT}", "-t", "/app", "/app/azrun-router.php"]);
     let page = entry_text(&out, &made, "files/about.html").unwrap();
     assert!(page.contains("azl-check.") && page.ends_with(&format!("{START_TAG}</head>")), "{page}");
     fails(ask(Some(&Runtime("/elsewhere/php.wasm"))), "sdt-pack-own-path", "/elsewhere/php.wasm is not below /_azl/");
@@ -1203,7 +1205,8 @@ fn settings_repositories_and_copies_of_source_files_are_refused_by_name() {
         put(dir.path(), ".env.example", "K=");
         let out = out_dir.path().join("x.sdt");
         run(dir.path(), &out).unwrap();
-        put(dir.path(), name, "K=V");
+        // The body of a key without its first line: what no text says of itself is judged by its name.
+        put(dir.path(), name, "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC");
         let error = fails(run(dir.path(), &out_dir.path().join("y.sdt")), "sdt-secret-name", &format!("{name} looks like a secret (it matches "));
         assert!(error.detail.contains(rule), "{error}");
         // What holds no key is none, whatever its name says.
