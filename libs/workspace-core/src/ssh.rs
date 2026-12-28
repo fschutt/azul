@@ -197,6 +197,12 @@ pub enum TakesPasswords {
     No,
 }
 
+impl TakesPasswords {
+    pub(crate) fn is_not_said(&self) -> bool {
+        matches!(self, TakesPasswords::NotSaid)
+    }
+}
+
 impl Offers {
     #[must_use]
     pub fn takes_passwords(&self) -> TakesPasswords {
