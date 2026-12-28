@@ -88,6 +88,10 @@ fn proxy_card(ws: &Ws, proxy: &str) -> Card {
             Step::Current | Step::Skipped => Progress::Rests,
         }
     });
+    if card.part.newer().is_some() {
+        // the program ends its connections before the new one starts
+        card.facts.push(t("azworkspace-part-uploads-cut"));
+    }
     card
 }
 

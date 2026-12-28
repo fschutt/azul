@@ -79,3 +79,13 @@ fn an_update_of_a_site_that_failed_leaves_the_old_version_and_says_so() {
     assert_eq!(card(&cards, "framework@shop.example.net").part.have, Have::Version("7.1.2".to_string()));
     assert!(m.ws.fleet_ui.later_sites.is_empty() && !m.ws.fleet_ui.running());
 }
+
+#[test]
+fn the_card_of_a_proxy_with_a_newer_version_says_that_running_uploads_are_cut() {
+    let _words = crate::l10n::in_english();
+    let m = manager("updates-everything");
+    let cards = elsewhere(&m.ws, &RefAny::new(0u8));
+    let says = |id: &str| card(&cards, id).facts.iter().any(|fact| fact == "Running uploads are cut off");
+    assert!(says("azproxy@vps1"));
+    assert!(!says("framework@shop.example.net"), "a site is updated without a restart of the proxy");
+}
