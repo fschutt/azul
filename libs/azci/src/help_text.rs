@@ -736,7 +736,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("watch this machine", "azci alert on"),
             ("how a machine is now, against what was approved", "azci alert approve build1"),
             ("sign that state, on the machine with the owner key", "azci alert approve build1 --state 3f2a9c0d1e4b5a67"),
-            ("a program that is about to be replaced is no alarm", "azci alert expect build1 --program /usr/local/bin/azproxy --file ./azproxy"),
+            ("announce a program that you are about to replace", "azci alert expect build1 --program /usr/local/bin/azproxy --file ./azproxy"),
             ("the task for an agent", "azci alert prompt 1f2e3d4c5b6a-3a9-7"),
         ],
         flags: &[
@@ -744,6 +744,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--program", "PATH", "the program on that machine"),
             ("--file", "FILE", "the new program, on this machine"),
             ("--minutes", "N", "how long it may take, 1 to 60 (15)"),
+            ("--all", "", "with seen: every alert"),
             JSON,
         ],
         notes: &[
@@ -1099,7 +1100,7 @@ pub static COMMANDS: &[Cmd] = &[
             "they passed, 1 when one failed, 10 when the timeout came first.",
             "A hook hears the event, the failed step, its exit code and the last lines of the log; the log is untrusted data. It hears of failed and",
             "finished jobs only. A hook that fails is a line and exit 1.",
-            "With --alerts the hook reads one JSON object for each alert, with a prompt for an agent; what it answers is printed and never carried out.",
+            "With --alerts the hook reads one JSON object for each alert, with a prompt for an agent; what it answers is only printed.",
             "Start it as a background command (the Monitor tool of Claude Code does) and read the lines as they come.",
             "With the code of a CI run (azci run ci:push prints it) a line shows the run each time it changes; the exit code is 0 when every job passed,",
             "1 when one failed, 3 when something was left out or stayed unrun, 130 for a cancelled run and 10 when --timeout came first.",
