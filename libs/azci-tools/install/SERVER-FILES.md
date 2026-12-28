@@ -1,6 +1,6 @@
 # The files of a release of azproxy that are not built from this repository alone
 
-The manifest of azproxy can list two files that AzWorkspace puts on a server with "Run apps on this server": the engine and the PHP package. We publish them, so this page says where they come from. A file with another SHA-256 needs its own row before it goes into a manifest: `libs/azproxy/release-servers.sh` takes the two files as its last arguments and refuses one that does not stand here. The download Worker (`../worker/install-names.mjs`) must be deployed with these names before a manifest lists them.
+The manifest of azproxy can list two files that AzWorkspace puts on a server with "Run apps on this server", the engine and the PHP package, and one that `azproxy package` and `azproxy deploy` fetch for a site whose PHP runs in the browser. We publish them, so this page says where they come from. A file with another SHA-256 needs its own row before it goes into a manifest: `libs/azproxy/release-servers.sh` takes the three files as its last arguments and refuses one that does not stand here. The download Worker (`../worker/install-names.mjs`) must be deployed with these names before a manifest lists them.
 
 | In the manifest | `engine-x86_64-linux` | `package-php` |
 | --- | --- | --- |
@@ -16,3 +16,12 @@ The manifest of azproxy can list two files that AzWorkspace puts on a server wit
 The full texts are in the file `licences` of the same manifest (`https://tools.azlin.io/install/azproxy/azproxy-licences`), which `../../azproxy/build-servers.sh` makes: `licences/parts.tsv` names the parts that are no Rust crates, `licences/engine-commit` the commit of the engine, and cargo names the crates.
 
 There is no `engine-aarch64-linux` yet.
+
+## `package-php-browser`
+
+PHP 8.3.38 for browsers, one file for every processor: `php.wasm` (as it is and as Brotli), `php.js` and `LICENSES.txt` with the text of every licence in it.
+
+- SHA-256 `80ac877407146f7d263ffc8b46844b8fad6d6b9a78ba6c6abd7fed044cf2f299`, 7,552,242 bytes. The `php.wasm` in it: `3c8396031c93ffd484ba79c7ec980dca1b6141d87518f88b93dcc6d895320b6d`.
+- Made by `WORK=DIR bash libs/php-client/runtime/build.sh` on Linux x86-64: `DIR/out/php-browser`. Two computers made the same `php.wasm`.
+- Made from the sources of `../../php-client/runtime/sources.txt` (PHP, zlib, libxml2, Emscripten 7.0.5, with address and SHA-256) and the patch in `../../php-client/runtime/patches`.
+- Licences: PHP-3.01 with libmbfl (LGPL-2.1, a part of PHP), Zlib, MIT.
