@@ -101,9 +101,13 @@ pub fn approve(shelf: &Path, named: &Named, source: &dyn Source, agent: bool, as
     if named.is_pinned() {
         return Err(format!("{} names one commit, which cannot move", named.text()));
     }
-    let now = source.commit_of(&named.repository, &named.reference).map_err(|why| format!("{}: {why}", named.text()))?.commit().to_string();
+    let points = source.commit_of(&named.repository, &named.reference).map_err(|why| format!("{}: {why}", named.text()))?;
     let name = name_of(named);
     let before = remembered(&file_of(shelf, &name), &name)?;
+    let now = match (&points, &before) {
+        (Points::Branch(_), None) => return Err(format!("{name} is a branch: no job is held for it")),
+        (Points::Branch(commit), Some(_)) | (Points::Tag(commit), _) => commit.clone(),
+    };
     let (text, reason) = match stand(before.clone(), &now) {
         Stand::Same => {
             crate::say(&format!("{name} is at the approved commit {now}"));
