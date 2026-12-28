@@ -22,6 +22,6 @@ There is no `engine-aarch64-linux` yet.
 PHP 8.3.38 for browsers, one file for every processor: `php.wasm` (as it is and as Brotli), `php.js` and `LICENSES.txt` with the text of every licence in it.
 
 - SHA-256 `80ac877407146f7d263ffc8b46844b8fad6d6b9a78ba6c6abd7fed044cf2f299`, 7,552,242 bytes. The `php.wasm` in it: `3c8396031c93ffd484ba79c7ec980dca1b6141d87518f88b93dcc6d895320b6d`.
-- Made by `WORK=DIR bash libs/php-client/runtime/build.sh` on Linux x86-64: `DIR/out/php-browser`. Two computers made the same `php.wasm`.
+- Made by `WORK=DIR bash libs/php-client/runtime/build.sh` on Linux, x86-64 or aarch64 (each with its own tools): `DIR/out/php-browser`. Two computers made the same `php.wasm`.
 - Made from the sources of `../../php-client/runtime/sources.txt` (PHP, zlib, libxml2, Emscripten 7.0.5, with address and SHA-256) and the patch in `../../php-client/runtime/patches`.
 - Licences: PHP-3.01 with libmbfl (LGPL-2.1, a part of PHP), Zlib, MIT.
