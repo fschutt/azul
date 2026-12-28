@@ -177,6 +177,19 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadOnlyPaths={proxy}
 ReadWritePaths={home}
+# Nothing here has a right of root, and the settings of the kernel are not its own. The control groups below stay writable.
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+# What only root needs does not exist here. Sockets, namespaces, ptrace and the like are not in this line on purpose: the runner refuses them to
+# each engine itself and counts who asks, and the kernel would not tell it of a call that this unit had refused already.
+SystemCallFilter=~@clock @cpu-emulation @module @mount @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=ENOSYS
 # The engine compiles to machine code in memory, which MemoryDenyWriteExecute forbids.
 MemoryDenyWriteExecute=no
 # A visitor's request holds up to {each} files here (its connection, the one to the app, a large body or a
