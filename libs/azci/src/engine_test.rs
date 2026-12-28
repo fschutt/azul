@@ -18,14 +18,14 @@ fn fake(name: &str, script: &str) -> Held<PathBuf> {
 
 #[cfg(unix)]
 #[test]
-fn the_version_is_the_first_answer_of_the_engine_and_none_when_it_does_not_run() {
+fn the_version_is_the_first_answer_of_the_engine_and_one_that_does_not_run_says_why() {
     let version = fake("version", "echo 'wasmer 7.6.0'");
     let engine = WasmerChild::new(version.to_path_buf());
-    assert_eq!(engine.version().as_deref(), Some("wasmer 7.6.0"));
-    let failing = fake("broken", "echo 'no'; exit 3");
+    assert_eq!(engine.version().as_deref(), Ok("wasmer 7.6.0"));
+    let failing = fake("broken", "echo 'no home' >&2; exit 3");
     let broken = WasmerChild::new(failing.to_path_buf());
-    assert_eq!(broken.version(), None);
-    assert_eq!(WasmerChild::new("/there/is/no/wasmer").version(), None);
+    assert!(broken.version().unwrap_err().ends_with("3: no home"), "{:?}", broken.version());
+    assert!(WasmerChild::new("/there/is/no/wasmer").version().is_err());
 }
 
 #[cfg(unix)]

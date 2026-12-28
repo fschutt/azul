@@ -234,6 +234,9 @@ impl Start {
         command.env_clear();
         if let Some(cache) = &reach.cache {
             command.envs(OWN_FOLDERS.iter().map(|(name, folder)| (name, cache.join(folder))));
+        } else {
+            // the engine looks for its folder before it answers any question, and ends when there is none: one that is there and that it cannot write
+            command.env("WASMER_DIR", "/");
         }
         crate::private::like_the_user(&mut command);
         #[cfg(target_os = "linux")]

@@ -18,8 +18,8 @@ use crate::{
 
 /// What AzCI needs of the engine.
 pub trait Runtime {
-    /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). `None` when it does not run.
-    fn version(&self) -> Option<String>;
+    /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). An error says why it does not run.
+    fn version(&self) -> Result<String, String>;
     /// Whether the engine knows a feature of its command line, by the name of the feature (`napi`, `volume-ro`). An error says why not.
     fn has(&self, feature: &str) -> Result<bool, String>;
     /// The process that runs the guest with these arguments (`run ...`, `package build ...`), behind the lock that `reach` asks for: there is no
@@ -58,7 +58,7 @@ impl WasmerChild {
 }
 
 impl Runtime for WasmerChild {
-    fn version(&self) -> Option<String> {
+    fn version(&self) -> Result<String, String> {
         version_of(self)
     }
 
@@ -88,9 +88,13 @@ fn ask(engine: &dyn Runtime, args: &[&str]) -> Result<std::process::Output, Stri
 }
 
 /// What the engine answers to `--version`.
-pub(crate) fn version_of(engine: &dyn Runtime) -> Option<String> {
-    let out = ask(engine, &["--version"]).ok().filter(|out| out.status.success())?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+pub(crate) fn version_of(engine: &dyn Runtime) -> Result<String, String> {
+    let out = ask(engine, &["--version"])?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr).lines().map(str::trim).filter(|line| !line.is_empty()).take(3).collect::<Vec<_>>().join(" ");
+        return Err(format!("{}: {}", out.status, crate::textfmt::head(&said, 400)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Whether the engine has a feature: the flag of the feature is in its help.

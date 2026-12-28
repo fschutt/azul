@@ -176,7 +176,7 @@ impl WasmerEmbedded {
 }
 
 impl Runtime for WasmerEmbedded {
-    fn version(&self) -> Option<String> {
+    fn version(&self) -> Result<String, String> {
         crate::engine::version_of(self)
     }
 
