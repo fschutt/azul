@@ -104,6 +104,8 @@ pub mod unit;
 pub mod stands;
 #[cfg(feature = "runner")]
 pub mod walls;
+#[cfg(all(feature = "runner", any(test, target_os = "macos")))]
+mod walls_mac;
 #[cfg(feature = "runner")]
 pub mod watchdog;
 #[cfg(feature = "runner")]

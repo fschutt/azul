@@ -56,10 +56,12 @@ fn a_server_whose_runner_never_kept_a_folder_has_no_files_of_an_app() {
 #[test]
 fn the_status_names_a_kernel_that_keeps_no_walls() {
     let read = |word: &str| Walls::read(&serde_json::json!({ "walls": word }));
-    assert_eq!((read("files and ports"), read("files and ports").problem()), (Walls::Said(Kept::FilesAndPorts), None));
+    for (word, kept) in [("files and ports", Kept::FilesAndPorts), ("sandbox of macOS", Kept::Profile)] {
+        assert_eq!((read(word), read(word).problem()), (Walls::Said(kept), None));
+    }
     assert!(read("files").problem().is_some_and(|why| why.contains("no app starts") && why.contains("Linux 6.7")));
     assert!(read("files, agreed").problem().is_some_and(|why| why.contains("--without-port-rules")));
-    assert!(read("engine only").problem().is_some_and(|why| why.contains("no Landlock")));
+    assert!(read("engine only").problem().is_some_and(|why| why.contains("Landlock")));
     assert!(read("not asked").problem().is_some_and(|why| why.contains("without an engine")));
 }
 

@@ -17,7 +17,7 @@ use crate::{
     callers::Callers,
     cap::Caps,
     client,
-    engine::{Engine, Landlock},
+    engine::{self, Engine, Walled},
     instance::Context,
     leftover,
     limits::Limits,
@@ -25,11 +25,13 @@ use crate::{
     plan::{Announce, Mode},
     ports::PortPool,
     runner::Runner,
-    server, sys, unit, VERSION,
+    server, sys, unit,
+    words::Kept,
+    VERSION,
 };
 
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
-const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-port-rules", "--without-landlock"];
+const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-port-rules", "--without-walls"];
 
 /// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
 /// crash; in that process this returns the exit code when the runner has ended for good. In the runner itself, and in the host of the
@@ -133,8 +135,8 @@ flags
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
   --without-port-rules  starts apps also on Linux 5.13 to 6.6, which cannot keep a website away from the ports of the
                         others: only for a machine whose websites are all your own. The state says so
-  --without-landlock    starts apps also on a kernel that cannot keep a website out of the files of the others (it has no
-                        Landlock): only for a machine whose websites are all your own. The state says so
+  --without-walls       starts apps also where the system cannot keep a website out of the files of the others: only for a machine
+                        whose websites are all your own. The state says so
   --author-files        reads the azproxy.json of a folder that is not packaged
 ",
         "state" => "Prints the state of the runner as JSON: the sites, their live version, every version with its state, port, restarts and memory.
@@ -268,7 +270,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         limits.set(name, value).map_err(|why| format!("azrun serve: {why}"))?;
     }
     limits.check().map_err(|why| format!("azrun serve: {why}"))?;
-    let engine = if flags.switch("--no-sandbox-for-tests") {
+    let mut engine = if flags.switch("--no-sandbox-for-tests") {
         Engine::Direct
     } else {
         let program = PathBuf::from(flags.one("--engine").ok_or("azrun serve: --engine PATH is needed (the wasmer of the tools store). Run azrun help serve.")?);
@@ -283,11 +285,8 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
             compiler,
-            landlock: match (flags.switch("--without-landlock"), flags.switch("--without-port-rules")) {
-                (true, _) => Landlock::GoWithout,
-                (false, true) => Landlock::WithoutPorts,
-                (false, false) => Landlock::Needed,
-            },
+            // Until it is tried below.
+            kept: Kept::EngineOnly,
             cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }
     };
@@ -299,6 +298,18 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     let socket = flags.one("--socket").map_or_else(|| home.join("azrun.sock"), PathBuf::from);
     let _home = leftover::claim(&home).map_err(|why| format!("azrun serve: {why}"))?;
+    if let Engine::Wasmer { kept, .. } = &mut engine {
+        let asked = match (flags.switch("--without-walls"), flags.switch("--without-port-rules")) {
+            (true, _) => Walled::GoWithout,
+            (false, true) => Walled::WithoutPorts,
+            (false, false) => Walled::Needed,
+        };
+        let (found, missing) = engine::kept_here(asked, &home);
+        *kept = found;
+        if let Some(missing) = missing {
+            let _ = writeln!(out, "azrun: no walls for the apps: {missing}");
+        }
+    }
     let listener = server::bind(&socket).map_err(|why| format!("azrun serve: {why}"))?;
     let left = leftover::sweep(&home);
     if left > 0 {
