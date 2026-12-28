@@ -173,7 +173,7 @@ static JOB_VERBS: [&str; 7] = ["status", "wait", "watch", "logs", "files", "get"
 pub fn on_other(store: &Store, found: &Resolved, args: &[String], given: &crate::secrets::Given) -> Result<Option<u8>, String> {
     let (verb, rest) = args.split_first().map_or(("", &[][..]), |(v, r)| (v.as_str(), r));
     match found {
-        Resolved::Mesh(name) if verb == "run" => crate::run(store, rest, Some(name), given).map(Some),
+        Resolved::Mesh(name) if verb == "run" => crate::run(store, rest, Some(crate::remote::Goes { node: name, next: None }), given).map(Some),
         Resolved::Mesh(name) if JOB_VERBS.contains(&verb) => on_member(store, name, verb, rest),
         Resolved::Mesh(name) => Err(format!(
             "`azci {verb} --node {name}` is not a verb of a member of the mesh\n\
