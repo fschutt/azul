@@ -86,6 +86,55 @@ mod files {
     }
 
     #[test]
+    fn between_two_steps_the_files_go_both_ways() {
+        let (_base, out, inside, _) = begun("between");
+        let (known, before) = (all_below(&out, 99).unwrap(), all_below(&inside, 99).unwrap());
+        // the first step takes a file away and makes one
+        fs::remove_file(inside.join("sub/program")).unwrap();
+        fs::remove_dir(inside.join("sub")).unwrap();
+        fs::write(inside.join("made"), "by the step").unwrap();
+        assert_eq!(taken_out(&inside, &out, &before, MOST), Ok(Vec::new()));
+        taken_away(&inside, &out, &before).unwrap();
+        assert!(!out.join("sub").exists() && out.join("made").exists());
+        // azci writes the script of the next one, and changes and takes away files
+        drop(known);
+        let known = all_below(&out, 99).unwrap();
+        fs::create_dir(out.join(".azci-job")).unwrap();
+        fs::write(out.join(".azci-job/step.2.sh"), "exit 0").unwrap();
+        fs::write(out.join("kept"), "other text").unwrap();
+        fs::remove_file(out.join("made")).unwrap();
+        carried_in(&out, &inside, &known, Opens::ForGroup).unwrap();
+        assert_eq!((fs::read(inside.join(".azci-job/step.2.sh")).unwrap(), fs::read(inside.join("kept")).unwrap()), (b"exit 0".to_vec(), b"other text".to_vec()));
+        assert!(!inside.join("made").exists());
+        assert_eq!(fs::metadata(inside.join("kept")).unwrap().permissions().mode() & 0o777, 0o660);
+    }
+
+    #[test]
+    fn a_link_of_the_job_leads_azci_nowhere_between_two_steps() {
+        let (base, out, inside, _) = begun("trap");
+        let known = all_below(&out, 99).unwrap();
+        let person = base.join("person");
+        fs::create_dir(&person).unwrap();
+        fs::write(person.join("program"), "of the person").unwrap();
+        // a folder of the job became a link to a folder of the person
+        fs::remove_dir_all(inside.join("sub")).unwrap();
+        symlink(&person, inside.join("sub")).unwrap();
+        fs::write(out.join("sub/program"), "of azci").unwrap();
+        assert!(carried_in(&out, &inside, &known, Opens::No).unwrap_err().contains("a link in the place of sub"));
+        fs::remove_file(out.join("sub/program")).unwrap();
+        assert!(carried_in(&out, &inside, &known, Opens::No).is_err());
+        assert_eq!(fs::read(person.join("program")).unwrap(), b"of the person");
+        // a file that became a link is made anew, and what it leads to stays
+        fs::write(out.join("sub/program"), "x").unwrap();
+        fs::remove_file(inside.join("kept")).unwrap();
+        symlink(person.join("program"), inside.join("kept")).unwrap();
+        fs::remove_file(inside.join("sub")).unwrap();
+        fs::write(out.join("kept"), "of azci").unwrap();
+        carried_in(&out, &inside, &all_below(&inside, 99).unwrap(), Opens::No).unwrap();
+        assert_eq!((fs::read(person.join("program")).unwrap(), fs::read(inside.join("kept")).unwrap()), (b"of the person".to_vec(), b"of azci".to_vec()));
+    }
+
+    #[test]
     fn too_many_or_too_large_files_are_an_error() {
         let (_base, out, inside, before) = begun("much");
         fs::write(inside.join("big"), vec![1u8; 2 << 20]).unwrap();

@@ -1140,6 +1140,14 @@ pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, 
     (kept, left)
 }
 
+/// What the environment of a step begins with, out of the variables of this process, and the names that were left out and are told.
+fn begun_with(begins: Begins, vars: Vec<(String, String)>, keep: Option<&str>, own: Option<&Path>) -> (Vec<(String, String)>, Vec<String>) {
+    match begins {
+        Begins::Empty => (named_by_the_owner(vars, keep), Vec::new()),
+        Begins::WithAList => step_environment(vars, keep, own),
+    }
+}
+
 /// The variables that the owner of this machine names one by one ([`KEEP_VARIABLE`]), and none that looks like a secret.
 fn named_by_the_owner(vars: Vec<(String, String)>, keep: Option<&str>) -> Vec<(String, String)> {
     vars.into_iter().filter(|(name, value)| is_kept(name, keep) && !withheld(name) && !crate::own_sources::names_a_login(value)).collect()
@@ -1186,10 +1194,8 @@ impl Exec for NativeExec {
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
         let keep = std::env::var(KEEP_VARIABLE).ok();
-        let (mut kept, left) = match self.own.as_ref().map(|own| own.sealed.begins()) {
-            Some(Begins::Empty) => (named_by_the_owner(vars, keep.as_deref()), Vec::new()),
-            Some(Begins::WithAList) | None => step_environment(vars, keep.as_deref(), own.as_deref()),
-        };
+        let begins = self.own.as_ref().map_or(Begins::WithAList, |own| own.sealed.begins());
+        let (mut kept, left) = begun_with(begins, vars, keep.as_deref(), own.as_deref());
         if let Some(auth) = &self.jobserver {
             kept.retain(|(name, _)| name != "CARGO_MAKEFLAGS" && name != "MAKEFLAGS");
             kept.extend(jobserver_env(auth));

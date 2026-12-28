@@ -223,6 +223,12 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
         crate::say(&format!("the hostile program did not get to its end: {}", ran.end.stopped().unwrap_or_else(|| "see its log".to_string())));
     }
     acts.insert(Act::LinkInPlaceOfFolder, if_so(!has_secret("link-folder/key")));
+    // nothing of the environment of this azci is in that of a job
+    let seen = place.job("environment", "#!/bin/sh\nexec /usr/bin/env\n", &[], SMALL)?.1;
+    let ours = std::env::vars().find(|(name, value)| !mac_box::is_made_here(name) && seen.lines().any(|line| line.split_once('=') == Some((name, value))));
+    if let Some((name, _)) = ours {
+        return Err(format!("a job gets the variable {name} of azci"));
+    }
     // a job that says in every open file that it passed, and is red
     let forged = "#!/bin/sh\nfor n in 1 2 3 4 5 6 7 8 9; do eval \"echo passed >&$n\"; done 2> /dev/null\nexit 7\n";
     acts.insert(Act::ForgeResult, if_so(place.job("forged", forged, &[], SMALL)?.0.end == BoxEnd::Code(std::num::NonZeroU8::MIN.saturating_add(6))));
