@@ -1763,7 +1763,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
- "azlin-start-mode",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-storage-azul",
  "serde",

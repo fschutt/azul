@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::cli::{CliJob, CliOutput, SpawnError, Spawner};
+use crate::cli::{CliJob, CliOutput, End, SpawnError, Spawner};
 use crate::error::ForgeError;
 use crate::limits::{MAX_CLI_STDERR, MAX_MESSAGE_LEN};
 use crate::model::ForgeKind;
@@ -86,22 +86,25 @@ impl Local<'_> {
         }
     }
 
-    /// Runs git and returns what it did; only a git that could not run is an error here.
+    /// Runs git and returns what it did, whatever its exit code was. One that was stopped before it could answer is an error: a branch that git had no
+    /// time to look up is not a missing branch.
     pub(crate) fn raw(&self, args: &[&str], timeout: Duration) -> Result<CliOutput, ForgeError> {
-        self.spawner.run(&self.job(args, timeout)).map_err(|e| match e {
+        let out = self.spawner.run(&self.job(args, timeout)).map_err(|e| match e {
             SpawnError::NotFound => ForgeError::Transport(String::from("git is not installed or not on the path")),
             SpawnError::Cancelled => ForgeError::Transport(String::from("cancelled")),
             SpawnError::Failed(why) => ForgeError::Transport(why.chars().take(MAX_MESSAGE_LEN).collect()),
-        })
+        })?;
+        match out.end {
+            End::Code(_) | End::TooMuch => Ok(out),
+            End::OverTime(_) => Err(ForgeError::Transport(String::from("git took too long"))),
+            End::Signal(_) | End::Quiet(_) | End::Stopped | End::NotKnown(_) => Err(ForgeError::Transport(format!("git {}", out.end))),
+        }
     }
 
     /// Runs git; a non-zero exit is an error carrying git's first line.
     pub(crate) fn run(&self, args: &[&str], timeout: Duration) -> Result<String, ForgeError> {
         let out = self.raw(args, timeout)?;
-        if out.timed_out {
-            return Err(ForgeError::Transport(String::from("git took too long")));
-        }
-        if out.code != Some(0) {
+        if out.end != End::Code(0) {
             let stderr = String::from_utf8_lossy(&out.stderr);
             let line = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("git failed");
             return Err(ForgeError::Transport(line.chars().take(MAX_MESSAGE_LEN).collect()));
@@ -146,7 +149,7 @@ pub fn checkout_change(
     let commit = local.run(&["rev-parse", "--verify", &format!("{ours}^{{commit}}")], QUICK_TIMEOUT)?;
     let own = format!("refs/heads/{branch}");
     let exists = local.raw(&["rev-parse", "--verify", "--quiet", &format!("{own}^{{commit}}")], QUICK_TIMEOUT)?;
-    if exists.code != Some(0) {
+    if exists.end != End::Code(0) {
         local.run(&["switch", "--create", &branch, &ours], QUICK_TIMEOUT)?;
         return Ok(Checkout { branch, created: true, commit, fetched_ref: ours });
     }
@@ -154,7 +157,7 @@ pub fn checkout_change(
     if at != commit {
         // Behind the change: the branch can follow it. Anything else is the person's own work.
         let behind = local.raw(&["merge-base", "--is-ancestor", &own, &ours], QUICK_TIMEOUT)?;
-        if behind.code != Some(0) {
+        if behind.end != End::Code(0) {
             return Err(ForgeError::Limit(format!(
                 "the branch {branch} has commits that are not in the change; rename it first"
             )));
