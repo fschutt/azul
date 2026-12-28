@@ -148,7 +148,7 @@ impl Runner {
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
         let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
-        let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping()));
+        crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
         runner
     }
 
@@ -349,7 +349,7 @@ impl Runner {
         existing.stop();
         let (runner, existing) = (Arc::clone(self), Arc::clone(existing));
         let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
-        let _ = thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "a new start of one version", || {
+        crate::fault::begun("azrun", "a new start of one version", thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "a new start of one version", || {
             if !existing.wait_ended(wait) {
                 existing.logs().line("runner", &format!("v{version} did not end within {} seconds: it starts anew when it is announced again", wait.as_secs()));
                 return;
@@ -362,7 +362,7 @@ impl Runner {
             if let Err(error) = runner.add(plan) {
                 existing.logs().line("runner", &format!("v{version} did not start anew: {}", error.text));
             }
-        }));
+        })));
     }
 
     /// A thread that waits for a version announced as live to be healthy, then switches to it.
@@ -370,7 +370,7 @@ impl Runner {
         let runner = Arc::clone(self);
         let site = site.to_string();
         let wait = Duration::from_secs(instance.plan.run.limits.start_seconds + 60);
-        let _ = thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the switch to one version", || {
+        crate::fault::begun("azrun", "the switch to one version", thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the switch to one version", || {
             if let Err(why) = instance.wait_ready(wait) {
                 instance.logs().line("runner", &format!("v{version} did not become live: {why}"));
                 return;
@@ -381,7 +381,7 @@ impl Runner {
                     instance.logs().line("runner", &format!("v{version} is healthy and the switch failed: {}", error.text));
                 }
             }
-        }));
+        })));
     }
 
     /// Makes a ready version the live one of its site.

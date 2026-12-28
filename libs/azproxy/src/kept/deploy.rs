@@ -454,6 +454,7 @@ pub fn prepare(kept: &Kept, site: &Arc<Site>, setup: &Setup<'_>) -> Report {
         let hand = || crate::fault::hold(&azlin_contain::Wall::new(), "a part of the pages made ahead", || work.work());
         std::thread::scope(|scope| {
             for _ in 1..setup.hands.max(1) {
+                // drop: a system that gives no thread makes it slower, not impossible: this one works in any case.
                 let _ = std::thread::Builder::new().name("azproxy-pages".to_string()).spawn_scoped(scope, hand);
             }
             hand();
