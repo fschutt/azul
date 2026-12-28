@@ -3,7 +3,7 @@
 
 use std::{fmt, io, str::FromStr};
 
-use crate::system::{ended, moment};
+use crate::sys_process::{ended, moment};
 
 /// One process of this machine, for as long as the machine runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -62,10 +62,20 @@ impl Process {
         self.number
     }
 
-    /// A process that has ended and that its parent has not waited for yet still counts.
+    /// On Linux and macOS a process that has ended counts until its parent has waited for it.
     #[must_use]
     pub fn runs(&self) -> Runs {
-        match moment(self.number) {
+        self.against(moment(self.number))
+    }
+
+    /// Whether `other` counts from the same start of the machine. On Windows the moment is one of the clock, which goes on over a restart.
+    pub(crate) fn same_start(&self, other: &Process) -> bool {
+        let start = |process: &Process| process.moment.split_once('-').map(|(_, start)| start.to_string());
+        start(self) == start(other)
+    }
+
+    fn against(&self, found: io::Result<String>) -> Runs {
+        match found {
             Ok(moment) if moment == self.moment => Runs::Yes,
             Ok(_) => Runs::No,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Runs::No,

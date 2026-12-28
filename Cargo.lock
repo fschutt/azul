@@ -2821,6 +2821,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-syscalls",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
