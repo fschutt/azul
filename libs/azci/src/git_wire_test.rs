@@ -215,9 +215,14 @@ fn a_second_commit_brings_only_what_is_new_and_the_whole_history_comes_when_aske
     let server = meet(&servers, &Limits::default()).unwrap();
     assert_eq!(server.fetch(&ask(&[&first]), &into).unwrap().objects, 4);
     let next = Ask { haves: vec![id(&first)], shallow: shallow_of(&into).unwrap(), ..ask(&[&second]) };
-    // the commit, its folder and the file that changed
-    assert_eq!(server.fetch(&next, &into).unwrap().objects, 3);
+    // a server sends each file of a commit that has no history here, also those that the first one brought: `git fetch-pack --depth=1` gets the same four
+    assert_eq!(server.fetch(&next, &into).unwrap().objects, 4);
     git(&into, &["fsck", &first, &second], b"");
+    // with the history it is the commit, its folder and the file that changed
+    let longer = bed.bare("longer");
+    server.fetch(&Ask { depth: Depth::Whole, ..ask(&[&first]) }, &longer).unwrap();
+    assert_eq!(server.fetch(&Ask { depth: Depth::Whole, haves: vec![id(&first)], ..ask(&[&second]) }, &longer).unwrap().objects, 3);
+    git(&longer, &["fsck", &second], b"");
     let whole = bed.bare("whole");
     server.fetch(&Ask { depth: Depth::Whole, files: Files::None, ..ask(&[&second]) }, &whole).unwrap();
     assert_eq!(shallow_of(&whole).unwrap(), []);

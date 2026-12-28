@@ -36,7 +36,8 @@ fn the_files_are_those_that_git_writes() {
     let objects = Objects::at(&from.join(".git/objects"), 1 << 20).unwrap();
     let to = bed.0.join("to");
     write(&objects, &Tree::of(&objects, head, &Limits::default()).unwrap(), &to, TIME).unwrap();
-    assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"one\r\ntwo\n");
+    // `text=auto` made one kind of line end of it when it was added, and `eol=crlf` makes no other one of it here
+    assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"one\ntwo\n");
     assert!(to.join("sub/module").is_dir());
     // git sees no change, with its own index and the files of here
     git(&bed.0, &["--git-dir", from.join(".git").to_str().unwrap(), "--work-tree", to.to_str().unwrap(), "-c", "core.autocrlf=false", "reset", "-q"], b"");
