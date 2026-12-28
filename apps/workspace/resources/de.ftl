@@ -498,7 +498,7 @@ azworkspace-rules-delete-without-rule = Alte Mail lässt sich nach dem Kopieren 
 # Cloudflare
 azworkspace-cf-url-refused = Die Adresse des Cloudflare-Dienstes muss mit https beginnen.
 azworkspace-cf-unreachable = Cloudflare ist nicht erreichbar.
-azworkspace-cf-token-denied = Cloudflare hat das Token nicht angenommen (Code { $code }). Es braucht die Berechtigungen „Zone: Read“ und „DNS: Edit“ für diese Domain.
+azworkspace-cf-token-denied = Cloudflare hat das Token nicht angenommen, Code { $code }. Es braucht die Berechtigungen „Zone: Read“ und „DNS: Edit“ für diese Domain.
 azworkspace-cf-token-inactive = Das Token ist nicht aktiv. Cloudflare meldet: { $status }.
 azworkspace-cf-error = Cloudflare hat mit einem Fehler geantwortet ({ $code }): { $message }
 azworkspace-cf-rate-limited = Zu viele Anfragen an Cloudflare. In { $seconds } Sekunden erneut versuchen.
@@ -3151,7 +3151,7 @@ azworkspace-move-key-lost = Das Token ist nicht mehr im Schlüsselbund. Fügen S
 azworkspace-move-key-save = Token speichern
 azworkspace-move-key-needed = Fügen Sie zuerst das Cloudflare-Token ein.
 azworkspace-move-key-keyring = Der Schlüsselbund dieses Geräts hat das Token nicht gespeichert oder nicht gelesen.
-azworkspace-move-token-denied = Cloudflare hat das Token nicht angenommen (Code { $code }). Es braucht die Berechtigungen Zone Edit, DNS Edit und Account Settings Read.
+azworkspace-move-token-denied = Cloudflare hat das Token nicht angenommen, Code { $code }. Es braucht die Berechtigungen Zone Edit, DNS Edit und Account Settings Read.
 azworkspace-move-start = Bei Cloudflare hinzufügen
 azworkspace-move-accounts-lead = Cloudflare-Konto
 azworkspace-move-no-account = Das Token hat keinen Zugang zu einem Cloudflare-Konto. Erstellen Sie ein Token, das das Konto lesen darf.

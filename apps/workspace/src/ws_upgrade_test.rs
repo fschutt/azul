@@ -496,5 +496,5 @@ fn the_english_words_of_the_upgrade_say_what_they_must() {
     let say_ = |key: &str| crate::ws_look::say(&Words::new(key));
     assert_eq!(say_("azworkspace-upgrade-go"), "Upgrade now");
     assert!(say_("azworkspace-upgrade-change-once").contains("does not try again by itself"));
-    assert!(say_("azworkspace-upgrade-change-pause").contains("Senders try again later"));
+    assert!(say_("azworkspace-upgrade-change-pause").contains("try again by themselves"));
 }

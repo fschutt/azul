@@ -163,6 +163,13 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
                 out.put(&limits, "mail.port.closed", &[("server", server), ("port", port), ("from", "server")], Kind::State, 0.0);
                 out.put(&limits, "mail.port.closed", &[("server", server), ("port", port), ("from", "app")], Kind::State, 0.0);
             }
+            for domain in &shape.domains {
+                let of = &[("server", server), ("domain", domain.as_str())];
+                out.put(&limits, "mail.rep.rdns.failed", of, Kind::State, 0.0);
+                out.put(&limits, "mail.rep.listed.count", of, Kind::Gauge, 0.0);
+                out.put(&limits, "mail.rep.bounce.percent", of, Kind::Gauge, 0.4 + 0.6 * at(15));
+                out.put(&limits, "mail.rep.dmarc.pass.percent", of, Kind::Gauge, 99.0 + at(16));
+            }
             out.put(&limits, "drive.spool.bytes", one, Kind::Gauge, 14.0e6 + 6.0e6 * at(11));
             out.put(&limits, "drive.spool.files", one, Kind::Gauge, (3.0 + 5.0 * at(12)).floor());
             out.put(&limits, "drive.unsynced.oldest.seconds", one, Kind::Gauge, 40.0 + 260.0 * at(13));
