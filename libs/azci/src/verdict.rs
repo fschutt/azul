@@ -253,7 +253,7 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
     };
     let apart = f.apart.as_ref().map(|apart| match apart {
         Apart::FromJob(maker) => (Lane::Native, format!("run the job on the native node that runs {maker}")),
-        Apart::Target(_) => (Lane::Native, format!("run the job on a native node, or give the command --target {} to read the code for WebAssembly", crate::rust_target::STANDARD[0])),
+        Apart::Target(_) => (Lane::Native, format!("run the job on a native node, or give the command --target {} to read the code for WebAssembly", crate::rust_target::BUILDS[0])),
         Apart::Git(_) => (Lane::Native, "run the job on a native node: the cargo of WASM jobs takes packages from a registry only".to_string()),
     });
     let (lane, fix) = apart.unwrap_or_else(|| match (f.verdict, f.kind) {

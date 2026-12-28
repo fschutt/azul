@@ -325,12 +325,20 @@ fn a_program_of_an_earlier_job_is_named_with_the_job_that_makes_it() {
 }
 
 #[test]
-fn a_check_of_linux_code_goes_to_a_native_node_and_a_test_says_what_it_ran_as() {
+fn a_check_reads_the_code_of_its_runner_and_a_test_says_what_it_ran_as() {
     let text = "jobs:
   check:
     runs-on: ubuntu-22.04
     steps:
       - run: cargo clippy --all-targets
+  windows:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo check --target x86_64-pc-windows-msvc
+  linked:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build --target x86_64-unknown-linux-gnu
   wasm:
     runs-on: ubuntu-22.04
     env:
@@ -345,7 +353,13 @@ fn a_check_of_linux_code_goes_to_a_native_node_and_a_test_says_what_it_ran_as() 
     let verdicts = judged(text);
     let linux = "x86_64-unknown-linux-gnu".to_string();
     let check = job(&verdicts, "check");
-    assert!(check.lane == Lane::Native && check.blockers.iter().any(|one| one.cause == Cause::Target(linux.clone())), "{check:?}");
+    assert_eq!(check.targets, [Checked::AsAsked(linux.clone())]);
+    assert!(check.blockers.iter().all(|one| !matches!(one.cause, Cause::Target(_))), "{check:?}");
+    for (name, target, why) in [("windows", "x86_64-pc-windows-msvc", "it reads the code for"), ("linked", linux.as_str(), "it builds programs for")] {
+        let found = job(&verdicts, name);
+        let fits = |one: &Blocker| one.cause == Cause::Target(target.to_string()) && one.why.contains(why);
+        assert!(found.lane == Lane::Native && found.blockers.iter().any(fits), "{found:?}");
+    }
     assert_eq!(job(&verdicts, "wasm").targets, [Checked::AsAsked("wasm32-wasip1".to_string())]);
     assert!(job(&verdicts, "wasm").blockers.iter().all(|one| !matches!(one.cause, Cause::Target(_))));
     assert_eq!(job(&verdicts, "test").targets, [Checked::Instead { asked: linux, got: "wasm32-wasip1" }]);

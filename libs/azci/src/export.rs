@@ -17,6 +17,7 @@ use std::{
 use crate::{
     expr::{self, Tri},
     ready::Scope,
+    rust_target,
     shell::quote,
     workflow::{self, Arch, Job, Os, Step, What, Workflow},
 };
@@ -146,7 +147,9 @@ pub(crate) fn prelude(arch: Arch) -> String {
     );
     // the architecture the steps run on: none is written for one that is not x64 or arm64, so a script that asks for it fails
     let runner_arch = arch.runner_name().map(|name| format!(" RUNNER_ARCH={name}")).unwrap_or_default();
-    text.push_str(&format!("export CI=true GITHUB_ACTIONS=true RUNNER_OS=Linux{runner_arch} RUNNER_TEMP=\"${{RUNNER_TEMP:-${{TMPDIR:-/tmp}}}}\"\n"));
+    // the system whose code `cargo check` and `cargo clippy` read when the job names none: that of the runner, as on GitHub
+    let check = rust_target::of_linux(arch).map(|target| format!(" {}={target}", rust_target::CHECK_TARGET)).unwrap_or_default();
+    text.push_str(&format!("export CI=true GITHUB_ACTIONS=true RUNNER_OS=Linux{runner_arch} RUNNER_TEMP=\"${{RUNNER_TEMP:-${{TMPDIR:-/tmp}}}}\"{check}\n"));
     text.push_str(
         "azci_carry() { local l; if [ -s \"$GITHUB_ENV\" ]; then while IFS= read -r l; do case \"$l\" in *=*) export \"${l%%=*}=${l#*=}\" ;; esac; done < \"$GITHUB_ENV\"; fi; if [ -n \"${GITHUB_PATH:-}\" ] && [ -s \"$GITHUB_PATH\" ]; then while IFS= read -r l; do [ -n \"$l\" ] && PATH=\"$l:$PATH\"; done < \"$GITHUB_PATH\"; export PATH; fi; }\n",
     );

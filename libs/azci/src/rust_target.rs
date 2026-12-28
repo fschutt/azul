@@ -1,9 +1,10 @@
 //! The target that a cargo command of a workflow is about, against the ones that the compiler of the WASM lane can build for.
 //!
 //! `cargo check` on a runner of GitHub reads the code for the runner itself: `cfg(target_os = "linux")` is in. The compiler of the store is a
-//! WebAssembly program, and without `--target` it reads the code for `wasm32-wasip1`. So a green check there says nothing about the Linux code.
-//! A command that only checks goes to a native node when it asks for another target. A command that builds and runs its own programs (`cargo
-//! test`) runs them as WebAssembly, and the result says so.
+//! WebAssembly program, and by itself it reads the code for `wasm32-wasip1`, so a green check would say nothing about the Linux code. It has the
+//! standard library of Linux too, so azci names the system of the job to cargo ([`CHECK_TARGET`]), and `cargo check` and `cargo clippy` read
+//! the code for that. A target that the compiler does not have needs a native node, and so does a command that links a program for Linux: the
+//! guest has no linker for one. A command that builds and runs its own programs (`cargo test`) runs them as WebAssembly, and the result says so.
 
 use std::path::Path;
 
@@ -12,8 +13,13 @@ use crate::{
     workflow::{Arch, Os, Platform},
 };
 
-/// The targets whose standard library is in the row `rustc` of the store. The first is the one without `--target`.
-pub static STANDARD: [&str; 2] = ["wasm32-wasip1", "wasm32-unknown-unknown"];
+/// The targets that the compiler of the store makes programs for. The first is the one without `--target`.
+pub static BUILDS: [&str; 2] = ["wasm32-wasip1", "wasm32-unknown-unknown"];
+/// The targets whose code it can only read, for `cargo check` and `cargo clippy`.
+pub static READS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+/// The variable that names the target of `cargo check` when the command, the job and the settings of the checkout name none. The cargo of
+/// the store reads it (its patch 0008); any other cargo does not know it.
+pub static CHECK_TARGET: &str = "CARGO_CHECK_TARGET";
 /// The most bytes of a `.cargo/config.toml`.
 const MOST_CONFIG: u64 = 1 << 20;
 
@@ -86,18 +92,29 @@ impl Checked {
 
 /// The name that Rust has for a runner; `None` when the file does not say what it is.
 fn of_runner(platform: &Platform) -> Option<String> {
-    let cpu = match platform.arch {
-        Arch::X64 => "x86_64",
-        Arch::Arm64 => "aarch64",
-        // the label says no processor: those of GitHub are x86-64, but for its Macs
-        Arch::Unknown if platform.os == Os::Mac => "aarch64",
-        Arch::Unknown => "x86_64",
+    let arch = match (platform.arch, platform.os) {
+        // the label says no processor: the steps of a Linux job are told that of this machine (`export::runner_arch`)
+        (Arch::Unknown, Os::Linux) => crate::plan::this_arch(),
+        // the Macs of GitHub are ARM, and its other machines are not
+        (Arch::Unknown, Os::Mac) => Arch::Arm64,
+        (Arch::Unknown, Os::Windows | Os::Unknown) => Arch::X64,
+        (named, _) => named,
     };
+    let cpu = if arch == Arch::Arm64 { "aarch64" } else { "x86_64" };
     match platform.os {
-        Os::Linux => Some(format!("{cpu}-unknown-linux-gnu")),
+        Os::Linux => of_linux(arch).map(str::to_string),
         Os::Mac => Some(format!("{cpu}-apple-darwin")),
         Os::Windows => Some(format!("{cpu}-pc-windows-msvc")),
         Os::Unknown => None,
+    }
+}
+
+/// The name that Rust has for Linux on this processor.
+pub fn of_linux(arch: Arch) -> Option<&'static str> {
+    match arch {
+        Arch::X64 => Some(READS[0]),
+        Arch::Arm64 => Some(READS[1]),
+        Arch::Unknown => None,
     }
 }
 
@@ -137,10 +154,11 @@ pub fn asked(command: &Command, env: Option<&str>, config: Option<&str>, platfor
 
 /// What the WASM lane makes of it.
 pub fn checked(work: Work, asked: Asked) -> Checked {
+    let has = |target: &str| BUILDS.contains(&target) || (work == Work::Checks && READS.contains(&target));
     match (asked, work) {
         (Asked::InTheRun, _) => Checked::InTheRun,
-        (Asked::Named(target), _) if STANDARD.contains(&target.as_str()) => Checked::AsAsked(target),
-        (Asked::Runner(asked), Work::Builds) => Checked::Instead { asked, got: STANDARD[0] },
+        (Asked::Named(target) | Asked::Runner(target), _) if has(&target) => Checked::AsAsked(target),
+        (Asked::Runner(asked), Work::Builds) => Checked::Instead { asked, got: BUILDS[0] },
         (Asked::Named(asked) | Asked::Runner(asked), _) => Checked::NotHere { asked },
     }
 }

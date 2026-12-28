@@ -474,7 +474,7 @@ static CARGO_OWN: [&str; 40] = [
 ];
 
 /// The programs the subcommands of cargo need besides cargo.
-static CARGO_NEEDS: [(&str, &str); 2] = [("fmt", "rustfmt"), ("clippy", "clippy-driver")];
+static CARGO_NEEDS: [(&str, &str); 5] = [("fmt", "rustfmt"), ("clippy", "clippy-driver"), ("doc", "rustdoc"), ("d", "rustdoc"), ("rustdoc", "rustdoc")];
 
 /// The most targets of one job that are kept.
 const MOST_TARGETS: usize = 32;
@@ -842,7 +842,11 @@ impl Checker<'_> {
         let asked = rust_target::asked(command, self.target.env.as_deref(), self.target.config.as_deref(), platform);
         for checked in asked.into_iter().map(|asked| rust_target::checked(work, asked)) {
             if let Checked::NotHere { asked } = &checked {
-                let note = format!("it reads the code for {asked}, and the Rust of the store has the standard library of {} only", rust_target::STANDARD.join(" and "));
+                let (builds, reads) = (rust_target::BUILDS.join(", "), rust_target::READS.join(", "));
+                let note = match work {
+                    Work::Checks => format!("it reads the code for {asked}, and the Rust of the store has the standard library of {builds}, {reads} only"),
+                    Work::Builds => format!("it builds programs for {asked}, and the Rust of the store builds programs for {builds} only"),
+                };
                 self.add_apart(site, "cargo", note, Apart::Target(crate::textfmt::cut(asked, LONGEST_WHAT)));
             }
             let kept = self.targets.entry(site.job.clone()).or_default();
