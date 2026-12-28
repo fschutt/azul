@@ -510,7 +510,10 @@ class TrackedLocks(unittest.TestCase):
             for call in re.findall(r"lockfile_guard\.py(?: \\\n|[^\n])*(?:\\\n(?:[^\n]*))*", text):
                 self.assertNotIn(" --lock ", call, f"{rel}: a gate that names its lock reads one lock only: {call.strip()[:80]}")
         for rel in (".github/actions/supply-chain-preflight/action.yml", "scripts/supply-chain/run_all.sh"):
-            self.assertIn("--sync", files[rel], f"{rel}: the crates of the other locks are vendored with --sync")
+            self.assertRegex(files[rel], r"(?m)^\s*python3 scripts/supply-chain/vendor\.py ", f"{rel}: vendor.py writes the crates of every tracked lock")
+        vendor = (ROOT / "scripts/supply-chain/vendor.py").read_text(encoding="utf-8")
+        self.assertIn('"--list-locks"', vendor, "vendor.py asks git for the locks")
+        self.assertIn('"--sync"', vendor, "vendor.py gives cargo vendor the other locks with --sync")
         self.assertIn("cargo vet --locked", files[".github/workflows/supply-chain.yml"])
         self.assertIn('(cd "$dir" && cargo vet --locked)', files[".github/workflows/supply-chain.yml"])
         self.assertIn('(cd "$(dirname "$lock")" && cargo vet --locked)', files["scripts/supply-chain/run_all.sh"])
