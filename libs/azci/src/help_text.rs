@@ -1421,7 +1421,7 @@ pub static COMMANDS: &[Cmd] = &[
         flags: &[
             ("--busy-load", "X", "with allow macos: the load above which the Mac refuses a step"),
             ("--free-memory", "PERCENT", "with allow macos: the free memory under which the Mac refuses a step"),
-            ("--may-read-my-passwords", "OWNER/NAME", "with allow macos: run the steps of this repository also without a user of their own"),
+            ("--may-read-my-passwords", "OWNER/NAME", "with allow macos: the steps of this repository may read passwords in the environment of your other programs"),
             ("--print", "", "with setup: print the lines for you to run, and what this node holds"),
             ("--undo", "", "with box: take back what azci changed, the last change first"),
             ("--user", "NAME", "with setup: the user the lines make (azci-node)"),
