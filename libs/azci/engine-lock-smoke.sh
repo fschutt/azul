@@ -105,7 +105,8 @@ done
 for name in ${NODE_JOBS:-node-files node-server node-internet}; do [ "$name" != none ] || continue; job "$name" binary; done
 
 # the hostile one: it answers like an engine, and tries the doors when azci starts it for a job
-echo planted > "$W/home/node/node.key"; echo planted > "$W/home/node/owner.key"; echo planted > "$W/home/node/sign/cache-sign.key"
+# node.key is the real one of this home where the approval made one: another would end the approval, and with it the door
+for key in node.key owner.key sign/cache-sign.key; do [ -e "$W/home/node/$key" ] || echo planted > "$W/home/node/$key"; done
 OTHER=$(ls -d "$W"/home/jobs/*/ | head -1)
 python3 - "$W/home/node/s" > "$W/port" <<'P' & SERVER=$!
 import socket, sys, time
@@ -160,15 +161,26 @@ int main(int n, char **args) {
 }
 C
 gcc -O1 -w -o "$W/hostile" "$W/hostile.c" -DW="\"$W\"" -DOTHER="\"$OTHER\"" -DPERSON="\"$HOME\"" -DSERVICE="\"$SERVER\"" -DPORT="$(cat "$W/port")"
-hostile() { AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" run --attach -- 'true' > "$W/hostile.txt" 2>&1 || echo "note   the job of the hostile engine ended with $?"; }
-hostile
-grep -E '^(shut|WRONG) ' "$W/hostile.txt" || { tail -20 "$W/hostile.txt"; bad=1; }
-tries=$(sed -nE '/^(shut|WRONG) /p' "$W/hostile.txt" | wc -l)
-[ "$tries" = 24 ] || { echo "WRONG  $tries tries were seen, not 24"; bad=1; }
-if grep -q '^WRONG ' "$W/hostile.txt"; then bad=1; fi
+# in a command without a network, which has no internet sockets, and in a step with a door, which has TCP sockets
+hostile() { # closed | door
+  local code=0; touch "$W/before"
+  if [ "$1" = closed ]; then set -- "$1" run --attach -- true; else set -- "$1" job .github/workflows/lock.yml shell; fi
+  AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" "${@:2}" > "$W/hostile-$1.txt" 2>&1 || code=$?
+  # what a step prints stands in the log of its job
+  find "$W"/home/jobs -name log -newer "$W/before" -exec cat {} + >> "$W/hostile-$1.txt"
+  echo "note   the hostile engine in a job with its network: $1 (exit $code)"
+}
+for net in closed door; do
+  hostile $net
+  # the engine starts more than once in a job, and every start tries the same
+  sed -nE 's/.*((shut  |WRONG ) .*)/\1/p' "$W/hostile-$net.txt" | sort -u > "$W/tried-$net.txt"; cat "$W/tried-$net.txt"
+  tries=$(sed 's/^......  *//' "$W/tried-$net.txt" | sort -u | wc -l)
+  [ "$tries" = 24 ] || { echo "WRONG  $tries tries were seen, not 24"; tail -20 "$W/hostile-$net.txt" | cut -c1-240; bad=1; }
+  if grep -q '^WRONG ' "$W/tried-$net.txt"; then bad=1; fi
+done
 # the control: with the lock off the same tries succeed, so it was the lock that stopped them
-printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"; hostile
+printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"; hostile closed
 for name in node.key "the signing key" "another job" "a socket of azci" "a server on the machine" "a port that the kernel chooses, IPv4" "a datagram to a service, from a pair of sockets" "going on when azci ends" "the environment of azci" "another process" "another program"; do
-  if grep -qx "WRONG  $name" "$W/hostile.txt"; then echo "ok     without the lock open: $name"; else echo "WRONG  shut without the lock too: $name"; bad=1; fi
+  if grep -q "WRONG  $name$" "$W/hostile-closed.txt"; then echo "ok     without the lock open: $name"; else echo "WRONG  shut without the lock too: $name"; bad=1; fi
 done
 exit $bad
