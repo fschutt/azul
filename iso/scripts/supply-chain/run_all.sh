@@ -147,6 +147,9 @@ if command -v cargo-deny >/dev/null; then
     echo "-- $w"
     (cd "$w" && cargo deny --locked check 2>&1 | tail -20) || rc=1
   done
+  # The fuzz crate has a lock of its own and uses iso/deny.toml. It is never shipped: advisories only.
+  echo "-- fuzz"
+  (cd fuzz && cargo deny --locked check advisories 2>&1 | tail -20) || rc=1
 else
   missing "cargo-deny not installed (cargo install cargo-deny --locked)"
 fi
@@ -164,6 +167,12 @@ if command -v cargo-audit >/dev/null; then
 else
   missing "cargo-audit not installed (cargo install cargo-audit --locked)"
 fi
+
+step "5b   Advisories that RustSec does not have (OSV; the locks of iso and AzCtl)"
+# cargo-deny and cargo-audit read RustSec. OSV adds what is published at GitHub only.
+python3 "$AZUL_SC/osv_guard.py" --lock iso/Cargo.lock --lock iso/azworker/token/Cargo.lock \
+  --lock iso/azworker/watcher/Cargo.lock --lock iso/fuzz/Cargo.lock --lock apps/azctl/Cargo.lock \
+  --json "$REPORTS/osv.json" || rc=1
 
 step "6/6  cargo-vet (per-version audit state)"
 # The store is iso/supply-chain. `cargo vet` rewrites config.toml and drops every comment, so the
