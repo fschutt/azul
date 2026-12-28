@@ -10,7 +10,7 @@ use crate::{
     limits::Limits,
     stalwart_plan::{
         config_plan, domain_id, domains_script, health_checks, health_script, host_checks, install_scripts, keys_of, mailbox_plan,
-        mailbox_script, parse_health, parse_probe, parse_secret, parse_state, ports_in_the_way, reveal_script, script_for, sh_quote, triple_for, undo_script,
+        mailbox_script, parse_health, parse_probe, parse_secret, parse_state, ports_in_the_way, restart_script, reveal_script, script_for, sh_quote, triple_for, undo_script,
         valid_version, values, CertificateState, Release, Secret, Spec, StepId, StepState, ADMIN_LINE, MAIL_PORTS, PASSWORD_PLACEHOLDER, WALLS,
     },
 };
@@ -538,4 +538,27 @@ fn the_undo_stops_and_removes_the_service_and_leaves_the_data() {
     let script = undo_script();
     assert!(script.contains("systemctl stop stalwart.service") && script.contains("rm -f /etc/systemd/system/stalwart.service"));
     assert!(!script.contains("/var/lib/stalwart") && !script.contains("rm -rf"));
+}
+
+/// Writes the scripts of an install for the processor of this machine into the folder `AZ_MAIL_SCRIPTS`, so that they can be run by hand on a server that
+/// is thrown away afterwards: 1-download.sh, 2-service.sh, 3-configure.sh, 4-verify.sh, 5-rotate.sh, 6-restart.sh, 7-undo.sh.
+#[test]
+#[ignore = "writes files: AZ_MAIL_SCRIPTS=DIR"]
+fn the_scripts_of_an_install_as_files() {
+    let to = std::path::PathBuf::from(std::env::var("AZ_MAIL_SCRIPTS").expect("AZ_MAIL_SCRIPTS names a folder"));
+    let triple = triple_for(std::env::var("AZ_MAIL_ARCH").as_deref().unwrap_or(std::env::consts::ARCH)).unwrap();
+    let spec = Spec::approved("mail-try.example.org", &crate::stalwart_approved::Approved::default(), &Limits::default()).unwrap();
+    let step = |step| script_for(step, &spec, triple).unwrap().script;
+    let scripts = [
+        ("1-download", step(StepId::Download)),
+        ("2-service", step(StepId::Service)),
+        ("3-configure", step(StepId::Configure)),
+        ("4-verify", step(StepId::Verify)),
+        ("5-rotate", crate::access::mail::rotate_admin_script()),
+        ("6-restart", restart_script()),
+        ("7-undo", undo_script()),
+    ];
+    for (name, script) in scripts {
+        std::fs::write(to.join(format!("{name}.sh")), script).unwrap();
+    }
 }
