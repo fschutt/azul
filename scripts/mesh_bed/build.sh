@@ -46,9 +46,9 @@ fi
 if [ "$WHAT" != azproxy ]; then
   # the public release key, as in a release: the nodes take the signed tools of tools.azlin.io with it
   AZCI_RELEASE_PUBLIC_KEY=$(cat scripts/release_custody/release_public_key_suite3.hex); AZCI_COMMIT=$SHA; export AZCI_RELEASE_PUBLIC_KEY AZCI_COMMIT
-  C build --profile azci-node --target $T -p azlin-azci --no-default-features --features metrics-db,mesh
+  C build --profile azci-node --target $T -p azlin-azci --no-default-features --features metrics-db,mesh,ssh-password
   put "$CARGO_TARGET_DIR/$T/azci-node/azci" azci
-  C build --profile azci-node -p azlin-azci --no-default-features --features metrics-db,mesh
+  C build --profile azci-node -p azlin-azci --no-default-features --features metrics-db,mesh,ssh-password
   put "$CARGO_TARGET_DIR/azci-node/azci" azci-glibc
 fi
 (cd "$OUT" && sha256sum -- *) | tee "$OUT.sha256"

@@ -96,6 +96,10 @@ mod ghwatch;
 mod hook;
 mod host_key;
 mod host_panic;
+#[cfg(feature = "ssh-password")]
+mod hidden_input;
+#[cfg(feature = "ssh-password")]
+mod install_password;
 #[cfg(feature = "install")]
 pub mod install;
 #[cfg(feature = "install")]

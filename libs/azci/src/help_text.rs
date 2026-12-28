@@ -30,15 +30,20 @@ pub static COMMANDS: &[Cmd] = &[
         sentence: "Puts azci on another machine over ssh, starts its service and joins the machine to the network of this machine.",
         usages: &[
             "azci install --ssh USER@HOST --key FILE",
+            "azci install --ssh USER@HOST --password",
             "azci install --ssh USER@HOST:PORT --key FILE --name NAME --host-key SHA256:FP --binary FILE --json",
             "azci install --lan USER@NAME --host-key SHA256:FP --key FILE",
         ],
-        examples: &[("azci on a Linux machine, followed by a smoke job there", "azci install --ssh me@box.local --key ~/.ssh/id_ed25519")],
+        examples: &[
+            ("azci on a Linux machine, followed by a smoke job there", "azci install --ssh me@box.local --key ~/.ssh/id_ed25519"),
+            ("a fresh server whose company mailed a password", "azci install --ssh root@203.0.113.7 --password"),
+        ],
         flags: &[
             ("--ssh", "USER@HOST", "install azci on that Linux machine over ssh (USER@HOST:PORT names a port)"),
             ("--lan", "USER@NAME", "the machine announced NAME on the local network; --host-key gives the key that ssh must see"),
             ("--host-key", "FP", "the ssh host key of that machine, written SHA256:FP: ssh takes exactly this key"),
             ("--key", "FILE", "the ssh key to log in with (the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)"),
+            ("--password", "", "the machine has only a password so far: azci shows its fingerprint, asks for the password, puts your key there, tests it and offers to turn password sign-in off"),
             ("--name", "NAME", "the name of the machine in the list"),
             ("--binary", "FILE", "the azci program to copy there (the default is the newest release); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             ("--allow-classical-kex", "", "ssh offers the post-quantum key exchanges first and then its classical ones, for a machine that offers only those; the install says so in one line"),

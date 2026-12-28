@@ -40,6 +40,9 @@ embedded = ["dep:wasmer-cli"]
 # `install`: in-process library API for `install --ssh`, `list`, `update`, and `remove` over AzWorkspace's SSH transport trait.
 # Without `gui`, `azlin-azci` links no libazul.
 install = ["dep:azlin-workspace-core"]
+# `azci install --ssh USER@HOST --password`: the first sign-in of AzWorkspace to a machine that has only a password, over the ssh client in Rust, which
+# answers a machine that wants a new password. 22 small crates more, none of azul.
+ssh-password = ["install", "azlin-workspace-core/russh"]
 
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.

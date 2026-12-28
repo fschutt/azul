@@ -33,7 +33,8 @@ pub fn install(store: &Store, args: &[String]) -> Result<u8, String> {
 }
 
 fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Result<u8, String> {
-    const USAGE: &str = "usage: azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--host-key SHA256:FP]; azci install --lan USER@NAME --host-key SHA256:FP --key FILE";
+    const USAGE: &str = "usage: azci install --ssh USER@HOST[:PORT] --key FILE [--password] [--name NAME] [--host-key SHA256:FP]; azci install --lan USER@NAME --host-key SHA256:FP --key FILE";
+    let has_password_only = take_flag(args, "--password");
     let by_name = args.iter().any(|a| a == "--lan");
     let word = if by_name { "--lan" } else { "--ssh" };
     let at = args.iter().position(|a| a == word).ok_or(USAGE)?;
@@ -47,6 +48,12 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
         add.push("--lan".to_string());
     }
     add.append(args);
+    if has_password_only {
+        if json_out {
+            return Err("--password asks a person at the terminal, and --json has none".to_string());
+        }
+        bring_key(store, &add)?;
+    }
     let node = node::add_node(store, &add)?;
     // the machine joins the network of this one: its service starts with the join; a machine that cannot keep a service says why and
     // stays an ssh machine
@@ -79,6 +86,17 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
         }
     }
     Ok(0)
+}
+
+/// A machine that has only a password gets the key first.
+#[cfg(feature = "ssh-password")]
+fn bring_key(store: &Store, add: &[String]) -> Result<(), String> {
+    crate::install_password::first(store, add)
+}
+
+#[cfg(not(feature = "ssh-password"))]
+fn bring_key(_: &Store, _: &[String]) -> Result<(), String> {
+    Err("this build of azci takes a key only: ssh-copy-id puts yours there".to_string())
 }
 
 /// The machine that was installed over ssh joins the network of this machine.
