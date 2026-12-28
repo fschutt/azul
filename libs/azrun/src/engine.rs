@@ -395,6 +395,7 @@ fn base_env(run_dir: &Path) -> Vec<(String, String)> {
         ("HOME".to_string(), run_dir.display().to_string()),
         ("TMPDIR".to_string(), run_dir.join("tmp").display().to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
+        (azlin_service_parent::GUEST_ZONE.0.to_string(), azlin_service_parent::GUEST_ZONE.1.to_string()),
     ]
 }
 
