@@ -191,9 +191,9 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             }
             // a process of the C library, and one of Rust
             assert_eq!([0x0120_0011, 0x4111, 0x7D_0F00].map(|flags| engine(machine, who, "clone", [flags, 0, 0]).0), [OPEN; 3]);
-            // with a listener or without: nobody but the watch looks whether the socket has a port
+            // with a listener or without: nobody but the watch knows which sockets have a port of the engine
             let listen = if who == Who::Engine { TELL } else { OPEN };
-            assert_eq!(engine(machine, who, "listen", [3, 1, 0]), (listen, listen));
+            assert_eq!((engine(machine, who, "listen", [3, 1, 0]), engine(machine, who, "bind", [3, 1, 16])), ((listen, listen), (listen, listen)));
             assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, listen);
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
             // TCP_ULP and SO_ATTACH_FILTER; SO_REUSEPORT and TCP_NODELAY are what the engine sets
@@ -214,7 +214,7 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
                     let right = match (who, kind, protocol) {
                         _ if open.contains(&(kind, protocol)) => OPEN,
                         // asked for by each look-up of a name, and not counted
-                        (Who::Engine, 2, 0) => NO_SUCH_SOCKET,
+                        (Who::Engine, 2, 0 | 17) => NO_SUCH_SOCKET,
                         _ => TELL,
                     };
                     assert_eq!(ask(*family, kind, protocol), right, "{family} {kind} {protocol}");
@@ -293,7 +293,7 @@ fn the_engine_of_a_step_makes_no_process_and_asks_before_it_connects() {
         // with a listener or without: nobody but the watch answers these
         assert_eq!((ask(closed, "connect", [3, 0, 16, 0]), ask(closed, "bind", [3, 0, 16, 0]), ask(closed, "listen", [3, 1, 0, 0])), (TELL, TELL, TELL));
         // the flags of a type do not change it
-        let stream = 1 | 0o2000 | 0o2000000;
+        let stream = 1 | 0o4000 | 0o2000000;
         assert_eq!((ask(closed, "socket", [2, stream, 0, 0]), ask(closed, "socket", [2, 2, 0, 0]), ask(closed, "socket", [2, 3, 0, 0]), ask(closed, "socket", [1, stream, 0, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
         let open = of(Local::Open, Internet::TcpAndUdp);
         assert_eq!((ask(open, "socket", [10, 2, 0, 0]), ask(open, "socket", [1, stream, 0, 0]), ask(open, "socket", [1, 2, 0, 0]), ask(open, "socket", [38, 5, 0, 0])), (OPEN, OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
@@ -346,8 +346,8 @@ fn the_engine_of_an_app_has_tcp_alone_and_no_send_connects() {
                 for protocol in 0..300 {
                     let right = if [0, 6].contains(&protocol) { (OPEN, OPEN) } else { (TELL, NO_SUCH_SOCKET) };
                     assert_eq!(engine(machine, Who::Engine, "socket", [family, 1 | flags, protocol]), right, "stream {protocol}");
-                    // the C library asks for the first one when it sorts the addresses of a name, and goes on without: no alarm
-                    let told = if protocol == 0 { NO_SUCH_SOCKET } else { TELL };
+                    // the C libraries ask for these two when they sort the addresses of a name, and go on without: no alarm
+                    let told = if [0, 17].contains(&protocol) { NO_SUCH_SOCKET } else { TELL };
                     assert_eq!(engine(machine, Who::Engine, "socket", [family, 2 | flags, protocol]), (told, NO_SUCH_SOCKET), "datagram {protocol}");
                 }
                 assert_eq!([3, 4, 5, 6].map(|kind| engine(machine, Who::Engine, "socket", [family, kind | flags, 0])), [(TELL, NO_SUCH_SOCKET); 4]);
@@ -388,7 +388,7 @@ fn what_is_looked_at_does_not_stand_among_the_open_ones() {
     for asked in named("asked") {
         assert!(!["open", "host", "ci"].iter().any(|open| named(open).any(|name| name == asked)), "{asked}");
     }
-    for name in ["listen", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
+    for name in ["listen", "bind", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
         assert!(named("asked").any(|asked| asked == name), "{name}");
     }
 }

@@ -12,7 +12,6 @@ accept
 accept4 *
 access
 arch_prctl *
-bind
 brk
 chmod
 clock_getres
@@ -149,6 +148,7 @@ ioctl
 socket
 socketpair
 fallocate
+bind
 listen
 [quiet]
 clone3
@@ -194,4 +194,3 @@ signalfd4
 [ci]
 [ci-asked]
 connect
-bind

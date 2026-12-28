@@ -1,4 +1,5 @@
 use std::{
+    net::{TcpListener, TcpStream},
     os::unix::process::CommandExt as _,
     process::Command,
     sync::mpsc::channel,
@@ -10,6 +11,13 @@ use crate::{number_of, NOT_THERE, NO_SUCH_SOCKET, REFUSED};
 
 /// Tells the test program that it is the process behind the filter.
 static INSIDE: &str = "AZLIN_SYSCALLS_INSIDE";
+
+/// The port that this process may listen on.
+static PORT: &str = "AZLIN_SYSCALLS_PORT";
+
+fn own_port() -> u16 {
+    std::env::var(PORT).unwrap().parse().unwrap()
+}
 
 /// What nobody but a guest that got out would ask: name, first arguments, the error.
 static TRIED: [(&str, [u64; 3], u32); 45] = [
@@ -82,8 +90,22 @@ fn the_process_inside() {
         }
     }
     // What an engine does every day.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", own_port())).unwrap();
+    let to_itself = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let from_itself = listener.accept().unwrap().0;
+    // the port 0 is one of the system's choice
+    for port in [0, own_port() ^ 1] {
+        assert_eq!(TcpListener::bind(("127.0.0.1", port)).unwrap_err().raw_os_error(), Some(libc::EACCES), "{port}");
+    }
+    // Both show a port and have none any more. A `listen` would open one of the system's choice.
+    for (socket, name) in [(&from_itself, "accepted"), (&to_itself, "connected")] {
+        let nowhere = libc::sockaddr { sa_family: 0, sa_data: [0; 14] };
+        // SAFETY: the address lives until the call returns, and its length is right.
+        assert_eq!(unsafe { libc::connect(socket.as_raw_fd(), &raw const nowhere, 16) }, 0, "{name}: {}", io::Error::last_os_error());
+        assert_ne!(socket.local_addr().unwrap().port(), 0, "{name}");
+        // SAFETY: plain numbers.
+        assert_eq!((unsafe { libc::listen(socket.as_raw_fd(), 1) }, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EACCES)), "{name}");
+    }
     // a socket that nobody gave a port gets none by listening
     for family in [libc::AF_INET, libc::AF_INET6] {
         // SAFETY: plain numbers; the socket is closed by its new owner.
@@ -104,7 +126,7 @@ fn the_process_that_sends() {
     if std::env::var_os(SENDS).is_none() {
         return;
     }
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", own_port())).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let to = libc::sockaddr_in { sin_family: libc::AF_INET as u16, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) }, sin_zero: [0; 8] };
@@ -139,27 +161,35 @@ fn the_process_that_sends() {
     let got = ["sendto", "sendmsg", "sendmmsg"].map(|name| (name, sent(name, libc::MSG_FASTOPEN | quiet, 0)));
     assert!(got.iter().all(|(_, one)| *one == (Some(libc::EPERM), false)), "error and whether it connected: {got:?}");
     // a name of this machine: the C library sorts its two addresses with UDP sockets, and does without
-    assert!(std::net::ToSocketAddrs::to_socket_addrs(&("localhost", port)).unwrap().any(|to| std::net::TcpStream::connect(to).is_ok()));
+    assert!(std::net::ToSocketAddrs::to_socket_addrs(&("localhost", port)).unwrap().any(|to| TcpStream::connect(to).is_ok()));
 }
 
 #[test]
 fn a_send_connects_nowhere_and_a_look_up_of_this_machine_raises_no_alarm() {
-    let (mut child, ear) = started("the_process_that_sends", SENDS, 1);
+    let Started { mut child, ear, port } = started("the_process_that_sends", SENDS, 1);
     let (tell, heard) = channel();
-    let watching = watch(ear.listener().unwrap().expect("a listener"), move |refused| tell.send(refused).unwrap()).unwrap();
+    let watching = watch(ear.listener().unwrap().expect("a listener"), child.id(), vec![port], move |refused| tell.send(refused).unwrap()).unwrap();
     assert!(child.wait().unwrap().success());
     drop(watching);
     assert_eq!(heard.iter().collect::<Vec<Refused>>(), [Refused::Sending; 3]);
 }
 
-fn inside(rounds: u32) -> (std::process::Child, Ear) {
+/// A process behind the filter of an engine, and the port that it may listen on.
+struct Started {
+    child: std::process::Child,
+    ear: Ear,
+    port: u16,
+}
+
+fn inside(rounds: u32) -> Started {
     started("the_process_inside", INSIDE, rounds)
 }
 
-fn started(test: &str, variable: &str, rounds: u32) -> (std::process::Child, Ear) {
+fn started(test: &str, variable: &str, rounds: u32) -> Started {
     let (ready, ear) = ready(Who::Engine).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args([test, "--nocapture", "--test-threads", "1"]).env(variable, rounds.to_string());
+    command.args([test, "--nocapture", "--test-threads", "1"]).env(variable, rounds.to_string()).env(PORT, port.to_string());
     // SAFETY: both make calls of the system and nothing else.
     unsafe {
         command.pre_exec(move || {
@@ -169,14 +199,14 @@ fn started(test: &str, variable: &str, rounds: u32) -> (std::process::Child, Ear
             ready.enter()
         });
     }
-    (command.spawn().unwrap(), ear)
+    Started { child: command.spawn().unwrap(), ear, port }
 }
 
 #[test]
 fn every_call_outside_the_list_is_refused_and_counted() {
-    let (mut child, ear) = inside(1);
+    let Started { mut child, ear, port } = inside(1);
     let (tell, heard) = channel();
-    let watching = watch(ear.listener().unwrap().expect("a listener"), move |refused| tell.send(refused).unwrap()).unwrap();
+    let watching = watch(ear.listener().unwrap().expect("a listener"), child.id(), vec![port], move |refused| tell.send(refused).unwrap()).unwrap();
     assert!(child.wait().unwrap().success());
     drop(watching);
     let heard: Vec<Refused> = heard.iter().collect();
@@ -185,7 +215,7 @@ fn every_call_outside_the_list_is_refused_and_counted() {
         let wanted = Refused::of(number_of(name, machine).unwrap(), &[arguments[0], arguments[1], arguments[2], 0, 0, 0], machine);
         assert!(heard.contains(&wanted), "{name}: {heard:?}");
     }
-    assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 2, "only the two sockets without a port: {heard:?}");
+    assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 6, "two ports that are not its own, and four sockets without one: {heard:?}");
     assert!(heard.contains(&Refused::Socket(17)) && heard.contains(&Refused::Socket(1)), "{heard:?}");
     // The program and its C library ask for nothing else: a list that lacks a call would show here.
     let known: Vec<u32> = TRIED.iter().filter_map(|(name, ..)| number_of(name, machine)).collect();
@@ -195,7 +225,7 @@ fn every_call_outside_the_list_is_refused_and_counted() {
 
 #[test]
 fn a_process_without_a_watch_is_refused_the_same() {
-    let (mut child, ear) = inside(1);
+    let Started { mut child, ear, .. } = inside(1);
     drop(ear);
     // The errors of the kernel itself are the one of a call that is not there: the process inside looks for the others, so it fails at one of them,
     // and it does not wait for an answer.
@@ -208,12 +238,26 @@ fn a_process_without_a_watch_is_refused_the_same() {
 
 #[test]
 fn a_flood_ends_the_watch_and_not_the_walls() {
-    let (mut child, ear) = inside(40);
+    let Started { mut child, ear, port } = inside(40);
     let (tell, heard) = channel();
-    let _watching = watch(ear.listener().unwrap().unwrap(), move |refused| tell.send(refused).unwrap()).unwrap();
+    let _watching = watch(ear.listener().unwrap().unwrap(), child.id(), vec![port], move |refused| tell.send(refused).unwrap()).unwrap();
     // It is refused with another error after that, so it ends with a failed comparison.
     assert!(!child.wait().unwrap().success());
     assert_eq!(heard.iter().count(), MOST as usize);
+}
+
+/// The end of an app waits for the end of its watch, and that one may close a socket which still sends.
+#[test]
+fn a_watch_that_does_not_end_holds_nobody_up() {
+    let (wake, wait) = channel::<()>();
+    let watching = Watching::begin("held", move |_| drop(wait.recv())).unwrap();
+    let began = Instant::now();
+    drop(watching);
+    assert!((LAST_ANSWER..LAST_ANSWER * 5).contains(&began.elapsed()), "{:?}", began.elapsed());
+    drop(wake);
+    let began = Instant::now();
+    drop(Watching::begin("quick", |_| {}).unwrap());
+    assert!(began.elapsed() < LAST_ANSWER, "{:?}", began.elapsed());
 }
 
 #[test]

@@ -272,8 +272,8 @@ fn internet(open: Internet, refused: u32) -> Vec<Step> {
     let streams = (STREAM, match open { Internet::Closed => [].as_slice(), Internet::Tcp | Internet::TcpAndUdp => &OF_STREAMS }, OPEN);
     let datagrams = match open {
         Internet::TcpAndUdp => (DATAGRAM, [0, 17].as_slice(), OPEN),
-        // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
-        Internet::Closed | Internet::Tcp => (DATAGRAM, [0].as_slice(), NO_SUCH_SOCKET),
+        // The C libraries sort the addresses of a name with such a socket and go on without: refused, and not told. glibc asks with protocol 0, musl with UDP.
+        Internet::Closed | Internet::Tcp => (DATAGRAM, [0, 17].as_slice(), NO_SUCH_SOCKET),
     };
     let then = kinds(&[streams, datagrams], refused);
     [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
@@ -374,10 +374,10 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
         // azci looks at the address and does it: always the watch, whoever hears of the refusals
-        "connect" | "bind" => out.push(answer(TELL)),
-        // Without a `bind` before it, it takes a port of the system's choice on every address, and no rule for ports sees that. So the watch looks whether
-        // the socket has a port. The host has sockets of this machine only.
-        "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
+        "connect" => out.push(answer(TELL)),
+        // The watch makes both. A `listen` on a socket without a port takes one of the system's choice on every address, and the rules of Landlock for ports
+        // look at `bind` and `connect` only. The host has sockets of this machine only.
+        "bind" | "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
         // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
@@ -504,7 +504,7 @@ pub enum Refused {
     LimitsOfAnother,
     /// A request to a driver (`ioctl`).
     Request(u32),
-    /// An address that is not one of the job, for `connect` or `bind`, and a `listen` without one.
+    /// An address of another program: a `connect` that is not for the job, a `bind` to a port that is not of the app, or a `listen` without a port.
     Address,
     /// Urgent data (`MSG_OOB`), or a send that connects (`MSG_FASTOPEN`).
     Sending,
@@ -583,7 +583,7 @@ impl std::fmt::Display for Refused {
             Refused::Socket(family) => write!(f, "a socket of the family {family}"),
             Refused::Namespace => f.write_str("a namespace, or another process"),
             Refused::LimitsOfAnother => f.write_str("the limits of another process"),
-            Refused::Address => f.write_str("an address outside of the job"),
+            Refused::Address => f.write_str("an address or a port that is not its own"),
             Refused::Sending => f.write_str("a way of sending that is closed"),
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),

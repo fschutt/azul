@@ -21,13 +21,13 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, net::UnixStream},
+        unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
 };
 
 use crate::{
-    linux::{answer, handle, here, listened, receive, socket_of, Asked, Listened, Listens, Said, Watching, STACK},
+    linux::{answer, handle, here, listened, receive, socket_of, Asked, Listens, Said, Watching},
     name_of, Machine, Refused,
 };
 
@@ -53,7 +53,7 @@ const LONGEST: usize = size_of::<libc::sockaddr_storage>();
 
 /// An address, aligned as the kernel wants it.
 #[repr(C, align(8))]
-struct Address {
+pub(crate) struct Address {
     bytes: [u8; LONGEST],
     length: usize,
 }
@@ -76,18 +76,16 @@ pub fn serve(listener: OwnedFd, child: u32, ways: Ways, mut heard: impl FnMut(Re
     let machine = here()?;
     let ways = Ways { local: ways.local.map(|folder| folder.canonicalize()).transpose()?, ..ways };
     let process = handle(child)?;
-    let (stop, stopped) = UnixStream::pair()?;
-    let thread = std::thread::Builder::new().name("ways-of-a-step".to_string()).stack_size(STACK).spawn(move || {
-        while let Some(asked) = receive(&listener, &stopped) {
+    Watching::begin("ways-of-a-step", move |stopped| {
+        while let Some(asked) = receive(&listener, stopped) {
             answer(&listener, asked.id, judged(&asked, &listener, &process, &ways, machine), &mut heard);
         }
-    })?;
-    Ok(Watching { stop: Some(stop), thread: Some(thread) })
+    })
 }
 
 /// Which of the two calls.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(crate) enum Call {
     Connect,
     Bind,
 }
@@ -98,10 +96,7 @@ fn judged(asked: &Asked, listener: &OwnedFd, process: &OwnedFd, ways: &Ways, mac
         Some("bind") => Call::Bind,
         Some("listen") => {
             let socket = socket_of(asked, listener, process)?;
-            return match listened(&socket, asked.arguments[1], Listens::Nowhere)? {
-                Listened::Done => Ok(()),
-                Listened::Refused => Err(Said::Refused(Refused::Address)),
-            };
+            return listened(&socket, asked.arguments[1], Listens::OnThisMachine);
         }
         _ => return Err(Said::Refused(asked.refused(machine))),
     };
@@ -136,7 +131,7 @@ fn judged(asked: &Asked, listener: &OwnedFd, process: &OwnedFd, ways: &Ways, mac
 }
 
 /// The address behind the pointer of the call, copied once.
-fn copied(asked: &Asked) -> io::Result<Address> {
+pub(crate) fn copied(asked: &Asked) -> io::Result<Address> {
     let length = usize::try_from(asked.arguments[2] & 0xFFFF_FFFF).unwrap_or(usize::MAX);
     if length > LONGEST {
         return Err(error(libc::EINVAL));
@@ -154,7 +149,7 @@ fn copied(asked: &Asked) -> io::Result<Address> {
     }
 }
 
-fn internet(address: &Address) -> Option<SocketAddr> {
+pub(crate) fn internet(address: &Address) -> Option<SocketAddr> {
     let bytes = &address.bytes;
     let port = u16::from_be_bytes([bytes[2], bytes[3]]);
     match i32::from(u16::from_ne_bytes([bytes[0], bytes[1]])) {
@@ -167,7 +162,7 @@ fn internet(address: &Address) -> Option<SocketAddr> {
     }
 }
 
-fn made(socket: &OwnedFd, address: &Address, call: Call) -> io::Result<()> {
+pub(crate) fn made(socket: &OwnedFd, address: &Address, call: Call) -> io::Result<()> {
     let length = libc::socklen_t::try_from(address.length).map_err(|_| error(libc::EINVAL))?;
     let at = address.bytes.as_ptr().cast();
     // SAFETY: the address lives until the call returns, is aligned, and is as long as `length` says.
