@@ -72,22 +72,26 @@ fn only_a_try_that_says_closed_lets_a_job_start() {
 
 #[test]
 fn the_environment_names_nothing_of_the_person() {
-    let all = variables(Path::new("/j"), &Tools::here());
-    let of = |name: &str| all.iter().find(|(there, _)| *there == name).and_then(|(_, value)| value.to_str()).unwrap_or_else(|| panic!("{name}"));
+    let all = variables(Path::new("/j"), &Tools::here()).unwrap();
+    let of = |name: &str| all.get(name).and_then(|value| value.to_str()).unwrap_or_else(|| panic!("{name}"));
     assert!(of("PATH").starts_with("/j/seen/programs:/j/home/.cargo/bin:") && of("PATH").ends_with("/usr/bin:/bin:/usr/sbin:/sbin"));
     assert_eq!((of("HOME"), of("TMPDIR"), of("GIT_CONFIG_NOSYSTEM"), of("CARGO_HOME")), ("/j/home", "/j/home/temp", "1", "/j/home/.cargo"));
     for name in ["PATH", "HOME", "TMPDIR", "LANG", "SHELL", "CARGO_HOME", "RUSTUP_HOME", "SDKROOT", "DEVELOPER_DIR"] {
-        assert!(is_made_here(name) && all.iter().any(|(there, _)| *there == name), "{name}");
+        assert!(is_made_here(name) && all.get(name).is_some(), "{name}");
     }
 }
 
 #[test]
 fn what_a_step_gets_goes_in_by_a_file_and_not_by_words() {
-    let pair = |name: &str, value: &str| [(name.to_string(), value.to_string())];
-    assert_eq!(start_text(&pair("A_1", "it's $HOME")).unwrap(), format!("export A_1={}\nexec \"$@\"\n", crate::shell::quote("it's $HOME")));
-    for name in ["", "1A", "A-B", "A B", "A;rm", "A\nB"] {
-        assert!(start_text(&pair(name, "x")).is_err(), "{name:?}");
+    let pair = |name: &str, value: &str| {
+        let mut one = Variables::none();
+        one.set(name, value).map(|()| one)
+    };
+    assert_eq!(start_text(&pair("A_1", "it's $HOME").unwrap()).unwrap(), format!("export A_1={}\nexec \"$@\"\n", crate::shell::quote("it's $HOME")));
+    for name in ["1A", "A-B", "A B", "A;rm", "A\nB"] {
+        assert!(start_text(&pair(name, "x").unwrap()).is_err(), "{name:?}");
     }
+    assert_eq!((pair("", "x"), pair("A=B", "x"), pair("A", "x\0y")), (Err(NotSet::BadName), Err(NotSet::BadName), Err(NotSet::BadValue)));
 }
 
 #[test]

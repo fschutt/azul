@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_walls::variables::{looks, Looks};
 use serde_json::{json, Value};
 
 use crate::{
@@ -1148,9 +1149,10 @@ fn begun_with(begins: Begins, vars: Vec<(String, String)>, keep: Option<&str>, o
     }
 }
 
-/// The variables that the owner of this machine names one by one ([`KEEP_VARIABLE`]), and none that looks like a secret.
+/// The variables that the owner of this machine names one by one ([`KEEP_VARIABLE`]), and none that looks like a secret. Example: with
+/// `AZCI_STEP_KEEP=MY_FLAG,DEPLOY_KEY` a step gets `MY_FLAG` alone.
 fn named_by_the_owner(vars: Vec<(String, String)>, keep: Option<&str>) -> Vec<(String, String)> {
-    vars.into_iter().filter(|(name, value)| is_kept(name, keep) && !withheld(name) && !crate::own_sources::names_a_login(value)).collect()
+    vars.into_iter().filter(|(name, value)| is_kept(name, keep) && looks(name) == Looks::Plain && !crate::own_sources::names_a_login(value)).collect()
 }
 
 /// The line that tells which variables are left out of the steps, at most eight names.

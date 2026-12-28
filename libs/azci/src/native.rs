@@ -345,7 +345,7 @@ pub fn run(
         Some(keeper) => keeper.let_native_in(&stand.seen(), &stand.seen(), 1, name)?,
         None => None,
     };
-    let variables = pass.as_ref().map_or_else(Vec::new, |(variables, _)| mac_job::in_the_box(variables, &[], &stand.seen(), &stand.home()));
+    let variables = pass.as_ref().map_or_else(|| Ok(azlin_walls::Variables::none()), |(variables, _)| mac_job::in_the_box(variables, &[], &stand.seen(), &stand.home()))?;
     let output = crate::private::create(log).map_err(|e| crate::fsio::io_error(log, &e))?;
     let errors = output.try_clone().map_err(|e| crate::fsio::io_error(log, &e))?;
     let program = stand.files().join(below).display().to_string();

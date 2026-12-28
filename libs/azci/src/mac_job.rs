@@ -11,11 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_walls::Variables;
+
 use crate::{
     fsio,
-    mac_box::{Making, Sender, Stand, Trying, Watching},
+    mac_box::{not_set, Making, Sender, Stand, Trying, Watching},
     mac_profile::Net,
-    mac_room::{self, Need},
+    mac_room,
     native_linux,
     own_box::{self, Needs, Outside, Rust, Step},
     own_end::{BoxEnd, Has, Limit, NoBox, NotStarted},
@@ -81,7 +83,7 @@ impl MacJob {
     /// The step that runs `script` in bash in the folder of the files.
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let variables = in_the_box(variables, &self.names, &self.seen, &self.stand.home());
-        Step::of(self.stand.command(&["/bin/bash", "-c", script], &variables))
+        Step::of(variables.and_then(|variables| self.stand.command(&["/bin/bash", "-c", script], &variables)))
     }
 
     /// Runs a step for at most `limit`, less when the job has less time left.
@@ -136,25 +138,34 @@ impl Drop for MacJob {
     }
 }
 
-/// The variables of a step with the paths of the box. What azci makes for every program of a box stays as it is there.
-pub fn in_the_box(variables: &[(String, String)], names: &[(String, String)], seen: &Path, home: &Path) -> Vec<(String, String)> {
+/// The variables of a step with the paths of the box. Example: `RUNNER_TEMP` names a folder in the store of the person, and in the box the folder for
+/// temporary files there. What azci makes for every program of a box (`PATH`, `HOME`) stays as it is there.
+///
+/// # Errors
+///
+/// A name or a value that the system does not take.
+pub fn in_the_box(variables: &[(String, String)], names: &[(String, String)], seen: &Path, home: &Path) -> Result<Variables, String> {
     let seen = seen.display().to_string();
     let named = |value: &str| names.iter().fold(value.to_string(), |text, (from, to)| text.replace(from.as_str(), to));
-    let mut out = Vec::new();
+    let mut out = Variables::none();
+    let mut set = |name: &str, value: &str| out.set(name, value).map_err(|why| not_set(name, why));
     for (name, value) in variables {
         match name.as_str() {
             name if crate::mac_box::is_made_here(name) => {}
             // git of the job writes in the settings of its own home, and those of azci stand before them as the ones of the system
-            "GIT_CONFIG_GLOBAL" if value.starts_with(&seen) => out.extend([("GIT_CONFIG_SYSTEM".to_string(), value.clone()), ("GIT_CONFIG_NOSYSTEM".to_string(), "0".to_string())]),
-            "GH_CONFIG_DIR" => out.push((name.clone(), home.join("gh").display().to_string())),
+            "GIT_CONFIG_GLOBAL" if value.starts_with(&seen) => {
+                set("GIT_CONFIG_SYSTEM", value)?;
+                set("GIT_CONFIG_NOSYSTEM", "0")?;
+            }
+            "GH_CONFIG_DIR" => set(name, &home.join("gh").display().to_string())?,
             // the pool of processors of a run is a pipe outside
             "MAKEFLAGS" | "CARGO_MAKEFLAGS" => {}
             // one of this machine leads to a file that the job does not see
             "SSL_CERT_FILE" | "SSL_CERT_DIR" if !value.starts_with(&seen) => {}
-            _ => out.push((name.clone(), named(value))),
+            _ => set(name, &named(value))?,
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

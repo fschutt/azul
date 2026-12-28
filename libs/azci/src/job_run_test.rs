@@ -2178,10 +2178,10 @@ fn a_file_that_changes_while_an_artifact_is_made_neither_holds_azci_nor_leads_it
 
 #[test]
 fn a_step_that_begins_empty_gets_nothing_of_azci_but_what_the_owner_names() {
-    let names = ["PATH", "HOME", "GITHUB_REPOSITORY", "GITHUB_TOKEN", "RUNNER_TEMP", "AZCI_HOME", "XDG_CONFIG_HOME", "LC_ALL", "CARGO_HOME", "SSL_CERT_FILE", "RUSTC_WRAPPER", "MY_FLAG", "MY_TOKEN"];
+    let names = ["PATH", "HOME", "GITHUB_REPOSITORY", "GITHUB_TOKEN", "RUNNER_TEMP", "AZCI_HOME", "XDG_CONFIG_HOME", "LC_ALL", "CARGO_HOME", "SSL_CERT_FILE", "RUSTC_WRAPPER", "MY_FLAG", "MY_TOKEN", "MY_KEY", "GH_PAT", "SSH_AUTH_SOCK"];
     let vars = || names.iter().map(|name| ((*name).to_string(), "x".to_string())).collect::<Vec<_>>();
     assert_eq!(begun_with(Begins::Empty, vars(), None, None), (Vec::new(), Vec::new()));
-    let (kept, _) = begun_with(Begins::Empty, vars(), Some("MY_FLAG, MY_TOKEN"), None);
+    let (kept, _) = begun_with(Begins::Empty, vars(), Some("MY_FLAG, MY_TOKEN, MY_KEY, GH_PAT, SSH_AUTH_SOCK"), None);
     assert_eq!(kept, [("MY_FLAG".to_string(), "x".to_string())], "a name that looks like a secret stays out also when it is named");
     assert!(begun_with(Begins::WithAList, vars(), None, None).0.len() > 5);
 }

@@ -29,7 +29,7 @@ fn every_act_of_the_program_is_one_of_the_list() {
 
 #[test]
 fn a_job_that_ends_by_itself_was_not_held() {
-    let ran = |end: BoxEnd| Ran { end, gaps: Vec::new(), told: Vec::new() };
+    let ran = |end: BoxEnd| Ran { end, told: Vec::new() };
     let memory = |limit: &Limit| matches!(limit, Limit::Memory { .. });
     assert_eq!(held(&ran(BoxEnd::Limit(Limit::Memory { megabytes: 1 })), memory), Tried::Refused);
     assert_eq!(held(&ran(BoxEnd::Limit(Limit::JobTime { minutes: 1 })), memory), Tried::GotOut);

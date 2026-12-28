@@ -31,7 +31,8 @@ use std::{
 
 use azlin_walls::{
     process::{Ended, What},
-    Runs,
+    variables::NotSet,
+    Runs, Variables,
 };
 
 use crate::{
@@ -43,7 +44,7 @@ use crate::{
     mac_shared::{self, Shared},
     mac_user::{self, JobUser, Tools},
     own_end::{BoxEnd, Left, Limit, Lost, NoAnswer, NoBox, NotStarted, Refused},
-    own_limits::{self, Limits, Watch, Writes},
+    own_limits::{Limits, Watch, Writes},
     private, system,
 };
 
@@ -148,7 +149,6 @@ pub struct Wanted<'a> {
 #[derive(Debug)]
 pub struct Ran {
     pub end: BoxEnd,
-    pub gaps: Vec<Gap>,
     /// What the job wrote and did not get out, or what stays here, in sentences.
     pub told: Vec<String>,
 }
@@ -282,7 +282,7 @@ pub struct Stand {
     outside: PathBuf,
     limits: Limits,
     reach: Reach,
-    variables: Vec<(&'static str, OsString)>,
+    variables: Variables,
     /// The files outside as they were when azci last looked: what is other then goes in before the next step.
     known: RefCell<List>,
     shared: RefCell<Shared>,
@@ -292,7 +292,6 @@ pub struct Stand {
     most: Cell<u64>,
     lock: fs::File,
     down: Down,
-    pub gaps: Vec<Gap>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,10 +345,10 @@ impl Stand {
             User::Person { .. } => Vec::new(),
         };
         let reach = Reach { job: job.clone(), seen: job.join(SEEN), tools: tools.folder(), temporary, net: making.net };
-        let variables = variables(&job, &tools);
+        let variables = variables(&job, &tools)?;
         let shared = Shared::begin()?.into();
         // from here on what is made goes with it, also when the rest fails
-        let mut stand = Stand { user, base, job, outside: making.files.to_path_buf(), limits, reach, variables, known: RefCell::default(), shared, guard: None, begun: 0, most: Cell::new(0), lock, down: Down::NotYet, gaps };
+        let mut stand = Stand { user, base, job, outside: making.files.to_path_buf(), limits, reach, variables, known: RefCell::default(), shared, guard: None, begun: 0, most: Cell::new(0), lock, down: Down::NotYet };
         stand.furnish()?;
         Ok(stand)
     }
@@ -440,7 +439,8 @@ impl Stand {
         let mut words = self.user.words();
         words.extend(["/usr/bin/env".into(), "-i".into()]);
         words.extend(self.variables.iter().map(|(name, value)| {
-            let mut word = OsString::from(format!("{name}="));
+            let mut word = name.to_owned();
+            word.push("=");
             word.push(value);
             word
         }));
@@ -454,7 +454,7 @@ impl Stand {
     /// # Errors
     ///
     /// The file cannot be written, or a variable has a name that no shell takes.
-    pub fn command(&self, words: &[&str], more: &[(String, String)]) -> Result<Command, String> {
+    pub fn command(&self, words: &[&str], more: &Variables) -> Result<Command, String> {
         let start = self.seen().join("start");
         private::write(&start, start_text(more)?).map_err(|e| fsio::io_error(&start, &e))?;
         // what azci put there since the last step is for its own user alone until now
@@ -559,9 +559,12 @@ impl Drop for Stand {
 }
 
 /// The small script that starts a program with more variables than those of the box.
-fn start_text(more: &[(String, String)]) -> Result<String, String> {
+fn start_text(more: &Variables) -> Result<String, String> {
     let mut text = String::new();
-    for (name, value) in more {
+    for (name, value) in more.iter() {
+        let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
+            return Err(format!("the variable {name:?} of a step on a Mac is not text"));
+        };
         let mut letters = name.chars();
         let good = letters.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && letters.all(|c| c.is_ascii_alphanumeric() || c == '_');
         if !good {
@@ -578,22 +581,21 @@ pub fn run(wanted: &Wanted, say: &mut dyn FnMut(&str)) -> Ran {
     let making = Making { store: wanted.store, files: wanted.files, net: wanted.net, limits: wanted.limits, need: Need::of_a_try(wanted.limits), sender: wanted.sender, trying: Trying::Yes, stop: wanted.stop };
     let stand = match Stand::up(&making, say) {
         Ok(stand) => stand,
-        Err(why) => return Ran { end: why.into(), gaps: Vec::new(), told },
+        Err(why) => return Ran { end: why.into(), told },
     };
-    let gaps = stand.gaps.clone();
     let end = (|| -> Result<BoxEnd, NotStarted> {
         let output = private::create(wanted.log).map_err(|e| fsio::io_error(wanted.log, &e))?;
         let errors = output.try_clone().map_err(|e| fsio::io_error(wanted.log, &e))?;
         let program = stand.files().join(wanted.program).display().to_string();
         let words: Vec<&str> = std::iter::once(program.as_str()).chain(wanted.args.iter().copied()).collect();
-        let mut command = stand.command(&words, &[])?;
+        let mut command = stand.command(&words, &Variables::none())?;
         command.stdout(output).stderr(errors);
         let minutes = wanted.limits.minutes;
         let mut watching = Watching { time: (Duration::from_secs(minutes * 60), Limit::JobTime { minutes }), log: wanted.log, stop: wanted.stop, started: &mut |_| {} };
         Ok(stand.run(command, &mut watching, &mut told))
     })();
     told.extend(stand.down());
-    Ran { end: end.unwrap_or_else(BoxEnd::from), gaps, told }
+    Ran { end: end.unwrap_or_else(BoxEnd::from), told }
 }
 
 /// One job at a time: "all programs of the user" are those of one job.
@@ -778,7 +780,7 @@ fn away_from_terminal(_: &mut Command) {}
 
 /// The variables that azci makes for each program of a job. The environment of azci itself does not go along. Example: a `GITHUB_TOKEN` in the terminal
 /// where azci was started is not there for the job.
-fn variables(job: &Path, tools: &Tools) -> Vec<(&'static str, OsString)> {
+fn variables(job: &Path, tools: &Tools) -> Result<Variables, String> {
     let home = job.join(HOME);
     let mut path = OsString::from(job.join(SEEN).join(PROGRAMS));
     for folder in [home.join(".cargo/bin"), home.join(".local/bin")].into_iter().chain(tools.programs()).chain(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from)) {
@@ -801,7 +803,20 @@ fn variables(job: &Path, tools: &Tools) -> Vec<(&'static str, OsString)> {
         ("GIT_CONFIG_KEY_0", "safe.directory".into()),
         ("GIT_CONFIG_VALUE_0", "*".into()),
     ];
-    own.into_iter().chain(tools.variables().map(|(name, value)| (name, value.into()))).collect()
+    let mut all = Variables::none();
+    for (name, value) in own.into_iter().chain(tools.variables().map(|(name, value)| (name, value.into()))) {
+        all.set(name, value).map_err(|why| not_set(name, why))?;
+    }
+    Ok(all)
+}
+
+/// Why a variable does not get into the environment of a job, as a sentence.
+pub fn not_set(name: &str, why: NotSet) -> String {
+    match why {
+        NotSet::BadName => format!("a variable cannot have the name {name:?}"),
+        NotSet::BadValue => format!("the value of the variable {name} has a zero byte"),
+        NotSet::OthersCouldRead => format!("other programs of the user could read the secret in the variable {name}"),
+    }
 }
 
 /// Whether azci itself makes the variable for each program of a job on a Mac.
@@ -1097,7 +1112,7 @@ fn signal_ours(there: &[Process], marks: &Marks, signal: Signal) {
             },
             // whatever the answer is, the next look at the list says who is left
             Signal::Kill => match process.end(What::TheProcess) {
-                Ended::Told | Ended::Gone | Ended::NoGroup | Ended::Failed(_) => {}
+                Ended::Told | Ended::Gone | Ended::NoGroup | Ended::NotItsGroup | Ended::Failed(_) => {}
             },
         }
     }

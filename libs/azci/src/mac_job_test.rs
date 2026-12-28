@@ -15,12 +15,13 @@ fn a_step_gets_the_paths_of_its_box_and_no_folder_of_the_person() {
         pair("GITHUB_WORKSPACE", "/Users/me/.azci/places/a--b/main"),
         pair("RUNNER_TEMP", "/Users/me/.azci/jobs/x/tmp"),
     ];
-    let all = in_the_box(&given, &names, Path::new("/b/job-1/seen"), Path::new("/b/job-1/home"));
-    assert!(all.iter().all(|(_, value)| !value.contains("/Users/me") && !value.contains("homebrew")), "{all:?}");
-    for (name, value) in [("CURL_CA_BUNDLE", "/b/job-1/seen/trusted.pem"), ("GIT_CONFIG_SYSTEM", "/b/job-1/seen/gitconfig"), ("GIT_CONFIG_NOSYSTEM", "0"), ("GH_CONFIG_DIR", "/b/job-1/home/gh"), ("GITHUB_WORKSPACE", "/b/job-1/files"), ("RUNNER_TEMP", "/b/job-1/home/temp")] {
-        assert!(all.contains(&pair(name, value)), "{name}: {all:?}");
+    let all = in_the_box(&given, &names, Path::new("/b/job-1/seen"), Path::new("/b/job-1/home")).unwrap();
+    let value = |name: &str| all.get(name).and_then(|value| value.to_str());
+    assert!(all.iter().all(|(_, value)| value.to_str().is_some_and(|value| !value.contains("/Users/me") && !value.contains("homebrew"))), "{all:?}");
+    for (name, expected) in [("CURL_CA_BUNDLE", "/b/job-1/seen/trusted.pem"), ("GIT_CONFIG_SYSTEM", "/b/job-1/seen/gitconfig"), ("GIT_CONFIG_NOSYSTEM", "0"), ("GH_CONFIG_DIR", "/b/job-1/home/gh"), ("GITHUB_WORKSPACE", "/b/job-1/files"), ("RUNNER_TEMP", "/b/job-1/home/temp")] {
+        assert_eq!(value(name), Some(expected), "{name}");
     }
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.iter().count(), 6);
 }
 
 #[test]
