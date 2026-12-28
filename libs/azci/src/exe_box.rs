@@ -192,7 +192,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let (ended, changed) = run(store, job).unwrap_or_else(|why| (Ended::NotStarted(why), Vec::new()));
     let printed_to = job.log_bytes();
     let said = match &ended {
-        Ended::Code(_) => None,
+        Ended::Code(code) => crash(*code),
         Ended::Signal(signal) => Some(format!("signal {} ended the program", crate::system::signal_text(*signal))),
         Ended::Cancelled => Some("the program was ended: the job was cancelled".to_string()),
         Ended::Stopped(why) => Some(format!("the program was ended: {why}")),
@@ -214,6 +214,25 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     state.ended_ms = now_ms();
     job.write_state(&state).map_err(|e| e.to_string())?;
     listed
+}
+
+/// Windows ends a program that broke a rule with one of its own numbers in place of an exit code, and nothing is printed then.
+fn crash(code: i32) -> Option<String> {
+    let number = code.cast_unsigned();
+    let why = match number {
+        0xC000_0005 => "it used memory that is not its own",
+        0xC000_00FD => "its stack was full",
+        0xC000_0135 => "a DLL that it needs is not there; name it with --with",
+        0xC000_0139 => "a DLL that it needs has another version",
+        0xC000_0374 => "it broke its own memory",
+        0xC000_0409 => "it ended itself after an error (abort)",
+        _ => "",
+    };
+    match number {
+        0xC000_0000.. if why.is_empty() => Some(format!("Windows ended the program with the number {number:#010X}")),
+        0xC000_0000.. => Some(format!("Windows ended the program: {why} ({number:#010X})")),
+        _ => None,
+    }
 }
 
 /// Only a program that ended by itself with 0 passed.

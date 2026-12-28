@@ -1,7 +1,7 @@
 //! The walls of a program of another machine on Windows.
 //!
 //! - an account of its own (`azci-job`) without rights, made when azci was set up: the files of azci, its keys and the folders of the people are closed to it,
-//!   and a rule of the firewall gives it no connection to the outside;
+//!   and it has no connection to anywhere, this machine included (`exe_net_windows`);
 //! - a job object: memory, the number of processes, no way out of it, no clipboard and no switch-off. It ends with the last handle, so also when azci is
 //!   killed. The program is put in while it still stands still, so nothing of it ever runs outside;
 //! - after it, everything that still runs under that account is ended: a program can ask a service of Windows to start another one, which stands in no job
@@ -306,8 +306,11 @@ fn plain(path: &Path) -> PathBuf {
 
 pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
     let account = account()?;
-    let lock = account_file()?.with_extension("lock");
-    let alone = fsio::lock_file(&lock)?.ok_or("another program of another machine runs here, and there is one at a time")?;
+    let alone = fsio::lock_file_for(&account_lock()?, FOR_A_LOOK)?.ok_or("another program of another machine runs here, and there is one at a time")?;
+    // what an azci left that was killed
+    if sweep(&account) == Left::Programs {
+        return Err("a program of an earlier job still runs here and could not be ended".to_string());
+    }
     let (program, work) = (plain(&plan.program), plain(&plan.work));
     hand_over(&account, [&work, &plan.home, &plan.tmp])?;
     let object = object(plan.most)?;
@@ -319,7 +322,24 @@ pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
 
 /// The job object of a killed azci is gone with it. What stands in none is ended by the next program and by this.
 pub fn end_of(_: &Path) -> Left {
-    account().map_or(Left::Nothing, |account| sweep(&account))
+    let Ok(account) = account() else { return Left::Nothing };
+    match account_lock().and_then(|lock| fsio::lock_file(&lock)) {
+        Ok(Some(_alone)) => sweep(&account),
+        // the program of another job runs: before it started, everything else under the account was ended
+        Ok(None) => Left::Nothing,
+        Err(why) => {
+            eprintln!("AzCI: whether the program left something running is not known: {why}");
+            Left::Programs
+        }
+    }
+}
+
+/// How long the next program waits for the end of the look after the last one.
+const FOR_A_LOOK: Duration = Duration::from_secs(70);
+
+/// Held by the one that uses the account, for a program or for a sweep.
+fn account_lock() -> Result<PathBuf, String> {
+    Ok(account_file()?.with_extension("lock"))
 }
 
 /// Starts this azci under the account of the programs, which ends all others of that account.

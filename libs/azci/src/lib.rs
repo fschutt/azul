@@ -72,6 +72,8 @@ mod exe_jail_linux;
 mod exe_jail_none;
 #[cfg(windows)]
 mod exe_jail_windows;
+#[cfg(windows)]
+mod exe_net_windows;
 mod exe_list;
 mod exe_send;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -412,6 +414,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(exe_jail_linux::FIRST) => return exe_jail_linux::first(&args[1..]),
         #[cfg(windows)]
         Some(exe_jail_windows::SWEEP) => return exe_jail_windows::sweep_here(&args[1..]),
+        #[cfg(windows)]
+        Some(exe_net_windows::VERB) => return exe_net_windows::command(&args[1..]).map(|()| 0),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
