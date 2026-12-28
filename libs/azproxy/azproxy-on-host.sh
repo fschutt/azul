@@ -93,6 +93,7 @@ esac
 # azproxy wants to hear which host key was compared: the one that this computer's own ssh knows, since the line above signed in with it.
 host="${login#*@}"
 [ "$ssh_port" = 22 ] || host="[$host]:$ssh_port"
+# drop: no key is an empty answer, which the next line refuses
 print="$(ssh-keygen -l -F "$host" | grep -i ed25519 | grep -m 1 -o 'SHA256:[A-Za-z0-9+/]*' || true)"
 [ -n "$print" ] || fail "no ed25519 key of $host is in ~/.ssh/known_hosts"
 install_words+=(--host-key "$print")
