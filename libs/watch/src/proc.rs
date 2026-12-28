@@ -12,6 +12,9 @@ use crate::item::{Item, Items, Kind, Mark};
 /// The most processes and ports that are kept.
 const MOST_PROCESSES: usize = 65_536;
 const MOST_PORTS: usize = 4_096;
+const MOST_CONNECTIONS: usize = 65_536;
+/// The most bytes read of a table of connections: about 28 000 rows.
+const MOST_TABLE: u64 = 4 << 20;
 /// The most bytes read of the words of a process.
 const MOST_WORDS: u64 = 1_024;
 
@@ -100,7 +103,8 @@ impl Proc {
         read(&self.0.join("sys/net/ipv4/ip_local_port_range"), 64).and_then(|text| text.split_whitespace().next()?.parse().ok()).unwrap_or(32_768)
     }
 
-    /// The listening ports. For UDP only the ones that somebody chose: every program that asks a name server has another one open for a moment.
+    /// The listening ports. For UDP, and for TCP that only this server reaches, only the ones that somebody chose: every program that asks a name server
+    /// has another one open for a moment, and so has every test that starts a server for itself.
     #[must_use]
     pub fn ports(&self, first_any: u16) -> Vec<Port> {
         let mut out = Vec::new();
@@ -128,7 +132,7 @@ impl Proc {
                     continue;
                 }
                 match parse_socket(&line, protocol) {
-                    Row::Open(port) if protocol == Protocol::Tcp || port.port < first_any => out.push(port),
+                    Row::Open(port) if port.port < first_any || protocol == Protocol::Tcp && !is_here(&port.address) => out.push(port),
                     Row::Open(_) | Row::NotRead => {}
                     Row::Connected if protocol == Protocol::Tcp => return,
                     Row::Connected => {}
@@ -141,6 +145,22 @@ impl Proc {
                 return;
             }
         }
+    }
+
+    /// The TCP connections to other servers that were made from here: not those to this server itself, and not those that came in at one of the
+    /// ports `listening`.
+    #[must_use]
+    pub fn connections(&self, listening: &BTreeSet<u16>) -> Vec<Connection> {
+        let tables = ["tcp", "tcp6"].into_iter().filter_map(|file| read(&self.0.join("net").join(file), MOST_TABLE));
+        tables.flat_map(|text| text.lines().skip(1).filter_map(parse_connection).filter(|row| !listening.contains(&row.from)).collect::<Vec<_>>()).take(MOST_CONNECTIONS).collect()
+    }
+
+    /// The sockets that a process holds. None for a process of another account.
+    #[must_use]
+    pub fn sockets_of(&self, id: u32) -> BTreeSet<u64> {
+        let handles = fs::read_dir(self.0.join(id.to_string()).join("fd")).into_iter().flatten().flatten();
+        let links = handles.take(65_536).filter_map(|handle| fs::read_link(handle.path()).ok());
+        links.filter_map(|to| to.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()).collect()
     }
 
     /// The process that holds the socket. Only processes of the same account can be asked.
@@ -182,6 +202,16 @@ impl Port {
     }
 }
 
+/// A connection to another server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    /// The port of this end.
+    from: u16,
+    pub address: String,
+    pub port: u16,
+    pub socket: u64,
+}
+
 /// The ports as items.
 #[must_use]
 pub fn port_items(ports: &[Port]) -> Items {
@@ -210,6 +240,24 @@ fn parse_socket(line: &str, protocol: Protocol) -> Row {
         Some(Port { protocol, address: parse_address(address)?, port: u16::from_str_radix(port, 16).ok()?, account: account.parse().ok()?, socket: socket.parse().ok()? })
     };
     read().map_or(Row::NotRead, Row::Open)
+}
+
+/// The same row for a connection that is there (01) or is being made (02).
+fn parse_connection(line: &str) -> Option<Connection> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if !matches!(*parts.get(3)?, "01" | "02") {
+        return None;
+    }
+    let (address, port) = parts.get(2)?.split_once(':')?;
+    let address = parse_address(address)?;
+    let number = |text: &str| u16::from_str_radix(text, 16).ok();
+    let from = number(parts.get(1)?.split_once(':')?.1)?;
+    (!is_here(&address)).then_some(Connection { from, address, port: number(port)?, socket: parts.get(9)?.parse().ok()? })
+}
+
+/// Whether only this server reaches the address.
+fn is_here(address: &str) -> bool {
+    ["127.", "[::1]", "[::ffff:127."].iter().any(|here| address.starts_with(here))
 }
 
 /// The kernel writes each 32 bits of an address as one number of the processor.

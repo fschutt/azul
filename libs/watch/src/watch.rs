@@ -6,7 +6,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -21,12 +21,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     alert::{Alert, Cause, Ending, Wall, What},
     board::goes_by_another,
+    canary::Canaries,
     desk::{name_of, read_json, write_json, Desk, State},
     files::{self, Holds, Place},
     hex,
     item::{Item, Items, Kind, Mark},
     judge::{News, Quiet, Told},
     notice::{Heard, Notice, Told as KernelTells},
+    lookout::{self, Fetch, Memory, Programs, Said, MEMORY, PROGRAMS},
+    machine::{self, Finding},
     now_ms,
     packages::Packages,
     proc::{self, Proc, Process},
@@ -40,11 +43,13 @@ use crate::{
 pub const EVERY: Duration = Duration::from_millis(500);
 /// A place that changes again and again is read once in this time.
 const SAME_PLACE_MS: u64 = 500;
-/// The bytes of our programs that are read again with each look, and the names of files.
+/// The bytes of our programs that are read again with each look.
 const PIECE: usize = 64 << 10;
-const NAMES: usize = 100;
-/// In the first round, which finds what is there.
-const NAMES_FIRST: usize = 2_000;
+/// How long a look goes through the names of files: a name that the server has to fetch from its disk takes many times as long as another one. More in
+/// the first round, which finds what is there.
+const WALK: Duration = Duration::from_millis(1);
+const WALK_FIRST: Duration = Duration::from_millis(20);
+const NAMES: usize = 50;
 /// One place is read whole again in this time, whatever the kernel said.
 const ONE_PLACE_MS: u64 = 10_000;
 /// A port that was closed is gone after this time: a service that starts again opens it again.
@@ -52,11 +57,22 @@ const PORT_GONE_MS: u64 = 10_000;
 /// Another server may go by another state for so long: the owner gives a new one to one server after the other.
 const OTHER_STATE_MS: u64 = 60_000;
 const STATE_MS: u64 = 30_000;
+/// An update that does not work goes back in this time.
+const WAY_BACK_MS: u64 = 60 * 60_000;
+/// To read the tables of connections the kernel walks all its places for them, and a server with much memory has many. The tables are read so rarely
+/// that they cost no more than one part of so many, but at the latest after `TABLES_MS`.
+const TABLES_PART: u32 = 200;
+const TABLES_MS: u64 = 2_000;
+/// One opening of a marker file is told by the kernel more than once: opened, read. What comes in this time belongs to it.
+const ONE_OPENING_MS: u64 = 2_000;
+/// The time between two looks at the kernel and the restart.
+const MACHINE_MS: u64 = 3_600_000;
 /// The alerts of an earlier start that are told again.
 const AGAIN_MS: u64 = 3_600_000;
 /// The copies of changed files that are kept, and the most bytes of one.
 const MOST_COPIES: usize = 64;
 const MOST_COPY: u64 = 1 << 20;
+static BEFORE: &str = "before.json";
 
 /// How far below a service its programs are known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +81,14 @@ pub enum Depth {
     Children,
     /// All of them.
     All,
+}
+
+/// Where a service itself connects to. The programs that it starts are not meant: what they may reach is the business of their wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connects {
+    NotLimited,
+    /// To this server only.
+    Here,
 }
 
 /// A service of ours, and the programs that it starts.
@@ -76,6 +100,7 @@ pub struct Service {
     /// The names of the programs that it starts. It may always start itself.
     pub starts: &'static [&'static str],
     pub depth: Depth,
+    pub connects: Connects,
 }
 
 /// What the program knows that uses the watch.
@@ -100,6 +125,8 @@ pub struct Setup {
     pub programs: Vec<PathBuf>,
     /// More files with keys that may sign in.
     pub key_files: Vec<PathBuf>,
+    /// The folders that have keys of ours: each gets a file that looks like one more ([`crate::canary`]).
+    pub key_folders: Vec<PathBuf>,
     pub services: Vec<Service>,
     pub version: String,
     /// The account of the watch.
@@ -108,6 +135,8 @@ pub struct Setup {
     pub keys: Arc<SigningKeys>,
     pub host: Box<dyn Host>,
     pub packages: Box<dyn Packages>,
+    /// How the lists of advisories are asked; used where [`lookout::PROGRAMS`] is in the folder of the watch.
+    pub fetch: Option<Box<dyn Fetch>>,
 }
 
 /// What the server was when the watch began for the first time. It counts until the owner signs a state.
@@ -126,6 +155,14 @@ struct Began {
     /// The digest of the program that watched.
     program: Option<String>,
     ended: Ending,
+}
+
+/// What was there before a change that the owner signed: an update that does not work puts it back.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Before {
+    item: Item,
+    mark: Mark,
+    until_ms: u64,
 }
 
 /// Goes through our programs a piece at a time.
@@ -157,6 +194,7 @@ pub struct Watch {
     first: First,
     /// Changes that were explained by something the owner signed.
     known: Items,
+    before: Vec<Before>,
     wanted: Items,
     baseline: Option<(u64, String)>,
     baseline_time: Option<SystemTime>,
@@ -167,6 +205,11 @@ pub struct Watch {
     /// How many alerts of a start were missing when this server first heard of it, or when it told so last.
     missing: BTreeMap<(String, u64), u64>,
     refused: Option<BTreeMap<Wall, u64>>,
+    canaries: Canaries,
+    /// The connections that were looked at, by socket.
+    connections: BTreeSet<u64>,
+    /// When the last opening of a marker file began.
+    opened: BTreeMap<String, u64>,
     slow: Slow,
     again_at: usize,
     boot: u64,
@@ -174,6 +217,8 @@ pub struct Watch {
     beats: u64,
     has_changed: bool,
     last: Last,
+    /// The shortest time that the tables of connections took: a longer one was a wait for the processor.
+    tables_cost: Duration,
 }
 
 /// When something was done last, in milliseconds.
@@ -183,6 +228,16 @@ struct Last {
     place: u64,
     silence: u64,
     missing: u64,
+    machine: u64,
+    tables: u64,
+}
+
+/// How long after one look at the tables the next one comes, when it took `cost`.
+fn tables_after(cost: Duration) -> u64 {
+    match u64::try_from(cost.saturating_mul(TABLES_PART).as_millis()).map_or(TABLES_MS, |ms| ms.min(TABLES_MS)) {
+        ms if ms < SAME_PLACE_MS => 0,
+        ms => ms,
+    }
 }
 
 impl Watch {
@@ -216,6 +271,7 @@ impl Watch {
             services: BTreeMap::new(),
             first: first.unwrap_or_default(),
             known: read_json(&own.join("known.json")).unwrap_or_default(),
+            before: read_json(&own.join(BEFORE)).unwrap_or_default(),
             wanted: Items::default(),
             baseline: None,
             baseline_time: None,
@@ -225,6 +281,9 @@ impl Watch {
             other_since: BTreeMap::new(),
             missing: BTreeMap::new(),
             refused: None,
+            canaries: Canaries::set(&own, &setup.key_folders),
+            connections: BTreeSet::new(),
+            opened: BTreeMap::new(),
             slow: Slow::default(),
             again_at: 0,
             boot,
@@ -232,6 +291,7 @@ impl Watch {
             beats: 0,
             has_changed: true,
             last: Last::default(),
+            tables_cost: Duration::MAX,
             places,
             proc,
             setup,
@@ -310,6 +370,18 @@ impl Watch {
     pub fn listen(&mut self, notice: &mut Notice) {
         self.relisten.clear();
         (0..self.places.len()).for_each(|at| self.listen_to(notice, at));
+        // their numbers come after those of the places
+        for (at, canary) in self.canaries.files().to_vec().iter().enumerate() {
+            if notice.listen_to_opening(canary, self.places.len() + at) == KernelTells::No {
+                self.canaries.not_heard(canary);
+            }
+        }
+    }
+
+    /// The folders of keys without a canary that the kernel tells of.
+    #[must_use]
+    pub fn without_canary(&self) -> &[PathBuf] {
+        self.canaries.missing()
     }
 
     /// Listens to the folders that may be new.
@@ -342,13 +414,33 @@ impl Watch {
 
     /// The kernel said something. The alerts are made at once.
     pub fn on_notice(&mut self, heard: Heard, now: u64) -> Vec<Alert> {
+        let mut touched: Vec<String> = Vec::new();
         match heard {
             Heard::Nothing => {}
-            Heard::Changed(places) => self.dirty.extend(places),
+            Heard::Changed(heard) => {
+                let (places, canaries): (Vec<usize>, Vec<usize>) = heard.into_iter().partition(|at| *at < self.places.len());
+                self.dirty.extend(places);
+                touched = canaries.into_iter().filter_map(|at| self.canaries.files().get(at - self.places.len()).map(|file| file.display().to_string())).collect();
+            }
             Heard::Everything => self.dirty.extend(0..self.places.len()),
         }
+        touched.retain(|canary| {
+            let is_new = self.opened.get(canary).is_none_or(|begun| now.saturating_sub(*begun) >= ONE_OPENING_MS);
+            if is_new {
+                self.opened.insert(canary.clone(), now);
+            }
+            is_new
+        });
+        let mut news = Vec::new();
+        if !touched.is_empty() {
+            // whoever opened it may still be there, for the list that goes with the alert
+            news.extend(self.look_at_processes(now));
+        }
+        for canary in touched {
+            news.extend(self.quiet.tell(format!("canary {canary}"), What::Touched { canary }, now));
+        }
         self.read_dirty(now);
-        let news = self.judge(now);
+        news.extend(self.judge(now));
         self.alerts(news, now)
     }
 
@@ -377,9 +469,19 @@ impl Watch {
             }
         }
         self.read_dirty(now);
-        self.look_at_ports(now);
         let mut news = self.look_at_processes(now);
+        if now.saturating_sub(self.last.tables) >= tables_after(self.tables_cost) {
+            self.last.tables = now;
+            let begun = Instant::now();
+            self.look_at_ports(now);
+            news.extend(self.look_at_connections(now));
+            self.tables_cost = self.tables_cost.min(begun.elapsed());
+        }
         news.extend(self.look_at_walls());
+        if now.saturating_sub(self.last.machine) >= MACHINE_MS {
+            self.last.machine = now;
+            news.extend(self.look_at_machine());
+        }
         news.extend(self.quiet.over(now));
         let desk = &self.setup.desk;
         if fs::metadata(desk.baseline_file(desk.own())).and_then(|meta| meta.modified()).ok() != self.baseline_time {
@@ -404,7 +506,12 @@ impl Watch {
     fn look_slowly(&mut self, now: u64) {
         // the setuid files
         let is_first = !self.is_whole;
-        match self.walk.step(if is_first { NAMES_FIRST } else { NAMES }) {
+        let until = Instant::now() + if is_first { WALK_FIRST } else { WALK };
+        let mut step = self.walk.step(NAMES);
+        while step == Step::Going && Instant::now() < until {
+            step = self.walk.step(NAMES);
+        }
+        match step {
             Step::Going => {
                 // before the first round nobody knows which ones were there
                 if self.first.is_whole || self.baseline.is_some() {
@@ -561,6 +668,40 @@ impl Watch {
         now.iter().map(|(wall, count)| (*wall, more(wall, *count))).filter(|(_, more)| *more > 0).map(|(wall, count)| News { what: What::Refused { wall, count }, times: 1 }).collect()
     }
 
+    /// What is not in order about the server itself. Each is told once, until it is mended and comes back.
+    fn look_at_machine(&self) -> Vec<News> {
+        let file = self.setup.desk.own_folder().join("weak.json");
+        let told: Vec<Finding> = read_json(&file).unwrap_or_default();
+        let found = machine::weak(&self.setup.root, &self.setup.proc);
+        if found != told {
+            self.keep("weak.json", &found);
+        }
+        found.into_iter().filter(|finding| !told.contains(finding)).map(|finding| News { what: What::Weak { finding }, times: 1 }).collect()
+    }
+
+    /// The connections of the services that have none. A connection that is gone before the next look is not seen.
+    fn look_at_connections(&mut self, now: u64) -> Vec<News> {
+        let limited: Vec<(u32, &'static str)> = self.services.iter().filter_map(|(id, at)| self.setup.services.get(*at).filter(|service| service.connects == Connects::Here).map(|service| (*id, service.program))).collect();
+        if limited.is_empty() {
+            return Vec::new();
+        }
+        let listening = self.ports.keys().filter_map(|item| item.name.rsplit_once(':')?.1.parse().ok()).collect();
+        let open = self.proc.connections(&listening);
+        let new: Vec<_> = open.iter().filter(|row| !self.connections.contains(&row.socket)).collect();
+        let mut news = Vec::new();
+        if !new.is_empty() {
+            for (id, service) in limited {
+                let held = self.proc.sockets_of(id);
+                for row in new.iter().filter(|row| held.contains(&row.socket)) {
+                    let what = What::Connected { service: service.to_string(), address: row.address.clone(), port: row.port };
+                    news.extend(self.quiet.tell(format!("connected {service} {}:{}", row.address, row.port), what, now));
+                }
+            }
+        }
+        self.connections = open.iter().map(|row| row.socket).collect();
+        news
+    }
+
     fn listen_to_others(&mut self, now: u64) -> Vec<News> {
         // drop: a list that cannot be read for a moment is no reason to call a server silent
         let Ok(members) = self.setup.desk.members() else { return Vec::new() };
@@ -608,7 +749,7 @@ impl Watch {
         let mut signed = Vec::new();
         let news = told.judge(&items, &wanted, now, &mut |item, is| {
             let cause = self.cause(item, is, now);
-            if let (Cause::Release { .. } | Cause::Expected { .. }, Some(is)) = (&cause, is) {
+            if let (Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack, Some(is)) = (&cause, is) {
                 signed.push((item.clone(), is.clone()));
             }
             cause
@@ -617,10 +758,17 @@ impl Watch {
         if !signed.is_empty() {
             for (item, mark) in signed {
                 self.told.settle(&item);
+                // only the way back from here, and once: an old program with a known hole is not put back later
+                let went_back = self.before.iter().any(|before| before.item == item && before.mark.digest() == mark.digest());
+                self.before.retain(|before| before.item != item && before.until_ms > now);
+                if let Some(was) = self.wanted.0.get(&item).filter(|_| !went_back) {
+                    self.before.push(Before { item: item.clone(), mark: was.clone(), until_ms: now + WAY_BACK_MS });
+                }
                 self.wanted.put(item.clone(), mark.clone());
                 self.known.put(item, mark);
             }
             self.keep("known.json", &self.known);
+            self.keep(BEFORE, &self.before);
         }
         if !news.is_empty() {
             self.keep("told.json", &self.told);
@@ -637,6 +785,10 @@ impl Watch {
             if expected.items.iter().any(|(named, wanted)| named == item && wanted == digest) {
                 return Cause::Expected { number: expected.number };
             }
+        }
+        let is_before = |before: &Before| before.item == *item && before.mark.digest() == Some(digest) && (now..=now + WAY_BACK_MS).contains(&before.until_ms);
+        if self.before.iter().any(is_before) {
+            return Cause::WentBack;
         }
         match item.kind {
             Kind::Program => self.setup.host.vouches(Path::new(&item.name), digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
@@ -684,8 +836,11 @@ impl Watch {
     }
 
     fn alert(&mut self, news: News, now: u64) -> Alert {
+        self.alert_with(news, Vec::new(), now)
+    }
+
+    fn alert_with(&mut self, news: News, mut evidence: Vec<String>, now: u64) -> Alert {
         self.number += 1;
-        let mut evidence = Vec::new();
         if let What::Added { item, cause: Cause::NotSaid, .. } | What::Changed { item, cause: Cause::NotSaid, .. } = &news.what {
             if matches!(item.kind, Kind::Service | Kind::Timer) {
                 evidence.extend(files::unit_lines(Path::new(&item.name)).into_iter().map(|line| format!("unit: {line}")));
@@ -694,7 +849,8 @@ impl Watch {
                 self.copy(item, now);
             }
         }
-        if news.what.weight() > crate::alert::Weight::Note {
+        let is_here = !matches!(news.what, What::Hole { .. } | What::NotLooked { .. });
+        if is_here && news.what.weight() > crate::alert::Weight::Note {
             // the newest processes first: number, parent, account, name
             evidence.extend(self.processes.values().rev().take(150).map(|process| format!("process: {}", process.line())));
         }
@@ -730,6 +886,7 @@ impl Watch {
     fn end(&mut self, now: u64) -> Vec<Alert> {
         let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
         self.keep("began.json", &Began { server: self.proc.started(), boot: self.boot, program, ended: Ending::Asked });
+        self.canaries.take_away();
         self.alerts(vec![News { what: What::Ends, times: 1 }], now)
     }
 }
@@ -755,12 +912,40 @@ pub fn goodbye(desk: &Desk) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Asks the lists of advisories in a thread of its own, for as long as somebody hears it.
+fn look_out(desk: &Desk, fetch: Box<dyn Fetch>, say: Say) -> mpsc::Receiver<Said> {
+    let (tell, hear) = mpsc::sync_channel(64);
+    let own = desk.own_folder();
+    std::thread::spawn(move || {
+        let mut memory: Memory = read_json(&own.join(MEMORY)).unwrap_or_default();
+        loop {
+            let list = match fs::read_to_string(own.join(PROGRAMS)) {
+                Ok(text) => Programs::parse(&text).unwrap_or_else(|why| {
+                    say(&format!("{PROGRAMS}: {why}"));
+                    Programs::default()
+                }),
+                // drop: without a list only our own programs are asked about
+                Err(_) => Programs::default(),
+            };
+            for said in lookout::round(&list, &mut memory, &*fetch, now_ms()) {
+                if tell.send(said).is_err() {
+                    return;
+                }
+            }
+            // drop: what is told twice after the next start is better than what is not told
+            let _ = write_json(&own.join(MEMORY), &memory);
+            std::thread::sleep(Duration::from_millis(lookout::EVERY_MS));
+        }
+    });
+    hear
+}
+
 /// Watches until it is asked to end ([`stop_file`]).
 ///
 /// # Errors
 ///
 /// That the kernel does not tell of files here, so the watch would be blind between two rounds.
-pub fn run(setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String> {
+pub fn run(mut setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String> {
     let desk = setup.desk.clone();
     let mut notice = Notice::new().map_err(|error| format!("the kernel does not say when a file changes: {error}"))?;
     let stop = stop_file(&desk);
@@ -768,8 +953,10 @@ pub fn run(setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String> {
     let _ = fs::remove_file(&stop);
     let earlier: Vec<_> = desk.alerts();
     let mut tell = Tell::new(line, Arc::clone(&say));
+    let holes = setup.fetch.take().map(|fetch| look_out(&desk, fetch, Arc::clone(&say)));
     let (mut watch, mut alerts) = Watch::begin(setup, now_ms());
     watch.listen(&mut notice);
+    watch.without_canary().iter().for_each(|folder| say(&format!("no file that looks like a key could be put into {}", folder.display())));
     let mut signed: BTreeMap<String, (u64, Signed)> = BTreeMap::new();
     let mut resend: Vec<(String, u64, Signed)> = earlier.iter().filter(|kept| kept.alert.server == desk.own() && now_ms().saturating_sub(kept.came_ms) < AGAIN_MS && kept.alert.weight() > crate::alert::Weight::Note).filter_map(|kept| Some((kept.id.clone(), kept.alert.at_ms, desk.signed_alert(&kept.id)?))).collect();
     let (mut next_look, mut next_beat, mut next_members) = (Instant::now() + EVERY, Instant::now(), Instant::now());
@@ -833,6 +1020,9 @@ pub fn run(setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String> {
         if Instant::now() >= next_look {
             next_look = Instant::now() + EVERY;
             alerts.extend(watch.look(now_ms()));
+            for (what, words) in holes.iter().flat_map(mpsc::Receiver::try_iter) {
+                alerts.push(watch.alert_with(News { what, times: 1 }, words, now_ms()));
+            }
         }
         watch.listen_again(&mut notice);
     }

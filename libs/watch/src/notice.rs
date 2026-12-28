@@ -63,6 +63,14 @@ mod linux {
             Told::Yes
         }
 
+        /// Listens to one file for `place`: that somebody opens, reads, moves or removes it.
+        pub fn listen_to_opening(&mut self, file: &Path, place: usize) -> Told {
+            let flags = WatchFlags::OPEN | WatchFlags::ACCESS | WatchFlags::MODIFY | WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF | WatchFlags::DONT_FOLLOW;
+            let Ok(number) = inotify::add_watch(&self.kernel, file, flags) else { return Told::No };
+            self.places.insert(number, vec![(place, None)]);
+            Told::Yes
+        }
+
         /// Waits for at most `wait`.
         pub fn wait(&mut self, wait: Duration) -> Heard {
             let time = Timespec { tv_sec: i64::try_from(wait.as_secs()).unwrap_or(i64::MAX), tv_nsec: i64::from(wait.subsec_nanos()).try_into().unwrap_or(0) };
@@ -117,6 +125,10 @@ mod other {
         }
 
         pub fn listen(&mut self, _: &Path, _: Option<&std::ffi::OsStr>, _: usize) -> Told {
+            Told::No
+        }
+
+        pub fn listen_to_opening(&mut self, _: &Path, _: usize) -> Told {
             Told::No
         }
 

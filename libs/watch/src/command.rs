@@ -11,19 +11,21 @@ use crate::{
     desk::{Desk, Kept, Question, Reply, State},
     files,
     item::{Item, Items, Kind, Mark},
+    machine::{self, Updates},
     now_ms,
     prompt::{plain, prompt},
     signed::{Ask, Baseline, Expected, Signed, MOST_AHEAD_MS},
 };
 
 /// The usages, without the name of the program.
-pub static USAGES: [&str; 10] = [
+pub static USAGES: [&str; 11] = [
     "alert [--json]",
     "alert show ID",
     "alert prompt ID",
     "alert seen ID",
     "alert seen --all",
     "alert state [--json]",
+    "alert check [--json]",
     "alert approve SERVER [--state DIGEST]",
     "alert expect SERVER --program PATH --file FILE [--minutes N]",
     "alert on",
@@ -99,6 +101,17 @@ pub fn run(program: &dyn Program, words: &[String]) -> Result<Vec<String>, Strin
             Ok(out)
         }
         ["state", "--json"] => Ok(vec![serde_json::to_string(&own_state(program)?).map_err(|error| error.to_string())?]),
+        ["check", ref rest @ ..] if matches!(rest, [] | ["--json"]) => {
+            if !cfg!(target_os = "linux") {
+                return Err(format!("only a Linux server can be checked: run {} alert check there", program.name()));
+            }
+            let found = machine::check(Path::new("/"), Path::new("/proc"), Updates::here());
+            if rest.is_empty() {
+                Ok(found.iter().map(|finding| plain(&finding.line(), 400)).collect())
+            } else {
+                Ok(vec![serde_json::to_string(&found).map_err(|error| error.to_string())?])
+            }
+        }
         ["approve", server] => approve(program, server, None),
         ["approve", server, "--state", digest] => approve(program, server, Some(digest)),
         ["expect", server, ref rest @ ..] => expect(program, server, rest),
@@ -135,6 +148,11 @@ fn show(kept: &Kept) -> Vec<String> {
         What::Back { .. }
         | What::Child { .. }
         | What::Refused { .. }
+        | What::Hole { .. }
+        | What::NotLooked { .. }
+        | What::Weak { .. }
+        | What::Touched { .. }
+        | What::Connected { .. }
         | What::SignIn { .. }
         | What::BeganAgain { .. }
         | What::Ends

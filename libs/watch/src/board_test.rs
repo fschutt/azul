@@ -20,7 +20,7 @@ fn a_board_shows_who_is_heard_and_what_rings_and_reads_back() {
 
     let beat = Beat { server: one.to_string(), network: NET.into(), boot: 1, number: 1, at_ms: NOW, baseline: None, alerts: 0, version: String::new() };
     let question = serde_json::to_vec(&crate::desk::Question::Beat { signed: Signed::sign(&beat, &net.one).unwrap() }).unwrap();
-    desk.answer(&one, &question, NOW);
+    assert!(desk.answer(&one, &question, NOW).starts_with(b"{\"t\":\"taken\""));
     desk.take_alert(&Signed::sign(&alert(&net.two, 1, What::Silent { server: one.to_string(), since_ms: 1 }), &net.two).unwrap(), NOW).unwrap();
     let board = Board::of(&desk, NOW + 2_000).unwrap();
     assert_eq!(row(&board, "one").life, Life::Heard { ms_ago: 2_000 });

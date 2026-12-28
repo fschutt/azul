@@ -32,12 +32,13 @@ fn a_process_is_read() {
 fn listening_ports_are_read_and_connections_are_not() {
     let folder = Folder::new();
     let listen = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 555 1\n";
+    let chosen_by_the_kernel = "   2: 0100007F:9C40 00000000:0000 0A 0:0 0:0 0 1000 0 560 1\n   3: 00000000:9C41 00000000:0000 0A 0:0 0:0 0 1000 0 561 1\n";
     let connected = "   1: 0100007F:1F91 0100007F:1F92 01 00000000:00000000 00:00000000 00000000  1000        0 556 1\n";
-    folder.write("net/tcp", format!("{HEAD}{listen}{connected}"));
+    folder.write("net/tcp", format!("{HEAD}{listen}{chosen_by_the_kernel}{connected}"));
     folder.write("net/tcp6", format!("{HEAD}   0: 00000000000000000000000001000000:0050 00000000000000000000000000000000:0000 0A 0:0 0:0 0 0 0 557 1\n"));
     folder.write("net/udp", format!("{HEAD}   0: 00000000:0035 00000000:0000 07 0:0 0:0 0 0 0 558 1\n   1: 00000000:C350 00000000:0000 07 0:0 0:0 0 0 0 559 1\n"));
     let names: Vec<String> = Proc(folder.0.clone()).ports(32_768).iter().map(|port| port.item().name).collect();
-    assert_eq!(names, ["tcp 127.0.0.1:8080", "tcp [::1]:80", "udp 0.0.0.0:53"]);
+    assert_eq!(names, ["tcp 127.0.0.1:8080", "tcp 0.0.0.0:40001", "tcp [::1]:80", "udp 0.0.0.0:53"]);
 }
 
 #[test]

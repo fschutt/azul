@@ -33,6 +33,8 @@ pub const MOST_WORDS: usize = 1 << 20;
 /// The alerts that are kept of one server, and how many of them may be critical or warnings: a server that was broken into cannot push out what the
 /// others said.
 const MOST_ALERTS: usize = 500;
+/// The notes that go at once when there is no room.
+const NOTES_AT_ONCE: usize = 100;
 /// The announced changes that are kept.
 const MOST_EXPECTED: usize = 64;
 
@@ -355,7 +357,7 @@ impl Desk {
         Ok(name)
     }
 
-    /// Takes out the lightest and oldest alert of a server that has too many.
+    /// Takes out the lightest and oldest alerts of a server that has too many. To find them all of its alerts are read, so several go at once.
     fn make_room(&self, server: &str) -> Result<(), NotTaken> {
         let begin = &server[..12];
         let of_it: Vec<String> = names(&self.folder.join("alerts")).into_iter().filter(|name| name.starts_with(begin)).collect();
@@ -364,8 +366,10 @@ impl Desk {
         }
         let mut all: Vec<Kept> = of_it.iter().filter_map(|name| self.alert(name)).collect();
         all.sort_by_key(|kept| (kept.alert.weight(), kept.came_ms));
-        let Some(out) = all.first() else { return Err(NotTaken::Disk) };
-        fs::remove_file(self.folder.join("alerts").join(format!("{}.json", out.id))).map_err(|_| NotTaken::Disk)
+        let lightest = all.first().ok_or(NotTaken::Disk)?.alert.weight();
+        let count = if lightest == Weight::Note { NOTES_AT_ONCE } else { 10 };
+        let out = all.iter().take_while(|kept| kept.alert.weight() == lightest).take(count);
+        out.map(|kept| self.folder.join("alerts").join(format!("{}.json", kept.id))).try_for_each(|file| fs::remove_file(file).map_err(|_| NotTaken::Disk))
     }
 
     /// An alert by its name.

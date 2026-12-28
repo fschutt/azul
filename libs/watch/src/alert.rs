@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::item::{Item, Kind, Mark};
+use crate::{
+    item::{Item, Kind, Mark},
+    machine::Finding,
+};
 
 /// The most lines and bytes that come with an alert.
 pub const MOST_LINES: usize = 200;
@@ -40,6 +43,8 @@ pub enum Cause {
     Release { version: String },
     /// The owner signed that it would come: the number of that text.
     Expected { number: u64 },
+    /// An update that the owner signed went back to the program that was there before it.
+    WentBack,
     /// The package manager says that the file is its own and unchanged. Root can forge that.
     Package { name: String },
     /// A job of azci on this server.
@@ -97,6 +102,16 @@ pub enum What {
     Child { service: String, program: String, process: u32 },
     /// A wall refused so many calls since the last look.
     Refused { wall: Wall, count: u64 },
+    /// Somebody opened a file that looks like a key and that nothing of ours opens ([`crate::canary`]).
+    Touched { canary: String },
+    /// A service of ours that talks to nobody outside of the server has a connection to there.
+    Connected { service: String, address: String, port: u16 },
+    /// An advisory touches a program of others that is used here. Not `is_sure`: which versions it means cannot be read.
+    Hole { program: String, version: String, id: String, is_sure: bool, mended: Option<String> },
+    /// A list of advisories has not answered since then: a new hole would not be known here.
+    NotLooked { source: String, since_ms: u64 },
+    /// The server itself is not in order.
+    Weak { finding: Finding },
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
     SignIn { user: String, has_shell: bool },
     /// The watch was started again although the server was not.
@@ -126,9 +141,9 @@ impl What {
             What::Added { item, cause, .. } => explained(cause).unwrap_or(if is_loopback(item) { Weight::Note } else { Weight::Critical }),
             What::Changed { cause, .. } => explained(cause).unwrap_or(Weight::Critical),
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
-            What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } => Weight::Critical,
+            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
-            What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
+            What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
             What::SignIn { has_shell: true, .. } | What::Back { .. } | What::HeardAgain { .. } => Weight::Note,
         }
     }
@@ -143,6 +158,11 @@ impl What {
             What::Back { .. } => "back",
             What::Child { .. } => "child",
             What::Refused { .. } => "refused",
+            What::Hole { .. } => "hole",
+            What::NotLooked { .. } => "not-looked",
+            What::Weak { .. } => "weak",
+            What::Touched { .. } => "touched",
+            What::Connected { .. } => "connected",
             What::SignIn { .. } => "sign-in",
             What::BeganAgain { .. } => "began-again",
             What::Ends => "ends",
@@ -166,6 +186,14 @@ impl What {
             What::Back { item } => format!("{} is as signed again: {}", item.kind.word(), item.name),
             What::Child { service, program, process } => format!("{service} started a program it never starts: {program} (process {process})"),
             What::Refused { wall, count } => format!("{} refused {count} calls to the kernel", wall.word()),
+            What::Hole { program, version, id, is_sure, mended } => {
+                let touches = if *is_sure { "touches" } else { "may touch" };
+                format!("{id} {touches} {program} {version}{}", mended.as_ref().map_or_else(String::new, |mended| format!("; mended in {mended}")))
+            }
+            What::NotLooked { source, .. } => format!("{source} does not answer: a new hole would not be known"),
+            What::Weak { finding } => format!("the server is not in order: {}", finding.words()),
+            What::Touched { canary } => format!("somebody opened a file that only looks like a key: {canary}"),
+            What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
             What::SignIn { user, has_shell: true } => format!("sign-in: {user}"),
             What::SignIn { user, has_shell: false } => format!("sign-in of an account that is not for people: {user}"),
             What::BeganAgain { ended, cause } => match ended {
@@ -194,6 +222,11 @@ impl What {
             | What::Back { .. }
             | What::Child { .. }
             | What::Refused { .. }
+            | What::Hole { .. }
+            | What::NotLooked { .. }
+            | What::Weak { .. }
+            | What::Touched { .. }
+            | What::Connected { .. }
             | What::SignIn { .. }
             | What::BeganAgain { .. }
             | What::Ends
@@ -206,7 +239,7 @@ impl What {
 
 const fn explained(cause: &Cause) -> Option<Weight> {
     match cause {
-        Cause::Release { .. } | Cause::Expected { .. } | Cause::Package { .. } | Cause::Job => Some(Weight::Note),
+        Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job => Some(Weight::Note),
         Cause::NotSaid | Cause::NotKnown => None,
     }
 }
@@ -217,6 +250,7 @@ fn of(cause: &Cause) -> String {
         Cause::Release { version } => format!(" (release {version})"),
         Cause::Expected { number } => format!(" (announced by the owner, number {number})"),
         Cause::Package { name } => format!(" (package {name})"),
+        Cause::WentBack => " (the update went back)".to_string(),
         Cause::Job => " (a job of azci)".to_string(),
     }
 }

@@ -6,13 +6,17 @@
 //! - [`alert`]: what is told.
 //! - [`signed`]: the texts that are signed: by the owner how a server is meant to be, by a server what it saw and that it is alive.
 //! - [`silence`]: which server has said nothing for too long.
+//! - [`holes`]: whether an advisory about a program of others touches the version that is used here.
 //! - [`board`]: all of it for a person: the one model behind the command line and the windows.
 //! - [`prompt`]: an alert as a task for an agent. What an attacker may have written stands in it as data.
 //! - [`command`]: the words `azci alert ...` and `azproxy alert ...`.
 //!
 //! What looks and keeps:
 //! - [`files`], [`proc`], [`setuid`]: the files, the processes and the ports of a Linux server.
-//! - [`notice`]: the kernel says that a file changed.
+//! - [`notice`]: the kernel says that a file changed, or that somebody opened one.
+//! - [`canary`]: files that look like keys and that only an intruder opens.
+//! - [`machine`]: whether the server itself is in order: its kernel, updates, settings.
+//! - [`lookout`]: asks the lists of advisories about the programs of others that are used here.
 //! - [`packages`]: whether the package manager put a file there.
 //! - [`desk`]: the folder with what this server and the others said.
 //! - [`watch`]: one look after the other. [`tell`]: what it sees goes to the other servers.
@@ -25,11 +29,15 @@
 
 pub mod alert;
 pub mod board;
+pub mod canary;
 pub mod command;
 pub mod desk;
 pub mod files;
+pub mod holes;
 pub mod item;
 pub mod judge;
+pub mod lookout;
+pub mod machine;
 pub mod notice;
 pub mod packages;
 pub mod proc;

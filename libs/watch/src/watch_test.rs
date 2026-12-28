@@ -65,13 +65,15 @@ impl Server {
             home: Some(self.root.0.join("home/felix")),
             programs: vec![self.root.0.join("usr/bin/azci")],
             key_files: Vec::new(),
-            services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children }],
+            key_folders: vec![self.root.0.join("home/felix/.ssh")],
+            services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
             version: "0.2.0+gabc".to_string(),
             account: 0,
             desk: self.net.desk_one(),
             keys: self.net.one.clone(),
             host: Box::new(Test { vouched: self.vouched.clone(), refused: Arc::clone(&self.refused) }),
             packages: Box::new(NoPackages),
+            fetch: None,
         };
         Watch::begin(setup, now)
     }
@@ -139,7 +141,7 @@ fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest
     let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), crate::digest(b"program 3"))] };
     let signed = Signed::sign(&expected, &server.net.owner).unwrap();
     let question = serde_json::to_vec(&crate::desk::Question::Expected { signed }).unwrap();
-    server.net.desk_one().answer_here(&question, NOW);
+    assert!(server.net.desk_one().answer_here(&question, NOW).starts_with(b"{\"t\":\"taken\""));
     server.root.write("usr/bin/azci", "program evil");
     assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical changed"]);
     server.root.write("usr/bin/azci", "program 3");
@@ -243,4 +245,109 @@ fn a_new_setuid_program_is_told_and_the_old_ones_are_not() {
     assert_eq!(looks(&mut watch, NOW, 5), vec![]);
     crate::help::set_mode(&server.root.write("tmp/x", "sh"), 0o4755);
     assert_eq!(sentences(&looks(&mut watch, NOW + 5_000, 5)), ["critical added"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn whoever_opens_the_file_that_looks_like_a_key_is_told_at_once() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let mut notice = Notice::new().unwrap();
+    watch.listen(&mut notice);
+    assert_eq!(watch.without_canary(), Vec::<PathBuf>::new().as_slice());
+    assert_eq!(looks(&mut watch, NOW, 2), vec![], "the watch itself never opens it");
+    assert_eq!(notice.wait(Duration::ZERO), Heard::Nothing);
+    let canary = watch.canaries.files()[0].clone();
+    fs::read(&canary).unwrap();
+    let heard = notice.wait(Duration::from_secs(5));
+    let alerts = watch.on_notice(heard, NOW + 3_000);
+    assert!(matches!(&alerts[..], [Alert { what: What::Touched { canary: said }, .. }] if *said == canary.display().to_string()), "{alerts:?}");
+    drop(watch.end(NOW + 4_000));
+    assert!(!canary.exists());
+}
+
+#[cfg(all(unix, target_endian = "little"))]
+#[test]
+fn a_service_that_connects_to_nobody_is_told_when_it_does_and_its_children_are_not() {
+    let server = Server::new();
+    let socket = |process: u32, number: u32| {
+        let folder = server.proc.0.join(format!("{process}/fd"));
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(format!("socket:[{number}]"), folder.join(number.to_string())).unwrap();
+    };
+    server.process(101, "git", 100, "git fetch");
+    let row = |local: &str, to: &str, number: u32| format!("   0: {local} {to} 01 0:0 0:0 0 0 0 {number} 1\n");
+    let listen = "   0: 00000000:0050 00000000:0000 0A 0:0 0:0 0 0 0 1 1\n";
+    let (here, came_in, of_the_child) = (row("0100007F:9000", "0100007F:1F90", 2), row("0900000A:0050", "08080808:9001", 3), row("0900000A:9002", "08080808:01BB", 4));
+    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}"));
+    [2, 3].into_iter().for_each(|number| socket(100, number));
+    socket(101, 4);
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 2)), Vec::<String>::new());
+    socket(100, 5);
+    let evil = row("0900000A:9003", "07070707:01BB", 5);
+    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}{evil}"));
+    let alerts = looks(&mut watch, NOW + 2_000, 2);
+    assert!(matches!(&alerts[..], [Alert { what: What::Connected { address, port: 443, .. }, .. }] if address == "7.7.7.7"), "{alerts:?}");
+}
+
+#[test]
+fn a_kernel_that_is_too_old_is_told_once() {
+    let server = Server::new();
+    server.root.write("etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n");
+    server.proc.write("version", "Linux version 6.8.0-100-generic (b@l) #1-Ubuntu SMP");
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 2)), ["warning weak"]);
+    let (mut watch, _) = server.begin(NOW + 10_000);
+    assert_eq!(sentences(&looks(&mut watch, NOW + 10_000, 2)), Vec::<String>::new());
+}
+
+#[test]
+fn an_update_that_goes_back_is_explained_once_and_not_later() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"the newer program"));
+    let (mut watch, _) = server.begin(NOW);
+    let put = |watch: &mut Watch, text: &str, at: u64| {
+        server.root.write("usr/bin/azci", text);
+        sentences(&looks(watch, NOW + at, 1))
+    };
+    assert_eq!(put(&mut watch, "the newer program", 0), ["note changed"]);
+    assert_eq!(put(&mut watch, "program one", 2_000), ["note changed"], "the way back");
+    assert_eq!(put(&mut watch, "the newer program", 4_000), ["note changed"], "the update again");
+    assert_eq!(put(&mut watch, "program one", 6_000 + WAY_BACK_MS), ["critical changed"], "too late: an old program is an attack");
+}
+
+#[test]
+fn the_way_back_is_known_to_a_watch_that_was_started_again() {
+    let mut server = Server::new();
+    server.vouched = Some(crate::digest(b"the newer program"));
+    let (mut watch, _) = server.begin(NOW);
+    server.root.write("usr/bin/azci", "the newer program");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
+    drop(watch);
+    server.root.write("usr/bin/azci", "program one");
+    let alerts = server.begin(NOW + 2_000).1;
+    assert_eq!(sentences(&alerts), ["warning began-again", "note changed"], "it was killed, and that is told");
+}
+
+#[test]
+fn tables_that_cost_much_are_read_less_often() {
+    assert_eq!(tables_after(Duration::from_micros(700)), 0, "with every look");
+    assert_eq!(tables_after(Duration::from_millis(5)), 1_000);
+    assert_eq!(tables_after(Duration::from_secs(9)), TABLES_MS);
+}
+
+#[test]
+fn one_opening_of_a_marker_file_is_one_alert() {
+    let server = Server::new();
+    let (mut watch, _) = server.begin(NOW);
+    let at = watch.places.len();
+    let mut opened = |ms: u64| {
+        let mut alerts = watch.on_notice(Heard::Changed(vec![at]), NOW + ms);
+        alerts.extend(watch.look(NOW + ms + 1));
+        alerts.iter().map(|alert| (alert.what.code(), alert.times)).collect::<Vec<_>>()
+    };
+    assert_eq!(opened(3_000), [("touched", 1)]);
+    assert_eq!(opened(3_200), [], "the reading after the opening");
+    assert_eq!(opened(68_000), [("touched", 1)], "a minute later it is told at once");
 }
