@@ -140,7 +140,7 @@ fn the_process_that_sends() {
 fn a_send_connects_nowhere_and_a_look_up_of_this_machine_raises_no_alarm() {
     let (mut child, ear) = started("the_process_that_sends", SENDS, 1);
     let (tell, heard) = channel();
-    let watching = watch(ear.listener().unwrap().expect("a listener"), move |refused| tell.send(refused).unwrap()).unwrap();
+    let watching = watch(ear.listener().unwrap().expect("a listener"), Places::of(Vec::new()), move |refused| tell.send(refused).unwrap()).unwrap();
     assert!(child.wait().unwrap().success());
     drop(watching);
     assert_eq!(heard.iter().collect::<Vec<Refused>>(), [Refused::Sending; 3]);
@@ -170,7 +170,7 @@ fn started(test: &str, variable: &str, rounds: u32) -> (std::process::Child, Ear
 fn every_call_outside_the_list_is_refused_and_counted() {
     let (mut child, ear) = inside(1);
     let (tell, heard) = channel();
-    let watching = watch(ear.listener().unwrap().expect("a listener"), move |refused| tell.send(refused).unwrap()).unwrap();
+    let watching = watch(ear.listener().unwrap().expect("a listener"), Places::of(Vec::new()), move |refused| tell.send(refused).unwrap()).unwrap();
     assert!(child.wait().unwrap().success());
     drop(watching);
     let heard: Vec<Refused> = heard.iter().collect();
@@ -204,7 +204,7 @@ fn a_process_without_a_watch_is_refused_the_same() {
 fn a_flood_ends_the_watch_and_not_the_walls() {
     let (mut child, ear) = inside(40);
     let (tell, heard) = channel();
-    let _watching = watch(ear.listener().unwrap().unwrap(), move |refused| tell.send(refused).unwrap()).unwrap();
+    let _watching = watch(ear.listener().unwrap().unwrap(), Places::of(Vec::new()), move |refused| tell.send(refused).unwrap()).unwrap();
     // It is refused with another error after that, so it ends with a failed comparison.
     assert!(!child.wait().unwrap().success());
     assert_eq!(heard.iter().count(), MOST as usize);
@@ -261,4 +261,90 @@ fn the_numbers_are_the_ones_of_this_machine() {
     for (name, number) in known {
         assert_eq!(number_of(name, machine).map(libc::c_long::from), Some(number), "{name}");
     }
+}
+
+/// Tells the test program to change the rights of a file in its folder so many times.
+static CHANGES: &str = "AZLIN_SYSCALLS_CHANGES";
+
+#[test]
+fn the_process_that_changes() {
+    let Ok(times) = std::env::var(CHANGES) else { return };
+    for _ in 0..times.parse::<u32>().unwrap() {
+        std::fs::set_permissions("file", std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    }
+}
+
+/// Runs a command with the list of a job, where the kernel makes the changes of files itself or the watch does. The time until it ended.
+fn timed(command: &mut Command, places: Option<Places>) -> Duration {
+    let machine = Machine::here().unwrap();
+    let mut filter = compiled(machine, Who::Job { bound: false }, Told::Nobody);
+    if places.is_some() {
+        let calls = ["chmod", "fchmod", "fchmodat", "utimensat"].iter().filter_map(|name| number_of(name, machine));
+        let asks = calls.flat_map(|number| [Step { code: 0x15, yes: 0, no: 1, k: number }, Step { code: 0x06, yes: 0, no: 0, k: crate::TELL }]);
+        // behind the first six, after which the number of the call is held
+        filter.splice(6..6, asks);
+    }
+    let (tell, ear) = UnixStream::pair().unwrap();
+    ear.set_nonblocking(true).unwrap();
+    let (ready, ear) = (Ready { told: filter.clone(), alone: filter, tell }, Ear(ear));
+    // SAFETY: both make calls of the system and nothing else.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            ready.enter()
+        });
+    }
+    let begun = Instant::now();
+    let mut child = command.spawn().unwrap();
+    let _watching = watch(ear.listener().unwrap().unwrap(), places.unwrap_or(Places::of(Vec::new())), |_| {}).unwrap();
+    assert!(child.wait().unwrap().success(), "{command:?}");
+    begun.elapsed()
+}
+
+/// `AZLIN_MEASURE` is a line for the shell that builds something into the folder `target` of its current folder, for example `cargo build --offline`.
+#[test]
+#[ignore = "measures for minutes, on a machine that does nothing else"]
+fn what_the_watch_costs() {
+    let bed = std::env::temp_dir().canonicalize().unwrap().join(format!("measure-{}", std::process::id()));
+    let from = bed.join("from");
+    for folder in 0..50 {
+        std::fs::create_dir_all(from.join(folder.to_string())).unwrap();
+        for file in 0..100 {
+            std::fs::write(from.join(format!("{folder}/{file}")), format!("{folder} {file}\n").repeat(200)).unwrap();
+        }
+    }
+    let shell = |line: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", line]);
+        command
+    };
+    let made = shell("tar cf ../files.tar . && git init -q . && git add . && git -c user.name=a -c user.email=a@example.org commit -qm files").current_dir(&from).status().unwrap();
+    assert!(made.success());
+    let mut changes = Command::new(std::env::current_exe().unwrap());
+    changes.args(["the_process_that_changes", "--test-threads", "1"]).env(CHANGES, "20000").stdout(std::process::Stdio::null());
+    let mut works = vec![("20,000 chmod", changes, 5), ("tar x, 5,000 files", shell("tar xf ../files.tar"), 9), ("git checkout, 5,000 files", shell("git --git-dir=../from/.git --work-tree=. checkout -q -f HEAD -- ."), 9)];
+    if let Ok(line) = std::env::var("AZLIN_MEASURE") {
+        works.push(("a build", shell(&line), 3));
+    }
+    for (name, command, rounds) in works {
+        let mut all = [Vec::new(), Vec::new()];
+        for round in 0..rounds * 2 {
+            let own = bed.join("own");
+            std::fs::create_dir(&own).unwrap();
+            std::fs::write(own.join("file"), "").unwrap();
+            let watched = round % 2 == 1;
+            let places = watched.then(|| Places::of(vec![std::fs::File::open(&own).unwrap().into()]));
+            // every round has its own closure before the start, and a command keeps the old ones: they would put a second filter over the process
+            let mut fresh = Command::new(command.get_program());
+            fresh.args(command.get_args()).envs(command.get_envs().filter_map(|(name, value)| Some((name, value?)))).current_dir(&own).stdout(std::process::Stdio::null());
+            all[usize::from(watched)].push(timed(&mut fresh, places));
+            std::fs::remove_dir_all(&own).unwrap();
+        }
+        all.iter_mut().for_each(|times| times.sort_unstable());
+        let [free, watched] = all.map(|times| (times[0], times[times.len() / 2]));
+        eprintln!("MEASURE {name}: by the kernel {free:?}, by the watch {watched:?} (shortest, middle)");
+    }
+    std::fs::remove_dir_all(&bed).unwrap();
 }
