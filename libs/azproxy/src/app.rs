@@ -40,7 +40,7 @@ use crate::{
     config::{Config, NetworkPages, DEFAULT_ROOT},
     edge::At,
     firstrun,
-    http,
+    http::{self, HostSaid},
     kept::{
         self,
         ask::Ask,
@@ -69,7 +69,7 @@ use crate::{
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site, SiteFile},
-    sites::{Route, Sites},
+    sites::{Leads, Route, Sites},
     store::Store,
     traffic::{Fault, Way},
 };
@@ -1069,7 +1069,7 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, s
 /// redirected; a path of `preview_only` is one for a visitor with a preview link only). `None` for everything else, which the proxy
 /// answers as it always did.
 #[must_use]
-pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, address: Option<IpAddr>, now: u64) -> Option<Claim> {
+pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, address: Option<IpAddr>, local: Option<IpAddr>, now: u64) -> Option<Claim> {
     if matches!(mode, Mode::Redirect { .. }) {
         return None;
     }
@@ -1088,7 +1088,13 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     if doubled {
         request.target = format!("/{}", request.target.trim_start_matches('/'));
     }
-    let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
+    // The app gets the header as it came, so all of it is read: `site.example:@evil.example` is not the name before its colon.
+    let said = http::host_said(request.header("Host")?)?;
+    let host = match &said {
+        HostSaid::Name(name) => name.clone(),
+        HostSaid::Address(IpAddr::V4(address)) => address.to_string(),
+        HostSaid::Address(IpAddr::V6(address)) => format!("[{address}]"),
+    };
     let shared = match mode {
         Mode::Tls { .. } => {
             let name = server_name?;
@@ -1098,9 +1104,12 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
             sites.get(name)?
         }
         _ => match sites.route_plain(Some(host.as_str())) {
-            // The listener gives the page for a foreign name then.
-            Route::Site(shared) if sites.is_name_for_an_app(&host) => shared,
-            _ => return None,
+            Route::Site(shared) => match sites.leads(&said, local) {
+                Leads::KnownName | Leads::OwnAddress | Leads::NearHere => shared,
+                // The listener gives the page for a foreign name then.
+                Leads::Stranger => return None,
+            },
+            Route::Nobody | Route::Foreign => return None,
         },
     };
     // The path as the proxy reads it for a file, decoded and made plain: the request is asked as a GET for that (a head, as `read_head`

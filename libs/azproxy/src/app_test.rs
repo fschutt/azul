@@ -1265,8 +1265,18 @@ fn an_app_never_hears_a_foreign_host_on_the_plain_listener() {
                 assert!(!answer.contains("app says hi"), "{host}: {answer}");
             }
         }
+        // Addresses of somebody else, in every way a browser reads one, and names with something behind them.
+        for host in [
+            "6.6.6.6", "6.6.6.6:80", "[2600:6666::6]", "[2600:6666::6]:80", "[::ffff:6.6.6.6]", "[::ffff:6.6.6.6]:80", "[::]", "0.0.0.0", "101058054", "0x6060606", "0x06.6.6.6", "6.394758", "6.6.6.6.", "[", "[::1", "[::1]x",
+            "localhost:@evil.example", "localhost:80@evil.example", "site.example.org:@evil.example", "site.example.org:80/evil", "127.0.0.1:x", "[::1]:@evil.example",
+        ] {
+            let answer = ask(&format!("GET /reset HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"));
+            assert!(!answer.contains("app says hi"), "{host}: {answer}");
+        }
+        let two = ask(&format!("GET /reset HTTP/1.1\r\nHost: {HOST}\r\nHost: evil.example\r\nConnection: close\r\n\r\n"));
+        assert!(!two.contains("app says hi"), "{two}");
         assert_eq!(fake.seen(), Vec::<String>::new());
-        for host in [HOST, "127.0.0.1:8080", "localhost:8080", "studio.local"] {
+        for host in [HOST, "127.0.0.1:8080", "localhost:8080", "studio.local", "[::1]:8080", "192.168.1.5", "[fe80::1]", "[::ffff:10.0.0.1]:80"] {
             assert!(ask(&format!("GET /reset HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")).contains("app says hi"), "{host}");
         }
     });

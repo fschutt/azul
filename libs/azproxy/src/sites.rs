@@ -15,6 +15,7 @@
 
 use std::{
     collections::BTreeMap,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -22,7 +23,7 @@ use std::{
     },
 };
 
-use crate::{kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
+use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -53,6 +54,19 @@ pub struct Sites {
     uploads: Arc<crate::deploykey::door::Uploads>,
     /// The bodies that are on their way now, for each address, over all listeners.
     bodies: Arc<crate::server::AddressCounts>,
+}
+
+/// Where a link leads that an app writes with the host of a request ([`Sites::leads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leads {
+    /// To a site here: it runs under this name, or its signed file lists it.
+    KnownName,
+    /// To the address of this server that the request came in at.
+    OwnAddress,
+    /// No further than this computer and its network.
+    NearHere,
+    /// To somebody else.
+    Stranger,
 }
 
 /// What the plain listener does with a request.
@@ -238,14 +252,38 @@ impl Sites {
         }
     }
 
-    /// Whether an app may be asked in the name `host`. An app writes links with the host of the request, also into a mail with a new password, so it
-    /// hears only names that lead to its site: the ones of the sites here, the ones that its signed file lists, and on the plain
-    /// listener an address or a name that leads no further than this computer and its network.
+    /// Where a link to `host` leads, for a request that came in at the address `local`. An app writes links with the host of the request, also into
+    /// a mail with a new password, so on the plain listener it is asked in no name that leads to a stranger.
     #[must_use]
-    pub fn is_name_for_an_app(&self, host: &str) -> bool {
+    pub fn leads(&self, host: &HostSaid, local: Option<IpAddr>) -> Leads {
         static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
-        let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.iter().any(|one| one == host))) == Some(true);
-        self.get(host).is_some() || !host.contains('.') || host.parse::<std::net::IpAddr>().is_ok() || NEAR.iter().any(|end| host.ends_with(end)) || self.read().values().any(listed)
+        match host {
+            HostSaid::Name(name) => {
+                let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.contains(name))) == Some(true);
+                if self.get(name).is_some() || self.read().values().any(listed) {
+                    Leads::KnownName
+                } else if !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end)) {
+                    Leads::NearHere
+                } else {
+                    Leads::Stranger
+                }
+            }
+            HostSaid::Address(address) => {
+                // The listener for both kinds has an IPv4 address in the form of IPv6.
+                let address = address.to_canonical();
+                let near = match address {
+                    IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+                    IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+                };
+                if local.is_some_and(|local| local.to_canonical() == address) {
+                    Leads::OwnAddress
+                } else if near {
+                    Leads::NearHere
+                } else {
+                    Leads::Stranger
+                }
+            }
+        }
     }
 }
 
