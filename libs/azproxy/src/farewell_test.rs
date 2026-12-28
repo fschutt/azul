@@ -309,13 +309,26 @@ fn a_server_that_is_in_the_list_under_another_name_is_removed_by_that_name() {
 
 #[test]
 fn a_member_of_a_network_is_not_removed_and_forget_asks_no_server() {
-    let (_dir, home) = home_with(&[("one", "u@example.org"), ("two", "u@two.example.org")]);
+    let (_dir, home) = home_with(&[("one", "u@example.org"), ("two", "u@two.example.org"), ("three", "u@three.example.org")]);
     let mut network = Network::new("main").unwrap();
     network.add("one").unwrap();
+    network.add("three").unwrap();
     home.save_network(&network).unwrap();
     let ssh = Scripted::new(1);
     pinned(&home, &ssh);
     assert_eq!(remove(&ssh, &home, "one", How::TakeAway, 1).unwrap_err().code, "in-network");
     let forgotten = remove(&ssh, &home, "two", How::Forget, 1).unwrap();
-    assert!(forgotten.to_text().contains("was not asked") && ssh.scripts().is_empty() && home.names() == ["one"], "{forgotten:?}");
+    assert!(forgotten.to_text().contains("was not asked") && ssh.scripts().is_empty() && home.names() == ["one", "three"], "{forgotten:?}");
+}
+
+#[test]
+fn a_server_that_is_alone_in_its_network_goes_in_one_step_and_the_next_one_takes_its_place() {
+    let (_dir, home) = home_with(&[("one", "u@example.org")]);
+    let mut network = Network::new("main").unwrap();
+    network.add("one").unwrap();
+    home.save_network(&network).unwrap();
+    let _removed = remove(&Scripted::new(1), &home, "one", How::Forget, 1).unwrap();
+    assert!(home.names().is_empty() && home.network("main").unwrap().members.is_empty());
+    let install = crate::args::parse(crate::help::find("install").unwrap(), &["root@example.org".to_string()]).unwrap();
+    assert_eq!(crate::mesh::Request::read(&install, &home).unwrap().or_the_first_network(&home).network.as_deref(), Some("main"));
 }

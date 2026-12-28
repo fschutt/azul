@@ -116,7 +116,7 @@ cat "$base/announce.log"
 has 'answered' "$base/announce.log"
 
 echo "== remove: refused while the proxy is in a network, then taken away with nothing left but what is kept"
-"$azproxy" network create main one two > "$base/network.log" 2>&1
+"$azproxy" network add main two > "$base/network.log" 2>&1
 if "$azproxy" remove one --yes > "$base/remove-refused.log" 2>&1; then echo "FAIL: a proxy of a network was removed"; exit 1; fi
 cat "$base/remove-refused.log"
 has 'azproxy network remove main one' "$base/remove-refused.log"

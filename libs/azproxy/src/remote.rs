@@ -199,6 +199,36 @@ impl<'a> Remote<'a> {
     }
 }
 
+/// A private folder for files on the way to a server. Whatever ends the work before the script that takes the files does (and takes the folder
+/// away itself), the folder goes: a program of 40 MB does not stay in `/tmp` for every try.
+pub struct Stage<'a> {
+    remote: &'a Remote<'a>,
+    /// The folder, until a script has it.
+    folder: Option<String>,
+}
+
+impl<'a> Stage<'a> {
+    /// `folder` is a name that this program made, never one that somebody typed.
+    #[must_use]
+    pub fn new(remote: &'a Remote<'a>, folder: &str) -> Stage<'a> {
+        Stage { remote, folder: Some(folder.to_string()) }
+    }
+
+    /// From here on a script has the folder: it may be at work still when its answer is lost, so nothing here takes it away.
+    pub fn is_taken(&mut self) {
+        self.folder = None;
+    }
+}
+
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        if let Some(folder) = self.folder.take() {
+            // drop: the failure that ended the work is the one to tell; a server that does not answer now keeps the folder until its next start.
+            let _ = self.remote.run(&format!("rm -rf -- {}\n", azworkspace_core::stalwart_plan::sh_quote(&folder)), 20);
+        }
+    }
+}
+
 /// The value of the line `NAME=value` of a script's answer.
 #[must_use]
 pub fn pick(output: &Output, name: &str) -> Option<String> {
