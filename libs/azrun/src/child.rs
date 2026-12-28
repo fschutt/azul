@@ -269,7 +269,7 @@ impl Drop for Spawned {
 /// The resident memory of a process in KiB, read from `/proc/PID/status`.
 #[must_use]
 pub fn rss_kib(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let text = crate::room::text_of(format!("/proc/{pid}/status")).ok()?;
     let line = text.lines().find(|line| line.starts_with("VmRSS:"))?;
     line.split_whitespace().nth(1)?.parse().ok()
 }
