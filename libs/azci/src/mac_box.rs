@@ -30,7 +30,7 @@ use std::{
 
 use crate::{
     fsio,
-    mac_ask::{self, Planted, Seen},
+    mac_ask::{self, Planted},
     mac_profile::{self, Net, Reach},
     mac_shared::{self, Shared},
     mac_user::{self, JobUser, Tools},
@@ -592,8 +592,8 @@ fn closed_to_job(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, program: &Path
 /// Only the one code that says "closed" lets the job start.
 fn judged(code: Option<i32>) -> Result<(), NoProfile> {
     match code {
-        Some(code) if code == i32::from(Seen::Closed.code()) => Ok(()),
-        Some(code) if code == i32::from(Seen::Planted.code()) => Err(NoProfile::SeesEnvironment),
+        Some(code) if code == i32::from(mac_ask::Seen::Closed.code()) => Ok(()),
+        Some(code) if code == i32::from(mac_ask::Seen::Planted.code()) => Err(NoProfile::SeesEnvironment),
         Some(_) | None => Err(NoProfile::NothingStarts("the program that asks for the environment of others did not answer".to_string())),
     }
 }

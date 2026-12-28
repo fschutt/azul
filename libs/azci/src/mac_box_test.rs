@@ -61,7 +61,7 @@ fn an_app_of_the_person_is_never_a_program_of_the_job() {
 
 #[test]
 fn only_a_try_that_says_closed_lets_a_job_start() {
-    assert_eq!(judged(Some(i32::from(Seen::Closed.code()))), Ok(()));
+    assert_eq!(judged(Some(i32::from(mac_ask::Seen::Closed.code()))), Ok(()));
     assert_eq!(judged(Some(0)), Err(NoProfile::SeesEnvironment));
     for other in [Some(1), Some(2), Some(127), None] {
         assert!(matches!(judged(other), Err(NoProfile::NothingStarts(_))), "{other:?}");
