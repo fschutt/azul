@@ -407,7 +407,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
-        // one of the programs that try what the walls hold
+        // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
     }

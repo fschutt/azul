@@ -33,7 +33,7 @@ pub struct JobSteps {
     pub failed: Vec<String>,
     /// How many failed tests are not in the list.
     pub failed_more: usize,
-    /// The locks round it; `None` for a job that did not note them.
+    /// The locks that the job had. `None` for a job whose folder has no list of them.
     pub locks: Option<Locks>,
 }
 

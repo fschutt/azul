@@ -1,4 +1,4 @@
-//! A try counts for the azci, the start of the machine, the system and the settings it was made with, and an act that got through counts for all.
+//! A good result counts only for the same azci, start of the machine, system and settings. A bad result counts for all.
 
 use super::*;
 use crate::scratch::Scratch;

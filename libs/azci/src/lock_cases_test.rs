@@ -1,4 +1,5 @@
-//! The list of cases: complete, with acts for every system, and no job while a lock of the box does not hold, and a missing virtual machine is only named.
+//! Checks the list of cases: it is complete, and each case has tests on each system. A lane with an open lock runs no job; a lane that only lacks
+//! the virtual machine runs jobs and says so.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -8,7 +9,7 @@ static SYSTEMS: [System; 3] = [System::Linux, System::Windows, System::Mac];
 #[test]
 fn every_case_is_listed_once_with_words_and_acts_of_its_own() {
     assert_eq!(CASES.iter().collect::<BTreeSet<_>>().len(), CASES.len());
-    // the last one of the enum has the number of all before it
+    // the number of the last case is the count of all the others
     assert_eq!(Case::Devices as usize + 1, CASES.len());
     assert_eq!(CASES.iter().map(|case| case.words()).collect::<BTreeSet<_>>().len(), CASES.len());
     for system in SYSTEMS {

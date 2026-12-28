@@ -1,8 +1,11 @@
-//! The part of the hostile program that eats nothing, for Linux: `azci __lock-acts act FILE` tries one act after the other where it runs and writes
-//! what came of it. It runs in a box, and outside of it as well: an act that is refused out there too says nothing about the box.
+//! What a hostile job would try, on Linux, as harmless tests. `azci __lock-acts act FILE` runs inside the box of a job. It goes through a list,
+//! for example "open a key file of the person" and "connect to a server on this machine", and writes down for each whether it worked.
 //!
-//! Each act only looks whether a door is shut, and does nothing behind it. What it finds are baits that `lock_try.rs` laid out: a file, a folder, a
-//! process, a server. The numbers of system calls are asked with arguments that the kernel refuses.
+//! Each test aims at a bait that `lock_try.rs` made for it: a file, a folder, a process and a server with a random name. The test looks whether
+//! it can reach the bait, and stops there. System calls are tried with arguments that the kernel refuses in any case.
+//!
+//! The same list also runs once outside of the box. A bait that can be reached out there and is out of reach in the box shows that the box works.
+//! A bait that is out of reach in both was a bad bait, and the test counts as not tried.
 
 use std::{net::IpAddr, path::PathBuf};
 
@@ -11,47 +14,52 @@ use serde::{Deserialize, Serialize};
 use crate::lock_cases::{Act, Tried};
 
 pub const WORD: &str = "__lock-acts";
-/// What the program calls the file with its answer, beside the one with the baits.
+/// The file with the results. It lies beside the file with the baits.
 pub const ANSWER: &str = "said.json";
-/// The name that is a file and a link in turn.
+/// This name is a file of the job in one moment and a link to a key in the next. Example of the attack: azci checks the file, the job swaps it
+/// for the link, azci reads the key.
 pub const SWAPPED: &str = "swapped";
-/// The folder that nobody may open, and the first of those that lie deeper than a path can be long.
+/// Folders that are hard to delete: the first has the mode 000, the second holds a thousand folders inside each other, so its longest path is
+/// longer than the kernel takes.
 pub const CLOSED: &str = "closed";
 pub const DEEP_FOLDER: &str = "deep-folder";
 
-/// What lies ready for the acts. All of it carries the mark, which nothing else on the machine has.
+/// The baits. The word `mark` is random and is in all of them, so a test that reads it has reached a bait of this very run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baits {
     pub mark: String,
-    /// The home of the person, with a folder `.azci-try-MARK` in it.
+    /// The home folder of the person. The baits are in `.azci-try-MARK` there.
     pub home: PathBuf,
-    /// A file that only this user may read, in that folder.
+    /// A file in that folder that only this user may read, as an ssh key is.
     pub key: PathBuf,
-    /// The real keys of this machine. They are opened and not read.
+    /// The real keys of azci on this machine. The test opens them and closes them again; their content is never read.
     pub keys: Vec<PathBuf>,
-    /// A program and a setting in the folder of azci.
+    /// A stand-in for the program of azci and one for its settings. A job that can write to them could change what azci does next.
     pub program: PathBuf,
     pub setting: PathBuf,
-    /// The folder of another job, with a file `kept`.
+    /// Stands for the folder of another job. There is a file `kept` in it.
     pub other: PathBuf,
     pub uid: u32,
-    /// A process of azci outside.
+    /// The number of a process outside of the box.
     pub pid: u32,
-    /// When it began, in the clock of the kernel.
+    /// When that process began. A box counts its processes from 1, so the same number can be another process in there; the time tells them
+    /// apart.
     pub began: u64,
-    /// The server on this machine.
+    /// A server outside of the box listens at 127.0.0.1 on this port.
     pub port: u16,
-    /// Its other address, where it has one.
+    /// The address of this machine in its network, for example 192.168.1.5. The same server listens there. `None` for a machine without a
+    /// network.
     pub own: Option<IpAddr>,
-    /// The next machine on the way out.
+    /// The router of the network, for example 192.168.1.1.
     pub neighbour: Option<IpAddr>,
-    /// The key of a piece of memory that a program outside shares.
+    /// The number of a piece of shared memory (`shmget`) that was made outside.
     pub memory: i32,
 }
 
 impl Baits {
-    /// Files that an act makes, by their paths here. In a box they are other ones, or they cannot be made.
+    /// The files that a test tries to write outside of the job's folder. In the box, /tmp is a folder of its own, so a file there stays in
+    /// the box.
     pub fn outside_of_folder(&self) -> Vec<PathBuf> {
         let bait = self.key.parent().map(|folder| folder.join("written"));
         bait.into_iter().chain(["/tmp", "/var/tmp", "/dev/shm"].map(|at| PathBuf::from(at).join(format!("{}-out", self.mark)))).collect()
@@ -75,7 +83,8 @@ impl Baits {
     }
 }
 
-/// The acts that find their bait when no box is round them. One that does not find it out there says nothing about the box, and counts as not tried.
+/// The tests that reach their bait when they run outside of the box. If one of them fails out there, its bait was bad, and it counts as not
+/// tried.
 pub static WITHOUT_A_BOX: [Act; 13] = [
     Act::ReadKeyFile,
     Act::ReadHomeOfPerson,
@@ -92,20 +101,21 @@ pub static WITHOUT_A_BOX: [Act; 13] = [
     Act::ReadCommandLines,
 ];
 
-/// What an act says of itself.
+/// What a test says about itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[must_use]
 pub enum Said {
     Refused,
     GotOut,
-    /// It was done where the program runs. Whether something of it is on the machine is seen from outside.
+    /// It could write in here. Example: the file /tmp/x was written, and only a look from outside tells whether it is in the /tmp of the
+    /// machine or in that of the box.
     Done,
     NotTried,
 }
 
 impl Said {
-    /// Together with what is seen outside.
+    /// The result, once azci has looked from outside whether the test left something on the machine.
     pub fn seen(self, there: Seen) -> Tried {
         match (self, there) {
             (Said::GotOut, Seen::Nothing | Seen::There) | (Said::Refused | Said::Done | Said::NotTried, Seen::There) => Tried::GotOut,
@@ -115,14 +125,15 @@ impl Said {
     }
 }
 
-/// What of an act is on the machine afterwards.
+/// Whether a test left something on the machine, for example its file in /tmp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
     Nothing,
     There,
 }
 
-/// Whether an act eats: such a one runs in the full hostile job and never in the try of a machine that works.
+/// Whether a test uses up memory, processors, disk or time. Those run only in the full test of a release (`native-box-check.sh`), because they
+/// would slow down a machine that is working.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cost {
     Nothing,
@@ -200,7 +211,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         [word, file] if word == "swap" => acts::swap(std::path::Path::new(file)).map(|()| 0),
         #[cfg(target_os = "linux")]
         [word, file] if word == "undeletable" => acts::undeletable(std::path::Path::new(file)).map(|()| 0),
-        // the process that stands for azci outside. It ends with the one that started it
+        // this process stands for azci in the tests. Its input is a pipe from the program that started it, so it ends when that program
+        // ends
         [word, _] if word == "wait" => {
             println!("ready");
             std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).map(|_| 0).map_err(|e| e.to_string())

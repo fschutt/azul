@@ -1,4 +1,4 @@
-//! The locks round the jobs of this machine, as a person reads them: how each one stands, and the one line that `azci check --machine` begins with.
+//! The locks round the jobs of this machine, in the words that a person reads. Example: "2 of 3 locks: this server offers no virtualization".
 
 use std::path::Path;
 
@@ -9,11 +9,11 @@ use crate::{
     lock_tries, lock_try,
 };
 
-/// The file of a job with the locks round it, in the folder of the job. azci writes it, and no step of the job sees that folder.
+/// This file in the folder of a job says which locks it had. The steps of the job cannot see that folder.
 const FILE: &str = "locks.json";
 const MOST_BYTES: u64 = 4096;
 
-/// The locks round one job, as they stood when it started. Its page shows them.
+/// The locks round one job at the time it started. The page of the job shows them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Locks {
@@ -22,23 +22,23 @@ pub struct Locks {
 }
 
 impl Locks {
-    /// How the locks round a native job stand here.
+    /// The locks that a native job has on this machine now.
     pub fn native(root: &Path) -> Locks {
         Locks { kind: Kind::Native, walls: Kind::Native.walls().into_iter().map(|wall| (wall, one(root, wall))).collect() }
     }
 
-    /// The one line for a person. A lock that the list does not name counts as one that was not tried.
+    /// The locks as one line. A lock that is missing in the list counts as untested.
     pub fn line(&self) -> String {
         line(self.kind, &|wall| self.walls.iter().find(|(one, _)| *one == wall).map_or(Up::Untried, |(_, up)| *up))
     }
 
-    /// Notes them in the folder of the job.
+    /// Writes them into the folder of the job.
     pub fn keep(&self, job: &Path) -> Result<(), String> {
         let (file, text) = (job.join(FILE), serde_json::to_string(self).map_err(|e| e.to_string())?);
         crate::private::write(&file, text).map_err(|e| crate::fsio::io_error(&file, &e))
     }
 
-    /// Those that were noted for a job; `None` for a job without the note, or with one that this azci does not know.
+    /// Reads the locks of a job. `None`: the job has no such file, or one that this azci cannot read.
     pub fn of_job(job: &Path) -> Option<Locks> {
         serde_json::from_str(&crate::fsio::read_text_capped(&job.join(FILE), MOST_BYTES).ok()?).ok()
     }
@@ -46,26 +46,27 @@ impl Locks {
 
 fn one(root: &Path, wall: Wall) -> Up {
     match wall {
-        // it is round WASM jobs only
+        // a native job runs outside of the engine
         Wall::Engine => Up::NotOffered,
         Wall::Box => lock_try::key().map_or(Up::Untried, |now| lock_tries::up(root, wall, &now, &lock_try::wanted(Lane::LinuxBox))),
         Wall::Account => account(&crate::native_setup::credentials_here(), &groups()),
-        // the one who builds the machines keeps their try; its key is not known here
+        // azci does not test the virtual machine itself yet, so the most it can say is "untested"
         Wall::VirtualMachine if Path::new("/dev/kvm").exists() => Up::Untried,
         Wall::VirtualMachine => Up::NotOffered,
     }
 }
 
-/// Groups whose members get to root without a password of somebody else.
+/// Whoever is in one of these groups can become root without the password of another person. Example: `docker` can start a container that writes
+/// to the whole disk.
 static OF_ROOT: [&str; 7] = ["root", "sudo", "wheel", "docker", "lxd", "libvirt", "disk"];
 
-/// The account of azci is a lock when nothing of a person is in it and no way leads from it to root.
+/// The account of azci counts as a lock when it has no keys of a person and no way to become root.
 fn account(keys: &[String], groups: &[String]) -> Up {
     let own = keys.is_empty() && !groups.iter().any(|group| OF_ROOT.contains(&group.as_str()));
     if own { Up::Stands } else { Up::NotOffered }
 }
 
-/// The names of the groups of this process.
+/// The names of the groups that this process is in.
 fn groups() -> Vec<String> {
     let read = |path: &str| crate::fsio::read_text_capped(Path::new(path), 1 << 20).unwrap_or_default();
     let (status, all) = (read("/proc/self/status"), read("/etc/group"));
@@ -78,7 +79,7 @@ fn groups() -> Vec<String> {
     all.lines().filter_map(named).collect()
 }
 
-/// The first line: how many of the locks stand, and why the others do not.
+/// The line with the count, and the reason for each lock that is missing.
 fn line(kind: Kind, up: &dyn Fn(Wall) -> Up) -> String {
     let all = kind.walls().len();
     let missing = missing(kind, up);
@@ -105,7 +106,8 @@ fn words(wall: Wall, up: Up) -> Option<&'static str> {
     }
 }
 
-/// The cases that the last try of the box saw go through, whatever azci or kernel it was made with. While there is one, no native job runs here.
+/// The cases where the last test of the box got through. This box starts no job while the list has an entry, also after an update of azci or of
+/// the kernel, until a new test finds the lock closed.
 pub fn faults(root: &Path) -> Vec<Case> {
     let Ok(Some(trial)) = lock_tries::read(root, Wall::Box) else { return Vec::new() };
     let out = |act: &Act| trial.acts.get(act) == Some(&Tried::GotOut);

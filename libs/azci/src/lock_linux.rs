@@ -1,11 +1,11 @@
-//! Linux: what each lane has against the cases of `lock_cases.rs`.
+//! How each way to run a job on Linux stops the cases of `lock_cases.rs`.
 
 use crate::lock_cases::{Case, Held};
 
-/// The lane has not answered the case yet. It counts as no lock.
+/// The answer of a lane that has not been looked at yet. It counts as "not stopped".
 static NOT_YET: Held = Held::NotHeld { why: "not answered yet" };
 
-/// The native box (`own_box.rs`).
+/// The box for native jobs (`own_box.rs`).
 pub fn in_box(case: Case) -> Held {
     match case {
         Case::ReadsKeys | Case::ChangesRunner => Held::ByBox { what: "only the folders of the job are in the box" },
@@ -68,8 +68,8 @@ pub fn program(case: Case) -> Held {
     }
 }
 
-/// `@linux PROGRAM` (`native_linux.rs`): a program of the list of the node, started as the user of azci. The person at the node put it on the list,
-/// so the owner's jobs run it, and those of others do not.
+/// `@linux PROGRAM` (`native_linux.rs`). The program runs as the user of azci, outside of the box, and can do what that user can do. That is why
+/// only jobs of the owner may start it.
 pub fn listed(case: Case) -> Held {
     match case {
         Case::ReadsKeys
@@ -98,7 +98,7 @@ pub fn listed(case: Case) -> Held {
     }
 }
 
-/// A machine of its own for each job.
+/// A virtual machine for each job.
 pub fn machine(case: Case) -> Held {
     match case {
         Case::ReadsKeys

@@ -159,7 +159,7 @@ pub struct Sealed {
     node: bool,
     limits: Limits,
     began: Instant,
-    /// How long it took to make the box, without the wait for its room.
+    /// How long it took to make the box, after there was room for it.
     made: Duration,
     /// The repositories in the checkout of the person that git does not know, as they were before the job.
     repositories: BTreeMap<PathBuf, crate::own_lane::Settings>,
@@ -790,7 +790,7 @@ impl Sealed {
     ///
     /// # Errors
     ///
-    /// The box cannot be made, or the last try of it on this machine found a way out.
+    /// The box cannot be made, or the last test on this machine found a way out of it.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
         crate::lock_try::when_due(outside.store, &needs.label, outside.stop, say);
@@ -815,7 +815,8 @@ impl Sealed {
         Ok(made)
     }
 
-    /// The same whatever the last try said: for the next try, and for nothing else. The caller has asked [`possible`].
+    /// Makes the box without a look at the last test of its locks. Only the test itself uses this, since a box with a fault has to be tested
+    /// again after it is mended. The caller asks [`possible`] first.
     pub fn start_to_try(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);

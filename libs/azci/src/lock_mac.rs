@@ -1,8 +1,8 @@
-//! The Mac: what each lane has against the cases of `lock_cases.rs`.
+//! How each way to run a job on a Mac stops the cases of `lock_cases.rs`.
 
 use crate::lock_cases::{Case, Held};
 
-/// The lane has not answered the case yet. It counts as no lock.
+/// The answer of a lane that has not been looked at yet. It counts as "not stopped".
 static NOT_YET: Held = Held::NotHeld { why: "not answered yet" };
 
 /// `@macos` (`native.rs`).
@@ -40,7 +40,7 @@ pub fn step(case: Case) -> Held {
     }
 }
 
-/// A machine of its own for each job.
+/// A virtual machine for each job.
 pub fn machine(case: Case) -> Held {
     match case {
         Case::ReadsKeys

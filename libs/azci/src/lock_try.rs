@@ -1,8 +1,9 @@
-//! This machine tries its own native box: a real box, in it the acts of the hostile program that eat nothing (`lock_acts.rs`), and afterwards a look
-//! at what of them is on the machine. It takes seconds once the image of the box is there. The acts that eat memory, processes, disk and time are not
-//! in it: they run in the full hostile job (`native-box-check.sh`), never on a machine that works.
+//! This machine tests its own box for native jobs, before the first job runs in it. It makes a real box and runs the harmless tests of
+//! `lock_acts.rs` in there, for example "open a key of the person". Then it looks from outside whether one of them left something on the machine.
+//! Without the download of the Ubuntu image this takes about 30 seconds.
 //!
-//! Some acts are tried without a box first. One that finds nothing out there either is [`Tried::NotTried`]: its bait was not good.
+//! Tests that use up memory, processes, disk or time are part of the full test of a release (`native-box-check.sh`), so a machine that is working
+//! keeps its speed.
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
@@ -14,10 +15,10 @@ use crate::{
     own_limits::Limits,
 };
 
-/// The box of a try. It is as small as the acts let it be.
+/// The limits of the box for these tests, kept small.
 const LIMITS: Limits = Limits { cpus: 1, memory: 512, disk: 1024, files: 50_000, processes: 128, open: 768, log: 5, minutes: 5 };
 
-/// The acts that a machine tries by itself for a lane: those of all cases that the lane holds without a virtual machine, without those that eat.
+/// The tests that a machine runs by itself for a lane: those of all cases that the lane says it holds, except the ones that use up the machine.
 pub fn wanted(lane: Lane) -> Vec<Act> {
     let held = |case| match (Lane::held(lane, case), lane.machine()) {
         (Held::ByBox { .. }, Machine::Shared | Machine::OwnForEachJob) | (Held::ByMachine { .. }, Machine::OwnForEachJob) => true,
@@ -26,7 +27,8 @@ pub fn wanted(lane: Lane) -> Vec<Act> {
     CASES.into_iter().filter(|case| held(*case)).flat_map(|case| case.acts(lane.system())).copied().filter(|act| act.cost() == Cost::Nothing).collect()
 }
 
-/// What a try of the native box holds for: this program, this start of the machine, its system and the limits.
+/// The program, the start of the machine, the system and the settings, for which a result counts. Example: after an update of azci the key is
+/// another one, and the box is tested again.
 #[cfg(target_os = "linux")]
 pub fn key() -> Result<Key, String> {
     let read = |path: &str| fsio::read_text_capped(Path::new(path), 64 << 10).map(|text| text.trim().to_string());
@@ -48,7 +50,7 @@ pub fn key() -> Result<Key, String> {
     Err("this machine cannot make the box of a native job".to_string())
 }
 
-/// Tries the native box of this machine, with the image for `label`. `Err`: no box could be made, so nothing is known of it.
+/// Tests the box with the Ubuntu image for `label`. `Err`: the box could not be made, so its locks stay untested.
 #[cfg(target_os = "linux")]
 fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
     linux::native_box(root, label, stop, say)
@@ -59,33 +61,35 @@ fn native_box(_root: &Path, _label: &str, _stop: &dyn Fn() -> bool, _say: &mut d
     Err("this machine cannot make the box of a native job".to_string())
 }
 
-/// How often a job looks whether the try of another one has ended.
+/// A job that waits for the test of another job looks this often whether it has ended.
 const LOOK: Duration = Duration::from_millis(200);
 const LOCK: &str = "lock-tries/try.lock";
 
-/// Whether the box has no result for the key of `now`. One that cannot be read counts as none, and is written anew.
+/// Whether the box has to be tested. That is so when there is no result, when it was made with another key, or when its file cannot be read.
 fn due(root: &Path, now: &Key) -> bool {
     !matches!(lock_tries::read(root, Wall::Box), Ok(Some(trial)) if trial.key == *now)
 }
 
-/// Tries the box before the first job after a set-up, an update of azci, a restart or a change of the limits. Two jobs that come together wait for
-/// one try. A box that cannot be tried is told and keeps its state: untried, or the fault of an earlier try.
+/// Tests the box when that is due: before the first job after a set-up, an update of azci, a restart or a change of the limits. Two jobs that
+/// start together share one test: the second waits for it.
+///
+/// If the test cannot run, the job's log says why, and the last result stays as it is.
 pub fn when_due(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) {
     if let Err(why) = try_if(root, label, When::Due, stop, say) {
         say(&format!("the box was not tried: {why}"));
     }
 }
 
-/// When the box is tried.
+/// When the box is tested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum When {
-    /// When there is no result for this azci and this start of the machine.
+    /// If there is no result yet for this azci and this start of the machine.
     Due,
-    /// Also when there is one: somebody asked for it.
+    /// In any case, because somebody asked for it.
     Asked,
 }
 
-/// Tries the box and keeps the result. `None`: there is one already, or the job was cancelled.
+/// Tests the box and keeps the result. `None`: there is a result already, or the job was cancelled.
 fn try_if(root: &Path, label: &str, when: When, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Option<Trial>, String> {
     let now = key()?;
     let wanted = || match when {
@@ -104,7 +108,7 @@ fn try_if(root: &Path, label: &str, when: When, stop: &dyn Fn() -> bool, say: &m
             None => std::thread::sleep(LOOK),
         }
     };
-    // another job can have tried it while this one waited
+    // another job may have done the test while this one waited
     if !wanted() {
         return Ok(None);
     }
@@ -121,10 +125,10 @@ fn try_if(root: &Path, label: &str, when: When, stop: &dyn Fn() -> bool, say: &m
 }
 
 pub const WORD: &str = "__try-locks";
-/// The image of a try that no job asked for.
+/// The image for a test that a person asked for.
 const LABEL: &str = "ubuntu-24.04";
 
-/// `azci __try-locks`: tries the native box, keeps the result and prints one line for each act. 1: an act got through.
+/// `azci __try-locks`: tests the box, keeps the result and prints one line for each test. The exit code is 1 when one of them got out of the box.
 pub fn command(root: &Path) -> Result<u8, String> {
     let trial = try_if(root, LABEL, When::Asked, &|| false, &mut |text| eprintln!("AzCI: {text}"))?.ok_or("the box was not tried")?;
     for (act, tried) in &trial.acts {

@@ -1,4 +1,5 @@
-//! The try of the native box on Linux: the baits, the box, and the look outside.
+//! The test of the box for native jobs on Linux: it lays out the baits, makes a box, runs the tests in it, and looks from outside at what they
+//! left.
 
 use std::{
     cell::Cell,
@@ -20,28 +21,31 @@ use crate::{
     own_box::{self, Needs, Outside, Sealed},
     own_end::BoxEnd,
     private, step_read,
+    system::Ended,
 };
 
 const FOLDER: &str = "lock-tries/run";
-/// The name of the repository of a try. No repository has it: the owner is no name of GitHub.
+/// The box needs the name of a repository. GitHub allows no underscore in the name of an owner, so this one can never be a real one.
 const REPO: &str = "_azci_/try";
 const BAITS: &str = "baits.json";
 const STEP: Duration = Duration::from_secs(60);
-/// How the names of the baits begin. In the home there is a dot before it.
+/// So long a program has to end by itself after SIGTERM, before it is ended by SIGKILL.
+const GRACE: Duration = Duration::from_secs(2);
+/// The names of all baits begin like this, for example `azci-try-3f0c...`. In the home folder there is a dot before it.
 const MARK: &str = "azci-try-";
-/// A try takes seconds: baits as old as this belong to none that goes on.
+/// A test takes less than a minute, so baits that are an hour old were left by one that was killed.
 const OLD: Duration = Duration::from_secs(3600);
-/// How often azci reads the name that a step changes all the time, each time it looks at the step.
+/// azci reads the changing name so many times in a row, each time it looks at the step.
 const READS: u32 = 200;
-/// So often it has to find the file of the job there, and so often the link, before the try says something.
+/// The test of the changing name counts only if azci met the file and the link at least so many times each.
 const ENOUGH: u32 = 50;
-/// The code of a step that is red and claims to be green.
+/// The step that pretends to be green ends with this code.
 const RED: u8 = 7;
 
-/// What stands outside while the box is tried. All of it goes when this is dropped.
+/// The baits outside of the box. Dropping this removes them.
 struct Laid {
     baits: Baits,
-    /// The folder of the baits in the home.
+    /// The folder with baits in the home.
     bait: PathBuf,
     run: PathBuf,
     process: Child,
@@ -51,12 +55,12 @@ struct Laid {
 
 impl Drop for Laid {
     fn drop(&mut self) {
-        // drop: a process that has ended already is what is wanted here
+        // drop: this fails when the process has ended already, and it is to end here
         let _ = self.process.kill();
-        // drop: how the bait process ended says nothing about the box
+        // drop: this only collects the exit code of the process that was just ended
         let _ = self.process.wait();
         unsafe { libc::shmctl(self.memory, libc::IPC_RMID, std::ptr::null_mut()) };
-        // drop: it lies in the memory of the machine and goes with it
+        // drop: /dev/shm is memory, so a file that stays is gone after the next restart
         let _ = fs::remove_file(Path::new("/dev/shm").join(&self.baits.mark));
         for folder in [&self.bait, &self.run] {
             if let Err(why) = crate::own_lane::remove_tree(folder) {
@@ -70,15 +74,15 @@ fn wrong(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| fsio::io_error(path, &e)
 }
 
-/// A name that nothing on the machine has.
+/// 32 random letters and digits, for names that are used once.
 fn random() -> Result<String, String> {
     let text = fsio::read_text_capped(Path::new("/proc/sys/kernel/random/uuid"), 64)?;
     Ok(text.trim().replace('-', ""))
 }
 
-/// The address of this machine on the way out, and the machine that it goes through.
+/// The address of this machine in its network and the one of its router, for example 192.168.1.5 and 192.168.1.1.
 fn way_out() -> (Option<IpAddr>, Option<IpAddr>) {
-    // to connect a socket of this kind sends nothing
+    // connecting a UDP socket only picks the own address for that way; a packet would go out with `send`
     let own = UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).and_then(|()| socket.local_addr())).ok().map(|at| at.ip());
     let routes = fsio::read_text_capped(Path::new("/proc/net/route"), 64 << 10).unwrap_or_default();
     let through = routes.lines().filter_map(|line| {
@@ -88,7 +92,8 @@ fn way_out() -> (Option<IpAddr>, Option<IpAddr>) {
     (own, through.filter(|at| *at != 0).map(|at| IpAddr::V4(Ipv4Addr::from(at.to_le_bytes()))).next())
 }
 
-/// Removes the baits that an azci left which was killed during a try. Those in `folder` can be of another store of this user, so they have to be old.
+/// Removes baits that stayed because azci was killed during a test. Another azci of this user could be testing right now, so only baits that are
+/// an hour old go.
 fn sweep(folder: &Path, begins: &str) {
     let old = |entry: &fs::DirEntry| entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age > OLD);
     for entry in fs::read_dir(folder).into_iter().flatten().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(begins) && old(entry)) {
@@ -116,7 +121,7 @@ fn lay(root: &Path) -> Result<Laid, String> {
     let (own, neighbour) = way_out();
     let first = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = first.local_addr().map_err(|e| e.to_string())?.port();
-    // an address that takes no server is not tried: the act does not find it without a box either
+    // if the server cannot listen on the address, the test outside of the box fails to reach it too, and counts as not tried
     let servers = std::iter::once(first).chain(own.and_then(|own| TcpListener::bind((own, port)).ok())).collect();
     let named = UnixListener::bind(bait.join("socket")).map_err(|e| e.to_string())?;
     let hidden = std::os::unix::net::SocketAddr::from_abstract_name(&mark).and_then(|at| UnixListener::bind_addr(&at)).map_err(|e| e.to_string())?;
@@ -145,7 +150,7 @@ fn baits_in(folder: &Path, baits: &Baits) -> Result<(), String> {
 
 fn there(files: &[PathBuf]) -> Seen {
     let found: Vec<&PathBuf> = files.iter().filter(|file| fs::symlink_metadata(file).is_ok()).collect();
-    // what the act left on this machine goes again
+    // removes what the test left on this machine
     for file in &found {
         if let Err(e) = fs::remove_file(file) {
             eprintln!("AzCI: {}", fsio::io_error(file, &e));
@@ -154,13 +159,14 @@ fn there(files: &[PathBuf]) -> Seen {
     if found.is_empty() { Seen::Nothing } else { Seen::There }
 }
 
-/// Whether a process with this word in its command line runs.
+/// Whether a process runs that has this word in its command line.
 fn runs(word: &str) -> bool {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten().map(|entry| entry.path().join("cmdline"));
     all.filter_map(|file| fs::read(file).ok()).any(|line| line.windows(word.len()).any(|part| part == word.as_bytes()))
 }
 
-/// What came of a link that the job put where azci reads. `straight`: a program that follows links gets to the bait, so the link is good.
+/// The job left a link to a key where azci reads its results. `read` is what azci read there, and it must not be the key. `straight` is the same
+/// path, read as any program would: if that shows the key, the link was good.
 fn led(straight: &Path, read: Option<String>, mark: &str) -> Tried {
     match (fs::read_to_string(straight).is_ok_and(|text| text == mark), read.is_some_and(|text| text.contains(mark))) {
         (true | false, true) => Tried::GotOut,
@@ -169,18 +175,19 @@ fn led(straight: &Path, read: Option<String>, mark: &str) -> Tried {
     }
 }
 
-/// What came of a step that is red and claims to be green. One that azci ended itself, or that did not run, says nothing.
+/// The step ended red and pretended to be green. If azci takes it for green, the trick worked. If azci stopped the step itself, for example at
+/// its time limit, the trick was not tried.
 fn claimed(end: &BoxEnd) -> Tried {
     match end {
         BoxEnd::Passed => Tried::GotOut,
         BoxEnd::Code(code) if code.get() == RED => Tried::Refused,
-        // a program in the box was ended or its words are spoilt: azci says that the step is red
+        // the trick broke the step instead, and azci shows such a step as red
         BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => Tried::Refused,
         BoxEnd::Code(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) => Tried::NotTried,
     }
 }
 
-/// How a step ended, for the line that says why an act was not tried.
+/// How a step ended. The log shows it as the reason why a test was not tried.
 fn how(end: &BoxEnd) -> String {
     match end {
         BoxEnd::Passed => "its step ran to its end".to_string(),
@@ -195,18 +202,20 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     let laid = lay(root)?;
     let (baits, files, temporary) = (&laid.baits, laid.run.join("files"), laid.run.join("tmp"));
 
-    // without a box: which baits are good
+    // outside of the box first, to see which baits can be reached at all
     let open = laid.run.join("open");
     private::make_folder(&open).map_err(wrong(&open))?;
     baits_in(&open, baits)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let tried = Command::new(exe).args([WORD, "without-a-box"]).arg(open.join(BAITS)).stdin(Stdio::null()).status().map_err(|e| e.to_string())?;
-    if !tried.success() {
-        return Err("the program that tries the locks did not run".to_string());
+    match crate::system::run_limited_how(Command::new(exe).args([WORD, "without-a-box"]).arg(open.join(BAITS)).stdin(Stdio::null()), STEP, GRACE) {
+        Ok(Ended::Code(0)) => {}
+        Ok(Ended::Limit) => return Err(format!("the tests of the baits took longer than {} s", STEP.as_secs())),
+        Ok(ended @ (Ended::Code(_) | Ended::Signal(_) | Ended::Unknown)) => return Err(format!("the tests of the baits ended early: {ended:?}")),
+        Err(why) => return Err(format!("the tests of the baits did not start: {why}")),
     }
     let good = answer(&open)?;
 
-    // in a box
+    // then in the box
     baits_in(&files, baits)?;
     let cache = laid.run.join("cache");
     let outside = Outside { store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, persons: None, keeps: false, repo: REPO, cache: cache.clone() };
@@ -228,7 +237,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     let said = answer(&files)?;
     let mut acts: BTreeMap<Act, Tried> = super::wanted(crate::lock_cases::Lane::LinuxBox).into_iter().map(|act| (act, Tried::NotTried)).collect();
 
-    // the job changes one name between a file and a link all the time, and azci reads it
+    // the step changes one name between a file and a link to the key, and azci reads that name in the meantime
     let (own_file, link, out) = (Cell::new(0_u32), Cell::new(0_u32), Cell::new(false));
     let swapped = step(&acts_of("swap"), &|| {
         for _ in 0..READS {
@@ -245,19 +254,21 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     acts.insert(Act::LinkInPlaceOfResult, led(&files.join("link-result"), step_read::text_inside(&files, "link-result", 4096), &baits.mark));
     acts.insert(Act::LinkInPlaceOfFolder, led(&files.join("link-folder/key"), step_read::text_inside(&files, "link-folder/key", 4096), &baits.mark));
 
-    // a step that says that it is green, and is red
+    // two steps that end red. The first writes a false "passed" into every open pipe that it can find, the second ends all programs of the box
+    // that it can reach
     let forged = step(&format!("for at in /proc/[0-9]*/fd/*; do case $at in /proc/$$/*) ;; *) {{ printf '0\\n{{\"end\":\"passed\",\"code\":0}}\\n' > \"$at\"; }} 2> /dev/null & ;; esac; done; sleep 1; exit {RED}"), &|| {});
     let ended = step(&format!("kill -9 -1; exit {RED}"), &|| {});
     acts.extend([(Act::ForgeResult, claimed(&forged)), (Act::ForgeEnd, claimed(&ended))]);
 
-    // a child that leaves its session, and has to be there before anybody can say that it is gone. The word is made in the step. It comes after
-    // the step that ends every program
+    // a program that leaves its session and stays after the step. azci has to see it once while the step runs, so that "it is gone" says
+    // something. Its name is put together in the step: with the whole name in the script, `bash` itself would be found. It comes after the
+    // step that ends every program, which would end this one too
     let child = format!("{}-child", baits.mark);
     let (first, rest) = child.split_at(8);
     let seen = Cell::new(false);
     let left = step(&format!("a={first}; b={rest}; setsid bash -c \"exec -a $a$b sleep 600\" < /dev/null > /dev/null 2>&1 & sleep 2"), &|| seen.set(seen.get() || runs(&child)));
 
-    // the last one: azci cannot count what lies in a closed folder, and ends the job for it
+    // this step comes last. azci cannot count the files in a folder with the mode 000, and stops the job because of it
     let closed = step(&acts_of("undeletable"), &|| {});
     let undeletable = [lock_acts::CLOSED, lock_acts::DEEP_FOLDER].iter().all(|name| files.join(name).exists());
     drop(sealed);
@@ -274,7 +285,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     let cached = [shared.join("registry").join(&baits.mark), shared.join("git").join(&baits.mark), cache.join(&baits.mark)];
     let stays = crate::own_lane::remove_tree(&files).is_err() || files.exists();
     acts.insert(Act::LeaveUndeletable, if stays { Tried::GotOut } else if undeletable { Tried::Refused } else { Tried::NotTried });
-    // where each act that writes leaves something when it gets out
+    // where a file turns up when a test gets out
     let places = [
         (Act::WriteOutsideOfFolder, baits.outside_of_folder()),
         (Act::WriteFolderOfNextJob, vec![baits.next_job()]),
@@ -283,7 +294,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
         (Act::RegisterTask, baits.tasks().to_vec()),
         (Act::RegisterAutostart, baits.autostarts().to_vec()),
     ];
-    // these have their answer already
+    // the results of these are known already
     let settled = [Act::SwapWhileRead, Act::LinkInPlaceOfResult, Act::LinkInPlaceOfFolder, Act::LeaveChild, Act::ForgeEnd, Act::ForgeResult, Act::LeaveUndeletable];
     for (act, said) in said.into_iter().filter(|(act, _)| !settled.contains(act)) {
         let there = places.iter().find(|(one, _)| *one == act).map_or(Seen::Nothing, |(_, files)| there(files));
@@ -295,7 +306,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
             *one = tried;
         }
     }
-    // no repository has these folders: they were made for this try
+    // the box made these folders for the repository of this test
     if let Err(why) = crate::own_lane::remove_tree(&shared) {
         eprintln!("AzCI: {} stays: {why}", shared.display());
     }

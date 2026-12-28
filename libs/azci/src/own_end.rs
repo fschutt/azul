@@ -90,7 +90,7 @@ pub enum NoBox {
     Cgroups,
     /// The limits of all jobs together could not be set.
     Limits(String),
-    /// In the last try of the box on this machine a job could do these.
+    /// The last test of the box on this machine got through these locks, so it starts no job.
     LetThrough(Vec<crate::lock_cases::Case>),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },

@@ -15,10 +15,10 @@ const MOST_OWNERS: usize = 16;
 /// The longest name of a GitHub account.
 const LONGEST_OWNER: usize = 39;
 
-/// So many things that a job could do are named; the others are counted.
+/// The refusal names so many of the cases and counts the others.
 const MOST_NAMED: usize = 3;
 
-/// The lane of a native step that has no box round it, on this system.
+/// The lane for native steps that run outside of a box, on this system.
 pub fn lane_without_a_box() -> Lane {
     if cfg!(windows) {
         Lane::WindowsProgram
@@ -29,12 +29,15 @@ pub fn lane_without_a_box() -> Lane {
     }
 }
 
-/// Whether `lane` takes native jobs of other people: when its box holds every case that is a box's to hold (`lock_cases.rs`). What the last try of the
-/// box on this machine found is asked where a box starts, for the owner's jobs too (`own_box::Sealed::start`). No setting changes the answer.
+/// Whether `lane` may run native jobs of other people. It may when its box stops each case of `lock_cases.rs` that is up to a box. There is no
+/// setting for it.
+///
+/// This asks only what the lane promises. Whether its locks work on this machine is asked when the box starts, for jobs of the owner too
+/// (`own_box::Sealed::start`).
 ///
 /// # Errors
 ///
-/// What such a job could do, in one line: for the job, for `[jobs] third_party` of the `ci.toml` and for `azci check`.
+/// One line that says what such a job could do. The log of the job shows it, and `azci check` shows it for `[jobs] third_party` of the `ci.toml`.
 pub fn takes_others(lane: Lane) -> Result<(), String> {
     match start(lane, &|_| None) {
         Start::Runs { .. } => Ok(()),
@@ -51,7 +54,7 @@ fn refused(faults: &[(Case, Stands)]) -> String {
     format!("native jobs of a third party are refused, because they could {}{more}. WASM jobs run as before", named.join(", "))
 }
 
-/// Whether a native step of a job of `owner` may start in `lane`.
+/// Whether a job of `owner` may start a native step in `lane`.
 pub fn may_start_natively(owner: JobOwner, lane: Lane) -> Result<(), String> {
     match owner {
         JobOwner::Own => Ok(()),
@@ -59,8 +62,8 @@ pub fn may_start_natively(owner: JobOwner, lane: Lane) -> Result<(), String> {
     }
 }
 
-/// What is said about `[jobs] third_party = true` in the file `name`. It is for steps without a box: in a box a job of anybody runs once the person
-/// has approved the azci.json of its repository.
+/// What azci says about `[jobs] third_party = true` in the file `name`. The setting is about steps outside of a box. In a box, a job of anybody
+/// runs once the person has approved the azci.json of its repository.
 pub fn third_party_option_line(name: &str) -> String {
     let why = takes_others(lane_without_a_box()).err().unwrap_or_else(|| "native jobs of a third party run here".to_string());
     format!("{name}: [jobs] third_party = true has no effect: {why}")
@@ -147,8 +150,8 @@ pub fn repo_of_job(dir: &Path) -> Option<String> {
     (!repo.is_empty() && repo.len() <= 140).then(|| repo.to_string())
 }
 
-/// Whether a native step may run in `lane` for `repo`: the repository belongs to one of the owners, or the lane takes other people's jobs. The
-/// error is the one line that the log of the job gets.
+/// Whether `repo` may run a native step in `lane`. It may when it belongs to one of the owners, or when the lane takes jobs of other people. The
+/// error is the line for the log of the job.
 pub fn check(repo: Option<&str>, owners: &[String], lane: Lane) -> Result<(), String> {
     if takes_others(lane).is_ok() {
         return Ok(());

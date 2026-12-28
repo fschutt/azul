@@ -31,7 +31,7 @@ fn a_foreign_or_unknown_repository_gets_the_one_line() {
 fn a_native_job_of_a_third_party_starts_only_in_a_lane_whose_box_holds_every_case() {
     for lane in LANES {
         assert_eq!(may_start_natively(JobOwner::Own, lane), Ok(()));
-        // a new lane is shut until each case has its answer
+        // a lane takes jobs of other people only when it has an answer for each case
         let open = CASES.into_iter().find(|case| matches!(lane.held(*case), Held::NotHeld { .. }));
         match (may_start_natively(JobOwner::ThirdParty, lane), open) {
             (Ok(()), None) => {}

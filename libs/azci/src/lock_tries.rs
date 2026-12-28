@@ -1,9 +1,8 @@
-//! What came of the last try of each lock on this machine: one file for each lock in the folder `lock-tries` of azci, so that two tries that end
-//! together do not write over each other.
+//! Keeps the result of the last test of each lock on this machine, in the folder `lock-tries` of azci. Each lock has a file of its own, for
+//! example `box.json`, so two tests that end at the same time both keep their result.
 //!
-//! A result counts for the azci that tried, the start of the machine, the version of the system and the settings of the lock ([`Key`]). With another
-//! key the lock is untried, and so it is when the file is missing or cannot be read. An act that got through stays a fault under every key, until a
-//! new try is written.
+//! A good result counts for one version of azci, one start of the machine, one version of the system and one set of limits ([`Key`]). After an
+//! update, for example, the lock counts as untested. A bad result counts on, whatever changes, until a new test replaces it.
 
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
 
@@ -15,19 +14,19 @@ const FOLDER: &str = "lock-tries";
 const VERSION: u32 = 1;
 const MOST_BYTES: u64 = 64 << 10;
 
-/// What a result holds for. Compared as a whole.
+/// What a good result counts for. If one of the fields changes, the lock is untested again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Key {
-    /// The sha256 of the program.
+    /// The sha256 of the program azci.
     pub azci: String,
-    /// This start of the machine.
+    /// The number that Linux gives to each start of the machine.
     pub boot: String,
-    /// The kernel and the version of the system.
+    /// The name of the system and the version of its kernel.
     pub system: String,
-    /// The sha256 of the settings of the lock.
+    /// The sha256 of the limits and settings of the lock.
     pub settings: String,
-    /// What a virtual machine is made of, each by its sha256; absent for the other locks.
+    /// For the lock "virtual machine" only: the sha256 of its parts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<MachineParts>,
 }
@@ -39,7 +38,7 @@ pub struct MachineParts {
     pub guest_kernel: String,
 }
 
-/// One try of a lock.
+/// The result of one test of a lock.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trial {
@@ -54,7 +53,7 @@ impl Trial {
         Trial { version: VERSION, key, tried_ms, acts }
     }
 
-    /// How the lock stands by this try, for a machine whose key is `now`. `wanted`: the acts that have to be refused.
+    /// The state of the lock by this result. `now` is the key of the machine today, and `wanted` are the tests that have to be refused.
     pub fn up(&self, now: &Key, wanted: &[Act]) -> Up {
         if self.acts.values().any(|tried| *tried == Tried::GotOut) {
             return Up::Fault;
@@ -74,7 +73,7 @@ fn file(root: &Path, wall: Wall) -> PathBuf {
     root.join(FOLDER).join(name)
 }
 
-/// Keeps a result in the folder `root` of azci.
+/// Writes a result. `root` is the folder of azci.
 pub fn write(root: &Path, wall: Wall, result: &Trial) -> Result<(), String> {
     let file = file(root, wall);
     fs::create_dir_all(root.join(FOLDER)).map_err(|e| crate::fsio::io_error(&file, &e))?;
@@ -82,7 +81,7 @@ pub fn write(root: &Path, wall: Wall, result: &Trial) -> Result<(), String> {
     crate::private::write(&file, text).map_err(|e| crate::fsio::io_error(&file, &e))
 }
 
-/// The last result of a lock. `Err` says why it cannot be read; the lock is untried then as well.
+/// Reads the last result of a lock. `Ok(None)`: it was never tested here. `Err`: the file is damaged, and the text says how.
 pub fn read(root: &Path, wall: Wall) -> Result<Option<Trial>, String> {
     let file = file(root, wall);
     if !file.exists() {
@@ -95,7 +94,7 @@ pub fn read(root: &Path, wall: Wall) -> Result<Option<Trial>, String> {
     Ok(Some(result))
 }
 
-/// How a lock stands on this machine by its last try.
+/// The state of a lock on this machine. Without a result that can be read it is untested.
 pub fn up(root: &Path, wall: Wall, now: &Key, wanted: &[Act]) -> Up {
     match read(root, wall) {
         Ok(Some(result)) => result.up(now, wanted),

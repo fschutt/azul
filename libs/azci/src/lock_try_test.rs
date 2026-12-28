@@ -19,7 +19,7 @@ fn the_box_is_tried_again_after_an_update_a_restart_and_a_change_of_its_limits()
     std::fs::create_dir_all(&*root).unwrap();
     let now = Key { azci: "azci".into(), boot: "boot".into(), system: "Ubuntu, kernel 7".into(), settings: "limits".into(), machine: None };
     assert!(due(&root, &now), "a new machine");
-    // what came of it is not asked here: one that got out stays a fault, and is not tried again by itself
+    // the result itself does not matter here: a bad one is kept too, and the test does not run again by itself
     lock_tries::write(&root, Wall::Box, &Trial::new(now.clone(), 1, [(Act::ReadKeyFile, Tried::GotOut)].into())).unwrap();
     assert!(!due(&root, &now));
     let other = || "other".to_string();

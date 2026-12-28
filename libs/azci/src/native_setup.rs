@@ -134,7 +134,7 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
     lines.join("\n")
 }
 
-/// The credentials in the home and the variables of this user, by their places.
+/// Where this user has credentials: files in the home folder, for example `~/.aws/credentials`, and names of variables.
 pub fn credentials_here() -> Vec<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     credentials(home.as_deref(), &variable_names(std::env::vars_os()))

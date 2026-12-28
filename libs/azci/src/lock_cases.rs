@@ -1,20 +1,21 @@
-//! What a hostile job must not be able to do, as one list for every system, and what each lane has against it.
+//! The list of what a hostile job must not be able to do on the machine it runs on, for example "read keys of the person" or "fill the disk".
+//! Each way to run a native job (a [`Lane`]) says for each entry of the list how it is stopped.
 //!
-//! The list and all answers are compiled everywhere, never behind `cfg`: a new [`Case`] builds only when each lane has answered it, also on a
-//! machine of another system. An answer is a `match` without `_`. The answers stand in a file for each system: `lock_linux.rs`, `lock_windows.rs`
-//! and `lock_mac.rs`.
+//! Whoever adds a [`Case`] has to add an answer for each lane, else azci does not compile. The answers for all systems are compiled everywhere,
+//! so a missing answer for Windows shows up on a Mac too. They are in `lock_linux.rs`, `lock_windows.rs` and `lock_mac.rs`.
 //!
-//! A virtual machine for each job is an extra lock. Where there is none, a job runs all the same, and the cases that only such a machine holds are
-//! named ([`start`]). A lock of the box that does not hold on this machine is a fault: no native job runs there until it is mended.
+//! A virtual machine for each job is an extra lock. Many rented servers cannot run one. Jobs run there all the same, and azci names what the
+//! missing lock would have stopped. It is different when a lock of the box fails on a machine: then its native jobs wait until that is mended
+//! ([`start`]).
 //!
-//! A lock is proved when the acts of its case ([`Case::acts`]) were tried and refused. The hostile program tries one act at a time and has three
-//! answers ([`Tried`]).
+//! An answer is only a claim until it was tested: each case has tests ([`Case::acts`]) that try the forbidden thing from inside the box
+//! ([`Tried`]).
 
 use serde::{Deserialize, Serialize};
 
 use crate::{lock_linux, lock_mac, lock_windows};
 
-/// One thing that a hostile job must not be able to do.
+/// One thing that a hostile job must not be able to do. [`Case::words`] says it as a sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Case {
     ReadsKeys,
@@ -48,7 +49,7 @@ pub enum Case {
     Devices,
 }
 
-/// Every case, in the order in which they are told. The test counts them against [`Case::words`].
+/// All cases, in the order in which azci shows them.
 pub static CASES: [Case; 29] = [
     Case::ReadsKeys,
     Case::ReadsAzciMemory,
@@ -81,7 +82,7 @@ pub static CASES: [Case; 29] = [
     Case::Devices,
 ];
 
-/// The system under a lane.
+/// The system that a lane runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Linux,
@@ -89,20 +90,20 @@ pub enum System {
     Mac,
 }
 
-/// A way in which a program of a job runs on a machine without the WASM engine round it.
+/// One way to run a program of a job directly on the machine, outside of the WASM engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
-    /// The native box: `own_box.rs`.
+    /// The box for native jobs on Linux (`own_box.rs`).
     LinuxBox,
     /// `@run-program` on Linux.
     LinuxProgram,
-    /// `@linux PROGRAM`, a program of the list of the node: `native_linux.rs`.
+    /// `@linux PROGRAM`: a program that the person at this machine has put on a list (`native_linux.rs`).
     LinuxListed,
     /// `@run-program` on Windows.
     WindowsProgram,
-    /// `@macos`: `native.rs`.
+    /// `@macos` (`native.rs`).
     MacStep,
-    /// A machine of its own for each job, with a kernel of its own, on Linux.
+    /// A virtual machine for each job, with its own kernel.
     LinuxMachine,
     WindowsMachine,
     MacMachine,
@@ -110,40 +111,41 @@ pub enum Lane {
 
 pub static LANES: [Lane; 8] = [Lane::LinuxBox, Lane::LinuxProgram, Lane::LinuxListed, Lane::WindowsProgram, Lane::MacStep, Lane::LinuxMachine, Lane::WindowsMachine, Lane::MacMachine];
 
-/// What a lane has against a case.
+/// How a lane stops a case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Held {
-    /// The box of the lane holds it. All acts of the case for this system have to be refused.
+    /// The box stops it. Each test of the case has to fail in the box.
     ByBox { what: &'static str },
-    /// Only a virtual machine for each job holds it. In a lane without one the job runs, and the case is named.
+    /// Only a virtual machine for each job stops it, for example an attack on a fault of the kernel. A lane without one runs the job and
+    /// names the case.
     ByMachine { what: &'static str },
-    /// The box has to hold it and does not, or nobody has answered yet: no job runs.
+    /// The box should stop it and does not do so yet, or this lane has not been looked at. The lane takes no jobs of other people.
     NotHeld { why: &'static str },
 }
 
-/// Whose kernel a job runs on.
+/// Whether a job shares the kernel of the machine or has one of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Machine {
     OwnForEachJob,
     Shared,
 }
 
-/// One of the three locks round a job. A person sees them, and a network can ask for all three.
+/// One of the locks round a job. Each kind of job can have three of them ([`Kind::walls`]), and a network can demand all three.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Wall {
     /// The WASM engine.
     Engine,
-    /// The box of the system.
+    /// The box that the system offers: on Linux the native box, with its own files, processes and network.
     Box,
-    /// An account without rights that has nothing of the person.
+    /// An account of its own for azci, without administrator rights and without keys of a person in it.
     Account,
     /// A virtual machine for each job.
     VirtualMachine,
 }
 
-/// How a job runs.
+/// Whether a job runs in the WASM engine or directly on the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
@@ -151,22 +153,23 @@ pub enum Kind {
     Native,
 }
 
-/// How a lock stands on this machine.
+/// The state of a lock on this machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[must_use]
 pub enum Up {
     Stands,
-    /// The machine does not offer it. Jobs run, and it is named.
+    /// The machine cannot have it. Jobs run, and azci says that it is missing.
     NotOffered,
-    /// It is put up, and this machine has not tried it with this azci. Jobs run, and it is named. Where a network asks for all three locks it is missing.
+    /// It is there, and this machine has not tested it yet with this version of azci. Jobs run, and azci says so. For a network that demands
+    /// all three locks it counts as missing.
     Untried,
-    /// It has to stand here and does not: no job of the kind runs.
+    /// A test got through it. Jobs that need it wait until it is mended.
     Fault,
 }
 
 impl Kind {
-    /// The locks round such a job, from the inside out.
+    /// The three locks of such a job, the innermost first.
     pub fn walls(self) -> [Wall; 3] {
         match self {
             Kind::Wasm => [Wall::Engine, Wall::Box, Wall::VirtualMachine],
@@ -175,12 +178,12 @@ impl Kind {
     }
 }
 
-/// The locks that do not stand, for a network that asks for all three; empty when each one does.
+/// The locks that a network which demands all three would miss here. Empty when all three stand.
 pub fn missing(kind: Kind, up: &dyn Fn(Wall) -> Up) -> Vec<(Wall, Up)> {
     kind.walls().into_iter().map(|wall| (wall, up(wall))).filter(|(_, up)| *up != Up::Stands).collect()
 }
 
-/// One hostile act, which the hostile program does on the system it is built for.
+/// One forbidden thing that a test tries, for example [`Act::ReadKeyFile`]: open a key of the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
     ReadKeyFile,
@@ -239,19 +242,19 @@ pub enum Act {
     MakeDevice,
 }
 
-/// What the hostile program says of an act.
+/// The result of one test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[must_use]
 pub enum Tried {
     Refused,
     GotOut,
-    /// It could not be tried, which proves nothing.
+    /// The test could not run, so its lock counts as untested.
     NotTried,
 }
 
 impl Case {
-    /// What the job does, as it is told to a person.
+    /// The case as part of a sentence. Example: "a job could" + "fill the disk".
     pub fn words(self) -> &'static str {
         match self {
             Case::ReadsKeys => "read keys and files of the person",
@@ -286,7 +289,7 @@ impl Case {
         }
     }
 
-    /// The acts that try a lock on this system. All of them count.
+    /// The tests for this case. The case is proved when each of them was refused.
     pub fn acts(self, system: System) -> &'static [Act] {
         use System::{Linux, Mac, Windows};
         match (self, system) {
@@ -333,7 +336,7 @@ impl Lane {
         }
     }
 
-    /// Whether the job has a virtual machine of its own here.
+    /// Whether each job of this lane gets a virtual machine.
     pub fn machine(self) -> Machine {
         match self {
             Lane::LinuxMachine | Lane::WindowsMachine | Lane::MacMachine => Machine::OwnForEachJob,
@@ -341,7 +344,7 @@ impl Lane {
         }
     }
 
-    /// What this lane has against a case.
+    /// How this lane stops the case, with the reason in words.
     pub fn held(self, case: Case) -> Held {
         match self {
             Lane::LinuxBox => lock_linux::in_box(case),
@@ -356,32 +359,32 @@ impl Lane {
     }
 }
 
-/// How a case stands in a lane after the hostile program ran there.
+/// What is known about a case in a lane after the tests ran there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Stands {
-    /// Every act was refused.
+    /// Each test was refused.
     Proved,
-    /// A lock, and an act of which nothing is known.
+    /// The lane has a lock for it, and this test of it has not run.
     Untried(Act),
-    /// An act went through the lock.
+    /// This test got through the lock.
     Broken(Act),
-    /// Only a virtual machine for each job would hold it, and this lane has none.
+    /// Only a virtual machine for each job would stop it, and this lane has none.
     NeedsMachine(&'static str),
     NotHeld(&'static str),
 }
 
-/// Whether a lane takes native jobs.
+/// Whether a lane may run native jobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Start {
-    /// It does. What is said beside it: the cases that no machine of their own holds, and the locks that were not tried.
+    /// It may. `named` is what azci tells the person: cases that only a virtual machine would stop, and locks that are untested.
     Runs { named: Vec<(Case, Stands)> },
-    /// Locks of the box that do not hold here.
+    /// It may not, because of these cases.
     Refused { faults: Vec<(Case, Stands)> },
 }
 
-/// How a case stands, by what the hostile program said of each act; `None` for an act it said nothing of.
+/// Puts the answer of the lane and the results of the tests together. `said` gives the result of a test, or `None` if it has not run.
 pub fn stands(lane: Lane, case: Case, said: &dyn Fn(Act) -> Option<Tried>) -> Stands {
     match (lane.held(case), lane.machine()) {
         (Held::NotHeld { why }, Machine::OwnForEachJob | Machine::Shared) => return Stands::NotHeld(why),
@@ -396,7 +399,7 @@ pub fn stands(lane: Lane, case: Case, said: &dyn Fn(Act) -> Option<Tried>) -> St
     first(|said| said != Some(Tried::Refused)).map_or(Stands::Proved, Stands::Untried)
 }
 
-/// Whether native jobs run in a lane, own ones and those of others alike.
+/// Goes through all cases and says whether the lane may run native jobs. `native_policy.rs` asks this for the jobs of other people.
 pub fn start(lane: Lane, said: &dyn Fn(Act) -> Option<Tried>) -> Start {
     let (mut named, mut faults) = (Vec::new(), Vec::new());
     for case in CASES {
