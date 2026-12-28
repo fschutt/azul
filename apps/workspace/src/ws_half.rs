@@ -293,6 +293,7 @@ const fn label(press: &Press) -> &'static str {
         Press::PutProgram(_, Program::Azproxy) => "azworkspace-half-do-web",
         Press::PutProgram(_, Program::Azci) => "azworkspace-half-do-runner",
         Press::AddRecords(_) => "azworkspace-fix-add-lines",
+        Press::MoveMail(_) => "azworkspace-mailmove-go",
         Press::MakeMailbox(_) => "azworkspace-mailbox-make",
         Press::SetAddress(_) => "azworkspace-half-do-address",
         Press::PickServer(_) => "azworkspace-half-do-server",
@@ -310,7 +311,7 @@ fn act_of(press: &Press) -> Act {
         Press::PutProgram(id, program) => Act::Programs(crate::ws_programs::ProgramsAct::Install { server: id.clone(), program: *program }),
         Press::MakeMailbox(id) => Act::MakeMailbox(id.clone()),
         // done on the page of the thing
-        Press::AddRecords(_) | Press::SetAddress(_) | Press::PickServer(_) | Press::Publish(_) | Press::SetLink(_) => Act::Half(HalfAct::Show(press.thing())),
+        Press::AddRecords(_) | Press::MoveMail(_) | Press::SetAddress(_) | Press::PickServer(_) | Press::Publish(_) | Press::SetLink(_) => Act::Half(HalfAct::Show(press.thing())),
     }
 }
 
@@ -464,7 +465,7 @@ const fn icon(what: &What) -> &'static str {
         What::Do(press) | What::Again(press) => match press {
             Press::GiveKey(_) => "vpn_key",
             Press::ConfirmServer(_) | Press::PickServer(_) => "dns",
-            Press::SetUpMail(_) | Press::MakeMailbox(_) => "mail",
+            Press::SetUpMail(_) | Press::MakeMailbox(_) | Press::MoveMail(_) => "mail",
             Press::PutProgram(_, Program::Azci) => "play_circle",
             Press::AddRecords(_) | Press::SetAddress(_) => "language",
             Press::PutProgram(_, Program::Azproxy) | Press::Publish(_) => "public",

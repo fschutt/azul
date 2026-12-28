@@ -35,6 +35,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             ("azworkspace-ask-server-title", Words::new("azworkspace-ask-server").arg("name", name), "azworkspace-ask-server-go")
         }
         Act::RemoveDomain(name) => ("azworkspace-ask-domain-title", Words::new("azworkspace-ask-domain").arg("name", name), "azworkspace-ask-domain-go"),
+        Act::MailMove(name) => ("azworkspace-mailmove-ask-title", crate::ws_mail_move::question(ws, name), "azworkspace-mailmove-go"),
         Act::Pages(PagesAct::Mode { page: id, .. }) => ("azworkspace-ask-mode-title", Words::new("azworkspace-ask-mode").arg("page", page(id)), "azworkspace-ask-mode-go"),
         Act::Pages(PagesAct::ClearLink(id)) => ("azworkspace-ask-link-title", Words::new("azworkspace-ask-link").arg("page", page(id)), "azworkspace-ask-link-go"),
         Act::PageConnect(ConnectAct::StopRenewal { page: id }) => {

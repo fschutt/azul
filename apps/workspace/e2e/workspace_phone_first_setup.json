@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_first_setup",
-    "description": "The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.",
+    "description": "The first setup on the phone's layout (Pixel 8, 412 x 915, flora): ten pages in plain words, one idea each, the same pages in one column, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.",
     "only_on": [
       "linux",
       "windows",
@@ -98,12 +98,16 @@
         "equals": 1
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-stop"
+      },
+      {
         "op": "assert_not_exists",
         "selector": "#workspace-ob-rail"
       },
       {
         "op": "print",
-        "text": "SHOT Step 1 of 13, Welcome"
+        "text": "SHOT Step 1 of 10, Which web address"
       },
       {
         "op": "take_screenshot"
@@ -171,7 +175,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 2 of 13, What do you want to do"
+        "text": "SHOT Step 2 of 10, Your server"
       },
       {
         "op": "take_screenshot"
@@ -239,7 +243,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 3 of 13, Where should your mail be kept safe"
+        "text": "SHOT Step 3 of 10, The key"
       },
       {
         "op": "take_screenshot"
@@ -307,7 +311,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 4 of 13, Which web address"
+        "text": "SHOT Step 4 of 10, Is this your server"
       },
       {
         "op": "take_screenshot"
@@ -375,7 +379,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 5 of 13, Your server"
+        "text": "SHOT Step 5 of 10, Checking your server"
       },
       {
         "op": "take_screenshot"
@@ -443,7 +447,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 6 of 13, The key"
+        "text": "SHOT Step 6 of 10, Setting up the mail program"
       },
       {
         "op": "take_screenshot"
@@ -511,7 +515,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 7 of 13, Is this your server"
+        "text": "SHOT Step 7 of 10, Add the lines to your web address"
       },
       {
         "op": "take_screenshot"
@@ -567,6 +571,22 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-ob-first"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-first-preview"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The password is shown only once."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-ob-back"
       },
       {
@@ -579,7 +599,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 8 of 13, Checking your server"
+        "text": "SHOT Step 8 of 10, Your first address"
       },
       {
         "op": "take_screenshot"
@@ -635,6 +655,26 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-mail-move"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-mail-move-holder"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-mail-move-go"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The password is shown only once."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-ob-back"
       },
       {
@@ -647,7 +687,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 9 of 13, Setting up the mail program"
+        "text": "SHOT Step 9 of 10, Move mail here"
       },
       {
         "op": "take_screenshot"
@@ -703,226 +743,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-ob-back"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-stop"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-ob-rail"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Step 10 of 13, Add the lines to your web address"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "onboarding-11"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-onboarding"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-title"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-nav"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-next"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.onboarding_open",
-        "equals": true
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.page",
-        "equals": 11
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-back"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-stop"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-ob-rail"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Step 11 of 13, Waiting for the internet"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "onboarding-12"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-onboarding"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-title"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-nav"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-next"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.onboarding_open",
-        "equals": true
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.page",
-        "equals": 12
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-first"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-first-preview"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The password is shown only once."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-back"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-stop"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-ob-rail"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Step 12 of 13, Your first address"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "onboarding-13"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-onboarding"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-title"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-nav"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-ob-next"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.onboarding_open",
-        "equals": true
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.page",
-        "equals": 13
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-ob-signin-user"
       },
       {
@@ -955,7 +775,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Step 13 of 13, You are set up"
+        "text": "SHOT Step 10 of 10, You are set up"
       },
       {
         "op": "take_screenshot"
