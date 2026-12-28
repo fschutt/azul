@@ -423,6 +423,15 @@ fn end_wait(site: &Store, plan: &mut Plan) -> Result<Option<u64>, Failure> {
     let Some(name) = site.waits()? else { return Ok(None) };
     let number = name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok());
     let (Some(number), None, true) = (number, &plan.rollout, site.versions().contains(&name)) else { return Ok(None) };
+    let live = site.current()?.and_then(|dir| crate::site::Live::read(&dir).ok()).map_or(0, |live| live.version);
+    if live.max(site.floor()?) >= number {
+        // Something newer was live since.
+        site.note_waits(None)?;
+        return Ok(None);
+    }
+    if !is_approved(site, &name, number)? {
+        return Ok(None);
+    }
     match crate::app_database::holds_version(site, &site.versions_dir().join(&name)) {
         Ok(Holds::Nothing) => {}
         // The status of the site says what it waits for, or why it does not load.
@@ -433,6 +442,15 @@ fn end_wait(site: &Store, plan: &mut Plan) -> Result<Option<u64>, Failure> {
     plan.mode = Mode::Auto;
     site.note_waits(None)?;
     Ok(Some(number))
+}
+
+/// Whether an admin still wants the version `name`: he may have asked for approvals after it came, or approved another build.
+fn is_approved(site: &Store, name: &str, number: u64) -> Result<bool, Failure> {
+    let Some(host) = site.site_name() else { return Ok(true) };
+    let Some(approval) = crate::approval::load(&Store::new(site.proxy_root()), &host)? else { return Ok(true) };
+    let root = name.split_once('-').and_then(|(_, root)| azlin_sdt::text::unhex::<32>(root));
+    let of_its_publisher = crate::status::load_publisher(site)? == Some(approval.build.publisher);
+    Ok(of_its_publisher && (root == Some(approval.build.root) || (approval.build.later && approval.version.is_some_and(|approved| approved < number))))
 }
 
 /// Lets the version go live that waited for the database that the site has now ([`end_wait`]).
@@ -462,6 +480,8 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             // A rollout that ended says what everybody gets, also when that is nothing. Without one, what waited goes live now.
             if rollout.is_none() {
                 let _ = end_wait(&site, plan)?;
+            } else {
+                site.note_waits(None)?;
             }
             let named = rollout.and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
             let dir = named.and_then(|root| site.version_dir(&root));

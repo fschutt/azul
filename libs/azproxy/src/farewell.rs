@@ -163,7 +163,7 @@ static HOLDS: &str = r#"holds() { is_there "$1" && ! { mountpoint -q "$1" 2>/dev
 static KEEP: &str = r#"keep() {
   if [ -n "$RHOME" ] && $SUDO test -d "$RHOME"; then $SUDO "$BIN" keep --root "$ROOT" --runner-home "$RHOME" "$@" </dev/null; else $SUDO "$BIN" keep --root "$ROOT" "$@" </dev/null; fi
 }
-data() { $SUDO test -d "$ROOT" || { [ -n "$RHOME" ] && $SUDO test -d "$RHOME"; }; }
+data() { holds "$ROOT" || { [ -n "$RHOME" ] && holds "$RHOME"; }; }
 if data && ! "$BIN" version >/dev/null 2>&1; then echo 'AZ-ERROR=no-program' >&2; exit 44; fi
 if data && ! keep >/dev/null 2>&1; then keep >/dev/null; echo 'AZ-ERROR=keep' >&2; exit 43; fi
 "#;
@@ -283,8 +283,7 @@ impl Found {
 
     /// Whether `now` has nothing that this list does not name. The sizes are not compared: a website that runs writes files.
     fn covers(&self, now: &Found) -> bool {
-        let sites = |found: &Found| found.sites.sites.iter().map(SiteHas::names).collect::<Vec<_>>();
-        self.login == now.login && self.goes == now.goes && self.shared == now.shared && sites(self) == sites(now)
+        self.login == now.login && self.goes == now.goes && self.shared == now.shared && self.sites.sites.iter().map(SiteHas::names).eq(now.sites.sites.iter().map(SiteHas::names))
     }
 
     fn before_text(&self) -> String {
@@ -450,7 +449,7 @@ pub fn look(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Found, Fa
     if output.code != 0 {
         return Err(failed(&output, step, &record));
     }
-    let gap = || Failure::new(exit::FAILED, "list-damaged", format!("{step}: {} did not say all that it has. Nothing was changed", record.login));
+    let gap = || Failure::new(exit::FAILED, "list-damaged", format!("{step}: {} did not say all that it has. Nothing was changed. If its azproxy is an earlier one, bring it up to date first: azproxy update {name}", record.login));
     if output.truncated || pick(&output, "LOOKED").is_none() {
         return Err(gap());
     }
