@@ -145,9 +145,9 @@ pub(crate) fn runner_as(user: &str) -> String {
     format!("if [ \"$(id -u)\" = 0 ]; then RAS='runuser -u {user} --'; else RAS='sudo -n -u {user}'; fi\n")
 }
 
-/// The shell function `package FILE FOLDER SHA256`: puts a package into the folder of the app runner, under its SHA-256. The user of the
-/// runner writes it (`rights` is the variable with what takes his rights): the folder is his, and a link that lies there leads to nothing he
-/// could not reach.
+/// The shell function `package FILE FOLDER SHA256`: puts a package into the folder of the app runner, under its SHA-256. The file is
+/// written with the rights of the user of the runner, who owns the folder. `rights` is the shell variable with the command that switches to
+/// that user, for example `$RAS`.
 pub(crate) fn package_function(rights: &str) -> String {
     format!(
         r#"package() {{

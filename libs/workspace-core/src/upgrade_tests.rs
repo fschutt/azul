@@ -232,7 +232,7 @@ fn what_the_server_printed_is_read_and_what_it_could_not_say_is_not_known() {
     assert_eq!((none.restart, none.cert_end), (Read::NotKnown(Why::NoAnswer), Read::NotKnown(Why::Unreadable)));
 }
 
-/// The script in a real shell, with an `apt` of the test.
+/// Runs the script in a real shell with a stand-in for `apt`.
 #[test]
 #[cfg(unix)]
 fn an_apt_that_fails_never_says_that_the_system_is_up_to_date() {

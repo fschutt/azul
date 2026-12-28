@@ -57,7 +57,7 @@ azlin-contract = { path = "../../libs/contract" }
 azlin-metrics = { path = "../../libs/metrics" }
 # Does the name of a host only look like a well-known one (`azci config generate`): no dependencies, no network.
 azlin-lookalike = { path = "../../libs/lookalike" }
-# An answer that can say "not known": a file that cannot be read is not an empty one.
+# Read<T>: known, not there, or not known. For example, a file without read permission is "not known".
 azlin-known = { path = "../../libs/known" }
 # The records of the tool store.
 serde_json = "1"

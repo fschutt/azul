@@ -101,7 +101,7 @@
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 
-/// What was read, with "not known" as an answer of its own.
+/// `Read<T>`: known, not there, or not known.
 pub use azlin_known as known;
 
 pub mod access;

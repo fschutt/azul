@@ -68,7 +68,7 @@ fn a_look_changes_nothing_on_the_server() {
             assert!(!text.contains(word), "{word}: {text}");
         }
     }
-    // what lies in the folder of the proxy is opened as its user: root only asks whether something is there
+    // files in the folder of the proxy are opened as its user; root only checks whether they exist
     let text = look_script(&Instance::default()).unwrap() + &adopt_script(&Instance::default()) + &list_script(&Instance::default(), "main");
     for step in text.split("$SUDO ").skip(1).map(|step| step.lines().next().unwrap_or_default()) {
         assert!(step.starts_with("test ") || !step.split('|').next().unwrap_or_default().contains("$ROOT"), "{step}");

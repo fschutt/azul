@@ -4,11 +4,11 @@ use azul_storage::testing::TempDir;
 
 use super::AS_USER;
 
-/// Runs `text` after the functions, as this very user (`ALL=0`) and with nobody to ask for more rights.
+/// Runs `text` after the functions as the current user (`ALL=0`), without sudo.
 fn sh(home: &TempDir, text: &str) -> String {
     let bin = home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    // a Mac has none
+    // macOS has no `timeout`
     std::fs::write(bin.join("timeout"), "#!/bin/sh\nif [ \"$1\" = -k ]; then shift 2; fi\nshift\nexec \"$@\"\n").unwrap();
     std::fs::set_permissions(bin.join("timeout"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let script = format!("set -eu\nSUDO=''\nALL=0\n{AS_USER}ME=$(id -un); N=$(id -u)\n{text}");

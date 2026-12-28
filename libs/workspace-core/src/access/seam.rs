@@ -55,7 +55,7 @@ pub struct Taken {
     pub missed: Vec<String>,
     /// Why access may still be open although nothing of `left` is there: the step stays open with it.
     pub open: Option<Words>,
-    /// The accounts of a server where a key was there again after it was taken out. Then nothing counts as gone.
+    /// The accounts on a server where a removed key was back in the file when it was read again. The step then stays open.
     pub back: Vec<Account>,
     /// How to tell the locked mailboxes from ones that came back from an old copy: address and mark.
     pub marks: Vec<(String, String)>,

@@ -130,7 +130,7 @@ fn a_log_that_cannot_be_read_is_not_a_count_of_zero() {
     let dir = TempDir::new("reputation-log-none");
     assert_eq!(counted(24, dir.path()), Some(Delivery::default()), "the folder can be read, and there is no log in it");
     assert_eq!(counted(24, &dir.path().join("not-there")), None, "no folder: the server writes its log elsewhere, or nowhere");
-    // a file that is a log by its name, and that `cat` fails on (root may read every file, so no rights are taken away here)
+    // make `cat` fail through its arguments, because a file without read permission would still be readable for root
     std::fs::write(dir.path().join("stalwart.log.2026-12-10"), lines_at(600)).unwrap();
     let whole = delivery_script_in(24, &dir.path().display().to_string(), "AS=''");
     assert_eq!(answer_of(&whole), Some(Delivery { delivered: 3, plain: 1, deferred: 4, bounced: 3 }));

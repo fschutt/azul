@@ -660,11 +660,11 @@ pub fn known_host_name(host: &str, port: u16) -> String {
     }
 }
 
-/// The longest `known_hosts` file that is read.
+/// The size limit for a `known_hosts` file.
 const KNOWN_HOSTS_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The text of the `known_hosts` file: empty when there is no file yet. One that cannot be read is an error, never empty: with an empty one
-/// every server would be a new one, and the next key would be written over all the others.
+/// Reads the `known_hosts` file. A missing file gives an empty text. If reading fails, the caller has to stop: treating it as empty would
+/// make every known server look new and would overwrite the stored keys.
 fn known_hosts_text(known_hosts: &Path) -> Outcome<String> {
     crate::known::text_of(known_hosts, KNOWN_HOSTS_BYTES)
         .or_empty(String::new())
@@ -704,8 +704,8 @@ pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Outcome<Vec<Ve
 ///
 /// # Errors
 ///
-/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read: it stays
-/// as it is then.
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read. The file is left
+/// unchanged in both cases.
 pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
     let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", known_hosts.display());
     let mut text = known_hosts_text(known_hosts)?;
@@ -727,8 +727,8 @@ pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
 ///
 /// # Errors
 ///
-/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read: it stays
-/// as it is then.
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written, `azworkspace-ssh-known-hosts-unread` when it cannot be read. The file is left
+/// unchanged in both cases.
 pub fn unpin(known_hosts: &Path, host: &str, port: u16) -> Outcome<()> {
     let name = known_host_name(host, port);
     let text = known_hosts_text(known_hosts)?;

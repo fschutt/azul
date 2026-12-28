@@ -98,7 +98,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "if ! id -nG azproxy | tr ' ' '\\n' | grep -qx azrun; then",
         "$SUDO usermod -aG azrun azproxy",
         &format!("for H in {} {}; do", tools[0], tools[1]),
-        // the folder of the packages belongs to the user of the runner: root writes nothing there
+        // the package folder belongs to the user of the runner, so every write there has to run as that user
         "package \"$STAGE/tool-$N\" \"$RHOME/tools\" \"$H\"",
         "cat \"$1\" | $AS sh -c 'umask 027; cat > \"$1.part\"",
         "AZ-ERROR=checksum",

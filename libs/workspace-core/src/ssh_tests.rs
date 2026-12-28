@@ -190,7 +190,7 @@ fn known_servers_that_cannot_be_read_are_not_forgotten() {
     let dir = TempDir::new("ssh-unread");
     let known = dir.path().join("known_hosts");
     let key = host_key("mail.example.org");
-    // no text: as it is after a disk fault
+    // bytes that are not UTF-8, as after a disk error
     let damaged = [b"mail.example.org ssh-ed25519 ".as_slice(), &[0xff, 0xfe, b'\n']].concat();
     fs::write(&known, &damaged).unwrap();
     let shows = Shows(Mutex::new(Some(key.clone())));

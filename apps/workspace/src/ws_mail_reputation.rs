@@ -234,7 +234,7 @@ pub(crate) fn findings_of(ws: &Ws, domain: &str) -> Vec<Check> {
         age_days: None,
     };
     let mut out = reputation::findings(&inputs);
-    // the server was asked, and these two parts of its answer are missing: said, and not left out as if all were well
+    // the server answered, but its mail log or its DMARC reports could not be read: show a warning for each
     if let Some(look) = look.filter(|l| l.server.is_none()) {
         if look.delivery.is_none() {
             out.push(Check::new("rep-delivery", Level::Warn, Words::new("azworkspace-rep-delivery-not-known")));

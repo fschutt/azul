@@ -5,26 +5,27 @@
 //! the two it was. A line this module cannot read is listed too, never dropped: a hidden key would be
 //! the one that stays.
 //!
-//! Every key file is read and changed with the rights of its user, never as root ([`crate::as_user`]): it lies in a folder that
-//! the user owns. A file that cannot be read is said to be so, and nothing counts as taken away then.
+//! Every key file is read and changed with the rights of the user it belongs to, see [`crate::as_user`]. A file that cannot be read is
+//! reported by name, and the removal then ends with an error and is tried again.
 //!
-//! What ends with a key is said beforehand ([`Ends`]). The sessions that were opened with it, always. Everything that runs as the account, its
-//! services too, only for an account that was one person's alone, or when somebody chose it: other accounts hold the services of the company.
-//! Root and the login of the workspace are left out of that, because this very connection runs there.
+//! The caller says what is ended together with a key ([`Ends`]). The ssh sessions of the key are always ended. All programs and services of
+//! the account are ended only when the caller asks for it. Example: when Clara leaves, everything of the account `clara` ends, while the
+//! website that runs as `deploy` keeps running. Root and the login of AzWorkspace are exempt, because this connection uses them.
 //!
 //! Taking a key away writes a new file beside the old one with the same mode and swaps
 //! it in, so a cut connection never leaves half a file. The key this computer signs in with is
 //! never taken away: with it the server would be out of reach. Then the open ssh sessions of the key
-//! are ended: the server's log says which key opened which session. A session the log names with a password or another key goes on. One
-//! whose key it does not say goes on too, and is named: the step stays open for as long as there is one, or until a person says that they looked.
+//! are ended: the server's log says which key opened which session. Sessions that signed in with a password or another
+//! key keep running. A session without an entry in the log keeps running too, and is reported by name (`deploy@pts/0 (4711)`): the step stays
+//! open until that session has ended or a person marks the step as done.
 //!
-//! A program that goes on could write the key back. So the changed files are read again, at once and a few seconds later. A key that is there
-//! again is no success: a person decides whether everything of that account ends ([`Hand::WroteBack`]).
+//! A program of the account could restore the key. So each changed file is read again right after the change and once more about five
+//! seconds later. If the key is back, the step stays open and offers to end all programs of the account ([`Hand::WroteBack`]).
 //!
 //! [`Hand::WroteBack`]: crate::access::model::Hand::WroteBack
 //!
-//! When the settings of sshd cannot be read (a login without root cannot), the usual files are looked at, and the step stays open
-//! until a person says that they looked: sshd may read other files.
+//! Reading the settings of sshd (`sshd -T`) needs root. If that fails, the default paths such as `~/.ssh/authorized_keys` are used, and the
+//! step stays open until a person has checked the server, because sshd may be set to other paths.
 //!
 //! What this cannot do: evict somebody who was root here and prepared for it. Programs of root, a
 //! timer that writes a key back, another ssh server, other users of the server stay. The look names what
@@ -49,13 +50,13 @@ use crate::{
     words::Words,
 };
 
-/// The functions both scripts share, after [`AS_USER`]. `keyfiles` prints `user<TAB>uid<TAB>file` for each file sshd would read,
-/// also for one that is not there.
+/// The functions both scripts share, after [`AS_USER`]. `keyfiles` prints one line `user<TAB>uid<TAB>file` for each
+/// path where sshd looks for keys, whether or not the file exists. Example: `deploy<TAB>1001<TAB>/home/deploy/.ssh/authorized_keys`.
 const KEY_FILES: &str = r#"set -f
 ALL=1
 if ! $SUDO true >/dev/null 2>&1; then SUDO=''; ALL=0; fi
 if ! can_switch; then echo 'AZ-KEY=no-switch'; exit 6; fi
-# without the settings nobody knows which files sshd reads: the usual ones are looked at, and the answer says that it is not sure
+# if sshd -T fails, use the default paths and print AZ-SETTINGS=not-known
 SETTINGS=not-known
 PATTERNS=''
 if CONF=$($SUDO sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' 2>/dev/null </dev/null); then
@@ -116,9 +117,10 @@ echo 'AZ-END=1'
     )
 }
 
-/// What runs for an account when none of its people is there, after [`KEY_FILES`].
+/// Shell functions that find and stop the services and background programs of an account. They need [`KEY_FILES`].
 const ACCOUNTS: &str = r#"
-# services USER UID: the units that run as this user, without the one that systemd starts for a login. Fails when nobody can say
+# services USER UID: prints the systemd services with User= set to this user, for example site.service. Leaves out user@UID.service,
+# which systemd starts for each login. Fails when systemctl fails
 services() {
   UNITS=$($SUDO systemctl show --all '*.service' -p Id -p User </dev/null 2>/dev/null) || return 1
   printf '%s\n\n' "$UNITS" | awk -v u="$1" -v n="$2" '
@@ -126,7 +128,8 @@ services() {
     /^User=/ { user = substr($0, 6) }
     /^$/ { if ((user == u || user == n) && id !~ /^user@/) print id; id = ""; user = "" }'
 }
-# apart USER UID: whether something runs for this user that no ssh session holds, or can start by itself. Also when nobody can say
+# apart USER UID: true when the account has a service, lingering, a crontab, an entry in /etc/cron.d, or a running program that was started
+# outside of an ssh session. Also true when one of these questions fails
 apart() {
   RUNS=$(services "$1" "$2") || return 0
   if [ -n "$RUNS" ]; then return 0; fi
@@ -145,7 +148,7 @@ apart() {
       exit 1
     }'
 }
-# end_everything USER UID: stops the services of the user, then ends what still runs
+# end_everything USER UID: stops the services of the user, then ends all remaining programs. The services stay stopped
 end_everything() {
   UNITS=$(services "$1" "$2") || UNITS=''
   $SUDO systemctl stop $UNITS "user@$2.service" </dev/null >/dev/null 2>&1 || true
@@ -153,19 +156,20 @@ end_everything() {
 }
 "#;
 
-/// Which key opened which ssh session. `list_sessions` prints `end|named|unknown PID USER KEY`, one line for each session (not one for each of
-/// its processes): `end` for the keys whose fingerprints are in `$TMP/prints`. Never the session this script runs in.
+/// Shell functions that match ssh sessions to keys with the log of sshd. `list_sessions` prints one line `KIND PID USER KEY` per session:
+/// `end` for a key in `$TMP/prints`, `named` for another key or a password, `unknown` when the log has no entry. Example:
+/// `end 4711 deploy@pts/0 SHA256:...`. The session of this script is left out.
 const SESSIONS: &str = r#"
 mine() { P=$$; while [ "${P:-0}" -gt 1 ]; do echo "$P"; P=$(ps -o ppid= -p "$P" | tr -d ' '); done; }
 logs() {
   { $SUDO journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session 2>/dev/null || true
     for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
 }
-# TRUST: the log is good when it names the session of this script
+# TRUST: 1 when the log contains the session of this script, which shows that the log is complete enough to use
 TRUST=0
 read_log() {
   mine > "$TMP/mine"
-  # the key of each session, or how else it signed in: a password names no key, and is known all the same
+  # one line per login: "4711 SHA256:..." for a key, "4711 by-password" for a password
   logs | sed -n -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey .* \(SHA256:[A-Za-z0-9+\/]*\).*/\1 \2/p' -e 't' -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted \([a-z-]*\)[ \/].*/\1 by-\2/p' > "$TMP/opened"
   while read -r P; do if grep -q "^$P " "$TMP/opened"; then TRUST=1; fi; done < "$TMP/mine"
 }
@@ -179,7 +183,7 @@ list_sessions() {
     END {
       for (i = 1; i <= n; i++) {
         p = pids[i]
-        # the second process of a session comes with its first
+        # sshd runs two processes per session: only the parent is listed
         if ((p in mine) || (up[p] in who)) continue
         name = who[p]; k = (p in key) ? key[p] : ""
         for (j = 1; j <= n; j++) if (up[pids[j]] == p) { name = who[pids[j]]; if (k == "" && (pids[j] in key)) k = key[pids[j]] }
@@ -194,10 +198,11 @@ list_sessions() {
 }
 "#;
 
-/// Ends the sessions of the keys in `$TMP/prints`, then says what is left of them, and names those whose key nobody can tell.
+/// Ends the sessions of the keys in `$TMP/prints`. Prints how many of them are still open (`AZ-SESSIONS=0`), and one line for each session
+/// without an entry in the log (`AZ-UNKNOWN=deploy@pts/0 (4711)`).
 const END_SESSIONS: &str = r#"
 read_log
-# a list without this very script in it is no list: the numbers are left out then, and nothing counts as ended
+# check that ps works: its list has to contain this script. Otherwise AZ-SESSIONS is not printed, and the caller keeps the step open
 if programs_of 0 >/dev/null; then
   LEFT=0
   for ROUND in TERM TERM KILL last; do
@@ -216,12 +221,12 @@ if programs_of 0 >/dev/null; then
 fi
 "#;
 
-/// The script that takes the lines with these keys out of every file, then ends their sessions. It changes nothing at all when the
-/// login it runs as does not have `keep` in a file of its own.
+/// The script that removes the lines with these keys from every key file and then ends their sessions. It first checks that `keep`, the key
+/// of this computer, is in a key file of the login it runs as, and stops with `AZ-KEY=keep-missing` if it is not.
 ///
-/// Of the accounts in `everything` all services and programs are ended first. One whose programs cannot be ended keeps the file as it is, and is
-/// named (`AZ-PROGRAMS=user`): the next try finds the key there and ends them then. Every file that was changed is read again at once and a few
-/// seconds after the sessions ended: a key that is there again is named (`AZ-BACK=user`).
+/// For the accounts in `everything`, all services and programs are ended before the file is changed. If some of them keep running, the script
+/// prints `AZ-PROGRAMS=user` and leaves that file as it is, so that the next try starts from the same state. Each changed file is read again
+/// right after the change and about five seconds after the sessions ended. If a removed key is back, the script prints `AZ-BACK=user`.
 fn take_script(blobs: &[String], prints: &[String], everything: &[String], keep: &str) -> String {
     format!(
         r#"{PRELUDE}{AS_USER}{KEY_FILES}{ACCOUNTS}{SESSIONS}cat > "$TMP/keys" <<'AZKEYS'
@@ -235,14 +240,14 @@ cat > "$TMP/all" <<'AZALL'
 AZALL
 KEEP='{keep}'
 holds() {{ awk -v k="$KEEP" '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' "$1"; }}
-# without USER UID FILE: reads the file into old, and makes new of it. Fails when there is nothing to change
+# without USER UID FILE: copies the file to $TMP/old and writes it without the removed keys to $TMP/new. True when the two differ
 without() {{
   user_reads "$1" "$2" "$3" "$TMP/old"
   if [ "$ANSWER" != known ]; then return 1; fi
   awk 'FILENAME == ARGV[1] {{ gone[$1] = 1; next }} {{ for (i = 1; i <= NF; i++) if ($i in gone) next; print }}' "$TMP/keys" "$TMP/old" > "$TMP/new"
   ! cmp -s "$TMP/old" "$TMP/new"
 }}
-# a line that holds the key of this computer and one that goes: nobody can say whose it is
+# true when one line holds both the key of this computer and a removed key, so that removing the line would lock us out
 both() {{ holds "$TMP/old" && ! holds "$TMP/new"; }}
 keyfiles > "$TMP/files"
 ME=$(id -u)
@@ -253,20 +258,20 @@ while IFS="$T" read -r U N F; do
     if both; then echo 'AZ-KEY=keep-missing'; exit 3; fi
     printf '%s\t%s\t%s\n' "$U" "$N" "$F" >> "$TMP/change"
   fi
-  # only in a file of this very login: the public key in the file of somebody else lets nobody in here
+  # our key counts only in the file of our own login: in the file of another account it would not let us sign in here
   if [ "$N" = "$ME" ] && holds "$TMP/old"; then FOUND=1; fi
 done < "$TMP/files"
 if [ "$FOUND" = 0 ]; then echo 'AZ-KEY=keep-missing'; exit 3; fi
 : > "$TMP/stuck"
 people > "$TMP/people"
 while IFS="$T" read -r U N H; do
-  # root and our own login: this very connection runs there
+  # skip root and our own login, because this connection uses them
   if [ "$N" = 0 ] || [ "$N" = "$ME" ] || ! grep -qxF -e "$U" "$TMP/all"; then continue; fi
   if ! end_everything "$U" "$N"; then echo "AZ-PROGRAMS=$U"; echo "$U" >> "$TMP/stuck"; fi
 done < "$TMP/people"
 : > "$TMP/written"
 : > "$TMP/back"
-# back: which of the changed files have a key again that was taken out
+# back: reads the changed files again and writes the users whose file holds a removed key again to $TMP/back
 back() {{
   while IFS="$T" read -r U N F; do
     if without "$U" "$N" "$F" && ! grep -qxF -e "$U" "$TMP/back"; then echo "$U" >> "$TMP/back"; fi
@@ -274,7 +279,7 @@ back() {{
 }}
 while IFS="$T" read -r U N F; do
   if grep -qxF -e "$U" "$TMP/stuck"; then continue; fi
-  # once more: until now the user could still change it
+  # read the file again, because the user may have changed it in the meantime
   if ! without "$U" "$N" "$F"; then continue; fi
   if both; then echo 'AZ-KEY=keep-missing'; exit 3; fi
   if user_writes "$U" "$N" "$F" "$TMP/new"; then printf '%s\t%s\t%s\n' "$U" "$N" "$F" >> "$TMP/written"; else echo "AZ-NOT-WRITTEN=$U: $F"; fi
@@ -329,16 +334,16 @@ struct Listed {
     /// Only the login of the workspace could be read.
     partial: bool,
     ways: Vec<String>,
-    /// The key files that are there or may be, and could not be read: `user: file`.
+    /// The key files that could not be read, for example `deploy: /home/deploy/.ssh/authorized_keys`.
     unread: Vec<String>,
-    /// Each account with a file, and its use as far as the server alone can say.
+    /// Each account with a key file, and its use judged by its programs. [`Self::accounts`] adds the number of keys.
     uses: Vec<(String, AccountUse)>,
     sessions: Sessions,
     cut: bool,
 }
 
 impl Listed {
-    /// The accounts that somebody has a key for. An account that more than one key opens is shared, also when nothing runs there.
+    /// The accounts with at least one key. An account with two or more keys, or with an unreadable key file, counts as shared.
     fn accounts(&self) -> Vec<Account> {
         let mut out: Vec<Account> = Vec::new();
         for (name, usage) in &self.uses {
@@ -373,7 +378,7 @@ fn no_answer(detail: &str) -> Off {
     Off::unreachable(Words::new("azworkspace-access-shell-answer").arg("detail", detail))
 }
 
-/// A server without a program that takes the rights of a user is left as it is.
+/// Refuses a server that has neither `setpriv` nor `runuser`, because the key files could then only be changed as root.
 fn can_switch(output: &crate::ssh::Output) -> Result<(), Off> {
     if output.stdout.lines().any(|l| l == "AZ-KEY=no-switch") {
         return Err(Off::refused(Words::new("azworkspace-access-shell-switch")));
@@ -463,7 +468,7 @@ impl ShellAccess<'_> {
                 None => entries.push(Entry { item: Ref::new(RefKind::SshKey, line.print.as_str(), line.label.as_str()), person: None, made_at: None }),
             }
         }
-        // a file that could not be read may hold any key: the list proves nothing then
+        // a file that could not be read may hold more keys: the list is marked as incomplete
         let cut = read.cut || !read.unread.is_empty();
         let accounts = read.accounts();
         let outside = read.unread.into_iter().chain(read.ways).collect();
@@ -497,7 +502,7 @@ impl ShellAccess<'_> {
             Ends::EverythingOf(account) => Some(account),
             Ends::SessionsOfKey => None,
         }).collect();
-        // the name goes into a script and is compared there with those of the server: one that cannot be a name is refused
+        // the name is written into the script, so only the characters of account names are accepted
         if everything.iter().any(|name| name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'$' | b'@' | b'+'))) {
             return Err(Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&everything.join(", ")))));
         }
@@ -522,7 +527,7 @@ impl ShellAccess<'_> {
             return Err(Off::unreachable(Words::new("azworkspace-access-shell-programs").arg("names", outside_name(&running.join(", ")))));
         }
         let after = self.read()?;
-        // the sessions first: they end by themselves, and the next try comes to the settings
+        // a step shows one reason at a time: open sessions first, the unread settings after they have ended
         if let (None, Passwords::NotKnown) = (&taken.open, after.passwords) {
             taken.open = Some(Words::new("azworkspace-access-shell-settings"));
         }
@@ -532,7 +537,7 @@ impl ShellAccess<'_> {
         let back = named("AZ-BACK=");
         if !back.is_empty() {
             let known: Vec<Account> = before.accounts();
-            // one that the look did not have is named, and nothing of it is offered to be ended
+            // an account that appeared after the first look is reported by name, without the offer to end its programs
             let nameless = |name: &str| Account { name: name.to_string(), usage: AccountUse::Ours, keys: Vec::new() };
             taken.back = back.iter().map(|name| known.iter().find(|a| a.name == *name).cloned().unwrap_or_else(|| nameless(name))).collect();
         }

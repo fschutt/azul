@@ -143,15 +143,15 @@ const P_DEFERRED: &str = "\\(queue\\.rescheduled\\)";
 const P_PLAIN: &str = "\\(delivery\\.start-tls-(unavailable|disabled)\\)";
 
 /// The script that counts the outcomes of the last `hours` hours in the log of the mail service. It
-/// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>`, or `AZ-DELIVERY=not-known` when the log could not be read
-/// to its end, and holds no secret.
+/// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>`, for example `AZ-DELIVERY=120 3 7 2`, or `AZ-DELIVERY=not-known`
+/// when reading the log failed.
 #[must_use]
 pub fn delivery_script(hours: u32) -> String {
     delivery_script_in(hours, LOG_DIR, "if [ \"$(id -u)\" = 0 ]; then AS='runuser -u stalwart --'; else AS='sudo -n -u stalwart'; fi")
 }
 
-/// The same script for another log directory and another way to become the user of the mail service, who owns
-/// the directory (the tests read one of their own as themselves). `dir` is a path of this crate, never of a user.
+/// [`delivery_script`] with another log directory and another command to switch to the user of the mail service. The tests use it with a
+/// directory of their own. `dir` is inserted into the script unescaped, so it has to be a fixed path.
 #[must_use]
 pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_user: &str) -> String {
     let hours = hours.clamp(1, 24 * 14);
@@ -171,7 +171,7 @@ pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_user: &str) -> St
     )
 }
 
-/// Reads the answer of [`delivery_script`]. `None` when the log could not be read, or the line is missing or malformed.
+/// Reads the answer of [`delivery_script`]. `None` when the script could not read the log, or when the line is missing or malformed.
 #[must_use]
 pub fn parse_delivery(stdout: &str, limits: &Limits) -> Option<Delivery> {
     let line = values(stdout, "AZ-DELIVERY", limits.name_chars).into_iter().next()?;

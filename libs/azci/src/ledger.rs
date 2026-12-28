@@ -10,7 +10,7 @@ use crate::job::{Job, Store};
 /// The length of the hour that a ledger counts, in milliseconds.
 pub const HOUR_MS: u64 = 3_600_000;
 const BUSY_MS: u64 = 5_000;
-/// The longest file of an hour that is read.
+/// The size limit for the file that counts the API calls of one hour.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -29,12 +29,12 @@ pub struct Full {
     pub failure: Option<String>,
 }
 
-/// The refusal while the ledger cannot be read.
+/// The error for a new API call while the ledger cannot be read.
 fn unread(now: u64, why: String) -> Full {
     Full { until_ms: now + BUSY_MS, used: 0, failure: Some(why) }
 }
 
-/// A count for people: one that cannot be read is said to be so.
+/// A count as text for people, for example `42`, or the reason why it could not be read.
 pub fn shown(count: &Result<u32, String>) -> String {
     match count {
         Ok(count) => count.to_string(),
@@ -73,7 +73,7 @@ impl Ledger {
         self.dir.join(hour.to_string())
     }
 
-    /// The looks of the last hour. A file that cannot be read is a failure: as an empty one it would give the whole hour away again.
+    /// The API calls of the last hour. Fails when the file cannot be read, so that the hourly limit stays in force.
     fn recent(&self, now: u64) -> Result<Vec<u64>, String> {
         let hour = now / HOUR_MS;
         let mut hours = vec![hour];

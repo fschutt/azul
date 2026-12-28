@@ -116,7 +116,8 @@ pub struct Plan {
     pub foreign: Vec<(Place, Entry)>,
     /// The places that gave no answer: their steps are tried again until they do.
     pub off: Vec<(Place, Words)>,
-    /// The accounts of servers where somebody else goes on: only the sessions of the key end there, unless [`Choice::everything`] names them.
+    /// Shared accounts, such as `deploy`, that a removed key could sign in to. The sessions of the key are ended there. Accounts that are also in
+    /// [`Choice::everything`] have all their programs ended.
     pub shared: Vec<(Place, Ref)>,
 }
 
@@ -125,7 +126,7 @@ pub struct Plan {
 pub struct Choice {
     /// Things of [`Plan::foreign`] that stay.
     pub spare: Vec<Ref>,
-    /// Accounts of [`Plan::shared`] whose programs all end.
+    /// Accounts of [`Plan::shared`] for which "Ends all programs" was chosen.
     pub everything: Vec<(Place, Ref)>,
 }
 
@@ -280,8 +281,8 @@ impl Builder<'_> {
         self.plan.steps.extend(works);
     }
 
-    /// The accounts of a server that the keys of the person open. One that was only theirs goes as a whole, and in one that others use the
-    /// sessions of the key end: its services go on.
+    /// Decides what happens to each account the person's keys can sign in to. An account used only by this person has all its programs ended.
+    /// A shared account goes into [`Plan::shared`], and its services keep running unless ending everything was chosen.
     fn accounts(&mut self, place: &Place, seen: &Seen, choice: &Choice, items: &mut Vec<Ref>) {
         for account in &seen.accounts {
             let theirs = account.keys.iter().any(|key| items.iter().any(|i| i.kind == RefKind::SshKey && i.id == *key));

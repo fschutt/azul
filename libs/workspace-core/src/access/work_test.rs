@@ -759,7 +759,7 @@ fn a_key_that_is_written_back_waits_for_a_person_who_may_end_the_whole_account()
     let mut world = World::new();
     world.remove("clara").unwrap();
     let started = world.ws.next_access(TODAY, world.now);
-    // whatever starts first, until it is the turn of a server
+    // run the earlier steps until the step of the server starts
     let mut round = started;
     let start = loop {
         if let Some(found) = round.iter().find(|s| matches!(&s.what, StartWhat::Take(take) if take.place == shell(1))) {

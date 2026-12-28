@@ -177,7 +177,7 @@ fn write_counter(file: &Path, text: &str) -> Result<(), String> {
     fs::File::open(file).and_then(|opened| opened.sync_all()).map_err(|e| crate::fsio::io_error(file, &e))
 }
 
-/// The longest list of runs that is read.
+/// The size limit for the file with the list of running jobs.
 const MOST_RUNNING_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The runs this node started and has not seen end: `<run id> <second it began>`.
@@ -191,7 +191,7 @@ impl Running {
         Running { file: dir_of(store, &node.name).join("running"), most: node.parallel }
     }
 
-    /// A list that cannot be read is a failure: as an empty one it would let any number of runs start.
+    /// Fails when the list cannot be read, so that the limit on parallel runs stays in force.
     fn entries(&self, now: u64) -> Result<Vec<(u64, u64)>, String> {
         let text = text_of(&self.file, MOST_RUNNING_BYTES).or_empty(String::new()).map_err(|why| format!("{}: {why}", self.file.display()))?;
         Ok(text

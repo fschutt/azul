@@ -1,8 +1,15 @@
-//! The form of the questions a script asks on another machine.
+//! Questions that a shell script answers on another machine, each with its exit code.
 //!
-//! A script starts with [`ASK`] and asks with `ask NAME PROGRAM...`. Each question prints the lines of its value and then, always, the exit code
-//! of its program. So a program that failed is told from one that had nothing to say, and a question that was never reached has no end.
-//! A program that finds that the thing does not exist ends with [`NOT_THERE`].
+//! A script starts with [`ASK`] and then calls `ask NAME PROGRAM...`. For each question the output has the lines the program printed and its
+//! exit code, for example:
+//!
+//! ```text
+//! AZ-SAID kernel 6.12.0
+//! AZ-CODE kernel 0
+//! ```
+//!
+//! [`Answers`] reads this output. A program that failed gives `NotKnown`, and so does a question without an `AZ-CODE` line, for example when
+//! the connection broke. A program returns [`NOT_THERE`] to say that the thing does not exist.
 //!
 //! ```sh
 //! certificate() { [ -f "$C" ] || return 44; openssl x509 -noout -enddate -in "$C"; }
@@ -10,16 +17,16 @@
 //! ask certificate certificate
 //! ```
 //!
-//! A pipe hides the code of all but its last program. A question that needs one takes the parts apart in a function:
+//! In a pipe only the exit code of the last program counts. To notice a failure of an earlier program, split the pipe in a function:
 //! `LIST=$(apt list) || return; printf '%s\n' "$LIST" | grep -c .`
 
 use crate::{Read, Why};
 
-/// The exit code of a question about something that does not exist.
+/// The exit code with which a program says that the thing does not exist.
 pub const NOT_THERE: i32 = 44;
 
-/// The shell function `ask NAME PROGRAM...` (POSIX). NAME is letters, digits and `-`. The program has no input, and what it says on the
-/// second channel is not a part of the answer.
+/// The shell function `ask NAME PROGRAM...` (POSIX). NAME consists of letters, digits and `-`. The program runs with an empty
+/// standard input, and its standard error is discarded.
 pub const ASK: &str = r#"ask() {
   ASKED=$1; shift
   if SAID=$("$@" </dev/null 2>/dev/null); then CODE=0; else CODE=$?; fi
@@ -40,7 +47,7 @@ impl<'a> Answers<'a> {
         Answers { output }
     }
 
-    /// The lines of the value of a question.
+    /// The lines that the program of a question printed.
     pub fn lines(&self, name: &str) -> Read<Vec<&'a str>> {
         let mut said = Vec::new();
         for line in self.output.lines() {
@@ -58,7 +65,7 @@ impl<'a> Answers<'a> {
         Read::NotKnown(Why::NoAnswer)
     }
 
-    /// The value of a question that has one line. None at all, or more than one, is not what was asked for.
+    /// The answer of a question with exactly one line. Zero or several lines give [`Why::Unreadable`].
     pub fn line(&self, name: &str) -> Read<&'a str> {
         self.lines(name).and_then(|lines| match lines[..] {
             [line] => Read::Known(line),
@@ -66,7 +73,7 @@ impl<'a> Answers<'a> {
         })
     }
 
-    /// The value of a question that has one number.
+    /// The answer of a question with exactly one number.
     pub fn number(&self, name: &str) -> Read<u64> {
         self.line(name).and_then(|line| match line.trim().parse() {
             Ok(number) => Read::Known(number),

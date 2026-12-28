@@ -220,13 +220,13 @@ pub fn facts_script(mail_host: &str) -> Option<String> {
 }}
 updates() {{
   command -v apt-get >/dev/null || return {NOT_THERE}
-  # without the lists of the packages apt finds nothing to do, and says so without a failure
+  # with empty package lists apt reports 0 updates and exits with 0, so check that the lists exist
   [ -n "$(find /var/lib/apt/lists -maxdepth 1 -name '*Release')" ] || return 45
   LIST=$(apt list --upgradable) || return
   printf '%s\n' "$LIST" | awk '/\// {{ total++; if (tolower($0) ~ /security/) security++ }} END {{ print total + 0; print security + 0 }}'
 }}
 restart() {{
-  # only a system with apt keeps this file
+  # this file exists only on systems with apt
   command -v apt-get >/dev/null || return {NOT_THERE}
   if [ -f /var/run/reboot-required ]; then echo needed; else echo not-needed; fi
 }}
@@ -243,34 +243,34 @@ ask certificate certificate
     ))
 }
 
-/// The packages that wait.
+/// The number of packages with an update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Updates {
     pub total: u64,
     pub security: u64,
 }
 
-/// Whether the system asks for a restart.
+/// Whether the server needs a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Restart {
     Needed,
     NotNeeded,
 }
 
-/// What the server told. Each part can be not known by itself.
+/// The facts a server reported. Each one can be unknown on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerFacts {
     pub stalwart: Read<Version>,
     /// `azdrive`, the one program of the mail-to-drive path (both its sides).
     pub drive: Read<Version>,
-    /// Packages that can be upgraded. [`Read::NotThere`]: the system has no `apt`, and nobody asked another way.
+    /// Packages that can be upgraded. [`Read::NotThere`] on a system without `apt`.
     pub updates: Read<Updates>,
     pub restart: Read<Restart>,
     /// When the certificate on port 443 ends, in seconds since 1970.
     pub cert_end: Read<i64>,
 }
 
-/// Reads what [`facts_script`] printed.
+/// Parses the output of [`facts_script`].
 #[must_use]
 pub fn parse_facts(stdout: &str) -> ServerFacts {
     let said = Answers::of(stdout);
@@ -482,7 +482,7 @@ fn system_lines(facts: &ServerFacts, now: i64, renews_by_itself: bool) -> Vec<Ca
     }
     match facts.restart {
         Read::Known(Restart::Needed) => out.push(line("azworkspace-upgrade-restart-needed", Level::Warn)),
-        // a system without apt has said above that nobody can tell
+        // for a system without apt the line above already says that this is unknown
         Read::Known(Restart::NotNeeded) | Read::NotThere => {}
         Read::NotKnown(_) => out.push(line("azworkspace-upgrade-restart-unknown", Level::Warn)),
     }

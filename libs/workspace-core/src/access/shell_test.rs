@@ -17,16 +17,16 @@ struct LocalSh {
     /// As root: `getent` names two users with homes of the test, `journalctl` says `log`, and `kill` only writes
     /// down whom it was to end.
     root: Option<String>,
-    /// As root: what runs as the user `deploy`, by number.
+    /// As root: the process ids that `ps` lists for the user `deploy`.
     programs: Vec<u32>,
-    /// What those programs do when they are ended.
+    /// Whether those programs exit when they get a signal.
     ending: Ending,
-    /// What a program of `deploy` does in the folder of `deploy` while the script works.
+    /// What a program of `deploy` does to the key file while the script runs.
     meddles: Meddles,
     settings: Settings,
 }
 
-/// What `sshd -T` says.
+/// How `sshd -T` answers.
 enum Settings {
     KeysOnly,
     Fail,
@@ -39,9 +39,9 @@ enum Ending {
 
 enum Meddles {
     Never,
-    /// It puts a link to the key file of root in the place of each new file, at once.
+    /// It replaces each new file with a link to the key file of root.
     PutsLinks,
-    /// It puts the key file back as it was, a moment after the change.
+    /// It restores the old key file a few seconds after the change.
     WritesBack,
 }
 
@@ -52,9 +52,9 @@ fn program(path: &std::path::Path, text: &str) {
 }
 
 impl LocalSh {
-    /// The programs of a server where the script is root. The folder `root` is there only while something runs as root: `as-root`
-    /// brings it, and `setpriv` takes it away for as long as its program runs. So what works for a user cannot reach it, as on a
-    /// real server, whoever runs the tests.
+    /// Stand-ins for the programs of a server on which the script is root. The folder `root` stands for the home folder of root. `as-root`
+    /// renames it to `root` while its command runs, and `setpriv` renames it to `root.closed` while its command runs. A command that runs as
+    /// a user therefore cannot open it, just as on a real server.
     fn root_programs(&self, log: &str) {
         let (home, bin) = (self.home.display(), self.home.join("bin"));
         std::fs::create_dir_all(self.home.join("root.closed/.ssh")).unwrap();
@@ -70,7 +70,7 @@ impl LocalSh {
         );
         program(&bin.join("id"), "case \"$1\" in -un) echo u ;; -u | -g) echo 1000 ;; esac");
         program(&bin.join("getent"), &format!("printf 'u:x:1000:1000::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'"));
-        // the session of the script is the one of this shell: the log names it
+        // the log contains the session of the script, which is this shell
         program(&bin.join("journalctl"), &format!("cat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG"));
         let gone = match self.ending {
             Ending::Ends => format!(": > '{home}/programs'"),
@@ -112,7 +112,7 @@ impl SshTransport for LocalSh {
             Settings::Fail => program(&bin.join("sshd"), "echo 'passwordauthentication no'; exit 1"),
         }
         program(&bin.join("sleep"), "exit 0");
-        // a Mac has none
+        // macOS has no `timeout`
         program(&bin.join("timeout"), "if [ \"$1\" = -k ]; then shift 2; fi\nshift\nexec \"$@\"");
         let sudo = match &self.root {
             Some(log) => {
@@ -151,7 +151,7 @@ impl Bed {
         ShellAccess { ssh: &self.ssh, target: &self.target, keep: KEEP, limits: &self.limits }
     }
 
-    /// The script is root, and `lines` are the keys of the user `deploy`.
+    /// A server on which the script is root. `lines` is the key file of the user `deploy`.
     fn as_root(name: &str, lines: &str) -> Bed {
         let mut bed = Bed::new(name, &format!("{KEEP}\n"));
         bed.ssh.root = Some(String::new());
@@ -452,7 +452,8 @@ fn a_key_that_is_written_back_is_no_success_until_everything_ends() {
     assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), "");
 }
 
-/// Whoever adds a step for root to one of the two scripts comes by here: a file of a user goes through `crate::as_user`.
+/// Lists every command that the two scripts run as root. A new one has to be added here on purpose. Files of users go through
+/// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
     let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "ps ", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "grep -rhsE '^[^#]' /etc/crontab /etc/cron.d "];
@@ -465,8 +466,8 @@ fn root_itself_touches_no_file_of_a_user() {
     }
 }
 
-/// The scripts on the server this runs on, without a stand-in. AZ_PROOF_KEEP is the line of a key in root's own file, AZ_PROOF_TAKE the public key
-/// to take away, AZ_PROOF_ALL the account in which everything ends. Without a key to take it only looks.
+/// Runs the real scripts on this server. AZ_PROOF_KEEP is a line of root's own key file. AZ_PROOF_TAKE is the public key to remove; without
+/// it the test only lists the accounts and sessions. AZ_PROOF_ALL is the account whose programs are all ended, for example `clara`.
 #[test]
 #[ignore = "changes the key files of the server it runs on, and has to be root"]
 fn on_this_server_as_root() {

@@ -161,7 +161,7 @@ impl AzproxyFleet {
             login: record.login.clone(),
             ssh_port: record.ssh_port,
             key: record.key.display().to_string(),
-            // drop: without it the server is shown as one whose key was not confirmed, and the next sign-in names the file
+            // drop: an error here shows the server as "key not confirmed", and the next sign-in reports the unreadable file
             host_key: pinned_fingerprints(&home.known_hosts(), host, record.ssh_port).ok().and_then(|pinned| pinned.into_iter().next()),
             version: record.version.replace('_', " "),
         }

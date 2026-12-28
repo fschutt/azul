@@ -180,7 +180,8 @@ pub(crate) fn query_of(instance: &Instance) -> &'static str {
     }
 }
 
-/// The script that reads what the server runs. It changes nothing. What lies in the folder of the proxy or of the runner is read as its user.
+/// The script that reads what the server runs. It only reads. Files in the folder of the proxy or of the runner are
+/// read with the rights of the user of that service.
 ///
 /// # Errors
 ///

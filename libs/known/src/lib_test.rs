@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use super::*;
 
-/// A folder of this test alone: the crate has no dependencies, not even for its tests.
+/// A temporary folder for one test. Written by hand, because this crate has no dependencies.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -33,7 +33,7 @@ fn only_no_such_file_is_not_there() {
     assert_eq!(text_of(&at("none/further"), 9), Read::NotThere);
     assert_eq!(text_of(&at("bytes"), 9), Read::NotKnown(Why::Unreadable));
     assert_eq!(bytes_of(&at("bytes"), 9), Read::Known(vec![0xff, 0xfe]));
-    // a folder in the place of the file: something is there, and nobody can say what the file would hold
+    // a folder at the path of the file makes reading fail
     assert!(matches!(text_of(&folder.0, 9), Read::NotKnown(_)));
 }
 

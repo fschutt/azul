@@ -1,40 +1,43 @@
-//! An answer that can say "not known".
+//! [`Read<T>`]: the result of reading something that may be missing or unreadable.
 //!
-//! The class of fault this ends: something could not be read, and the program goes on as if it were empty, zero or fine. So what was read is
-//! one of the three variants of [`Read`]. There is no `Default`, no `unwrap_or` and no way to a `bool`, and none may be added: whoever reads
-//! an answer says in a `match` what each of the three means there.
+//! Example: a program counts its running jobs in a file. If the file does not exist, the count is 0 ([`Read::NotThere`]). If the disk returns
+//! an error, the count is unknown ([`Read::NotKnown`]), and the program should refuse to start more jobs. An `Option` or `unwrap_or_default`
+//! would turn both cases into 0.
 //!
-//! [`text_of`] and [`bytes_of`] read a file that way. [`script`] is the form of the questions a script asks on another machine.
+//! `Read` has no `Default`, no `unwrap_or` and no conversion to `bool`. Please keep it that way: each caller handles the three cases in a
+//! `match`.
+//!
+//! [`text_of`] and [`bytes_of`] read files into this type. The module [`script`] does the same for shell scripts that run on another machine.
 
 use std::{fmt, fs::File, io, path::Path};
 
 pub mod script;
 
-/// What was read.
+/// The result of a read.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read<T> {
     Known(T),
-    /// It was looked for, and it does not exist.
+    /// It does not exist, for example "no such file".
     NotThere,
-    /// Nobody can say: it may be there.
+    /// Reading failed, so it may or may not exist.
     NotKnown(Why),
 }
 
-/// Why something is not known.
+/// The reason why a read failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The system does not let this program read it.
+    /// Permission denied.
     Refused,
-    /// It is longer than what is read of it.
+    /// It is larger than the limit of `most` bytes.
     TooLong { most: u64 },
-    /// It was read, and it is not what it should be: no text, no number.
+    /// It was read, but has the wrong form: a file that is not UTF-8, or `abc` where a number is expected.
     Unreadable,
-    /// Reading failed in another way.
+    /// Another I/O error.
     Failed(io::ErrorKind),
-    /// The question was asked, and the program that answers it ended with this code.
+    /// The program that was asked failed with this exit code.
     Ended { code: i32 },
-    /// The answer does not have the end of this question: it was never asked, or the line was cut.
+    /// The output has no result for this question, for example because the connection broke first.
     NoAnswer,
 }
 
@@ -52,12 +55,12 @@ impl fmt::Display for Why {
 }
 
 impl<T> Read<T> {
-    /// The same answer about something made of the value.
+    /// Converts a known value and keeps the other two cases.
     pub fn map<U>(self, change: impl FnOnce(T) -> U) -> Read<U> {
         self.and_then(|value| Read::Known(change(value)))
     }
 
-    /// The same answer, and a value is looked at once more.
+    /// Converts a known value with a function that can itself return any of the three cases.
     pub fn and_then<U>(self, next: impl FnOnce(T) -> Read<U>) -> Read<U> {
         match self {
             Read::Known(value) => next(value),
@@ -74,11 +77,11 @@ impl<T> Read<T> {
         }
     }
 
-    /// For what starts empty: nothing there is `empty`, and not known stays a failure.
+    /// For files that are created on first use: `NotThere` becomes `Ok(empty)`, and `NotKnown` becomes an error.
     ///
     /// # Errors
     ///
-    /// Why it is not known.
+    /// The reason why the read failed.
     pub fn or_empty(self, empty: T) -> Result<T, Why> {
         match self {
             Read::Known(value) => Ok(value),
@@ -88,7 +91,7 @@ impl<T> Read<T> {
     }
 }
 
-/// The bytes of a file of at most `most` bytes. Only "no such file" is [`Read::NotThere`].
+/// Reads a file of at most `most` bytes. "No such file" gives [`Read::NotThere`]; every other error gives [`Read::NotKnown`].
 pub fn bytes_of(path: &Path, most: u64) -> Read<Vec<u8>> {
     let read = File::open(path).and_then(|file| {
         let mut bytes = Vec::new();
@@ -106,7 +109,7 @@ pub fn bytes_of(path: &Path, most: u64) -> Read<Vec<u8>> {
     }
 }
 
-/// The text of a file, as [`bytes_of`]. A file that is no UTF-8 is [`Why::Unreadable`].
+/// Like [`bytes_of`], for text. A file that is not UTF-8 gives [`Why::Unreadable`].
 pub fn text_of(path: &Path, most: u64) -> Read<String> {
     bytes_of(path, most).and_then(|bytes| match String::from_utf8(bytes) {
         Ok(text) => Read::Known(text),

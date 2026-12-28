@@ -128,7 +128,7 @@ fn a_ledger_that_cannot_be_read_gives_no_look_away() {
     let store = store("unread");
     let ledger = Ledger::at(&store.root.join("calls"));
     ledger.take(T0, 5).unwrap();
-    // a folder in the place of the file: there, and not to be read
+    // a folder at the path of the file makes reading fail
     let file = ledger.file(T0 / HOUR_MS);
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
