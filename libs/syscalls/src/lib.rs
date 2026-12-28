@@ -6,13 +6,14 @@
 //! smaller one for the engine of an app in azrun ([`Who::Engine`], [`Who::Host`]): only what that program calls itself.
 //!
 //! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one, `personality` turns nothing off,
-//! `prlimit64` is for the process itself, and `ioctl` types nothing into a terminal and gives it no other driver; for an engine it does five things.
+//! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` types nothing into a terminal and gives it no other driver; for an engine it does five things.
 //! `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and programs write their
 //! files without it. Programs of 32 bit, which count their calls in another way, end.
 //!
 //! What an engine is refused can be told to another process ([`Told::ToTheWatch`]): the kernel gives that one the call, and it answers and counts
 //! ([`linux::watch`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
+pub mod kernel;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
@@ -91,6 +92,8 @@ pub const REFUSED: u32 = ERROR | 1;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
 /// kernel's audit socket that way, and with it every package that brings a group.
 pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
+/// `EINVAL`: what an older kernel says of an operation of `prctl` that it does not know.
+pub const NO_SUCH_SETTING: u32 = ERROR | 22;
 /// `ENOTTY`: this file knows no such request.
 pub const NO_SUCH_REQUEST: u32 = ERROR | 25;
 /// `EOPNOTSUPP`: the C library then writes the file instead.
@@ -212,6 +215,15 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
+        // by the operations that kernel.txt names: one of a newer kernel is not there
+        "prctl" => {
+            out.push(argument(0));
+            kernel::settings(who).into_iter().for_each(|setting| out.extend(when(setting, &[answer(OPEN)])));
+            out.push(answer(match who {
+                Who::Job { .. } => NO_SUCH_SETTING,
+                Who::Engine | Who::Host => refused(NO_SUCH_SETTING),
+            }));
+        }
         "socketpair" => {
             out.push(argument(0));
             out.extend(when(LOCAL, &[answer(OPEN)]));
@@ -315,6 +327,8 @@ pub enum Refused {
     LimitsOfAnother,
     /// A request to a driver (`ioctl`).
     Request(u32),
+    /// An operation of `prctl`.
+    Setting(u32),
 }
 
 impl Refused {
@@ -327,6 +341,7 @@ impl Refused {
             Some("clone") => Refused::Namespace,
             Some("prlimit64") => Refused::LimitsOfAnother,
             Some("ioctl") => Refused::Request(word(1)),
+            Some("prctl") => Refused::Setting(word(0)),
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -339,6 +354,7 @@ impl Refused {
             Refused::Socket(_) => NO_SUCH_SOCKET,
             Refused::Namespace | Refused::LimitsOfAnother => REFUSED,
             Refused::Request(_) => NO_SUCH_REQUEST,
+            Refused::Setting(_) => NO_SUCH_SETTING,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
     }
@@ -352,6 +368,7 @@ impl Refused {
             Refused::Namespace => "namespace",
             Refused::LimitsOfAnother => "limits",
             Refused::Request(_) => "request",
+            Refused::Setting(_) => "setting",
         }
     }
 
@@ -359,7 +376,7 @@ impl Refused {
     #[must_use]
     pub fn number(self) -> Option<u32> {
         match self {
-            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) => Some(number),
+            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) => Some(number),
             Refused::Namespace | Refused::LimitsOfAnother => None,
         }
     }
@@ -376,6 +393,7 @@ impl std::fmt::Display for Refused {
             Refused::Namespace => f.write_str("a namespace"),
             Refused::LimitsOfAnother => f.write_str("the limits of another process"),
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
+            Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
         }
     }
 }
