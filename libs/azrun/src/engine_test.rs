@@ -244,10 +244,26 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
 #[test]
 fn an_app_needs_the_walls_of_the_kernel() {
     for kept in Kept::ALL {
-        assert_eq!(may_start(kept).is_err(), cfg!(target_os = "linux") && kept == Kept::EngineOnly, "{kept:?}");
+        let refused = kept == Kept::Files || (cfg!(target_os = "linux") && kept == Kept::EngineOnly);
+        assert_eq!(may_start(kept).is_err(), refused, "{kept:?}");
     }
     if let Err(why) = may_start(Kept::EngineOnly) {
         assert!(why.to_string().contains("Linux 5.13"), "{why}");
+    }
+    let why = may_start(Kept::Files).unwrap_err().to_string();
+    assert!(["Linux 6.7", "Linux 6.12", "azrun serve --without-port-rules"].iter().all(|word| why.contains(word)), "{why}");
+}
+
+/// Debian 12 (Linux 6.1) has Landlock 2, Ubuntu 22.04 (5.15) has 1.
+#[test]
+fn an_older_kernel_starts_apps_after_its_owner_chose_it_by_name() {
+    let kept = |version: u32, landlock: Landlock| agreed(Kept::of_landlock(version), landlock);
+    assert_eq!([1, 2, 3].map(|version| kept(version, Landlock::Needed)), [Kept::Files; 3]);
+    assert_eq!([1, 2, 3].map(|version| kept(version, Landlock::WithoutPorts)), [Kept::FilesAgreed; 3]);
+    assert_eq!((kept(2, Landlock::GoWithout), kept(0, Landlock::GoWithout)), (Kept::FilesAgreed, Kept::EngineAgreed));
+    assert_eq!(kept(0, Landlock::WithoutPorts), Kept::EngineOnly, "the choice for the ports is none for the files");
+    for landlock in [Landlock::Needed, Landlock::WithoutPorts, Landlock::GoWithout] {
+        assert_eq!(kept(4, landlock), Kept::FilesAndPorts, "{landlock:?}");
     }
 }
 

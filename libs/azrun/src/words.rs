@@ -268,14 +268,16 @@ pub enum Kept {
     EngineOnly,
     /// The same, and the owner of the machine said that apps start all the same.
     EngineAgreed,
-    /// Its own files (Landlock 1 to 3).
+    /// Its own files (Landlock 1 to 3, Linux 5.13 to 6.6): none starts there either, because it could connect to every port.
     Files,
+    /// The same, and the owner of the machine said that apps start all the same.
+    FilesAgreed,
     /// Its own files and its own ports (from Landlock 4 on).
     FilesAndPorts,
 }
 
 impl Kept {
-    pub const ALL: [Kept; 5] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAndPorts];
+    pub const ALL: [Kept; 6] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAgreed, Kept::FilesAndPorts];
 
     /// What a kernel with this version of Landlock keeps; 0 is a kernel without it.
     pub const fn of_landlock(version: u32) -> Kept {
@@ -294,6 +296,7 @@ impl Kept {
             Kept::EngineOnly => "engine only",
             Kept::EngineAgreed => "engine only, agreed",
             Kept::Files => "files",
+            Kept::FilesAgreed => "files, agreed",
             Kept::FilesAndPorts => "files and ports",
         }
     }
@@ -311,7 +314,8 @@ impl Kept {
             Kept::NotAsked => "none: the apps run without an engine",
             Kept::EngineAgreed => "none: this server has no Landlock, and azrun was told to go without it (--without-landlock). A website that gets out of its engine reads the files of the others",
             Kept::EngineOnly => "none: this server has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
-            Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
+            Kept::Files => "files only, so no app starts: the Linux of this server has no rules for ports, and a website that gets out of its engine could connect to the ports of the others. It needs Linux 6.7 or newer; the full protection is there from Linux 6.12 on",
+            Kept::FilesAgreed => "files only: the Linux of this server has no rules for ports, and azrun was told to go without them (--without-port-rules). A website that gets out of its engine can connect to the ports of the others",
             Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
         }
     }

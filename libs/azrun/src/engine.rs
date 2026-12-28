@@ -42,12 +42,14 @@ pub enum Engine {
     Direct,
 }
 
-/// What the owner of the machine says about a kernel without Landlock.
+/// What the owner of the machine says about a kernel that lacks a wall. Without a choice no app starts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landlock {
-    /// No app starts there.
+    /// All of it is needed: Linux 6.7 or newer.
     Needed,
-    /// Apps start all the same (`azrun serve --without-landlock`): every website of the machine is his own.
+    /// Apps start also where Landlock has no rules for ports, on Linux 5.13 to 6.6 (`azrun serve --without-port-rules`).
+    WithoutPorts,
+    /// Apps start also without Landlock (`azrun serve --without-landlock`): every website of the machine is his own.
     GoWithout,
 }
 
@@ -86,10 +88,16 @@ const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 pub(crate) fn kept(engine: &Engine) -> Kept {
     match engine {
         Engine::Direct => Kept::NotAsked,
-        Engine::Wasmer { landlock, .. } => match (Kept::of_landlock(crate::sys::landlock_version()), landlock) {
-            (Kept::EngineOnly, Landlock::GoWithout) => Kept::EngineAgreed,
-            (kept, Landlock::Needed | Landlock::GoWithout) => kept,
-        },
+        Engine::Wasmer { landlock, .. } => agreed(Kept::of_landlock(crate::sys::landlock_version()), *landlock),
+    }
+}
+
+/// `kept` after the choice of the owner: what he agreed to do without does not stop an app.
+fn agreed(kept: Kept, landlock: Landlock) -> Kept {
+    match (kept, landlock) {
+        (Kept::EngineOnly, Landlock::GoWithout) => Kept::EngineAgreed,
+        (Kept::Files, Landlock::WithoutPorts | Landlock::GoWithout) => Kept::FilesAgreed,
+        (kept, Landlock::Needed | Landlock::WithoutPorts | Landlock::GoWithout) => kept,
     }
 }
 
@@ -101,9 +109,10 @@ pub(crate) fn kept(engine: &Engine) -> Kept {
 /// What the server needs.
 pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
-        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts => Ok(()),
+        Kept::NotAsked | Kept::EngineAgreed | Kept::FilesAgreed | Kept::FilesAndPorts => Ok(()),
         // Another system than Linux has no such walls: there a person tries a site of his own.
         Kept::EngineOnly if !cfg!(target_os = "linux") => Ok(()),
+        Kept::Files => Err("no app starts on this server: its Linux has no rules for ports, so a website that gets out of its engine could connect to the ports of the others. It needs Linux 6.7 or newer; the full protection is there from Linux 6.12 on. On a machine whose websites are all your own: azrun serve --without-port-rules".into()),
         Kept::EngineOnly => Err("no app starts on this server: it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on. On a machine whose websites are all your own: azrun serve --without-landlock".into()),
     }
 }
