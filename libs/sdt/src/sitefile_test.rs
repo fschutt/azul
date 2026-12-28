@@ -225,7 +225,7 @@ fn the_format_and_a_newer_file_are_looked_at_before_the_names() {
     refused("{ \"format\": 2, \"new_key\": 1 }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"format\": \"3\" }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"new_key\": 1, \"format\": 4 }", "sdt-toml-version", "azproxy.json line 1, format: this azproxy reads format 3, and the file has 4: azproxy update");
-    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.2: azproxy update");
+    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.3: azproxy update");
     refused(&site("\"$schema\": 1"), "sdt-toml-type", "azproxy.json line 4, $schema: $schema is the address or the path of the schema, as text");
 }
 
