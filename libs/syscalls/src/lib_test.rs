@@ -166,8 +166,11 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
                 assert_eq!(engine(machine, who, name, [0; 3]), (TELL, NOT_THERE), "{name}");
             }
             for family in (0..60).filter(|family| ![1, 2, 10].contains(family)) {
-                assert_eq!(engine(machine, who, "socket", [family, 1, 0]), (TELL, NO_SUCH_SOCKET), "{family}");
+                assert_eq!(engine(machine, who, "socket", [family, 1, 9]), (TELL, NO_SUCH_SOCKET), "{family}");
             }
+            // The one that a look-up of a name asks for is refused as well, and an engine that does it raises no alarm.
+            let told = if who == Who::Engine { NO_SUCH_SOCKET } else { TELL };
+            assert_eq!(engine(machine, who, "socket", [16, 3, 0]), (told, NO_SUCH_SOCKET));
             assert_eq!(engine(machine, who, "clone", [1 << 28, 0, 0]), (TELL, REFUSED));
             assert_eq!(engine(machine, who, "prlimit64", [77, 0, 0]), (TELL, REFUSED));
             assert_eq!(engine(machine, who, "ioctl", [0, 0x5412, 0]), (TELL, NO_SUCH_REQUEST));
