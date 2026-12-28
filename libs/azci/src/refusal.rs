@@ -8,8 +8,10 @@ use std::fmt;
 use serde_json::{json, Value};
 
 use crate::{
+    plan::{arch_name, arch_of},
     rights::{HEAVY_CORES, HEAVY_MEMORY_GB},
     textfmt::one_line,
+    workflow::Arch,
 };
 
 /// The most characters of a command, a name or a detail in a reason.
@@ -47,6 +49,26 @@ impl fmt::Display for Work {
             Work::Heavy => "heavy runs",
             Work::Compute => "confidential compute",
         })
+    }
+}
+
+/// What a native job of another machine may not bring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brings {
+    Secrets,
+    Tools,
+}
+
+impl Brings {
+    fn tag(self) -> &'static str {
+        match self {
+            Brings::Secrets => "secrets",
+            Brings::Tools => "tools",
+        }
+    }
+
+    fn of(tag: &str) -> Option<Brings> {
+        [Brings::Secrets, Brings::Tools].into_iter().find(|what| what.tag() == tag)
     }
 }
 
@@ -159,6 +181,16 @@ pub enum Refusal {
     Withheld { version: u64 },
     /// What the job is cannot be read.
     Unjudged(String),
+    /// The owner did not switch on the native jobs of other machines there.
+    NativeOff { settings: u64 },
+    /// The line `native` of the repository is not approved on the machine; `why` is the sentence of its check.
+    NativeLane { repository: String, why: String },
+    /// A native job of another machine came with a secret, or with tools and packages of its own.
+    NativeBrings { what: Brings },
+    /// The job is for another kind of processor.
+    Processor { wanted: Arch, here: Arch },
+    /// The machine makes no closed box for a native job.
+    NoBox(String),
     /// The sender is no member of the network any more.
     NoMember,
     /// The machine has the files of a network and is none of its members: it was taken out, or its key is another one.
@@ -185,6 +217,11 @@ impl Refusal {
             Refusal::Unreadable(fault) => json!({"no": "unreadable", "settings": fault.to_json()}),
             Refusal::Withheld { version } => json!({"no": "withheld", "version": version}),
             Refusal::Unjudged(why) => json!({"no": "unjudged", "detail": why}),
+            Refusal::NativeOff { settings } => json!({"no": "native-off", "settings": settings}),
+            Refusal::NativeLane { repository, why } => json!({"no": "native-lane", "repository": repository, "detail": why}),
+            Refusal::NativeBrings { what } => json!({"no": "native-brings", "what": what.tag()}),
+            Refusal::Processor { wanted, here } => json!({"no": "processor", "wanted": arch_name(*wanted), "here": arch_name(*here)}),
+            Refusal::NoBox(why) => json!({"no": "no-box", "detail": why}),
             Refusal::NoMember => json!({"no": "no-member"}),
             Refusal::Outside => json!({"no": "outside"}),
             Refusal::Unknown => json!({"no": "unknown"}),
@@ -213,6 +250,14 @@ impl Refusal {
             Some("unreadable") => Refusal::Unreadable(Fault::from_json(&value["settings"])),
             Some("withheld") => Refusal::Withheld { version: value["version"].as_u64().unwrap_or(0) },
             Some("unjudged") => Refusal::Unjudged(text("detail")),
+            Some("native-off") => Refusal::NativeOff { settings },
+            Some("native-lane") => Refusal::NativeLane { repository: text("repository"), why: text("detail") },
+            Some("native-brings") => Brings::of(value["what"].as_str().unwrap_or("")).map_or(Refusal::Unknown, |what| Refusal::NativeBrings { what }),
+            Some("processor") => {
+                let arch = |key: &str| arch_of(value[key].as_str().unwrap_or("")).unwrap_or(Arch::Unknown);
+                Refusal::Processor { wanted: arch("wanted"), here: arch("here") }
+            }
+            Some("no-box") => Refusal::NoBox(text("detail")),
             Some("no-member") => Refusal::NoMember,
             Some("outside") => Refusal::Outside,
             Some(_) | None => Refusal::Unknown,
@@ -250,6 +295,12 @@ impl fmt::Display for Refusal {
             Refusal::Unreadable(fault) => write!(f, "the machine takes no job: {fault}. It goes on with good settings from the machine that holds the owner key"),
             Refusal::Withheld { version } => write!(f, "the machine follows version {version} of its settings and does not hand them over"),
             Refusal::Unjudged(why) => write!(f, "what the job is cannot be read: {why}"),
+            Refusal::NativeOff { settings } => write!(f, "{} allow no native jobs of other machines", By(*settings)),
+            Refusal::NativeLane { repository, why } => write!(f, "{repository} runs no native jobs there: {why}"),
+            Refusal::NativeBrings { what: Brings::Secrets } => write!(f, "a native job of another machine gets no secrets"),
+            Refusal::NativeBrings { what: Brings::Tools } => write!(f, "a native job of another machine brings no tools: it has the programs of its box"),
+            Refusal::Processor { wanted, here } => write!(f, "the job is for {}, and the machine is {}", arch_name(*wanted), arch_name(*here)),
+            Refusal::NoBox(why) => write!(f, "{why}"),
             Refusal::NoMember => write!(f, "its sender was taken out of the network"),
             Refusal::Outside => write!(f, "the machine is no member of its network any more (azci leave takes it out here too)"),
             Refusal::Unknown => write!(f, "it does not say why in a way that this azci knows (azci update)"),

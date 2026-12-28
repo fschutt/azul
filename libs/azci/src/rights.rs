@@ -131,6 +131,8 @@ pub struct Kinds {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
     pub rule: Rule,
+    /// The native jobs of other machines run here. Off unless the owner of the network switched it on for this machine.
+    pub native: bool,
     /// The number of the settings; 0 when the owner made none.
     pub version: u64,
     pub me: String,
@@ -176,6 +178,15 @@ impl Applied {
             (None, Origin::Ssh | Origin::Member(_)) => HeavyRuns::by_size(size),
         };
         kinds.fit(rule.builds, rule.tests, heavy, settings)
+    }
+
+    /// Whether a native job of these kinds that `sender` sends runs here. What this machine itself starts is not asked for the switch.
+    pub fn takes_native(&self, kinds: &Kinds, sender: &str, size: Size) -> Result<(), Refusal> {
+        self.takes_from(Origin::Member(sender))?;
+        if !self.native {
+            return Err(Refusal::NativeOff { settings: self.version });
+        }
+        self.takes(kinds, Origin::Member(sender), size)
     }
 
     /// Whether a job here may have the secret. The spelling counts: another one is another secret.
@@ -319,7 +330,7 @@ pub enum Takes {
     NotAsked,
     /// It takes no job of this sender.
     None(Refusal),
-    Some { builds: bool, tests: bool, heavy: HeavyRuns, settings: u64 },
+    Some { builds: bool, tests: bool, heavy: HeavyRuns, native: bool, settings: u64 },
 }
 
 impl Takes {
@@ -332,7 +343,7 @@ impl Takes {
             return Takes::None(Fault::from_json(&part["fault"]).into());
         }
         match (part["builds"].as_bool(), part["tests"].as_bool(), part["heavy"].as_str().and_then(HeavyRuns::of_tag)) {
-            (Some(builds), Some(tests), Some(heavy)) => Takes::Some { builds, tests, heavy, settings: part["epoch"].as_u64().unwrap_or(0) },
+            (Some(builds), Some(tests), Some(heavy)) => Takes::Some { builds, tests, heavy, native: part["native"].as_bool().unwrap_or(false), settings: part["epoch"].as_u64().unwrap_or(0) },
             (_, _, _) => Takes::None(Refusal::Unknown),
         }
     }
@@ -347,12 +358,23 @@ impl Takes {
         }
     }
 
+    /// Whether it takes native jobs of this sender. A machine that did not say so does not.
+    pub fn takes_native(&self, kinds: &Kinds) -> Result<(), Refusal> {
+        match self {
+            Takes::NotAsked => return Err(Refusal::Unknown),
+            Takes::None(refusal) => return Err(refusal.clone()),
+            Takes::Some { native: false, settings, .. } => return Err(Refusal::NativeOff { settings: *settings }),
+            Takes::Some { native: true, .. } => {}
+        }
+        self.takes(kinds)
+    }
+
     pub fn takes(&self, kinds: &Kinds) -> Result<(), Refusal> {
         self.any()?;
         match (self, &kinds.compute) {
             (Takes::NotAsked | Takes::None(_), _) => Ok(()),
             (Takes::Some { .. }, Some(_)) => Err(Refusal::NoConfidential),
-            (Takes::Some { builds, tests, heavy, settings }, None) => kinds.fit(*builds, *tests, *heavy, *settings),
+            (Takes::Some { builds, tests, heavy, settings, .. }, None) => kinds.fit(*builds, *tests, *heavy, *settings),
         }
     }
 }

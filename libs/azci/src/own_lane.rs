@@ -3,7 +3,8 @@
 //!
 //! The line stands in the azci.json of the main branch, and a person approves it with everything else there (`azci config approve`, or AzWorkspace).
 //! Then `azci run ci:push --native` runs the jobs of its workflows here, and `azci run --native -- 'COMMAND'` one command. The repository is the one that
-//! the `origin` of the checkout names. One without that line, a pull request and a job that came from another machine stay in the WASM lane. When the line
+//! the `origin` of the checkout names. One without that line and a pull request stay in the WASM lane, and so does what another machine sends, unless it is a single command and the owner of
+//! the network switched that on for this machine (`native_sent.rs`). When the line
 //! goes from the main branch, or the approval does (`azci config forget`), the lane is shut again.
 //!
 //! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
@@ -50,6 +51,8 @@ use crate::{
 pub static PLACE_VARIABLE: &str = "AZCI_PLACE";
 /// The place of a job that names none.
 static DEFAULT_PLACE: &str = "build";
+/// The place of the commands that other machines send. No job can name it: a name has no dot.
+const SENT_PLACE: &str = "sent.by-others";
 /// The folder of the places, in the folder of the store.
 pub const PLACES: &str = "places";
 /// The file in the folder of a job that makes it a command of this lane: the folder that the command runs in.
@@ -61,11 +64,11 @@ const GROUP_FILE: &str = "own-group";
 /// The mark of a folder that a build tool can make again.
 const CACHE_MARK: &str = "CACHEDIR.TAG";
 /// How long a job waits for its place.
-const MOST_WAIT: Duration = Duration::from_secs(12 * 3600);
+pub const MOST_WAIT: Duration = Duration::from_secs(12 * 3600);
 /// How long a command has to end after the first signal.
 pub const GRACE: Duration = Duration::from_secs(3);
 /// How long a command that names no limit may run.
-const COMMAND_LIMIT: Duration = Duration::from_secs(24 * 3600);
+pub const COMMAND_LIMIT: Duration = Duration::from_secs(24 * 3600);
 const BEAT_EVERY: Duration = Duration::from_secs(1);
 const MOST_CONTROL_BYTES: u64 = 4096;
 /// How far below the top of a checkout a build folder is looked for.
@@ -461,6 +464,50 @@ impl Place {
         if !is_commit(sha) {
             return Err(format!("{sha:?} is no commit"));
         }
+        let place = Place::hold(root, repo, name, wait, stop, say)?;
+        let dir = &place.dir;
+        let source = Source::of(from, sha)?;
+        if let Err(why) = prepare(dir, &source, sha, say) {
+            // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
+            say(&format!("the place {} is made anew: {why}", dir.display()));
+            remove_tree(dir).and_then(|()| prepare(dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        }
+        place.used(root, say);
+        Ok(place)
+    }
+
+    /// Takes the place of the commands that other machines send for `repo`, and moves the files of `from` into it. The commands of all senders share its
+    /// build folders, and no job of this machine reads them.
+    pub fn of_sent(root: &Path, from: &Path, repo: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
+        let place = Place::hold(root, repo, SENT_PLACE, wait, stop, say)?;
+        let dir = &place.dir;
+        let url = format!("https://github.com/{repo}");
+        let kept = crate::native_sent::settle(from, dir, &is_marked_and_open).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        git::init(dir, git::Made::ForFiles, git::Format::Sha1)?;
+        settle(&dir.join(".git"), &url, false)?;
+        crate::native_sent::name_files(dir)?;
+        let kept = if kept.is_empty() { "nothing".to_string() } else { kept.join(", ") };
+        say(&format!("{} has the files of the sender; kept from the jobs before: {kept}", dir.display()));
+        place.used(root, say);
+        Ok(place)
+    }
+
+    /// Notes that the place was used, and removes the build folders of others when the disk has no room.
+    fn used(&self, root: &Path, say: &mut dyn FnMut(&str)) {
+        let _ = private::write(&used_file(&self.dir), "");
+        for line in make_room(&root.join(PLACES), &self.dir, Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))) {
+            say(&line);
+        }
+    }
+
+    /// The box `name` writes in the place from now on: whoever takes the place next looks whether it is gone.
+    pub fn note_box(&self, name: &str) -> Result<(), String> {
+        let file = box_file(&self.dir);
+        private::write(&file, name).map_err(|e| crate::fsio::io_error(&file, &e))
+    }
+
+    /// Waits until no other job has the place `name` of `repo`, and nothing of an earlier one runs in it.
+    fn hold(root: &Path, repo: &str, name: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
         let folder = root.join(PLACES).join(repo.replace('/', "--"));
         private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let lock = folder.join(format!("{name}.lock"));
@@ -495,16 +542,6 @@ impl Place {
         // what lies behind a link is not azci's
         if [&folder, &dir].iter().any(|at| fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())) {
             return Err(format!("the place {} is a link: remove it", dir.display()));
-        }
-        let source = Source::of(from, sha)?;
-        if let Err(why) = prepare(&dir, &source, sha, say) {
-            // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
-            say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
-        }
-        let _ = private::write(&used_file(&dir), "");
-        for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))) {
-            say(&line);
         }
         Ok(Place { dir, _held: held })
     }
@@ -951,7 +988,7 @@ pub fn room_line(root: &Path) -> Option<String> {
 
 /// The folder of the compile cache of this lane. It is not the one of the person: jobs write there, and what they write goes into no program that
 /// the person builds.
-fn cache_folder(root: &Path) -> PathBuf {
+pub fn cache_folder(root: &Path) -> PathBuf {
     root.join("box/cache")
 }
 
@@ -1052,8 +1089,13 @@ fn others(dir: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Whether this is a `target` that cargo marked as its cache. A link to one is none, and a folder of another name that a job marked goes: the next
 /// job would find it in its checkout (`.cargo`).
-fn is_marked(path: &Path) -> bool {
+pub fn is_marked(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "target") && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) && path.join(CACHE_MARK).is_file()
+}
+
+/// A build folder with something that the next job cannot write would be red in it.
+fn is_marked_and_open(path: &Path) -> bool {
+    is_marked(path) && walked(path).below == Below::Open
 }
 
 /// The build folders of a place, also those of a workspace below its top (`iso/target`). They are looked up without git: the repository of a
@@ -1079,8 +1121,7 @@ fn sweep(dir: &Path) -> Result<Vec<String>, String> {
     let mut kept = Vec::new();
     for name in others(dir)? {
         let path = dir.join(&name);
-        // a build folder with something that the next job cannot write would be red in it
-        if is_marked(&path) && walked(&path).below == Below::Open {
+        if is_marked_and_open(&path) {
             kept.push(name.display().to_string());
             continue;
         }
@@ -1369,8 +1410,7 @@ impl Own {
             }
             let limits = own_limits::Limits::here(line)?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
-            let file = box_file(&place.dir);
-            private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
+            place.note_box(&own_box::name_of(&job.dir))?;
             let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
             Ok((place, temporary, sealed))
         })();
@@ -1417,9 +1457,9 @@ pub fn note_command(job: &Job, folder: &Path) -> Result<(), String> {
     crate::fsio::write_whole(&job.dir.join(FOLDER_FILE), folder.as_os_str().as_encoded_bytes())
 }
 
-/// Whether the job is a command of this lane.
+/// Whether the job is a command of this lane, of this machine or of another one.
 pub fn is_command(job: &Job) -> bool {
-    job.dir.join(FOLDER_FILE).is_file()
+    job.dir.join(FOLDER_FILE).is_file() || crate::native_sent::is_one(job)
 }
 
 /// Whether programs of this machine run the job: a command or a workflow job of this lane.
@@ -1429,7 +1469,39 @@ pub fn is_native(job: &Job) -> bool {
 
 /// Runs the command of the job in its folder. How it ended: its status, exit code and signal.
 pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
+    if crate::native_sent::is_one(job) {
+        return told(job, crate::native_sent::run(store, job, &recorded));
+    }
     supervise_by(store, job, &recorded)
+}
+
+/// Runs the command of the job in a box of its own, and says in its log what the door closed and what the compile cache did.
+pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &crate::door_guest::Keeper) -> Result<(BoxEnd, own_box::Sealed), NotStarted> {
+    keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
+    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
+    let sealed = own_box::Sealed::start(outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
+    let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
+    let vars = crate::environment::variables();
+    let own = std::env::current_exe().ok();
+    let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+    if !left.is_empty() {
+        crate::ci_log::line(job, &job_run::left_out_text(&left));
+    }
+    let log = sealed.seen().join(CACHE_LOG);
+    let mut more = cache_variables(&store.root, &log);
+    let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
+    more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
+    let mut step = sealed.step(&job.spec().command, &merged(kept, &more, &[]));
+    step.command.stdout(open()?).stderr(open()?);
+    private::like_the_user(&mut step.command);
+    let end = run_noted(job, &sealed, step, COMMAND_LIMIT);
+    if let Some((_, pass)) = &pass {
+        keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
+    }
+    if let Some(text) = crate::rustc_cache::said(&sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES)) {
+        crate::ci_log::line(job, &text);
+    }
+    Ok((end, sealed))
 }
 
 fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
@@ -1443,30 +1515,7 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs(), find)?;
         let limits = own_limits::Limits::here(in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?)?;
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
-        keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
-        let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
-        let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
-        let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
-        let vars = crate::environment::variables();
-        let own = std::env::current_exe().ok();
-        let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), own.as_deref());
-        if !left.is_empty() {
-            crate::ci_log::line(job, &job_run::left_out_text(&left));
-        }
-        let log = sealed.seen().join(CACHE_LOG);
-        let mut more = cache_variables(&store.root, &log);
-        let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
-        more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
-        let mut step = sealed.step(&job.spec().command, &merged(kept, &more, &[]));
-        step.command.stdout(open()?).stderr(open()?);
-        private::like_the_user(&mut step.command);
-        let end = run_noted(job, &sealed, step, COMMAND_LIMIT);
-        if let Some((_, pass)) = &pass {
-            keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
-        }
-        if let Some(text) = crate::rustc_cache::said(&sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES)) {
-            crate::ci_log::line(job, &text);
-        }
+        let (end, sealed) = in_a_box(store, job, &outside, &keeper)?;
         // the next git of the person that looks into such a folder starts the programs that its settings name
         match strangers(top) {
             Ok(after) => {
@@ -1478,6 +1527,11 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         }
         Ok(end)
     })();
+    told(job, ran)
+}
+
+/// How a command ended, for the state of its job; one that did not start says why in its log.
+fn told(job: &Job, ran: Result<BoxEnd, NotStarted>) -> native_linux::Done {
     let end = ran.unwrap_or_else(|why| {
         crate::ci_log::line(job, &why.to_string());
         why.into()

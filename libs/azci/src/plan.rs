@@ -1292,6 +1292,11 @@ impl PlanJob {
         PlanJob { kvm: asks.kvm, linux: asks.linux, arch, ..PlanJob::plain(command) }
     }
 
+    /// A command that runs in the closed box of a native job, which is an Ubuntu of the processor `arch` on any machine.
+    pub fn in_a_box(command: &str, arch: Arch) -> PlanJob {
+        PlanJob { native: true, os: Os::Linux, arch, ..PlanJob::plain(command) }
+    }
+
     /// What the programs of a command ask for, on a machine of this system.
     pub fn of_command(command: &str, catalogue: &Catalogue) -> PlanJob {
         let commands = crate::shell::commands(command, crate::shell::Shell::Bash);

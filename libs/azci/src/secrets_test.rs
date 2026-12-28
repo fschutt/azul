@@ -473,7 +473,7 @@ mod the_list {
             }
             let names = open.iter().find(|(name, _)| *name == machine).map(|(_, names)| names.iter().map(|name| name.to_string()).collect());
             let rule = crate::rights::Rule { secrets: names, ..Default::default() };
-            Ok(Standing::Member(Applied { rule, version: 3, me: machine.to_string(), keeper: String::new(), agent: false }))
+            Ok(Standing::Member(Applied { rule, native: false, version: 3, me: machine.to_string(), keeper: String::new(), agent: false }))
         }
     }
 

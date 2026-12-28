@@ -66,6 +66,8 @@ pub struct Row {
     pub agent: bool,
     /// What the owner decided for it.
     pub rule: Rule,
+    /// Whether native jobs of other machines run there.
+    pub native: bool,
     pub follows: Follows,
     /// Whether it takes heavy runs of others as it is now; `None` when it did not say.
     pub heavy: Option<HeavyRuns>,
@@ -128,6 +130,7 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
             keeper: member.role == Role::Founder,
             agent: member.role == Role::Agent,
             rule: held.as_ref().map(|held| held.record.rule_of(&id)).unwrap_or_default(),
+            native: held.as_ref().is_some_and(|held| held.record.native_of(&id)),
             follows: follows_of(&answer),
             heavy: part.as_ref().and_then(|part| HeavyRuns::of_tag(part["heavy"].as_str()?)),
             compute: part.as_ref().and_then(|part| Compute::of_tag(part["compute"].as_str()?)),
@@ -178,6 +181,22 @@ pub fn save(store: &Store, home: &Home, id: &str, was: &Rule, rule: Rule) -> Res
             return Err("somebody else changed the settings of this machine meanwhile".to_string());
         }
         record.set(id, rule);
+        Ok(())
+    })?;
+    look(store, home)?.ok_or_else(|| client::no_network(home))
+}
+
+/// Switches the native jobs of other machines for the machine `id`, signs that and hands the settings out. What each machine follows afterwards.
+pub fn set_native(store: &Store, home: &Home, id: &str, native: bool) -> Result<Overview, String> {
+    let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
+    let known = look(store, home)?.ok_or_else(|| client::no_network(home))?;
+    match known.rows.iter().find(|row| row.id == id) {
+        None => return Err("there is no such machine in the network any more".to_string()),
+        Some(row) if row.agent => return Err("an agent of the network takes no jobs".to_string()),
+        Some(_) => {}
+    }
+    rights::commit(home, &owner, rights::Part::Machines, |record| {
+        record.set_native(id, native);
         Ok(())
     })?;
     look(store, home)?.ok_or_else(|| client::no_network(home))

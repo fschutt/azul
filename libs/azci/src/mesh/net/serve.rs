@@ -1121,6 +1121,10 @@ impl Server {
     fn takes(&self, sender: &str, command: &str) -> Result<(), Refusal> {
         let (applied, origin) = (self.applied()?, Origin::Member(sender));
         applied.takes_from(origin)?;
+        if native_sent::is_ask(command) {
+            let ask = native_sent::Ask::parse(command).map_err(Refusal::Unjudged)?;
+            return ask.admit(&applied, sender, &|repository| super::approved::find_in(&self.home, repository));
+        }
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
             return applied.may_see_all(crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets.iter().map(String::as_str));
@@ -1131,6 +1135,9 @@ impl Server {
     /// Whether a job here may have every secret of `pack`. One that the job of a workflow does not name does not come in beside the others.
     fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), Refusal> {
         let values = crate::secrets::unpack(pack).map_err(Refusal::Unjudged)?;
+        if native_sent::is_ask(command) && !values.is_empty() {
+            return Err(Refusal::NativeBrings { what: crate::refusal::Brings::Secrets });
+        }
         self.applied()?.may_see_all(values.keys().map(String::as_str))?;
         if crate::ci_ask::is_ask(command) {
             let told = crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets;
@@ -1403,6 +1410,9 @@ impl Server {
             spec.command = crate::tool_use::received_command(&spec.command);
             // the settings of this machine come before the nonce, the secrets and the files
             self.takes(&sender, &spec.command)?;
+            if native_sent::is_ask(&spec.command) {
+                native_sent::brings_nothing(&spec, &[])?;
+            }
             if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
                 return Err("the job has no command, a command over the cap or too many tools".into());
             }

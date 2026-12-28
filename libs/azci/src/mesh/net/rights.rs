@@ -50,7 +50,7 @@ const MAX_RECORD_BYTES: usize = 256 << 10;
 /// The most names of secrets for one machine.
 pub const MAX_NAMES: usize = 256;
 /// The keys of a runner in the record. Another one could be a limit that this azci does not know, so it is refused.
-static RUNNER_KEYS: [&str; 8] = ["id", "builds", "tests", "heavy", "compute", "compute_idle", "secrets", "senders"];
+static RUNNER_KEYS: [&str; 9] = ["id", "builds", "tests", "heavy", "compute", "compute_idle", "secrets", "senders", "native"];
 static BODY_KEYS: [&str; 6] = ["v", "network", "epoch", "issued", "runners", "repositories"];
 /// The most repositories of a network.
 const MAX_REPOSITORIES: usize = 1000;
@@ -62,6 +62,8 @@ pub struct Runner {
     /// The id of the member.
     pub id: String,
     pub rule: Rule,
+    /// Native jobs of other machines run there.
+    pub native: bool,
 }
 
 /// The settings of the machines of one network.
@@ -106,10 +108,15 @@ fn damaged(what: impl Into<String>) -> Fault {
 impl Runner {
     fn json(&self) -> Value {
         let rule = &self.rule;
-        json!({
+        let mut value = json!({
             "id": self.id, "builds": rule.builds, "tests": rule.tests, "heavy": rule.heavy, "compute": rule.compute, "compute_idle": rule.compute_idle,
             "secrets": names_json(rule.secrets.as_ref()), "senders": names_json(rule.senders.as_ref()),
-        })
+        });
+        // the key is there only when it opens something: an azci that does not know it then takes no job by these settings
+        if self.native {
+            value["native"] = json!(true);
+        }
+        value
     }
 
     fn from_json(value: &Value) -> Result<Runner, Fault> {
@@ -141,7 +148,11 @@ impl Runner {
             secrets: list("secrets", MAX_NAMES, &|name| azlin_secrets::check_name(name).is_ok())?,
             senders: list("senders", MAX_DEVICES, &|id| Id::parse(id).is_some())?,
         };
-        Ok(Runner { id, rule })
+        let native = match map.get("native") {
+            None => false,
+            Some(native) => native.as_bool().ok_or_else(|| damaged("native is not true or false"))?,
+        };
+        Ok(Runner { id, rule, native })
     }
 }
 
@@ -155,11 +166,26 @@ impl Record {
         self.runners.iter().find(|runner| runner.id == id).map(|runner| runner.rule.clone()).unwrap_or_default()
     }
 
-    /// Decides for the member `id`. The defaults need no entry.
+    /// Whether native jobs of other machines run on the member `id`.
+    pub fn native_of(&self, id: &str) -> bool {
+        self.runners.iter().any(|runner| runner.id == id && runner.native)
+    }
+
+    /// Decides for the member `id`. The switch of the native jobs stays as it is ([`Record::set_native`]).
     pub fn set(&mut self, id: &str, rule: Rule) {
-        self.runners.retain(|runner| runner.id != id);
-        if rule != Rule::default() {
-            self.runners.push(Runner { id: id.to_string(), rule });
+        self.put(Runner { id: id.to_string(), rule, native: self.native_of(id) });
+    }
+
+    /// Switches the native jobs of other machines on the member `id`.
+    pub fn set_native(&mut self, id: &str, native: bool) {
+        self.put(Runner { id: id.to_string(), rule: self.rule_of(id), native });
+    }
+
+    /// The defaults need no entry.
+    fn put(&mut self, new: Runner) {
+        self.runners.retain(|runner| runner.id != new.id);
+        if new.rule != Rule::default() || new.native {
+            self.runners.push(new);
         }
     }
 
@@ -332,13 +358,13 @@ pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
         view => view?,
     };
     let member = Id::parse(me).and_then(|id| view.find(&id)).ok_or(Refusal::Outside)?;
-    let (rule, version) = load(home)?.map_or_else(|| (Rule::default(), 0), |signed| (signed.record.rule_of(me), signed.record.epoch));
+    let (rule, native, version) = load(home)?.map_or_else(|| (Rule::default(), false, 0), |signed| (signed.record.rule_of(me), signed.record.native_of(me), signed.record.epoch));
     // a machine whose role this azci does not know takes nothing either
     let takes_none = match member.role {
         Role::Founder | Role::Member => false,
         Role::Agent | Role::NotKnown => true,
     };
-    Ok(Some(Applied { rule, version, me: me.to_string(), agent: takes_none, keeper: view.founder().map(|member| member.id_text()).unwrap_or_default() }))
+    Ok(Some(Applied { rule, native, version, me: me.to_string(), agent: takes_none, keeper: view.founder().map(|member| member.id_text()).unwrap_or_default() }))
 }
 
 /// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
@@ -482,7 +508,7 @@ pub fn pong_part(home: &Home, me: &str) -> Value {
     let since = State::load(home).map_or(0, |state| state.since);
     match applied(home, me) {
         Ok(Some(applied)) => json!({
-            "epoch": applied.version, "since": since, "builds": applied.rule.builds, "tests": applied.rule.tests,
+            "epoch": applied.version, "since": since, "builds": applied.rule.builds, "tests": applied.rule.tests, "native": applied.native,
             "heavy": HeavyRuns::of(&applied.rule, Size::here()).tag(), "compute": compute_hardware().tag(), "fault": Value::Null, "refuses": Value::Null,
         }),
         Ok(None) => json!({"epoch": 0, "since": 0, "fault": Fault::NoNetwork.to_json()}),

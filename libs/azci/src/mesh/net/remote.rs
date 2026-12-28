@@ -249,8 +249,17 @@ enum Start {
 /// Sends the files and the job to the box and writes its code into the record.
 async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) -> Start {
     let mut spec = job.spec();
-    // a workflow job is a question, not a command: a machine that does not know it fails it
-    if !crate::ci_ask::is_ask(&spec.command) {
+    let native = match crate::native_sent::question_of(job) {
+        Ok(question) => question,
+        Err(why) => {
+            end(job, Status::Failed, Some(127), Some(&format!("what is asked of {}: {why}", target.name)));
+            return Start::Ended;
+        }
+    };
+    // a workflow job and a native one are questions, not commands: a machine that does not know them fails them
+    if let Some(question) = &native {
+        spec.command.clone_from(question);
+    } else if !crate::ci_ask::is_ask(&spec.command) {
         spec.command = crate::tool_use::handed_command(&spec.command);
     }
     let built = match Parts::of(job) {
@@ -275,6 +284,11 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
         let link = caller.call(target).await.map_err(|why| {
             (Begun::No, format!("{} cannot be reached: {why}. The job did not run\nNext: start the listener on {} (azci mesh serve), and check that both machines are on one network or share a relay", target.name, target.name))
         })?;
+        if native.is_some() {
+            // the machine decides again; an older azci would hand the question to bash
+            let pong = caller.ping(&link).await.map_err(never)?;
+            crate::rights::Takes::of(&pong.about["rights"]).takes_native(&crate::rights::kinds_of(&job.spec().command)).map_err(|why| never(why.to_string()))?;
+        }
         let secrets = if setup.secrets.is_empty() {
             None
         } else {

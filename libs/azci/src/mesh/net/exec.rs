@@ -16,6 +16,7 @@ use std::{
 use crate::{
     ci_ask, ci_box,
     job::{Code, Job, Spec, Status, Store},
+    native_sent,
     refusal::Fault,
     runner,
 };
@@ -76,6 +77,10 @@ impl Executor for RunnerExecutor {
     }
 
     fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        if native_sent::is_ask(&spec.command) {
+            let job = native_sent::start(&self.store, spec, secrets, sender, fill)?;
+            return Ok(Box::new(RunnerRunning { store: self.store.clone(), job }));
+        }
         runner::find_wasmer(&self.store).map_err(|why| format!("this machine cannot run jobs: {why}"))?;
         if ci_ask::is_ask(&spec.command) {
             let job = ci_box::start(&self.store, spec, secrets, sender, fill)?;
