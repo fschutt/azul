@@ -20,7 +20,7 @@ The answers decide two things, and forbid nothing:
   `ws_nav.rs`: one line for each, checked by the compiler and by a test).
 
 An area that something is in is always listed, and so is one that needs a look and the one that
-is open: a button or a link into it lists it. "Show all" at the foot of the sidebar lists
+is open: a button or a link into it lists it. "Show all" below the areas lists
 everything until it is pressed again (`ws_shown.rs`).
 
 ## The page, top to bottom
@@ -108,15 +108,19 @@ Code: `libs/workspace-core/src/databases.rs` (the model), `ws_databases.rs` (the
 
 ## Navigation
 
-AzWorkspace has no tab ribbon. The sidebar lists the sections that fit the person with their
-views under them, "Show all" below them, and the account at its foot
+AzWorkspace has no tab ribbon. It has two sidebars, one above the other. The upper one lists the
+areas: Overview, Servers, Mail, Runners, Pages (`Area` in `ws_nav.rs`), with "Show all" below
+them. The lower one has the name of the open area and lists its pages; an area with one page has
+none. Both fold at their headings. A closed heading names what is open behind it, and what is
+closed is kept at the account (`libs/workspace-core/src/sidebars.rs`). The account is at the foot
 (`libs/appkit/src/sidebar.rs`).
 
-The order is the one in which things are set up: Overview, Domains, Mail, Websites, People,
-Databases, Servers, CI, Updates, Settings (`SECTIONS` in `ws_nav.rs`). A press on a section
-opens the page of the area: how it stands in one line, the next step, the main button. Mail
-and Updates have such a page of their own (`ws_mail.rs`, `ws_area.rs`); the list of the
-others is that page. The graphs stand once, under the Overview.
+A press on an area opens the page that was open last in it, a second press its first page. The
+sections and their views are the pages: `Area::of` says which area each is in, `SECTIONS` their
+order, and whom they are for. The graphs stand once, under the Overview.
+
+A phone has the areas in the bar at its foot and both lists in the drawer. An area leaves the
+drawer open, a page closes it.
 
 ## Scenes
 
