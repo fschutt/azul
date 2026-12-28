@@ -1,7 +1,9 @@
 //! Which file a path is, its rights, and the room on a disk.
 
+#[cfg(unix)]
+use std::fs::File;
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, Metadata},
     io,
     path::Path,
 };
