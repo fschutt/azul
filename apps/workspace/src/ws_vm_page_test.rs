@@ -84,7 +84,9 @@ fn a_list_for_a_mail_server_says_at_the_name_when_the_vendor_lets_mail_out() {
         let mut m = manager("mail-out", role);
         let dom = drawn(&m);
         for vendor in &VENDORS {
-            assert_eq!(has_id(&dom, &format!("workspace-vendor-mail-{}", vendor.id)), role == Role::Mail, "{role:?}: {}", vendor.id);
+            // a Windows server cannot be the mail server: it is not in that list
+            let says = role == Role::Mail && vendor.first != FirstWay::Windows;
+            assert_eq!(has_id(&dom, &format!("workspace-vendor-mail-{}", vendor.id)), says, "{role:?}: {}", vendor.id);
         }
         push(&mut m.ws, act(VmAct::Open("hetzner")));
         assert_eq!(has_id(&drawn(&m), "workspace-vendor-mail-hetzner"), role == Role::Mail, "{role:?}: again on the page where the person goes to the vendor");

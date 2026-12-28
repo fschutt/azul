@@ -469,7 +469,7 @@ impl RusshSsh {
     async fn command(&self, target: &Target, pinned: Vec<Vec<u8>>, seen: Arc<Mutex<Seen>>, command: &str, input: Input) -> Result<(Finished, bool), Fail> {
         let session = self.open(target, Some(pinned), seen).await?;
         let result = RusshSsh::exec(&session, command, input, self.limits.command_output_bytes).await;
-        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await; // drop: the look is over; a server that is gone already needs no goodbye
         result
     }
 
