@@ -73,11 +73,26 @@ pub static URL_NAME: &str = "DATABASE_URL";
 /// Whether the engine of this machine is built without the N-API (`napi-v8`): it is for ARM on Linux.
 const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
-/// Whether code outside of the sandbox of the engine may run on a kernel that keeps an app like this.
-fn may_leave_the_sandbox(kept: Kept) -> Result<(), String> {
+/// What the kernel keeps the apps of this engine to.
+pub(crate) fn kept(engine: &Engine) -> Kept {
+    match engine {
+        Engine::Direct => Kept::NotAsked,
+        Engine::Wasmer { .. } => Kept::of_landlock(crate::sys::landlock_version()),
+    }
+}
+
+/// Whether an app may start where the kernel keeps it like this. The engine alone does not keep an app to its files: a package of the guest can name a
+/// folder of the machine, with the secrets of the other sites in it.
+///
+/// # Errors
+///
+/// What the server needs.
+pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
         Kept::NotAsked | Kept::Files | Kept::FilesAndPorts => Ok(()),
-        Kept::EngineOnly => Err("the tool node runs only where the kernel keeps an app in its folders (Landlock, Linux 5.13 or newer): take the tool node-quickjs on this server".to_string()),
+        // Another system than Linux has no such walls: there a person tries a site of his own.
+        Kept::EngineOnly if !cfg!(target_os = "linux") => Ok(()),
+        Kept::EngineOnly => Err("no app starts on this server: it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on".into()),
     }
 }
 
@@ -110,13 +125,7 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
     match needs {
         Needs::Nothing => {}
         Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
-        Needs::Napi => {
-            // Another system than Linux has no such walls: there a person tries a site of his own.
-            if cfg!(target_os = "linux") {
-                may_leave_the_sandbox(Kept::of_landlock(crate::sys::landlock_version()))?;
-            }
-            argv.push("--experimental-napi".to_string());
-        }
+        Needs::Napi => argv.push("--experimental-napi".to_string()),
     }
     Ok(argv)
 }

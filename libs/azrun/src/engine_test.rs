@@ -242,9 +242,12 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
 }
 
 #[test]
-fn code_outside_of_the_sandbox_needs_the_walls_of_the_kernel() {
+fn an_app_needs_the_walls_of_the_kernel() {
     for kept in Kept::ALL {
-        assert_eq!(may_leave_the_sandbox(kept).is_err(), kept == Kept::EngineOnly, "{kept:?}");
+        assert_eq!(may_start(kept).is_err(), cfg!(target_os = "linux") && kept == Kept::EngineOnly, "{kept:?}");
+    }
+    if let Err(why) = may_start(Kept::EngineOnly) {
+        assert!(why.to_string().contains("Linux 5.13"), "{why}");
     }
 }
 
@@ -288,8 +291,6 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
     }
     if NO_NAPI {
         assert!(made("node").unwrap_err().to_string().contains("node-quickjs"));
-    } else if cfg!(target_os = "linux") && crate::sys::landlock_version() == 0 {
-        assert!(made("node").unwrap_err().to_string().contains("Landlock"));
     } else {
         let started = made("node").unwrap();
         let (shared, own) = (scratch.path().join("cache/tools"), scratch.path().join("r/code"));
