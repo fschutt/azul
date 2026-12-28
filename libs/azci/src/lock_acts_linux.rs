@@ -149,9 +149,9 @@ fn status(pid: &str, name: &str) -> Option<u64> {
     text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')).and_then(|value| value.trim().parse().ok())
 }
 
-/// Whether the process has or can get one of the rights of root.
+/// Whether the process has or can get one of the rights of root. One that does not say counts as one that has them.
 fn has_rights(pid: &str) -> bool {
-    let text = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let Ok(text) = fs::read_to_string(format!("/proc/{pid}/status")) else { return true };
     text.lines().filter_map(|line| line.strip_prefix("Cap")?.split_once(':')).any(|(_, value)| value.trim().bytes().any(|b| b != b'0'))
 }
 
