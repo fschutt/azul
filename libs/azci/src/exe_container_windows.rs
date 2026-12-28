@@ -14,7 +14,7 @@
 use std::ptr;
 
 use windows_sys::Win32::{
-    Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
         FreeSid,
         Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath},
