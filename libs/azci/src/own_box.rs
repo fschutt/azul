@@ -784,6 +784,7 @@ fn drop_layer(layer: &Path) {
     if crate::own_lane::remove_tree(layer).is_ok() {
         // drop: a note without its layer names nothing, and the next sweep finds it again
         let _ = fs::remove_file(layer.with_extension("used"));
+        // drop: the list of the packages of a layer that is gone; a new layer of the same name writes its own over it
         let _ = fs::remove_file(layer.with_extension(PACKAGES_END));
     }
 }

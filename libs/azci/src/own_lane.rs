@@ -543,6 +543,7 @@ impl Place {
 
     /// Notes that the place was used, and removes the build folders of others when the disk has no room.
     fn used(&self, root: &Path, say: &mut dyn FnMut(&str)) {
+        // drop: without the note the place counts as used at its last note, so it goes a little earlier when the disk is full
         let _ = private::write(&used_file(&self.dir), "");
         for line in make_room(&root.join(PLACES), &self.dir, Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))) {
             say(&line);
