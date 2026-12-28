@@ -1,30 +1,96 @@
 #!/bin/bash
-# Fetches Firecracker 1.19.0, the program that makes a virtual machine for a job (libs/azci/src/vm.rs), as its publisher has built it:
-#   firecracker.sh x86_64|aarch64 NEWFOLDER
-# NEWFOLDER gets the program `firecracker`, unchanged, and its licence texts: LICENSE (Apache-2.0), NOTICE and THIRD-PARTY.
-# The publisher signs neither the tag nor the release, and GitHub has no attestation of it (looked at on 28 December 2026): what holds are the digests
-# here, of the archive and of each file. A newer version gets new digests here and in ../install/SERVER-FILES.md.
+# Builds Firecracker 1.19.0, the program that makes a virtual machine for a job (libs/azci/src/vm.rs), from its sources:
+#   firecracker.sh x86_64|aarch64 NEWFOLDER [JOBS]
+# NEWFOLDER gets the sources, the build, and in `out` the program `firecracker` with its licence texts. On an x86-64 Linux, for both processors. The same
+# bytes come out in any folder, with the compilers that are written down in ../install/SERVER-FILES.md; `out/made-with.txt` names those of this run.
+# Needs: git, curl, gcc, make, clang (its library reads the kernel's headers), rustup with the toolchain below, and for aarch64 aarch64-linux-gnu-gcc.
 set -euo pipefail
-[ $# = 2 ] || { echo "firecracker.sh x86_64|aarch64 NEWFOLDER" >&2; exit 2; }
-version=v1.19.0 kind="$1" out="$2"
+[ $# -ge 2 ] || { echo "firecracker.sh x86_64|aarch64 NEWFOLDER [JOBS]" >&2; exit 2; }
+kind="$1" work="$2" jobs="${3:-3}"
+version=v1.19.0
+commit=2877ca690fcb45557ec9322bd5cca36a5883d941
+tree=ae2908c27423ea7bbec307bd7a37b7d78e916842
+lock=93e8957320dc18a2322bcbf53cfa0cbe254146f5d3526be2c0fa8af7799f160a
+toolchain=1.100.1
+# only its headers go into the program: the C library itself is the one of the Rust toolchain
+musl=musl-1.2.6 musl_sum=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
+# turns the list of allowed calls in the tree into the filter that is built into the program; it runs in the build only
+seccomp=libseccomp-2.6.2 seccomp_sum=6b845d352c6d7887d8d134c43d86850d40f5dcee11ad1675c18197ae4d869d42
+[ "$(uname -sm)" = "Linux x86_64" ] || { echo "this build runs on an x86-64 Linux" >&2; exit 1; }
 case "$kind" in
-  x86_64) archive=400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a program=2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a ;;
-  aarch64) archive=73ff6d342a3a318c8c233325dbcbc422ee40713ea174d53c190bf76cd2f6d19d program=ac5ea76a9751955a0c181c0fb4574426ff948c10d332eca6fc8a2e01539aa574 ;;
+  x86_64) cross="" headers=/usr/include/x86_64-linux-gnu ;;
+  aarch64) cross=aarch64-linux-gnu- headers=/usr/aarch64-linux-gnu/include ;;
   *) echo "x86_64 or aarch64" >&2; exit 2 ;;
 esac
 is() { # FILE SHA256
-  local got; if command -v sha256sum > /dev/null; then got=$(sha256sum "$1"); else got=$(shasum -a 256 "$1"); fi
+  local got; got=$(sha256sum "$1")
   [ "${got%% *}" = "$2" ] || { echo "$1 is not the file that is written down here (SHA-256 $2)" >&2; exit 1; }
 }
-mkdir "$out"
-file="$out/firecracker-$version-$kind.tgz" top="release-$version-$kind"
-curl -fsSL --retry 5 -o "$file" "https://github.com/firecracker-microvm/firecracker/releases/download/$version/firecracker-$version-$kind.tgz"
-is "$file" "$archive"
-tar -xzf "$file" -C "$out" --strip-components=1 "$top/firecracker-$version-$kind" "$top/LICENSE" "$top/NOTICE" "$top/THIRD-PARTY"
-mv "$out/firecracker-$version-$kind" "$out/firecracker"
-is "$out/firecracker" "$program"
-is "$out/LICENSE" cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
-is "$out/NOTICE" 0f443af83ca8226c7ec44e2ade3a09fa3eed8c9b923b6c014b6d439816b6f1c2
-is "$out/THIRD-PARTY" a6d3ebd1c2f37d4fd83d0676621f695fc0cc2d8c6e646cdbb831b46e0650c208
-chmod 755 "$out/firecracker"
-echo "$out/firecracker"
+mkdir "$work"
+work="$(cd "$work" && pwd)"
+mkdir "$work/get" "$work/tools" "$work/out" "$work/cargo"
+export LC_ALL=C.UTF-8 TZ=UTC SOURCE_DATE_EPOCH=0
+
+git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" https://github.com/firecracker-microvm/firecracker "$work/tree"
+[ "$(git -C "$work/tree" rev-parse HEAD)" = "$commit" ] || { echo "the tag $version is not commit $commit" >&2; exit 1; }
+[ "$(git -C "$work/tree" rev-parse 'HEAD^{tree}')" = "$tree" ] || { echo "the commit has not the tree $tree" >&2; exit 1; }
+is "$work/tree/Cargo.lock" "$lock"
+curl -fsSL --retry 5 -o "$work/get/$musl.tar.gz" "https://musl.libc.org/releases/$musl.tar.gz"
+is "$work/get/$musl.tar.gz" "$musl_sum"
+curl -fsSL --retry 5 -o "$work/get/$seccomp.tar.gz" "https://github.com/seccomp/libseccomp/releases/download/v${seccomp#*-}/$seccomp.tar.gz"
+is "$work/get/$seccomp.tar.gz" "$seccomp_sum"
+tar -xzf "$work/get/$musl.tar.gz" -C "$work/get"
+tar -xzf "$work/get/$seccomp.tar.gz" -C "$work/get"
+
+cd "$work/get/$musl"
+./configure --prefix="$work/tools/musl" --target="$kind-linux-musl" --disable-shared --enable-wrapper=gcc CROSS_COMPILE="$cross" CC="${cross}gcc" > "$work/musl.log" 2>&1
+make -j"$jobs" >> "$work/musl.log" 2>&1
+make install >> "$work/musl.log" 2>&1
+[ -x "$work/tools/musl/bin/musl-gcc" ] || { echo "no musl-gcc was made, see $work/musl.log" >&2; exit 1; }
+for name in linux asm-generic; do ln -s "$([ -d "$headers/$name" ] && echo "$headers/$name" || echo "/usr/include/$name")" "$work/tools/musl/include/$name"; done
+ln -s "$headers/asm" "$work/tools/musl/include/asm"
+cd "$work/get/$seccomp"
+./configure --prefix="$work/tools/seccomp" --enable-static=yes --enable-shared=no > "$work/seccomp.log" 2>&1
+make -j"$jobs" >> "$work/seccomp.log" 2>&1
+make install >> "$work/seccomp.log" 2>&1
+
+cd "$work/tree"
+target="$kind-unknown-linux-musl"
+under="${target//-/_}" upper="$(echo "${target//-/_}" | tr a-z A-Z)"
+[ -f "resources/seccomp/$target.json" ] || { echo "no list of allowed calls for $target in the tree" >&2; exit 1; }
+map="-ffile-prefix-map=$work/tree=/firecracker -ffile-prefix-map=$work/cargo=/cargo -ffile-prefix-map=$work/tools=/tools"
+export CARGO_HOME="$work/cargo" CARGO_INCREMENTAL=0
+export "CC_$under=$work/tools/musl/bin/musl-gcc" "AR_$under=${cross}ar" "CFLAGS_$under=$map"
+export "CARGO_TARGET_${upper}_LINKER=${cross}gcc"
+export "CARGO_TARGET_${upper}_RUSTFLAGS=--remap-path-prefix=$work/tree=/firecracker --remap-path-prefix=$work/cargo=/cargo"
+export "BINDGEN_EXTRA_CLANG_ARGS_$under=--target=$kind-linux-musl -nostdlibinc -isystem $work/tools/musl/include"
+# for the programs of the build itself: the crate asks for `-lseccomp`
+export LIBRARY_PATH="$work/tools/seccomp/lib"
+cargo "+$toolchain" fetch --locked --target "$target" > "$work/cargo.log" 2>&1 || { tail -30 "$work/cargo.log" >&2; exit 1; }
+cargo "+$toolchain" build --frozen --release -j "$jobs" --target "$target" -p firecracker --bin firecracker >> "$work/cargo.log" 2>&1 || { tail -60 "$work/cargo.log" >&2; exit 1; }
+[ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "the build changed the sources" >&2; exit 1; }
+
+"${cross}objcopy" --strip-debug "build/cargo_target/$target/release/firecracker" "$work/out/firecracker"
+if "${cross}readelf" -lW "$work/out/firecracker" | grep -q INTERP; then echo "the program is not static" >&2; exit 1; fi
+if grep -aqF "$work" "$work/out/firecracker"; then echo "the program names the folder it was built in" >&2; exit 1; fi
+cp LICENSE NOTICE THIRD-PARTY "$work/out/"
+# the crates that went in, each with the licence texts it brings
+cargo "+$toolchain" tree --frozen --target "$target" -p firecracker -e normal --prefix none --format '{p}' | awk 'NF >= 2 && $3 !~ /^\(\// { sub(/^v/, "", $2); print $1 "-" $2 }' | LC_ALL=C sort -u > "$work/crates.txt"
+while read -r crate; do
+  found=("$work"/cargo/registry/src/*/"$crate")
+  # a crate of Firecracker's authors that is taken from its repository, at the commit in Cargo.lock
+  [ "$crate" != micro_http-0.1.0 ] || found=("$work"/cargo/git/checkouts/micro-http-*/*)
+  [ -d "${found[0]}" ] || { echo "no sources of $crate" >&2; exit 1; }
+  echo "==== $crate: $(sed -n 's/^license = "\(.*\)"$/\1/p' "${found[0]}/Cargo.toml" | head -1)"
+  find "${found[0]}" -maxdepth 1 -type f \( -iname 'licen*' -o -iname 'copying*' -o -iname 'notice*' \) | LC_ALL=C sort | while read -r text; do cat "$text"; echo; done
+done < "$work/crates.txt" > "$work/out/CRATES"
+{
+  echo "firecracker $version commit $commit tree $tree Cargo.lock $lock features none"
+  echo "$musl $musl_sum"
+  echo "$seccomp $seccomp_sum"
+  rustc "+$toolchain" --version
+  "${cross}gcc" --version | head -1
+  "${cross}ld" --version | head -1
+  clang --version | head -1
+} > "$work/out/made-with.txt"
+sha256sum "$work/out/firecracker"
