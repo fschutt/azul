@@ -790,7 +790,12 @@ fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
         (None, None) => list,
     };
     out.push(card_bar(app, &list.with_some(crate::ws_mail_relay::instead(ws))));
-    out.extend(filed_row(ws, app, saved));
+    // where the customer opens the port himself nobody is written to, and the next look says whether it is open
+    if entry.way.value.by_customer() && saved.port25.filed_at.is_none() {
+        out.push(muted(&t_args("azworkspace-port25-then-look", &[("provider", Arg::from(entry.name))])));
+    } else {
+        out.extend(filed_row(ws, app, saved));
+    }
     out
 }
 
