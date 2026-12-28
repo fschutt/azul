@@ -2776,6 +2776,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-doc-sync",
  "azlin-room-core",
+ "azlin-run-program",
  "azlin-space-kit",
  "azlin-storage",
  "iroh",
