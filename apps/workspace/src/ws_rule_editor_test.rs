@@ -122,6 +122,7 @@ fn a_copy_is_a_rule_of_its_own() {
 
 #[test]
 fn another_area_starts_with_a_condition_that_fits_and_for_all() {
+    let _words = crate::l10n::in_english();
     let mut editor = RuleEditor::new("server.disk.used.pct").expect("a metric of the catalog");
     editor.reach = Reach::Chosen;
     editor.chosen.insert("srv-1".to_string());
