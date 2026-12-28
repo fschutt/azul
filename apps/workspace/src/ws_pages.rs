@@ -333,7 +333,7 @@ pub(crate) fn update(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, she
             Err(words) => cmds.push(Cmd::Notice(Some(words))),
         },
         PagesAct::RemovePage(page) => {
-            let result = model.remove_page(&ctx(f), &page);
+            let result = model.take_off_list(&ctx(f), &page);
             if done(result, |()| Vec::new(), &mut cmds) {
                 keep_share(&page, None, &mut cmds);
                 cmds.push(Cmd::Close);

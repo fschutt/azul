@@ -1,7 +1,10 @@
 use super::*;
+
+use azlin_mesh::heard::Stand;
+
 use crate::{
     pages::PagesCtx,
-    pages_backend::NetworkRead,
+    pages_backend::{remove_everywhere, NetworkRead},
     pages_net::pages_net_test::{setup, staged},
     limits::Limits,
 };
@@ -13,7 +16,7 @@ fn ctx(limits: &Limits) -> PagesCtx<'_> {
 }
 
 fn names(delivery: &Delivery) -> (Vec<&str>, Vec<&str>) {
-    (delivery.done.iter().map(String::as_str).collect(), delivery.missed.iter().map(String::as_str).collect())
+    (delivery.done(), delivery.missed())
 }
 
 /// The setup workspace and the machines that mirror it: v1 to v3, v3 live, both machines up.
@@ -277,4 +280,40 @@ fn pinning_and_memory_enforce_surge_headroom_budget_and_report_telemetry() {
     let read = NetworkRead { network: "main".to_string(), sites: fake.read_sites("main").unwrap() };
     ws.note_sites(&[read], 1_000, 20_833, &limits);
     assert!(ws.page(&page).unwrap().pin_in_memory);
+}
+
+#[test]
+fn a_page_leaves_the_list_only_with_the_word_of_every_server_there_is_now() {
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let (mut ws, fake, page) = world();
+    let sites = ws.plan_page_sites(&c, &page).expect("sites");
+    fake.set_health("proxy-2", Health::Down);
+    let some = remove_everywhere(&fake, &page, &sites, |_| {});
+    let Stand::Some { missed, .. } = some.stand() else { panic!("{some:?}") };
+    assert_eq!(missed, ["proxy-2"]);
+    fake.set_health("proxy-2", Health::Up);
+    let all = remove_everywhere(&fake, &page, &sites, |_| {});
+    let Stand::Everybody(gone) = all.stand() else { panic!("{all:?}") };
+    // a third server joins the network of the page after the others were asked
+    let (net, third) = (ws.networks.list[0].id.clone(), ws.server_of_program("proxy-3", crate::installs::Program::Azproxy).expect("the third").id.clone());
+    ws.set_network_member(&c, &net, &third, true).expect("joined");
+    let words = ws.remove_page(&c, &gone).expect_err("one was not asked");
+    assert_eq!((words.key.as_str(), words.get("servers")), ("azworkspace-pages-remove-not-asked", Some("proxy-3")));
+    assert!(ws.page(&page).is_some());
+    ws.set_network_member(&c, &net, &third, false).expect("left");
+    ws.remove_page(&c, &gone).expect("every server there is now removed it");
+    assert!(ws.page(&page).is_none());
+}
+
+#[test]
+fn a_call_that_fails_for_one_network_is_no_removal() {
+    let limits = Limits::default();
+    let (ws, fake, page) = world();
+    let sites = ws.plan_page_sites(&ctx(&limits), &page).expect("sites");
+    fake.fail_next(PagesError::Failed("no".to_string()));
+    let mut failed = 0;
+    let heard = remove_everywhere(&fake, &page, &sites, |result| failed += usize::from(result.is_err()));
+    assert_eq!(failed, 1);
+    assert!(matches!(heard.stand(), Stand::Nobody { .. }));
 }

@@ -109,9 +109,9 @@ pub enum Still<'a, W> {
 }
 
 impl<'a, W> Everybody<'a, W> {
-    /// What was confirmed, when every server of `now` was asked.
-    pub fn still(&self, now: &[impl AsRef<str>]) -> Still<'a, W> {
-        let new: Vec<String> = now.iter().map(AsRef::as_ref).filter(|server| !self.asked.contains(server)).map(str::to_string).collect();
+    /// What was confirmed, when every server that `now` names was asked: the servers there are now for this change.
+    pub fn still<S: AsRef<str>>(&self, now: impl FnOnce(&W) -> Vec<S>) -> Still<'a, W> {
+        let new: Vec<String> = now(self.what).iter().map(AsRef::as_ref).filter(|server| !self.asked.contains(server)).map(str::to_string).collect();
         if new.is_empty() {
             Still::All(self.what)
         } else {
@@ -133,9 +133,22 @@ impl<W> Heard<W> {
     }
 
     /// The answers to a command of this change. Who missed one command missed the change.
-    pub fn and<T, C: Cause>(mut self, answers: &Answers<T, C>) -> Heard<W> {
-        for (server, answer) in answers.rows() {
+    pub fn and<T, C: Cause>(self, answers: &Answers<T, C>) -> Heard<W> {
+        self.and_rows(answers.rows())
+    }
+
+    /// The same from the rows of a command that ran in another program part.
+    pub fn and_rows<T, C: Cause>(mut self, rows: &[(String, Answer<T, C>)]) -> Heard<W> {
+        for (server, answer) in rows {
             self.note(server, One::of(answer));
+        }
+        self
+    }
+
+    /// What was heard of a part of this change: one network of several.
+    pub fn part<P>(mut self, part: &Heard<P>) -> Heard<W> {
+        for (server, one) in &part.rows {
+            self.note(server, *one);
         }
         self
     }

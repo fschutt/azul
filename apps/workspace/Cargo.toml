@@ -65,6 +65,8 @@ azlin-azproxy = { path = "../../libs/azproxy", default-features = false, feature
 azlin-azci = { path = "../../libs/azci", default-features = false, features = ["mesh", "install"] }
 # The runners screen: the requests to join the AzCI mesh, in the folder the serving machine of this computer keeps (no azci program
 # is started).
+# What each server answered to a change, and the proof that all of them did it.
+azlin-mesh = { path = "../../libs/mesh" }
 azlin-mesh-requests = { path = "../../libs/mesh-requests" }
 azlin-page-approval = { path = "../../libs/page-approval" }
 azlin-sdt = { path = "../../libs/sdt" }

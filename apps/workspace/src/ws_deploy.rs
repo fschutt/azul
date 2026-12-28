@@ -23,12 +23,13 @@ use azlin_sdt::{
     framework::Framework,
     workflow::{runs, Runs},
 };
+use azlin_mesh::heard::{Everybody, Heard, Stand};
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
     networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{Page, PageMode, PagesCtx},
-    pages_backend::{Delivery, NetworkRead, PagesBackend, PagesError},
+    pages_backend::{remove_everywhere, Delivery, NetworkRead, PagesBackend, PagesError, Removal},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
@@ -506,6 +507,8 @@ pub(crate) struct Answer {
     pub(crate) percent: Option<u8>,
     /// What the machines took, or why a call was refused.
     pub(crate) result: Result<Delivery, Words>,
+    /// What the servers said to the removal of a page.
+    pub(crate) removal: Option<Heard<Removal>>,
     /// What azproxy said about a failure, for the activity list.
     pub(crate) why: Option<String>,
     /// What azproxy said beside a call that failed.
@@ -540,7 +543,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, from: None, folder: None, for_page: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::nobody()), removal: None, why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, from: None, folder: None, for_page: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -676,12 +679,12 @@ pub(crate) fn run(job: Job) -> Answer {
             answer
         }
         Call::Remove { page, sites } => {
+            let removal = remove_everywhere(backend, &page, &sites, |result| {
+                got.take(result);
+            });
             let mut answer = Answer::new(What::Remove, Some(page), at);
             answer.label = sites.first().map(|site| site.host.clone());
-            // every network is asked: what one of them refuses keeps the site on no other
-            for site in &sites {
-                got.take(backend.remove_site(site));
-            }
+            answer.removal = Some(removal);
             answer
         }
         Call::Pause { page, sites, on } => {
@@ -747,7 +750,7 @@ pub(crate) fn run(job: Job) -> Answer {
             match backend.write_workflow(&plan) {
                 Ok(file) => {
                     answer.label = Some(file.path);
-                    got.deliveries.push(Delivery { notes: file.notes, ..Delivery::default() });
+                    got.deliveries.push(Delivery::nobody().with_notes(file.notes));
                 }
                 Err(error) => got.refuse(&error),
             }
@@ -1392,8 +1395,18 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
 
 // ---- the answers ----
 
-/// The sentence for a call that worked and reached every machine.
-fn done_words(answer: &Answer) -> Option<Words> {
+/// The sentence for a call that is over: "done" is said with the proof that every machine did it.
+fn end_words(answer: &Answer, delivery: &Delivery, name_of: &dyn Fn(&str) -> String) -> Option<Words> {
+    match (delivery.stand(), answer.what) {
+        (Stand::Everybody(proof), _) => done_words(answer, &proof),
+        // these ask no machine, or have their own sentence for a network without one
+        (Stand::NobodyAsked, What::Workflow) => Some(Words::new("azworkspace-pages-done-workflow").arg("file", answer.label.clone()?)),
+        (Stand::NobodyAsked, What::Preview | What::Sync | What::Smaller | What::Look | What::Folder | What::NewPage) => None,
+        (Stand::NobodyAsked, What::Deploy | What::Rollout | What::RollBack | What::Revoke | What::Pause(_) | What::Remove | What::Resend | What::Pin | What::Memory) | (Stand::Some { .. } | Stand::Nobody { .. }, _) => delivery.words(name_of),
+    }
+}
+
+fn done_words(answer: &Answer, _proof: &Everybody<'_, ()>) -> Option<Words> {
     match answer.what {
         What::Deploy => Some(Words::new("azworkspace-pages-done-deploy")),
         What::Rollout => {
@@ -1411,8 +1424,7 @@ fn done_words(answer: &Answer) -> Option<Words> {
         What::Resend => Some(Words::new("azworkspace-pages-done-resend")),
         What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),
         What::Memory => Some(Words::new("azworkspace-pages-done-memory")),
-        What::Workflow => Some(Words::new("azworkspace-pages-done-workflow").arg("file", answer.label.clone()?)),
-        What::Preview | What::Sync | What::Smaller | What::Look | What::Folder | What::NewPage => None,
+        What::Workflow | What::Preview | What::Sync | What::Smaller | What::Look | What::Folder | What::NewPage => None,
     }
 }
 
@@ -1508,10 +1520,8 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut
         }
         Ok(delivery) => {
             cmds.extend(delivery.notes.iter().map(|note| Cmd::Log(answer.at, Words::new("azworkspace-log-azproxy").arg("text", note))));
-            let missed = {
-                let name_of = |proxy: &str| model.proxy_label(proxy);
-                delivery.words(&name_of)
-            };
+            let ended = end_words(&answer, delivery, &|proxy: &str| model.proxy_label(proxy));
+            let missed = ended.clone().filter(|_| !delivery.complete() && answer.what != What::Workflow);
             // a folder that comes from another program next opens its form over the sentence
             cmds.extend(missed.iter().map(|words| Cmd::Log(answer.at, words.clone())));
             let learned = answer.learned.as_ref().and_then(|(network, learned)| model.learn(NetworkKind::Pages, network, learned, f.limits));
@@ -1523,7 +1533,7 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut
                     cmds.push(Cmd::Log(answer.at, words.clone()));
                 }
             }
-            if let Some(words) = waits.or(missed).or(learned).or_else(|| done_words(&answer)) {
+            if let Some(words) = waits.or(missed).or(learned).or(ended) {
                 cmds.push(Cmd::Notice(Some(words)));
             }
         }
@@ -1545,13 +1555,16 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, mut
         }
     }
     // only when no server has it any more: the row is the way to try again
-    let removed = answer.what == What::Remove && answer.result.as_ref().is_ok_and(Delivery::complete);
-    if let (true, Some(page)) = (removed, &answer.page) {
-        let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
-        if let Err(words) = model.remove_page(&c, page) {
-            cmds.push(Cmd::Notice(Some(words)));
-        }
-    }
+    let removed = match answer.removal.as_ref().map(Heard::stand) {
+        Some(Stand::Everybody(gone)) => match model.remove_page(&PagesCtx { actor: f.actor, today: f.today, limits: f.limits }, &gone) {
+            Ok(()) => true,
+            Err(words) => {
+                cmds.push(Cmd::Notice(Some(words)));
+                false
+            }
+        },
+        Some(Stand::NobodyAsked | Stand::Some { .. } | Stand::Nobody { .. }) | None => false,
+    };
     if !answer.reads.is_empty() {
         let _unlisted = model.note_sites(&answer.reads, answer.at, f.today, f.limits);
         update_silence(st, model, &answer.reads, answer.at, &mut cmds);

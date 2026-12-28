@@ -129,12 +129,12 @@ fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let made = pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made").delivery;
     assert!(made.notes.iter().any(|note| note.contains("web1 did not say which server list of main it holds")), "{:?}", made.notes);
     // no server answers here: the network is made in the home, and each one is named that has not got the new list
-    assert_eq!((made.done, made.missed, members()), (names(&[]), names(&["web1"]), names(&["web1"])));
+    assert_eq!((made.done(), made.missed(), members()), (vec![], vec!["web1"], names(&["web1"])));
     assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
     // the window does not show web1 and web2, which another computer put in: they stay, and the window is told
     pages.sync_network(&sync("main", &["web1", "web2"]), &joined("web2")).expect("added");
     let changed = pages.sync_network(&sync("main", &["web3"]), &joined("web3")).expect("added");
-    assert_eq!((changed.delivery.missed, members()), (names(&["web1", "web2", "web3"]), names(&["web1", "web2", "web3"])));
+    assert_eq!((changed.delivery.missed(), members()), (vec!["web1", "web2", "web3"], names(&["web1", "web2", "web3"])));
     assert_eq!(changed.learned, Learned { joined: names(&["web1", "web2"]), left: Vec::new() });
     let changed = pages.sync_network(&sync("main", &["elsewhere", "web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("taken out");
     assert_eq!((members(), changed.learned), (names(&["web2", "web3"]), Learned { joined: Vec::new(), left: names(&["elsewhere"]) }));
@@ -279,12 +279,12 @@ fn which_machines_took_a_call_is_a_row_for_each_and_one_that_may_have_it_is_not_
     let members = names(&["web1", "web2", "web3"]);
     let done = || Answer::Done(());
     let all = delivery_of(&ran(0, &[("web1", done()), ("web2", done()), ("web3", done())]), &members).unwrap();
-    assert!(all.complete() && all.done.len() == 3);
+    assert!(all.complete() && all.done().len() == 3);
     let some = delivery_of(&ran(75, &[("web1", silent(Sent::No)), ("web2", done()), ("web3", silent(Sent::Maybe))]), &members).unwrap();
-    assert_eq!((some.done, some.missed, some.unsure), (names(&["web2"]), names(&["web1"]), names(&["web3"])));
+    assert_eq!((some.done(), some.missed(), some.unsure()), (vec!["web2"], vec!["web1"], vec!["web3"]));
     let left = |part: fn(Reason) -> Left| Answer::Partly { did: (), left: vec![part(Reason::new(Cause::NotYet, "it still gives v4"))] };
     let part = delivery_of(&ran(75, &[("web1", done()), ("web2", left(Left::Undone)), ("web3", left(Left::Open))]), &members).unwrap();
-    assert_eq!((part.done, part.missed, part.unsure), (names(&["web1"]), names(&["web2"]), names(&["web3"])));
+    assert_eq!((part.done(), part.missed(), part.unsure()), (vec!["web1"], vec!["web2"], vec!["web3"]));
     let none: Vec<(&str, Answer<()>)> = ["web1", "web2", "web3"].map(|name| (name, silent(Sent::No))).to_vec();
     assert_eq!(delivery_of(&ran(75, &none), &members), Err(PagesError::Unreachable));
     assert_eq!(delivery_of(&ran(75, &[]), &members), Err(PagesError::Unreachable), "one server, not asked");
@@ -296,9 +296,9 @@ fn a_server_that_was_not_asked_missed_the_call_and_one_that_is_new_in_the_networ
     let members = names(&["web1", "web9"]);
     let done = || Answer::Done(());
     let some = delivery_of(&ran(0, &[("web1", done())]), &members).unwrap();
-    assert_eq!((some.complete(), some.done, some.missed), (false, names(&["web1"]), names(&["web9"])));
+    assert_eq!((some.complete(), some.done(), some.missed()), (false, vec!["web1"], vec!["web9"]));
     let new = delivery_of(&ran(1, &[("web1", done()), ("web9", done()), ("web2", Answer::Refused(Reason::new(Cause::Busy, "at work")))]), &members).unwrap();
-    assert_eq!((new.complete(), new.missed), (false, names(&["web2"])));
+    assert_eq!((new.complete(), new.missed()), (false, vec!["web2"]));
 }
 
 #[test]
@@ -310,7 +310,7 @@ fn a_command_that_failed_beside_what_every_server_did_is_not_complete() {
     }
     // a server that has it is named although another one has no room
     let some = delivery_of(&ran(1, &[("web1", Answer::Done(())), ("web2", Answer::Refused(Reason::new(Cause::PinBudget, "no room")))]), &members).unwrap();
-    assert_eq!((some.done, some.missed), (names(&["web1"]), names(&["web2"])));
+    assert_eq!((some.done(), some.missed()), (vec!["web1"], vec!["web2"]));
 }
 
 fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
@@ -466,11 +466,11 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
         (result, made)
     };
     let (all, made) = calls(&[]);
-    assert_eq!((all.unwrap().done, made.len()), (members.clone(), 4));
+    assert_eq!((all.unwrap().done().len(), made.len()), (members.len(), 4));
     assert!(made[..2].iter().all(|call| call.starts_with("site approve")) && made[2..].iter().all(|call| call.starts_with("deploy") && call.ends_with("--network main")));
     let (some, made) = calls(&["web2"]);
     let some = some.unwrap();
-    assert_eq!((some.done, some.missed), (names(&["web1"]), names(&["web2"])));
+    assert_eq!((some.done(), some.missed()), (vec!["web1"], vec!["web2"]));
     assert_eq!(made.len(), 4);
     assert!(made[2..].iter().all(|call| call.ends_with("--proxy web1")), "{made:?}");
     let (none, made) = calls(&["web1", "web2"]);

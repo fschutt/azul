@@ -334,7 +334,7 @@ fn a_page_that_moves_to_another_address_says_that_the_old_one_still_answers_and_
     let c = PagesCtx { actor: &actor, today, limits: &limits };
     let db = ws.workspace.add_database(&c, "Shop", "mysql://db.example.net:3306/shop").expect("a database").id;
     ws.workspace.bind_site(&c, &db, "new.example.org", "main", azworkspace_core::databases::DbAccess::ReadOnly).expect("bound");
-    ws.workspace.remove_page(&c, &company).expect("removed");
+    ws.workspace.take_off_list(&c, &company).expect("removed");
     assert!(ws.workspace.database(&db).expect("the database").bindings.is_empty());
 }
 

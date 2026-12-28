@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use azlin_mesh::heard::Stand;
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     databases::split_password,
@@ -440,7 +441,11 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
             match result {
                 Ok(MadeSite { file, delivery, end, password, domain, binding }) => {
                     let admin_url = format!("https://{}{}", plan.host, plan.kind.admin_path());
-                    let words = crate::ws_openfile::without(&delivery);
+                    let words = match delivery.stand() {
+                        // the site stood there from an earlier try: this one sent no file
+                        Stand::NobodyAsked => None,
+                        Stand::Everybody(_) | Stand::Some { .. } | Stand::Nobody { .. } => crate::ws_openfile::without(&delivery),
+                    };
                     let kept = model.note_new_site(&ctx(f), &plan, &form, &file, binding);
                     cmds.push(Cmd::Log(at, Words::new(end.setup_log()).arg("host", &plan.host)));
                     st.made = Some(Made { host: plan.host, admin: plan.admin, admin_url, page: kept.as_ref().ok().map(|noted| noted.id.clone()), password: Some(password).filter(|_| end.password_holds()), what: Ordered::Site(end, domain) });

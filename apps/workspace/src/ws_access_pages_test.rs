@@ -81,17 +81,17 @@ impl PagesBackend for Servers {
     fn ask_again(&self, plan: &AskAgainPlan) -> Result<Delivery, PagesError> {
         self.asked.lock().unwrap().push(plan.host.clone());
         let list = self.list.lock().unwrap().clone();
-        let mut delivery = Delivery::default();
+        let (mut done, mut missed) = (Vec::new(), Vec::new());
         for (name, root, on) in list {
             if !on {
-                delivery.missed.push(name.to_string());
+                missed.push(name);
                 continue;
             }
             let ran = self.run(&root, &["site", "ask-again", &plan.host, &plan.publisher]);
             assert_eq!(ran.status, 0, "{} {}", ran.why, String::from_utf8_lossy(&ran.out));
-            delivery.done.push(name.to_string());
+            done.push(name);
         }
-        Ok(delivery)
+        Ok(azworkspace_core::pages_backend_fake::answered(&done, &missed, &[]))
     }
     fn sync_network(&self, _: &NetworkSync, _: &MemberChange) -> Result<Synced, PagesError> {
         Err(not())

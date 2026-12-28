@@ -1,4 +1,4 @@
-use azworkspace_core::{limits::Limits, networks_sample::sample_with_networks, pages_backend::Delivery, words::Words};
+use azworkspace_core::{limits::Limits, networks_sample::sample_with_networks, words::Words};
 
 use super::*;
 use crate::{
@@ -25,7 +25,7 @@ fn to_the_end(ws: &mut Ws, answer: Answer) {
 #[test]
 fn what_follows_an_answer_is_counted_once() {
     let _words = crate::l10n::in_english();
-    let approved = Did { host: "new.example.org".to_string(), hosts: vec!["new.example.org".to_string()], site: "New".to_string(), version: 1, approved: true, delivery: Some(Delivery::default()), network: Some("main".to_string()), sender: None, unsaid: false, ended: false, trouble: None };
+    let approved = Did { host: "new.example.org".to_string(), hosts: vec!["new.example.org".to_string()], site: "New".to_string(), version: 1, approved: true, delivery: Some(azworkspace_core::pages_backend_fake::answered(&["a"], &[], &[])), network: Some("main".to_string()), sender: None, unsaid: false, ended: false, trouble: None };
     for result in [Ok(Box::new(approved)), Err(Words::new("azworkspace-requests-err-other").arg("why", "x"))] {
         let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_networks(), Limits::default(), Services::sample(), None);
         to_the_end(&mut ws, Answer::Did { id: None, result });

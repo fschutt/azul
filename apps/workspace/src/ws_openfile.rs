@@ -8,6 +8,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use azlin_mesh::heard::Stand;
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     networks::NetworkKind,
@@ -251,13 +252,16 @@ fn show(st: &mut FileUi, model: &Workspace, file: PageFile) {
     st.file = Some(file);
 }
 
-/// The words for the servers that did not take a file, or may have; `None` when every one took it.
+/// The words for the servers that did not take a file, or may have, or for none that was asked; `None` when every one took it.
 pub(crate) fn without(delivery: &Delivery) -> Option<Words> {
-    match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
-        (true, true) => None,
-        (false, true) => Some(Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", "))),
-        (false, false) => Some(Words::new("azworkspace-file-missed-and-may-have").arg("servers", delivery.missed.join(", ")).arg("unsure", delivery.unsure.join(", "))),
-        (true, false) => Some(Words::new("azworkspace-file-may-have").arg("servers", delivery.unsure.join(", "))),
+    match delivery.stand() {
+        Stand::Everybody(_) => None,
+        Stand::NobodyAsked => Some(Words::new("azworkspace-pages-delivery-nobody")),
+        Stand::Some { missed, unsure, .. } | Stand::Nobody { missed, unsure } => Some(match (missed.is_empty(), unsure.is_empty()) {
+            (_, true) => Words::new("azworkspace-file-missed").arg("servers", missed.join(", ")),
+            (false, false) => Words::new("azworkspace-file-missed-and-may-have").arg("servers", missed.join(", ")).arg("unsure", unsure.join(", ")),
+            (true, false) => Words::new("azworkspace-file-may-have").arg("servers", unsure.join(", ")),
+        }),
     }
 }
 
@@ -283,14 +287,14 @@ pub(crate) fn apply(st: &mut FileUi, model: &mut Workspace, f: &Facts<'_>, answe
             st.pushing = false;
             match result {
                 Ok(delivery) => {
-                    for name in &delivery.done {
-                        st.steps.insert(name.clone(), PushStep::Done);
+                    for name in delivery.done() {
+                        st.steps.insert(name.to_string(), PushStep::Done);
                     }
-                    for name in &delivery.missed {
-                        st.steps.insert(name.clone(), PushStep::Failed);
+                    for name in delivery.missed() {
+                        st.steps.insert(name.to_string(), PushStep::Failed);
                     }
-                    for name in &delivery.unsure {
-                        st.steps.insert(name.clone(), PushStep::Unsure);
+                    for name in delivery.unsure() {
+                        st.steps.insert(name.to_string(), PushStep::Unsure);
                     }
                     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
                     match model.note_pushed(&c, &file, &host, &network) {

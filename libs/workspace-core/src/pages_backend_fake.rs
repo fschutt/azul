@@ -14,6 +14,11 @@ use std::{
 
 use azlin_sdt::framework::Framework;
 
+use azlin_mesh::{
+    answer::{Answer, Net, Reason, Sent as NotSent},
+    heard::Stand,
+};
+
 use crate::{
     admin_model::Workspace,
     networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
@@ -271,20 +276,21 @@ impl World {
     fn fan_out(&mut self, network: &str, mut apply: impl FnMut(&mut Machine, u64) -> Result<(), PagesError>) -> Result<Delivery, PagesError> {
         let members = self.members(network)?;
         let now = self.now;
-        let mut delivery = Delivery::default();
+        let mut answers: Vec<(String, Answer<()>)> = Vec::new();
         for name in members {
             let machine = self.machines.entry(name.clone()).or_default();
             if machine.health == Health::Up {
                 apply(machine, now)?;
-                delivery.done.push(name);
+                answers.push((name, Answer::Done(())));
             } else {
-                delivery.missed.push(name);
+                answers.push((name, Answer::NoAnswer { sent: NotSent::No, reason: Reason::new(Net::NoLink, "the machine is off") }));
             }
         }
-        if delivery.done.is_empty() && !delivery.missed.is_empty() {
-            return Err(PagesError::Unreachable);
+        let delivery = Delivery::of(&answers);
+        match delivery.stand() {
+            Stand::Nobody { .. } => Err(PagesError::Unreachable),
+            Stand::NobodyAsked | Stand::Everybody(_) | Stand::Some { .. } => Ok(delivery),
         }
-        Ok(delivery)
     }
 }
 
@@ -395,10 +401,10 @@ impl PagesBackend for FakePages {
             // nobody knows of it, so a machine that was taken out is still in
             world.networks.insert(sync.name.clone(), all.clone());
             world.waits.insert(sync.name.clone());
-            return Ok(Synced { delivery: Delivery { missed: members, ..Delivery::default() }, learned: Learned::of(&sync.members, &all) });
+            return Ok(Synced { delivery: Delivery::nobody().among(&members), learned: Learned::of(&sync.members, &all) });
         }
         world.waits.remove(&sync.name);
-        let delivery = if members.is_empty() { Delivery::default() } else { world.fan_out(&sync.name, |_, _| Ok(()))? };
+        let delivery = if members.is_empty() { Delivery::nobody() } else { world.fan_out(&sync.name, |_, _| Ok(()))? };
         Ok(Synced { delivery, learned: Learned::of(&sync.members, &members) })
     }
 
@@ -641,6 +647,15 @@ impl PagesBackend for FakePages {
             Ok(())
         })
     }
+}
+
+/// The delivery that these answers of the stand-in machines make.
+#[must_use]
+pub fn answered(done: &[&str], missed: &[&str], unsure: &[&str]) -> Delivery {
+    let why = || Reason::new(Net::NoLink, "no answer");
+    let rows = |names: &[&str], answer: Answer<()>| names.iter().map(|name| (name.to_string(), answer.clone())).collect::<Vec<_>>();
+    let maybe = Answer::NoAnswer { sent: NotSent::Maybe, reason: why() };
+    Delivery::of(&[rows(done, Answer::Done(())), rows(missed, Answer::Refused(why())), rows(unsure, maybe)].concat())
 }
 
 #[cfg(test)]

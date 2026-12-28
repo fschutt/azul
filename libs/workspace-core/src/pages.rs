@@ -14,6 +14,7 @@
 //! Every command checks who acts first, then the shape of the request, then the caps. It changes
 //! nothing when it refuses, and raises `rev` by one when it changes something.
 
+use azlin_mesh::heard::{Everybody, Still};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -23,6 +24,7 @@ use crate::{
     limits::{cap_text, Limits},
     networks::{heal_page_networks, NetworkKind},
     page_link::{parse_share_link, public_name, ShareLink, SharePart},
+    pages_backend::Removal,
     pages_net::{Preview, ProxyReport, Rollout, RolloutEvent},
     words::{Outcome, Words},
 };
@@ -693,13 +695,35 @@ impl Workspace {
         Ok(())
     }
 
-    /// Takes a page out of the list. The file stays where it is, and so does the site on its servers ([`Workspace::plan_page_sites`] says what
-    /// to take away there first).
+    /// Takes a page that every server has removed out of the list: the page is the one the servers confirmed.
+    ///
+    /// ```compile_fail,E0308
+    /// use azworkspace_core::{admin_model::Workspace, pages::PagesCtx};
+    /// fn forget(workspace: &mut Workspace, c: &PagesCtx<'_>, page: &str) {
+    ///     let _ = workspace.remove_page(c, page);
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The actor may not; the page is not there; a server of its networks was not asked, because it joined since (`-remove-not-asked`).
+    pub fn remove_page(&mut self, c: &PagesCtx<'_>, gone: &Everybody<'_, Removal>) -> Outcome<()> {
+        match gone.still(|removal| self.proxies_of_page(removal.page())) {
+            Still::All(removal) => self.take_off_list(c, removal.page()),
+            Still::NotAsked(new) => {
+                let names: Vec<String> = new.iter().map(|proxy| self.proxy_label(proxy)).collect();
+                Err(Words::new("azworkspace-pages-remove-not-asked").arg("servers", names.join(", ")))
+            }
+        }
+    }
+
+    /// Takes a page out of the list and nowhere else: the file stays where it is, and so does the site on its servers.
+    /// [`Workspace::remove_page`] is for a page that servers have.
     ///
     /// # Errors
     ///
     /// The actor may not; the page is not there.
-    pub fn remove_page(&mut self, c: &PagesCtx<'_>, id: &str) -> Outcome<()> {
+    pub fn take_off_list(&mut self, c: &PagesCtx<'_>, id: &str) -> Outcome<()> {
         self.may_change_pages(c)?;
         let address = self.the_page(id)?.address.clone();
         self.pages.list.retain(|p| p.id != id);

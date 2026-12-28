@@ -322,20 +322,15 @@ pub(crate) fn with_certificate(domain: DomainLook, listing: &[u8], servers: &[St
 /// a row of a server that is not among them counts as well. A call that no machine took is [`PagesError::Unreachable`] when none was
 /// reached; one that failed, before it reached a machine or beside what they all did, is [`PagesError::Failed`], with what azproxy said.
 pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, PagesError> {
-    let mut delivery = Delivery::default();
     let (mut silent, mut refused, mut failed) = (0usize, None, None);
     for (server, answer) in &ran.rows {
         match answer {
-            Answer::Done(()) => delivery.done.push(server.clone()),
+            Answer::Done(()) => {}
             Answer::Partly { left, .. } if left.iter().all(|part| matches!(part, Left::Undone(_))) => {
                 failed = left.first().map(|part| part.reason().text.clone()).or(failed);
-                delivery.missed.push(server.clone());
             }
-            Answer::Partly { .. } | Answer::NotKnown(_) | Answer::NoAnswer { sent: Sent::Maybe, .. } => delivery.unsure.push(server.clone()),
-            Answer::NoAnswer { sent: Sent::No, .. } => {
-                silent += 1;
-                delivery.missed.push(server.clone());
-            }
+            Answer::Partly { .. } | Answer::NotKnown(_) | Answer::NoAnswer { sent: Sent::Maybe, .. } => {}
+            Answer::NoAnswer { sent: Sent::No, .. } => silent += 1,
             Answer::Refused(reason) | Answer::Failed(reason) | Answer::NotAsked(reason) => {
                 match reason.why {
                     Cause::PinBudget => refused = Some("azworkspace-pages-backend-pin-budget"),
@@ -350,14 +345,14 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
                     // Every other cause has its sentence, and no words of its own in this window.
                     Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::HalfApplied | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::SecretUnset(_) | Cause::AppStarts | Cause::AppDown | Cause::NotSetUp | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
                 }
-                delivery.missed.push(server.clone());
             }
         }
     }
     if !ran.rows.is_empty() {
-        let reached = delivery.done.len() + delivery.unsure.len();
-        let asked = reached + delivery.missed.len();
-        delivery.missed.extend(members.iter().filter(|member| !ran.rows.iter().any(|(server, _)| server == *member)).cloned());
+        let delivery = Delivery::of(&ran.rows);
+        let reached = delivery.done().len() + delivery.unsure().len();
+        let asked = ran.rows.len();
+        let delivery = delivery.among(members);
         return match (reached, refused, failed) {
             (0, Some(key), _) => Err(PagesError::Refused(Words::new(key))),
             (0, None, Some(why)) => Err(PagesError::Failed(why)),
@@ -367,9 +362,9 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
             (_, _, _) => Ok(delivery),
         };
     }
-    // No row: the command asked nobody, or it is one that has only its status. It is 0 when every server did it.
+    // No row: the command asked nobody. Its status alone says nothing of a server, also when it is 0.
     match ran.status {
-        0 => Ok(Delivery { done: members.to_vec(), ..Delivery::default() }),
+        0 => Err(PagesError::Failed("azproxy named no server".to_string())),
         LATER => Err(PagesError::Unreachable),
         _ => Err(PagesError::Failed(ran.why.clone())),
     }
@@ -560,19 +555,19 @@ fn approve_with(plan: &ApprovePlan, members: &[String], run: &mut dyn FnMut(&[St
         return Ok(Delivery::merged(&parts));
     }
     let mut last = PagesError::Unreachable;
-    for proxy in &approved.done {
+    for proxy in approved.done() {
         for args in plan.deploy_args_to(proxy) {
-            match delivery_of(&run(&args)?, std::slice::from_ref(proxy)) {
+            match delivery_of(&run(&args)?, &[proxy.to_string()]) {
                 Ok(delivery) => parts.push(delivery),
                 Err(error) => {
-                    parts.push(Delivery { missed: vec![proxy.clone()], ..Delivery::default() });
+                    parts.push(Delivery::nobody().among(&[proxy]));
                     last = error;
                 }
             }
         }
     }
     let all = Delivery::merged(&parts);
-    if all.done.is_empty() {
+    if all.done().is_empty() {
         Err(last)
     } else {
         Ok(all)
@@ -696,7 +691,7 @@ impl PagesBackend for AzproxyPages {
         let (delivery, binding) = match place {
             // An earlier try went on after the window had closed. Its site keeps its version and its database, whatever the form says now: only the
             // order goes there, and the step of the site says that it is set up.
-            Place::Stands => (Delivery { done: plan.proxies.clone(), ..Delivery::default() }, SiteBinding::ItsOwn),
+            Place::Stands => (Delivery::nobody(), SiteBinding::ItsOwn),
             Place::Free | Place::Begun => {
                 let sent = run(plan.deploy_args(&file_text), None)?;
                 let delivery = delivery_of(&sent, &plan.proxies)?;
@@ -774,8 +769,10 @@ impl PagesBackend for AzproxyPages {
             MemberChange::Left(server) => call("remove", Some(server), &|| !is_in(server))?,
         }
         let late = azproxy::proxylist::undelivered(&home, &sync.name);
-        let (missed, done): (Vec<String>, Vec<String>) = self.members(&sync.name)?.into_iter().partition(|name| late.contains(name));
-        Ok(Synced { delivery: Delivery { done, missed, notes, unsure: Vec::new() }, learned: Learned::of(&sync.members, &azproxy::proxylist::members(&home, &sync.name)) })
+        let members = self.members(&sync.name)?;
+        // azproxy keeps the servers that did not confirm the list; every other one did
+        let confirmed: Vec<(String, Answer<()>)> = members.iter().filter(|name| !late.contains(name)).map(|name| (name.clone(), Answer::Done(()))).collect();
+        Ok(Synced { delivery: Delivery::of(&confirmed).among(&members).with_notes(notes), learned: Learned::of(&sync.members, &azproxy::proxylist::members(&home, &sync.name)) })
     }
 
     fn sent(&self, name: &str) -> Result<networks::Sent, PagesError> {

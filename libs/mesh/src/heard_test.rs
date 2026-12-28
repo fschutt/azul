@@ -27,15 +27,15 @@ fn the_proof_says_what_was_confirmed() {
     });
     assert_eq!(asked_for, ["page a", "page a"]);
     let Stand::Everybody(proof) = heard.stand() else { panic!("{heard:?}") };
-    assert_eq!(proof.still(&["one", "two"]), Still::All(&Removal("page a")));
+    assert_eq!(proof.still(|_| vec!["one", "two"]), Still::All(&Removal("page a")));
 }
 
 #[test]
 fn a_server_that_joined_after_the_question_was_not_asked() {
     let heard = said(&[("one", Answer::Done(())), ("two", Answer::Done(()))]);
     let Stand::Everybody(proof) = heard.stand() else { panic!("{heard:?}") };
-    assert_eq!(proof.still(&["one", "two", "three"]), Still::NotAsked(vec!["three".to_string()]));
-    assert_eq!(proof.still(&["two"]), Still::All(&Removal("page a")), "one that left changes nothing");
+    assert_eq!(proof.still(|_| vec!["one", "two", "three"]), Still::NotAsked(vec!["three".to_string()]));
+    assert_eq!(proof.still(|_| vec!["two"]), Still::All(&Removal("page a")), "one that left changes nothing");
 }
 
 #[test]
@@ -85,4 +85,13 @@ fn who_missed_one_command_of_a_change_missed_the_change() {
 fn a_member_without_an_answer_missed_it() {
     let heard = said(&[("a", Answer::Done(()))]).among(&["a", "b"]);
     assert_eq!((heard.confirmed(), heard.missed()), (vec!["a"], vec!["b"]));
+}
+
+#[test]
+fn a_part_that_a_server_missed_is_missed_in_the_whole() {
+    let first = said(&[("a", Answer::Done(())), ("b", Answer::Done(()))]);
+    let second = said(&[("b", Answer::Refused(why())), ("c", Answer::Done(()))]);
+    let whole = Heard::nobody(Removal("page a")).part(&first).part(&second);
+    assert_eq!((whole.confirmed(), whole.missed()), (vec!["a", "c"], vec!["b"]));
+    assert!(matches!(Heard::nobody(()).part(&Heard::nobody(())).stand(), Stand::NobodyAsked));
 }

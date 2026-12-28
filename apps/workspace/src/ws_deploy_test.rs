@@ -608,7 +608,7 @@ fn a_project_that_is_not_built_can_get_its_workflow_and_no_machine_is_asked() {
 #[test]
 fn what_azproxy_said_before_a_deploy_failed_is_in_the_activity_list() {
     let mut got = Collected::new();
-    assert!(got.take(Ok(Delivery { notes: vec!["of the first".to_string()], ..Delivery::default() })));
+    assert!(got.take(Ok(Delivery::nobody().with_notes(vec!["of the first".to_string()]))));
     assert!(!got.take(Err(PagesError::Unreachable.with_notes(vec!["/shop is not used".to_string()]))));
     assert_eq!(got.notes, ["of the first", "/shop is not used"]);
     let (mut model, stage, _machines) = world();

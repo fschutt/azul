@@ -19,6 +19,11 @@
 
 use std::{collections::BTreeSet, fmt};
 
+use azlin_mesh::{
+    answer::{Answer, Cause},
+    heard::{Heard, Stand},
+};
+
 use crate::{
     admin_model::{Id, Workspace},
     limits::Limits,
@@ -98,17 +103,47 @@ impl fmt::Display for PagesError {
     }
 }
 
-/// Which machines of a network took a call and which did not.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Which machines of a network took a call and which did not. It is made from their answers; without one it is not complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delivery {
-    /// The machines (proxy names) that did it.
-    pub done: Vec<String>,
-    /// The machines that did not: refused, failed, or never reached.
-    pub missed: Vec<String>,
-    /// The machines that may have done it: they got the call, and what came of it is not known (yet).
-    pub unsure: Vec<String>,
+    heard: Heard<()>,
     /// What azproxy said beside it, a line each: a rule of the folder that is not used, for example.
     pub notes: Vec<String>,
+}
+
+impl Default for Delivery {
+    fn default() -> Delivery {
+        Delivery::nobody()
+    }
+}
+
+/// That a page is to go from the servers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removal {
+    page: Id,
+}
+
+impl Removal {
+    /// The page that is to go.
+    #[must_use]
+    pub fn page(&self) -> &str {
+        &self.page
+    }
+}
+
+/// Takes `page` off the servers of every network of `sites`; what one network refuses keeps it on no other. `each` gets what the call to
+/// each network gave.
+pub fn remove_everywhere(backend: &dyn PagesBackend, page: &str, sites: &[SitePlan], mut each: impl FnMut(Result<Delivery, PagesError>)) -> Heard<Removal> {
+    let mut heard = Heard::nobody(Removal { page: page.to_string() });
+    for site in sites {
+        let result = backend.remove_site(site);
+        heard = match &result {
+            Ok(delivery) => heard.part(&delivery.heard),
+            Err(_) => heard.among(&[&site.network]),
+        };
+        each(result);
+    }
+    heard
 }
 
 /// What became of a network after a change ([`PagesBackend::sync_network`]).
@@ -119,61 +154,94 @@ pub struct Synced {
 }
 
 impl Delivery {
-    /// Every machine took it.
+    /// No machine was asked.
+    #[must_use]
+    pub fn nobody() -> Delivery {
+        Delivery { heard: Heard::nobody(()), notes: Vec::new() }
+    }
+
+    /// What the machines answered.
+    #[must_use]
+    pub fn of<T, C: Cause>(rows: &[(String, Answer<T, C>)]) -> Delivery {
+        Delivery { heard: Heard::nobody(()).and_rows(rows), notes: Vec::new() }
+    }
+
+    /// The machines of `all` that have no answer were not asked: they missed it.
+    #[must_use]
+    pub fn among(self, all: &[impl AsRef<str>]) -> Delivery {
+        Delivery { heard: self.heard.among(all), notes: self.notes }
+    }
+
+    /// The same with what azproxy said beside it.
+    #[must_use]
+    pub fn with_notes(self, notes: Vec<String>) -> Delivery {
+        Delivery { heard: self.heard, notes }
+    }
+
+    /// How it stands, for a complete `match`.
+    pub fn stand(&self) -> Stand<'_, ()> {
+        self.heard.stand()
+    }
+
+    /// The machines (proxy names) that did it.
+    #[must_use]
+    pub fn done(&self) -> Vec<&str> {
+        self.heard.confirmed()
+    }
+
+    /// The machines that did not: refused, failed, or never reached.
+    #[must_use]
+    pub fn missed(&self) -> Vec<&str> {
+        self.heard.missed()
+    }
+
+    /// The machines that may have done it: they got the call, and what came of it is not known (yet).
+    #[must_use]
+    pub fn unsure(&self) -> Vec<&str> {
+        self.heard.unsure()
+    }
+
+    /// A machine was asked, and every one that was took it.
     #[must_use]
     pub fn complete(&self) -> bool {
-        self.missed.is_empty() && self.unsure.is_empty()
+        match self.stand() {
+            Stand::Everybody(_) => true,
+            Stand::NobodyAsked | Stand::Some { .. } | Stand::Nobody { .. } => false,
+        }
     }
 
     /// The machines that did not confirm it, for whatever is not over before every one did.
     #[must_use]
     pub fn unconfirmed(&self) -> Vec<String> {
-        self.missed.iter().chain(&self.unsure).cloned().collect()
+        self.missed().into_iter().chain(self.unsure()).map(str::to_string).collect()
     }
 
     /// The deliveries of the networks of one action as one.
     #[must_use]
     pub fn merged(parts: &[Delivery]) -> Delivery {
-        let mut all = Delivery::default();
-        for part in parts {
-            for proxy in &part.done {
-                if !all.done.contains(proxy) {
-                    all.done.push(proxy.clone());
-                }
-            }
-            for proxy in &part.missed {
-                if !all.missed.contains(proxy) {
-                    all.missed.push(proxy.clone());
-                }
-            }
-            for proxy in &part.unsure {
-                if !all.unsure.contains(proxy) {
-                    all.unsure.push(proxy.clone());
-                }
-            }
-            for note in &part.notes {
-                if !all.notes.contains(note) {
-                    all.notes.push(note.clone());
-                }
+        let mut notes: Vec<String> = Vec::new();
+        for note in parts.iter().flat_map(|part| &part.notes) {
+            if !notes.contains(note) {
+                notes.push(note.clone());
             }
         }
-        all.unsure.retain(|proxy| !all.missed.contains(proxy));
-        all.done.retain(|proxy| !all.missed.contains(proxy) && !all.unsure.contains(proxy));
-        all
+        Delivery { heard: parts.iter().fold(Heard::nobody(()), |all, part| all.part(&part.heard)), notes }
     }
 
-    /// A sentence when some machine missed it, or may have. `name_of` gives the name to show for a machine by its proxy name.
+    /// A sentence when some machine missed it, or may have, or none was asked. `name_of` gives the name to show for a machine by its proxy name.
     #[must_use]
     pub fn words(&self, name_of: &dyn Fn(&str) -> String) -> Option<Words> {
-        let names = |proxies: &[String]| proxies.iter().map(|proxy| name_of(proxy)).collect::<Vec<_>>().join(", ");
-        let key = match (self.missed.is_empty(), self.unsure.is_empty()) {
-            (true, true) => return None,
-            (false, true) => "azworkspace-pages-delivery-missed",
-            (true, false) => "azworkspace-pages-delivery-unsure",
-            (false, false) => "azworkspace-pages-delivery-missed-and-unsure",
+        let names = |proxies: &[&str]| proxies.iter().map(|proxy| name_of(proxy)).collect::<Vec<_>>().join(", ");
+        let (done, missed, unsure) = (self.done(), self.missed(), self.unsure());
+        let key = match (self.stand(), missed.is_empty(), unsure.is_empty()) {
+            (Stand::NobodyAsked, _, _) => return Some(Words::new("azworkspace-pages-delivery-nobody")),
+            (Stand::Everybody(_), _, _) => return None,
+            (Stand::Some { .. } | Stand::Nobody { .. }, _, true) => "azworkspace-pages-delivery-missed",
+            (Stand::Some { .. } | Stand::Nobody { .. }, true, false) => "azworkspace-pages-delivery-unsure",
+            (Stand::Some { .. } | Stand::Nobody { .. }, false, false) => "azworkspace-pages-delivery-missed-and-unsure",
         };
-        let total = self.done.len() + self.missed.len() + self.unsure.len();
-        Some(Words::new(key).arg("done", self.done.len()).arg("total", total).arg("vms", names(&self.missed)).arg("unsure", names(&self.unsure)))
+        let total = done.len() + missed.len() + unsure.len();
+        Some(Words::new(key).arg("done", done.len()).arg("total", total).arg("vms", names(&missed)).arg("unsure", names(&unsure)))
     }
 }
 

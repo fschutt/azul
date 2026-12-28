@@ -1,6 +1,9 @@
 use super::*;
+
+use azlin_mesh::answer::Net;
 use crate::{
     networks::networks_test::with_proxies,
+    pages_backend_fake::answered,
     pages::PagesCtx,
     pages_net::{pages_net_test::{setup, staged}, Agreement},
 };
@@ -25,6 +28,13 @@ fn the(ws: &Workspace, page: &str) -> Page {
 }
 
 #[test]
+fn a_delivery_without_an_answer_is_not_complete() {
+    assert!(!Delivery::nobody().complete());
+    assert!(!Delivery::of::<(), Net>(&[]).complete());
+    assert_eq!(Delivery::nobody().words(&str::to_string).unwrap().key, "azworkspace-pages-delivery-nobody");
+}
+
+#[test]
 fn the_words_of_an_error_say_what_to_do_and_never_hold_the_text_of_a_program() {
     assert_eq!(PagesError::Unreachable.words().key, "azworkspace-pages-backend-unreachable");
     let not_built = PagesError::NotBuilt("rollout").words();
@@ -39,10 +49,10 @@ fn the_words_of_an_error_say_what_to_do_and_never_hold_the_text_of_a_program() {
 
 #[test]
 fn a_delivery_is_complete_when_nobody_missed_it() {
-    let all = Delivery { done: vec!["a".to_string(), "b".to_string()], missed: Vec::new(), ..Delivery::default() };
+    let all = answered(&["a", "b"], &[], &[]);
     assert!(all.complete());
     assert_eq!(all.words(&|p| p.to_string()), None);
-    let some = Delivery { done: vec!["a".to_string()], missed: vec!["b".to_string(), "c".to_string()], ..Delivery::default() };
+    let some = answered(&["a"], &["b", "c"], &[]);
     assert!(!some.complete());
     let words = some.words(&|p| p.to_uppercase()).expect("a sentence");
     assert_eq!((words.key.as_str(), words.get("done"), words.get("total"), words.get("vms")), ("azworkspace-pages-delivery-missed", Some("1"), Some("3"), Some("B, C")));
@@ -50,11 +60,11 @@ fn a_delivery_is_complete_when_nobody_missed_it() {
 
 #[test]
 fn the_deliveries_of_several_networks_make_one() {
-    let first = Delivery { done: vec!["a".to_string(), "b".to_string()], missed: vec!["c".to_string()], ..Delivery::default() };
-    let second = Delivery { done: vec!["b".to_string(), "c".to_string(), "d".to_string()], missed: vec!["e".to_string()], ..Delivery::default() };
+    let first = answered(&["a", "b"], &["c"], &[]);
+    let second = answered(&["b", "c", "d"], &["e"], &[]);
     let merged = Delivery::merged(&[first, second]);
-    assert_eq!(merged.done, vec!["a".to_string(), "b".to_string(), "d".to_string()], "a machine that missed it in one network did not do it");
-    assert_eq!(merged.missed, vec!["c".to_string(), "e".to_string()]);
+    assert_eq!(merged.done(), ["a", "b", "d"], "a machine that missed it in one network did not do it");
+    assert_eq!(merged.missed(), ["c", "e"]);
     assert_eq!(Delivery::merged(&[]), Delivery::default());
 }
 
@@ -270,12 +280,12 @@ fn a_page_without_a_network_is_left_alone() {
 
 #[test]
 fn a_machine_that_may_have_done_it_is_neither_done_nor_missed() {
-    let unsure = Delivery { done: vec!["a".to_string()], missed: Vec::new(), unsure: vec!["b".to_string()], ..Delivery::default() };
+    let unsure = answered(&["a"], &[], &["b"]);
     assert!(!unsure.complete());
     assert_eq!(unsure.unconfirmed(), ["b"]);
     assert_eq!(unsure.words(&str::to_uppercase).unwrap().key, "azworkspace-pages-delivery-unsure");
-    let missed = Delivery { done: vec!["b".to_string()], missed: vec!["c".to_string()], unsure: vec!["a".to_string()], ..Delivery::default() };
+    let missed = answered(&["b"], &["c"], &["a"]);
     let all = Delivery::merged(&[unsure, missed]);
-    assert_eq!((all.done.len(), all.missed.as_slice(), all.unsure.as_slice()), (0, &["c".to_string()][..], &["b".to_string(), "a".to_string()][..]), "a trouble of one part stays");
+    assert_eq!((all.done().len(), all.missed(), all.unsure()), (0, vec!["c"], vec!["a", "b"]), "a trouble of one part stays");
     assert_eq!(all.words(&str::to_uppercase).unwrap().key, "azworkspace-pages-delivery-missed-and-unsure");
 }

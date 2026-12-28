@@ -9,6 +9,7 @@ use azlin_page_approval::{
     ledger::{Standing, Who},
     request::{SignedRequest, MAX_NAME},
 };
+use azlin_mesh::heard::Stand;
 use azworkspace_core::{
     access::{plan::wanted, Cause, Place, Ref, RefKind, Work as AccessWork},
     admin_model::Workspace,
@@ -459,14 +460,17 @@ pub(crate) fn said(did: &Did) -> Words {
         (_, _, true) => "azworkspace-requests-did-unsaid",
         (false, _, _) => "azworkspace-requests-did-refuse",
         (true, None, _) => "azworkspace-requests-did-no-server",
-        (true, Some(delivery), _) => match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
-            (true, true) => "azworkspace-requests-did-approve",
-            (false, true) => "azworkspace-requests-did-missed",
-            (true, false) => "azworkspace-requests-did-unsure",
-            (false, false) => "azworkspace-requests-did-missed-and-unsure",
+        (true, Some(delivery), _) => match delivery.stand() {
+            Stand::NobodyAsked => "azworkspace-requests-did-no-server",
+            Stand::Everybody(_) => "azworkspace-requests-did-approve",
+            Stand::Some { missed, unsure, .. } | Stand::Nobody { missed, unsure } => match (missed.is_empty(), unsure.is_empty()) {
+                (_, true) => "azworkspace-requests-did-missed",
+                (true, false) => "azworkspace-requests-did-unsure",
+                (false, false) => "azworkspace-requests-did-missed-and-unsure",
+            },
         },
     };
-    let (missed, unsure) = did.delivery.as_ref().map(|delivery| (delivery.missed.join(", "), delivery.unsure.join(", "))).unwrap_or_default();
+    let (missed, unsure) = did.delivery.as_ref().map(|delivery| (delivery.missed().join(", "), delivery.unsure().join(", "))).unwrap_or_default();
     Words::new(key).arg("host", &did.host).arg("version", did.version).arg("missed", missed).arg("unsure", unsure)
 }
 

@@ -150,7 +150,7 @@ fn only_somebody_who_may_manage_servers_changes_pages() {
     assert_eq!(key(ws.clear_page_link(&c, &id)), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.set_page_live(&c, &id, "v1")), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.roll_back_page(&c, &id)), "azworkspace-pages-not-allowed");
-    assert_eq!(key(ws.remove_page(&c, &id)), "azworkspace-pages-not-allowed");
+    assert_eq!(key(ws.take_off_list(&c, &id)), "azworkspace-pages-not-allowed");
     assert_eq!(ws, before, "nothing changed");
 }
 
@@ -158,7 +158,7 @@ fn only_somebody_who_may_manage_servers_changes_pages() {
 fn somebody_who_is_nobody_of_the_workspace_may_not() {
     let (mut ws, _, id) = with_page(PageMode::Proxy);
     let limits = Limits::default();
-    let words = ws.remove_page(&ctx("eve@example.net", &limits), &id).expect_err("a stranger");
+    let words = ws.take_off_list(&ctx("eve@example.net", &limits), &id).expect_err("a stranger");
     assert_eq!(words.key, "azworkspace-model-unknown");
     assert!(ws.page(&id).is_some());
 }
@@ -177,7 +177,7 @@ fn a_page_that_is_not_there_is_said_so_by_every_command() {
     assert_eq!(key(ws.clear_page_link(&c, gone)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.set_page_live(&c, gone, "v1")), "azworkspace-pages-unknown");
     assert_eq!(key(ws.roll_back_page(&c, gone)), "azworkspace-pages-unknown");
-    assert_eq!(key(ws.remove_page(&c, gone)), "azworkspace-pages-unknown");
+    assert_eq!(key(ws.take_off_list(&c, gone)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.note_page_version(gone, TODAY, &limits)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.note_page_certificate(gone, None)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.note_page_checks(gone, Vec::new(), 0)), "azworkspace-pages-unknown");
@@ -204,10 +204,10 @@ fn a_page_is_taken_out_of_the_list() {
     let (mut ws, _, id) = with_page(PageMode::Link);
     let limits = Limits::default();
     let rev = ws.pages.rev;
-    ws.remove_page(&ctx(ANNA, &limits), &id).expect("removed");
+    ws.take_off_list(&ctx(ANNA, &limits), &id).expect("removed");
     assert!(ws.page(&id).is_none() && ws.pages.list.is_empty());
     assert_eq!(ws.pages.rev, rev + 1);
-    assert_eq!(key(ws.remove_page(&ctx(ANNA, &limits), &id)), "azworkspace-pages-unknown", "twice is no page");
+    assert_eq!(key(ws.take_off_list(&ctx(ANNA, &limits), &id)), "azworkspace-pages-unknown", "twice is no page");
 }
 
 // ---- the mode ----

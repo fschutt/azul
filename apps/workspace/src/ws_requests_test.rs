@@ -1,5 +1,5 @@
 use azlin_page_approval::request::Request;
-use azworkspace_core::{networks_sample::sample_with_networks, pages_backend::Delivery};
+use azworkspace_core::networks_sample::sample_with_networks;
 
 use super::*;
 use crate::screen::Stage;
@@ -14,7 +14,7 @@ fn admin(model: &Workspace) -> String {
 }
 
 fn did() -> Did {
-    Did { host: "new.example.org".to_string(), hosts: vec!["new.example.org".to_string()], site: "New".to_string(), version: 1, approved: true, delivery: Some(Delivery::default()), network: Some("main".to_string()), sender: None, unsaid: false, ended: false, trouble: None }
+    Did { host: "new.example.org".to_string(), hosts: vec!["new.example.org".to_string()], site: "New".to_string(), version: 1, approved: true, delivery: Some(azworkspace_core::pages_backend_fake::answered(&["a"], &[], &[])), network: Some("main".to_string()), sender: None, unsaid: false, ended: false, trouble: None }
 }
 
 #[test]
@@ -67,8 +67,8 @@ fn the_words_say_what_happened() {
     let key = |did: &Did| said(did).key;
     assert_eq!(key(&did()), "azworkspace-requests-did-approve");
     assert_eq!(key(&Did { delivery: None, ..did() }), "azworkspace-requests-did-no-server");
-    assert_eq!(key(&Did { delivery: Some(Delivery { missed: vec!["b".to_string()], ..Delivery::default() }), ..did() }), "azworkspace-requests-did-missed");
-    let both = said(&Did { delivery: Some(Delivery { missed: vec!["b".to_string()], unsure: vec!["c".to_string()], ..Delivery::default() }), ..did() });
+    assert_eq!(key(&Did { delivery: Some(azworkspace_core::pages_backend_fake::answered(&[], &["b"], &[])), ..did() }), "azworkspace-requests-did-missed");
+    let both = said(&Did { delivery: Some(azworkspace_core::pages_backend_fake::answered(&[], &["b"], &["c"])), ..did() });
     assert_eq!((both.key.as_str(), both.get("missed"), both.get("unsure")), ("azworkspace-requests-did-missed-and-unsure", Some("b"), Some("c")));
     assert_eq!(key(&Did { approved: false, delivery: None, ..did() }), "azworkspace-requests-did-refuse");
     assert_eq!(key(&Did { unsaid: true, ..did() }), "azworkspace-requests-did-unsaid");

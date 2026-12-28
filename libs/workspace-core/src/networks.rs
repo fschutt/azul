@@ -319,6 +319,13 @@ impl Workspace {
         page.networks.iter().filter_map(|id| self.network(id)).collect()
     }
 
+    /// The machines that the networks of a page have now, by the name their program goes by.
+    #[must_use]
+    pub fn proxies_of_page(&self, page: &str) -> Vec<String> {
+        let networks = self.page(page).map(|page| self.networks_of_page(page)).unwrap_or_default();
+        networks.iter().flat_map(|network| network.members.iter().map(|id| self.program_name(id, network.kind.program()))).collect()
+    }
+
     /// The pages a network hosts.
     #[must_use]
     pub fn pages_on_network(&self, id: &str) -> Vec<&Page> {
