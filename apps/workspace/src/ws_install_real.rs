@@ -208,8 +208,8 @@ fn as_root(ssh: &dyn SshTransport, root: &Target, script: &str) -> Result<(), St
 
 /// The arguments of `azproxy install --ssh` for the plan: the login, the key, the name of the program, the host key the person
 /// confirmed. The server is there for visitors, so it answers on 443 and 80 (`--public`); for the rest the defaults of the command line hold.
-/// A new server gets the app runner in the same install: its files are here before the first change on the server, and a release without one for
-/// the processor of the server changes nothing.
+/// A new server gets the app runner in the same install. All files are downloaded before the first change on the server. When the release has no
+/// runner for its processor, for example for ARM, the install ends with an error at that point.
 pub(crate) fn install_args(plan: &InstallPlan, key: PathBuf, source: Option<ServerSource>) -> InstallArgs {
     let ssh = if plan.ssh_port == 22 { plan.login.clone() } else { format!("{}:{}", plan.login, plan.ssh_port) };
     InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), https_bind: Some(EVERY_ADDRESS.to_string()), runner: source.as_ref().is_some_and(|source| source.release.is_some()) && !plan.update, server_source: source, ..InstallArgs::default() }
@@ -229,7 +229,7 @@ pub(crate) fn azci_install_args(plan: &InstallPlan, key: PathBuf, release_key: O
     }
 }
 
-/// Nothing was put on the server: which file is missing, as the program says it.
+/// The error when a program file is missing before the install begins. `why` is the reason, for example the name of the file.
 fn no_file(why: &str) -> Words {
     Words::new("azworkspace-program-no-file").arg("why", why.chars().take(MAX_TEXT_CHARS).collect::<String>())
 }

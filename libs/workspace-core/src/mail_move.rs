@@ -1,6 +1,6 @@
 //! The mail of a domain moves last.
 //!
-//! A domain may have its mail at another company today. The mail server is set up beside it: the lines that change nothing for anybody (the
+//! A domain may have its mail at another company today. The mail server is set up beside it: the DNS records that leave the present mail alone (the
 //! address of the new server and its keys) are written first, the mailboxes are made, and only then, by a press of its own, come the lines that
 //! bring new mail here. Which lines a domain has to have follows from that ([`lines_now`]), so no way of writing them (a key of the company, the
 //! company's own page, copying) can bring the mail over early.
@@ -67,14 +67,14 @@ pub fn holder_of(looked: &[Expected]) -> Holder {
         Some(State::Found) => match state(Role::Address) {
             Some(State::Found) => Holder::Us,
             Some(State::Wrong(address)) => Holder::OtherAtOurName(address.clone()),
-            // it names a host without an address: nobody gets this mail
+            // the MX record names a host without an address, so mail to this domain bounces
             Some(State::Missing) => Holder::Nobody,
             None | Some(State::Waiting | State::CouldNotAsk) => Holder::Unknown,
         },
     }
 }
 
-/// Whether a line changes nothing for the mail as it runs today.
+/// Whether a DNS record can be written before the move. Example: a DKIM key for the new server can, the MX record has to wait.
 const fn is_ahead(role: Role, holder: &Holder) -> bool {
     match role {
         Role::Address => !matches!(holder, Holder::OtherAtOurName(_)),
@@ -113,7 +113,7 @@ pub enum Wait {
     Server,
     /// The lines that go ahead are not in DNS yet.
     Lines,
-    /// Nobody has a mailbox at the domain.
+    /// The domain has no mailbox yet.
     Mailbox,
     /// DNS did not say who has the mail today.
     Look,
@@ -185,9 +185,10 @@ impl Workspace {
         self.plan_mail_records(domain, &server)
     }
 
-    /// Notes who has the mail of `domain`. Where it comes here already, nothing is left to move. Answers whether the lines are other ones now.
+    /// Saves who receives the mail of `domain`. When that is this server already, the move counts as done. Returns true when the domain needs
+    /// other DNS records than before.
     pub fn note_holder(&mut self, domain: &str, holder: Holder) -> bool {
-        // no answer takes nothing back that was known
+        // when DNS gave no answer, the last known one stays
         let Some(entry) = self.domain_mut(domain).filter(|entry| holder != Holder::Unknown && entry.holder != holder) else { return false };
         entry.holder = holder;
         let Some(server) = entry.mail_server.clone() else { return false };

@@ -84,7 +84,7 @@ const fn memory(url: &'static str) -> Cite {
 const NOT_FOUND: Cite = Cite { basis: Basis::NotFound, url: "", read: READ_ON };
 
 /// The firewall policies of a server in the panel of netcup, seen on 2026-12-28: "netcup Mail block" drops outgoing TCP to 25, 465 and
-/// 587. ("netcup Ping allow" beside it has nothing to do with mail.)
+/// 587. ("netcup Ping allow" beside it is for ping only.)
 const PANEL_NETCUP: Cite = Cite { basis: Basis::Page, url: "https://www.servercontrolpanel.de/", read: "2026-12-28" };
 
 /// The page that lists what is filtered and does not list this.
@@ -213,7 +213,7 @@ impl UnblockWay {
         }
     }
 
-    /// The customer opens the port himself, and nobody has to be written to.
+    /// Whether the customer opens the port in the control panel. Otherwise the customer writes to the provider.
     #[must_use]
     pub const fn by_customer(self) -> bool {
         matches!(self, UnblockWay::PanelRule { .. } | UnblockWay::CheckboxAfterIdentity)
@@ -407,7 +407,7 @@ const SMTP_SCALEWAY: &str = "https://raw.githubusercontent.com/scaleway/docs-con
 
 /// The providers read on 2026-12-09.
 pub static TABLE: [Unblock; 15] = [
-    // Read on 2026-12-28: the pages say nothing about closed ports.
+    // Read on 2026-12-28: closed ports are not mentioned on the pages.
     Unblock {
         id: "worldstream",
         name: "Worldstream",
