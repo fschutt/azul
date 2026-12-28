@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use azlin_update_flow::flow::Why;
 
@@ -208,12 +208,11 @@ fn an_update_that_was_cut_off_at_any_call_ends_with_one_whole_version() {
 }
 
 /// A network with one directory.
-struct Net(RefCell<Vec<String>>, BTreeMap<String, Vec<u8>>);
+struct Net(BTreeMap<String, Vec<u8>>);
 
 impl Transport for Net {
-    fn send(&self, call: &HttpCall) -> azul_storage::Result<azul_storage::HttpReply> {
-        self.0.borrow_mut().push(call.url.clone());
-        let body = self.1.get(&call.url).cloned();
+    fn send(&self, call: &HttpCall) -> Result<azul_storage::HttpReply, String> {
+        let body = self.0.get(&call.url).cloned();
         Ok(azul_storage::HttpReply { status: if body.is_some() { 200 } else { 404 }, headers: Vec::new(), body: body.unwrap_or_default() })
     }
 }
@@ -223,7 +222,7 @@ fn a_look_names_each_part_with_its_newest_version_and_says_who_gave_no_answer() 
     let world = World::new();
     put(&world.site(), "app/wp-content/themes/own/style.css", "/*\nTheme Name: Our Own\nVersion: 1\n*/");
     let answer = br#"{"version":"6.0","download_link":"https://downloads.wordpress.org/plugin/forms.6.0.zip"}"#.to_vec();
-    let net = Net(RefCell::default(), [("https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request%5Bslug%5D=forms".to_string(), answer)].into());
+    let net = Net([("https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request%5Bslug%5D=forms".to_string(), answer)].into());
     let (_, found) = look(&net, &world.site(), HOST).unwrap();
     let said: Vec<(Kind, &str, bool)> = found.iter().map(|one| (one.part.kind, one.part.name.as_str(), one.part.newer().is_some())).collect();
     assert_eq!(said, [(Kind::Framework, "WordPress", true), (Kind::Plugin, "Good Forms", true), (Kind::Theme, "Our Own", false)]);
@@ -235,10 +234,10 @@ fn a_look_names_each_part_with_its_newest_version_and_says_who_gave_no_answer() 
 fn a_file_that_is_not_the_known_one_changes_nothing() {
     let world = World::new();
     let before = world.files();
-    let net = Net(RefCell::default(), BTreeMap::new());
+    let net = Net(BTreeMap::new());
     let (knowledge, found) = look(&net, &world.site(), HOST).unwrap();
     let Some(Source::Known(part)) = &found[0].source else { panic!() };
-    let net = Net(RefCell::default(), [(part.url.to_string(), b"another file".to_vec())].into());
+    let net = Net([(part.url.to_string(), b"another file".to_vec())].into());
     let mut servers = Memory::new(&world.site());
     let why = update(&net, &world.desk(), &world.site(), HOST, knowledge, &[&found[0]], &mut servers, &|| 1, &mut |_| {}).unwrap_err();
     assert!(why.message.contains("sha256") && why.message.contains("nothing was changed"), "{}", why.message);

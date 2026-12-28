@@ -15,7 +15,6 @@ use azlin_update_flow::{flow::Report, journal::Stage};
 use serde_json::{json, Value};
 
 use crate::{
-    artifact::Machine,
     fsio,
     job::Store,
     machine_update::{self, Files, Machine, NoUpdate, ThisMachine},
@@ -40,7 +39,7 @@ impl Here {
     pub fn this_computer() -> Result<Here, Trouble> {
         let failed = |e: std::io::Error| Trouble::Program(format!("the file of this program is not known: {e}"));
         let program = std::env::current_exe().and_then(std::fs::canonicalize).map_err(failed)?;
-        let levels = Machine::here().map(|machine| machine.baselines).unwrap_or_default();
+        let levels = crate::artifact::Machine::here().map(|machine| machine.baselines).unwrap_or_default();
         Ok(Here { program, azci: update::build(), os: std::env::consts::OS, arch: std::env::consts::ARCH, levels })
     }
 

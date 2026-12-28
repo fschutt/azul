@@ -326,7 +326,7 @@ fn a_page_that_became_much_shorter_brings_the_old_program_back() {
         if stays {
             assert_eq!(outcome, Outcome::Done(site(200, 200), None));
         } else {
-            assert_eq!(outcome, Outcome::RolledBack { why: Why::Shorter { site: "pages.test".to_string(), before: 4000, after }, sites: site(200, 200) });
+            assert_eq!(outcome, Outcome::RolledBack { why: Why::Shorter { site: "pages.test".to_string(), before: 4000, after: after.into() }, sites: site(200, 200) });
             assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
         }
     }
