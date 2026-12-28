@@ -3,7 +3,7 @@
 use crate::lock_cases::{Case, Held};
 
 /// The lane has not answered the case yet. It counts as no lock.
-static NOT_YET: Held = Held::Open { why: "not answered yet" };
+static NOT_YET: Held = Held::NotHeld { why: "not answered yet" };
 
 /// `@run-program`.
 pub fn program(case: Case) -> Held {
