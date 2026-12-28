@@ -69,7 +69,7 @@ use crate::{
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site, SiteFile},
-    sites::{Leads, Route, Sites},
+    sites::{Route, Sites},
     store::Store,
     traffic::{Fault, Way},
 };
@@ -1107,12 +1107,9 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
             sites.get(name)?
         }
         _ => match sites.route_plain(Some(host.as_str())) {
-            Route::Site(shared) => match sites.leads(&said, local) {
-                Leads::KnownName | Leads::OwnAddress | Leads::NearHere => shared,
-                // The listener gives the page for a foreign name then.
-                Leads::Stranger => return None,
-            },
-            Route::Nobody | Route::Foreign => return None,
+            Route::Site(shared) if sites.asks_app(&said, local, address) => shared,
+            // The listener gives the page for a foreign name then.
+            Route::Site(_) | Route::Nobody | Route::Foreign => return None,
         },
     };
     // The path as the proxy reads it for a file, decoded and made plain: the request is asked as a GET for that (a head, as `read_head`

@@ -46,7 +46,7 @@ use crate::{
     rates::{self, Call, May},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
-    sites::{Leads, Route, Sites},
+    sites::{Route, Sites},
     tls::{Certificates, TlsConfig, TlsStream},
 };
 
@@ -1082,8 +1082,8 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
 /// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
 fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
-        // A lone site answers every host, but its app does not ([`Sites::leads`]).
-        Route::Site(shared) if request.host.as_deref().is_some_and(|host| http::host_said(host).is_none_or(|said| sites.leads(&said, nobody.local.map(|local| local.ip())) == Leads::Stranger)) && shared.get().is_some_and(|site| site.meta.as_ref().is_some_and(|meta| meta.run.is_some())) => (nobody.page(request.host.as_deref(), now), None),
+        // A lone site answers every host, but its app does not ([`Sites::asks_app`]).
+        Route::Site(shared) if request.host.as_deref().is_some_and(|host| http::host_said(host).is_none_or(|said| !sites.asks_app(&said, nobody.local.map(|local| local.ip()), nobody.client))) && shared.get().is_some_and(|site| site.meta.as_ref().is_some_and(|meta| meta.run.is_some())) => (nobody.page(request.host.as_deref(), now), None),
         Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
         Route::Foreign => (nobody.page(request.host.as_deref(), now), None),

@@ -9,7 +9,7 @@ fn what_a_front_server_says_of_a_visitor_does_not_come_from_the_visitor() {
     let get = asked("GET");
     for name in [
         "X-Original-URL", "X-Rewrite-URL", "X-Original-Host", "X-Host", "X-HTTP-Host-Override", "X-Script-Name", "X-Middleware-Subrequest", "X-Middleware-Rewrite", "X-Invoke-Path", "X-Matched-Path", "Client-IP", "True-Client-IP", "X-Client-IP",
-        "CF-Connecting-IP", "CF-Connecting-IPv6", "Fastly-Client-IP", "X-Azure-ClientIP", "X-Real-IP", "X-Cluster-Client-Ip", "X-Forwarded-For", "X-Forwarded", "Forwarded", "Forwarded-For", "X-Remote-User", "Remote-User", "X-Auth-Request-Email", "X-Authenticated-User",
+        "CF-Connecting-IP", "CF-Connecting-IPv6", "Fastly-Client-IP", "X-Azure-ClientIP", "X-Real-IP", "X-Cluster-Client-Ip", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix", "X-Forwarded-Scheme", "X-Forwarded-Server", "X-Forwarded", "Forwarded", "Forwarded-For", "X-Remote-User", "Remote-User", "X-Auth-Request-Email", "X-Authenticated-User",
         "X-Client-Cert", "SSL-Client-Verify", "X-SSL-Client-S-DN", "Cf-Access-Authenticated-User-Email", "Proxy", "Proxy-Authorization", "X-Proxy-User", "X-Accel-Redirect", "X-Azrun-Site", "X-Azproxy-Everybody", "Range", "If-Range", "Host", "Cookie", "",
     ] {
         assert!(!passes(name, &get), "{name}");

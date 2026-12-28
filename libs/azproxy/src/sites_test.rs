@@ -72,7 +72,7 @@ fn a_link_with_the_host_of_a_request_leads_to_a_site_to_this_server_near_here_or
         ("A.test", Some(own), Leads::KnownName),
         ("6.6.6.6:80", Some(own), Leads::OwnAddress),
         ("[2600::6]:80", Some("2600::6".parse().unwrap()), Leads::OwnAddress),
-        ("127.0.0.1", Some("127.0.0.1".parse().unwrap()), Leads::OwnAddress),
+        ("127.0.0.1", Some("127.0.0.1".parse().unwrap()), Leads::NearHere),
         ("6.6.6.6", None, Leads::Stranger),
         ("6.6.6.7:80", Some(own), Leads::Stranger),
         ("[2600::7]", Some("2600::6".parse().unwrap()), Leads::Stranger),
@@ -85,5 +85,25 @@ fn a_link_with_the_host_of_a_request_leads_to_a_site_to_this_server_near_here_or
         ("box.lan:8080", None, Leads::NearHere),
     ] {
         assert_eq!(sites.leads(&crate::http::host_said(host).unwrap(), local), wanted, "{host} at {local:?}");
+    }
+}
+
+/// `192.168.1.5` in a mail to somebody on the internet leads to a machine of his own network, also when it is the address of this server behind its router.
+#[test]
+fn a_name_near_here_is_for_a_visitor_who_is_near() {
+    let sites = Sites::new();
+    sites.add("a.test", shared());
+    let at = |text: &str| Some(text.parse::<IpAddr>().unwrap());
+    for host in ["192.168.1.5", "192.168.1.9:80", "10.0.0.1", "localhost", "127.0.0.1", "box", "box.lan", "[::1]", "[fd00::1]", "[::ffff:192.168.1.5]"] {
+        let said = crate::http::host_said(host).unwrap();
+        for (caller, wanted) in [
+            (at("6.6.6.6"), false), (at("::ffff:6.6.6.6"), false), (at("2600::6"), false), (None, false),
+            (at("192.168.1.9"), true), (at("::ffff:192.168.1.9"), true), (at("127.0.0.1"), true), (at("::1"), true), (at("fe80::9"), true), (at("fd00::9"), true),
+        ] {
+            assert_eq!(sites.asks_app(&said, at("::ffff:192.168.1.5"), caller), wanted, "{host} for {caller:?}");
+        }
+    }
+    for (host, local, wanted) in [("a.test", "192.168.1.5", true), ("7.7.7.7", "7.7.7.7", true), ("7.7.7.8", "7.7.7.7", false), ("b.test", "7.7.7.7", false)] {
+        assert_eq!(sites.asks_app(&crate::http::host_said(host).unwrap(), at(local), at("6.6.6.6")), wanted, "{host} at {local}");
     }
 }

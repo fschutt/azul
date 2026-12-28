@@ -61,7 +61,7 @@ pub struct Sites {
 pub enum Leads {
     /// To a site here: it runs under this name, or its signed file lists it.
     KnownName,
-    /// To the address of this server that the request came in at.
+    /// To the address of this server that the request came in at, one of the internet.
     OwnAddress,
     /// No further than this computer and its network.
     NearHere,
@@ -271,19 +271,36 @@ impl Sites {
             HostSaid::Address(address) => {
                 // The listener for both kinds has an IPv4 address in the form of IPv6.
                 let address = address.to_canonical();
-                let near = match address {
-                    IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-                    IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
-                };
-                if local.is_some_and(|local| local.to_canonical() == address) {
-                    Leads::OwnAddress
-                } else if near {
+                // First whether it is near: behind a router the own address is one of a private network, and for a visitor from outside it is
+                // a machine in his.
+                if is_near(address) {
                     Leads::NearHere
+                } else if local.is_some_and(|local| local.to_canonical() == address) {
+                    Leads::OwnAddress
                 } else {
                     Leads::Stranger
                 }
             }
         }
+    }
+
+    /// Whether the app of a lone site is asked in the name `host`, for the visitor at `caller`. A name or an address near here is another machine for
+    /// everybody who is not near himself: `192.168.1.5` in his mail leads into his own network.
+    #[must_use]
+    pub fn asks_app(&self, host: &HostSaid, local: Option<IpAddr>, caller: Option<IpAddr>) -> bool {
+        match self.leads(host, local) {
+            Leads::KnownName | Leads::OwnAddress => true,
+            Leads::NearHere => caller.is_some_and(is_near),
+            Leads::Stranger => false,
+        }
+    }
+}
+
+/// Whether an address is one of this computer or of a network that is not the internet.
+fn is_near(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
