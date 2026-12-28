@@ -2941,6 +2941,7 @@ azworkspace-vm-on-mail = { $count ->
 }
 azworkspace-vm-on-pages = Only this server serves { $pages }
 azworkspace-vm-on-pages-shared = Other servers go on serving { $pages }
+azworkspace-vm-leftover = { $name } still points to { $address }, the address of a server you deleted. Whoever gets this address next receives what is sent to the name. Delete the DNS record.
 azworkspace-vm-on-runner = Runs builds and tests
 azworkspace-vm-ended-names = The server is deleted. The DNS records of these names still point to it: { $names }. Change them where your domain is managed.
 azworkspace-vmp-no-key = Azlin has no key for this server yet. Go back one step to create it.
