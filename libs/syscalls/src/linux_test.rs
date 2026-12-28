@@ -45,7 +45,7 @@ static TRIED: [(&str, [u64; 3], u32); 34] = [
     ("ioctl", [0, 0x5412, 0], crate::NO_SUCH_REQUEST),
     ("socketpair", [30, 1, 0], NO_SUCH_SOCKET),
     ("socket", [38, 5, 0], NO_SUCH_SOCKET),
-    ("socket", [16, 3, 0], NO_SUCH_SOCKET),
+    ("socket", [16, 3, 9], NO_SUCH_SOCKET),
     ("socket", [40, 1, 0], NO_SUCH_SOCKET),
 ];
 

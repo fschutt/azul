@@ -108,6 +108,8 @@ rt_sigreturn
 rt_sigsuspend
 rt_sigtimedwait
 sched_getaffinity
+sched_getparam
+sched_getscheduler
 sched_yield
 select
 sendmmsg

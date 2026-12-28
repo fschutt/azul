@@ -202,8 +202,12 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             families(who).iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
             match who {
                 Who::Job { .. } => out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)])),
-                // the C library looks for a name service on this machine that way, and asks the DNS after it
-                Who::Engine => out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)])),
+                // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
+                // That is refused like the others and not told: each app that looks up a name does it.
+                Who::Engine => {
+                    out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)]));
+                    out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
+                }
                 Who::Host => {}
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
