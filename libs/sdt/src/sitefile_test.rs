@@ -101,6 +101,11 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
             assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.2" } else { "0.3.0" }), "{name}: raised by the packager");
             before.web = now.meta.web.clone();
         }
+        // The router that sends no source file as text.
+        if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "php") {
+            assert_eq!(now.command.last().map(String::as_str), Some("/app/azrun-router.php"));
+            before.command.clone_from(&now.command);
+        }
         // The proxy knows no cookie of WordPress by itself.
         if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "wordpress") {
             assert_eq!((&now.cookies.person[..], now.processes), (&["wordpress_logged_in_*".to_string()][..], Processes::Several));

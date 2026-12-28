@@ -308,7 +308,7 @@ static TEMPLATE_FLAGS: [Flag; 4] = [
 
 static PACKAGE_FLAGS: [Flag; 20] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
-    Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) or like a copy or a backup, and goes into the page on purpose, as /PATH; can be given more than once" },
+    Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, .env.*, *.pem, *.key, id_*, .git/) or like a copy or a backup, and goes into the page on purpose, as /PATH; can be given more than once" },
     ALLOW_FOUND_FLAG,
     OPTIMIZE_FLAG,
     Flag { name: "files", value: None, help: "a line for each file, the largest first: its bytes in the folder, the bytes a visitor gets, what became of it, and why a browser keeps it for a year" },
@@ -373,7 +373,7 @@ static DEPLOY_FLAGS: [Flag; 35] = [
     Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the file is put there and the records are applied (run as the user the proxy runs as)" },
     Flag { name: "version", value: Some("N"), help: "with a folder: the number of this build (default: one more than the highest build of the site that this computer made or a server holds, 1 for a new site); with no folder: the version that gets the share" },
     Flag { name: "old", value: Some("N"), help: "with no folder: the version that the rest of the visitors keep (default: the live one; at 100 none is needed)" },
-    Flag { name: "allow", value: Some("PATH"), help: "with a folder: a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
+    Flag { name: "allow", value: Some("PATH"), help: "with a folder: a path that looks like a secret (.env, .env.*, *.pem, *.key, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
     ALLOW_FOUND_FLAG,
     OPTIMIZE_FLAG,
     DEPLOY_VALID_DAYS_FLAG,

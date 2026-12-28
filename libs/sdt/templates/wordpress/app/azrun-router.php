@@ -9,6 +9,11 @@ if ($file !== false && strncmp($file, '/app', 4) === 0) {
         return false;
     }
     if (is_file($file)) {
+        // The PHP server would send the source of these as text.
+        if (preg_match('#\.(php[3-9s]|phtml|pht|phar|inc)$|~$|\.(bak|old|orig|save?|sw[op])$#i', $file) === 1) {
+            http_response_code(403);
+            exit;
+        }
         $private = preg_match('#^/app/wp-content/(uploads|database)/#', $file) === 1
             || (strncmp($file, '/app/wp-includes/', 17) === 0 && basename($file) !== 'wp-tinymce.php');
         if ($private && substr($file, -4) === '.php') {
