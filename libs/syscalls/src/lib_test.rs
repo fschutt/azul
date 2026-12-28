@@ -20,6 +20,7 @@ fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
             EQUAL => at += jump(held == step.k),
             ABOVE => at += jump(held >= step.k),
             ANY_BIT => at += jump(held & step.k != 0),
+            AND => held &= step.k,
             ANSWER => return step.k,
             other => panic!("{other}"),
         }
@@ -178,6 +179,15 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("mmap", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
+            // a socket of a pair of datagrams can send to every socket of this machine by its path, so an engine gets no such pair; the flags change nothing
+            let closed = if who == Who::Engine { (TELL, NO_SUCH_SOCKET) } else { (OPEN, OPEN) };
+            assert_eq!([2, 5, 2 | 0o2000000].map(|kind| engine(machine, who, "socketpair", [1, kind, 0])), [closed; 3]);
+            assert_eq!(engine(machine, who, "socketpair", [1, 1 | 0o2004000, 0]), (OPEN, OPEN));
+            // the watch looks whether the socket has a port; without a watch the kernel refuses each
+            let listen = if who == Who::Engine { TELL } else { OPEN };
+            assert_eq!(engine(machine, who, "listen", [3, 1, 0]), (listen, listen));
+            // PR_SET_PDEATHSIG
+            assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, if who == Who::Engine { TELL } else { OPEN });
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
             assert_eq!(engine(machine, who, "clone3", [0; 3]), (NOT_THERE, NOT_THERE), "asked for by every C library, and not counted");
         }
@@ -209,8 +219,9 @@ fn a_refused_call_is_read_as_what_it_was() {
     assert_eq!(of("clone", [1 << 28, 0, 0]), Refused::Namespace);
     assert_eq!(of("ptrace", [0; 3]), Refused::Call(117));
     assert_eq!((of("ioctl", [0, 0x5412, 0]), of("prlimit64", [9, 0, 0])), (Refused::Request(0x5412), Refused::LimitsOfAnother));
+    assert_eq!(of("listen", [3, 1, 0]), Refused::Address);
     // the same errors with and without the watch
-    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING)] {
+    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING), (Refused::Address, NOT_ALLOWED)] {
         assert_eq!(refused.error(), (word & 0xFFFF) as i32);
     }
 }

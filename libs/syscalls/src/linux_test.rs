@@ -12,7 +12,7 @@ use crate::{number_of, NOT_THERE, NO_SUCH_SOCKET, REFUSED};
 static INSIDE: &str = "AZLIN_SYSCALLS_INSIDE";
 
 /// What nobody but a guest that got out would ask: name, first arguments, the error.
-static TRIED: [(&str, [u64; 3], u32); 36] = [
+static TRIED: [(&str, [u64; 3], u32); 39] = [
     ("ptrace", [0; 3], NOT_THERE),
     ("process_vm_readv", [0; 3], NOT_THERE),
     ("process_vm_writev", [0; 3], NOT_THERE),
@@ -45,6 +45,9 @@ static TRIED: [(&str, [u64; 3], u32); 36] = [
     ("ioctl", [0, 0x5412, 0], crate::NO_SUCH_REQUEST),
     ("prctl", [35, 0, 0], crate::NO_SUCH_SETTING),
     ("prctl", [22, 0, 0], crate::NO_SUCH_SETTING),
+    ("prctl", [1, 0, 0], crate::NO_SUCH_SETTING),
+    ("socketpair", [1, 2, 0], NO_SUCH_SOCKET),
+    ("socketpair", [1, 5, 0], NO_SUCH_SOCKET),
     ("socketpair", [30, 1, 0], NO_SUCH_SOCKET),
     ("socket", [38, 5, 0], NO_SUCH_SOCKET),
     ("socket", [16, 3, 9], NO_SUCH_SOCKET),
@@ -74,6 +77,14 @@ fn the_process_inside() {
     // What an engine does every day.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    std::net::TcpListener::bind("[::1]:0").unwrap();
+    // a socket that nobody gave a port gets none by listening
+    for family in [libc::AF_INET, libc::AF_INET6] {
+        // SAFETY: plain numbers; the socket is closed by its new owner.
+        let nameless = unsafe { OwnedFd::from_raw_fd(libc::socket(family, libc::SOCK_STREAM, 0)) };
+        // SAFETY: plain numbers.
+        assert_eq!((unsafe { libc::listen(nameless.as_raw_fd(), 1) }, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EACCES)));
+    }
     std::thread::spawn(|| std::thread::sleep(Duration::from_millis(1))).join().unwrap();
     assert!(std::fs::read("/proc/self/maps").is_ok());
 }
@@ -107,7 +118,8 @@ fn every_call_outside_the_list_is_refused_and_counted() {
         let wanted = Refused::of(number_of(name, machine).unwrap(), &[arguments[0], arguments[1], arguments[2], 0, 0, 0], machine);
         assert!(heard.contains(&wanted), "{name}: {heard:?}");
     }
-    assert!(heard.contains(&Refused::Socket(17)) && !heard.contains(&Refused::Socket(1)), "{heard:?}");
+    assert!(heard.contains(&Refused::Socket(17)) && heard.contains(&Refused::Socket(1)), "{heard:?}");
+    assert_eq!(heard.iter().filter(|refused| **refused == Refused::Address).count(), 2, "only the two sockets without a port: {heard:?}");
     // The program and its C library ask for nothing else: a list that lacks a call would show here.
     let known: Vec<u32> = TRIED.iter().filter_map(|(name, ..)| number_of(name, machine)).collect();
     let more: Vec<String> = heard.iter().filter(|refused| matches!(refused, Refused::Call(number) if !known.contains(number))).map(Refused::to_string).collect();

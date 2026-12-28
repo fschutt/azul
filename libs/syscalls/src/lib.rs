@@ -5,7 +5,8 @@
 //! somebody writes it down. `calls.txt` has the numbers, and the list for the box of a native job in azci ([`Who::Job`]). `engine.txt` has the
 //! smaller one for the engine of an app in azrun ([`Who::Engine`], [`Who::Host`]): only what that program calls itself.
 //!
-//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one, `personality` cannot switch the random addresses of a program off,
+//! Some calls look at their arguments: `clone` makes no namespace, `socket` opens a few families, `socketpair` one (for an engine only
+//! streams: a socket of a pair of datagrams can send to any socket of this machine by its path), `personality` cannot switch the random addresses of a program off,
 //! `prlimit64` is for the process itself, `prctl` has the operations that kernel.txt names, and `ioctl` cannot type words into a
 //! terminal or change its driver; an engine may ask it five things (how large is the terminal, for example).
 //! `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and programs write their
@@ -81,6 +82,7 @@ const LOAD: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
 const EQUAL: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
 const ABOVE: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
 const ANY_BIT: u16 = 0x45; // BPF_JMP | BPF_JSET | BPF_K
+const AND: u16 = 0x54; // BPF_ALU | BPF_AND | BPF_K
 const ANSWER: u16 = 0x06; // BPF_RET | BPF_K
 pub const OPEN: u32 = 0x7FFF_0000;
 pub const END: u32 = 0x8000_0000;
@@ -90,6 +92,8 @@ const ERROR: u32 = 0x0005_0000;
 pub const PRETEND: u32 = ERROR;
 pub const NOT_THERE: u32 = ERROR | 38;
 pub const REFUSED: u32 = ERROR | 1;
+/// `EACCES`: what Landlock says of an address too.
+pub const NOT_ALLOWED: u32 = ERROR | 13;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
 /// kernel's audit socket that way, and with it every package that brings a group.
 pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
@@ -105,6 +109,9 @@ const X32: u32 = 0x4000_0000;
 const NAMESPACES: u32 = 0x7E02_0000;
 /// `AF_UNIX`: sockets of this machine.
 const LOCAL: u32 = 1;
+/// The bits of the second argument of `socket` and `socketpair` that are its type, and one of them. The others are flags.
+const TYPE: u32 = 0xF;
+const STREAM: u32 = 1;
 /// The families that a socket may have: of this machine, IPv4 and IPv6. The others reach parts of the kernel that nobody here needs.
 fn families(who: Who) -> &'static [u32] {
     match who {
@@ -227,9 +234,20 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         }
         "socketpair" => {
             out.push(argument(0));
-            out.extend(when(LOCAL, &[answer(OPEN)]));
+            match who {
+                Who::Job { .. } | Who::Host => out.extend(when(LOCAL, &[answer(OPEN)])),
+                Who::Engine => {
+                    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+                    then.extend(when(STREAM, &[answer(OPEN)]));
+                    then.push(answer(refused(NO_SUCH_SOCKET)));
+                    out.extend(when(LOCAL, &then));
+                }
+            }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
+        // Without a `bind` before it, `listen` takes a port of the system's choice on every address, and Landlock looks at ports only in `bind`. So the
+        // watch looks whether the socket has a port, also when nobody counts. The host has sockets of this machine only.
+        "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
         "personality" => {
             out.push(argument(0));
@@ -330,6 +348,8 @@ pub enum Refused {
     Request(u32),
     /// An operation of `prctl`.
     Setting(u32),
+    /// A `listen` on a socket that was given no port.
+    Address,
 }
 
 impl Refused {
@@ -343,6 +363,7 @@ impl Refused {
             Some("prlimit64") => Refused::LimitsOfAnother,
             Some("ioctl") => Refused::Request(word(1)),
             Some("prctl") => Refused::Setting(word(0)),
+            Some("listen") => Refused::Address,
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -356,6 +377,7 @@ impl Refused {
             Refused::Namespace | Refused::LimitsOfAnother => REFUSED,
             Refused::Request(_) => NO_SUCH_REQUEST,
             Refused::Setting(_) => NO_SUCH_SETTING,
+            Refused::Address => NOT_ALLOWED,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
     }
@@ -370,6 +392,7 @@ impl Refused {
             Refused::LimitsOfAnother => "limits",
             Refused::Request(_) => "request",
             Refused::Setting(_) => "setting",
+            Refused::Address => "address",
         }
     }
 
@@ -378,7 +401,7 @@ impl Refused {
     pub fn number(self) -> Option<u32> {
         match self {
             Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) => Some(number),
-            Refused::Namespace | Refused::LimitsOfAnother => None,
+            Refused::Namespace | Refused::LimitsOfAnother | Refused::Address => None,
         }
     }
 }
@@ -394,6 +417,7 @@ impl std::fmt::Display for Refused {
             Refused::Namespace => f.write_str("a namespace"),
             Refused::LimitsOfAnother => f.write_str("the limits of another process"),
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
+            Refused::Address => f.write_str("an address"),
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
         }
     }
