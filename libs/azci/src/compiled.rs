@@ -33,7 +33,7 @@ use crate::{
 /// The folder below `compiled/` in which the Cranelift engine of this Wasmer looks for a module. It is fixed for a pinned
 /// engine (the version of the header of its artifacts and the calls that unwind the stack, for fork, are in it) and is spelled here
 /// and nowhere else.
-const CACHE_SUBDIR: &str = "cranelift-opts-unwind644e69365d6edcac-rkyv-v26";
+const CACHE_SUBDIR: &str = "cranelift-opts-unwind644e69365d6edcac-rkyv-v27";
 
 /// The end of the line about a module that the engine compiled while the job ran. The summary of a run counts these lines (`ci_cache.rs`).
 pub const COMPILED: &str = "the engine compiled it";
