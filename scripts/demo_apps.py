@@ -112,6 +112,7 @@ def load(path=MANIFEST):
         app.setdefault("iroh", False)
         app.setdefault("local_ai", False)
         app.setdefault("speech", False)
+        app.setdefault("azci", False)
     # An app that says `qa_only = true` is no app of the release: it is built only as a QA build, when a run asks for them, and it is no
     # row or link of the page, no release asset, no cell of the status table and no entry of the shipped plan. It is kept apart HERE, in
     # m["qa_app"], so that everything that reads m["app"] (the page, the asset list, the status table, the shipped plan, the publish step)
@@ -159,6 +160,16 @@ def ships_speech(m, app):
     """Whether the desktop downloads of `app` carry the speech engine (scripts/speech_engine.py): the app says `speech = true`, and the one switch
     for all of them, `ship` under [speech_engine], is on."""
     return bool(app.get("speech")) and m.get("speech_engine", {}).get("ship") is True
+
+
+def brings_azci(app, column):
+    """Whether the download of `app` for `column` has the program azci next to the app's own: there is no azci for Windows and the phones."""
+    return bool(app.get("azci")) and column in DESKTOP and column != "windows"
+
+
+def azci_name(column):
+    """The file a build job stages for it, beside the program of the app."""
+    return f"azci-{column}"
 
 
 def local_ai_use(app):
@@ -510,6 +521,10 @@ def check(m=None):
             err(f"{where} speech must be true or false, not {a.get('speech')!r}")
         elif a["speech"] and not set(a["platforms"]) & set(DESKTOP):
             err(f"{where} says speech = true and has no desktop build: the speech engine comes with those only")
+        if not isinstance(a.get("azci"), bool):
+            err(f"{where} azci must be true or false, not {a.get('azci')!r}")
+        elif a["azci"] and not any(brings_azci(a, c) for c in columns_of(a)):
+            err(f"{where} says azci = true and has no build for Linux or macOS: azci comes with those only")
         if not isinstance(a.get("local_ai"), bool):
             err(f"{where} local_ai must be true or false, not {a.get('local_ai')!r}")
         elif a["local_ai"] != local_ai_use(a):

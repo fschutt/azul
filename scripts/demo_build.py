@@ -306,10 +306,37 @@ def desktop_command(app, target, features, link_args=()):
     return cmd + (["--", *link_args] if link_args else [])
 
 
-def stage_macos_app(app, program, dst, runtime, deployment_target, ver, speech=((), ())):
-    """<dst>.app.tar.gz: the .app of a macOS program, with its icon, id, names, (for on-device AI) the runtime library and (`speech`) the speech engine,
-    signed ad hoc."""
+def azci_command(target):
+    """The cargo command of the azci that comes with an app: the command line build, without a window."""
+    return ["cargo", "build", "--release", "-p", "azlin-azci", "--bin", "azci", "--no-default-features", "--features", "metrics-db,mesh",
+            "--message-format=json-render-diagnostics", *(["--target", target] if target else [])]
+
+
+def stage_azci(job, leg, target, env, deployment_target):
+    """Builds azci and stages it beside the app: (the file, "") or (None, what is wrong)."""
+    tag = f"azci.{leg}"
+    code, jpath, epath = job.run_cargo(azci_command(target), env, tag)
+    exe = executable_of(jpath, "azlin-azci") if code == 0 else None
+    if not exe or not pathlib.Path(exe).is_file():
+        job.keep_failure_log(tag, jpath, epath)
+        return None, first_error(jpath, epath) or "cargo named no azci"
+    job.drop_logs(jpath, epath)
+    dst = job.out / demo_apps.azci_name(leg)
+    shutil.copy2(exe, dst)
+    os.chmod(dst, 0o755)
+    strip_binary(dst, leg)
+    problem = release_keys.missing(dst, env[release_keys.VARIABLES[0]]) or check_macos_binary(dst, leg, deployment_target)
+    if problem:
+        dst.unlink()
+        return None, problem
+    return dst, ""
+
+
+def stage_macos_app(app, program, dst, runtime, deployment_target, ver, speech=((), ()), azci=None):
+    """<dst>.app.tar.gz: the .app of a macOS program, with its icon, id, names, (for on-device AI) the runtime library, (`speech`) the speech engine and
+    (`azci`) the program azci, signed ad hoc."""
     libs = [(runtime, check_localai_bundle.SHIPPED_NAME["macos-arm64"])] if runtime else []
+    libs += [(azci, "azci")] if azci else []
     with tempfile.TemporaryDirectory(prefix="macos-app-") as work:
         made = app_bundle.macos_app(app["meta"], program, work, [*libs, *speech[0]], ver["name"], ver["build"], deployment_target, resources=speech[1])
         app_bundle.pack_app(made, dst)
@@ -426,9 +453,18 @@ def desktop(args, job):
             dst.unlink()
             job.drop_logs(jpath, epath)
             continue
+        azci = None
+        if demo_apps.brings_azci(app, leg) and not variant:
+            azci, problem = stage_azci(job, leg, args.target, env, args.deployment_target)
+            if problem:
+                job.result(app, leg, args.target, "failed", "the azci of the package was not built", seconds=time.time() - started, gate=gate,
+                           first_error=problem[:300], variant=variant)
+                dst.unlink()
+                job.drop_logs(jpath, epath)
+                continue
         if leg.startswith("macos") and not variant:
             try:
-                stage_macos_app(app, dst, job.out / demo_apps.macos_app_name(app, leg), runtime, args.deployment_target, ver, speech)
+                stage_macos_app(app, dst, job.out / demo_apps.macos_app_name(app, leg), runtime, args.deployment_target, ver, speech, azci)
             except (app_meta.MetaError, app_icons.IconError, OSError, subprocess.CalledProcessError) as e:
                 job.result(app, leg, args.target, "failed", "the .app could not be made", seconds=time.time() - started, gate=gate,
                            first_error=str(e)[:300], variant=variant)
