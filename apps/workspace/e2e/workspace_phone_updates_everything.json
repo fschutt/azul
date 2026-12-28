@@ -1,0 +1,236 @@
+[
+  {
+    "name": "azworkspace_phone_updates_everything",
+    "description": "On the phone's layout (Pixel 8, 412 x 915, flora): the one list of updates with invented apps, two servers, a mail server and a site; what is up to date unfolded; the servers and the site updated; an update that waits for a person; one that went back.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "updates-everything"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-updates"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-security"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-row-azsheets"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-update-azproxy-vps1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-update-framework-shop-example-net"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-update-plugin-forms-shop-example-net"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-row-theme-paper-shop-example-net"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates: the security updates first, then the apps, the servers and the site"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-up-to-date"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-row-theme-paper-shop-example-net"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates: what is up to date, unfolded"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "updates-everything-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-result-framework-shop-example-net"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-revert-framework-shop-example-net"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-update-azproxy-vps1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates: the servers and the site are updated, with the way back"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "updates-waits"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-back-framework-shop-example-net"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-stay-framework-shop-example-net"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates: a page is worse than before, and a person decides"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "updates-went-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-result-framework-shop-example-net"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-update-framework-shop-example-net"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Updates: the site went back by itself"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

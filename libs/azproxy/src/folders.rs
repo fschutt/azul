@@ -127,7 +127,7 @@ pub fn forget(home: &Home, host: &str) -> Result<(), Failure> {
 
 /// Every remembered site, sorted by host, at most [`MOST`]. A file that cannot be read is left out (the person is not stopped from
 /// deploying by a file of another site).
-fn all(home: &Home) -> Result<Vec<Binding>, Failure> {
+pub(crate) fn all(home: &Home) -> Result<Vec<Binding>, Failure> {
     let dir = home.folder_file("x");
     let Some(dir) = dir.parent() else { return Ok(Vec::new()) };
     if !dir.is_dir() {

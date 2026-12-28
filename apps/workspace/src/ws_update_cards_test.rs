@@ -1,0 +1,80 @@
+use std::path::PathBuf;
+
+use azul_appkit::azlin_config::UpdatesSection;
+
+use super::*;
+use crate::has_id;
+
+fn manager(scene: &str) -> Manager {
+    let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default());
+    crate::ws_e2e_fleet::scene(&mut m.ws, scene);
+    crate::ws_e2e::manager_scene(&mut m, scene);
+    m
+}
+
+fn page(m: &Manager) -> Dom {
+    crate::ws_updates::apps_page(m, &RefAny::new(0u8))
+}
+
+fn card<'a>(cards: &'a [Card], id: &str) -> &'a Card {
+    cards.iter().find(|card| card.part.id == id).unwrap_or_else(|| panic!("no card {id}: {:?}", cards.iter().map(|card| &card.part.id).collect::<Vec<_>>()))
+}
+
+#[test]
+fn one_list_has_the_apps_the_servers_the_mail_server_the_system_and_the_site() {
+    let _words = crate::l10n::in_english();
+    let m = manager("updates-everything");
+    let dom = page(&m);
+    for id in ["azsheets", "azproxy-vps1", "azproxy-vps2", "framework-shop-example-net", "plugin-forms-shop-example-net"] {
+        assert!(has_id(&dom, &format!("workspace-row-{id}")), "{id}");
+        assert!(has_id(&dom, &format!("workspace-update-{id}")), "{id}");
+    }
+    let mail = elsewhere(&m.ws, &RefAny::new(0u8)).into_iter().filter(|card| card.part.kind == Kind::Mail).count();
+    let system = elsewhere(&m.ws, &RefAny::new(0u8)).into_iter().find(|card| card.part.kind == Kind::System).expect("the packages of the server");
+    assert_eq!(mail, 1);
+    assert!(!has_id(&dom, &format!("workspace-update-{}", azlin_update_list::plan::slug(&system.part.id))), "its packages need root: the card has the command");
+    assert!(has_id(&dom, "workspace-security") && has_id(&dom, "workspace-up-to-date"));
+}
+
+#[test]
+fn what_is_up_to_date_is_folded_until_somebody_opens_it() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("updates-everything");
+    assert!(!has_id(&page(&m), "workspace-row-theme-paper-shop-example-net"));
+    m.current_open = true;
+    assert!(has_id(&page(&m), "workspace-row-theme-paper-shop-example-net"));
+}
+
+#[test]
+fn a_site_that_was_updated_says_how_many_pages_were_checked_and_can_go_back() {
+    let _words = crate::l10n::in_english();
+    let m = manager("updates-everything-done");
+    let cards = elsewhere(&m.ws, &RefAny::new(0u8));
+    let first = card(&cards, "framework@shop.example.net");
+    assert_eq!(first.progress, Progress::Ended { verdict: Verdict::Good, text: "Updated: 5 pages checked".to_string() });
+    assert!(has_id(&page(&m), "workspace-revert-framework-shop-example-net"));
+    assert_eq!(card(&cards, "azproxy@vps1").progress, Progress::Ended { verdict: Verdict::Good, text: "Updated".to_string() });
+}
+
+#[test]
+fn an_update_that_waits_for_a_person_has_both_ways_and_no_new_update() {
+    let _words = crate::l10n::in_english();
+    let m = manager("updates-waits");
+    let dom = page(&m);
+    for id in ["workspace-back-framework-shop-example-net", "workspace-stay-framework-shop-example-net"] {
+        assert!(has_id(&dom, id), "{id}");
+    }
+    let cards = elsewhere(&m.ws, &RefAny::new(0u8));
+    assert!(matches!(&card(&cards, "framework@shop.example.net").progress, Progress::Ended { verdict: Verdict::Look, .. }));
+    assert!(ws_fleet::outdated_sites(&m.ws.fleet_ui).is_empty(), "nothing new is put in before it is decided");
+}
+
+#[test]
+fn an_update_of_a_site_that_failed_leaves_the_old_version_and_says_so() {
+    let _words = crate::l10n::in_english();
+    let m = manager("updates-went-back");
+    let cards = elsewhere(&m.ws, &RefAny::new(0u8));
+    assert!(matches!(&card(&cards, "framework@shop.example.net").progress, Progress::Ended { verdict: Verdict::WentBack, .. }));
+    assert_eq!(card(&cards, "framework@shop.example.net").part.have, Have::Version("7.1.2".to_string()));
+    assert!(m.ws.fleet_ui.later_sites.is_empty() && !m.ws.fleet_ui.running());
+}

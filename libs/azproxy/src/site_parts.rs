@@ -483,6 +483,13 @@ impl Desk {
         Some(Last { from: text("from")?, to: text("to")?, at_ms: value.get("at_ms")?.as_u64()? })
     }
 
+    /// The update that is not over: from which version to which. It waits for a person, or was broken off.
+    #[must_use]
+    pub fn open(&self) -> Option<(String, String)> {
+        // a record that cannot be read is said when somebody updates: the list shows the parts all the same
+        Place::new(&self.dir).read().ok().flatten().map(|journal| (journal.from, journal.to))
+    }
+
     fn note_last(&self, last: Option<&Last>) -> Result<(), String> {
         match last {
             None => take_away(&self.last_file()),

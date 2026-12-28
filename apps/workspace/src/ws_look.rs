@@ -270,6 +270,12 @@ fn refusal(app: &RefAny, act: &Act) -> Option<Words> {
     crate::ws_rights::refused(&window.ws, act)
 }
 
+/// What a button of somebody else's drawing needs to run `act`: its data, its callback, and why it cannot be pressed.
+pub(crate) fn press(app: &RefAny, act: Act) -> (RefAny, ButtonOnClickCallbackType, Option<String>) {
+    let refused = refusal(app, &act).map(|words| say(&words));
+    (act_ref(app, act), on_act, refused)
+}
+
 /// A button that cannot be pressed now: `reason` (a key) says why.
 #[must_use]
 pub(crate) fn idle_button(app: &RefAny, label: &str, id: &str, act: Act, reason: &str) -> Dom {

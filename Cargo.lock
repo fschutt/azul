@@ -2803,6 +2803,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-update-list"
+version = "0.1.0"
+dependencies = [
+ "azlin-update-flow",
+ "azul-dll",
+]
+
+[[package]]
 name = "azlin-videocut"
 version = "0.1.0"
 dependencies = [
@@ -2857,6 +2865,8 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-update-flow",
+ "azlin-update-list",
  "azlin-workspace-core",
  "azlin-workspace-testbeds",
  "azul-dll",
@@ -2882,6 +2892,7 @@ dependencies = [
  "azlin-secrets",
  "azlin-start-mode",
  "azlin-storage",
+ "azlin-update-flow",
  "base64 0.22.1",
  "getrandom 0.2.17",
  "libc",

@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use azlin_update_flow::{flow::Report, journal::Stage, part::Part};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -107,6 +108,24 @@ pub fn newer(there: &str, here: &str) -> bool {
     left.resize(4, 0);
     right.resize(4, 0);
     left > right
+}
+
+/// The parts of a site that this computer deployed: what it is made with, its plugins, its themes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteParts {
+    pub host: String,
+    pub parts: Vec<Part>,
+    /// An update that is not over: from which version to which.
+    pub open: Option<(String, String)>,
+}
+
+/// What a person decides about an update of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteChoice {
+    /// The version before.
+    Back,
+    /// The new version stays, although a test is worse.
+    Stay,
 }
 
 /// Where a server is in an update.
@@ -311,6 +330,27 @@ pub trait FleetBackend: Send + Sync {
     ///
     /// A [`FleetError`] before the first server was asked.
     fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError>;
+
+    /// The parts of the sites that this computer deployed, each with what is newer.
+    ///
+    /// # Errors
+    ///
+    /// The records of the sites cannot be read.
+    fn site_parts(&self) -> Result<Vec<SiteParts>, FleetError>;
+
+    /// Updates the parts of a site with these ids, over a preview. None when none of them has something newer.
+    ///
+    /// # Errors
+    ///
+    /// The update could not begin: nothing was changed.
+    fn update_site(&self, host: &str, parts: &[String], on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError>;
+
+    /// Ends an update of a site that waits for a person, or takes the last one back. None when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Another update runs, or its record cannot be read.
+    fn choose_site(&self, host: &str, choice: SiteChoice, on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError>;
 
     /// Puts the app runner on the server of `proxy`, from the newest release: from then on it runs the apps of its sites itself. A server
     /// where one runs is left alone.

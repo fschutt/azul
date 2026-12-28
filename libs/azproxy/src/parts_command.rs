@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::{
     args::Parsed,
+    folders::Binding,
     cli::{home_of, say, Env},
     commands, folders,
     site_parts::{self, Choice, Desk, Found, Servers},
@@ -149,6 +150,74 @@ fn place_of(text: &str) -> Result<(String, u16), Failure> {
     Ok((host.trim_start_matches('[').trim_end_matches(']').to_string(), port))
 }
 
+fn clock() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The parts of a site, as a window shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteParts {
+    pub host: String,
+    pub parts: Vec<Part>,
+    /// An update that is not over: from which version to which.
+    pub open: Option<(String, String)>,
+}
+
+/// The parts of every site that this computer deployed. A site of which nothing is known is left out.
+///
+/// # Errors
+///
+/// The records of the sites cannot be read.
+pub fn sites(env: &Env) -> Result<Vec<SiteParts>, Failure> {
+    let home = home_of(env)?;
+    let transport = UreqTransport::new();
+    let of = |binding: Binding| {
+        let desk = Desk::new(home.dir(), &binding.host);
+        let (_, found) = site_parts::look(&transport, &binding.folder, &binding.host).ok()?;
+        let mut parts: Vec<Part> = found.into_iter().map(|one| one.part).collect();
+        // the last update is taken back as a whole: its version stands at what the site is made with
+        if let (Some(last), Some(first)) = (desk.last(), parts.first_mut()) {
+            first.kept = Some(last.from);
+        }
+        Some(SiteParts { host: binding.host, parts, open: desk.open() })
+    };
+    Ok(folders::all(&home)?.into_iter().filter_map(of).collect())
+}
+
+fn bound(env: &Env, host: &str) -> Result<(Desk, Binding), Failure> {
+    let home = home_of(env)?;
+    let binding = folders::read(&home, host)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-folder", format!("this computer did not deploy {host}: run it where the folder of the site is")))?;
+    Ok((Desk::new(home.dir(), &binding.host), binding))
+}
+
+/// Updates the parts of a site with these ids. None when none of them has something newer.
+///
+/// # Errors
+///
+/// An update that could not begin: nothing was changed.
+pub fn update_site(env: &Env, host: &str, ids: &[String], on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, Failure> {
+    let (desk, binding) = bound(env, host)?;
+    let transport = UreqTransport::new();
+    let (knowledge, found) = site_parts::look(&transport, &binding.folder, &binding.host)?;
+    let wanted: Vec<&Found> = found.iter().filter(|one| one.part.newer().is_some() && ids.contains(&one.part.id)).collect();
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let mut servers = Commands { env, host: binding.host.clone(), folder: binding.folder.clone(), transport: UreqTransport::new(), at: None };
+    site_parts::update(&transport, &desk, &binding.folder, &binding.host, knowledge, &wanted, &mut servers, &clock, on).map(Some)
+}
+
+/// Ends an update of a site that is not over, or takes the last one back. None when there is nothing of the kind.
+///
+/// # Errors
+///
+/// Another update runs, or the record cannot be read.
+pub fn choose_site(env: &Env, host: &str, choice: Choice, on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, Failure> {
+    let (desk, binding) = bound(env, host)?;
+    let mut servers = Commands { env, host: binding.host.clone(), folder: binding.folder.clone(), transport: UreqTransport::new(), at: None };
+    site_parts::choose(choice, &desk, &binding.folder, &binding.host, &mut servers, &clock, on)
+}
+
 /// `azproxy parts [list | update | back | stay | go-on] [FOLDER | --site HOST] [--part NAME]... [--at HOST:PORT] [--json]`
 ///
 /// # Errors
@@ -187,7 +256,6 @@ pub fn command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
     let transport = UreqTransport::new();
     let mut servers = Commands { env, host: host.clone(), folder: folder.clone(), transport: UreqTransport::new(), at: parsed.value("at").map(place_of).transpose()? };
     let json_out = parsed.has("json");
-    let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
     let mut on = |stage: Stage| {
         let _ = writeln!(err, "azproxy: {}", step_line(stage)); // drop: a terminal that went away ends no update
     };

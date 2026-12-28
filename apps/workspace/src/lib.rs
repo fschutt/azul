@@ -241,6 +241,7 @@ mod ws_sheet;
 mod ws_shown;
 mod ws_suspend;
 mod ws_sync;
+mod ws_update_cards;
 mod ws_updates;
 mod ws_upgrade;
 mod ws_upgrade_fakes;
@@ -479,6 +480,10 @@ pub(crate) struct Manager {
     pub(crate) cohort: u8,
     /// The installed apps are the invented ones of a scene: Update finishes at once, nothing is fetched.
     pub(crate) sample_apps: bool,
+    /// The list of updates shows what is up to date, too.
+    pub(crate) current_open: bool,
+    /// The apps that were updated since the last check, and how: their cards stay in sight.
+    pub(crate) just_updated: std::collections::BTreeMap<&'static str, Result<(), String>>,
     pub(crate) wizard: wizard::Wizard,
     /// The installed apps: the table's rows.
     pub(crate) apps: Vec<Installed>,
@@ -546,6 +551,8 @@ impl Manager {
             keys: &[],
             cohort: 1,
             sample_apps: false,
+            current_open: false,
+            just_updated: std::collections::BTreeMap::new(),
             apps: Vec::new(),
             busy: false,
             polling: false,
@@ -1170,6 +1177,8 @@ pub fn start() {
         keys: azul_appkit::anchors::UPDATE_ROOT_KEYS,
         cohort,
         sample_apps,
+        current_open: false,
+        just_updated: std::collections::BTreeMap::new(),
         apps,
         busy: false,
         polling: false,

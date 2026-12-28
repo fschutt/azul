@@ -58,6 +58,7 @@ pub(crate) fn check_all(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) 
     m.checking = true;
     m.notice.clear();
     m.last_check_unix = azul_appkit::update::unix_now();
+    m.just_updated.clear();
     for a in &mut m.apps {
         a.status = Status::Checking;
     }
@@ -260,6 +261,9 @@ pub(crate) fn checked(m: &mut Manager, key: &str, status: Status) {
 /// An app was updated (by the table, or by its own "Update now").
 pub(crate) fn updated(m: &mut Manager, key: &str, result: Result<azul_appkit::update::Registration, String>) {
     let name = model::entry(key).map_or(key, |e| e.name);
+    if let Some(entry) = model::entry(key) {
+        m.just_updated.insert(entry.key, result.as_ref().map(|_| ()).map_err(Clone::clone));
+    }
     match result {
         Ok(registration) => {
             println!("AZWORKSPACE_UPDATED {key} {}", registration.version);

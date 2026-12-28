@@ -1326,6 +1326,26 @@ No Azlin app on the phone's layout (Pixel 8, 412 x 915, flora): a phone installs
 1. Overview on a phone with no app installed: no install card
 2. Updates on a phone with no app installed
 
+## workspace_desktop_updates_everything
+
+On a desktop window (1280 x 800, flora): the one list of updates with invented apps, two servers, a mail server and a site; what is up to date unfolded; the servers and the site updated; an update that waits for a person; one that went back.
+
+1. Updates: the security updates first, then the apps, the servers and the site
+2. Updates: what is up to date, unfolded
+3. Updates: the servers and the site are updated, with the way back
+4. Updates: a page is worse than before, and a person decides
+5. Updates: the site went back by itself
+
+## workspace_phone_updates_everything
+
+On the phone's layout (Pixel 8, 412 x 915, flora): the one list of updates with invented apps, two servers, a mail server and a site; what is up to date unfolded; the servers and the site updated; an update that waits for a person; one that went back.
+
+1. Updates: the security updates first, then the apps, the servers and the site
+2. Updates: what is up to date, unfolded
+3. Updates: the servers and the site are updated, with the way back
+4. Updates: a page is worse than before, and a person decides
+5. Updates: the site went back by itself
+
 ## workspace_desktop_updates_run
 
 Updates on a desktop window (1280 x 800, flora) with invented installed apps (nothing is fetched): a card per app, one app updated with its Update button, then Update all.

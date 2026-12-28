@@ -9,10 +9,11 @@
 
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
+use azlin_update_flow::{flow::{End, Report}, journal::Stage};
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
-    fleet::{newer, FleetBackend, FleetError, ListSent, Newest, Reach, ServerSeen, Step, TakeOver},
+    fleet::{newer, FleetBackend, FleetError, ListSent, Newest, Reach, ServerSeen, SiteChoice, SiteParts, Step, TakeOver},
     mesh::{Machine, UpdateState},
     networks::{NetworkKind, NotYet, Sent},
     pages::PagesCtx,
@@ -48,6 +49,10 @@ pub(crate) enum FleetAct {
     Update(Option<Id>),
     /// Brings these servers of a group to the release, for a page that needs it ([`crate::ws_connect`]).
     UpdateThese { group: Id, proxies: Vec<String> },
+    /// Updates these parts of a site (their ids).
+    UpdateSite { host: String, parts: Vec<String> },
+    /// Takes the last update of a site back, or decides about one that waits.
+    ChooseSite { host: String, choice: SiteChoice },
     /// Puts the app runner on the server of this proxy.
     Runner { network: Id, proxy: String },
     /// Opens the question before a rollback.
@@ -89,6 +94,22 @@ impl Run {
     }
 }
 
+/// An update of a site that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SiteRun {
+    pub(crate) host: String,
+    pub(crate) parts: Vec<String>,
+    /// The step that it is at; none before the first one.
+    pub(crate) stage: Option<Stage>,
+}
+
+/// An update of a site that ended while the window was open, with the parts that it was about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SiteEnded {
+    pub(crate) parts: Vec<String>,
+    pub(crate) report: Report,
+}
+
 /// What the screen holds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FleetUi {
@@ -101,6 +122,13 @@ pub(crate) struct FleetUi {
     pub(crate) run: Option<Run>,
     /// The networks that follow the one that runs ("Update all").
     pub(crate) later: Vec<Id>,
+    /// The parts of the sites of this computer, or why they could not be read (none: not looked yet).
+    pub(crate) sites: Option<Result<Vec<SiteParts>, Words>>,
+    pub(crate) site_run: Option<SiteRun>,
+    /// How the last update of a site ended.
+    pub(crate) site_ended: BTreeMap<String, SiteEnded>,
+    /// The sites that follow, with the parts to update.
+    pub(crate) later_sites: Vec<(String, Vec<String>)>,
     /// The machines of azci that follow.
     pub(crate) machines: Vec<Named>,
     /// The servers that a server list named and this workspace has no login for.
@@ -114,23 +142,25 @@ impl FleetUi {
     /// a second update, an import or a removal would take the way back away from it.
     pub(crate) fn no_more(&mut self) {
         self.later.clear();
+        self.later_sites.clear();
         self.machines.clear();
     }
 
     /// Whether "Update all" has more to do after the one that runs.
     pub(crate) fn has_more(&self) -> bool {
-        !self.later.is_empty() || !self.machines.is_empty()
+        !self.later.is_empty() || !self.later_sites.is_empty() || !self.machines.is_empty()
     }
 
     /// The update that was to follow was thrown away with the other work of somebody who signed out: it never began.
     pub(crate) fn never_began(&mut self) {
         self.run = None;
+        self.site_run = None;
         self.no_more();
     }
 
     /// Whether an update or a rollback is on its way.
     pub(crate) fn running(&self) -> bool {
-        self.run.as_ref().is_some_and(|run| run.running)
+        self.run.as_ref().is_some_and(|run| run.running) || self.site_run.is_some()
     }
 
     /// The release, when it was read.
@@ -245,6 +275,8 @@ enum Call {
     Look { proxies: Vec<String> },
     Update { network: Id, proxies: Vec<String> },
     Back { network: Id, proxies: Vec<String> },
+    Site { host: String, parts: Vec<String> },
+    ChooseSite { host: String, choice: SiteChoice },
     Runner { network: Id, proxy: String },
     Adopt { reach: Reach },
     /// The look of the window itself, after a sign-in that worked: nobody asked, so nothing found is no news.
@@ -262,7 +294,10 @@ pub(crate) type Looks = Vec<(String, Result<ServerSeen, FleetError>)>;
 /// What the work found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
-    Looked { newest: Result<Newest, FleetError>, seen: Looks, at: u64 },
+    Looked { newest: Result<Newest, FleetError>, seen: Looks, sites: Result<Vec<SiteParts>, FleetError>, at: u64 },
+    /// The update of a site is at this step (sent while the job still runs).
+    SiteStep { host: String, stage: Stage },
+    SiteEnded { host: String, parts: Vec<String>, result: Result<Option<Report>, FleetError>, sites: Result<Vec<SiteParts>, FleetError>, at: u64 },
     /// A server is at this step (sent while the job still runs).
     Step { network: Id, proxy: String, step: Step },
     Ended { network: Id, back: bool, result: Result<Vec<(String, Step)>, FleetError>, seen: Looks, at: u64 },
@@ -278,7 +313,7 @@ pub(crate) enum Answer {
 impl Job {
     /// Whether it changes the programs of servers: while it runs, or is about to, the screen says so.
     pub(crate) const fn changes(&self) -> bool {
-        matches!(self.call, Call::Update { .. } | Call::Back { .. } | Call::Runner { .. })
+        matches!(self.call, Call::Update { .. } | Call::Back { .. } | Call::Site { .. } | Call::ChooseSite { .. } | Call::Runner { .. })
     }
 
     /// What it does, as far as a sign-out goes.
@@ -287,14 +322,14 @@ impl Job {
             Call::Look { .. } | Call::Find { .. } => Kind::Looks,
             // it was not on a list of azproxy: only its host key goes, out of a file here
             Call::Forget { proxy: None, .. } => Kind::Writes,
-            Call::Update { .. } | Call::Back { .. } | Call::Runner { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::Forget { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Kind::Changes,
+            Call::Update { .. } | Call::Back { .. } | Call::Site { .. } | Call::ChooseSite { .. } | Call::Runner { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::Forget { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Kind::Changes,
         }
     }
 
     /// What is not done when it does not come to run.
     pub(crate) const fn left(&self) -> Left {
         match &self.call {
-            Call::Update { .. } | Call::Back { .. } | Call::Runner { .. } => Left::Update,
+            Call::Update { .. } | Call::Back { .. } | Call::Site { .. } | Call::ChooseSite { .. } | Call::Runner { .. } => Left::Update,
             Call::Forget { .. } => Left::Listed,
             Call::Look { .. } | Call::Find { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Left::Servers,
         }
@@ -308,7 +343,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
     match job.call {
         Call::Look { proxies } => {
             let newest = backend.newest();
-            Answer::Looked { newest, seen: backend.look(&proxies), at: now() }
+            Answer::Looked { newest, seen: backend.look(&proxies), sites: backend.site_parts(), at: now() }
         }
         Call::Update { network, proxies } => {
             let result = backend.update(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
@@ -317,6 +352,14 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         Call::Back { network, proxies } => {
             let done = backend.roll_back(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
             Answer::Ended { back: true, result: done, seen: backend.look(&proxies), at: now(), network }
+        }
+        Call::Site { host, parts } => {
+            let result = backend.update_site(&host, &parts, &mut |stage| emit(Answer::SiteStep { host: host.clone(), stage }));
+            Answer::SiteEnded { result, sites: backend.site_parts(), at: now(), host, parts }
+        }
+        Call::ChooseSite { host, choice } => {
+            let result = backend.choose_site(&host, choice, &mut |stage| emit(Answer::SiteStep { host: host.clone(), stage }));
+            Answer::SiteEnded { result, sites: backend.site_parts(), at: now(), host, parts: Vec::new() }
         }
         Call::Runner { network, proxy } => {
             emit(Answer::Step { network: network.clone(), proxy: proxy.clone(), step: Step::Preparing });
@@ -418,13 +461,34 @@ fn start_these(st: &mut FleetUi, f: &Facts<'_>, network: &str, mut proxies: Vec<
     true
 }
 
-/// The next network of "Update all", then the next machine of azci.
+/// The parts of the sites that have something newer, by their site.
+pub(crate) fn outdated_sites(st: &FleetUi) -> Vec<(String, Vec<String>)> {
+    let late = |site: &SiteParts| site.parts.iter().filter(|part| part.newer().is_some()).map(|part| part.id.clone()).collect::<Vec<_>>();
+    // one that waits for a person takes nothing new before it is decided
+    let sites = st.sites.iter().flatten().flatten().filter(|site| site.open.is_none());
+    sites.map(|site| (site.host.clone(), late(site))).filter(|(_, parts)| !parts.is_empty()).collect()
+}
+
+/// Starts the update of a site.
+fn start_site(st: &mut FleetUi, f: &Facts<'_>, host: String, parts: Vec<String>, call: Call, cmds: &mut Vec<Cmd>) {
+    st.site_ended.remove(&host);
+    st.site_run = Some(SiteRun { host, parts, stage: None });
+    cmds.push(Cmd::Notice(None));
+    cmds.push(work(f, "azworkspace-busy-fleet-update", call));
+}
+
+/// The next network of "Update all", then the next site, then the next machine of azci.
 fn follow(st: &mut FleetUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
     while !st.later.is_empty() {
         let network = st.later.remove(0);
         if start(st, model, f, &network, false, cmds) {
             return;
         }
+    }
+    if !st.later_sites.is_empty() {
+        let (host, parts) = st.later_sites.remove(0);
+        start_site(st, f, host.clone(), parts.clone(), Call::Site { host, parts }, cmds);
+        return;
     }
     if !st.machines.is_empty() {
         cmds.push(Cmd::Out(Out::Machine(st.machines.remove(0))));
@@ -449,12 +513,12 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
             }
             match which {
                 Some(network) => {
-                    st.later.clear();
-                    st.machines.clear();
+                    st.no_more();
                     start(st, model, f, &network, false, &mut cmds);
                 }
                 None => {
                     st.later = groups(model).into_iter().filter(|id| tally(st, model, id).outdated > 0).collect();
+                    st.later_sites = outdated_sites(st);
                     st.machines = outdated_machines(machines);
                     follow(st, model, f, &mut cmds);
                 }
@@ -473,6 +537,18 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
                 cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-nothing-there"))));
             }
         }
+        FleetAct::UpdateSite { host, parts } => {
+            if allowed(model, f, &mut cmds) && !st.running() {
+                st.no_more();
+                start_site(st, f, host.clone(), parts.clone(), Call::Site { host, parts }, &mut cmds);
+            }
+        }
+        FleetAct::ChooseSite { host, choice } => {
+            if allowed(model, f, &mut cmds) && !st.running() {
+                st.no_more();
+                start_site(st, f, host.clone(), Vec::new(), Call::ChooseSite { host, choice }, &mut cmds);
+            }
+        }
         FleetAct::Runner { network, proxy } => {
             if allowed(model, f, &mut cmds) && !st.running() {
                 st.no_more();
@@ -489,8 +565,7 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
         }
         FleetAct::Back(network) => {
             if allowed(model, f, &mut cmds) && !st.running() {
-                st.later.clear();
-                st.machines.clear();
+                st.no_more();
                 cmds.push(Cmd::Close);
                 start(st, model, f, &network, true, &mut cmds);
             }
@@ -588,6 +663,28 @@ fn failed(error: &FleetError, at: u64, cmds: &mut Vec<Cmd>) {
     cmds.push(Cmd::Notice(Some(error.words())));
 }
 
+/// Why an update of a site did not end well, as the program says it: for the activity list.
+fn why_of(end: &End) -> Option<String> {
+    match end {
+        End::Done { .. } => None,
+        End::StayedOld { why } => Some(why.clone()),
+        End::WentBack { why, .. } | End::Undecided { why, .. } => Some(why.to_string()),
+        End::Broken { why, back, .. } => Some(format!("{why}; {back}")),
+    }
+}
+
+/// How the update of a site ended, in one line.
+pub(crate) fn site_words(host: &str, report: &Report) -> Words {
+    let of = |key: &str| Words::new(key).arg("site", host).arg("from", &report.from).arg("to", &report.to);
+    match &report.end {
+        End::Done { tests, .. } => of("azworkspace-site-update-done").arg("count", tests.good),
+        End::StayedOld { .. } => of("azworkspace-site-update-stayed"),
+        End::WentBack { .. } => of("azworkspace-site-update-back"),
+        End::Undecided { .. } => of("azworkspace-site-update-waits"),
+        End::Broken { .. } => of("azworkspace-site-update-broken"),
+    }
+}
+
 /// The sentence at the end of an update or a rollback.
 fn end_words(name: &str, back: bool, steps: &[(String, Step)]) -> Words {
     let version_count = steps.len();
@@ -662,7 +759,8 @@ pub(crate) fn find(model: &Workspace, f: &Facts<'_>, server: &str) -> Option<Job
 pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     match answer {
-        Answer::Looked { newest, seen, at } => {
+        Answer::Looked { newest, seen, sites, at } => {
+            st.sites = Some(sites.map_err(|error| error.words()));
             if let Err(error) = &newest {
                 if let Some(why) = error.log_text() {
                     cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));
@@ -706,14 +804,42 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
                         follow(st, model, f, &mut cmds);
                     } else {
                         // the other networks do not get a release that failed
-                        st.later.clear();
-                        st.machines.clear();
+                        st.no_more();
                     }
                 }
                 Err(error) => {
                     st.run = None;
-                    st.later.clear();
-                    st.machines.clear();
+                    st.no_more();
+                    failed(&error, at, &mut cmds);
+                }
+            }
+            cmds.push(Cmd::Save);
+        }
+        Answer::SiteStep { host, stage } => {
+            if let Some(run) = st.site_run.as_mut().filter(|run| run.host == host) {
+                run.stage = Some(stage);
+            }
+        }
+        Answer::SiteEnded { host, parts, result, sites, at } => {
+            st.site_run = None;
+            st.sites = Some(sites.map_err(|error| error.words()));
+            match result {
+                Ok(Some(report)) => {
+                    let is_good = matches!(report.end, End::Done { .. });
+                    cmds.push(Cmd::Log(at, site_words(&host, &report)));
+                    if let Some(why) = why_of(&report.end) {
+                        cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", format!("{host}: {why}"))));
+                    }
+                    st.site_ended.insert(host, SiteEnded { parts, report });
+                    if is_good {
+                        follow(st, model, f, &mut cmds);
+                    } else {
+                        st.no_more();
+                    }
+                }
+                Ok(None) => follow(st, model, f, &mut cmds),
+                Err(error) => {
+                    st.no_more();
                     failed(&error, at, &mut cmds);
                 }
             }

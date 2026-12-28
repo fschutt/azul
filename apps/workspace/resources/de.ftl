@@ -131,7 +131,7 @@ azworkspace-update-all = { $count ->
    *[other] Alle aktualisieren ({ $count })
 }
 azworkspace-busy = Eine andere Aufgabe läuft noch. Warten, bis sie fertig ist.
-azworkspace-nothing-to-update = Alle installierten Apps sind auf dem neuesten Stand.
+azworkspace-nothing-to-update = Alles ist aktuell.
 azworkspace-no-apps = Keine Apps installiert
 azworkspace-column-app = App
 azworkspace-column-installed = Installiert
@@ -524,7 +524,7 @@ azworkspace-view-domains = Domains
 azworkspace-view-names = DNS-Einträge
 azworkspace-view-mailboxes = Postfächer
 azworkspace-view-health = Zustand
-azworkspace-view-apps = Apps
+azworkspace-view-apps = Alle Updates
 azworkspace-view-channel = Updates
 azworkspace-view-general = Allgemein
 azworkspace-view-storage = Speicherort
@@ -5087,6 +5087,42 @@ azworkspace-fleet-why-service = Update zurückgenommen: { $service } lief nicht 
 azworkspace-fleet-why-site = Update zurückgenommen: { $site } antwortete nicht mehr
 azworkspace-fleet-why-shorter = Update zurückgenommen: Die Startseite von { $site } war viel kürzer als vorher
 azworkspace-fleet-why-other = Update zurückgenommen
+azworkspace-part-security = Sicherheitsupdates
+azworkspace-part-up-to-date = Aktuell ({ $count })
+azworkspace-part-not-installed = Nicht installiert
+azworkspace-part-not-looked = noch nicht geprüft
+azworkspace-part-version-unknown = Version unbekannt
+azworkspace-part-no-answer = keine Antwort
+azworkspace-part-away = { $count ->
+    [one] 1 Sekunde offline
+   *[other] { $count } Sekunden offline
+}
+azworkspace-part-current = Aktuell
+azworkspace-part-packages = { $count ->
+    [one] 1 Paket
+   *[other] { $count } Pakete
+}
+azworkspace-part-security-count = { $count ->
+    [one] 1 Sicherheitsupdate
+   *[other] { $count } Sicherheitsupdates
+}
+azworkspace-part-restart = Neustart nötig
+azworkspace-site-step-before = Seiten werden geprüft …
+azworkspace-site-step-copy = Kopie wird angelegt …
+azworkspace-site-step-putting-in = Wird aktualisiert …
+azworkspace-site-step-after = Seiten werden erneut geprüft …
+azworkspace-site-step-back = Wird zurückgenommen …
+azworkspace-site-update-done = Aktualisiert: { $count ->
+    [one] 1 Seite geprüft
+   *[other] { $count } Seiten geprüft
+}
+azworkspace-site-update-stayed = Nicht aktualisiert: { $from } bleibt
+azworkspace-site-update-back = Zurück zu { $from }: Eine Seite war schlechter als vorher
+azworkspace-site-update-waits = { $to } läuft, und eine Seite ist schlechter als vorher. Der Weg zurück zu { $from } verliert, was seitdem geschrieben wurde.
+azworkspace-site-update-broken = { $site } funktioniert nicht und ließ sich nicht zurücknehmen. Prüfen Sie die Website.
+azworkspace-site-go-back = Zurück
+azworkspace-site-keep-new = Neue Version behalten
+azworkspace-site-parts-elsewhere = { $site } wurde von einem anderen Computer veröffentlicht.
 azworkspace-fleet-done = Aktuell: { $network }
 azworkspace-fleet-stopped = Die Aktualisierung ist auf { $server } fehlgeschlagen. Auf allen Servern läuft wieder die vorherige Version.
 azworkspace-fleet-broken = { $server } antwortet nach dem Rollback nicht. Prüfen Sie den Server.
