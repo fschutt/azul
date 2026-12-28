@@ -8,7 +8,7 @@ const RSA_LINE: &str = r#"{"selector":"v1-rsa-20261209","stage":"active","public
 const ED_LINE: &str = r#"{"selector":"v1-ed25519-20261209","stage":"active","publicKey":"e4EJRGw57q5WFRZ9L9ruOYs3qfbptpUx3HC8KIYjUxA=","domainId":"b","id":"k2"}"#;
 
 const OLD: &str = "v1.2.0-v2.0.1";
-const NEW: &str = "v1.3.2-v2.0.1";
+const NEW: &str = "v1.4.0-v2.0.1";
 
 /// The marker file the stand-in keeps.
 #[derive(Clone, Debug, Default)]
@@ -952,7 +952,7 @@ fn a_marker_that_is_not_whole_is_unreadable_and_a_server_without_one_has_none() 
     assert!(!marker.data_may_have_changed());
     for broken in [
         whole.replace("backed-up", "dancing"),
-        whole.replace("v1.3.2-v2.0.1", "../../etc"),
+        whole.replace("v1.4.0-v2.0.1", "../../etc"),
         whole.replace("M_BASELINE={", "M_BASELINE=not json {"),
     ] {
         assert_eq!(parse_marker(&broken, &limits).unwrap_err().key, "azworkspace-upgrade-marker-unreadable");

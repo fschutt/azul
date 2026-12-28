@@ -4,7 +4,7 @@ binary) on a CI runner, with users t01..t26 and the fixture's Inbox, for the rea
 (scripts/ci/mail_server_job.sh). Everything lives under --dir; high ports on 127.0.0.1; nothing of the machine's
 own mail setup is touched.
 
-    python3 scripts/ci/stalwart_setup.py --dir DIR [--version v1.3.2] [--cert CERT --key KEY]
+    python3 scripts/ci/stalwart_setup.py --dir DIR [--version v1.4.0] [--cert CERT --key KEY]
 
 Stalwart 1.x keeps every setting as an object it serves over JMAP (the management API), and its config.json holds
 only the data store. So the steps are: download the server and its CLI (checked against the hashes in PINNED); start
@@ -21,6 +21,7 @@ import hashlib
 import imaplib
 import json
 import os
+import platform
 import socket
 import subprocess
 import sys
@@ -52,13 +53,16 @@ PORTS = {
     'pop3s': 3995,
     'sieve': 4190,
 }
-VERSION = 'v1.3.2'
+VERSION = 'v1.4.0'
 CLI_VERSION = 'v2.0.1'
-# The SHA-256 of the files for x86_64-unknown-linux-musl: the same ones as libs/workspace-core/src/stalwart_files.rs (a test there
+# The SHA-256 of the files for the processor of this machine: the same ones as libs/workspace-core/src/stalwart_files.rs (a test there
 # reads this file). A version that is not here is not started.
+MACHINE = {'x86_64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}.get(platform.machine(), platform.machine())
 PINNED = {
-    ('stalwart', 'v1.3.2'): '4013516dedf155dc5ca5d2e6e8c07fbd751211eea4d7ad0724417eacd5b04dd0',
-    ('stalwart-cli', 'v2.0.1'): 'c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827',
+    ('stalwart', 'v1.4.0', 'x86_64'): 'bd044583a66aedfeb5ca833841f3b814b0cec942f32d7351669ec65d5d3f5ba3',
+    ('stalwart', 'v1.4.0', 'aarch64'): '5ecca4e9198e5ff8c98e53d019fd5847da133f4db73c649b59dc2a78c62b6f41',
+    ('stalwart-cli', 'v2.0.1', 'x86_64'): 'c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827',
+    ('stalwart-cli', 'v2.0.1', 'aarch64'): '50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7',
 }
 
 
@@ -78,9 +82,9 @@ def download(url, path):
 
 def checked_download(url, path, program, version):
     """Downloads `url` and compares it with the hash of PINNED."""
-    wanted = PINNED.get((program, version))
+    wanted = PINNED.get((program, version, MACHINE))
     if wanted is None:
-        raise SystemExit('%s %s has no hash in PINNED of %s' % (program, version, __file__))
+        raise SystemExit('%s %s for %s has no hash in PINNED of %s' % (program, version, MACHINE, __file__))
     download(url, path)
     digest = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -226,11 +230,11 @@ def main():
 
     # 1. The server and its CLI.
     tgz = os.path.join(work, 'stalwart.tar.gz')
-    checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-x86_64-unknown-linux-musl.tar.gz' % args.version, tgz, 'stalwart', args.version)
+    checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-%s-unknown-linux-musl.tar.gz' % (args.version, MACHINE), tgz, 'stalwart', args.version)
     with tarfile.open(tgz) as t:
         t.extractall(os.path.join(work, 'bin'))
     xz = os.path.join(work, 'stalwart-cli.tar.xz')
-    checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-x86_64-unknown-linux-musl.tar.xz' % CLI_VERSION, xz, 'stalwart-cli', CLI_VERSION)
+    checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-%s-unknown-linux-musl.tar.xz' % (CLI_VERSION, MACHINE), xz, 'stalwart-cli', CLI_VERSION)
     with tarfile.open(xz) as t:
         t.extractall(os.path.join(work, 'bin'))
     binary = None

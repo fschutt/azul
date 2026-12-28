@@ -1,7 +1,7 @@
 //! The removed person against real programs: Stalwart and OpenSSH in user space. Ignored: they need
 //! the test bed.
 //!
-//! - `AZ_ACCESS_STALWART=DIR`: the folder `scripts/ci/stalwart_setup.py --version v1.3.2 --dir DIR` made, its
+//! - `AZ_ACCESS_STALWART=DIR`: the folder `scripts/ci/stalwart_setup.py --version v1.4.0 --dir DIR` made, its
 //!   server running (users t01 to t26 at example.org).
 //! - `AZ_ACCESS_SSHD=1`: `/usr/sbin/sshd` and `ssh` are there and this user reads the journal.
 //!

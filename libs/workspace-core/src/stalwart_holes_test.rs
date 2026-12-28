@@ -11,12 +11,12 @@ fn the_version_the_app_installs_has_no_known_hole() {
 fn an_older_version_has_the_holes_that_were_closed_after_it() {
     let known = known();
     let names = |version: Version| of(&known, version).iter().map(|h| h.advisory.clone()).collect::<Vec<_>>();
-    assert_eq!(names(v(1, 3, 1)).len(), 5);
+    assert_eq!(names(v(1, 3, 1)).len(), 7);
     assert!(names(v(1, 3, 0)).contains(&"GHSA-835h-7v8h-pvm5".to_string()));
     assert!(!names(v(1, 2, 4)).contains(&"GHSA-835h-7v8h-pvm5".to_string()), "only 1.3.0 has it");
     assert!(!names(v(1, 2, 4)).contains(&"GHSA-xw2w-jwmw-v6g9".to_string()), "closed in 1.2.4 itself");
-    assert_eq!(names(v(1, 1, 1)).len(), KNOWN.len() - 1, "all but the one that came with 1.3.0");
-    assert_eq!(of(&known, v(1, 2, 4)).iter().filter(|h| h.severity == Severity::Serious).count(), 3);
+    assert_eq!(names(v(1, 1, 1)).len(), KNOWN.len() - 2, "all but the ones that came with 1.2.0 and 1.3.0");
+    assert_eq!(of(&known, v(1, 2, 4)).iter().filter(|h| h.severity == Severity::Serious).count(), 4);
 }
 
 #[test]

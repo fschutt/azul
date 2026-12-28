@@ -12,7 +12,7 @@ use std::{
 };
 
 const OLD: &str = "v1.2.4-v2.0.1";
-const NEW: &str = "v1.3.2-v2.0.1";
+const NEW: &str = "v1.4.0-v2.0.1";
 const STARTED: &str = "1700000000";
 
 struct Bed {

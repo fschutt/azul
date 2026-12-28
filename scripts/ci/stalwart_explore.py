@@ -6,7 +6,7 @@ the installer has to read them from the server. This job shows, on a runner, wha
 text the installer parses): the plan of the installer applied in recovery mode, then `query`, `get` and the help of
 the CLI. Nothing is asserted; every answer is printed.
 
-    python3 scripts/ci/stalwart_explore.py --dir DIR [--domain example.org] [--version v1.3.2]
+    python3 scripts/ci/stalwart_explore.py --dir DIR [--domain example.org] [--version v1.4.0]
 """
 import argparse
 import json

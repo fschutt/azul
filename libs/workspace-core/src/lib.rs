@@ -231,7 +231,7 @@ pub mod stalwart_flow;
 pub mod stalwart_holes;
 pub mod stalwart_plan;
 mod stalwart_postmaster;
-mod stalwart_register;
+mod stalwart_doors;
 pub mod stalwart_ssh;
 pub mod team;
 pub mod team_file;
