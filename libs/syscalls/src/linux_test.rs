@@ -12,7 +12,7 @@ use crate::{number_of, NOT_THERE, NO_SUCH_SOCKET, REFUSED};
 static INSIDE: &str = "AZLIN_SYSCALLS_INSIDE";
 
 /// What nobody but a guest that got out would ask: name, first arguments, the error.
-static TRIED: [(&str, [u64; 3], u32); 34] = [
+static TRIED: [(&str, [u64; 3], u32); 36] = [
     ("ptrace", [0; 3], NOT_THERE),
     ("process_vm_readv", [0; 3], NOT_THERE),
     ("process_vm_writev", [0; 3], NOT_THERE),
@@ -43,6 +43,8 @@ static TRIED: [(&str, [u64; 3], u32); 34] = [
     ("kill", [0; 3], NOT_THERE),
     ("prlimit64", [1, 0, 0], REFUSED),
     ("ioctl", [0, 0x5412, 0], crate::NO_SUCH_REQUEST),
+    ("prctl", [35, 0, 0], crate::NO_SUCH_SETTING),
+    ("prctl", [22, 0, 0], crate::NO_SUCH_SETTING),
     ("socketpair", [30, 1, 0], NO_SUCH_SOCKET),
     ("socket", [38, 5, 0], NO_SUCH_SOCKET),
     ("socket", [16, 3, 9], NO_SUCH_SOCKET),

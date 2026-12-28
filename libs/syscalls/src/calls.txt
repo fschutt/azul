@@ -156,7 +156,6 @@ pkey_free 331 290
 pkey_mprotect 329 288
 poll 7 -
 ppoll 271 73
-prctl 157 167
 pread64 17 67
 preadv 295 69
 preadv2 327 286
@@ -271,6 +270,7 @@ write 1 64
 writev 20 66
 # They look at their arguments: own_filter.rs.
 [asked]
+prctl 157 167
 clone 56 220
 socket 41 198
 socketpair 53 199
