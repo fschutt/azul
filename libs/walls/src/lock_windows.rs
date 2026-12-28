@@ -2,7 +2,7 @@
 
 use crate::{
     lock::{By, Fault, Field, Lack, Lock, Locks},
-    may::{May, Memory, Net, User},
+    may::{Around, May, Memory, Net, User},
 };
 
 /// How the locks for `may` stand. It starts nothing. What is held here is looked at once more in the new process, before its program begins.
@@ -18,7 +18,12 @@ pub fn locks(may: &May) -> Locks {
         Net::Only { .. } | Net::ByTheWatch { .. } | Net::OfItsBox => Lock::Refused(Fault::NotForThisSystem(Field::Net)),
     };
     Locks {
-        files: container(held()),
+        files: match may.around {
+            Around::TheMachine => container(held()),
+            Around::ABox => Lock::Refused(Fault::NotForThisSystem(Field::Around)),
+        },
+        // the right to change them stands on the file itself, as every other right does
+        attributes: container(held()),
         ports: net(),
         datagrams: net(),
         streams: net(),

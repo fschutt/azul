@@ -21,7 +21,8 @@ pub struct May {
     /// [`crate::Fault`]. They do not have to exist yet.
     pub hidden: Vec<PathBuf>,
     pub net: Net,
-    /// The list of system calls. It also says whether the program may make other processes: only that of a job lets it.
+    /// The list of system calls. It also says whether the program may make other processes: only that of a job lets it. Windows has no such list, and there no
+    /// program makes another process yet.
     pub calls: Who,
     pub user: User,
     pub limits: Limits,
@@ -73,6 +74,7 @@ pub enum OwnProcess {
 /// Where the program may connect to and listen, of the internet and of this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Net {
+    /// On Windows a TCP connect is not refused at once then: it ends after 21 seconds with "timed out" (10060).
     Closed,
     /// TCP on these ports, and UDP to the last ones.
     Only { listen: Vec<u16>, connect: Vec<u16>, datagrams: Vec<u16> },
@@ -99,6 +101,8 @@ pub enum User {
     /// This number, which nothing else on the machine has that matters. The process that starts it has to be that user already.
     OfItsOwn(u32),
     /// Windows: an AppContainer with this name, at most 64 characters. Its number comes from the name alone, so the programs of one name share their files.
+    /// The part of the kernel that draws windows (win32k) is closed to it. So a program that needs `user32.dll` does not begin: it ends with 0xC0000142. Not
+    /// only programs with a window need it, `shell32.dll`, `shlwapi.dll` and `ole32.dll` load it too.
     Container(String),
     /// The same as other programs, whose processes and files the system then does not keep from it. The other locks have to.
     Shared,

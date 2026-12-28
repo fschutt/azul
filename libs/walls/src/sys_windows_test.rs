@@ -33,7 +33,7 @@ use windows_sys::{
 
 use super::*;
 use crate::{
-    may::{Limits, Net, OwnProcess, System},
+    may::{Around, Limits, Net, OwnProcess, System},
     Answer, Lack,
 };
 
@@ -42,12 +42,14 @@ fn accept(lack: Lack) -> Answer {
         Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Accept,
         Lack::CutsFiles
         | Lack::EveryPort
+        | Lack::ListensAnywhere
         | Lack::EveryDatagram
         | Lack::OtherStreams
         | Lack::SendsThatConnect
         | Lack::SocketsOfOthers
         | Lack::SignalsToOthers
         | Lack::CommandLinesOfOthers
+        | Lack::AttributesOfFiles
         | Lack::SharedUser
         | Lack::MemoryOfTheMachine => Answer::Refuse,
     }
@@ -105,6 +107,7 @@ impl Bed {
             variables.set(name, value).unwrap();
         }
         May {
+            around: Around::TheMachine,
             files: Files {
                 run: Vec::new(),
                 read: vec![self.folder.join("read")],

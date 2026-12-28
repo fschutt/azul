@@ -3,14 +3,14 @@ use azlin_syscalls::Who;
 use super::*;
 use crate::{
     accept_none,
-    may::{Files, Limits, OwnProcess, System},
+    may::{Around, Files, Limits, OwnProcess, System},
     variables::Variables,
     NotStarted, Which,
 };
 
 fn may(user: User, net: Net, memory: Memory) -> May {
     let files = Files { run: Vec::new(), read: Vec::new(), write: Vec::new(), sockets: Vec::new(), system: System::Libraries, own_process: OwnProcess::Closed };
-    May { files, hidden: Vec::new(), net, calls: Who::Engine, user, limits: Limits { open: 64, file: 1 << 20, memory }, variables: Variables::none() }
+    May { around: Around::TheMachine, files, hidden: Vec::new(), net, calls: Who::Engine, user, limits: Limits { open: 64, file: 1 << 20, memory }, variables: Variables::none() }
 }
 
 fn site() -> User {
@@ -28,10 +28,16 @@ fn what_windows_lacks_is_named() {
 fn a_program_without_a_container_does_not_start() {
     for user in [User::Shared, User::OfItsOwn(1000)] {
         let locks = locks(&may(user, Net::Closed, Memory::Most(1 << 30)));
-        for lock in [&locks.files, &locks.ports, &locks.datagrams, &locks.streams, &locks.services, &locks.processes, &locks.words_of_others, &locks.user] {
+        for lock in [&locks.files, &locks.attributes, &locks.ports, &locks.datagrams, &locks.streams, &locks.services, &locks.processes, &locks.words_of_others, &locks.user] {
             assert_eq!(*lock, Lock::Refused(Fault::NotForThisSystem(Field::User)));
         }
     }
+}
+
+#[test]
+fn there_are_no_boxes_on_windows() {
+    let may = May { around: Around::ABox, ..may(site(), Net::Closed, Memory::Most(1 << 30)) };
+    assert_eq!(locks(&may).files, Lock::Refused(Fault::NotForThisSystem(Field::Around)));
 }
 
 #[test]
