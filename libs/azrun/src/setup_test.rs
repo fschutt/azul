@@ -76,7 +76,7 @@ fn a_site_that_is_not_set_up_takes_no_request_and_starts_no_app() {
     let (db, setup) = step(&rig);
     let instance = begin(&rig, 1, &setup);
     until("unset", || instance.state() == State::Unset);
-    let refusal = instance.admit().map(|_| ()).unwrap_err();
+    let refusal = instance.enter().map(|_| ()).unwrap_err();
     assert_eq!((refusal.status, refusal.text.as_str()), (503, "this site is not set up yet"));
     assert!(instance.port().is_none());
     until("a second look", || lines(&db, "told") >= 2);
@@ -290,7 +290,7 @@ fn an_app_that_crashed_is_not_started_again_on_a_database_that_is_empty_now() {
     let pid = instance.view()["pid"].as_u64().unwrap();
     assert!(std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
     until("closed", || instance.state() == State::Unset);
-    assert!(instance.port().is_none() && instance.admit().is_err());
+    assert!(instance.port().is_none() && instance.enter().is_err());
     std::fs::write(db.join("site"), "").unwrap();
     until("open again", || instance.state() == State::Ready);
     instance.stop();
