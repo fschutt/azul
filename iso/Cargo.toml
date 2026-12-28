@@ -131,10 +131,11 @@ blind-rsa-signatures = "=0.19.0"
 # misc
 mimalloc = "=0.1.52"
 toml = "=1.1.6"
-libc = "=0.2.190"
+libc = "=0.2.191"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# without its default heapless, which nothing here uses and which brings the unmaintained atomic-polyfill into every lock
+# default features off: they add heapless (fixed-size buffers for microcontrollers), and with it the
+# unmaintained atomic-polyfill. This workspace encodes into a Vec, so `use-std` is enough.
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 base64 = "0.22"
 hex = "0.4"
@@ -159,7 +160,7 @@ s3s-aws = "=0.17.0"
 # azctl's secrets store is a git repository: its local work (init, commit, the history of a file,
 # the remotes) without a git program. SHA-1 repositories, and the index, so that the git program
 # that still talks to a remote (clone, pull, push) finds the work tree clean.
-gix = { version = "=0.89.0", default-features = false, features = ["sha1", "index"] }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "index"] }
 # `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
 
