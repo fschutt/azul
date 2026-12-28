@@ -92,12 +92,13 @@ pub static URL_NAME: &str = "DATABASE_URL";
 /// Whether the engine of this machine is built without the N-API (`napi-v8`): it is for ARM on Linux.
 const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
-/// What this system keeps an app to, as it is when the runner starts, and what is missing when that is nothing. `home` is the folder of the runner.
+/// What this system keeps an app to, as it is when the runner starts, and a line for the log where there is more to say: what is missing, or what stays open.
+/// `home` is the folder of the runner.
 pub(crate) fn kept_here(asked: Walled, home: &Path) -> (Kept, Option<String>) {
-    let (kept, missing) = System::HERE.keeps(home);
+    let (kept, says) = System::HERE.keeps(home);
     match (kept, asked) {
-        (Kept::EngineOnly, Walled::GoWithout) => (Kept::EngineAgreed, missing),
-        (kept, Walled::Needed | Walled::GoWithout) => (kept, missing),
+        (Kept::EngineOnly, Walled::GoWithout) => (Kept::EngineAgreed, says),
+        (kept, Walled::Needed | Walled::GoWithout) => (kept, says),
     }
 }
 
@@ -125,13 +126,28 @@ impl System {
                 kept => (kept, None),
             },
             #[cfg(target_os = "macos")]
-            System::Mac => crate::walls_mac::prove(home).map_or_else(|why| (Kept::EngineOnly, Some(why)), |()| (Kept::Profile, None)),
+            System::Mac => match crate::walls_mac::prove(home) {
+                Err(why) => (Kept::EngineOnly, Some(why)),
+                Ok(()) => {
+                    let look = std::env::current_exe().map_or_else(|error| crate::walls_mac::Peek::NotTried(error.to_string()), |program| crate::walls_mac::peek(&program, &[crate::walls_mac::TRY_WORD.to_string()]));
+                    (Kept::Profile, Some(look.sentence()))
+                }
+            },
             #[cfg(not(target_os = "macos"))]
             System::Mac => (Kept::EngineOnly, Some(self.needs().to_string())),
             System::Other => {
                 let _ = home;
                 (Kept::EngineOnly, Some(self.needs().to_string()))
             }
+        }
+    }
+
+    /// Whether a variable without a secret may stand on the line of an engine, where a person who looks at the server finds it. On a Mac the apps of the other
+    /// websites could read it there ([`crate::walls_mac`]); Linux closes the lines of the others to an app with its files.
+    const fn on_the_line(self) -> bool {
+        match self {
+            System::Linux => true,
+            System::Mac | System::Other => false,
         }
     }
 
@@ -342,7 +358,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
             // The engine refuses a variable without a value on its line, and takes the spaces at the end of one away. From the file it gets both as they are.
-            let (plain, exact): (Vec<_>, Vec<_>) = plain.into_iter().partition(|(_, value)| !value.is_empty() && value.trim() == value);
+            let (plain, exact): (Vec<_>, Vec<_>) = plain.into_iter().partition(|(_, value)| System::HERE.on_the_line() && !value.is_empty() && value.trim() == value);
             hidden.extend(exact);
             for (name, value) in &plain {
                 argv.push("--env".to_string());

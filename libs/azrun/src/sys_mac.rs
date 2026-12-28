@@ -50,6 +50,20 @@ pub fn parent(number: u32) -> Option<u32> {
     (wrote == size && about.number == number).then_some(about.parent)
 }
 
+/// The most bytes of a line and an environment (`ARG_MAX`).
+const MOST_WORDS: usize = 1024 * 1024;
+
+/// The words of the line of a process and its environment, as the system gives them out; `None` for one that is gone or belongs to another user.
+pub fn words_of(number: u32) -> Option<Vec<u8>> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, libc::c_int::try_from(number).ok()?];
+    let mut words = vec![0u8; MOST_WORDS];
+    let mut length = words.len();
+    // SAFETY: the name has three numbers, and the call writes at most `length` bytes into `words`, and the count into `length`.
+    let code = unsafe { libc::sysctl(name.as_mut_ptr(), 3, words.as_mut_ptr().cast(), &mut length, std::ptr::null_mut(), 0) };
+    words.truncate(length);
+    (code == 0).then_some(words)
+}
+
 #[cfg(test)]
 #[path = "sys_mac_test.rs"]
 mod tests;

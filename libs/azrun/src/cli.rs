@@ -227,6 +227,8 @@ pub fn run(args: &[String]) -> i32 {
         "print-unit" => print_unit(rest, &mut out),
         // Started by the runner itself, and in no help.
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
+        #[cfg(target_os = "macos")]
+        word if word == crate::walls_mac::TRY_WORD => crate::walls_mac::tried(&mut out).then_some(()).ok_or_else(|| "azrun: this command is for azrun itself".to_string()),
         "state" => call_state(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),
@@ -298,10 +300,10 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let _home = leftover::claim(&home).map_err(|why| format!("azrun serve: {why}"))?;
     if let Engine::Wasmer { kept, .. } = &mut engine {
         let asked = if flags.switch("--without-walls") { Walled::GoWithout } else { Walled::Needed };
-        let (found, missing) = engine::kept_here(asked, &home);
+        let (found, says) = engine::kept_here(asked, &home);
         *kept = found;
-        if let Some(missing) = missing {
-            let _ = writeln!(out, "azrun: no walls for the apps: {missing}");
+        if let Some(says) = says {
+            let _ = writeln!(out, "azrun: the walls of the apps: {says}");
         }
     }
     let listener = server::bind(&socket).map_err(|why| format!("azrun serve: {why}"))?;
