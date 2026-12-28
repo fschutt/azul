@@ -147,6 +147,8 @@ pub fn in_the_box(variables: &[(String, String)], names: &[(String, String)], se
             // git of the job writes in the settings of its own home, and those of azci stand before them as the ones of the system
             "GIT_CONFIG_GLOBAL" if value.starts_with(&seen) => out.extend([("GIT_CONFIG_SYSTEM".to_string(), value.clone()), ("GIT_CONFIG_NOSYSTEM".to_string(), "0".to_string())]),
             "GH_CONFIG_DIR" => out.push((name.clone(), home.join("gh").display().to_string())),
+            // the pool of processors of a run is a pipe outside
+            "MAKEFLAGS" | "CARGO_MAKEFLAGS" => {}
             // one of this machine leads to a file that the job does not see
             "SSL_CERT_FILE" | "SSL_CERT_DIR" if !value.starts_with(&seen) => {}
             _ => out.push((name.clone(), named(value))),

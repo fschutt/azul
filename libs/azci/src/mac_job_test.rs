@@ -7,6 +7,7 @@ fn a_step_gets_the_paths_of_its_box_and_no_folder_of_the_person() {
     let given = [
         pair("PATH", "/opt/homebrew/bin"),
         pair("HOME", "/Users/me"),
+        pair("CARGO_MAKEFLAGS", "--jobserver-auth=fifo:/Users/me/pool"),
         pair("SSL_CERT_FILE", "/Users/me/roots.pem"),
         pair("CURL_CA_BUNDLE", "/b/job-1/seen/trusted.pem"),
         pair("GIT_CONFIG_GLOBAL", "/b/job-1/seen/gitconfig"),
