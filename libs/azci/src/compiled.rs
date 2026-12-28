@@ -33,7 +33,7 @@ use crate::{
 /// The folder below `compiled/` in which the Cranelift engine of this Wasmer looks for a module. It is fixed for a pinned
 /// engine (the version of the header of its artifacts and the calls that unwind the stack, for fork, are in it) and is spelled here
 /// and nowhere else.
-const CACHE_SUBDIR: &str = "cranelift-opts-unwind644e69365d6edcac-rkyv-v26";
+const CACHE_SUBDIR: &str = "cranelift-opts-unwind644e69365d6edcac-rkyv-v27";
 
 /// The end of the line about a module that the engine compiled while the job ran. The summary of a run counts these lines (`ci_cache.rs`).
 pub const COMPILED: &str = "the engine compiled it";
@@ -62,8 +62,11 @@ pub struct Modules {
 impl Modules {
     /// What became of them, one line each for the log of the job: the engine compiles a module when a program of it first starts, and a tool can
     /// have a hundred programs that the job never starts.
-    pub fn after(&self) -> Vec<String> {
-        let compiled = self.open.iter().filter(|open| open.file.exists()).map(|open| format!("{}: {COMPILED}", open.label));
+    /// `own` is the folder of the engine of the job, where its modules went.
+    pub fn after(&self, own: &Path) -> Vec<String> {
+        let own = own.join(crate::engine_lock::OWN_FOLDERS[0].1).join("compiled").join(CACHE_SUBDIR);
+        let is_there = |file: &Path| file.file_name().is_some_and(|name| own.join(name).exists());
+        let compiled = self.open.iter().filter(|open| is_there(&open.file)).map(|open| format!("{}: {COMPILED}", open.label));
         compiled.chain(self.kept.iter().flat_map(Kept::check)).collect()
     }
 }
@@ -95,7 +98,7 @@ fn is_sha256(text: &str) -> bool {
 
 /// The sha256 of the plain bytes of the module of a tool, upper case. The program that makes it runs once for a file: the
 /// answer is kept next to the file under its sha384, which names the bytes.
-fn module_sha256(store: &Store, used: &Used) -> Result<String, String> {
+pub fn module_sha256(store: &Store, used: &Used) -> Result<String, String> {
     let kept = store.root.join("tools").join("sha256").join(used.file_name());
     if let Some(found) = fs::read_to_string(&kept).ok().map(|text| text.trim().to_string()).filter(|text| is_sha256(text)) {
         return Ok(found.to_ascii_uppercase());

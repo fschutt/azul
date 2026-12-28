@@ -605,13 +605,13 @@ impl ListPuller<'_> {
             let mut asked = Vec::new();
             for list in &lists {
                 for peer in list.members.iter().filter(|member| member.id != own) {
-                    let threads: Vec<_> = peer.addresses.iter().map(|address| scope.spawn(move || self.ask(*address, peer.port, &list.network, FIRST_LOOK))).collect();
+                    let threads: Vec<_> = peer.addresses.iter().map(|address| scope.spawn(move || azlin_contain::on_this_thread(|| self.ask(*address, peer.port, &list.network, FIRST_LOOK)))).collect();
                     asked.push((list, peer, threads));
                 }
             }
             look.asked = asked.len();
             for (list, peer, threads) in asked {
-                let answers: Vec<String> = threads.into_iter().filter_map(|thread| thread.join().ok().flatten()).collect();
+                let answers: Vec<String> = threads.into_iter().filter_map(|thread| thread.join().ok().and_then(Result::ok).flatten()).collect();
                 look.answered += usize::from(!answers.is_empty());
                 look.lines.extend(answers.iter().filter_map(|text| self.take(&list.network, &peer.name, text, now)));
             }
@@ -671,7 +671,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, catch_up, is_settled, last_change, members, publish_change, publish_now, publish_quietly, renew, saved, is_leaving, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Newest, Published, Renewed, TakenOver};
+pub use owner::{build, catch_up, is_settled, last_change, members, publish_change, publish_now, publish_quietly, renew, saved, is_leaving, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Newest, Published, Renewed, TakenOver, Turn};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -867,7 +867,22 @@ mod owner {
         pub bare: Vec<String>,
         /// The servers that the command is about ([`About::Servers`]): what this computer knows of them now is what the next list says.
         pub fresh: Vec<String>,
+        /// Nobody else changes the network until the list is signed or this goes.
+        pub turn: Turn,
     }
+
+    /// The turn of a program to change a network ([`Home::turn`]).
+    #[derive(Clone, Debug, Default)]
+    pub struct Turn(Option<std::sync::Arc<crate::lock::HomeLock>>);
+
+    /// What was found is the same whoever holds the turn.
+    impl PartialEq for Turn {
+        fn eq(&self, _other: &Turn) -> bool {
+            true
+        }
+    }
+
+    impl Eq for Turn {}
 
     /// The lists with the highest number that the servers and this computer hold.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -962,6 +977,7 @@ mod owner {
     ///
     /// A name that cannot be a network, a damaged file of the network, the disk.
     pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_>, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> Result<CaughtUp, Failure> {
+        let turn = Turn(Some(std::sync::Arc::new(home.turn(name)?)));
         let there = home.network_names().iter().any(|known| known == name);
         let mut network = if there { home.network(name)? } else { Network::new(name).map_err(|error| proxy_failure(&error))? };
         let (named, skipped): (&[&str], Option<&str>) = match about {
@@ -970,7 +986,7 @@ mod owner {
             About::Without(name) => (&[], Some(name)),
         };
         let fresh = named.iter().map(ToString::to_string).collect();
-        let mut caught = CaughtUp { found: Found::NotAsked, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: leaving(home, name)?, bare: Vec::new(), fresh };
+        let mut caught = CaughtUp { found: Found::NotAsked, silent: Vec::new(), newest: Newest::One, disputed: Vec::new(), leaves: leaving(home, name)?, bare: Vec::new(), fresh, turn };
         // What a person says of a server now goes before what was said of it earlier.
         if let About::Servers(names) = about {
             caught.leaves.retain(|server| !names.contains(&server.as_str()));
@@ -1373,7 +1389,7 @@ mod owner {
         if failed.is_empty() {
             save_leaving(home, &network.name, Vec::new())?;
         }
-        Ok(Published { list, given, failed, others, caught })
+        Ok(Published { list, given, failed, others, caught: CaughtUp { turn: Turn::default(), ..caught } })
     }
 
     /// [`publish`] after servers joined or left. The ones in `left` are given the new list too, which names them no more: a server that is

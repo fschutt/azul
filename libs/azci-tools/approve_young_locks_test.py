@@ -23,7 +23,7 @@ import approve_young_locks as ay  # noqa: E402
 import lockfile_guard as lg  # noqa: E402
 
 SUM_A, SUM_B, SUM_C = "a" * 64, "b" * 64, "c" * 64
-NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+NOW = datetime.now(timezone.utc)  # the program asks the clock too
 
 
 def stamp(days_ago: int, hours: int = 0) -> str:
@@ -89,7 +89,7 @@ class ApproveYoungLocksTest(unittest.TestCase):
         packages = [{"name": "old", "version": "1.0.0"}, {"name": "young", "version": "1.0.1"}, {"name": "gone", "version": "2.0.0"}]
         published = {("old", "1.0.0"): stamp(30), ("young", "1.0.1"): stamp(3)}
         young, no_date = ay.young_of(packages, published, NOW, 14)
-        self.assertEqual([(p["name"], date) for p, date in young], [("young", "2026-12-14")])
+        self.assertEqual([(p["name"], date) for p, date in young], [("young", stamp(3)[:10])])
         self.assertEqual([p["name"] for p in no_date], ["gone"])
         # the guard counts whole days: 14 days and an hour is old enough, 13 days and 23 hours is young
         old_enough, _ = ay.young_of([{"name": "edge", "version": "1.0.0"}], {("edge", "1.0.0"): stamp(14, 1)}, NOW, 14)

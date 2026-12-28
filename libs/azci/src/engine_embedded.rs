@@ -15,7 +15,7 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode},
 };
 
 use serde_json::Value;
@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::{
     artifact::Machine,
     engine::Runtime,
+    engine_lock::{Reach, Start},
     job::Store,
     replicate,
     runtime::{MANIFEST, WASMER_VERSION},
@@ -31,14 +32,15 @@ use crate::{
 /// The name the engine process runs under (`argv[0]`).
 pub const ARG0: &str = "azci-wasmer";
 
-/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together): branch `ci-wip/azci-engine-23`, one commit for each fault. Its
+/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together): branch `ci-wip/azci-engine-25`, one commit for each fault. Its
 /// patch files in `libs/azci-tools/wasmer-bugs` are the ones that the engine of the tool store is built with.
 #[cfg(test)]
-const ENGINE_REV: &str = "2df597a468bb8aacb43c0832f8078c1a9e791c4f";
+const ENGINE_REV: &str = "09723a514ca0a1908283d5c160e6d0596942d8c2";
 
 /// The patch set of that commit as the artifacts of the store name it: the sha384 of the sha384 of each patch file of
-/// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin.
-pub const ENGINE_PATCH_SET: &str = "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997";
+/// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin; only the patches of
+/// `lib/napi` are not in the commit, that folder is a repository of its own and this engine is built without it.
+pub const ENGINE_PATCH_SET: &str = "sha384:3d4710e0dcf0b0a9a3d540ba1851df62e79b1e30cc498698c514f94242dcc27966fd0915fa0801b6473ff84005eee61b";
 
 /// Whether this build has Wasmer in it. Wasmer ends a guest and takes a trap by unwinding, so a build that aborts on a panic has
 /// it linked and cannot use it (`--profile azci-embedded` unwinds).
@@ -172,20 +174,11 @@ impl WasmerEmbedded {
         Ok(WasmerEmbedded { cache: store.root.join("engine").join(cache_name(ENGINE_PATCH_SET, baseline)), program })
     }
 
-    /// The process that runs the engine, without arguments.
-    fn start(&self) -> Command {
-        let mut command = Command::new(&self.program);
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::arg0(&mut command, ARG0);
-        crate::private::like_the_user(&mut command);
-        command
-    }
 }
 
 impl Runtime for WasmerEmbedded {
-    fn version(&self) -> Option<String> {
-        let out = self.start().arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    fn version(&self) -> Result<String, String> {
+        crate::engine::version_of(self)
     }
 
     /// It is asked like the one of the store, but not for N-API: it has none (V8 is a download at build time, `engine::select_for`), and its help
@@ -194,13 +187,11 @@ impl Runtime for WasmerEmbedded {
         if feature == "napi" {
             return Ok(false);
         }
-        crate::engine::knows(self.start(), feature)
+        crate::engine::knows(self, feature)
     }
 
-    fn command(&self, args: &[String]) -> Command {
-        let mut command = self.start();
-        command.args(args).env("WASMER_CACHE_DIR", &self.cache);
-        command
+    fn command(&self, args: &[String], reach: &Reach) -> Result<Start, String> {
+        Start::new(&self.program, args, Some(ARG0), reach)
     }
 
     fn program(&self) -> &Path {

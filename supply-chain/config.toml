@@ -969,64 +969,64 @@ version = "0.2.17"
 criteria = "safe-to-deploy"
 
 [[exemptions.cranelift-assembler-x64]]
-version = "0.136.7"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-assembler-x64-meta]]
-version = "0.136.7"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-bforest]]
-version = "0.136.5"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-bitset]]
-version = "0.136.5"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-codegen]]
-version = "0.136.5"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-codegen-meta]]
-version = "0.136.7"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-codegen-shared]]
-version = "0.136.7"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-control]]
-version = "0.136.7"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-entity]]
-version = "0.136.5"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-frontend]]
-version = "0.136.5"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-isle]]
-version = "0.136.5"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.cranelift-srcgen]]
-version = "0.136.7"
+version = "0.137.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.crc]]
 version = "3.4.0"
@@ -5595,9 +5595,9 @@ criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.wasmtime-internal-core]]
-version = "49.0.5"
+version = "50.0.4"
 criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
+notes = "embedded engine, 2026-12-28, for RUSTSEC-2026-0634 and -0637"
 
 [[exemptions.wast]]
 version = "264.0.0"

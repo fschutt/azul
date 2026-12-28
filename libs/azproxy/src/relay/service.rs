@@ -156,7 +156,7 @@ impl Keeper {
             .name("azl-relay-keeper".to_string())
             .spawn({
                 let (relay, stop, found) = (Arc::clone(relay), Arc::clone(&stop), Arc::clone(&found));
-                move || {
+                move || crate::fault::again("the watch of one database", &|| stop.load(Ordering::SeqCst), &mut || {
                     let (mut next_check, mut next_flush) = (Instant::now(), Instant::now() + FLUSH_EVERY);
                     // A database that answered is not asked while nobody visits the site: who comes, comes with questions of his own.
                     let mut is_quiet = false;
@@ -194,7 +194,7 @@ impl Keeper {
                         }
                         thread::park_timeout(Duration::from_millis(500));
                     }
-                }
+                })
             })
             .map_err(|error| format!("no thread for the relay: {error}"))?;
         Ok(Keeper { stop, found, thread: Some(thread) })

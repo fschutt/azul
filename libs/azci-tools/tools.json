@@ -11,8 +11,10 @@
   "wasix_build": {
     "cargo_wasix": "0.1.34",
     "toolchain": "v2026-09-18.1+rust-1.97",
-    "toolchain_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
-    "toolchain_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9",
+    "linux_amd64_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
+    "linux_amd64_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9",
+    "linux_aarch64_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-aarch64-unknown-linux-gnu.tar.gz",
+    "linux_aarch64_sha256": "f3d1b7f269c2086806e0c5d0fc4681d509e69465b72a76a894402b89f0c984bd",
     "toolchain_license": "MIT OR Apache-2.0"
   },
   "perl_build": {
@@ -717,39 +719,101 @@
           "why": "A program that ended while somebody waited for it took the programs with it that it had started: a server that a script or pg_ctl starts was gone at once."
         },
         {
+          "file": "libs/azci-tools/wasmer-bugs/variables-are-bytes.patch",
+          "sha384": "569e9d50cfb8b86267d457e9bca78fc8d169f153557da595f57a9372333131c078b156dfa64c30b83facca1ce36f3d54",
+          "upstream": null,
+          "why": "A variable that is not UTF-8 ended the program that called execve, and after vfork its parent too, without a message. The list goes on as it is, and a list that cannot be read gives an error number."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/stdin-byte-by-byte.patch",
+          "sha384": "f99503c6c19772ed593fabdac82b8ccc09c117b8ac7314255cdb5555bd25d07a17fda61138005f170d75aaf2498c0c09",
+          "upstream": null,
+          "why": "A program that reads its standard input without a buffer saw the end after the first byte when the input came from outside of the engine: openssl found no certificate in wasmer run openssl < file."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/empty-environment.patch",
+          "sha384": "03d920a2cc32b17c994eb2239bda734f4a87c831a9f195795f5396da9f515190f2b825303b728858d17a5876d888ee73",
+          "upstream": null,
+          "why": "env -i PROGRAM and execve with an empty list handed on all variables of the caller, also the ones it wanted to keep back. Only the older calls of the engine, where the list cannot say so, still do."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/unreadable-folder.patch",
+          "sha384": "f52d122aab99b7c5dced243129c38f110b7ffc26ece9c2bc78f015d432fd8def59bd961fe45cff608a846a17ba3827be",
+          "upstream": null,
+          "why": "Opening a folder without the permission to read it worked, and only reading it failed, with EPERM. It gives EACCES at once, as on Linux, also in a stack of file systems and in a part of one."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exec-in-deleted-folder.patch",
+          "sha384": "63307c2a7a6bbee6e81172661b8404bd48e998b2f12bea3057aebd40b4bee1473026aa9de1d90c477a55af60e2516bf7",
+          "upstream": null,
+          "why": "execve ended the calling program with 44 and without a message when its working folder was gone, as in a script that removes the folder it stands in. The folder was asked for and not used."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/cached-module-forks.patch",
+          "sha384": "81c53611882eff82359519b52d6b0f2a5501f3863f6ee2573505baee20d2ae8efae5dc93fdb03485371dc795a361c0c0",
+          "upstream": null,
+          "why": "A module that another compiler had made was taken from the cache although it had no code for fork, and every fork of the program failed with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/async-call-traps.patch",
+          "sha384": "c0467da761bf867b01862945de5e09decb04c8c1c7b457c6687666f93e5d756d0ab24a7c277ddfd03f6d1260934d996b",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7263",
+          "why": "After two async calls had taken turns on a thread, as with the fibers of a program, a stack overflow ended the engine with all programs of the run instead of the one that caused it."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/bulk-length.patch",
+          "sha384": "a7c06133e380d0c6e77bb86908881ccdc3a8df8a5482c34fe5e816c9b217b48a38947f4a7cc6c6eb8287c87c862c673f",
+          "upstream": null,
+          "why": "memory.copy, memory.fill, memory.init and the same for tables checked their bounds with a branch only. A processor that guesses the branch wrong runs the copy for a moment beyond the memory of the program, and the program can measure what was read (Spectre v1, as RUSTSEC-2026-0639)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/cranelift-advisories.patch",
+          "sha384": "748e07122222335bbf661f690b2d4b184b2ba723aa3bfbd2b0557db5c1fbef0f1a3013f9550b28912994d3e638ecb898",
+          "upstream": null,
+          "why": "In a very large function two values could get the same place on the stack, and a jump at the end of its range could go elsewhere: a made-up program could leave its sandbox. The compiler is moved to the interface of this cranelift, serde_json 1.0.157 goes with it, and modules that the compiler of before wrote are compiled again."
+        },
+        {
           "file": "libs/azci-tools/wasmer-bugs/napi-globals-at-exit.patch",
           "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
           "upstream": null,
           "why": "The same end of a run, for a program that has the engine as a library and calls exit(): the tables of N-API are never destroyed."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/napi-char-of-arm.patch",
+          "sha384": "2194a6c831bc729ff769b17b97f62d77750981f3e2b60d6c46f5bf583040793f3f7625a394bc2d7b58dc810665a50bd7",
+          "upstream": null,
+          "why": "Wasmer's N-API did not compile for ARM Linux, where char is unsigned: node ran on no ARM server."
         }
       ],
       "wasixcc": true,
       "build": [
-        "cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"
+        "bash \"$AZCI_TOOLS/engine/build.sh\""
       ],
       "binary": "release/wasmer",
-      "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v26",
+      "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v27",
       "engines": {
         "x86_64-unknown-linux-gnu": {
-          "size": 135495264,
-          "sha384": "eb7d9dec35e8f22b2d05b67159caab81fc338491ca02549210ee84f8232b72db9b86070dfcaf304e74f9698dff56a7cd",
-          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
-          "store_version": "7.6.0-p104",
-          "built_in_run": "vps2 queue job 654 2026-12-23, fork commit 2df597a468, ingest.sh wasmer (sha256 ee4708a721f1)",
-          "regress_run": "vps1 queue job 497 2026-12-23, on exactly this file: see conformance.json beside the upload"
+          "size": 135409776,
+          "sha384": "b4a4eef713bf396c2475b4aaf31937fa6ab84f012fe5fae1523a3568b6bff53bdac5511332b7ca8e0dde0c90fb235901",
+          "patch_set": "sha384:3d4710e0dcf0b0a9a3d540ba1851df62e79b1e30cc498698c514f94242dcc27966fd0915fa0801b6473ff84005eee61b",
+          "store_version": "7.6.0-p114",
+          "built_in_run": "28 December 2026: engine/build.sh on azbuild-new2 at azul commit db94469ff7, fork commit 09723a514c (sha256 42dd613d73e4)",
+          "regress_run": "28 December 2026 on azbuild-new1 (Ubuntu 24.04, kernel 7.0), on exactly this file: the record is conformance.json beside the upload"
         },
         "aarch64-unknown-linux-gnu": {
-          "size": 52863128,
-          "sha384": "36279b481f7b49bee3fa7187101adec2d572767ef5cdda2ddbedd2f8377d4e6ded2f49c668af96993dbed5e05be66a9e",
-          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
-          "store_version": "7.6.0-p104",
-          "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 (vps2 queue job 740, 2026-12-23): the same short script with bash as on the Mac and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 656 2026-12-23 from 2df597a468, without N-API: node does not run on it."
+          "size": 135413896,
+          "sha384": "ed18b0e05295954714fa21bd57caeca5fcd2010d378f40d7b8fdbf0594bc9363a74d3ec44df6922945ceb23fe2cfe191",
+          "patch_set": "sha384:3d4710e0dcf0b0a9a3d540ba1851df62e79b1e30cc498698c514f94242dcc27966fd0915fa0801b6473ff84005eee61b",
+          "store_version": "7.6.0-p114",
+          "built_in_run": "28 December 2026: engine/build.sh on azbuild-new2 at azul commit db94469ff7, fork commit 09723a514c (sha256 8dd0a2eb0a31)",
+          "regress_run": "28 December 2026 on azbuild-arm1, a real ARM server (Debian 13, 2 processors, 4 GB), on exactly this file: 995 of 1016 cases ok (linux-tz-node only because the clock of that server is in Berlin), 20 known gaps, 1 skipped; the record is conformance-aarch64-unknown-linux-gnu.json beside the upload"
         },
         "aarch64-apple-darwin": {
           "size": 71388624,
           "sha384": "b0526c42eb2f007bb738be34b9444c51c0f04a3fb5a0dff18b561121921e6eb33cfd49223f3577e075384e93a186f09a",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "untried": "The conformance suite needs Linux and did not run on it. Tried on an Apple-silicon Mac on 2026-12-23: a short script with bash (umask, a pipe, a subshell, a killed loop) and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 657 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         }
       },
@@ -1440,8 +1504,10 @@
       },
       "deps": [
         {
-          "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
-          "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+          "linux_amd64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+          "linux_amd64_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+          "linux_aarch64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+          "linux_aarch64_sha256": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971"
         },
         {
           "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz",
@@ -1701,8 +1767,10 @@
       },
       "deps": [
         {
-          "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
-          "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+          "linux_amd64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+          "linux_amd64_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+          "linux_aarch64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+          "linux_aarch64_sha256": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971"
         }
       ],
       "patches": [

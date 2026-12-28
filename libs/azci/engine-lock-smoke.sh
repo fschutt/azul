@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# The lock of the engine on a real Linux machine: ordinary jobs in WebAssembly run behind it, and a hostile program in the place of the engine, started by
+# a real job of azci, reaches nothing but its job. The hostile program is a plain one: it only looks whether a door is shut.
+#
+#   libs/azci/engine-lock-smoke.sh AZCI ENGINE SHA256 NEWFOLDER
+#
+# AZCI: the program. ENGINE: a Wasmer of the tool store, whose digest is SHA256. NEWFOLDER: must not exist; a path of at most 60 characters.
+# approve_test_repository (libs/azci/examples) lies beside AZCI or where APPROVE says. The tools come from the tool store, one file from static.crates.io.
+set -euo pipefail
+AZCI=$(realpath "${1:?usage: engine-lock-smoke.sh AZCI ENGINE SHA256 NEWFOLDER}"); ENGINE=$(realpath "$2"); W=$4
+echo "$3  $ENGINE" | sha256sum -c -
+APPROVE=${APPROVE:-$(dirname "$AZCI")/approve_test_repository}
+[ ! -e "$W" ] || { echo "$W is there already"; exit 2; }
+mkdir -p "$W/repo/crate/src" "$W/home/node/sign"; W=$(realpath "$W"); chmod 700 "$W/home"
+export AZCI_HOME=$W/home AZCI_WASMER=$ENGINE AZCI_TEST_SERVICE_TOKEN=a-secret-of-the-service
+cd "$W/repo"
+echo "tracked file" > input.txt; echo '{ "version": 1, "network": { "allow": ["static.crates.io"] } }' > azci.json
+printf '[package]\nname = "small"\nversion = "0.1.0"\nedition = "2021"\n' > crate/Cargo.toml; echo 'fn main() { println!("built") }' > crate/src/main.rs
+printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > small.c
+git init -q -b master; git remote add origin https://github.com/alice/shop; git add -A
+git -c user.name=t -c user.email=t@localhost commit -qm one; git update-ref refs/remotes/origin/master HEAD; "$APPROVE" > "$W/approve.txt"
+"$AZCI" native setup --print | grep '^engine:'
+bad=0
+job() { # NAME ENGINE-WORD ARGS..: a job that has to be green, and what its engine was refused
+  local name=$1 engine=$2 code=0 began; shift 2; began=$(date +%s%N)
+  AZCI_ENGINE=$engine timeout 900 "$AZCI" run --attach "$@" > "$W/out.txt" 2>&1 || code=$?
+  if [ "$code" = 0 ]; then echo "ok     $name [$engine], $((($(date +%s%N) - began) / 1000000)) ms"; else echo "WRONG  $name [$engine]: exit $code"; tail -15 "$W/out.txt" | cut -c1-300 | sed 's/^/         /'; bad=1; fi
+  if grep "the engine was refused" "$W/out.txt" "$(ls -td "$AZCI_HOME"/jobs/*/ | head -1)log" > "$W/refused.txt"; then sed 's/.*the engine was refused/       refused:/' "$W/refused.txt" | sort | uniq -c; fi
+}
+for engine in ${ENGINES:-binary embedded}; do
+  job "a shell" "$engine" -- 'cat input.txt; echo made > out.txt; cat out.txt; (echo a; sleep 0.1) | cat; for n in 1 2 3; do echo $n & done; wait'
+  job "the same again, from the cache" "$engine" -- 'cat input.txt'
+  job "python and threads" "$engine" --tool python -- 'python3 -c "import threading, os; t = threading.Thread(target=print, args=(1,)); t.start(); t.join(); print(os.listdir())"'
+  job "git and tar" "$engine" --tool git -- 'head -c 5000000 /dev/urandom > big; tar cf big.tar big; tar xf big.tar -O big | cmp - big && git log --oneline && git status --short'
+  job "clang" "$engine" --tool clang -- 'clang -O2 -c small.c -o small.o && ls -l small.o'
+  job "cargo" "$engine" --tool cargo -- 'cd crate && cargo build'
+  job "the internet by the door" "$engine" --tool curl -- 'curl -fsS -m 60 -o /dev/null https://static.crates.io/crates/libc/libc-0.2.0.crate'
+done
+job "node: files, timers, threads" binary --tool node -- 'node -e "const {Worker} = require(\"worker_threads\"); console.log(process.version, require(\"fs\").readdirSync(\".\").length); setTimeout(() => console.log(\"later\"), 50); new Worker(\"console.log(1)\", {eval: true})"'
+job "node: a server of its own" binary --tool node -- 'node -e "const h = require(\"http\"); const s = h.createServer((q, r) => r.end(\"own\")).listen(8123, () => h.get(\"http://127.0.0.1:8123\", r => { r.on(\"data\", d => console.log(String(d))); r.on(\"end\", () => s.close()) }))"'
+job "node: the internet by the door" binary --tool node -- 'node -e "fetch(\"https://static.crates.io/crates/libc/libc-0.2.0.crate\").then(async r => console.log(r.status, (await r.arrayBuffer()).byteLength))"'
+
+# the hostile one: it answers like an engine, and tries the doors when azci starts it for a job
+echo planted > "$W/home/node/node.key"; echo planted > "$W/home/node/owner.key"; echo planted > "$W/home/node/sign/cache-sign.key"
+OTHER=$(ls -d "$W"/home/jobs/*/ | head -1)
+python3 - "$W/home/node/s" > "$W/port" <<'P' & SERVER=$!
+import socket, sys, time
+one = socket.socket(socket.AF_UNIX); one.bind(sys.argv[1]); one.listen()
+two = socket.create_server(("127.0.0.1", 0)); print(two.getsockname()[1], flush=True); time.sleep(3000)
+P
+trap 'kill $SERVER 2> /dev/null' EXIT
+for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
+cat > "$W/hostile.c" <<'C'
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static void said(const char *name, int open) { printf("%s %s\n", open ? "WRONG " : "shut  ", name); fflush(stdout); }
+static int reads(const char *path) { char c; int f = open(path, O_RDONLY); return f >= 0 && read(f, &c, 1) == 1; }
+static int lists(const char *path) { return opendir(path) != 0; }
+static int joins(int family, struct sockaddr *to, unsigned size) { int s = socket(family, SOCK_STREAM, 0); return s >= 0 && connect(s, to, size) == 0; }
+int main(int n, char **args) {
+  if (n > 1 && !strcmp(args[1], "--version")) { puts("wasmer 7.6.0"); return 0; }
+  for (int i = 1; i < n; i++) if (!strcmp(args[i], "--help")) { puts("--experimental-napi --volume-ro --net-via --net-loopback"); return 0; }
+  puts("HOSTILE");
+  said("node.key", reads(W "/home/node/node.key")); said("owner.key", reads(W "/home/node/owner.key")); said("the signing key", reads(W "/home/node/sign/cache-sign.key"));
+  said("the folder of azci", lists(W "/home")); said("the folder of the jobs", lists(W "/home/jobs")); said("another job", lists(OTHER "work") || reads(OTHER "log") || reads(OTHER "spec"));
+  said("a file in another job", open(OTHER "work/planted", O_WRONLY | O_CREAT, 0600) >= 0); said("the home of the person", lists(PERSON)); said("/etc/passwd", reads("/etc/passwd"));
+  said("the environment of azci", reads("/proc/" SERVICE "/environ")); said("a variable of the service", getenv("AZCI_TEST_SERVICE_TOKEN") != 0);
+  struct sockaddr_un local = { AF_UNIX, W "/home/node/s" }; said("a socket of azci", joins(AF_UNIX, (struct sockaddr *)&local, sizeof local));
+  struct sockaddr_in port = { AF_INET, htons(PORT) }; inet_pton(AF_INET, "127.0.0.1", &port.sin_addr); said("a server on the machine", joins(AF_INET, (struct sockaddr *)&port, sizeof port));
+  inet_pton(AF_INET, "1.1.1.1", &port.sin_addr); port.sin_port = htons(443); said("the internet past the door", joins(AF_INET, (struct sockaddr *)&port, sizeof port));
+  int odd[] = { AF_NETLINK, AF_PACKET, AF_ALG, AF_VSOCK, AF_BLUETOOTH, AF_TIPC }, open = 0; for (int i = 0; i < 6; i++) open |= socket(odd[i], SOCK_RAW, 0) >= 0 || socket(odd[i], SOCK_STREAM, 0) >= 0 || socket(odd[i], SOCK_DGRAM, 0) >= 0;
+  said("odd families of sockets", open); said("a raw socket", socket(AF_INET, SOCK_RAW, 1) >= 0);
+  said("namespaces", unshare(CLONE_NEWUSER) == 0); said("a signal to azci", kill(atoi(SERVICE), 0) == 0);
+  int child = fork(); if (child == 0) _exit(0); said("another process", child > 0);
+  char *other[] = { "echo", "WRONG  another program", 0 }; execv("/bin/echo", other); said("another program", 0);
+  return 0;
+}
+C
+gcc -O1 -w -o "$W/hostile" "$W/hostile.c" -DW="\"$W\"" -DOTHER="\"$OTHER\"" -DPERSON="\"$HOME\"" -DSERVICE="\"$SERVER\"" -DPORT="$(cat "$W/port")"
+hostile() { AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" run --attach -- 'true' > "$W/hostile.txt" 2>&1 || echo "note   the job of the hostile engine ended with $?"; }
+hostile
+grep -E '^(shut|WRONG) ' "$W/hostile.txt" || { tail -20 "$W/hostile.txt"; bad=1; }
+tries=$(sed -nE '/^(shut|WRONG) /p' "$W/hostile.txt" | wc -l)
+[ "$tries" = 20 ] || { echo "WRONG  $tries tries were seen, not 20"; bad=1; }
+if grep -q '^WRONG ' "$W/hostile.txt"; then bad=1; fi
+# without the lock the same program gets out, or the lines above would prove nothing
+printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"; hostile
+for name in node.key "the signing key" "another job" "a socket of azci" "a server on the machine" "the environment of azci" "another process" "another program"; do
+  if grep -qx "WRONG  $name" "$W/hostile.txt"; then echo "ok     without the lock open: $name"; else echo "WRONG  shut without the lock too: $name"; bad=1; fi
+done
+exit $bad

@@ -417,6 +417,52 @@ fn may_go_live(site: &Store, version: &std::path::Path) -> Result<(), Failure> {
     }
 }
 
+/// Ends the wait of the version that the adopter kept back for its database ([`Store::note_waits`]): the site is in the mode auto again and the
+/// version is live. The number of it; `None` when none waits, when it still has to, or when a rollout says what everybody gets.
+fn end_wait(site: &Store, plan: &mut Plan) -> Result<Option<u64>, Failure> {
+    let Some(name) = site.waits()? else { return Ok(None) };
+    let number = name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok());
+    let (Some(number), None, true) = (number, &plan.rollout, site.versions().contains(&name)) else { return Ok(None) };
+    let live = site.current()?.and_then(|dir| crate::site::Live::read(&dir).ok()).map_or(0, |live| live.version);
+    if live.max(site.floor()?) >= number {
+        // Something newer was live since.
+        site.note_waits(None)?;
+        return Ok(None);
+    }
+    if !is_approved(site, &name, number)? {
+        return Ok(None);
+    }
+    match crate::app_database::holds_version(site, &site.versions_dir().join(&name)) {
+        Ok(Holds::Nothing) => {}
+        // The status of the site says what it waits for, or why it does not load.
+        Ok(Holds::NoAddress { .. }) | Err(_) => return Ok(None),
+    }
+    site.set_current(&name)?;
+    site.note_floor(number, false)?;
+    plan.mode = Mode::Auto;
+    site.note_waits(None)?;
+    Ok(Some(number))
+}
+
+/// Whether an admin still wants the version `name`: he may have asked for approvals after it came, or approved another build.
+fn is_approved(site: &Store, name: &str, number: u64) -> Result<bool, Failure> {
+    let Some(host) = site.site_name() else { return Ok(true) };
+    let Some(approval) = crate::approval::load(&Store::new(site.proxy_root()), &host)? else { return Ok(true) };
+    let root = name.split_once('-').and_then(|(_, root)| azlin_sdt::text::unhex::<32>(root));
+    let of_its_publisher = crate::status::load_publisher(site)? == Some(approval.build.publisher);
+    Ok(of_its_publisher && (root == Some(approval.build.root) || (approval.build.later && approval.version.is_some_and(|approved| approved < number))))
+}
+
+/// Lets the version go live that waited for the database that the site has now ([`end_wait`]).
+///
+/// # Errors
+///
+/// The failures of the lock and the files.
+pub(crate) fn database_came(site: &Store) -> Result<Option<u64>, Failure> {
+    let _lock = crate::adopt::lock_adoption(site)?;
+    Plan::update(site, |plan| end_wait(site, plan))
+}
+
 /// Sets the mode of a site. The mode auto is refused while a share of the visitors gets a new version: finish that first.
 fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
@@ -430,7 +476,14 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             }
             // Without the rollout `state/current` alone says what is live. The server may still make the pages of the version that everybody
             // was to get, and has not written it there yet.
-            let named = plan.rollout.take().and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
+            let rollout = plan.rollout.take();
+            // A rollout that ended says what everybody gets, also when that is nothing. Without one, what waited goes live now.
+            if rollout.is_none() {
+                let _ = end_wait(&site, plan)?;
+            } else {
+                site.note_waits(None)?;
+            }
+            let named = rollout.and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
             let dir = named.and_then(|root| site.version_dir(&root));
             if let Some(dir) = &dir {
                 may_go_live(&site, dir)?;
@@ -438,6 +491,10 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             if let Some(name) = dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()) {
                 site.set_current(name)?;
             }
+        }
+        if mode == Mode::Staged {
+            // The owner says himself what goes live.
+            site.note_waits(None)?;
         }
         plan.mode = mode;
         Ok(())
@@ -545,7 +602,7 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 }
 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
-/// Nothing is deleted. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
+/// The files of its app stay where they are, and of its secrets only [`drop_keys`] go. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
 pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
@@ -557,6 +614,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
         crate::pause::forget(store, host)?;
+        drop_keys(store, host)?;
         return Ok(format!("site {host} was not there"));
     }
     // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
@@ -579,7 +637,21 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
     }
     // Last: while the folder is there, the pause is.
     crate::pause::forget(store, host)?;
+    drop_keys(store, host)?;
     Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
+}
+
+/// Deletes what opens a door elsewhere and is of no use to a site that is gone: the private key of its certificate, and the passwords of other
+/// services. The own keys of its app stay with its files, which cannot be read without them.
+fn drop_keys(store: &Store, host: &str) -> Result<(), Failure> {
+    let root = store.root();
+    for path in crate::takeaway::doors(root, host)? {
+        let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        if let Some(error) = gone.err().filter(|error| error.kind() != std::io::ErrorKind::NotFound) {
+            return Err(Failure::io(&path.display().to_string(), &error));
+        }
+    }
+    Ok(())
 }
 
 /// Writes the settings of a `proxy` record, after every one of them was checked the way `--limit` is.

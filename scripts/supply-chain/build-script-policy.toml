@@ -621,49 +621,49 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs generates the x64 assembler source from the tables in cranelift-assembler-x64-meta into OUT_DIR; it reads only OUT_DIR and runs nothing"
-reviewed = ["0.136.7:60d9d860706896a2fcbe275b1d9587d22a9ba5c92a1e519a728cf83ea65b37b3"]
+reviewed = ["0.137.4:60d9d860706896a2fcbe275b1d9587d22a9ba5c92a1e519a728cf83ea65b37b3"]
 
 [crate."cranelift-assembler-x64-meta"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.136.7:f98db141f48e320a0014b623bed47bb3de5bdef1eaf6b99b3a8027f8da376a8f"]
+reviewed = ["0.137.4:9f7e07d4419032be685828f0ef0e7eeb69d6c0bfb52463015476e117a5c942d0"]
 
 [crate."cranelift-codegen"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs generates instruction tables and compiles its ISLE rules to Rust with cranelift-codegen-meta and cranelift-isle, into OUT_DIR or into ISLE_SOURCE_DIR when that is set; runs git rev-parse HEAD in its own folder and puts the commit of a repository around it into its version string; reads CARGO_FEATURE_*, SKIP_ISLE, ISLE_SPLIT_MATCH_THRESHOLD and CRANELIFT_VERBOSE; no network"
-reviewed = ["0.136.5:f1f60950e8ddb283f2cf4b8832ed027faf465f01e7732e8dbae1b1f8177ce505"]
+reviewed = ["0.137.4:f1f60950e8ddb283f2cf4b8832ed027faf465f01e7732e8dbae1b1f8177ce505"]
 
 [crate."cranelift-codegen-meta"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.136.7:5cf093a60659810c5c68a6fb8cfc0219335926b814cf70be27b0493caccec058"]
+reviewed = ["0.137.4:cb424e35a0e3f900071760b56638caaef447e909cea9664a7bf3bc69ea15c5a8"]
 
 [crate."cranelift-codegen-shared"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.136.7:6888d996017b536c8fa574de759f261ece89a659af18b1747e0425f2905613e1"]
+reviewed = ["0.137.4:6888d996017b536c8fa574de759f261ece89a659af18b1747e0425f2905613e1"]
 
 [crate."cranelift-isle"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs writes a list of tests into OUT_DIR from the file names in its own isle_examples folder; it reads nothing else and runs nothing. The digest covers build.rs only: the library, the ISLE compiler that the build script of cranelift-codegen runs, was not read and is not pinned here"
-reviewed = ["0.136.5:96044c500b1629275d4edfc3ceac08f3103aa11e42791ef3c2245471178cb593"]
+reviewed = ["0.137.4:96044c500b1629275d4edfc3ceac08f3103aa11e42791ef3c2245471178cb593"]
 
 [crate."cranelift-srcgen"]  # build-dependency
 allow = true
 risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["0.136.7:5bb41f815a037a882bbc813cebb006897b88cd933bc8aa95da02102265b388da"]
+reviewed = ["0.137.4:5bb41f815a037a882bbc813cebb006897b88cd933bc8aa95da02102265b388da"]
 
 [crate."crc16"]  # build-script
 allow = true
@@ -3309,7 +3309,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs prints one rerun line and one check-cfg line; nothing else"
-reviewed = ["49.0.5:2e060731f938f5f9f342780fc84b192af4ce946e65057e8a294452e31d837fce"]
+reviewed = ["50.0.4:2e060731f938f5f9f342780fc84b192af4ce946e65057e8a294452e31d837fce"]
 
 [crate."web-time"]  # build-dependency
 allow = true
