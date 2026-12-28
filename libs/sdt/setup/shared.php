@@ -74,7 +74,8 @@ interface AzlApp
 
     /**
      * Makes the site, with the mark in it before anything else is written. `$fresh`: the database was empty. `$seen` writes down that the
-     * tables there are now came from this setup, and ends it when another server has taken it over. Returns the sentence for the owner.
+     * tables there are now came from this setup, and ends it when another server has taken it over. A table is written down before it holds
+     * anything (AzlTables sees to it): a server can die between any two statements. Returns the sentence for the owner.
      */
     public function make(array $values, array $secrets, bool $fresh, callable $seen): string;
 
@@ -125,6 +126,35 @@ final class AzlPdo implements AzlDb
     public function now(): int
     {
         return $this->is_sqlite() ? (int) $this->rows("SELECT strftime('%s', 'now')")[0][0] : (int) $this->rows('SELECT UNIX_TIMESTAMP()')[0][0];
+    }
+}
+
+/**
+ * Writes the tables of a setup down before the first row goes into one of them. An app hands it every statement before that runs. A table that
+ * is empty needs no writing down, so a server that dies at any moment leaves only tables of which the next one knows whose they are.
+ */
+final class AzlTables
+{
+    private bool $has_new = false;
+
+    public function __construct(private Closure $seen)
+    {
+    }
+
+    public function before(string $sql): void
+    {
+        if (preg_match('/^\s*CREATE\s+(TEMPORARY\s+)?TABLE\b/i', $sql)) {
+            $this->has_new = true;
+        } elseif ($this->has_new && !preg_match('/^\s*(CREATE|ALTER|DROP|DESCRIBE|SELECT|PRAGMA|SHOW\s+TABLES)\b/i', $sql)) {
+            $this->write();
+        }
+    }
+
+    public function write(): void
+    {
+        // First: writing down runs statements too.
+        $this->has_new = false;
+        ($this->seen)();
     }
 }
 
