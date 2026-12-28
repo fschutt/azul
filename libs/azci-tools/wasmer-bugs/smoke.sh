@@ -11,7 +11,7 @@ emulated=0; [ "$CPU" = "$(uname -m)" ] || [ "$CPU$(uname -m)" = aarch64arm64 ] |
 mkdir -p "$D/home" "$D/link" "$D/spawn" "$D/readdir"
 export WASMER_DIR="$D/home"
 failed=0
-result() { # result <name> <0 = passed>
+result() { # result <name> <0 = passed>; a name with $( ) in it: keep the status in a variable first, $? would be the one of the $( )
   if [ "$2" -eq 0 ]; then echo "  ok   $1"; else echo "  FAIL $1"; failed=1; fi
 }
 
@@ -70,7 +70,8 @@ if command -v wasixcc >/dev/null; then
   wasixcc "$BUGS/spawn-open-fd.c" -o "$D/spawn/spawn-open-fd.wasm"
   out="$("$W" run "$D/spawn/spawn-open-fd.wasm" --volume "$D/spawn:/app" 2>&1)"
   grep -q 'child ran' <<<"$out"
-  result "posix_spawn opens onto a used descriptor (#7236): $(tr '\n' ' ' <<<"$out" | cut -c1-120)" $?
+  status=$?
+  result "posix_spawn opens onto a used descriptor (#7236): $(tr '\n' ' ' <<<"$out" | cut -c1-120)" $status
   wasixcc "$BUGS/readdir-big.c" -o "$D/readdir/readdir-big.wasm"
   out="$(perl -e 'alarm shift; exec @ARGV' 120 "$W" run "$D/readdir/readdir-big.wasm" --volume "$D/readdir:/app" 2>&1)"
   status=$?
@@ -107,19 +108,24 @@ else
 fi
 
 # the node tool needs Wasmer's N-API, which is not a default feature
-url="$(python3 -c 'import json, sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"))' "$BUGS/../tools.json")"
+read -r url want < <(python3 -c 'import json, sys; s = next(t["source"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == "node"); print(s["url"], s["sha256"])' "$BUGS/../tools.json")
 curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$D/node.webc" "$url"
+python3 -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' "$D/node.webc" "$want"
+result "the node tool is the file that tools.json names" $?
 got="$("$W" run --experimental-napi "$D/node.webc" --entrypoint node -- -e 'console.log(6 * 7)' 2>&1 | tail -n 1)"
 [ "$got" = 42 ]
-result "runs the node tool, got: $(cut -c1-120 <<<"$got")" $?
+status=$?
+result "runs the node tool, got: $(cut -c1-120 <<<"$got")" $status
 cp "$BUGS/napi-worker.js" "$D/"
 got="$(perl -e 'alarm shift; exec @ARGV' 180 "$W" run --experimental-napi "$D/node.webc" --entrypoint node --volume "$D:/w" -- /w/napi-worker.js 2>&1 | tail -n 1)"
 [ "$got" = "worker 42" ]
-result "a Worker starts in node, got: $(cut -c1-120 <<<"$got")" $?
+status=$?
+result "a Worker starts in node, got: $(cut -c1-120 <<<"$got")" $status
 cp "$BUGS/napi-busy-worker.js" "$D/"
 got="$(perl -e 'alarm shift; exec @ARGV' 180 "$W" run --experimental-napi "$D/node.webc" --entrypoint node --volume "$D:/w" -- /w/napi-busy-worker.js 2>&1 | tail -n 1)"
 [ "$got" = "worker terminated" ]
-result "terminate() ends a busy Worker, got: $(cut -c1-120 <<<"$got")" $?
+status=$?
+result "terminate() ends a busy Worker, got: $(cut -c1-120 <<<"$got")" $status
 
 [ $failed -eq 0 ] && echo "wasmer smoke: ok"
 exit $failed
