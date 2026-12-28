@@ -42,10 +42,10 @@ use azlin_syscalls::{Refused, Who};
 use serde_json::{json, Value};
 
 use super::{
+    doors::{Open, DATABASE_HOST},
     php_words,
     pool::{Cell, Start},
     set::{Function, FunctionSet, DATABASE_PORT},
-    doors::{Open, DATABASE_HOST},
 };
 use crate::{
     cap::{Caps, Group, Place},

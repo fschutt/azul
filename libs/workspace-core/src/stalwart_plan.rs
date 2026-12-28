@@ -340,6 +340,14 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 /// the source is not there (the caller checks).
 const MAKE_SECRET: &str = "make_secret() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n'; }";
 
+/// A shell function: the line of the server's environment for a secret of the administrator. The server gets its hash and never the secret, so nobody
+/// who reads its environment or its file signs in with it. (192 random bits need no slow hash.) It fails when there is no hash.
+pub const ADMIN_LINE: &str = r#"admin_line() {
+  HASH=$(printf '%s' "$1" | openssl dgst -sha256 -binary | openssl base64 -A)
+  if [ "${#HASH}" != 44 ]; then echo 'AZ-ERROR=no-hash' >&2; return 1; fi
+  printf 'STALWART_RECOVERY_ADMIN=admin:{SHA256}%s\n' "$HASH"
+}"#;
+
 /// What stands in a mailbox plan where the server puts the password it made.
 pub const PASSWORD_PLACEHOLDER: &str = "@@PASSWORD@@";
 
@@ -353,6 +361,51 @@ pub const CLI_FUNCTION: &str = r#"cli() {
 }
 "#;
 
+/// The walls of the mail server, which reads letters from everyone: each line stands in its unit, and the short run in recovery mode has the same
+/// ones. A system call that is missing answers as in a kernel that has none.
+const WALLS: [&str; 32] = [
+    "AmbientCapabilities=CAP_NET_BIND_SERVICE",
+    "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
+    "NoNewPrivileges=true",
+    "LockPersonality=true",
+    "MemoryDenyWriteExecute=true",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~@aio @keyring @setuid splice vmsplice tee userfaultfd process_vm_readv process_vm_writev process_madvise kcmp pidfd_getfd name_to_handle_at personality remap_file_pages",
+    "SystemCallErrorNumber=ENOSYS",
+    "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+    "RestrictNamespaces=true",
+    "RestrictRealtime=true",
+    "RestrictSUIDSGID=true",
+    "RemoveIPC=true",
+    "PrivateDevices=true",
+    "PrivateTmp=true",
+    "ProtectClock=true",
+    "ProtectControlGroups=true",
+    "ProtectHome=true",
+    "ProtectHostname=true",
+    "ProtectKernelLogs=true",
+    "ProtectKernelModules=true",
+    "ProtectKernelTunables=true",
+    "ProtectProc=invisible",
+    "ProtectSystem=strict",
+    "ReadWritePaths=/var/lib/stalwart",
+    "LogsDirectory=stalwart",
+    "UMask=0027",
+    "LimitCORE=0",
+    "LimitNOFILE=65536",
+    "TasksMax=4096",
+    "MemoryMax=80%",
+];
+
+fn walls_of_the_unit() -> String {
+    WALLS.join("\n")
+}
+
+fn walls_of_the_recovery() -> String {
+    WALLS.map(|line| format!("-p '{line}'")).join(" ")
+}
+
 /// Runs a block with the server in recovery mode, and starts it normally again however the block
 /// ends.
 const RECOVERY_SESSION: &str = r#"$SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
@@ -362,7 +415,7 @@ finish() {
   $SUDO systemctl start stalwart.service
 }
 trap finish EXIT
-$SUDO systemd-run --quiet --collect --unit=stalwart-recovery -p User=stalwart -p EnvironmentFile=/etc/stalwart/stalwart.env -p Environment=STALWART_RECOVERY_MODE=1 -p Environment=STALWART_RECOVERY_MODE_PORT=8080 /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json
+$SUDO systemd-run --quiet --collect --unit=stalwart-recovery -p User=stalwart @@WALLS@@ -p EnvironmentFile=/etc/stalwart/stalwart.env -p Environment=STALWART_RECOVERY_MODE=1 -p Environment=STALWART_RECOVERY_MODE_PORT=8080 /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json
 for _ in $(seq 1 90); do
   curl -s -o /dev/null http://127.0.0.1:8080/healthz/live && break
   sleep 1
@@ -530,6 +583,7 @@ echo 'AZ-STATE=changed'
 
 const SERVICE: &str = r#"@@PRELUDE@@MAIL_HOST=@@MAIL_HOST@@
 @@MAKE_SECRET@@
+@@ADMIN_LINE@@
 # the administrator's secret is made on this server once and kept in its file; a second run reads it back
 SECRET=''
 if $SUDO test -r /etc/stalwart/cli.env; then
@@ -560,7 +614,8 @@ trap 'rm -rf "$TMP"' EXIT
 # put reads its text from a file, not from a pipe: a pipe runs it in a subshell and the counters would be lost
 printf '%s\n' '{"@type":"RocksDb","path":"/var/lib/stalwart/data"}' > "$TMP/text"
 put 0640 root:stalwart /etc/stalwart/config.json < "$TMP/text"
-printf 'STALWART_RECOVERY_ADMIN=admin:%s\nSTALWART_PUBLIC_URL=https://%s\n' "$SECRET" "$MAIL_HOST" > "$TMP/text"
+admin_line "$SECRET" > "$TMP/text"
+printf 'STALWART_PUBLIC_URL=https://%s\n' "$MAIL_HOST" >> "$TMP/text"
 put 0640 root:stalwart /etc/stalwart/stalwart.env < "$TMP/text"
 printf 'STALWART_URL=http://127.0.0.1:8080\nSTALWART_USER=admin\nSTALWART_PASSWORD=%s\n' "$SECRET" > "$TMP/text"
 put 0600 root:root /etc/stalwart/cli.env < "$TMP/text"
@@ -587,16 +642,9 @@ User=stalwart
 Group=stalwart
 EnvironmentFile=/etc/stalwart/stalwart.env
 ExecStart=/opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectHome=true
-ProtectSystem=full
+@@WALLS@@
 Restart=on-failure
 RestartSec=3
-LimitNOFILE=65536
-LogsDirectory=stalwart
 
 [Install]
 WantedBy=multi-user.target
@@ -894,7 +942,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
         StepId::HostCheck => format!("{}{unchanged}", probe_script()),
         StepId::Download => download_script(spec, triple, &prelude, None),
-        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
+        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("ADMIN_LINE", ADMIN_LINE), ("FILE_FUNCTIONS", FILE_FUNCTIONS), ("WALLS", &walls_of_the_unit())]),
         StepId::Configure => fill(
             CONFIGURE,
             &[
@@ -907,7 +955,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("REGISTER_LOOK", &crate::stalwart_register::look()),
                 ("REGISTER_REPAIR", &crate::stalwart_register::repair()),
                 ("REGISTER_FIRST", &crate::stalwart_register::first()),
-                ("RECOVERY", RECOVERY_SESSION),
+                ("RECOVERY", &fill(RECOVERY_SESSION, &[("WALLS", &walls_of_the_recovery())])),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
             ],

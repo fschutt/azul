@@ -381,9 +381,33 @@ fn a_second_run_of_the_service_step_reads_the_secret_back_instead_of_making_a_ne
     assert!(read < make, "the file is read first");
     assert!(service.script.contains("if [ -z \"$SECRET\" ]; then"), "a secret is made only when the file has none");
     assert!(service.script.contains("AZ-ERROR=no-random"), "a server without a random source fails with a code");
-    // the two files that hold it are the only places it is written to
+    // the file of the tool is the only place it is written to; the server gets its hash
     let written: Vec<&str> = service.script.lines().filter(|l| l.starts_with("printf") && l.contains("\"$SECRET\"")).collect();
-    assert_eq!(written.len(), 2, "{written:?}");
+    assert!(written.len() == 1 && written[0].contains("STALWART_PASSWORD="), "{written:?}");
+    assert!(service.script.contains("admin_line \"$SECRET\" > ") && !service.script.contains("admin:%s"));
+}
+
+#[test]
+fn the_mail_server_stands_behind_the_same_walls_in_both_runs() {
+    let scripts = install_scripts(&spec(), "x86_64-unknown-linux-musl").unwrap();
+    let service = &scripts.iter().find(|s| s.id == StepId::Service).unwrap().script;
+    let recovery = scripts.iter().find_map(|s| s.script.lines().find(|line| line.contains("--unit=stalwart-recovery"))).unwrap();
+    for wall in WALLS {
+        assert_eq!(service.lines().filter(|line| *line == wall).count(), 1, "{wall}");
+        assert!(recovery.contains(&format!("-p '{wall}'")), "{wall}");
+    }
+    for wall in ["RestrictNamespaces=true", "ProtectProc=invisible", "ProtectSystem=strict", "SystemCallErrorNumber=ENOSYS", "TasksMax=4096"] {
+        assert!(WALLS.contains(&wall), "{wall}");
+    }
+}
+
+/// The value was made with the server itself, which takes the secret and refuses the hash (Stalwart 1.3.2, by hand).
+#[test]
+#[cfg(unix)]
+fn the_line_for_the_server_holds_the_hash_of_the_secret() {
+    let script = format!("{ADMIN_LINE}\nadmin_line 0123456789abcdef0123456789abcdef0123456789abcdef");
+    let done = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&done.stdout), "STALWART_RECOVERY_ADMIN=admin:{SHA256}NMJuFUurX/VE8p+HR6aR0P7dO4pRZV8n0PWFsbJ1OXA=\n");
 }
 
 #[test]
