@@ -5214,6 +5214,9 @@ azworkspace-access-mail-admin = Der Mailserver hat sein altes Administratorpassw
 azworkspace-access-shell-answer = Der Server hat seine Schlüssel nicht aufgelistet ({ $detail }).
 azworkspace-access-shell-keep = Der Schlüssel dieses Computers ist nicht auf dem Server. Es wurde nichts geändert.
 azworkspace-access-shell-own = Das ist der Schlüssel dieses Computers. Er bleibt.
+azworkspace-access-shell-unread = Die Schlüssel dieser Konten ließen sich nicht lesen: { $names }
+azworkspace-access-shell-programs = Programme dieser Konten laufen noch: { $names }
+azworkspace-access-shell-switch = Auf dem Server fehlen setpriv und runuser. Es wurde nichts geändert.
 azworkspace-access-log-failed = Zugangsprotokoll nicht schreibbar: { $path }
 azworkspace-access-log-big = Zugangsprotokoll zu groß: { $path }
 

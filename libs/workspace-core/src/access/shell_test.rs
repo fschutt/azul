@@ -17,6 +17,66 @@ struct LocalSh {
     /// As root: `getent` names two users with homes of the test, `journalctl` says `log`, and `kill` only writes
     /// down whom it was to end.
     root: Option<String>,
+    /// As root: what runs as the user `deploy`, by number.
+    programs: Vec<u32>,
+    /// What those programs do when they are ended.
+    ending: Ending,
+    /// What a program of `deploy` does in the folder of `deploy` while the script works.
+    meddles: Meddles,
+}
+
+enum Ending {
+    Ends,
+    Stays,
+}
+
+enum Meddles {
+    Never,
+    /// It puts a link to the key file of root in the place of each new file, at once.
+    PutsLinks,
+}
+
+fn program(path: &std::path::Path, text: &str) {
+    std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+impl LocalSh {
+    /// The programs of a server where the script is root. The folder `root` is there only while something runs as root: `as-root`
+    /// brings it, and `setpriv` takes it away for as long as its program runs. So what works for a user cannot reach it, as on a
+    /// real server, whoever runs the tests.
+    fn root_programs(&self, log: &str) {
+        let (home, bin) = (self.home.display(), self.home.join("bin"));
+        std::fs::create_dir_all(self.home.join("root.closed/.ssh")).unwrap();
+        let numbers: String = self.programs.iter().map(|pid| format!("{pid} 1 2 2 S\n")).collect();
+        std::fs::write(self.home.join("programs"), numbers).unwrap();
+        program(&bin.join("as-root"), &format!("if [ -d '{home}/root.closed' ]; then mv '{home}/root.closed' '{home}/root'; \"$@\"; C=$?; mv '{home}/root' '{home}/root.closed'; exit $C; fi\nexec \"$@\""));
+        program(
+            &bin.join("setpriv"),
+            &format!(
+                "if [ \"$1\" = --help ]; then echo ' --reuid <uid>'; exit 0; fi\necho \"$2\" >> '{home}/became'\nwhile [ \"$1\" != -- ]; do shift; done; shift\n\
+                 mv '{home}/root' '{home}/root.closed'; \"$@\"; C=$?; mv '{home}/root.closed' '{home}/root'; exit $C"
+            ),
+        );
+        program(&bin.join("id"), "case \"$1\" in -un) echo u ;; -u | -g) echo 1000 ;; esac");
+        program(&bin.join("getent"), &format!("printf 'u:x:1000:1000::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'"));
+        // the session of the script is the one of this shell: the log names it
+        program(&bin.join("journalctl"), &format!("cat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG"));
+        let gone = match self.ending {
+            Ending::Ends => format!(": > '{home}/programs'"),
+            Ending::Stays => String::new(),
+        };
+        program(
+            &bin.join("kill"),
+            &format!("shift\nfor P; do\n  echo \"$P\" >> '{home}/ended'\n  if grep -q \"^$P \" '{home}/programs'; then cp '{home}/deploy/.ssh/authorized_keys' '{home}/when-ended'; {gone}\n  fi\ndone"),
+        );
+        if let Meddles::PutsLinks = self.meddles {
+            let link = format!("ln -sf '{home}/root/.ssh/authorized_keys'");
+            program(&bin.join("rm"), &format!("/bin/rm \"$@\"; C=$?\nfor F; do case \"$F\" in '{home}/deploy/'*.azlin-*) {link} \"$F\" ;; esac; done\nexit $C"));
+            program(&bin.join("mktemp"), &format!("N=$(/usr/bin/mktemp \"$@\") || exit 1\ncase \"$N\" in '{home}/deploy/'*) {link} \"$N\" ;; esac\necho \"$N\""));
+        }
+    }
 }
 
 impl SshTransport for LocalSh {
@@ -28,25 +88,19 @@ impl SshTransport for LocalSh {
         // no sudo in here, whatever this computer allows, and no list of processes: the script ends sessions
         let bin = self.home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("ps"), format!("#!/bin/sh\ncase \"$1\" in -eo) cat <<'LIST'\n{}\nLIST\n;; esac\n", self.processes)).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(bin.join("ps"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let path = format!("{}:/usr/bin:/bin", bin.display());
-        let script = script.replace("SUDO='sudo -n'", if self.root.is_some() { "SUDO=env" } else { "SUDO='false'" }).replace("[ \"$(id -u)\" = 0 ]", "false");
-        if let Some(log) = &self.root {
-            let home = self.home.display();
-            // the session of the script is the one of this shell: the log names it
-            let programs = [
-                ("getent", format!("printf 'u:x:1:1::{home}:/bin/sh\\ndeploy:x:2:2::{home}/deploy:/bin/sh\\n'")),
-                ("journalctl", format!("cat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG")),
-                ("kill", format!("echo \"$2\" >> '{home}/ended'")),
-            ];
-            for (name, text) in programs {
-                std::fs::write(bin.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
-                #[cfg(unix)]
-                std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let home = self.home.display();
+        program(&bin.join("ps"), &format!("case \"$2\" in *stat=*) echo \"$(cat '{home}/shell') 1 1000 1000 S\"; cat '{home}/programs' ;; *) if [ \"$1\" = -eo ]; then cat <<'LIST'\n{}\nLIST\nfi ;; esac", self.processes));
+        // a Mac has none
+        program(&bin.join("timeout"), "if [ \"$1\" = -k ]; then shift 2; fi\nshift\nexec \"$@\"");
+        let sudo = match &self.root {
+            Some(log) => {
+                self.root_programs(log);
+                format!("SUDO='{}'", bin.join("as-root").display())
             }
-        }
+            None => "SUDO='false'".to_string(),
+        };
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let script = script.replace("SUDO='sudo -n'", &sudo).replace("[ \"$(id -u)\" = 0 ]", "false");
         let script = format!("echo $$ > \"$HOME/shell\"\n{script}");
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
@@ -68,11 +122,34 @@ impl Bed {
         std::fs::create_dir_all(dir.path().join(".ssh")).unwrap();
         std::fs::write(dir.path().join(".ssh/authorized_keys"), lines).unwrap();
         let target = Target { host: "h".into(), port: 22, user: "u".into(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
-        Bed { ssh: LocalSh { home: dir.path().into(), processes: String::new(), root: None }, dir, target, limits: Limits::default() }
+        Bed { ssh: LocalSh { home: dir.path().into(), processes: String::new(), root: None, programs: Vec::new(), ending: Ending::Ends, meddles: Meddles::Never }, dir, target, limits: Limits::default() }
     }
 
     fn access(&self) -> ShellAccess<'_> {
         ShellAccess { ssh: &self.ssh, target: &self.target, keep: KEEP, limits: &self.limits }
+    }
+
+    /// The script is root, and `lines` are the keys of the user `deploy`.
+    fn as_root(name: &str, lines: &str) -> Bed {
+        let mut bed = Bed::new(name, &format!("{KEEP}\n"));
+        bed.ssh.root = Some(String::new());
+        std::fs::create_dir_all(bed.dir.path().join("deploy/.ssh")).unwrap();
+        std::fs::create_dir_all(bed.dir.path().join("root.closed/.ssh")).unwrap();
+        std::fs::write(bed.deploy(), lines).unwrap();
+        std::fs::write(bed.of_root(), format!("ssh-ed25519 {BEN} root\nssh-ed25519 {CLARA} root\n")).unwrap();
+        bed
+    }
+
+    fn deploy(&self) -> PathBuf {
+        self.dir.path().join("deploy/.ssh/authorized_keys")
+    }
+
+    fn of_root(&self) -> PathBuf {
+        self.dir.path().join("root.closed/.ssh/authorized_keys")
+    }
+
+    fn noted(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(name)).unwrap_or_default()
     }
 
     fn file(&self) -> String {
@@ -171,10 +248,8 @@ fn a_session_the_log_does_not_name_is_left_alone_and_keeps_the_step_open() {
 
 #[test]
 fn as_root_every_user_is_read_and_only_the_sessions_of_the_key_and_unnamed_ones_are_ended() {
-    let mut bed = Bed::new("shell-root", &format!("{KEEP}\n"));
-    std::fs::create_dir_all(bed.dir.path().join("deploy/.ssh")).unwrap();
-    let deploy = bed.dir.path().join("deploy/.ssh/authorized_keys");
-    std::fs::write(&deploy, format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n")).unwrap();
+    let mut bed = Bed::as_root("shell-root", &format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
+    let deploy = bed.deploy();
     let line = |pid: u32, how: &str| format!("1700000000.0 h sshd[{pid}]: Accepted {how}");
     bed.ssh.root = Some([line(900001, &format!("publickey for deploy from 10.0.0.2 port 2 ssh2: ED25519 {}", print_of(CLARA))), line(900002, &format!("publickey for deploy from 10.0.0.3 port 3 ssh2: ED25519 {}", print_of(BEN))), line(900003, "password for ben from 10.0.0.4 port 4 ssh2")].join("\n"));
     bed.ssh.processes = "900001 1 sshd: deploy [priv]\n900011 900001 sshd: deploy@pts/0\n900002 1 sshd: deploy [priv]\n900003 1 sshd: ben [priv]\n900013 900003 sshd: ben@pts/1\n900004 1 sshd: ghost [priv]".into();
@@ -208,4 +283,98 @@ fn nothing_to_take_is_only_true_of_a_server_that_answers() {
     let bed = Bed::new("shell-dead", "");
     let access = ShellAccess { ssh: &Dead, ..bed.access() };
     assert!(access.take(&[]).unwrap_err().again);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_link_that_a_program_of_the_user_puts_in_leads_nowhere() {
+    let lines = format!("ssh-ed25519 {CLARA} clara\n");
+    let mut bed = Bed::as_root("shell-planted", &lines);
+    bed.ssh.meddles = Meddles::PutsLinks;
+    let before = std::fs::read_to_string(bed.of_root()).unwrap();
+    let taken = bed.access().take(&[key(CLARA)]);
+    assert_eq!(std::fs::read_to_string(bed.of_root()).unwrap(), before, "the file of root is as it was");
+    assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), lines);
+    let taken = taken.unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![], vec![key(CLARA)]), "the key is still there, and it says so");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_key_file_that_is_a_link_is_followed_as_its_user_only() {
+    let bed = Bed::as_root("shell-linked", "");
+    std::fs::remove_file(bed.deploy()).unwrap();
+    std::os::unix::fs::symlink(bed.dir.path().join("root/.ssh/authorized_keys"), bed.deploy()).unwrap();
+    let before = std::fs::read_to_string(bed.of_root()).unwrap();
+    let seen = bed.access().look().unwrap();
+    assert!(seen.entries.is_empty(), "nothing of the file of root is shown: {seen:?}");
+    assert!(seen.cut && seen.outside.iter().any(|o| o.starts_with("deploy: ")), "and the look says what it could not read: {seen:?}");
+    let open = bed.access().take(&[key(CLARA)]).unwrap_err();
+    assert_eq!((open.why.key.as_str(), open.again), ("azworkspace-access-shell-unread", true));
+    assert_eq!(std::fs::read_to_string(bed.of_root()).unwrap(), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn the_programs_of_the_user_end_before_the_file_changes() {
+    let mut bed = Bed::as_root("shell-programs", &format!("ssh-ed25519 {CLARA} clara\nssh-ed25519 {BEN} ben\n"));
+    bed.ssh.programs = vec![900_021, 900_022];
+    let taken = bed.access().take(&[key(CLARA)]).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![key(CLARA)], vec![]));
+    assert_eq!(bed.noted("ended"), "900021\n900022\n");
+    assert!(bed.noted("when-ended").contains(CLARA), "the file was not touched before");
+    assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), format!("ssh-ed25519 {BEN} ben\n"));
+    assert!(bed.noted("became").lines().any(|user| user == "deploy"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_user_whose_programs_do_not_end_is_named_and_the_step_stays_open() {
+    let lines = format!("ssh-ed25519 {CLARA} clara\n");
+    let mut bed = Bed::as_root("shell-stays", &lines);
+    bed.ssh.programs = vec![900_021];
+    bed.ssh.ending = Ending::Stays;
+    let open = bed.access().take(&[key(CLARA)]).unwrap_err();
+    assert_eq!((open.why.key.as_str(), open.why.get("names"), open.again), ("azworkspace-access-shell-programs", Some("deploy"), true));
+    assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), lines, "the next try finds the key and ends them then");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_key_of_this_computer_in_the_file_of_somebody_else_does_not_count() {
+    let lines = format!("{KEEP}\nssh-ed25519 {CLARA} clara\n");
+    let bed = Bed::as_root("shell-keep-elsewhere", &lines);
+    std::fs::write(bed.dir.path().join(".ssh/authorized_keys"), "").unwrap();
+    assert_eq!(bed.access().take(&[key(CLARA)]).unwrap_err().why.key, "azworkspace-access-shell-keep");
+    assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), lines);
+}
+
+#[test]
+fn a_server_that_cannot_take_the_rights_of_a_user_is_left_as_it_is() {
+    struct NoSwitch;
+    impl SshTransport for NoSwitch {
+        fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+            Err(Words::new("azworkspace-ssh-no-key"))
+        }
+        fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
+            Ok(Output { code: 6, stdout: "AZ-KEY=no-switch\n".into(), stderr: String::new(), truncated: false, ..Output::default() })
+        }
+    }
+    let bed = Bed::new("shell-no-switch", "");
+    let access = ShellAccess { ssh: &NoSwitch, ..bed.access() };
+    let refused = access.look().unwrap_err();
+    assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-switch", false));
+}
+
+/// Whoever adds a step for root to one of the two scripts comes by here: a file of a user goes through `crate::as_user`.
+#[test]
+fn root_itself_touches_no_file_of_a_user() {
+    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" \"$P\" "];
+    for script in [look_script(), take_script(&[], &[], "k")] {
+        let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
+        assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());
+        for step in own.split("$SUDO ").skip(1) {
+            assert!(known.iter().any(|k| step.starts_with(k)), "a new step as root: {}", step.lines().next().unwrap_or_default());
+        }
+    }
 }

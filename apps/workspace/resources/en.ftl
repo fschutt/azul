@@ -5214,6 +5214,9 @@ azworkspace-access-mail-admin = The mail server kept its old administrator passw
 azworkspace-access-shell-answer = The server did not list its keys ({ $detail }).
 azworkspace-access-shell-keep = The key of this computer is not on the server. Nothing was changed.
 azworkspace-access-shell-own = This is the key of this computer. It stays.
+azworkspace-access-shell-unread = The keys of these accounts could not be read: { $names }
+azworkspace-access-shell-programs = Programs of these accounts are still running: { $names }
+azworkspace-access-shell-switch = The server has neither setpriv nor runuser. Nothing was changed.
 azworkspace-access-log-failed = Access log not writable: { $path }
 azworkspace-access-log-big = Access log too large: { $path }
 
