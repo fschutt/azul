@@ -32,7 +32,8 @@ fn one_list_has_the_apps_the_servers_the_mail_server_the_system_and_the_site() {
     let mail = elsewhere(&m.ws, &RefAny::new(0u8)).into_iter().filter(|card| card.part.kind == Kind::Mail).count();
     let system = elsewhere(&m.ws, &RefAny::new(0u8)).into_iter().find(|card| card.part.kind == Kind::System).expect("the packages of the server");
     assert_eq!(mail, 1);
-    assert!(!has_id(&dom, &format!("workspace-update-{}", azlin_update_list::plan::slug(&system.part.id))), "its packages need root: the card has the command");
+    let slug = azlin_update_list::plan::slug(&system.part.id);
+    assert!(has_id(&dom, &format!("workspace-copy-{slug}")) && !has_id(&dom, &format!("workspace-update-{slug}")), "its packages need root: the card has the command");
     assert!(has_id(&dom, "workspace-security") && has_id(&dom, "workspace-up-to-date"));
 }
 

@@ -7,7 +7,7 @@
 
 pub mod plan;
 
-use azlin_update_flow::part::{Have, Kind, Newer, Offer, Part, Weight, Where};
+use azlin_update_flow::part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where};
 use azul::{
     callbacks::ButtonOnClickCallbackType,
     prelude::*,
@@ -26,6 +26,8 @@ pub enum Act {
     /// The part with this id.
     Update(String),
     Back(String),
+    /// The command of the part with this id, for the clipboard ([`Way::ByHand`]).
+    Copy(String),
     /// Opens or folds what is up to date.
     Fold,
 }
@@ -45,6 +47,7 @@ pub enum Word<'a> {
     /// How many have something newer.
     All(usize),
     Update,
+    Copy,
     /// The version that comes back.
     Back(&'a str),
     ThisComputer,
@@ -227,6 +230,10 @@ fn card(host: &dyn Host, look: Look, card: &Card, more: Vec<Dom>) -> Dom {
             }
         }
         facts.extend(sizes(host, newer));
+        match &part.way {
+            Way::ByHand { command } => facts.push(command.clone()),
+            Way::Flow | Way::Machine { .. } => {}
+        }
     }
     if let Offer::NoAnswer(why) = &part.offer {
         words.push(text(why, "font-size: 12px; opacity: 0.75; overflow-wrap: anywhere;"));
@@ -252,7 +259,10 @@ fn card(host: &dyn Host, look: Look, card: &Card, more: Vec<Dom>) -> Dom {
     let mut acts = Vec::new();
     if !running {
         if part.newer().is_some() {
-            acts.extend(button(host, &Act::Update(part.id.clone()), Word::Update, &format!("{prefix}-update-{slug}"), ButtonType::Primary));
+            acts.extend(match &part.way {
+                Way::Flow | Way::Machine { .. } => button(host, &Act::Update(part.id.clone()), Word::Update, &format!("{prefix}-update-{slug}"), ButtonType::Primary),
+                Way::ByHand { .. } => button(host, &Act::Copy(part.id.clone()), Word::Copy, &format!("{prefix}-copy-{slug}"), ButtonType::Default),
+            });
         }
         if let Some(kept) = &part.kept {
             acts.extend(button(host, &Act::Back(part.id.clone()), Word::Back(kept), &format!("{prefix}-revert-{slug}"), ButtonType::Default));

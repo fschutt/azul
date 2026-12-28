@@ -7,7 +7,7 @@ use std::{
     sync::mpsc::{channel, Receiver, TryRecvError},
 };
 
-use azlin_update_flow::part::{Have, Kind, Newer, Offer, Part, Weight, Where};
+use azlin_update_flow::part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where};
 use azlin_update_list::{Act, Card, Host, Look, Press, Progress, Verdict, Word};
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*};
 use serde_json::Value;
@@ -84,6 +84,7 @@ fn parts_of(answer: &Value) -> Vec<Part> {
             place: if is_here { Where::ThisComputer } else { Where::Machine(name) },
             have: text("azci").map_or(Have::NotKnown, Have::Version),
             offer,
+            way: Way::Flow,
             kept: None,
         }
     };
@@ -205,6 +206,8 @@ extern "C" fn on_press(mut data: RefAny, _info: CallbackInfo) -> Update {
     find(&mut window, &mut |updates| match &act {
         Act::Check => updates.look(),
         Act::All => updates.all(),
+        // no machine of azci is updated by hand
+        Act::Copy(_) => {}
         Act::Fold => updates.unfolded = !updates.unfolded,
         Act::Update(id) if id == "azci@" => updates.change(vec![id.clone()], &["--apply".to_string()]),
         Act::Update(id) => updates.change(vec![id.clone()], &[id.trim_start_matches("azci@").to_string()]),
@@ -227,6 +230,7 @@ impl Host for Window<'_> {
             Word::All(0) => "Update all".to_string(),
             Word::All(count) => format!("Update all ({count})"),
             Word::Update => "Update".to_string(),
+            Word::Copy => "Copy".to_string(),
             Word::Back(version) => format!("Go back to {version}"),
             Word::ThisComputer => "This computer".to_string(),
             Word::Security => "Security updates".to_string(),
@@ -243,6 +247,7 @@ impl Host for Window<'_> {
 
     fn press(&self, act: &Act) -> Option<Press> {
         let held = match act {
+            Act::Copy(_) => return None,
             Act::Fold => None,
             Act::Check | Act::Update(_) | Act::Back(_) => self.is_busy.then(|| "Still working".to_string()),
             Act::All if self.is_busy => Some("Still working".to_string()),

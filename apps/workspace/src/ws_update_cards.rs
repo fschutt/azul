@@ -5,7 +5,7 @@
 use azlin_update_flow::{
     flow::End,
     journal::Stage,
-    part::{Have, Kind, Newer, Offer, Part, Weight, Where},
+    part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
 };
 use azlin_update_list::{Act as ListAct, Card, Host, Press, Progress, Verdict, Word};
 use azul::{callbacks::ButtonOnClickCallbackType, file::DiskSpace, prelude::*};
@@ -31,7 +31,7 @@ use crate::{
 };
 
 fn part(id: String, kind: Kind, name: String, place: Where, have: Have, offer: Offer) -> Part {
-    Part { id, kind, name, place, have, offer, kept: None }
+    Part { id, kind, name, place, have, offer, way: Way::Flow, kept: None }
 }
 
 fn newer(version: String, weight: Weight) -> Offer {
@@ -119,7 +119,7 @@ fn azci_card(machine: &Machine) -> Card {
 
 // ---- the mail server and the system ----
 
-fn server_cards(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Card> {
+fn server_cards(ws: &Ws, server: &Server) -> Vec<Card> {
     let place = || Where::Machine(server.name.clone());
     let look = ws.versions.iter().find(|look| look.server == server.id);
     let facts = look.and_then(|look| look.facts.as_ref().ok());
@@ -172,8 +172,8 @@ fn server_cards(ws: &Ws, app: &RefAny, server: &Server) -> Vec<Card> {
             card.facts.push(t("azworkspace-part-restart"));
         }
         if count > 0 {
-            card.buttons.push(ws_look::button(app, "azworkspace-copy", &format!("workspace-copy-system-{}", server.id), Act::CopyText(ws_versions::OS_COMMAND.to_string())));
-            card.facts.push(ws_versions::OS_COMMAND.to_string());
+            // where azci has root the machine can do it itself: that way (`Way::Machine`) is not built yet
+            card.part.way = Way::ByHand { command: ws_versions::OS_COMMAND.to_string() };
         }
         cards.push(card);
     }
@@ -238,7 +238,7 @@ pub(crate) fn elsewhere(ws: &Ws, app: &RefAny) -> Vec<Card> {
     let proxies = groups.iter().flat_map(|id| ws_fleet::proxies_of(&ws.workspace, id)).collect::<std::collections::BTreeSet<_>>();
     let mut cards: Vec<Card> = proxies.iter().map(|proxy| proxy_card(ws, proxy)).collect();
     cards.extend(ws.mesh_ui.machines.iter().map(azci_card));
-    cards.extend(ws.workspace.servers.iter().flat_map(|server| server_cards(ws, app, server)));
+    cards.extend(ws.workspace.servers.iter().flat_map(|server| server_cards(ws, server)));
     cards.extend(ws.fleet_ui.sites.iter().flatten().flatten().flat_map(|site| site_cards(ws, app, site)));
     cards
 }
@@ -294,7 +294,7 @@ impl Window<'_> {
             ("azproxy", false) => Act::Fleet(FleetAct::UpdateThese { group: group_of(ws, place)?, proxies: vec![place.to_string()] }),
             ("azci", false) => Act::Mesh(MeshAct::Update(ws.mesh_ui.machines.iter().find(|machine| machine.id == place).map(Named::of)?)),
             ("mail", false) => Act::Upgrade(UpAct::Open(place.to_string())),
-            // its packages need root: the card has the command
+            // the update that a machine makes itself has its press here, when it is built
             ("azci" | "mail", true) | ("system", true | false) => return None,
             (_, true) => Act::Fleet(FleetAct::ChooseSite { host: place.to_string(), choice: SiteChoice::Back }),
             (_, false) => Act::Fleet(FleetAct::UpdateSite { host: place.to_string(), parts: vec![id.to_string()] }),
@@ -309,6 +309,7 @@ impl Host for Window<'_> {
             Word::Check => t("azworkspace-check"),
             Word::All(count) => t_args("azworkspace-update-all", &[("count", Arg::from(count))]),
             Word::Update => t("azworkspace-update"),
+            Word::Copy => t("azworkspace-copy"),
             Word::Back(version) => t_args("azworkspace-revert-to", &[("version", Arg::from(version))]),
             Word::ThisComputer => t("azworkspace-settings-this-computer"),
             Word::Security => t("azworkspace-part-security"),
@@ -333,6 +334,14 @@ impl Host for Window<'_> {
             }
             ListAct::Update(id) => self.on_part(id, false),
             ListAct::Back(id) => self.on_part(id, true),
+            ListAct::Copy(id) => {
+                let server = self.m.ws.workspace.server(id.strip_prefix("system@")?)?;
+                let command = server_cards(&self.m.ws, server).into_iter().find(|card| card.part.id == *id).and_then(|card| match card.part.way {
+                    Way::ByHand { command } => Some(command),
+                    Way::Flow | Way::Machine { .. } => None,
+                })?;
+                Some(self.act(Act::CopyText(command), None))
+            }
             ListAct::Fold => Some(self.own(on_fold, None)),
         }
     }

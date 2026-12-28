@@ -24,7 +24,7 @@ use azlin_update_flow::{
     flow::{self, BackAlone, Bench, End, Hands, Report, Task, When},
     journal::{Place, Stage},
     lock,
-    part::{Have, Kind, Newer, Offer, Part, Weight, Where},
+    part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
 };
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 
@@ -87,7 +87,7 @@ pub fn look(transport: &dyn Transport, dir: &Path, host: &str) -> Result<(Knowle
         (Some(_), Some(_)) => (Offer::None, None),
         (_, None) | (None, _) => (Offer::NoAnswer("its version is not known".to_string()), None),
     };
-    let part = Part { id: format!("framework@{host}"), kind: Kind::Framework, name: knowledge.core.name.clone(), place: place.clone(), have: have(version), offer, kept: None };
+    let part = Part { id: format!("framework@{host}"), kind: Kind::Framework, name: knowledge.core.name.clone(), place: place.clone(), have: have(version), offer, way: Way::Flow, kept: None };
     out.push(Found { part, source });
     for kind in &knowledge.addons {
         for addon in updates::addons_in(dir, kind) {
@@ -97,7 +97,7 @@ pub fn look(transport: &dyn Transport, dir: &Path, host: &str) -> Result<(Knowle
                 (Some(version), Ok(new)) if updates::order(version, &new.version).is_ge() => (Offer::None, None),
                 (Some(_) | None, Ok(new)) => (newer(new.version), Some(Source::Makers { kind: kind.kind, slug: addon.slug.clone(), url: new.url })),
             };
-            let part = Part { id: format!("{}:{}@{host}", kind_of(kind.kind).word(), addon.slug), kind: kind_of(kind.kind), name: addon.name, place: place.clone(), have: have(addon.version), offer, kept: None };
+            let part = Part { id: format!("{}:{}@{host}", kind_of(kind.kind).word(), addon.slug), kind: kind_of(kind.kind), name: addon.name, place: place.clone(), have: have(addon.version), offer, way: Way::Flow, kept: None };
             out.push(Found { part, source });
         }
     }

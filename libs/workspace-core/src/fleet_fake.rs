@@ -6,7 +6,7 @@ use azlin_update_flow::{
     check::Comparison,
     flow::{End, Record, Report, Why},
     journal::Stage,
-    part::{Have, Kind, Newer, Offer, Part, Weight, Where},
+    part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
 };
 
 use crate::{
@@ -86,7 +86,7 @@ impl FakeFleet {
     pub fn with_site(self, host: &str) -> FakeFleet {
         let place = Where::Site(host.to_string());
         let newer = |version: &str, weight: Weight, news: &str| Offer::Newer(Newer { version: version.to_string(), weight, news: news.to_string(), bytes: Some(4_200_000), away_seconds: Some(2) });
-        let part = |id: String, kind: Kind, name: &str, have: &str, offer: Offer| Part { id, kind, name: name.to_string(), place: place.clone(), have: Have::Version(have.to_string()), offer, kept: None };
+        let part = |id: String, kind: Kind, name: &str, have: &str, offer: Offer| Part { id, kind, name: name.to_string(), place: place.clone(), have: Have::Version(have.to_string()), offer, way: Way::Flow, kept: None };
         let parts = vec![
             part(format!("framework@{host}"), Kind::Framework, "Shop system", "7.1.2", newer("7.2.0", Weight::Ordinary, "Faster start page")),
             part(format!("plugin:forms@{host}"), Kind::Plugin, "Good Forms", "5.9.2", newer("5.9.3", Weight::Security { holes: vec!["CVE-2026-1234".to_string()] }, "")),

@@ -105,6 +105,19 @@ pub enum Offer {
     Elsewhere(String),
 }
 
+/// Who puts a newer version in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Way {
+    /// The program that shows the list, or the one that it asks, in the order of [`crate::flow`].
+    Flow,
+    /// A person, with this command.
+    ByHand { command: String },
+    /// The machine itself, where azci has root: through the small set-up program, in the same order ([`crate::flow`]). Whether it starts again for
+    /// it: then no job may run, and the tests after run when it is back ([`crate::flow::resume`]).
+    Machine { restarts: bool },
+}
+
 /// One part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
@@ -116,6 +129,7 @@ pub struct Part {
     pub place: Where,
     pub have: Have,
     pub offer: Offer,
+    pub way: Way,
     /// The version that is kept, to which it can go back.
     pub kept: Option<String>,
 }
@@ -162,7 +176,7 @@ pub fn sort(parts: &mut [Part]) {
     parts.sort_by(|a, b| (a.shelf(), &a.place, a.kind, &a.name, &a.id).cmp(&(b.shelf(), &b.place, b.kind, &b.name, &b.id)));
 }
 
-/// The order of "Update all": holes first; in each the machines before what runs on them, and what a site runs with before what it is made with.
+/// The order of "Update all", without what a person does with a command: holes first; in each the machines before what runs on them, and what a site runs with before what it is made with.
 #[must_use]
 pub fn all_in_order(parts: &[Part]) -> Vec<&Part> {
     const fn turn(kind: Kind) -> u8 {
@@ -179,7 +193,14 @@ pub fn all_in_order(parts: &[Part]) -> Vec<&Part> {
             Kind::App => 8,
         }
     }
-    let mut out: Vec<&Part> = parts.iter().filter(|part| part.newer().is_some()).collect();
+    let mut out: Vec<&Part> = parts
+        .iter()
+        .filter(|part| part.newer().is_some())
+        .filter(|part| match part.way {
+            Way::Flow | Way::Machine { .. } => true,
+            Way::ByHand { .. } => false,
+        })
+        .collect();
     out.sort_by(|a, b| (a.shelf(), turn(a.kind), &a.place, &a.id).cmp(&(b.shelf(), turn(b.kind), &b.place, &b.id)));
     out
 }

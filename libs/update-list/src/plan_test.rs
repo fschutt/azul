@@ -1,9 +1,9 @@
-use azlin_update_flow::part::{Have, Kind, Newer, Offer, Weight};
+use azlin_update_flow::part::{Have, Kind, Newer, Offer, Way, Weight};
 
 use super::*;
 
 fn part(id: &str, place: Where, offer: Offer) -> Part {
-    Part { id: id.into(), kind: Kind::Azci, name: id.into(), place, have: Have::Version("1".into()), offer, kept: None }
+    Part { id: id.into(), kind: Kind::Azci, name: id.into(), place, have: Have::Version("1".into()), offer, way: Way::Flow, kept: None }
 }
 
 fn newer(weight: Weight) -> Offer {
