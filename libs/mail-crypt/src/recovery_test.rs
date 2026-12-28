@@ -8,7 +8,7 @@ fn the_code_opens_the_file_as_a_person_types_it() {
     let key = FakeEngine::key(1, "Ada <ada@example.org>");
     let limits = Limits::default();
     let made = make(&key, &FakeEngine, &mut SeqRng::counting(200, 256)).unwrap();
-    let code = made.code.expose().to_string();
+    let code = made.code.with(str::to_string);
     assert_eq!((code.len(), code.split('-').count()), (64, 13));
     assert!(!made.file.contains(&code) && !format!("{made:?}").contains(&code));
     assert!(made.file.contains("Address: ada@example.org\r\n") && made.file.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----\r\n"));
@@ -18,7 +18,7 @@ fn the_code_opens_the_file_as_a_person_types_it() {
     }
     // The next code is another one, and it does not open this file.
     let other = make(&key, &FakeEngine, &mut SeqRng::counting(3, 256)).unwrap();
-    for wrong in [other.code.expose(), "", "ABCD", &code[..63]] {
+    for wrong in [other.code.with(str::to_string).as_str(), "", "ABCD", &code[..63]] {
         assert_eq!(open(made.file.as_bytes(), wrong, &FakeEngine, &limits).err(), Some(Error::WrongPassphrase), "{wrong}");
     }
 }

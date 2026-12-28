@@ -1,8 +1,9 @@
-//! Bytes and texts that must not be seen: wiped when dropped, nothing in `Debug`, no `Display`, no
-//! `Clone`, no serde. What is inside is reached through `expose` only.
+//! Bytes that must not be seen: wiped when dropped, nothing in `Debug`, no `Display`, no `Clone`, no serde. What is inside is reached
+//! through `expose` only. A passphrase and a recovery code are the [`SecretText`] of the whole code base.
 
 use core::fmt;
 
+pub use azul_crypto::SecretText;
 use zeroize::Zeroizing;
 
 /// Secret bytes: a secret key, the text of a decrypted message.
@@ -49,35 +50,6 @@ impl From<Zeroizing<Vec<u8>>> for SecretBytes {
 impl fmt::Debug for SecretBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretBytes(..)")
-    }
-}
-
-/// A secret text: a passphrase, a recovery code.
-pub struct SecretText(Zeroizing<String>);
-
-impl SecretText {
-    /// Takes ownership of `text`.
-    #[must_use]
-    pub fn new(text: String) -> SecretText {
-        SecretText(Zeroizing::new(text))
-    }
-
-    /// The text. The caller keeps no copy longer than needed.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<Zeroizing<String>> for SecretText {
-    fn from(text: Zeroizing<String>) -> SecretText {
-        SecretText(text)
-    }
-}
-
-impl fmt::Debug for SecretText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretText(..)")
     }
 }
 

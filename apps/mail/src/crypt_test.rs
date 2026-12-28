@@ -328,22 +328,22 @@ fn a_recovery_file_brings_the_key_to_another_computer() {
     assert!(!ada.known().own[0].saved, "the file is made and not saved yet: the page still says that there is none");
     ada.does(&KeyWork::Saved(key)).unwrap();
     assert!(ada.known().own[0].saved);
-    assert!(ada.files_with(code.expose()).is_empty());
+    assert!(code.with(|text| ada.files_with(text)).is_empty());
     let elsewhere = Person::new("crypt-recovery-new", ADA);
     assert_eq!(
         bar_of(&elsewhere.opens(&sealed.copies[0].bytes, BEN)).lock,
         Lock::Closed(read::Closed::NoKey(vec![ada.own().encryption_ids[0], ben.own().encryption_ids[0]]))
     );
     let import = |passphrase: Option<&str>, mine: bool| {
-        elsewhere.does(&KeyWork::Import { file: file.clone().into_bytes(), passphrase: passphrase.map(|p| Arc::new(SecretText::new(p.into()))), mine })
+        elsewhere.does(&KeyWork::Import { file: file.clone().into_bytes(), passphrase: passphrase.map(|p| Arc::new(SecretText::new(p))), mine })
     };
     assert!(matches!(import(None, false), Err(Error::WrongPassphrase)));
     assert!(matches!(import(Some("wrong"), true), Err(Error::WrongPassphrase)));
     // A secret key from a file may be one that somebody else holds too: the person is asked.
-    assert!(matches!(import(Some(code.expose()), false), Ok(KeyDone::IsItMine(named)) if named[0].fingerprint == fingerprint));
+    assert!(matches!(import(Some(&code.with(str::to_string)), false), Ok(KeyDone::IsItMine(named)) if named[0].fingerprint == fingerprint));
     assert!(elsewhere.known().own.is_empty());
-    assert!(matches!(import(Some(code.expose()), true), Ok(KeyDone::Imported { own: 1, .. })));
-    assert!(matches!(import(Some(code.expose()), false), Ok(KeyDone::Imported { own: 1, .. })), "it is among the own ones");
+    assert!(matches!(import(Some(&code.with(str::to_string)), true), Ok(KeyDone::Imported { own: 1, .. })));
+    assert!(matches!(import(Some(&code.with(str::to_string)), false), Ok(KeyDone::Imported { own: 1, .. })), "it is among the own ones");
     assert!(view_of(&elsewhere.opens(&sealed.copies[0].bytes, BEN)).text.contains(SECRET));
     // Deleted, it opens nothing any more.
     elsewhere.does(&KeyWork::DeleteOwn(fingerprint)).unwrap();
