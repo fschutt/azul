@@ -311,6 +311,8 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
                         // the C library looks for a name service on this machine that way
                         Local::Closed => out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)])),
                     }
+                    // and for the addresses that the machine has
+                    out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
                 }
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
