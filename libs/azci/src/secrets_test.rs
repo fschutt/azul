@@ -280,6 +280,29 @@ fn a_value_that_a_step_blanks_is_blanked_from_that_line_on_and_in_both_outputs()
     assert_eq!(fs::read_to_string(&out).unwrap(), "::add-mask::abc\nabc\n");
 }
 
+/// A step prints the value of a secret in base64, wherever the groups of three begin, and in hex.
+#[test]
+fn a_secret_that_a_step_prints_in_base64_is_blanked_in_the_log_and_named() {
+    const VALUE: &str = "wJalrXUtnFEMIK7MDENGbPxRfiCY";
+    let root = crate::action_bed::scratch("coded");
+    let mut values = Values::new();
+    add_search(&mut values, "DEPLOY_KEY", VALUE);
+    let base64 = |text: &str| crate::cache_goprog::base64_encode(text.as_bytes());
+    let text = [base64(VALUE), base64(&format!("a{VALUE}b")), base64(&format!("ab{VALUE}")), azul_crypto::vectors::encode_hex(VALUE.as_bytes())].map(|line| format!("it is {line}\n")).concat();
+    let blanks = Blanks::searching(vec![VALUE.to_string()], None, searched(&values), root.join(FOUND_FILE));
+    let log = root.join("log");
+    assert!(matches!(Copied::of(relay(std::io::Cursor::new(text.clone()), fs::File::create(&log).unwrap(), blanks, None, None)), Copied::Whole));
+    let kept = fs::read_to_string(&log).unwrap();
+    assert_eq!(kept.lines().count(), 4);
+    // only the letters that the neighbours of the value change can be left
+    assert!(kept.lines().all(|line| line.contains("***") && line.len() < "it is ***".len() + 9), "{kept}");
+    assert_eq!(take_found(&root), BTreeSet::from(["DEPLOY_KEY".to_string()]));
+    // without the search the coded value stands there as it is
+    let plain = Blanks::new(vec![VALUE.to_string()], None);
+    assert!(matches!(Copied::of(relay(std::io::Cursor::new(text.clone()), fs::File::create(&log).unwrap(), plain, None, None)), Copied::Whole));
+    assert_eq!(fs::read_to_string(&log).unwrap(), text);
+}
+
 #[test]
 fn a_value_that_is_only_blanked_does_not_go_into_the_guest() {
     let mut values = Values::from([("KEY".to_string(), Zeroizing::new("given".to_string()))]);
