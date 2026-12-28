@@ -628,6 +628,25 @@ fn a_client_of_http_2_that_goes_silent_in_the_middle_of_its_headers_is_dropped()
     bed.finish();
 }
 
+/// No room for an answer at first, and then one byte of it now and then: each byte is progress, and the page would be held for weeks.
+#[test]
+fn a_client_of_http_2_that_makes_room_byte_by_byte_is_dropped() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits { write_seconds: 1, read_seconds: 600, keep_alive_seconds: 600, ..Limits::default() }, Some(&made));
+    let mut client = Sealer::speaking(&bed, &made, b"h2");
+    let first = [crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]), frame(1, 4 | 1, 1, &asking("GET", "/large", &[]))].concat();
+    let sealed = client.seal(&first);
+    client.sock.write_all(&sealed).unwrap();
+    let began = Instant::now();
+    while bed.watch.open() > 0 && began.elapsed() < Duration::from_secs(15) {
+        let more = client.seal(&frame(8, 0, 1, &1u32.to_be_bytes()));
+        let _ = client.sock.write_all(&more);
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    bed.finish();
+}
+
 /// The headers of a request of HTTP/2.
 fn asking(method: &str, path: &str, more: &[(&str, &str)]) -> Vec<u8> {
     let mut block = Vec::new();

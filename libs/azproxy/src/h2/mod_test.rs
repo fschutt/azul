@@ -429,6 +429,33 @@ fn a_list_of_headers_that_is_too_long_is_a_431_and_the_next_request_is_read() {
     assert_eq!(client.ask(3, &get("/"), true).len(), 1);
 }
 
+/// Each of them costs a client a few bytes and the server the reading of a list that it throws away.
+#[test]
+fn a_client_that_sends_nothing_but_lists_over_the_cap_is_told_to_calm_down() {
+    let long = [get("/"), block(&[("x-long", &"a".repeat(9_000))])].concat();
+    let lists = |count: u32| -> Vec<u8> { (0..count).flat_map(|n| raw(kind::HEADERS, END_HEADERS | END_STREAM, n * 2 + 1, &long)).collect() };
+    assert_eq!(Client::ends(&lists(1_000)), Why::CalmDown as u32);
+    assert_eq!(Client::ends(&lists(30)), 0, "a browser with too many cookies asks for a page and its parts");
+    // The same behind bodies.
+    let trailers: Vec<u8> = (0..100u32)
+        .flat_map(|n| [raw(kind::HEADERS, END_HEADERS, n * 2 + 1, &block(&[(":method", "POST"), (":scheme", "https"), (":path", "/"), (":authority", "blog.example")])), raw(kind::HEADERS, END_HEADERS | END_STREAM, n * 2 + 1, &long)].concat())
+        .collect();
+    assert_eq!(Client::ends(&trailers), Why::CalmDown as u32);
+}
+
+/// The Cookie header may come in crumbs, which are joined: they count as the lines that they are, before they are joined.
+#[test]
+fn crumbs_of_a_cookie_over_the_cap_are_a_431() {
+    let mut client = Client::new();
+    let crumbs: Vec<u8> = [get("/")].into_iter().chain((0..400).map(|n| block(&[("cookie", &format!("a{n}=1"))]))).flatten().collect();
+    assert!(crumbs.len() < 8_192, "small on the wire");
+    assert!(client.ask(1, &crumbs, true).is_empty());
+    let frames = client.frames();
+    assert_eq!(client.read(&frames[0].payload)[0].1, "431");
+    let few: Vec<u8> = [get("/")].into_iter().chain((0..40).map(|n| block(&[("cookie", &format!("a{n}=1"))]))).flatten().collect();
+    assert_eq!(client.ask(3, &few, true).len(), 1);
+}
+
 #[test]
 fn a_connection_that_closes_ends_what_is_on_and_takes_nothing_new() {
     let mut client = Client::new();
