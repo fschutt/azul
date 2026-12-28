@@ -192,7 +192,9 @@ fn what_came_fast_does_not_pay_for_a_trickle_behind_it() {
     pace.came(Duration::from_secs(4), 8 * 1024);
     assert!((Duration::from_millis(6990)..=Duration::from_secs(7)).contains(&pace.left()), "{:?}", pace.left());
     pace.came(Duration::from_secs(9), 1);
-    assert!(pace.left() < Duration::from_millis(1), "{:?}", pace.left());
+    assert_eq!(pace.left(), Duration::ZERO);
+    pace.came(Duration::ZERO, 1024 * 1024);
+    assert_eq!(pace.left(), Duration::ZERO, "it is over");
 
     let mut both = io::BufReader::new(Cursor::new(vec![0u8; 1024 * 1024]).chain(Drops(10_000, Duration::from_millis(5))));
     let error = copy_fixed(&mut Paced::new(&mut both, Duration::from_millis(100)), 1024 * 1024 + 10_000, &mut Vec::new()).unwrap_err();

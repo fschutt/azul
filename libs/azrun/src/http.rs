@@ -280,10 +280,10 @@ impl Pace {
         self.left
     }
 
-    /// `bytes` came after a wait of `waited`.
+    /// `bytes` came after a wait of `waited`. A wait that used up what was left ends the body: nothing that comes then earns time again.
     pub fn came(&mut self, waited: Duration, bytes: usize) {
         let earned = Duration::from_nanos((bytes as u64).saturating_mul(1_000_000_000 / LEAST_BYTES_PER_SECOND));
-        self.left = self.left.saturating_sub(waited).saturating_add(earned).min(self.most);
+        self.left = if waited < self.left { (self.left - waited).saturating_add(earned).min(self.most) } else { Duration::ZERO };
     }
 }
 
