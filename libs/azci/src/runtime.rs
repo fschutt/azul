@@ -204,8 +204,8 @@ fn once(store: &Store, wait: Duration, is_there: &dyn Fn() -> bool, fetch: &dyn 
     if is_there() { Ok(()) } else { fetch() }
 }
 
-fn runs(wasmer: &Path) -> bool {
-    WasmerChild::new(wasmer).version().is_some()
+fn runs(wasmer: &Path) -> Result<(), String> {
+    WasmerChild::new(wasmer).version().map(|_| ())
 }
 
 /// `$AZCI_WASMER`, else AzCI's own Wasmer, which is fetched first if it is not there or is not the pinned build of the store.
@@ -214,19 +214,13 @@ fn runs(wasmer: &Path) -> bool {
 pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
     if let Some(named) = std::env::var_os("AZCI_WASMER").filter(|v| !v.is_empty()) {
         let named = PathBuf::from(named);
-        return if runs(&named) {
-            Ok(named)
-        } else {
-            Err(format!("AZCI_WASMER: {} does not run", named.display()))
-        };
+        return runs(&named).map(|()| named.clone()).map_err(|why| format!("AZCI_WASMER: {} does not run ({why})", named.display()));
     }
     let own = binary(store);
     if !is_pinned_build(store) {
         once(store, FETCH_WAIT, &|| is_pinned_build(store), &|| fetch(store))?;
     }
-    if !runs(&own) {
-        return Err(format!("{} does not run on this machine{}", own.display(), what_to_check()));
-    }
+    runs(&own).map_err(|why| format!("{} does not run on this machine: {why}{}", own.display(), what_to_check()))?;
     Ok(own)
 }
 
@@ -370,9 +364,9 @@ fn install(store: &Store, file: &Path, digest: &str, patches: &[String]) -> Resu
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).map_err(failed)?;
     }
-    if !runs(&part) {
+    if let Err(why) = runs(&part) {
         let _ = fs::remove_file(&part);
-        return Err(format!("the Wasmer of the tool store does not run on this machine{}", what_to_check()));
+        return Err(format!("the Wasmer of the tool store does not run on this machine: {why}{}", what_to_check()));
     }
     fs::create_dir_all(folder(store).join("bin")).map_err(failed)?;
     let (set, lines): (Vec<&String>, Vec<&String>) = patches.iter().partition(|line| line.starts_with(PATCH_SET_LINE));
@@ -439,16 +433,16 @@ pub fn build_id(store: &Store) -> String {
     let said = WasmerChild::new(&program).version();
     let short = |digest: &str| crate::textfmt::head(digest, 23).to_string();
     match (said, pinned) {
-        (Some(said), Some(digest)) => format!("{said} (pinned {})", short(&digest)),
-        (Some(said), None) => format!("{said} (named in AZCI_WASMER)"),
-        (None, Some(digest)) => format!("wasmer {WASMER_VERSION} not installed here (pinned {})", short(&digest)),
-        (None, None) => "no Wasmer".to_string(),
+        (Ok(said), Some(digest)) => format!("{said} (pinned {})", short(&digest)),
+        (Ok(said), None) => format!("{said} (named in AZCI_WASMER)"),
+        (Err(_), Some(digest)) => format!("wasmer {WASMER_VERSION} not installed here (pinned {})", short(&digest)),
+        (Err(_), None) => "no Wasmer".to_string(),
     }
 }
 
 /// `__has-wasmer`, on a node.
 pub fn has(store: &Store) -> bool {
-    is_pinned_build(store) && runs(&binary(store))
+    is_pinned_build(store) && runs(&binary(store)).is_ok()
 }
 
 /// `__take-wasmer <digest> [patch line]...`, on a node: the program comes over `from`.

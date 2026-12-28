@@ -132,6 +132,8 @@ pub struct Installed {
     pub control: Control,
     /// HTTPS is on and there is no certificate yet.
     pub wants_certificate: bool,
+    /// It is on the Internet and answers on its own loopback address only.
+    pub only_there: bool,
     /// What the proxy follows, when it is connected.
     pub follows: Option<String>,
     /// A sentence when HTTPS is on and the firewall of the server does not list the ports 443 or 80.
@@ -141,6 +143,12 @@ pub struct Installed {
 }
 
 impl Installed {
+    /// The flags that a deploy to this server needs so that its site gets a certificate, with a space before them.
+    #[must_use]
+    pub fn certificate_words(&self) -> &'static str {
+        if self.wants_certificate { " --acme --accept-terms" } else { "" }
+    }
+
     /// The lines `install` prints, the last one the next command.
     #[must_use]
     pub fn to_text(&self) -> String {
@@ -161,6 +169,12 @@ impl Installed {
         }
         if self.wants_certificate {
             text.push_str("HTTPS is on, and there is no certificate yet\n");
+        }
+        if self.only_there {
+            text.push_str(&format!("no visitor reaches it: it answers on the server itself only. For visitors: azproxy install {} --public\n", self.login));
+        }
+        if self.wants_certificate {
+            // Said above.
         } else if let Some(object) = &self.follows {
             text.push_str(&format!("it follows {object}\n"));
         }
@@ -187,6 +201,7 @@ impl Installed {
             "http": self.http,
             "control": self.control.word(),
             "wants_certificate": self.wants_certificate,
+            "only_there": self.only_there,
             "follows": self.follows,
             "firewall": self.firewall,
             "next": self.next,
@@ -243,6 +258,18 @@ pub fn locate_on_lan(ssh: &str, settings: &DiscoverSettings) -> Result<Located, 
     })?;
     let ssh_port = if ssh.contains(':') { port } else { one.announcement.ssh_port };
     Ok(Located { target: format!("{user}@{}:{ssh_port}", one.address), address: one.address, announced: Some(one.announcement.name.clone()) })
+}
+
+/// Whether an address is one that a carrier or a private network of machines (Tailscale) shares out: 100.64.0.0/10. Nobody else reaches it.
+fn is_shared_address(address: IpAddr) -> bool {
+    matches!(address.to_canonical(), IpAddr::V4(v4) if v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
+}
+
+/// Whether the host of a login is on the Internet: every address of it is a public one.
+fn is_public_host(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let addresses = bare.parse::<IpAddr>().map_or_else(|_| crate::mesh::system_resolve(bare), |address| vec![address]);
+    !addresses.is_empty() && addresses.iter().all(|address| !is_lan_address(*address) && !is_shared_address(*address) && !address.is_loopback() && !address.is_unspecified())
 }
 
 /// The lines of the settings file for HTTPS, from what `install` was given; empty when it was given nothing about
@@ -331,6 +358,10 @@ pub struct Facts {
     /// The lowest port a user without privileges may listen on (`net.ipv4.ip_unprivileged_port_start`, 1024 when the server
     /// does not say).
     pub port_start: u16,
+    /// No settings of azproxy are there yet.
+    pub is_fresh: bool,
+    /// The server said that no program listens on port 80 and port 443.
+    pub web_ports_free: bool,
 }
 
 /// The first script: what the server is, and a private folder for the program. For a service of the user it also asks
@@ -351,7 +382,11 @@ pub fn probe_script(stage: &str, instance: &Instance) -> String {
          if [ \"$(id -u)\" = 0 ]; then echo 'PRIVILEGE=root'; elif sudo -n true 2>/dev/null; then echo 'PRIVILEGE=sudo'; else echo 'PRIVILEGE=none'; fi\n\
          if [ -d /run/systemd/system ]; then echo 'SYSTEMD=1'; else echo 'SYSTEMD=0'; fi\n\
          {user_lines}echo \"INSTALLED=$({binary} version 2>/dev/null | head -n 1)\"\n\
+         if [ -e \"{config}\" ] || [ -e \"{root}\" ]; then echo 'SETTINGS=1'; else echo 'SETTINGS=0'; fi\n\
+         if command -v ss >/dev/null 2>&1; then for P in 80 443; do if [ -z \"$(ss -Hltn \"sport = :$P\" 2>/dev/null)\" ]; then echo \"FREE_$P=1\"; fi; done; fi\n\
          if mkdir -m 0700 {stage} 2>/dev/null; then echo 'STAGE=ok'; else echo 'STAGE=no'; fi\n",
+        config = instance.config_path(),
+        root = instance.root(),
         binary = instance.binary(),
         stage = sh_quote(stage)
     )
@@ -384,7 +419,8 @@ pub fn parse_probe(output: &Output, mode: Mode) -> Result<Facts, Failure> {
         return Err(unfit("no-stage", "a private folder cannot be made in /tmp"));
     }
     let port_start = value("PORT_START").parse::<u16>().unwrap_or(1024);
-    Ok(Facts { arch, triple, installed: value("INSTALLED"), port_start })
+    let web_ports_free = value("FREE_80") == "1" && value("FREE_443") == "1";
+    Ok(Facts { arch, triple, installed: value("INSTALLED"), port_start, is_fresh: value("SETTINGS") == "0", web_ports_free })
 }
 
 /// The ports the proxy listens on after this install: `port`, and with `--https-bind` the port of HTTPS (443 when not given) and of
@@ -799,7 +835,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is {what} of {login}; give this one another name with --name")));
         }
         if args.mode.is_some_and(|mode| mode != known.mode) {
-            return Err(Failure::new(exit::REFUSED, "mode-taken", format!("the proxy {name:?} on {login} is a service of the {}: give --mode {} or leave --mode out. To move it, remove it first (azproxy remove {name} --uninstall) and install it again", if known.mode == Mode::User { "user" } else { "system" }, known.mode.word())));
+            return Err(Failure::new(exit::REFUSED, "mode-taken", format!("the proxy {name:?} on {login} is a service of the {}: give --mode {} or leave --mode out. To move it, remove it first (azproxy remove {name}) and install it again", if known.mode == Mode::User { "user" } else { "system" }, known.mode.word())));
         }
     }
     // The mode is what was given, else what the record says: a proxy that is brought to a new version stays where it is.
@@ -827,7 +863,13 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let fingerprint = trust_host(ssh, home, host, ssh_port, args.host_key.as_deref(), ask)?;
     on(&Event::step(1, format!("connected to {login}:{ssh_port}, host key {fingerprint}")));
     let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
-    let facts = parse_probe(&remote.run_ok(&probe_script(&stage, &instance), SCRIPT_SECONDS, "asking the server what it is")?, mode)?;
+    let probed = remote.run_ok(&probe_script(&stage, &instance), SCRIPT_SECONDS, "asking the server what it is")?;
+    // The folder is taken away again when anything stops the install before the script that does it itself.
+    let mut staged = crate::remote::Stage::new(&remote, &stage);
+    let facts = parse_probe(&probed, mode)?;
+    // A new server that the Internet reaches is there for visitors. One that has settings keeps them, and a port that another program has is not taken.
+    let by_itself = facts.is_fresh && facts.web_ports_free && mode == Mode::System && args.bind.is_none() && args.port.is_none() && https.is_none() && home.record(&name).is_err() && is_public_host(host);
+    let https = if by_itself { https_lines(&InstallArgs { https_bind: Some("0.0.0.0".to_string()), ..args.clone() })? } else { https };
     if mode == Mode::User {
         let low = low_ports(&listening_ports(port, args), facts.port_start);
         if !low.is_empty() {
@@ -854,6 +896,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
+    staged.is_taken();
     let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
     let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let link = pick_key(&installed, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the id of its key for the other servers"))?;
@@ -885,16 +928,15 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
     let https_on = pick(&checked, "HTTPS").is_some_and(|word| word == "on");
     let firewall = if https_on { firewall_sentence(pick(&checked, "FIREWALL").as_deref(), pick(&checked, "FIREWALL_CLOSED").as_deref()) } else { None };
-    let next = if wants_certificate {
-        format!("azproxy cert --proxy {name} --site HOST --cert FILE --key FILE")
-    } else if follows.is_some() {
+    let next = if follows.is_some() {
         format!("azproxy status --proxy {name}")
     } else {
-        format!("azproxy follow LINK --proxy {name} --site HOST")
+        format!("azproxy deploy FOLDER --site HOST --proxy {name}{}", if wants_certificate { " --acme --accept-terms" } else { "" })
     };
+    let only_there = !https_on && configured.bind.parse::<IpAddr>().is_ok_and(|address| address.is_loopback()) && is_public_host(host);
     // A service of the user whose manager does not linger stops when the user signs out.
     let lingers = (mode == Mode::User).then(|| pick(&installed, "LINGER").is_some_and(|word| word == "yes"));
-    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), mode, lingers, version, changed, port: listening_on, http, control, wants_certificate, follows, firewall, next };
+    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), mode, lingers, version, changed, port: listening_on, http, control, wants_certificate, only_there, follows, firewall, next };
     let _ = out.write_all(report.to_text().as_bytes());
     Ok(report)
 }

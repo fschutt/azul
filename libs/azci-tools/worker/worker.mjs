@@ -610,11 +610,12 @@ async function madeFrom(env, ctx, name, make) {
   }
 }
 
-// The encoding of every digest of the list (a tool or an artifact; the tools come first), or null when the list cannot be read.
+// The encoding of every digest of the list (a tool or an artifact), or null when the list cannot be read. One file can be there
+// twice, plain as a file of a release and packed as a tool: whoever reads parts of it goes by the row of the tool, so the packed form is the answer.
 async function encodings(env, ctx) {
   const made = await madeFrom(env, ctx, "encodings", (list) => {
     const table = {};
-    for (const row of [...list.tools, ...list.tables.artifacts.rows]) table[row.digest] ??= row.encoding;
+    for (const row of [...list.tools, ...list.tables.artifacts.rows]) if (!(row.digest in table) || table[row.digest] === "identity") table[row.digest] = row.encoding;
     return JSON.stringify(table);
   });
   return made ? JSON.parse(made.text) : null;
@@ -675,9 +676,10 @@ async function part(request, env, ctx, digest) {
   const rows = await query(
     env,
     `WITH r AS (
-       SELECT encoding, COALESCE(stored_size, size) AS size FROM tools WHERE digest = ?1 AND (?4 IS NULL OR encoding = ?4)
-       UNION ALL SELECT encoding, stored_size FROM artifacts WHERE digest = ?1 AND (?4 IS NULL OR encoding = ?4)
-       LIMIT 1),
+       SELECT encoding, size FROM (
+         SELECT encoding, COALESCE(stored_size, size) AS size FROM tools WHERE digest = ?1 AND (?4 IS NULL OR encoding = ?4)
+         UNION ALL SELECT encoding, stored_size FROM artifacts WHERE digest = ?1 AND (?4 IS NULL OR encoding = ?4))
+       ORDER BY encoding = 'identity' LIMIT 1),
      k AS (SELECT size, encoding, CASE encoding WHEN 'identity' THEN ?1 ELSE encoding || ':' || ?1 END AS key FROM r)
      SELECT k.size AS size, k.encoding AS encoding, length(f.data) AS chunk, c.seq AS seq, c.data AS data
      FROM k JOIN chunks AS f ON f.digest = k.key AND f.seq = 0

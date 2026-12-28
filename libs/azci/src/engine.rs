@@ -6,13 +6,11 @@
 //!
 //! The name of the trait is not `Engine`: that is the choice of backend of a job (`job::Engine`, Cranelift, Singlepass, LLVM, V8).
 
-use std::{
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::path::{Path, PathBuf};
 
 use crate::{
     engine_embedded::WasmerEmbedded,
+    engine_lock::{Lock, Reach, Setting, Start},
     job::{Engine as Backend, Store},
     runtime,
     tool_use::Used,
@@ -20,13 +18,13 @@ use crate::{
 
 /// What AzCI needs of the engine.
 pub trait Runtime {
-    /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). `None` when it does not run.
-    fn version(&self) -> Option<String>;
+    /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). An error says why it does not run.
+    fn version(&self) -> Result<String, String>;
     /// Whether the engine knows a feature of its command line, by the name of the feature (`napi`, `volume-ro`). An error says why not.
     fn has(&self, feature: &str) -> Result<bool, String>;
-    /// The process that runs the guest with these arguments (`run ...`, `package build ...`). The caller sets its streams and
-    /// its environment and starts it.
-    fn command(&self, args: &[String]) -> Command;
+    /// The process that runs the guest with these arguments (`run ...`, `package build ...`), behind the lock that `reach` asks for: there is no
+    /// way to an engine without one. The caller sets its streams, adds the variables that this run needs, and starts it.
+    fn command(&self, args: &[String], reach: &Reach) -> Result<Start, String>;
     /// The file of the engine, where its patch set and its cache of compiled modules are looked up beside it.
     fn program(&self) -> &Path;
     /// The patch set the compiled modules of the tool store are keyed by, when this engine is the one they were made for.
@@ -60,28 +58,16 @@ impl WasmerChild {
 }
 
 impl Runtime for WasmerChild {
-    fn version(&self) -> Option<String> {
-        let out = self
-            .command(&[])
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    fn version(&self) -> Result<String, String> {
+        version_of(self)
     }
 
     fn has(&self, feature: &str) -> Result<bool, String> {
-        knows(self.command(&[]), feature)
+        knows(self, feature)
     }
 
-    fn command(&self, args: &[String]) -> Command {
-        let mut command = Command::new(&self.program);
-        command.args(args);
-        command.envs(crate::nodehome::wasmer_env_ready_in(&|name| std::env::var(name).ok()));
-        crate::private::like_the_user(&mut command);
-        command
+    fn command(&self, args: &[String], reach: &Reach) -> Result<Start, String> {
+        Start::new(&self.program, args, None, reach)
     }
 
     fn program(&self) -> &Path {
@@ -93,8 +79,26 @@ impl Runtime for WasmerChild {
     }
 }
 
-/// Whether the engine that `start` starts has a feature: the flag of the feature is in its help.
-pub(crate) fn knows(mut start: Command, feature: &str) -> Result<bool, String> {
+/// A question to the engine itself: no guest runs, and it gets nothing of the machine. Where no lock can be had the question is asked without one.
+fn ask(engine: &dyn Runtime, args: &[&str]) -> Result<std::process::Output, String> {
+    // the engines of the tests are shell scripts, which start other programs
+    let lock = if cfg!(test) { Lock::Off } else { Lock::with(Setting::On).unwrap_or(Lock::Off) };
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    engine.command(&args, &Reach::nothing(lock))?.output().map_err(|e| format!("{}: {e}", engine.program().display()))
+}
+
+/// What the engine answers to `--version`.
+pub(crate) fn version_of(engine: &dyn Runtime) -> Result<String, String> {
+    let out = ask(engine, &["--version"])?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr).lines().map(str::trim).filter(|line| !line.is_empty()).take(3).collect::<Vec<_>>().join(" ");
+        return Err(format!("{}: {}", out.status, crate::textfmt::head(&said, 400)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Whether the engine has a feature: the flag of the feature is in its help.
+pub(crate) fn knows(engine: &dyn Runtime, feature: &str) -> Result<bool, String> {
     let flag = match feature {
         "napi" => "--experimental-napi",
         // ours, so a Wasmer that AZCI_WASMER names may lack them: mounts that a guest only reads; every connection of the guest led to one address
@@ -104,7 +108,7 @@ pub(crate) fn knows(mut start: Command, feature: &str) -> Result<bool, String> {
         "net-loopback" => "--net-loopback",
         other => return Err(format!("unknown engine feature {other:?}")),
     };
-    let out = start.args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", start.get_program().to_string_lossy()))?;
+    let out = ask(engine, &["run", "--help"])?;
     Ok(String::from_utf8_lossy(&out.stdout).contains(flag))
 }
 

@@ -1,0 +1,181 @@
+//! When a process started, and its end, by the means of each system.
+
+use std::io;
+
+#[cfg(target_os = "linux")]
+use std::{fs, path::Path};
+
+use crate::process::{Ended, Process, Runs, What};
+
+/// When the process with this number started: the clock ticks since the boot, and the id of the boot.
+#[cfg(target_os = "linux")]
+pub fn moment(number: u32) -> io::Result<String> {
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH);
+    let stat = match fs::read(format!("/proc/{number}/stat")) {
+        Ok(stat) => String::from_utf8_lossy(&stat).into_owned(),
+        // without /proc no number is there, and that says nothing of the process
+        Err(e) if gone(&e) && Path::new("/proc/self/stat").exists() => return Err(io::ErrorKind::NotFound.into()),
+        Err(e) if gone(&e) => return Err(io::ErrorKind::Unsupported.into()),
+        Err(e) => return Err(e),
+    };
+    // a missing id of the boot is no missing process
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| if gone(&e) { io::ErrorKind::Unsupported.into() } else { e })?;
+    // the name in brackets may hold spaces and brackets: the numbers follow the last one, the start time is the 20th of them
+    let ticks = stat.rsplit_once(')').and_then(|(_, numbers)| numbers.split_whitespace().nth(19)).ok_or(io::ErrorKind::InvalidData)?;
+    Ok(format!("{ticks}-{}", boot.trim()))
+}
+
+/// When the process with this number started: seconds and microseconds of the clock, and the id of the boot.
+#[cfg(target_os = "macos")]
+pub fn moment(number: u32) -> io::Result<String> {
+    let pid = libc::c_int::try_from(number).map_err(|_| io::ErrorKind::NotFound)?;
+    // SAFETY: the struct holds numbers and byte arrays only, all zero is a value of it.
+    let mut about: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the call writes at most `size` bytes into `about`, which lives until it returns.
+    let written = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut about).cast(), size) };
+    if written != size {
+        let error = io::Error::last_os_error();
+        return Err(if error.raw_os_error() == Some(libc::ESRCH) { io::ErrorKind::NotFound.into() } else { error });
+    }
+    let mut boot = [0u8; 64];
+    let mut length = boot.len();
+    // SAFETY: the name ends with a zero, the call writes at most `length` bytes into `boot`.
+    if unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), boot.as_mut_ptr().cast(), &mut length, std::ptr::null_mut(), 0) } != 0 {
+        // whatever it says, it is not about the process
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let boot = String::from_utf8_lossy(&boot[..length.min(boot.len())]).trim_end_matches('\0').to_string();
+    Ok(format!("{}.{:06}-{boot}", about.pbi_start_tvsec, about.pbi_start_tvusec))
+}
+
+/// When the process with this number started: the clock of the system in steps of 100 ns. That time goes on over a restart, so it names the boot as
+/// well.
+#[cfg(windows)]
+pub fn moment(number: u32) -> io::Result<String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE},
+    };
+    if number == 0 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    // SAFETY: the call takes numbers only.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, number) };
+    if handle.is_null() {
+        let error = io::Error::last_os_error();
+        return Err(if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) { io::ErrorKind::NotFound.into() } else { error });
+    }
+    // SAFETY: the handle was just opened, and nobody else closes it.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
+    // a process that has ended keeps its number while somebody holds a handle of it
+    // SAFETY: the handle is open.
+    match unsafe { WaitForSingleObject(handle.as_raw_handle().cast(), 0) } {
+        WAIT_TIMEOUT => {}
+        WAIT_OBJECT_0 => return Err(io::ErrorKind::NotFound.into()),
+        _ => return Err(io::Error::last_os_error()),
+    }
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut start, mut end, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the handle is open, and the four times live until the call returns.
+    if unsafe { GetProcessTimes(handle.as_raw_handle().cast(), &raw mut start, &raw mut end, &raw mut kernel, &raw mut user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(format!("{}", (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime)))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn moment(_number: u32) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// The error of the system for an answer that is not 0.
+#[cfg(unix)]
+fn told(answer: libc::c_long) -> Ended {
+    if answer == 0 {
+        return Ended::Told;
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) { Ended::Gone } else { Ended::Failed(error.kind()) }
+}
+
+#[cfg(unix)]
+fn signalled(number: i32) -> Ended {
+    // SAFETY: a signal to a process with a number above 1, or to a group with one.
+    told(libc::c_long::from(unsafe { libc::kill(number, libc::SIGKILL) }))
+}
+
+/// The group of a process that led one keeps its number while anybody is in it, and nobody else gets that number so long. When the number belongs to a
+/// process again, or the machine was started again, the group is gone.
+#[cfg(unix)]
+fn end_what_it_left(process: &Process, number: i32) -> Ended {
+    match Process::of(process.number()) {
+        Ok(_) => return Ended::Gone,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Ended::Failed(error.kind()),
+    }
+    match Process::of(std::process::id()) {
+        Ok(us) if us.same_start(process) => signalled(-number),
+        Ok(_) => Ended::Gone,
+        Err(error) => Ended::Failed(error.kind()),
+    }
+}
+
+#[cfg(unix)]
+fn end_its_group(number: i32) -> Ended {
+    // SAFETY: both calls only read.
+    match unsafe { (libc::getpgid(number), libc::getpgrp()) } {
+        (group, own) if group == number && own != number => signalled(-number),
+        _ => Ended::NoGroup,
+    }
+}
+
+/// The handle is taken first and the process looked at after it: a handle never leads to a later process with the same number.
+#[cfg(target_os = "linux")]
+fn end_it(process: &Process, number: i32) -> Ended {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: the call takes two numbers.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, number, 0u32) };
+    let Some(raw) = i32::try_from(raw).ok().filter(|raw| *raw >= 0) else {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::ESRCH) { Ended::Gone } else { Ended::Failed(error.kind()) };
+    };
+    // SAFETY: the handle is new, and nobody else has it.
+    let handle = unsafe { OwnedFd::from_raw_fd(raw) };
+    match process.runs() {
+        // SAFETY: the handle is open until the call returns; no information goes with the signal.
+        Runs::Yes => told(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::siginfo_t>(), 0u32) }),
+        Runs::No => Ended::Gone,
+        Runs::NotKnown(error) => Ended::Failed(error),
+    }
+}
+
+/// macOS has no handle for a process. Between the look and the signal the number could pass to another one: only when the process ends in that moment,
+/// its parent waits for it, and the numbers have gone round once.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn end_it(_process: &Process, number: i32) -> Ended {
+    signalled(number)
+}
+
+#[cfg(unix)]
+pub fn ended(process: &Process, what: What) -> Ended {
+    let Ok(number) = i32::try_from(process.number()) else { return Ended::Gone };
+    match (process.runs(), what) {
+        (Runs::NotKnown(error), _) => Ended::Failed(error),
+        (Runs::Yes, What::TheProcess) => end_it(process, number),
+        (Runs::Yes, What::ItsGroup) => end_its_group(number),
+        (Runs::No, What::TheProcess) => Ended::Gone,
+        (Runs::No, What::ItsGroup) => end_what_it_left(process, number),
+    }
+}
+
+/// Windows is not built yet: the end of a process with all that it started is the work of a job object, which the start has to make.
+#[cfg(not(unix))]
+pub fn ended(process: &Process, _what: What) -> Ended {
+    match process.runs() {
+        Runs::No => Ended::Gone,
+        Runs::NotKnown(error) => Ended::Failed(error),
+        Runs::Yes => Ended::Failed(io::ErrorKind::Unsupported),
+    }
+}

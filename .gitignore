@@ -216,9 +216,9 @@ examples/smalltalk/smoketest.st
 # third_party/remill is a tracked git submodule (pinned to v6.0.0 —
 # v6.0.1 bumped XED 2022 → 2025, breaking the pre-built cxx-common);
 # everything else under third_party/ is build output and stays local.
-third_party/cxx-common/
+third_party/cxx-common
 third_party/cxx-common-arm64.tar.xz
-third_party/remill-install/
+third_party/remill-install
 experiments/transpile-blueprint/out/
 experiments/transpile-blueprint/target/
 experiments/transpile-blueprint/Cargo.lock

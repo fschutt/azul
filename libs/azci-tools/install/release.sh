@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# release.sh: a release of a program of the install hosts, in two steps, so that the release key is asked for once and last.
+# release.sh: a release of a program of the install hosts, in three steps, so that the release key is asked for once and last.
 #
 #   release.sh prepare OUT_DIR PROGRAM VERSION SERIAL COMMIT NEXT PLATFORM[@LEVEL]=FILE...
 #       Makes OUT_DIR (it must not exist): PROGRAM/manifest (format 2, with its issued line), the program files, the text of the record of each
 #       program for Linux and macOS (FILE.release, what `azci node add` checks), and rows.json. Signs nothing, needs no key and no network.
 #       An azci for a Mac gets the flag `restrict` in its ad hoc signature (mac_restrict.py), and it is read back from the file of the release: with it
 #       no other program of the user reads the environment of azci. A file that is signed with a certificate has to have the flag already.
+#       It stops before it writes anything when a file is missing for one of the two processors of Linux, or is built for the other one
+#       (release_rows.py: a release of azproxy has server, runner and engine for both, the PHP package and the licences).
 #   release.sh finish OUT_DIR RELEASE_SIGN
 #       For the holder of the release key: RELEASE_SIGN FILE SIG signs the manifest and each record. Then every signature is checked with
 #       azlin-verify and the release key (release_check.py), and the folder of the upload is made (OUT_DIR/upload). It uploads nothing and prints the commands.
+#
+#   release.sh fetched OUT_DIR PROGRAM
+#       After the upload: downloads the manifest and every file of it from the public address, as a visitor does, and compares each with what
+#       `prepare` made. The release is out when this step is green.
 #
 # The issued time is the one of `prepare`. The install scripts refuse a manifest that is over 400 days old, or that has a lower serial than the one
 # that is installed.
@@ -41,6 +47,7 @@ prepare() {
   shift 6
   [ ! -e "$out" ] || die "$out exists: a release is never written over another one"
   printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "the commit is 40 hex digits, not '$commit'"
+  python3 -B -I "$HERE/release_rows.py" whole "$program" "$@" # before anything is written
   mkdir -p "$out"
   local one platform files=()
   for one in "$@"; do
@@ -59,36 +66,7 @@ prepare() {
     [ ! -f "$one" ] || rm -- "$one"
   done
   restricted "$out" "$program"
-  python3 -I - "$out" "$program" "$version" "$serial" "$commit" << 'PY'
-import hashlib, json, pathlib, sys
-out, program, version, serial, commit = pathlib.Path(sys.argv[1]), *sys.argv[2:]
-TARGETS = {"x86_64-linux": "x86_64-unknown-linux-musl", "aarch64-linux": "aarch64-unknown-linux-musl", "x86_64-macos": "x86_64-apple-darwin",
-           "aarch64-macos": "aarch64-apple-darwin", "x86_64-windows": "x86_64-pc-windows-gnu"}  # worker/install-names.mjs
-folder = out / program
-rows, records = [], []
-for line in (folder / "manifest").read_text().splitlines():
-    words = line.split(" ")
-    if words[0] != "file":
-        continue
-    platform, name, sha256, size, *level = words[1:]
-    data = (folder / name).read_bytes()
-    assert hashlib.sha256(data).hexdigest() == sha256 and len(data) == int(size), name
-    if platform in TARGETS:
-        target = TARGETS[platform] + ("-" + level[0] if level else "")
-        rows.append({"name": program, "version": serial, "target": target, "file": name, "path": str((folder / name).resolve()),
-                     "smoke": f"{program} {version}, serial {serial}, built from {commit}"})
-    if program == "azci" and platform.split("-")[1] in ("linux", "macos"):
-        arch, system = platform.split("-")
-        record = folder / (name + ".release")
-        record.write_text(f"azlin-azci-program 1\nos {system}\narch {arch}\nbytes {len(data)}\nsha384 {hashlib.sha384(data).hexdigest()}\n")
-        records.append(record.name)
-for kind in ("manifest", "manifest.sig"):
-    rows.append({"name": f"{program}-install", "version": serial, "target": kind, "file": f"{program}-{kind}-{serial}", "path": str((folder / kind).resolve()),
-                 "smoke": f"the {kind} of {program} {version}, serial {serial}"})
-(out / "rows.json").write_text(json.dumps({"repo": "https://github.com/fschutt/azul", "commit": commit, "ref": "master", "rows": rows}, indent=1) + "\n")
-(out / "to-sign.txt").write_text("".join(f"{program}/{name}\n" for name in ["manifest", *records]))
-print(f"{len(rows)} rows, {1 + len(records)} files to sign")
-PY
+  python3 -B -I "$HERE/release_rows.py" rows "$out" "$program" "$version" "$serial" "$commit"
   # what is signed later is what was made here
   (cd "$out" && while read -r file; do printf '%s  %s\n' "$(sha384_of "$file")" "$file"; done < to-sign.txt > to-sign.sha384)
   cat "$out/$program/manifest"
@@ -114,10 +92,17 @@ finish() {
 signed and checked. The upload, with AZCI_TURSO_URL and AZCI_TURSO_TOKEN in the environment only:
   python3 $REPO/libs/azci-tools/upload.py --dry-run --list $out/upload-list.json $out/upload
   python3 $REPO/libs/azci-tools/upload.py --list $out/upload-list.json $out/upload
+and after it, the check that a visitor gets every file as it was made:
+  bash $HERE/release.sh fetched $out PROGRAM
 TXT
 }
 
+fetched() {
+  [ $# -ge 2 ] || die "usage: release.sh fetched OUT_DIR PROGRAM [ADDRESS]"
+  python3 -B -I "$HERE/release_rows.py" fetched "$@"
+}
+
 case "${1:-}" in
-  prepare | finish) step="$1"; shift; "$step" "$@" ;;
-  *) die "usage: release.sh prepare ... | release.sh finish ..." ;;
+  prepare | finish | fetched) step="$1"; shift; "$step" "$@" ;;
+  *) die "usage: release.sh prepare ... | release.sh finish ... | release.sh fetched ..." ;;
 esac

@@ -151,7 +151,7 @@ pub(crate) fn standing(shared: &Shared, now: u64) -> Vec<(Arc<Site>, Stands)> {
 
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
 pub(crate) fn is_external_db_secret(name: &str) -> bool {
-    matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
+    crate::takeaway::is_database_password(name)
 }
 
 /// Why an app does not get its secrets.

@@ -431,7 +431,8 @@ fn pool_key(args: &[String]) -> Result<u8, String> {
         let at = args.iter().position(|a| a == "--socket").and_then(|i| args.get(i + 1)).ok_or("--serve needs --socket PATH")?;
         let signing = cache_trust::load_signing(&path)?.ok_or_else(|| format!("no key at {}: azci cache pool-key --create makes one", path.display()))?;
         say(&format!("signer {} on {at}", signing.key_id()));
-        cache_signer::serve(Path::new(at), &signing)?;
+        let askers = if args.iter().any(|a| a == "--group") { cache_signer::Askers::Group } else { cache_signer::Askers::SameUser };
+        cache_signer::serve(Path::new(at), &signing, askers)?;
         return Ok(0);
     }
     let signing = match cache_trust::load_signing(&path)? {

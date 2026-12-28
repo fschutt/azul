@@ -46,7 +46,7 @@ impl DbDoor {
             let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, lease.port())) else { continue };
             let stop = Arc::new(AtomicBool::new(false));
             let (flag, socket) = (Arc::clone(&stop), socket.to_path_buf());
-            thread::Builder::new().name(format!("azrun-db-{}", lease.port())).spawn(move || accept(&listener, &socket, &flag)).map_err(|error| format!("cannot start a thread: {error}"))?;
+            thread::Builder::new().name(format!("azrun-db-{}", lease.port())).spawn(move || crate::fault::again("azrun", "a door to a database", &|| flag.load(Ordering::SeqCst), &mut || accept(&listener, &socket, &flag))).map_err(|error| format!("cannot start a thread: {error}"))?;
             return Ok(DbDoor { lease, stop });
         }
         Err("no port for a door of the app can be opened".to_string())

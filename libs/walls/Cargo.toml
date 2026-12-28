@@ -1,0 +1,24 @@
+[package]
+name = "azlin-walls"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The locks around a program that runs the code of strangers: one description of what it may do, and one answer for each lock
+    (held, not offered by this machine, refused). Used by azci and azrun.
+"""
+publish = false
+
+[lib]
+name = "azlin_walls"
+path = "src/lib.rs"
+
+[dependencies]
+azlin-syscalls = { path = "../syscalls" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_System_Threading"] }

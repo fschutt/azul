@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The file, in the folder of the secrets of the site.
-static FILE: &str = "AZL_MAIL";
+pub(crate) static FILE: &str = "AZL_MAIL";
 /// The recipients in one hour when the owner says nothing, and the most he can say.
 pub const PER_HOUR: u64 = 200;
 pub const MOST_PER_HOUR: u64 = 100_000;

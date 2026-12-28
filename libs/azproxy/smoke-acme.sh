@@ -213,8 +213,8 @@ install_both "$other_redirect"
 for unit in azproxy.service azproxy-two.service; do
   test "$(systemctl is-active "$unit")" = active || die "$unit is not active"
 done
-good "$base/network.log" "$azproxy" network create main one two
-has 'network main: made, epoch 0, 2 proxies: one, two' "$base/network.log"
+good "$base/network.log" "$azproxy" network add main two
+has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
 # the servers trust the root of the test authority for their authority
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"

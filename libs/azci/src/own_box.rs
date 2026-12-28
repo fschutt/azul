@@ -2,7 +2,7 @@
 //!
 //! A program of this machine never runs a step on the machine itself. The step runs behind walls that azci builds without a right on the machine
 //! (`own_jail.rs` has their order and the reason of each): root inside is this user outside and the only user there is, it has none of the rights of
-//! root, no program gets new ones, the filter of system calls is a list of what is open (`own_filter.rs`), and memory, processes, time, disk and log
+//! root, no program gets new ones, the filter of system calls is a list of what is open (`libs/syscalls`), and memory, processes, time, disk and log
 //! have limits in a cgroup of the user's systemd. In it are the checkout (always at the same path, the one GitHub has, so that a fresh copy of a
 //! commit takes its compiles from the cache), the compile cache, a cargo folder of the repository and the toolchains of rustup, which it may write
 //! over and never into; `own_sources.rs` has all kinds of folders that a box shows, and what none shows. It has no network: one address inside leads through a socket to the door of azci (`door.rs`). `sudo` inside runs

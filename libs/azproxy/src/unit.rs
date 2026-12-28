@@ -247,6 +247,19 @@ impl Instance {
     }
 }
 
+/// The system calls of the program and what it may use of the machine. The group of systemd for a service holds more than a web server needs: the
+/// second line takes out the ring, pages that are lent to a pipe, the memory of other processes, the keys of the kernel and a change of the user,
+/// where most holes of kernels were. A call that is missing answers as in a kernel that has none, and the program goes the plain way.
+static CALLS: &str = "SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@aio @keyring @setuid splice vmsplice tee userfaultfd process_vm_readv process_vm_writev process_madvise kcmp pidfd_getfd name_to_handle_at personality remap_file_pages
+SystemCallErrorNumber=ENOSYS
+RestrictRealtime=true
+# Each request that waits has a thread (the setting busy-requests goes up to 4096).
+TasksMax=8192
+MemoryMax=80%
+";
+
 /// The unit for a proxy that keeps its state in `root`, as the instance `instance`.
 ///
 /// # Errors
@@ -290,10 +303,10 @@ LimitNOFILE={open_files}
 LimitCORE=0
 NoNewPrivileges=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
-SystemCallFilter=@system-service
-RestrictSUIDSGID=true
+{CALLS}RestrictSUIDSGID=true
 
 [Install]
 WantedBy=default.target
@@ -338,8 +351,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
-SystemCallFilter=@system-service
-ProtectKernelLogs=true
+{CALLS}ProtectKernelLogs=true
 ProtectClock=true
 ProtectHostname=true
 ProtectProc=invisible

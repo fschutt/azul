@@ -145,7 +145,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
     for step in ["[1/4] connected to deploy@example.org:22", "[2/4] copying", "[3/4] installing", "[4/4] checking"] {
         assert!(err.contains(step), "{step}\n{err}");
     }
-    assert_eq!(out.lines().last(), Some("Next: azproxy follow LINK --proxy example.org --site HOST"));
+    assert_eq!(out.lines().last(), Some("Next: azproxy deploy FOLDER --site HOST --proxy example.org"));
     assert!(out.contains("azproxy 0.1.0 is installed on deploy@example.org as \"example.org\" (changed)"), "{out}");
     assert!(out.contains("it answers on port 8080 (HTTP 503: no page yet)"), "{out}");
     let record = bench.home.record("example.org").unwrap();
@@ -277,7 +277,7 @@ fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next()
     let script = &bench.ssh.scripts()[1];
     assert!(script.contains("FORCE=1") && script.contains("HTTPS_GIVEN=1") && script.contains("https-bind 0.0.0.0"), "{script}");
     assert!(out.contains("HTTPS is on, and there is no certificate yet"), "{out}");
-    assert_eq!(out.lines().last(), Some("Next: azproxy cert --proxy example.org --site HOST --cert FILE --key FILE"));
+    assert_eq!(out.lines().last(), Some("Next: azproxy deploy FOLDER --site HOST --proxy example.org --acme --accept-terms"));
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn an_install_of_an_instance_is_a_record_of_its_own_with_its_name_in_it() {
     let scripts = bench.ssh.scripts();
     assert!(scripts[1].contains("ROOT=/var/lib/azproxy-two\n") && scripts[1].contains("PORT=8081\n"), "{}", scripts[1]);
     assert!(scripts[2].contains("azproxy-two.service"), "{}", scripts[2]);
-    assert!(out.contains("Next: azproxy follow LINK --proxy example.org-two --site HOST"), "{out}");
+    assert!(out.contains("Next: azproxy deploy FOLDER --site HOST --proxy example.org-two"), "{out}");
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn what_install_did_is_a_value_and_the_lines_are_made_from_it() {
     let done = result.unwrap();
     assert_eq!((done.name.as_str(), done.login.as_str(), done.ssh_port, done.port, done.http.as_str()), ("example.org", "deploy@example.org", 22, 8080, "503"));
     assert_eq!((done.version.as_str(), done.changed, done.instance.clone(), done.follows.clone(), done.wants_certificate), ("azproxy 0.1.0", true, None, None, false));
-    assert_eq!(done.next, "azproxy follow LINK --proxy example.org --site HOST");
+    assert_eq!(done.next, "azproxy deploy FOLDER --site HOST --proxy example.org");
     assert_eq!(done.to_text(), out, "what is printed is what the value says");
     assert_eq!(Control::Set.word(), "set");
     assert_eq!(Control::Other.word(), "other");
@@ -716,7 +716,7 @@ fn a_service_of_the_user_is_refused_a_port_below_what_the_server_lets_a_user_tak
 
 #[test]
 fn the_report_of_a_service_of_the_user_says_so_and_names_the_fix_when_it_stops_at_sign_out() {
-    let report = Installed { name: "web".to_string(), login: "me@example.org".to_string(), ssh_port: 22, instance: None, mode: Mode::User, lingers: Some(false), version: "azproxy 0.1.0".to_string(), changed: true, port: 8081, http: "503".to_string(), control: Control::Set, wants_certificate: false, follows: None, firewall: None, next: "azproxy follow LINK --proxy web --site HOST".to_string() };
+    let report = Installed { name: "web".to_string(), login: "me@example.org".to_string(), ssh_port: 22, instance: None, mode: Mode::User, lingers: Some(false), version: "azproxy 0.1.0".to_string(), changed: true, port: 8081, http: "503".to_string(), control: Control::Set, wants_certificate: false, only_there: false, follows: None, firewall: None, next: "azproxy deploy FOLDER --site HOST --proxy web".to_string() };
     let text = report.to_text();
     assert!(text.starts_with("azproxy 0.1.0 is installed on me@example.org as \"web\", a service of the user (changed)\n"), "{text}");
     assert!(text.contains("the service stops when me signs out: as root on the server run loginctl enable-linger me\n"), "{text}");
@@ -725,4 +725,39 @@ fn the_report_of_a_service_of_the_user_says_so_and_names_the_fix_when_it_stops_a
     assert!(!lingers.to_text().contains("signs out"));
     let system = Installed { mode: Mode::System, lingers: None, ..report };
     assert!(!system.to_text().contains("service of the user") && system.to_json()["lingers"].is_null());
+}
+
+/// A server with the address `host` that answers the first question with `more` besides.
+fn first_install(host: &str, more: &str, change: impl FnOnce(&mut InstallArgs)) -> (Installed, String, String) {
+    let mut bench = bench(answers("changed"));
+    bench.ssh = Scripted::on(host, 22, 1).answering(
+        std::iter::once(output(0, &format!("{PROBE_OK}{more}"), "")).chain(answers("changed").into_iter().skip(1)).collect(),
+    );
+    bench.args.ssh = format!("root@{host}");
+    bench.args.host_key = Some(bench.ssh.key.fingerprint.clone());
+    change(&mut bench.args);
+    let (result, out, err) = go(&bench);
+    let settings = bench.ssh.scripts()[1].clone();
+    (result.unwrap_or_else(|failure| panic!("{}: {err}", failure.message)), out, settings)
+}
+
+#[test]
+fn a_new_server_on_the_internet_is_there_for_visitors_without_a_flag() {
+    const NEW: &str = "SETTINGS=0\nFREE_80=1\nFREE_443=1\n";
+    let (_, _, asked) = first_install("8.8.8.8", NEW, |args| args.https_bind = Some("0.0.0.0".to_string()));
+    let (_, _, by_itself) = first_install("8.8.8.8", NEW, |_| ());
+    let lines = |script: &str| script.lines().filter(|line| line.starts_with("https-") || line.contains("redirect-port")).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(lines(&by_itself), lines(&asked), "as with --public");
+    let (_, _, plain) = first_install("8.8.8.8", "", |_| ());
+    assert_ne!(lines(&plain), lines(&asked), "this bench can tell the two apart");
+    for (what, host, more, change) in [
+        ("it has settings", "8.8.8.8", "SETTINGS=1\nFREE_80=1\nFREE_443=1\n", None),
+        ("another program has the port", "8.8.8.8", "SETTINGS=0\nFREE_80=1\n", None),
+        ("it is in the house", "192.168.1.9", NEW, None),
+        ("an address was named", "8.8.8.8", NEW, Some("127.0.0.1")),
+        ("a network of machines (Tailscale)", "100.64.7.7", NEW, None),
+    ] {
+        let (_, _, script) = first_install(host, more, |args| args.bind = change.map(str::to_string));
+        assert_eq!(lines(&script), lines(&plain), "{what}");
+    }
 }

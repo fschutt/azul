@@ -47,6 +47,10 @@ impl FileSystem for ReadOnly {
         self.0.list_dir(path)
     }
 
+    fn check_list_dir(&self, path: &Path) -> virtual_fs::Result<()> {
+        self.0.check_list_dir(path)
+    }
+
     fn create_dir(&self, _path: &Path) -> virtual_fs::Result<()> {
         no()
     }

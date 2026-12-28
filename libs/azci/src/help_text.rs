@@ -656,7 +656,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("a machine that only sends runs", "azci network role helper agent"),
             ("the settings of all machines back to the defaults", "azci network defaults"),
         ],
-        flags: &[("--name", "MACHINE", "the name of this machine in the network (the name of the computer)"), JSON, FIREWALL],
+        flags: &[("--name", "MACHINE", "the name of this machine in the network (the name of the computer)"), ("--owner-key-here", "", "make the network in a session over ssh all the same: its owner key belongs on your own computer"), JSON, FIREWALL],
         notes: &[
             "NAME is lower case: letters, digits, hyphens and dots, at the most 32 characters, one word that is also a folder name. ci.azlin.io and every name that ends in .azlin.io belong to the hosted network of Azlin, which opens later.",
             "create prints one line: what it did, the UDP port and how to remove it. The machine that creates the network holds its owner key; network remove, network role and network defaults run there.",

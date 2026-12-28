@@ -1,7 +1,9 @@
 //! `azci native setup --print`: the lines that make a node a place for native steps, and what this node holds now.
 //!
 //! A native step runs as the user of azci. The lines make that user a user of its own: a home that only it enters, the group kvm, and a
-//! unit that delegates its cgroup. Below them the command looks at this node and tells what it found: the mode of the list file, the
+//! unit that delegates its cgroup. The key that signs the entries of the cache gets another user, whose signer answers over a socket: azci and
+//! what breaks out of a job can ask it for a signature and cannot take the key away. `node.key` stays with the user of azci, because the listener
+//! and the jobs are one user; the lock of the engine and the box of a native job keep it from them. Below the lines the command looks at this node and tells what it found: the mode of the list file, the
 //! cgroup, the group kvm, and the credentials that the user holds, as the names of files and variables. The person at the node runs
 //! the lines.
 
@@ -36,6 +38,89 @@ static SSH_OTHER: [&str; 5] = ["known_hosts", "known_hosts.old", "config", "auth
 
 /// Variables that point to a credential, besides those that a name with TOKEN, SECRET, PASSWORD and the like gives away.
 static VARIABLES: [&str; 3] = ["SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID", "KUBECONFIG"];
+
+/// The user of the signer.
+static SIGNER: &str = "azci-sign";
+
+/// What the two units have in common: root has made the service, and nothing of root is left in it.
+static OF_BOTH: &str = "NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+Restart=on-failure
+RestartSec=1";
+
+/// The unit of the signer. It has no network, no namespace and no folder but its own.
+fn signer_unit(user: &str) -> String {
+    format!(
+        "[Unit]
+Description=azci signer: holds the key that signs the entries of the cache
+
+[Service]
+User={SIGNER}
+Group={user}
+Environment=AZCI_HOME=/var/lib/{SIGNER} AZCI_CACHE_SIGN_HOME=/var/lib/{SIGNER}
+StateDirectory={SIGNER}
+StateDirectoryMode=0700
+RuntimeDirectory={SIGNER}
+RuntimeDirectoryMode=0750
+UMask=0077
+ExecStartPre=/usr/local/bin/azci cache pool-key --create
+ExecStart=/usr/local/bin/azci cache pool-key --serve --group --socket /run/{SIGNER}/socket
+{OF_BOTH}
+PrivateNetwork=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target"
+    )
+}
+
+/// The unit of the listener. It leaves `/proc` as it is: the box of a native job makes one of its own, which the kernel refuses below a covered one.
+/// The engine writes the code it runs, so its memory stays executable.
+fn node_unit(user: &str) -> String {
+    format!(
+        "[Unit]
+Description=azci listener: takes the jobs of the machines of this network
+After={SIGNER}.service network-online.target
+Wants={SIGNER}.service network-online.target
+
+[Service]
+User={user}
+Group={user}
+Environment=AZCI_HOME=/var/lib/{user} AZCI_CACHE_SIGNER_SOCKET=/run/{SIGNER}/socket
+ExecStart=/usr/local/bin/azci __serve
+# the jobs go on when the listener starts again
+KillMode=process
+# systemd 255 or newer: azci runs in a subgroup, and the cgroup above it hands controllers to the folders of the steps
+Delegate=pids memory cpu
+DelegateSubgroup=azci
+{OF_BOTH}
+ReadWritePaths=/var/lib/{user}
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=~@clock @module @raw-io @reboot @swap bpf perf_event_open userfaultfd add_key request_key keyctl
+
+[Install]
+WantedBy=multi-user.target"
+    )
+}
 
 /// The user that the lines make, the default of `--user`.
 static DEFAULT_USER: &str = "azci-node";
@@ -98,14 +183,19 @@ pub fn kvm_member(status: &str, groups: &str) -> Option<bool> {
 
 /// The lines for the user `user`, and what this node holds: the verdict on the list file, the look at the cgroup, whether this user is in
 /// the group kvm, the credentials found.
-pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<String, String>, member: Option<bool>, found: &[String]) -> String {
+pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<String, String>, member: Option<bool>, found: &[String], engine: &str, signer: &str) -> String {
     let mut lines = vec![
         "# as root: azci prints these lines, and you run them".to_string(),
         format!("useradd --system --create-home --home-dir /var/lib/{user} --shell /usr/sbin/nologin --groups kvm {user}"),
         format!("chmod 700 /var/lib/{user}"),
-        "# the unit that runs azci as that user takes these lines in its [Service] section (systemd 255 or newer): azci runs in a subgroup, and the cgroup above it hands controllers to the folders of the steps".to_string(),
-        "Delegate=pids memory cpu".to_string(),
-        "DelegateSubgroup=azci".to_string(),
+        format!("useradd --system --no-create-home --home-dir /var/lib/{SIGNER} --shell /usr/sbin/nologin {SIGNER}"),
+        format!("# the file /etc/systemd/system/{SIGNER}.service"),
+        signer_unit(user),
+        "# the file /etc/systemd/system/azci.service".to_string(),
+        node_unit(user),
+        "# with both files there, and azci in /usr/local/bin".to_string(),
+        "systemctl daemon-reload".to_string(),
+        format!("systemctl enable --now {SIGNER}.service azci.service"),
         format!("# as {user}: the list of the programs is the file {} with mode 600, and azci writes it so", native_linux::list_path(root).display()),
         "azci native allow linux PROGRAM".to_string(),
         "# what this node holds now".to_string(),
@@ -118,6 +208,8 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
         Ok(said) => format!("cgroup: {said}"),
         Err(why) => format!("{}: {why}", cgroup::DIAGNOSTIC),
     });
+    lines.push(format!("engine: {engine}"));
+    lines.push(format!("signing key of the cache: {signer}"));
     match member {
         Some(true) => lines.push("group kvm: this user is in it".to_string()),
         Some(false) => lines.push("group kvm: this user is outside it; as root: usermod --append --groups kvm USER".to_string()),
@@ -149,7 +241,21 @@ pub fn here(store: &Store, user: &str) -> String {
         (Ok(status), Ok(groups)) => kvm_member(&status, &groups),
         _ => None,
     };
-    text(user, &store.root, &list, &look, member, &found)
+    text(user, &store.root, &list, &look, member, &found, &crate::engine_lock::state(crate::engine_lock::Lock::of(store)), &signer(&|name| std::env::var(name).ok()))
+}
+
+/// Who holds the key that signs the entries of the cache.
+fn signer(get: &dyn Fn(&str) -> Option<String>) -> String {
+    if let Some(socket) = crate::cache_signer::socket_path(get) {
+        return match crate::cache_signer::Remote::new(socket.clone()).key_id() {
+            Ok(id) => format!("in the signer at {} (key {id})", socket.display()),
+            Err(why) => format!("in the signer, which does not answer: {why}"),
+        };
+    }
+    match crate::cache_trust::sign_key_path(get).filter(|path| path.is_file()) {
+        Some(path) => format!("in a file that this user reads ({}); the lines above give it a user of its own", path.display()),
+        None => "there is none".to_string(),
+    }
 }
 
 /// `azci native setup --print [--user NAME]`.

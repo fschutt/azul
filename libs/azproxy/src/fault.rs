@@ -1,8 +1,7 @@
 //! The wall around the work for one visitor or one site ([`azrun::fault`]), for this program.
 //!
-//! Threads that work for many at once and have none: the keeper of the databases of a site and the three that answer from memory (`relay/service.rs`,
-//! `relay/everybody.rs`), the one that sends the mails of a sign-in (`visitor/front.rs`), and the ones that accept connections. A panic there ends the
-//! program, and it is started again.
+//! A thread that works for many at once begins its work anew after a fault ([`again`]). What has no wall are the start and the end of the program and
+//! the loop of [`crate::serve::serve`]: there a panic ends the program, and it is started again.
 
 use std::fmt::Display;
 
@@ -15,6 +14,11 @@ const NAME: &str = "azproxy";
 /// Does `work`, or says what was lost: `one connection`.
 pub fn hold(wall: &Wall, lost: impl Display, work: impl FnOnce()) {
     azrun::fault::hold(NAME, wall, lost, work);
+}
+
+/// Does `work` anew after each fault, until it returns or `is_over` ([`azrun::fault::again`]).
+pub fn again(lost: impl Display, is_over: &dyn Fn() -> bool, work: &mut dyn FnMut()) {
+    azrun::fault::again(NAME, lost, is_over, work);
 }
 
 /// The line for the log.

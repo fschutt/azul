@@ -28,6 +28,8 @@ pub mod bridge;
 #[cfg(feature = "runner")]
 pub mod callers;
 #[cfg(feature = "runner")]
+pub mod caller;
+#[cfg(feature = "runner")]
 pub mod cap;
 #[cfg(feature = "runner")]
 pub mod child;
@@ -80,6 +82,8 @@ pub mod plan;
 pub mod ports;
 #[cfg(feature = "runner")]
 pub mod quota;
+#[cfg(feature = "runner")]
+pub mod refusals;
 #[cfg(feature = "runner")]
 pub mod room;
 #[cfg(feature = "runner")]
