@@ -704,6 +704,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
     if crate::own_lane::is_command(job) {
         let ended = crate::own_lane::supervise(store, job);
+        state.size = job.state().size;
         (state.status, state.exit, state.signal, state.full, state.printed) = (ended.status, ended.exit, ended.signal, ended.full, ended.printed);
         return end_job(job, before, state, stream);
     }

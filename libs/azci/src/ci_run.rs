@@ -43,6 +43,7 @@ use crate::{
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
+    own_size::Size,
     refusal::Refusal,
     runner, system,
     plan,
@@ -1168,14 +1169,21 @@ pub fn read_log(path: &Path) -> LogRead {
 /// How a job ended, from the exit code of `azci job` and its JSON report ([`end::of_job`]). A job that ended without a report names the last line of
 /// its log: that line says why.
 pub fn outcome_of(exit: Option<i32>, report: &str, log: &str) -> Judged {
-    let judged = end::of_job(exit, &crate::ci_ask::report_in(report));
+    let doc = crate::ci_ask::report_in(report);
+    let judged = end::of_job(exit, &doc);
     let last = log.lines().rev().map(str::trim).find(|line| !line.is_empty());
     if let (Final::Failed(_), Some(line), true) = (&judged.end, last, report.trim().is_empty()) {
         let line: String = plain(line.trim_start_matches("AzCI: ")).chars().take(300).collect();
         let how = exit.map_or("a signal".to_string(), |c| format!("exit {c}"));
         return Judged::failed(format!("azci job ended with {how}: {line}"));
     }
-    judged
+    let Some(less) = Size::of_json(&doc["less"]).at_a_failure() else { return judged };
+    let end = match judged.end {
+        Final::Failed(why) => Final::Failed(format!("{why}; {less}")),
+        Final::TimedOut(why) => Final::TimedOut(format!("{why}; {less}")),
+        other @ (Final::Passed | Final::Partly(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_)) => other,
+    };
+    Judged { end, ..judged }
 }
 
 /// The name that a job which `entry` waits for has in the file of the two: the one in the run can have the file in front ([`tell_apart`]).

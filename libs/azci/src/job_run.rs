@@ -41,6 +41,7 @@ use crate::{
     native_linux,
     own_end::{BoxEnd, Limit, NoAnswer},
     own_lane,
+    own_size::Size,
     processor::{Emulation, Machine, Runs},
     runner, secrets,
     shell::{self, Shell},
@@ -729,6 +730,10 @@ impl Ran {
 /// Where the steps run.
 pub trait Exec {
     fn place(&self) -> Place;
+    /// Whether the steps had what the line in azci.json asks for.
+    fn size(&self) -> Size {
+        Size::AsAsked
+    }
     /// The clock that the limit of the job is measured with.
     fn now(&self) -> Instant {
         Instant::now()
@@ -1171,6 +1176,10 @@ pub(crate) fn left_out_text(left: &[String]) -> String {
 impl Exec for NativeExec {
     fn place(&self) -> Place {
         Place::Native
+    }
+
+    fn size(&self) -> Size {
+        self.own.as_ref().map_or(Size::AsAsked, |own| own.record.job.state().size)
     }
 
     fn seen(&self) -> Seen {
@@ -1624,6 +1633,8 @@ pub struct Report {
     pub summary: String,
     /// A step asked GitHub or a host: the answer is another one the next time, though nothing here has changed.
     pub asked: bool,
+    /// Whether its box had what the line in azci.json asks for.
+    pub size: Size,
 }
 
 /// The directory cache for one key: what the restore found, and what the save did.
@@ -1650,7 +1661,12 @@ impl Report {
 
     /// `passed`, `passed (assumed)`
     pub fn result(&self) -> String {
-        format!("{} {}", self.verdict().word(), self.basis().text()).trim_end().to_string()
+        let verdict = self.verdict();
+        let less = match verdict {
+            Verdict::Failed | Verdict::TimedOut => self.size.at_a_failure().map_or(String::new(), |less| format!(", {less}")),
+            Verdict::Passed { .. } | Verdict::Partly(_) | Verdict::NotRun | Verdict::Cancelled | Verdict::Lost => String::new(),
+        };
+        format!("{} {}{less}", verdict.word(), self.basis().text()).replace(" ,", ",").trim_end().to_string()
     }
 
     /// Whether all of the job was tried here: `yes`, `partly` or `no`.
@@ -2153,7 +2169,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
         steps.push(StepReport::new(steps.len() + 1, "the outputs of the job", StepEnd::NoResult, &format!("{name} holds the secret {secret}: it is not handed on")));
     }
     let wall_ms = u64::try_from(exec.now().saturating_duration_since(began).as_millis()).unwrap_or(u64::MAX);
-    let mut report = Report { job: job.id.clone(), place, steps, blockers: Vec::new(), needs: job.needs.iter().filter(|need| !options.ran.contains(need)).cloned().collect(), unresolved: Vec::new(), wall_ms, caches: Vec::new(), outputs, outputs_open, summary: String::new(), asked };
+    let mut report = Report { job: job.id.clone(), place, steps, blockers: Vec::new(), needs: job.needs.iter().filter(|need| !options.ran.contains(need)).cloned().collect(), unresolved: Vec::new(), wall_ms, caches: Vec::new(), outputs, outputs_open, summary: String::new(), asked, size: exec.size() };
     // what `actions/cache` saves after the last step, when the files of the job are whole
     if report.verdict().keeps_files() {
         if let Some(root) = &options.dircache {
@@ -2564,6 +2580,7 @@ pub fn json(report: &Report) -> Value {
         // every step that was left out, also of a job that failed
         "left_out": end::left_to_json(&report.left_out()),
         "wall_ms": report.wall_ms,
+        "less": report.size.to_json(),
         "needs_assumed": report.needs,
         "unresolved": report.unresolved,
         "steps": report.steps.iter().map(|s| json!({
