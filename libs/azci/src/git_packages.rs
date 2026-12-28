@@ -91,20 +91,34 @@ pub struct Package {
     pub commit: Id,
 }
 
+/// A repository that a `Cargo.lock` names, with the first crate that comes from it: `wasmer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub krate: String,
+    pub package: Package,
+}
+
 /// The git repositories that a `Cargo.lock` names, each once.
-pub fn named_in(lock: &str) -> Result<Vec<Package>, NoPackages> {
-    let mut found = Vec::new();
+pub fn named_in(lock: &str) -> Result<Vec<Wanted>, NoPackages> {
+    let mut found: Vec<Wanted> = Vec::new();
+    let mut krate = "";
     for line in lock.lines() {
-        // cargo writes each on a line of its own, and nothing in it needs a `\`
-        let Some(source) = line.trim().strip_prefix("source = \"git+").and_then(|rest| rest.strip_suffix('"')) else { continue };
+        // cargo writes each value on a line of its own, the name before the source, and neither has a `\`
+        let value = |start: &str| line.trim().strip_prefix(start).and_then(|rest| rest.strip_suffix('"'));
+        if let Some(name) = value("name = \"") {
+            krate = name;
+        }
+        let Some(source) = value("source = \"git+") else { continue };
         let bad = |why: String| NoPackages::Lock(why);
         let (address, commit) = source.split_once('#').ok_or_else(|| bad("a git source has no commit".to_string()))?;
         let address = Address::read(address.split('?').next().unwrap_or("")).map_err(|why| bad(why.to_string()))?;
         let commit = Id::read(commit).map_err(|why| bad(why.to_string()))?;
-        found.push(Package { address, commit });
+        let package = Package { address, commit };
+        if !found.iter().any(|one| one.package == package) {
+            found.push(Wanted { krate: plain_text(krate.as_bytes(), 100), package });
+        }
     }
-    found.sort();
-    found.dedup();
+    found.sort_by(|one, other| one.package.cmp(&other.package));
     Ok(found)
 }
 
@@ -113,10 +127,12 @@ pub fn named_in(lock: &str) -> Result<Vec<Package>, NoPackages> {
 pub struct Shelf(PathBuf);
 
 /// The packages of one `Cargo.lock` with their submodules, all on the shelf.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Packages {
     /// The address, its commits, and its repository on the shelf.
     pub found: BTreeMap<Address, (Vec<Id>, PathBuf)>,
+    /// The submodules among them, each with the crate that needs it. `Cargo.lock` does not name them: the commit of the crate does.
+    pub modules: Vec<Wanted>,
 }
 
 /// The branch that keeps a commit: cargo fetches branches, and a commit that no branch has is not among them.
@@ -137,13 +153,13 @@ impl Shelf {
     }
 
     /// Fetches what is missing of these packages and of their submodules. Whatever is here already needs no server.
-    pub fn bring(&self, web: &dyn Web, login: &dyn Fn(&Address) -> Login, hosts: Judge, wanted: &[Package], limits: &Limits, say: &dyn Fn(&str)) -> Result<Packages, NoPackages> {
+    pub fn bring(&self, web: &dyn Web, login: &dyn Fn(&Address) -> Login, hosts: Judge, wanted: &[Wanted], limits: &Limits, say: &dyn Fn(&str)) -> Result<Packages, NoPackages> {
         crate::private::make_folder(&self.0).map_err(disk(&self.0))?;
         let until = Instant::now() + limits.time;
-        let mut packages = Packages { found: BTreeMap::new() };
-        let mut open: Vec<(Package, usize)> = wanted.iter().cloned().map(|package| (package, 0)).collect();
+        let mut packages = Packages::default();
+        let mut open: Vec<(Wanted, usize)> = wanted.iter().cloned().map(|one| (one, 0)).collect();
         let mut count = 0;
-        while let Some((package, depth)) = open.pop() {
+        while let Some((Wanted { krate, package }, depth)) = open.pop() {
             let entry = packages.found.entry(package.address.clone()).or_insert_with(|| (Vec::new(), self.place(&package.address)));
             if entry.0.contains(&package.commit) {
                 continue;
@@ -159,10 +175,15 @@ impl Shelf {
             let left = until.checked_duration_since(Instant::now()).ok_or(NoPackages::TooLate(limits.time))?;
             let fetch = git_wire::Limits { time: limits.fetch.time.min(left), ..limits.fetch.clone() };
             for module in self.one(web, login, hosts, &package, &Limits { fetch, ..limits.clone() }, say)? {
-                open.push((Package { address: module.address, commit: module.commit }, depth + 1));
+                let module = Wanted { krate: krate.clone(), package: Package { address: module.address, commit: module.commit } };
+                if !packages.modules.contains(&module) {
+                    packages.modules.push(module.clone());
+                }
+                open.push((module, depth + 1));
             }
         }
         packages.found.values_mut().for_each(|(commits, _)| commits.sort());
+        packages.modules.sort_by(|one, other| (&one.krate, &one.package).cmp(&(&other.krate, &other.package)));
         Ok(packages)
     }
 
@@ -289,7 +310,7 @@ impl Way {
         let lock = crate::fsio::read_inside(work, "Cargo.lock", LARGEST_LOCK).map_err(|why| NoPackages::Lock(plain_text(why.as_bytes(), 300)))?;
         let wanted = named_in(lock.as_deref().unwrap_or(""))?;
         if wanted.is_empty() {
-            return Ok(Packages { found: BTreeMap::new() });
+            return Ok(Packages::default());
         }
         let web = crate::door_out::Web::new(&self.classical).map_err(NoPackages::Way)?;
         let hosts = |host: &str| if self.rules.opens(host) { Door::Open } else { Door::Closed };
@@ -302,14 +323,15 @@ impl Way {
         let to = folder.join(FOLDER);
         let laid = self.brought(work).and_then(|packages| {
             if packages.found.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             packages.lay(&to, &format!("{}/{FOLDER}", crate::cache_seed::GUEST_SEED))?;
-            Ok(vec![(VARIABLE.to_string(), to.display().to_string())])
+            let modules = packages.modules.iter().map(|Wanted { krate, package }| format!("{krate} has the submodule {} at {}", package.address, package.commit));
+            Ok((vec![(VARIABLE.to_string(), to.display().to_string())], modules.collect()))
         });
         let left_out = other_locks(work).into_iter().map(|name| format!("{name} names git packages too: azci brings only those of the Cargo.lock at the top"));
         match laid {
-            Ok(variables) => (variables, left_out.collect()),
+            Ok((variables, modules)) => (variables, modules.into_iter().chain(left_out).collect()),
             Err(why) => (Vec::new(), std::iter::once(format!("the git packages of Cargo.lock are not here: {why}")).chain(left_out).collect()),
         }
     }

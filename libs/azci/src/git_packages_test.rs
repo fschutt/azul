@@ -11,8 +11,8 @@ fn nobody(_: &Address) -> Login {
     Login::Nobody
 }
 
-fn package(address: &str, commit: &str) -> Package {
-    Package { address: Address::read(address).unwrap(), commit: id(commit) }
+fn package(address: &str, commit: &str) -> Wanted {
+    Wanted { krate: "a".to_string(), package: Package { address: Address::read(address).unwrap(), commit: id(commit) } }
 }
 
 /// Two repositories: the first one has the second one as a submodule.
@@ -46,6 +46,7 @@ fn a_package_comes_with_its_submodule_and_the_second_time_no_server_is_asked() {
     let bring = |servers: &Servers| shelf.bring(servers, &nobody, &everywhere, &wanted, &Limits::default(), &|_| {});
     let packages = bring(&servers).unwrap();
     assert_eq!(packages.found.keys().map(Address::as_str).collect::<Vec<_>>(), [ONE, TWO]);
+    assert_eq!(packages.modules, [package(TWO, &inner)], "a crate and what it needs beside it");
     assert_eq!(bring(&Servers::default()).unwrap(), packages);
 
     let step = bed.0.join("step");
