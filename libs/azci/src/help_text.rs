@@ -894,14 +894,16 @@ pub static COMMANDS: &[Cmd] = &[
         tops: &[
             ("azci update", "the version each machine runs, against the newest release"),
             ("azci update --apply", "take the newest release for this machine"),
+            ("azci update --all", "the other machines take it, one after the other"),
             ("azci update --publish FILE", "sign FILE as the release for a kind of machine, on the machine with the owner key"),
         ],
         sentence: "Shows which azci each machine runs, and takes the newest release.",
-        usages: &["azci update", "azci update --apply", "azci update --rollback", "azci update --continue", "azci update --publish FILE", "azci update --publish FILE --version V --target T"],
+        usages: &["azci update", "azci update --apply", "azci update NAME...", "azci update --all", "azci update --rollback", "azci update --continue", "azci update --publish FILE", "azci update --publish FILE --version V --target T"],
         examples: &[("the versions", "azci update"), ("take the newest release", "azci update --apply"), ("sign a release for Linux on x86_64", "azci update --publish azci-x86_64-linux --version 0.1.1")],
         flags: &[
             ("--apply", "", "take the release: its signature, hash and size are checked, a job is run before and after the swap, and azci.prev comes back by itself when something is worse than before"),
             ("--rollback", "", "put azci.prev back, with the same tests"),
+            ("--all", "", "every other machine of the network takes the newest release, one after the other; needs the owner key"),
             ("--continue", "", "take up an update that was broken off"),
             ("--publish", "FILE", "sign FILE as the release for T on the machine with the owner key (the name azci-T of the file, else the kind of this machine)"),
             ("--version", "V", "with --publish: the version of the release"),

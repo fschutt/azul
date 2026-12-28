@@ -621,6 +621,41 @@ pub fn stay_without_a_terminal() {
     }
 }
 
+/// The word that a listener starts for an order of the owner: `azci __take-release RUN`.
+pub const TAKE_RELEASE: &str = "__take-release";
+
+/// `azci __take-release RUN`: what `azci update --apply` does, with the answer in the file for the machine that ordered it.
+pub fn take_release(store: &Store, args: &[String]) -> Result<u8, String> {
+    let [run] = args else { return Err(format!("usage: azci {TAKE_RELEASE} RUN")) };
+    if !is_run(run) {
+        return Err(format!("usage: azci {TAKE_RELEASE} RUN"));
+    }
+    stay_without_a_terminal();
+    let files = Files::of_this_process()?;
+    let turn = turn(&files).map_err(|why| why.to_string())?;
+    keep_answer(&files, &running(run))?;
+    let answer = match crate::mesh::net::cli::take_release(store, &turn, &files) {
+        Ok(Some(report)) => named_run(run, answer(&report, "", &files.program)),
+        Ok(None) => serde_json::json!({"v": 1, "run": run, "end": node_bring::CURRENT}),
+        Err(why) => not_begun(run, &why),
+    };
+    keep_answer(&files, &answer)?;
+    Ok(0)
+}
+
+fn running(run: &str) -> serde_json::Value {
+    serde_json::json!({"v": 1, "run": run, "end": node_bring::RUNNING})
+}
+
+fn keep_answer(files: &Files, answer: &serde_json::Value) -> Result<(), String> {
+    crate::fsio::write_private(&files.state.join(node_bring::ANSWER), format!("{answer}\n"))
+}
+
+/// The answer that the last ordered update left; none when there was none.
+pub fn kept_answer(files: &Files) -> Option<String> {
+    crate::fsio::read_capped(&files.state.join(node_bring::ANSWER), 64 << 10).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// `azci __take-new RUN SHA384` on a node: puts the program in that was sent as `azci.new`. The answer is also kept in a file, for the one who sent it and
 /// lost the connection.
 pub fn take_new(store: &Store, args: &[String]) -> Result<u8, String> {
@@ -639,13 +674,12 @@ pub fn take_new(store: &Store, args: &[String]) -> Result<u8, String> {
             return Ok(1);
         }
     };
-    let keep = |answer: &serde_json::Value| crate::fsio::write_private(&files.state.join(node_bring::ANSWER), format!("{answer}\n"));
-    keep(&serde_json::json!({"v": 1, "run": run, "end": node_bring::RUNNING}))?;
+    keep_answer(&files, &running(run))?;
     let (answer, code) = match put_sent(&turn, &files, sha384, &mut ThisMachine::new(store)) {
         Ok(report) => (named_run(run, answer(&report, "", &files.program)), u8::from(!matches!(report.end, End::Done { .. }))),
         Err(why) => (not_begun(run, &why), 1),
     };
-    let kept = keep(&answer);
+    let kept = keep_answer(&files, &answer);
     crate::say_json(&answer);
     // the one who asked has the answer; only a lost connection would need the file
     if let Err(why) = kept {
@@ -655,7 +689,7 @@ pub fn take_new(store: &Store, args: &[String]) -> Result<u8, String> {
 }
 
 /// The word of a run is made by the azci that sends: letters, digits and `-`.
-fn is_run(word: &str) -> bool {
+pub fn is_run(word: &str) -> bool {
     (1..=64).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -692,8 +726,7 @@ fn put_sent(turn: &Turn, files: &Files, sha384: &str, machine: &mut dyn Machine)
 /// An update that was broken off ended now: the one who sent the program reads that in the same file.
 fn tell_sender(files: &Files, report: &Report) {
     let file = files.state.join(node_bring::ANSWER);
-    let Ok(bytes) = crate::fsio::read_capped(&file, 64 << 10) else { return };
-    let Ok(kept) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
+    let Some(kept) = kept_answer(files).and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return };
     let Some(run) = kept.get("run").and_then(serde_json::Value::as_str).filter(|run| is_run(run) && kept.get("end").and_then(serde_json::Value::as_str) == Some(node_bring::RUNNING)) else { return };
     let _ = crate::fsio::write_private(&file, format!("{}\n", named_run(run, answer(report, "", &files.program)))); // drop: `azci update` on the machine says it too
 }

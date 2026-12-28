@@ -21,7 +21,11 @@
 
 use std::{io::BufRead, sync::Arc, time::Duration};
 
-use azlin_update_flow::flow::End;
+use azlin_update_flow::{
+    flow::{End, Report},
+    lock::Turn,
+    rollout::{self, AfterFault, Step, Turnout},
+};
 use serde_json::{json, Value};
 
 use crate::{
@@ -45,6 +49,7 @@ use super::{
     names, network, pair, relay, release,
     parts::Parts,
     serve::{self, Config, Server},
+    update_net::Members,
     util::{s, Home},
 };
 
@@ -961,20 +966,23 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
     let (apply, rollback) = (take_flag(&mut args, "--apply"), take_flag(&mut args, "--rollback"));
-    let go_on = take_flag(&mut args, "--continue");
+    let (go_on, all) = (take_flag(&mut args, "--continue"), take_flag(&mut args, "--all"));
     let publish = take_value(&mut args, "--publish")?;
     let (version, target) = (take_value(&mut args, "--version")?, take_value(&mut args, "--target")?);
-    if let Some(extra) = args.first() {
-        return Err(format!("usage: azci update [--json] | --apply | --rollback | --continue | --publish FILE [--version V] [--target T]; not {extra:?}"));
+    if let Some(extra) = args.iter().find(|arg| arg.starts_with('-')) {
+        return Err(format!("usage: azci update [--json] | NAME... | --all | --apply | --rollback | --continue | --publish FILE [--version V] [--target T]; not {extra:?}"));
     }
-    if [apply, rollback, go_on, publish.is_some()].iter().filter(|given| **given).count() > 1 {
-        return Err("--apply, --rollback, --continue and --publish are different things: one at a time".to_string());
+    if [apply, rollback, go_on, all, !args.is_empty(), publish.is_some()].iter().filter(|given| **given).count() > 1 {
+        return Err("NAME..., --all, --apply, --rollback, --continue and --publish are different things: one at a time".to_string());
     }
     if (version.is_some() || target.is_some()) && publish.is_none() {
         return Err("--version and --target go with --publish".to_string());
     }
     if let Some(file) = publish {
         return publish_release(&file, version, target, json_out);
+    }
+    if all || !args.is_empty() {
+        return update_members(store, &args, all, json_out);
     }
     if go_on {
         return machine_update::continue_command(store, json_out);
@@ -1041,24 +1049,66 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
     Ok(0)
 }
 
-/// `azci update --apply`: asks every member, takes the newest release for this machine that is newer than this program, checks it and swaps.
+/// `azci update --apply`: asks every member, takes the newest release for this machine that is newer than this program, checks it and puts it in.
 fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let home = Home::open()?;
-    let Some((_, list)) = members::load(&home)? else {
-        return crate::update_host::take(store, json_out);
-    };
-    let owner = list.owner;
-    let identity = keys::load_or_create(&home)?;
-    let (mine, current) = (release::target(), env!("CARGO_PKG_VERSION"));
-    let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
-    let targets = client::targets(&home, &identity.id())?;
-    if targets.is_empty() {
+    if !has_others(&home)? {
         return crate::update_host::take(store, json_out);
     }
-    release::replaceable(&exe)?;
     machine_update::stay_without_a_terminal();
-    let files = Files::of(&exe);
+    let files = Files::of_this_process()?;
     let turn = machine_update::turn(&files).map_err(|why| why.to_string())?;
+    let current = env!("CARGO_PKG_VERSION");
+    match take_from_members(store, &home, &turn, &files)? {
+        Took::Nothing { notes } => {
+            let mine = release::target();
+            if json_out {
+                crate::say_json(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}));
+            } else {
+                crate::say(&format!("azci {current} ({mine}) is the newest that a member of the mesh holds for this machine"));
+            }
+            Ok(0)
+        }
+        Took::Ran { report, from } => {
+            if json_out {
+                crate::say_json(&machine_update::answer(&report, &from, &files.program));
+            }
+            Ok(machine_update::say_end(&report, json_out))
+        }
+    }
+}
+
+/// Whether this machine is in a network with another one.
+fn has_others(home: &Home) -> Result<bool, String> {
+    if members::load(home)?.is_none() {
+        return Ok(false);
+    }
+    let identity = keys::load_or_create(home)?;
+    Ok(!client::targets(home, &identity.id())?.is_empty())
+}
+
+/// What `take_from_members` did.
+enum Took {
+    Nothing { notes: Vec<String> },
+    Ran { report: Report, from: String },
+}
+
+/// The update that the owner ordered; none when no member holds a newer release.
+pub fn take_release(store: &Store, turn: &Turn, files: &Files) -> Result<Option<Report>, String> {
+    // nobody is there whom a keyring could ask
+    let home = Home::open_quietly()?;
+    match take_from_members(store, &home, turn, files)? {
+        Took::Nothing { .. } => Ok(None),
+        Took::Ran { report, .. } => Ok(Some(report)),
+    }
+}
+
+fn take_from_members(store: &Store, home: &Home, turn: &Turn, files: &Files) -> Result<Took, String> {
+    let owner = members::load(home)?.ok_or_else(|| client::no_network(home))?.1.owner;
+    let identity = keys::load_or_create(home)?;
+    let (mine, current) = (release::target(), env!("CARGO_PKG_VERSION"));
+    let targets = client::targets(home, &identity.id())?;
+    release::replaceable(&files.program)?;
     let relay = settings::load(store).relay;
     let rt = runtime()?;
     // The kinds of file this machine takes, the best processor level first (`artifact::release_kinds`).
@@ -1066,7 +1116,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let kinds = crate::artifact::release_kinds(mine, &baselines);
     let (got, notes) = rt.block_on(async {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
-        let caller = Caller::new(&bound.endpoint, &home, &identity)?;
+        let caller = Caller::new(&bound.endpoint, home, &identity)?;
         let blob_store = BlobStore::open(home.blobs_dir())?;
         let mut got: Option<(release::Release, Value, String)> = None;
         let mut notes: Vec<String> = Vec::new();
@@ -1105,7 +1155,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
                     continue;
                 }
                 let blob = blob_store.path(&found.id);
-                match release::stage(&blob, &exe, &found.version, release::Digest::Id(&found.id)) {
+                match release::stage(&blob, &files.program, &found.version, release::Digest::Id(&found.id)) {
                     Ok(_) => {
                         got = Some((found, envelope, target.name.clone()));
                         break 'kinds;
@@ -1131,27 +1181,71 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     for note in &notes {
         eprintln!("AzCI: {note}");
     }
-    let Some((found, envelope, from)) = got else {
-        if json_out {
-            crate::say_json(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}));
-        } else {
-            crate::say(&format!("azci {current} ({mine}) is the newest that a member of the mesh holds for this machine"));
-        }
-        return Ok(0);
-    };
+    let Some((found, envelope, from)) = got else { return Ok(Took::Nothing { notes }) };
     let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
-    let report = machine_update::bring(&turn, files, current, &found.version, &mut ThisMachine::new(store), &mut machine_update::say_step).map_err(|why| why.to_string())?;
+    let report = machine_update::bring(turn, files.clone(), current, &found.version, &mut ThisMachine::new(store), &mut machine_update::say_step).map_err(|why| why.to_string())?;
     // a machine hands on only what it runs itself
     if matches!(report.end, End::Done { .. }) {
-        if let Err(why) = release::keep(&home, &envelope, &found, Some(&blob)) {
+        if let Err(why) = release::keep(home, &envelope, &found, Some(&blob)) {
             eprintln!("AzCI: this machine does not hand the release on: {why}");
         }
     }
     let _ = std::fs::remove_file(&blob); // drop: a second copy; the next clean-up of the folder takes it
-    if json_out {
-        crate::say_json(&machine_update::answer(&report, &from, &exe));
+    Ok(Took::Ran { report, from })
+}
+
+/// `azci update NAME...` and `--all`: the other members one by one, each by an order that the owner key signs. The first one that goes back ends it.
+fn update_members(store: &Store, names: &[String], all: bool, json_out: bool) -> Result<u8, String> {
+    let home = Home::open()?;
+    let owner = keys::load_owner(&home)?.ok_or("only the machine with the owner key updates the others; on this machine: azci update --apply")?;
+    let (_, list) = members::load(&home)?.ok_or_else(|| client::no_network(&home))?;
+    if owner.verify != list.owner {
+        return Err("this is not the owner key of this network".to_string());
     }
-    Ok(machine_update::say_end(&report, json_out))
+    let identity = keys::load_or_create(&home)?;
+    let targets = client::targets(&home, &identity.id())?;
+    let wanted: Vec<String> = if all { targets.iter().map(|target| target.name.clone()).collect() } else { names.to_vec() };
+    if let Some(unknown) = wanted.iter().find(|name| !targets.iter().any(|target| target.name == **name)) {
+        return Err(format!("no other member is called {unknown:?}: `azci list` lists them"));
+    }
+    let relay = settings::load(store).relay;
+    let runtime = runtime()?;
+    let bound = runtime.block_on(endpoint::bind(&identity, relay.as_deref(), Lan::Look))?;
+    let caller = Caller::new(&bound.endpoint, &home, &identity)?;
+    let mut rows = Vec::new();
+    let mut say_note = |name: &str, line: &str| if json_out { eprintln!("AzCI: {name}: {line}") } else { crate::say(&format!("{name}: {line}")) };
+    let mut machines = Members { runtime: &runtime, caller: &caller, owner: &owner, net: list.id(), targets: &targets, say: &mut say_note };
+    let ended = rollout::run(&mut machines, &wanted, AfterFault::LeaveGood, &mut |name, step| {
+        if !json_out {
+            crate::say(&format!("{name}: {}", step_words(step)));
+        }
+    });
+    runtime.block_on(bound.endpoint.close());
+    let good = ended.iter().all(|(_, step)| step.is_good());
+    for (name, step) in &ended {
+        rows.push(json!({"name": name, "state": step.word(), "message": step_words(step)}));
+    }
+    if json_out {
+        crate::say_json(&json!({"v": 1, "ok": good, "machines": rows}));
+    }
+    Ok(u8::from(!good))
+}
+
+/// The step of a member as words of the command line.
+fn step_words(step: &Step) -> String {
+    match step {
+        Step::Updating => "updating".to_string(),
+        Step::Watching => "updated; it is asked once more".to_string(),
+        Step::Ended(Turnout::Updated) => "updated".to_string(),
+        Step::Ended(Turnout::Current) => "up to date".to_string(),
+        Step::Ended(Turnout::NotTried(why)) => format!("not changed: {why}"),
+        Step::Ended(Turnout::NoVersion(why)) => format!("no version for it: {why}"),
+        Step::Ended(Turnout::Old(why)) => format!("the old azci runs again: {why}"),
+        Step::Ended(Turnout::Broken(why)) => format!("look at it: {why}"),
+        Step::Ended(Turnout::NotKnown(why)) => format!("look at it, it is not known what it runs: {why}"),
+        Step::TakenBack => "the old azci runs again, with the others".to_string(),
+        Step::Skipped => "not begun, because another machine had a fault".to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

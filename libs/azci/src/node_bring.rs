@@ -20,6 +20,8 @@ const MOST_ANSWER: usize = 64 << 10;
 pub enum Said {
     /// It runs the new program, and every test that was good before is good again: the notes about the others.
     Done { notes: Vec<String> },
+    /// There is no newer program for it.
+    Current,
     /// The new program was not put in: why.
     Stayed(String),
     /// The new program was not good, and the old one runs again: why.
@@ -36,6 +38,8 @@ pub enum Said {
 
 /// The word of an update that still runs, in the answer. The others are the words of `End`.
 pub const RUNNING: &str = "running";
+/// The word of one that found nothing newer.
+pub const CURRENT: &str = "current";
 /// The word of one that could not begin.
 pub const NOT_BEGUN: &str = "not-begun";
 
@@ -54,9 +58,45 @@ pub fn read(run: &str, text: &str) -> Said {
         "went-back" => Said::WentBack(why),
         "undecided" | "broken" => Said::Open(why),
         RUNNING => Said::Running,
+        CURRENT => Said::Current,
         NOT_BEGUN => Said::NotBegun(why),
         other => Said::Open(format!("the node says {:?}, which this azci does not know", other.chars().take(40).collect::<String>())),
     }
+}
+
+/// How long the sender waits before it asks again, and how often it asks.
+pub const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+const MOST_ASKS: usize = 180;
+/// A machine that answers and knows nothing of the run after so many asks never began.
+const NEVER_BEGAN: usize = 3;
+
+/// The word of one update: the machine names it in its answer.
+pub fn new_run() -> Result<String, String> {
+    crate::door_secrets::word("run-")
+}
+
+/// What came of the update `run`, also when the connection was lost on the way: `first` is what is known now, and `ask` gives the answer that the
+/// machine keeps, none while it cannot be reached.
+pub fn settle(run: &str, first: Said, ask: &mut dyn FnMut() -> Option<String>, pause: &mut dyn FnMut()) -> Said {
+    let (mut last, mut unknown) = (first, 0);
+    for _ in 0..MOST_ASKS {
+        if !matches!(last, Said::Nothing | Said::Running) {
+            break;
+        }
+        pause();
+        let Some(text) = ask() else { continue };
+        let said = read(run, &text);
+        if said == Said::Nothing {
+            unknown += 1;
+            // one that ran and is not known any more is no update that never began
+            if unknown >= NEVER_BEGAN && last == Said::Nothing {
+                return Said::NotBegun("the connection was lost before the update began".to_string());
+            }
+        } else {
+            last = said;
+        }
+    }
+    last
 }
 
 /// The tests that say nothing for the new program: the ones that failed before too, and the ones that were not made.

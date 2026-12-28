@@ -967,6 +967,8 @@ impl Server {
             Ask::JoinRelay { ask, code, fp, hint } => self.relay_stream(session, member, talk, (&ask, &code, &fp), hint).await,
             Ask::Leave { leave, keys } => self.leave_stream(session, member, &leave, &keys).await,
             Ask::Stats { ask } => super::stats_net::answer(self, &member.id_text(), talk, &ask).await,
+            Ask::UpdateNow { order } => super::update_net::answer_order(self, talk, &order).await,
+            Ask::UpdateAnswer => super::update_net::answer_state(talk).await,
             Ask::SealKey { n } => {
                 // a member that wants to send a job with secrets gets a key for them, made for that one job and signed
                 self.takes_from(&member.id_text())?;

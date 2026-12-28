@@ -54,6 +54,8 @@ pub const DOMAIN_APPROVALS: &str = "azci-approvals-v1";
 pub const DOMAIN_JOIN: &str = "azci-mesh-join-v1";
 /// The domain of the signature of a release of azci (the file for the machines of the mesh).
 pub const DOMAIN_RELEASE: &str = "azci-mesh-release-v1";
+/// The domain of the signature of an order to a member to update itself.
+pub const DOMAIN_UPDATE: &str = "azci-mesh-update-v1";
 /// The domain of the signature of the message of a machine that leaves its network.
 pub const DOMAIN_LEAVE: &str = "azci-mesh-leave-v1";
 /// The suite the mesh signs with.

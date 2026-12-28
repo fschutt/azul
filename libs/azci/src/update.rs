@@ -586,7 +586,7 @@ pub trait Fleet {
     fn answer(&self, name: &str) -> Option<String>;
     /// Lets some time go by before the node is asked again.
     fn pause(&self) {
-        std::thread::sleep(ASK_AGAIN);
+        std::thread::sleep(node_bring::ASK_AGAIN);
     }
     /// The node puts the program back that it kept.
     fn back(&self, name: &str) -> Result<(), String>;
@@ -750,15 +750,18 @@ pub fn update_node(
         fleet.discard(name);
         return Outcome::Failed(format!("the folders of the node are refused by the new program, and the old program stays in place:\n{lines}"));
     }
-    let run = match new_run() {
+    let run = match node_bring::new_run() {
         Ok(run) => run,
         Err(why) => {
             fleet.discard(name);
             return Outcome::Failed(why);
         }
     };
-    let notes = match brought(fleet, name, &run, &program.sha384) {
+    let first = fleet.bring(name, &run, &program.sha384).map_or(Said::Nothing, |text| node_bring::read(&run, &text));
+    let notes = match node_bring::settle(&run, first, &mut || fleet.answer(name), &mut || fleet.pause()) {
         Said::Done { notes } => notes,
+        // a node is not asked for this: it was sent a program
+        Said::Current => Vec::new(),
         Said::Stayed(why) | Said::NotBegun(why) => {
             fleet.discard(name);
             return Outcome::Failed(why);
@@ -779,38 +782,6 @@ pub fn update_node(
         if after.target.is_empty() { arch } else { after.target.as_str() },
         if after.cpu.is_empty() { "cpu not reported" } else { &after.cpu },
     ))
-}
-
-/// How long the sender waits before it asks a node again, and how often it asks.
-const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
-const MOST_ASKS: usize = 180;
-/// A node that answers and knows nothing of the run after so many asks never began.
-const NEVER_BEGAN: usize = 3;
-
-/// The word of one update: the node names it in its answer.
-fn new_run() -> Result<String, String> {
-    crate::door_secrets::word("run-")
-}
-
-/// Lets the node update itself and answers what came of it, also when the connection is lost on the way.
-fn brought(fleet: &dyn Fleet, name: &str, run: &str, sha384: &str) -> Said {
-    let mut last = fleet.bring(name, run, sha384).map_or(Said::Nothing, |text| node_bring::read(run, &text));
-    let mut unknown = 0;
-    for _ in 0..MOST_ASKS {
-        if !matches!(last, Said::Nothing | Said::Running) {
-            break;
-        }
-        fleet.pause();
-        let Some(text) = fleet.answer(name) else { continue };
-        last = node_bring::read(run, &text);
-        if last == Said::Nothing {
-            unknown += 1;
-            if unknown >= NEVER_BEGAN {
-                return Said::NotBegun("the connection was lost before the update began".to_string());
-            }
-        }
-    }
-    last
 }
 
 /// A node over ssh: the real `Fleet`. What it reads of `__facts` goes to the cache of `azci node ls`.

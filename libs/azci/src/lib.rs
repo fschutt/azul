@@ -462,6 +462,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         // how many jobs are preparing or running here: `node update` asks before it replaces the program
         #[cfg(feature = "mesh")]
         node_bring::COMMAND => return machine_update::take_new(&store, rest),
+        #[cfg(feature = "mesh")]
+        machine_update::TAKE_RELEASE => return machine_update::take_release(&store, rest),
         "__running" => say(&update::running_here(&store).to_string()),
         // what `run --node` calls on the node: on stdin the job's secrets, then its files
         // as a tar stream

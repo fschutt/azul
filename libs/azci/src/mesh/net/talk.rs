@@ -33,6 +33,10 @@ pub enum Ask {
     Leave { leave: Value, keys: String },
     /// A question about the sums of the jobs.
     Stats { ask: String },
+    /// Update yourself: an order that the owner of the network signed ([`super::update_net`]).
+    UpdateNow { order: Value },
+    /// What came of the last ordered update?
+    UpdateAnswer,
     /// A key for the secrets of one job.
     SealKey { n: String },
     /// A signed job. The envelope is the body, as JSON; behind its first `envelope` bytes come the sealed secrets.
@@ -161,6 +165,9 @@ pub enum Said {
     /// It was accepted. The body is the signed list.
     RelayAccepted { hints: Value },
     Stats { first: String },
+    UpdateBegun,
+    /// What the machine keeps of it, as text; empty for nothing.
+    UpdateAnswer { text: String },
     SealKey { key: String, sig: String },
     /// The job is taken: its files are fetched now.
     Accepted,
@@ -203,6 +210,8 @@ impl Said {
             | Said::RelaySeen { .. }
             | Said::RelayAccepted { .. }
             | Said::Stats { .. }
+            | Said::UpdateBegun
+            | Said::UpdateAnswer { .. }
             | Said::SealKey { .. }
             | Said::Accepted
             | Said::Started { .. }
