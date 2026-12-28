@@ -333,8 +333,8 @@ impl Badge {
     }
 }
 
-/// The pill of `text`, with the sign of its `kind` after it. Beside a sign the text has a box of its own: a bare text is no
-/// item of the pill's row.
+/// A badge with `text`, followed by the icon of its `kind`: `<p><span>Paid</span>(icon)</p>` for a success. The `<span>`
+/// makes the text an item of the flex row, next to the icon. A `kind` without an icon gives `<p>Paid</p>`.
 pub(crate) fn pill(text: AzString, kind: BadgeKind, classes: &'static [IdOrClass], style: CssPropertyWithConditionsVec) -> Dom {
     let pill = match sign_of(kind) {
         Some(sign) => crate::widgets::widget_p_chrome()

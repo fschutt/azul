@@ -2712,8 +2712,9 @@ impl CssPropertyWithConditions {
             .collect()
     }
 
-    /// Every condition but the one for the colour scheme: the two halves of a light and dark pair agree in all of them
-    /// (the state, the app theme, and what the person asked of the system).
+    /// The conditions of this declaration except `Mode` (light or dark). A light and a dark
+    /// declaration belong together if these are equal: `:hover` in light mode is the counterpart of
+    /// `:hover` in dark mode.
     #[must_use]
     pub fn beside_the_mode(&self) -> Vec<&DynamicSelector> {
         self.apply_if.as_slice().iter().filter(|c| !matches!(c, DynamicSelector::Mode(_))).collect()

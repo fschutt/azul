@@ -32,8 +32,8 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// A leather drawn from a function of the place: nothing but the shader. It is lit evenly, as every surface is in a
-/// window without a GPU: such a window draws what the window on the GPU has to show.
+/// A leather that the shader computes, without textures. `--azul-material-shine: 0` turns off the light, because a
+/// window without a GPU draws all materials without it: this way, the pictures of both windows can be compared.
 const LEATHER: &str = "width: 200px; height: 60px; background: builtin(leather); --azul-material-shine: 0;";
 /// A leather drawn from its tile: from two textures.
 const TILED: &str = "width: 200px; height: 60px; background: builtin(leather); --azul-material-shine: 0; \
@@ -712,8 +712,8 @@ fn without_memory_the_cpu_draws_the_leather_and_with_it_the_gpu_does_again() {
     assert_eq!(shown(&lw), Shown::Gpu(leather));
 }
 
-/// The other surfaces of a window on the GPU keep their light, so the one the CPU draws for it has its own as well.
-/// Only a window without a GPU is lit evenly.
+/// If the GPU runs out of memory, the CPU draws the leather for the window, with the same light as the surfaces that the
+/// GPU still draws. In a window without a GPU, materials have no light.
 #[test]
 fn a_leather_the_cpu_draws_for_the_gpu_keeps_its_light() {
     let lit = "width: 200px; height: 60px; background: builtin(leather);";

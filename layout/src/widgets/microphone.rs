@@ -273,7 +273,7 @@ extern "C" fn mic_worker(init: RefAny, sender: ThreadSender, recv: ThreadReceive
     hear_with(mic_backend, init, sender, recv);
 }
 
-/// [`mic_worker`] with the backend that `backend` names at each look for a microphone.
+/// The loop of [`mic_worker`]. Calls `backend` each time it opens a microphone, so a test can pass its own backend.
 fn hear_with(
     backend: fn() -> Option<AudioCaptureVTable>,
     mut init: RefAny,
@@ -681,8 +681,8 @@ mod autotest_generated {
 
     /// Runs the worker with `init` against a sender that rejects the first frame, and returns the frames it managed to send.
     ///
-    /// It runs without a backend, so it sends the test tone: another test of this binary (`capture_common`) registers one for the
-    /// whole process, and a worker that waits for a microphone of that one never ends.
+    /// The backend is `None`, so the worker sends the 440 Hz test tone. The backend is passed in, because another test
+    /// (`capture_common`) registers one for the whole process, which the worker would use otherwise.
     fn run_worker(init: RefAny) -> Vec<SentFrame> {
         let _gate = WORKER_GATE
             .lock()

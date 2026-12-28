@@ -2585,7 +2585,7 @@ mod autotest_generated {
                 rows[1],
                 &flat_part(&flat_part(ROW_BASE, ROW_SELECTED_STYLE), &crate::widgets::themes::decl::selected_mark())
             ),
-            "the selected node must switch to the selected style, with the bar for who tells no colours apart"
+            "the selected node must switch to the selected style, with the bar for \"differentiate without color\""
         );
         assert!(style_is(rows[2], &flat_part(ROW_BASE, ROW_STYLE)));
         assert!(

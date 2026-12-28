@@ -224,8 +224,9 @@ fn contrast_findings(name: &str, dom: Dom, p: &Probe) -> Vec<String> {
     out
 }
 
-/// Every dark twin in `dom` without an earlier light half under the same
-/// other conditions.
+/// Every dark declaration in `dom` that has no earlier light declaration with
+/// the same other conditions, for example a dark `:hover` colour without a
+/// light one.
 fn pair_findings(name: &str, dom: &Dom, path: &str, out: &mut Vec<String>) {
     let props: Vec<CssPropertyWithConditions> = dom
         .root
@@ -241,8 +242,8 @@ fn pair_findings(name: &str, dom: &Dom, path: &str, out: &mut Vec<String>) {
             continue;
         }
         let ty = twin.property.get_type();
-        // Everything but the colour scheme is the same in both halves: the state, the theme, and what the person asked of
-        // the system (the bar at a selected row is there with `differentiate without colour` alone, by day and by night).
+        // Both halves have the same conditions except light and dark: the state, the theme and the accessibility
+        // settings. For example, the bar of a selected row requires "differentiate without color" in both.
         let when = twin.beside_the_mode();
         let light = props
             .iter()

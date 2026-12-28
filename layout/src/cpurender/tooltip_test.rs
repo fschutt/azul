@@ -47,7 +47,7 @@ fn inked_columns(picture: &AzulPixmap) -> usize {
 
 #[test]
 fn the_edge_is_a_rule_with_round_corners_and_the_middle_stays() {
-    // (With a text: without a line the chip is its padding, and its round corners meet in the middle of each side.)
+    // The tooltip has a text, so that its sides are longer than the round corners.
     for (dpi, inside) in [(1.0_f32, 5), (2.0, 10)] {
         let picture = picture("Save", dpi, SCREEN);
         let (width, height) = (picture.width(), picture.height());
@@ -77,10 +77,17 @@ fn a_tooltip_has_letters_and_is_as_wide_as_they_are() {
         short.width(),
         long.width()
     );
-    // A stem of "l" in two pixels, air beside it: a line of the picture is mostly chip.
-    let row = long.height() / 2;
-    let bright = (0..long.width()).filter(|&x| pixel(&long, x, row)[1] > 150).count();
-    assert!(bright * 2 < long.width() as usize, "{bright} of {} pixels of a row are ink", long.width());
+    // In the rows between the top and the bottom of the letters, less than half of the pixels are
+    // bright. Filled boxes instead of letters would cover about 12 of 13 pixels. The whole height
+    // counts, because one row alone can cross the bar of every "e" in "Save the whole file".
+    let (from, to) = (long.width() / 16, long.width() - long.width() / 16);
+    let inked_rows: Vec<usize> = (3..long.height() - 3)
+        .map(|y| (from..to).filter(|&x| pixel(&long, x, y)[1] > 150).count())
+        .filter(|&bright| bright > 0)
+        .collect();
+    let bright: usize = inked_rows.iter().sum();
+    let pixels = inked_rows.len() * (to - from) as usize;
+    assert!(bright * 2 < pixels, "{bright} of {pixels} pixels between the top and the bottom of the text are bright");
 }
 
 #[test]

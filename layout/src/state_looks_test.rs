@@ -53,7 +53,8 @@ fn text(content: &str) -> Dom {
     Dom::create_text_do_not_use_without_block_level_wrapper(content)
 }
 
-/// Every kind of box the rules name, and `paragraphs` paragraphs behind them; `preferences` are what the user set.
+/// A page with one box for each class in the CSS, followed by `paragraphs` paragraphs. `preferences` are the
+/// accessibility settings of the user.
 fn page(paragraphs: usize, preferences: AccessibilityPreferences) -> LayoutWindow {
     let mut dom = Dom::create_body()
         .with_child(boxed("link", vec![text("a link")]))
@@ -80,8 +81,8 @@ fn page(paragraphs: usize, preferences: AccessibilityPreferences) -> LayoutWindo
         &mut Some(Vec::new()),
     )
     .expect("a layout pass");
-    // The bar of a page that scrolls gets its keys behind the first list, and the next one binds them: that one list is
-    // the bar's, no state's.
+    // The scroll bar of a long page needs a second display list: the first one is built before the GPU keys of the bar
+    // exist. Build it now, so that the tests only count the lists that a change of state causes.
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
     lw.frame_report.reset_counters();
     lw

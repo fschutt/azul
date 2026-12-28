@@ -1629,9 +1629,11 @@ fn render_node(
             x: PixelValue::const_px(200),
             y: PixelValue::const_px(100),
         })];
+    // The close button (22 px with its border) starts at the left padding edge of the node, 11 px
+    // from its left side. 218 px further, it covers 229 to 251: the right end of the 250 px wide node.
     const STYLE_TRANSFORM_14683950870521466298_ITEMS: &[StyleTransform] =
         &[StyleTransform::Translate(StyleTransformTranslate2D {
-            x: PixelValue::const_px(240),
+            x: PixelValue::const_px(218),
             y: PixelValue::const_px(-10),
         })];
     const STYLE_FONT_FAMILY_8122988506401935406_ITEMS: &[StyleFontFamily] =
@@ -2727,8 +2729,8 @@ fn render_node(
             }),
         )),
     ];
-    // ...and what it declares after it: its width with its padding and its border, which is where its wires begin
-    // (`NODE_WIDTH`).
+    // ...and what it declares after it: a width of 250 px including padding and border. The wires start and end at the
+    // sides of this box (see `NODE_WIDTH`).
     const NODE_BOX_WIDTH: [CssPropertyWithConditions; 2] = [
         CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
         CssPropertyWithConditions::simple(CssProperty::Width(LayoutWidthValue::Exact(
@@ -9225,6 +9227,7 @@ mod audit_a3_solver_tests {
                 T::PaddingLeft,
                 T::PaddingRight,
                 T::Transform,
+                T::BoxSizing,
                 T::Width,
             ],
             "the properties of a node's box, in the order of the cascade"
@@ -9474,28 +9477,33 @@ mod audit_a3_solver_tests {
         g
     }
 
-    /// The wire of [`three_nodes`] leaves node 1 at (270, 30 + 71 + 7) and meets node 2 at (320, 60 + 71 + 7): it is level at y = 108
-    /// and 138 and upright at x = 295, 2 px thick. A drag of node 2 by (15, 60) then writes on the boxes and pieces what the builder would
-    /// have declared there: the frame is the one of the graph built with node 2 at (335, 120).
+    /// The wire leaves node 1 at (270, 30 + 71 + 7) and meets node 2 at (420, 60 + 71 + 7). It is level at y = 108 and 138,
+    /// upright at x = 345, and 2 px thick. The labels of the two ports stand beside the nodes and cover what is behind them:
+    /// with DejaVu Sans, the label of node 1 reaches to x = 298. The nodes are 150 px apart, which leaves room for the
+    /// upright piece between the labels, also with a wider font.
+    ///
+    /// Then node 2 is dragged by (15, 60). The new positions are written as transforms, and the frame has to be the same as
+    /// the one of a graph that is built with node 2 at (435, 120).
     #[cfg(feature = "cpurender")]
     #[test]
     fn a_wire_is_seen_and_a_drag_paints_it_where_the_next_build_does() {
-        let g = three_nodes();
+        let mut g = graph_of(&[(20.0, 30.0), (420.0, 60.0), (120.0, 260.0)]);
+        wire(&mut g, 1, 2);
         let mut lw = window_of(&g, PanMode::Containers);
         let colour = |frame: &crate::cpurender::AzulPixmap, x: usize, y: usize| {
             let at = (y * frame.width as usize + x) * 4;
             <[u8; 4]>::try_from(&frame.data()[at..at + 4]).expect("a pixel")
         };
         let at_rest = frame_of(&lw);
-        for (x, y) in [(290, 108), (294, 115), (295, 123), (300, 138)] {
+        for (x, y) in [(340, 108), (344, 115), (345, 123), (350, 138)] {
             assert_eq!(colour(&at_rest, x, y), [1, 2, 3, 255], "the wire at ({x}, {y})");
         }
-        for (x, y) in [(280, 104), (290, 123), (300, 123), (310, 142)] {
+        for (x, y) in [(330, 104), (340, 123), (350, 123), (360, 142)] {
             assert_ne!(colour(&at_rest, x, y), [1, 2, 3, 255], "beside the wire at ({x}, {y})");
         }
 
         let mut moved = g.clone();
-        moved.nodes.as_mut()[1].node.position = NodeGraphNodePosition { x: 335.0, y: 120.0 };
+        moved.nodes.as_mut()[1].node.position = NodeGraphNodePosition { x: 435.0, y: 120.0 };
         let (cld, rect) = drawn_connections(&moved, &GraphIndex::of(&moved))[0];
         let node_box = nodes_of_class(&lw, "node_graph_node")[1];
         let container = nodes_of_class(&lw, "nodegraph-connections-container")[0];
@@ -9508,7 +9516,7 @@ mod audit_a3_solver_tests {
         };
         assert_eq!(pieces.len(), WIRE_RUNS.len());
         let to_node = CssProperty::transform(
-            vec![StyleTransform::Translate(StyleTransformTranslate2D { x: PixelValue::px(335.0), y: PixelValue::px(120.0) })].into(),
+            vec![StyleTransform::Translate(StyleTransformTranslate2D { x: PixelValue::px(435.0), y: PixelValue::px(120.0) })].into(),
         );
         let mut writes = vec![(node_box, to_node)];
         writes.extend(connection_drag_writes(&moved, &rect, PanMode::Containers).into_iter().map(|p| (wire_box, p)));
@@ -9526,7 +9534,7 @@ mod audit_a3_solver_tests {
         }
         let dragged = frame_of(&lw);
         assert_eq!(differing(&dragged, &frame_of(&window_of(&moved, PanMode::Containers))), 0);
-        assert_eq!(colour(&dragged, 302, 138), [1, 2, 3, 255], "upright at x = 302.5 now");
+        assert_eq!(colour(&dragged, 352, 138), [1, 2, 3, 255], "upright at x = 352.5 now");
     }
 
     /// A3-solver-35b, the picture and the hits (the CPU renderer and the hit tester, the

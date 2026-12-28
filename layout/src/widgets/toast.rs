@@ -2691,8 +2691,8 @@ mod autotest_generated {
 
     #[test]
     fn from_toast_for_dom_is_exactly_dom() {
-        // Each card has a mark, a clock and a sound of its own (`RefAny`s, equal to themselves alone): what is compared is
-        // the tree, the nodes' kinds and their styles.
+        // Each toast creates its own `RefAny`s for the timer and the sound, and two `RefAny`s are never equal. So compare
+        // the tree without them: the node types, classes, styles and events.
         fn shape(node: &Dom) -> (usize, Vec<CssProperty>, Vec<String>) {
             let own: Vec<CssProperty> = node.root.style.iter_inline_properties().map(|(p, _)| p.clone()).collect();
             let callbacks = node.root.get_callbacks().as_ref().iter().map(|c| format!("{:?}", c.event));

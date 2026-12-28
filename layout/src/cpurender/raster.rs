@@ -10980,8 +10980,9 @@ pub struct ComponentPreviewResult {
     pub content_height: f32,
 }
 
-/// Compute the tight bounding box of what the display list items show: what a clip cuts off is no part of it (a text's
-/// item is as wide as its longest line would be, also where the lines wrap in a box).
+/// Computes the bounding box of the visible parts of all display list items. Each item is cut by the
+/// clips around it: the item of a wrapped text is as wide as the text on a single line, for example
+/// 2574 px, but in a clip of 376 px it counts with 376 px.
 #[allow(clippy::match_same_arms)] // enum/value mapping/dispatch table: one arm per input variant
                                   // (or cross-type bindings that can't merge)
 fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
@@ -10990,7 +10991,7 @@ fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
     let mut max_x = f32::MIN;
     let mut max_y = f32::MIN;
     let mut has_items = false;
-    // The clips around the item, each cut by the ones around it.
+    // The open clips. Each one is already cut by the clips around it, so the last one is the visible area.
     let mut clips: Vec<LogicalRect> = Vec::new();
 
     for item in &dl.items {
@@ -11034,7 +11035,7 @@ fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
     }
 }
 
-/// The part of `rect` inside `clip`: a rect of no size at an edge of the clip when there is none.
+/// The part of `rect` inside `clip`. If they do not overlap, it is an empty rect at the edge of the clip.
 fn cut_by(rect: LogicalRect, clip: LogicalRect) -> LogicalRect {
     let span = |at: f32, long: f32, from: f32, room: f32| {
         let to = from + room.max(0.0);
@@ -15186,7 +15187,7 @@ mod autotest_generated {
         let rect = |x, y, w, h| DisplayListItem::Rect { bounds: wrect(x, y, w, h), color: RED, border_radius: BorderRadius::default() };
         let clip = |x, y, w, h| DisplayListItem::PushClip { bounds: wrect(x, y, w, h), border_radius: BorderRadius::default() };
         let of = |items| compute_content_bounds(&DisplayList { items, ..Default::default() });
-        // A clip in a clip shows what both show; behind them the whole of an item counts again.
+        // Two nested clips: the visible area is their intersection. After both are closed, an item counts in full size.
         let inside = vec![clip(0.0, 0.0, 50.0, 40.0), clip(10.0, 10.0, 100.0, 100.0), rect(0.0, 0.0, 900.0, 900.0)];
         assert_eq!(of(inside.clone()), Some((0.0, 0.0, 50.0, 40.0)));
         let behind = [DisplayListItem::PopClip, DisplayListItem::PopClip, rect(0.0, 0.0, 70.0, 5.0)];

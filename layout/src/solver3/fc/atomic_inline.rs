@@ -262,10 +262,13 @@ pub(super) fn atomic_inline_baseline_offset(
     }
 }
 
-/// Stores the scroll bars of the atomic inline `index`, which is `size` large, and how far its content reaches, as
-/// `cache::calculate_layout_for_subtree` does for a block and `taffy_bridge` for an item. Without them an inline-block
-/// with `overflow: auto` showed no bar and had nothing to scroll. The width of the bar at its side, 0 without one;
-/// `None` for a box that does not scroll.
+/// Stores the scroll bars and the content size of the inline-block `index` with the border box `size`.
+/// Example: an inline-block with `overflow: auto; height: 50px` and 120 px of content gets a vertical
+/// bar and can be scrolled by 70 px. Blocks and flex items get theirs in
+/// `cache::calculate_layout_for_subtree` and `taffy_bridge`.
+///
+/// Returns the width of the vertical bar (0 if the content fits), or `None` if the `overflow` of the
+/// box is `visible`, `hidden` or `clip`.
 fn store_bars_of_atomic_inline<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
     tree: &mut LayoutTree,
@@ -286,7 +289,7 @@ fn store_bars_of_atomic_inline<T: ParsedFontTrait>(
     }
     let node = tree.get(LayoutNodeId::new(index))?;
     let props = node.box_props.unpack();
-    // A flex or grid container reports its content with its padding (`layout_flex_grid`), the bars ask for the content's.
+    // For a flex or grid container, `overflow_size` includes the padding. The scroll bars need the size without it.
     let content = match node.formatting_context {
         FormattingContext::Flex | FormattingContext::Grid => LogicalSize::new(
             (interior.overflow_size.width - props.padding.left - props.padding.right).max(0.0),
@@ -440,7 +443,7 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
 
     // Recursively lay out the inline-block to get its final height and baseline.
     // Note: This does not affect its final position, only its dimensions.
-    // Once more when a bar at its side came or went: the contents stand beside it.
+    // If the vertical scroll bar appears or disappears, the content has a different width, so it is laid out a second time.
     let mut laid_out_again = false;
     let (layout_result, final_height) = loop {
         let layout_result = layout_formatting_context(
@@ -462,15 +465,34 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
                 layout_result.output.overflow_size.width,
                 content_box_size.width,
             );
-            atomic_inline_auto_height(
-                tree.get(LayoutNodeId::new(child_index))
-                    .map(|n| n.formatting_context),
+            let formatting_context =
+                tree.get(LayoutNodeId::new(child_index)).map(|n| n.formatting_context);
+            let content_based = atomic_inline_auto_height(
+                formatting_context,
                 tree.get(LayoutNodeId::new(child_index))
                     .and_then(|n| n.used_size)
                     .map(|s| s.height),
                 layout_result.output.overflow_size.height + bar,
                 box_props.padding.main_sum(writing_mode) + box_props.border.main_sum(writing_mode),
-            )
+            );
+            // `max-height` and `min-height` limit the height of the content (CSS 2.2 10.7): with
+            // `max-height: 40px`, an inline-block with 120 px of text is 40 px tall. Tables ignore
+            // both properties, as in `cache::calculate_layout_for_subtree`.
+            if matches!(formatting_context, Some(FormattingContext::Table)) {
+                content_based
+            } else {
+                let containing_height = atomic_inline_containing_block(constraints).height;
+                crate::solver3::sizing::clamp_auto_block_size(
+                    ctx.styled_dom,
+                    dom_id,
+                    &styled_node_state,
+                    content_based,
+                    if containing_height.is_finite() { containing_height } else { f32::NAN },
+                    &box_props,
+                    true,
+                    ctx.viewport_size,
+                )
+            }
         } else {
             tentative_size.height
         };
@@ -490,7 +512,7 @@ pub(super) fn measure_atomic_inline<T: ParsedFontTrait>(
             break (layout_result, final_height);
         }
         laid_out_again = true;
-        // (The first layout may have written its own size: see above.)
+        // The first layout may have changed `used_size`. Start again from the size that the CSS gives.
         if let Some(node) = tree.get_mut(LayoutNodeId::new(child_index)) {
             node.used_size = Some(tentative_size);
         }

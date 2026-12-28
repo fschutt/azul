@@ -241,8 +241,8 @@ fn what_is_painted_anew_is_bound_as_a_build_binds_it() {
     assert!(lw.frame_report.dl_node_patches > before, "premise: the steps patched the list");
 }
 
-/// A box on the line that cuts what is in it has a clip around its letters, which no piece of the list holds: such a
-/// line is built with its list, and the list is right (the window compares it with a whole build).
+/// Typing into a line that contains a box with `overflow: hidden` rebuilds the display list, because
+/// the clip of this box moves with the line. `patch_verify` compares the result with a full build.
 #[test]
 fn a_box_that_cuts_its_letters_is_built_with_its_list() {
     let line = boxed("line", vec![text("some words "), boxed("mark", vec![text("a long word")]), text(" and more")]);

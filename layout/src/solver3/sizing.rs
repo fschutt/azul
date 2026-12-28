@@ -6100,7 +6100,7 @@ mod autotest_generated {
 
     #[test]
     fn width_constraints_take_viewport_unit_minimums() {
-        // `min-width: 10vw` of an 800 px viewport is 80 px, as `width: 10vw` of the same box is.
+        // In a viewport of 800 px, `min-width: 10vw` is 80 px.
         let dom = constraints_dom();
         assert_eq!(width_constrained(&dom, VWMIN, 300.0, 800.0), 300.0);
         assert_eq!(
