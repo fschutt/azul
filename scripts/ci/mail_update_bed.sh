@@ -50,7 +50,8 @@ stops() {
 }
 starts() {
   runs && return 0
-  ( set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; set +a; cd /; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
+  # like systemd, it hands on none of the caller's files: the lock of an update is one of them
+  ( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; set +a; cd /; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
   echo $! > $P
 }
 [ "$1" = --quiet ] && shift
@@ -65,7 +66,7 @@ exit 0
 STUB
 stand_in systemd-run <<'STUB'
 #!/bin/bash
-( set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; STALWART_RECOVERY_MODE=1; STALWART_RECOVERY_MODE_PORT=8080; set +a; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
+( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; STALWART_RECOVERY_MODE=1; STALWART_RECOVERY_MODE_PORT=8080; set +a; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
 echo $! > /run/recovery.pid
 STUB
 for name in useradd chown journalctl; do stand_in $name <<< '#!/bin/sh'; done
