@@ -139,13 +139,13 @@ fn missing(ws: &Ws) -> Option<Refusal> {
     if has_no_file {
         return Some(Refusal::NoFileChosen);
     }
-    ws.drafts.recovery_code.trim().is_empty().then_some(Refusal::NoCodeTyped)
+    ws.drafts.recovery_code.is_blank().then_some(Refusal::NoCodeTyped)
 }
 
 /// The work with the code that was typed.
 fn recovery_job(ws: &mut Ws, question: Question) -> Job {
     let _opened = ws.services.gate.open("recovery code");
-    let code = azworkspace_core::secret_stores::Zeroizing::new(ws.drafts.recovery_code.to_string());
+    let code = ws.drafts.recovery_code.with(|text| azworkspace_core::secret_stores::Zeroizing::new(text.to_string()));
     let ways = ways(ws);
     let copy = match ws.recovery.asks {
         crate::ws_recovery::Asks::Copy => Some(std::path::PathBuf::from(ws.drafts.recovery_path.trim())),

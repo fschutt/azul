@@ -144,7 +144,7 @@ pub(crate) fn look_for(ws: &mut Ws, name: &str) {
 /// A key is typed as a user types it, and checked and kept.
 pub(crate) fn type_key(ws: &mut Ws, seller: Seller, key: &str) {
     press(ws, Act::Buy(BuyAct::Seller(seller)));
-    ws.drafts.buy.key = key.to_string();
+    ws.drafts.buy.key = azul_crypto::SecretText::new(key);
     press(ws, Act::Buy(BuyAct::KeySave));
 }
 

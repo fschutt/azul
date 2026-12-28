@@ -110,12 +110,12 @@ fn typed(ws: &mut Ws) -> Result<UploadKey, Words> {
     let form = &mut ws.drafts.drive;
     let key = UploadKey {
         access_key_id: Secret::new(form.upload_id.trim()),
-        secret_access_key: Secret::new(form.upload_secret.0.trim()),
+        secret_access_key: form.upload_secret.with(|text| Secret::new(text.trim())),
         session_token: None,
         expires: None,
     };
     key.check()?;
-    drop(Secret::from_string(std::mem::take(&mut form.upload_secret.0)));
+    form.upload_secret.clear();
     Ok(key)
 }
 
@@ -204,7 +204,7 @@ pub(crate) fn give_sheet(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows.extend(said(ws));
     rows.push(controls(vec![button(app, "azworkspace-drive-key-rights", "workspace-drive-key-rights", act(DriveAct::CopyRights))]));
     rows.push(field(app, Field::Drive(DriveField::UploadId), &drafts.upload_id, "azworkspace-drive-key-id", "azworkspace-drive-key-id-placeholder", "workspace-drive-key-id", "gap: 3px;"));
-    rows.push(secret_field(app, Field::Drive(DriveField::UploadSecret), &drafts.upload_secret.0, "azworkspace-drive-key-secret", "azworkspace-drive-key-secret-placeholder", "workspace-drive-key-secret", "gap: 3px;"));
+    rows.push(secret_field(app, Field::Drive(DriveField::UploadSecret), &drafts.upload_secret, "azworkspace-drive-key-secret", "azworkspace-drive-key-secret-placeholder", "workspace-drive-key-secret", "gap: 3px;"));
     rows.push(foot(app, primary(app, "azworkspace-drive-key-go", "workspace-drive-key-go", act(DriveAct::GiveKey))));
     rows
 }

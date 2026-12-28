@@ -13,30 +13,6 @@ use crate::{
     ws_person::{PasswordField, SystemCheck},
 };
 
-/// The password as it is typed. It is zeroed when it goes, and it prints as `***`.
-#[derive(Clone, Default)]
-pub(crate) struct PasswordDraft(Zeroizing<String>);
-
-impl PasswordDraft {
-    pub(crate) fn of(text: &str) -> PasswordDraft {
-        PasswordDraft(Zeroizing::new(text.to_string()))
-    }
-
-    pub(crate) fn text(&self) -> &str {
-        &self.0
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl std::fmt::Debug for PasswordDraft {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.is_empty() { "PasswordDraft()" } else { "PasswordDraft(***)" })
-    }
-}
-
 /// What the buttons beside the field do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PersonAct {
@@ -49,7 +25,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: PersonAct, out: &mut Vec<Effect>) {
         PersonAct::Confirm => {
             let typed = std::mem::take(&mut ws.drafts.local_password);
             let Some(system) = &ws.services.secrets.system else { return };
-            if let Some(job) = SystemCheck::typed(system, typed.0) {
+            if let Some(job) = SystemCheck::typed(system, typed.with(|text| Zeroizing::new(text.to_string()))) {
                 out.push(Effect::Job(Box::new(WsJob::Password(Box::new(job)))));
             }
         }
@@ -65,7 +41,7 @@ impl Ws {
 
     /// The field goes, and what was typed. The work that waited hears that the person closed the question.
     pub(crate) fn close_password(&mut self) {
-        self.drafts.local_password = PasswordDraft::default();
+        self.drafts.local_password.clear();
         if self.readable == Field::LocalPassword {
             self.readable = Field::None;
         }
@@ -87,7 +63,7 @@ impl Ws {
 /// The field and its buttons. `cancel`: what "Cancel" does here.
 pub(crate) fn rows(ws: &Ws, app: &RefAny, field: PasswordField, cancel: Act) -> Vec<Dom> {
     let password = "azworkspace-person-password";
-    let mut rows = vec![first_secret_field(app, Field::LocalPassword, ws.drafts.local_password.text(), password, "azworkspace-person-placeholder", "workspace-person-password", "gap: 3px; align-items: stretch;")];
+    let mut rows = vec![first_secret_field(app, Field::LocalPassword, &ws.drafts.local_password, password, "azworkspace-person-placeholder", "workspace-person-password", "gap: 3px; align-items: stretch;")];
     let (label, id, confirm) = ("azworkspace-person-confirm", "workspace-person-confirm", Act::Person(PersonAct::Confirm));
     let confirm = match field {
         PasswordField::Waits => primary(app, label, id, confirm),

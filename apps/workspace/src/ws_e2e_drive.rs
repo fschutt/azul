@@ -91,7 +91,7 @@ fn set_up(ws: &mut Ws) {
 fn give_key(ws: &mut Ws, id: &str) {
     press(ws, act(DriveAct::Sheet(DriveSheet::UploadKey)));
     ws.drafts.drive.upload_id = id.to_string();
-    ws.drafts.drive.upload_secret.0 = "made-up-and-no-key-of-anybody".to_string();
+    ws.drafts.drive.upload_secret = azul_crypto::SecretText::new("made-up-and-no-key-of-anybody");
     press(ws, act(DriveAct::GiveKey));
 }
 

@@ -330,7 +330,8 @@ fn leaving_a_sheet_clears_what_was_typed() {
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
     ws.drafts.drive.key = KEY.to_string();
     let _left = ws_actions::reduce(&mut ws, act(DriveAct::Back));
-    assert_eq!((ws.sheet.clone(), ws.drafts.drive.clone()), (Sheet::None, DriveDrafts::default()));
+    assert_eq!(ws.sheet, Sheet::None);
+    assert_eq!(ws.drafts.drive, DriveDrafts::default());
 }
 
 #[test]

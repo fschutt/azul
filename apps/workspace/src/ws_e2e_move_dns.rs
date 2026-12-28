@@ -121,7 +121,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
         "move_new_servers": ui.new_servers().join(","),
         "move_old_servers": ui.old_servers().join(","),
         "move_registry": registry,
-        "move_draft_key": !ws.drafts.move_key.0.is_empty(),
+        "move_draft_key": !ws.drafts.move_key.is_empty(),
     });
     if let (Some(into), Some(from)) = (state.as_object_mut(), keys.as_object()) {
         into.extend(from.iter().map(|(name, value)| (name.clone(), value.clone())));
@@ -165,7 +165,7 @@ fn open(ws: &mut Ws) -> Result<MoveWorld, String> {
 /// The key typed and "Start" pressed: the zone is made, the old lines are read.
 fn review(ws: &mut Ws) -> Result<MoveWorld, String> {
     let world = open(ws)?;
-    ws.drafts.move_key.0 = SAMPLE_CF_TOKEN.to_string();
+    ws.drafts.move_key = azul_crypto::SecretText::new(SAMPLE_CF_TOKEN);
     press(ws, act(MoveAct::Start));
     Ok(world)
 }
@@ -218,7 +218,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "sheet-move-failed" => {
             open(ws)?;
-            ws.drafts.move_key.0 = WRONG_KEY.to_string();
+            ws.drafts.move_key = azul_crypto::SecretText::new(WRONG_KEY);
             press(ws, act(MoveAct::Start));
         }
         "sheet-move-review" => {
@@ -240,7 +240,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let world = names_page(ws)?;
             world.set_ds(CASE_NO_TEMPLATE, 1);
             press(ws, act(MoveAct::Open(CASE_NO_TEMPLATE.to_string())));
-            ws.drafts.move_key.0 = SAMPLE_CF_TOKEN.to_string();
+            ws.drafts.move_key = azul_crypto::SecretText::new(SAMPLE_CF_TOKEN);
             press(ws, act(MoveAct::Start));
             press(ws, act(MoveAct::AskCopy));
             press(ws, act(MoveAct::Copy));
@@ -263,7 +263,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let world = names_page(ws)?;
             world.account().desk.quick_scan(CASE_NO_TEMPLATE, &[("A", CASE_NO_TEMPLATE, "203.0.113.80", None), ("A", "mail.shop.example", "203.0.113.7", None)]);
             press(ws, act(MoveAct::Open(CASE_NO_TEMPLATE.to_string())));
-            ws.drafts.move_key.0 = SAMPLE_CF_TOKEN.to_string();
+            ws.drafts.move_key = azul_crypto::SecretText::new(SAMPLE_CF_TOKEN);
             press(ws, act(MoveAct::Start));
             press(ws, act(MoveAct::AskCopy));
             press(ws, act(MoveAct::Copy));

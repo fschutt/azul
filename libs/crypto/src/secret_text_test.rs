@@ -23,3 +23,12 @@ fn equality_is_that_of_the_texts() {
     assert_ne!(one, SecretText::new("aa"));
     assert_eq!(one, SecretText::new(" a\n").trimmed());
 }
+
+#[test]
+fn a_cleared_text_is_empty_and_white_space_is_blank() {
+    let mut key = SecretText::new(" k ");
+    assert!(!key.is_blank() && !key.is_empty());
+    key.clear();
+    assert!(key.is_empty() && key.is_blank());
+    assert!(SecretText::new(" \n").is_blank() && !SecretText::new(" ").is_empty());
+}

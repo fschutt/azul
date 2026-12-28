@@ -59,16 +59,22 @@ impl<S> Scoped<S> {
         Scoped { scope: self.scope.clone(), secret: self.secret.duplicate() }
     }
 
-    /// The same key as `make` reads it: checked, or without the white space around it. The scope stays.
+    /// The secret itself, for the field that shows what was typed.
+    #[must_use]
+    pub fn secret(&self) -> &SecretText {
+        &self.secret
+    }
+
+    /// The same key as `make` reads it: checked, and without the white space around it. The scope stays. `None` when `make` finds none.
     ///
     /// # Errors
     ///
     /// What `make` says.
-    pub fn try_map<E>(&self, make: impl FnOnce(&S, &str) -> Result<SecretText, E>) -> Result<Scoped<S>, E>
+    pub fn try_map<E>(&self, make: impl FnOnce(&S, &str) -> Result<Option<SecretText>, E>) -> Result<Option<Scoped<S>>, E>
     where
         S: Clone,
     {
-        Ok(Scoped { scope: self.scope.clone(), secret: self.with(make)? })
+        Ok(self.with(make)?.map(|secret| Scoped { scope: self.scope.clone(), secret }))
     }
 }
 

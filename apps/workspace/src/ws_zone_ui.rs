@@ -5,6 +5,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::Workspace,
     cf_access::{Extent, Inactive, Right, TokenCheck, ValidUntil, ZoneSeen, RIGHT_DNS_EDIT, RIGHT_DNS_READ, RIGHT_ZONE_READ, TOKENS_PAGE},
@@ -84,7 +85,7 @@ fn token_field(st: &ZoneUi, app: &RefAny) -> Vec<Dom> {
     }
     buttons.push(button(app, "azworkspace-zone-tokens-page", "workspace-zone-tokens-page", Act::OpenUrl(TOKENS_PAGE.to_string())));
     vec![
-        secret_field(app, Field::Zone(ZoneField::Token), st.token.as_str(), "azworkspace-zone-token", "azworkspace-zone-token-placeholder", "workspace-zone-token", "gap: 3px; max-width: 520px;"),
+        secret_field(app, Field::Zone(ZoneField::Token), &SecretText::new(st.token.as_str()), "azworkspace-zone-token", "azworkspace-zone-token-placeholder", "workspace-zone-token", "gap: 3px; max-width: 520px;"),
         controls(buttons),
     ]
 }

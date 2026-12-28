@@ -29,7 +29,7 @@ use crate::{
     ws_group_sheets::said,
     ws_groups_ui::{tag, GREEN, GREY, YELLOW},
     ws_half, ws_lines,
-    ws_look::{self, area, button, card, code, controls, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary},
+    ws_look::{self, button, card, code, controls, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary, secret_area},
     ws_nav::{Section, View},
     ws_versions::{newest, Newest},
 };
@@ -437,7 +437,7 @@ fn key_form(ws: &Ws, app: &RefAny) -> Dom {
         said(ws)
             .into_iter()
             .chain([
-                area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
+                secret_area(app, Field::KeyText, &ws.drafts.key_text, "azworkspace-key-paste-label", "azworkspace-key-paste-placeholder", "workspace-key-text"),
                 controls(vec![
                     button(app, "azworkspace-cancel", "workspace-key-cancel", Act::CloseSheet),
                     primary(app, "azworkspace-key-use", "workspace-key-use", Act::UseKey),

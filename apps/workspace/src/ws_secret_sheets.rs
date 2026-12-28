@@ -22,7 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_group_sheets::said,
     ws_groups_ui::chip,
-    ws_look::{self, area, button, code_block, controls, danger, field, heading, muted, plain, primary, secret_field},
+    ws_look::{self, button, code_block, controls, danger, field, heading, muted, plain, primary, secret_area, secret_field},
     ws_runners_ui::seen_by,
     ws_secrets::{SecretField, SecretSheet, SecretsAct},
 };
@@ -124,7 +124,7 @@ fn new_secret(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         }
         rows.push(field(app, input(SecretField::Target), &drafts.target, "azworkspace-kept-target", "azworkspace-kept-target-ph", "workspace-kept-target", "gap: 3px;"));
     }
-    rows.push(area(app, input(SecretField::Value), &drafts.value, "azworkspace-kept-value", "azworkspace-kept-value-ph", "workspace-kept-value-field"));
+    rows.push(secret_area(app, input(SecretField::Value), &drafts.value, "azworkspace-kept-value", "azworkspace-kept-value-ph", "workspace-kept-value-field"));
     rows.push(muted(&t_args("azworkspace-kept-value-note", &[("max", Arg::from(caps.value_bytes))])));
     rows.push(foot(
         app,
@@ -178,7 +178,7 @@ fn edit(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         buttons.push(button(app, "azworkspace-kept-edit-reload", "workspace-kept-reload", act(SecretsAct::EditReload)));
     }
     buttons.push(primary(app, "azworkspace-kept-save", "workspace-kept-edit-save", act(SecretsAct::EditSave)));
-    rows.push(area(app, input(SecretField::NewValue), &ws.drafts.secrets.new_value, "azworkspace-kept-edit-new", "azworkspace-kept-value-ph", "workspace-kept-new-value-field"));
+    rows.push(secret_area(app, input(SecretField::NewValue), &ws.drafts.secrets.new_value, "azworkspace-kept-edit-new", "azworkspace-kept-value-ph", "workspace-kept-new-value-field"));
     rows.push(muted(&t_args("azworkspace-kept-value-note", &[("max", Arg::from(caps.value_bytes))])));
     rows.push(foot(app, buttons));
     rows

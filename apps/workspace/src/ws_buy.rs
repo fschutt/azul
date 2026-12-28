@@ -17,9 +17,9 @@
 //! and is kept in the key store only; what is typed is in `BuyDrafts` (its `Debug` blanks it) until
 //! a button takes it.
 
-use std::fmt;
 
 use azul_appkit::l10n::t;
+use azul_crypto::SecretText;
 use azworkspace_core::{
     admin_model::Action,
     checks::Level,
@@ -132,31 +132,25 @@ pub(crate) enum BuyField {
     Key,
 }
 
-/// The texts typed in this flow. `Debug` prints the key as `***`, whether it is filled or not.
-#[derive(Clone, Default)]
+/// The texts typed in this flow.
+#[derive(Debug, Default)]
 pub(crate) struct BuyDrafts {
-    pub(crate) key: String,
-}
-
-impl fmt::Debug for BuyDrafts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BuyDrafts").field("key", &"***").finish()
-    }
+    pub(crate) key: SecretText,
 }
 
 impl BuyDrafts {
     /// The text of `field`.
     #[cfg(test)]
-    pub(crate) fn get(&self, field: BuyField) -> &str {
+    pub(crate) fn get(&self, field: BuyField) -> String {
         match field {
-            BuyField::Key => &self.key,
+            BuyField::Key => self.key.with(str::to_string),
         }
     }
 
     /// Keeps `text` as the text of `field`.
     pub(crate) fn set(&mut self, field: BuyField, text: &str) {
         match field {
-            BuyField::Key => self.key = text.to_string(),
+            BuyField::Key => self.key = SecretText::new(text),
         }
     }
 }
@@ -396,17 +390,14 @@ fn timeout_words(seller: Seller, name: &str) -> Words {
 /// # Errors
 ///
 /// `azworkspace-buy-key-shape`: nothing, too long, or with a space or a control character in it.
-pub(crate) fn typed_key(text: String) -> Outcome<Secret> {
-    let secret = Secret::from_string(text);
-    let trimmed = secret.expose().trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_KEY_CHARS || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(Words::new("azworkspace-buy-key-shape"));
-    }
-    if trimmed.len() == secret.expose().len() {
-        Ok(secret)
-    } else {
-        Ok(Secret::new(trimmed))
-    }
+pub(crate) fn typed_key(typed: &SecretText) -> Outcome<Secret> {
+    typed.with(|text| {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_KEY_CHARS || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(Words::new("azworkspace-buy-key-shape"));
+        }
+        Ok(Secret::new(text))
+    })
 }
 
 /// What the buttons of "Get a domain" do.
@@ -482,7 +473,7 @@ fn pick(ws: &mut Ws, name: &str, out: &mut Vec<Effect>) {
 fn key_save(ws: &mut Ws, out: &mut Vec<Effect>) {
     let seller = ws.buy.seller;
     let typed = std::mem::take(&mut ws.drafts.buy.key);
-    match typed_key(typed) {
+    match typed_key(&typed) {
         Ok(key) => {
             ws.notice = None;
             start(ws, "azworkspace-buy-busy-key", Job::Key { env: env(ws), seller, key }, out);

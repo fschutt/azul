@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use azul::prelude::*;
+use azul_crypto::SecretText;
 use azworkspace_core::{limits::Limits, mail_relay};
 
 use crate::{
@@ -67,75 +68,57 @@ pub(crate) enum MailField {
 }
 
 /// The texts typed on the tab. Nothing of it is saved by typing.
-#[derive(Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct MailDrafts {
     pub(crate) purpose: String,
     pub(crate) contact: String,
     pub(crate) volume: String,
-    pub(crate) token: String,
-    pub(crate) ovh_app: String,
-    pub(crate) ovh_secret: String,
-    pub(crate) ovh_consumer: String,
+    pub(crate) token: SecretText,
+    pub(crate) ovh_app: SecretText,
+    pub(crate) ovh_secret: SecretText,
+    pub(crate) ovh_consumer: SecretText,
     pub(crate) ovh_region: String,
     pub(crate) relay_host: String,
     pub(crate) relay_user: String,
-    pub(crate) relay_secret: String,
-}
-
-impl std::fmt::Debug for MailDrafts {
-    /// The secrets print as `***`, whether they are filled or not.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MailDrafts")
-            .field("purpose", &self.purpose)
-            .field("contact", &self.contact)
-            .field("volume", &self.volume)
-            .field("token", &"***")
-            .field("ovh_app", &self.ovh_app)
-            .field("ovh_secret", &"***")
-            .field("ovh_consumer", &"***")
-            .field("ovh_region", &self.ovh_region)
-            .field("relay_host", &self.relay_host)
-            .field("relay_user", &self.relay_user)
-            .field("relay_secret", &"***")
-            .finish()
-    }
+    pub(crate) relay_secret: SecretText,
 }
 
 impl MailDrafts {
     /// The draft of `field`.
     #[cfg(test)]
-    pub(crate) fn get(&self, field: MailField) -> &str {
+    pub(crate) fn get(&self, field: MailField) -> String {
         match field {
-            MailField::Purpose => &self.purpose,
-            MailField::ContactName => &self.contact,
-            MailField::Volume => &self.volume,
-            MailField::Token => &self.token,
-            MailField::OvhApp => &self.ovh_app,
-            MailField::OvhSecret => &self.ovh_secret,
-            MailField::OvhConsumer => &self.ovh_consumer,
-            MailField::OvhRegion => &self.ovh_region,
-            MailField::RelayHost => &self.relay_host,
-            MailField::RelayUser => &self.relay_user,
-            MailField::RelaySecret => &self.relay_secret,
+            MailField::Purpose => self.purpose.clone(),
+            MailField::ContactName => self.contact.clone(),
+            MailField::Volume => self.volume.clone(),
+            MailField::Token => self.token.with(str::to_string),
+            MailField::OvhApp => self.ovh_app.with(str::to_string),
+            MailField::OvhSecret => self.ovh_secret.with(str::to_string),
+            MailField::OvhConsumer => self.ovh_consumer.with(str::to_string),
+            MailField::OvhRegion => self.ovh_region.clone(),
+            MailField::RelayHost => self.relay_host.clone(),
+            MailField::RelayUser => self.relay_user.clone(),
+            MailField::RelaySecret => self.relay_secret.with(str::to_string),
         }
     }
 
     /// Keeps `text` as the draft of `field`, cut to what the field may hold.
     pub(crate) fn set(&mut self, field: MailField, text: &str) {
+        let cut = |max| azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
         let (slot, max) = match field {
             MailField::Purpose => (&mut self.purpose, 200),
             MailField::ContactName => (&mut self.contact, 80),
             MailField::Volume => (&mut self.volume, 7),
-            MailField::Token => (&mut self.token, 256),
-            MailField::OvhApp => (&mut self.ovh_app, 256),
-            MailField::OvhSecret => (&mut self.ovh_secret, 256),
-            MailField::OvhConsumer => (&mut self.ovh_consumer, 256),
+            MailField::Token => return self.token = SecretText::new(cut(256)),
+            MailField::OvhApp => return self.ovh_app = SecretText::new(cut(256)),
+            MailField::OvhSecret => return self.ovh_secret = SecretText::new(cut(256)),
+            MailField::OvhConsumer => return self.ovh_consumer = SecretText::new(cut(256)),
             MailField::OvhRegion => (&mut self.ovh_region, 8),
             MailField::RelayHost => (&mut self.relay_host, 253),
             MailField::RelayUser => (&mut self.relay_user, mail_relay::MAX_USER_CHARS),
-            MailField::RelaySecret => (&mut self.relay_secret, mail_relay::MAX_SECRET_CHARS),
+            MailField::RelaySecret => return self.relay_secret = SecretText::new(cut(mail_relay::MAX_SECRET_CHARS)),
         };
-        *slot = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
+        *slot = cut(max);
     }
 
     /// Forgets what was typed for a relay.

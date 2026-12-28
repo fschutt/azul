@@ -69,7 +69,7 @@ fn anna(computer: &Computer, dir: &TempDir) -> Ws {
 fn write_down(ws: &mut Ws) -> String {
     press(ws, Act::Recovery(RecoveryAct::Open));
     let code = ws.recovery.code.as_ref().unwrap().to_string();
-    ws.drafts.recovery_code = code.to_lowercase().replace('-', " ");
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code.to_lowercase().replace('-', " "));
     press(ws, Act::Recovery(RecoveryAct::Save));
     assert_eq!(ws.recovery.problem, None);
     assert_eq!((ws.recovery.is_made, &ws.recovery.code), (Some(true), &None));
@@ -95,10 +95,10 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     let mut ws = other.start(&dir);
     assert!(ws.login.shown() && ws.recovery.is_there);
     press(&mut ws, Act::Login(LoginAct::AskCode));
-    ws.drafts.recovery_code = "0000".to_string();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new("0000");
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert!(matches!(&ws.login.step, Step::Refused(Refusal::Code(words)) if words.key == "azworkspace-recovery-no-code"));
-    ws.drafts.recovery_code = code;
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
     assert!(ws.drafts.recovery_code.is_empty() && ws.recovery_line().is_none());
@@ -137,11 +137,11 @@ fn one_file_and_the_code_bring_everything_back_on_an_empty_computer() {
     assert!(ws.login.shown() && !ws.recovery.is_there && ws.workspace.is_empty());
     press(&mut ws, Act::Login(LoginAct::AskCopy));
     ws.drafts.recovery_path = copy.display().to_string();
-    ws.drafts.recovery_code = recovery::new_code(&mut OsRng).unwrap().to_string();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(recovery::new_code(&mut OsRng).unwrap().to_string());
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert!(matches!(&ws.login.step, Step::Refused(Refusal::Code(words)) if words.key == "azworkspace-recovery-other-code"));
     assert!(!home.path().join(azworkspace_core::admin_model::FILE).exists());
-    ws.drafts.recovery_code = code;
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
     assert_eq!((&ws.workspace.people, ws.domains.len(), ws.running), (&people, 1, 0));
@@ -173,7 +173,7 @@ fn a_copy_takes_the_place_of_an_empty_workspace() {
     press(&mut ws, Act::Login(LoginAct::SignOut));
     press(&mut ws, Act::Login(LoginAct::AskCopy));
     ws.drafts.recovery_path = stick.path().join("AzWorkspace.azworkspace").display().to_string();
-    ws.drafts.recovery_code = code;
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)), "{:?}", ws.login.step);
     assert!(other.shared.get(&account::own_entry(&made)).unwrap().is_some());
@@ -199,7 +199,7 @@ fn somebody_who_made_another_account_comes_back_with_the_code() {
     press(&mut ws, Act::Login(LoginAct::SignOut));
     press(&mut ws, Act::Login(LoginAct::Choose(before.clone())));
     assert!(ws.recovery.is_there);
-    ws.drafts.recovery_code = code;
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!((ws.login.signed_in_id(), ws.is_stranger()), (Some(before.as_str()), false));
     assert!(other.shared.get(&account::own_entry(&made)).unwrap().is_some());
@@ -214,7 +214,7 @@ fn a_code_that_was_not_typed_again_is_none() {
     let (mac, dir) = (Computer::new(), TempDir::new("recovery-typed"));
     let mut ws = anna(&mac, &dir);
     press(&mut ws, Act::Recovery(RecoveryAct::Open));
-    ws.drafts.recovery_code = "wrong".to_string();
+    ws.drafts.recovery_code = azul_crypto::SecretText::new("wrong");
     press(&mut ws, Act::Recovery(RecoveryAct::Save));
     assert!(ws.recovery.problem.is_some() && ws.recovery_line().is_some() && !dir.path().join(recovery::FILE).exists());
     press(&mut ws, Act::CloseSheet);
@@ -446,7 +446,7 @@ fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
     assert_eq!(mac.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"), "no other key went");
     assert!(ws.login.shown() && ws.recovery.is_there);
     assert!(ws.login.file.is_none());
-    ws.drafts.recovery_code = code;
+    ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     press(&mut ws, Act::Login(LoginAct::Recover));
     assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
 }

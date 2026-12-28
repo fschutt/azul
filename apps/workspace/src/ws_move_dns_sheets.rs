@@ -134,7 +134,7 @@ fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         out.push(muted(&t("azworkspace-move-key-kept")).with_id("workspace-move-key-kept"));
     } else {
         out.push(muted(&t("azworkspace-move-key-where")));
-        out.push(secret_field(app, Field::MoveKey, &ws.drafts.move_key.0, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"));
+        out.push(secret_field(app, Field::MoveKey, &ws.drafts.move_key, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"));
     }
     let start = if ws.running > 0 {
         idle_button(app, "azworkspace-move-start", "workspace-move-start", act(MoveAct::Start), "azworkspace-busy")
@@ -365,7 +365,7 @@ fn key_box(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let idle = ws.running > 0;
     vec![
         first,
-        secret_field(app, Field::MoveKey, &ws.drafts.move_key.0, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"),
+        secret_field(app, Field::MoveKey, &ws.drafts.move_key, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"),
         controls(vec![when(app, !idle, false, "azworkspace-move-key-save", "workspace-move-key-save", MoveAct::SaveKey, "azworkspace-busy")]),
     ]
 }

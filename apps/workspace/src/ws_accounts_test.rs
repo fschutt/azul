@@ -329,7 +329,7 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
     login(&mut two.ws, LoginAct::ForgetCodeFirst);
     assert_eq!((two.ws.login.signed_in_id(), &two.ws.sheet), (Some(anna.as_str()), &Sheet::Recovery));
     let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
-    two.ws.drafts.recovery_code = code.clone();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new(code.clone());
     press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
     press(&mut two.ws, Act::CloseSheet);
 
@@ -339,11 +339,11 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
     assert_eq!(refusal(&two.ws), "azworkspace-login-key-gone");
     login(&mut two.ws, LoginAct::ForgetWithCode);
     assert_eq!(stage(&two.ws), Stage::Code);
-    two.ws.drafts.recovery_code = "0000".to_string();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new("0000");
     login(&mut two.ws, LoginAct::Recover);
     assert_eq!(refusal(&two.ws), "azworkspace-recovery-no-code");
     login(&mut two.ws, LoginAct::ForgetWithCode);
-    two.ws.drafts.recovery_code = code.clone();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new(code.clone());
     login(&mut two.ws, LoginAct::Recover);
     assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
     let said = texts(&[sheet(&two.ws, &RefAny::new(())).1]);
@@ -353,7 +353,7 @@ fn a_recovery_code_can_be_made_before_an_account_goes() {
 
     // and it does
     login(&mut two.ws, LoginAct::AskCode);
-    two.ws.drafts.recovery_code = code;
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     login(&mut two.ws, LoginAct::Recover);
     assert_eq!(two.ws.login.signed_in_id(), Some(anna.as_str()));
 }
@@ -399,7 +399,7 @@ fn a_removal_with_the_code_leaves_the_key_of_another_account() {
     login(&mut two.ws, LoginAct::LogIn);
     press(&mut two.ws, Act::Recovery(RecoveryAct::Open));
     let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
-    two.ws.drafts.recovery_code = code.clone();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new(code.clone());
     press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
     login(&mut two.ws, LoginAct::SignOut);
     let (elsewhere, other) = (Mac::new(), TempDir::new("accounts-foreign-key-2"));
@@ -414,7 +414,7 @@ fn a_removal_with_the_code_leaves_the_key_of_another_account() {
     assert_eq!(refusal(&two.ws), "azworkspace-login-closed");
     two.mac.person(Person::Allows);
     login(&mut two.ws, LoginAct::ForgetWithCode);
-    two.ws.drafts.recovery_code = code;
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new(code);
     login(&mut two.ws, LoginAct::Recover);
     assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
 
@@ -540,11 +540,11 @@ fn a_typed_code_goes_with_cancel_and_with_a_sleep() {
     let _english = crate::l10n::in_english();
     let mut two = two("accounts-typed-code");
     login(&mut two.ws, LoginAct::AskCode);
-    two.ws.drafts.recovery_code = "1234".to_string();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new("1234");
     let _never_ends = begins(&mut two.ws, Act::Login(LoginAct::Recover));
     login(&mut two.ws, LoginAct::Cancel);
     assert!(two.ws.drafts.recovery_code.is_empty());
-    two.ws.drafts.recovery_code = "1234".to_string();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new("1234");
     assert!(two.ws.person_left(Why::Suspended), "the page is drawn anew");
     assert!(two.ws.drafts.recovery_code.is_empty() && !two.ws.person_left(Why::Suspended), "once");
 }
@@ -555,7 +555,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     let _english = crate::l10n::in_english();
     let mut two = two("accounts-code-slept");
     login(&mut two.ws, LoginAct::AskCode);
-    two.ws.drafts.recovery_code = "1234".to_string();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new("1234");
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
     assert!(two.ws.person_left(Why::Suspended));
     assert_eq!((two.ws.login.is_busy(), two.ws.running), (false, 0));
@@ -565,7 +565,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     let berta = two.berta.clone();
     login(&mut two.ws, LoginAct::Forget(berta));
     login(&mut two.ws, LoginAct::ForgetWithCode);
-    two.ws.drafts.recovery_code = "1234".to_string();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new("1234");
     let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
     assert!(two.ws.person_left(Why::Suspended));
     assert!(two.ws.accounts_ui.removal.is_none() && two.ws.running == 0);
@@ -575,7 +575,7 @@ fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
     let berta = two.berta.clone();
     login(&mut two.ws, LoginAct::Forget(berta));
     login(&mut two.ws, LoginAct::ForgetWithCode);
-    two.ws.drafts.recovery_code = "1234".to_string();
+    two.ws.drafts.recovery_code = azul_crypto::SecretText::new("1234");
     login(&mut two.ws, LoginAct::Recover);
     assert!(matches!(stage(&two.ws), Stage::Refused(_)));
     assert!(two.ws.person_left(Why::Suspended) && two.ws.accounts_ui.removal.is_none());

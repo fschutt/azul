@@ -48,7 +48,6 @@ fn the_key_that_is_typed_is_never_printed_not_even_in_the_debug_text_of_the_stat
     assert_eq!(drafts.get(BuyField::Key), "cf-key-0123456789-secret");
     let text = format!("{drafts:?}");
     assert!(!text.contains("secret") && !text.contains("0123456789"), "{text}");
-    assert!(text.contains("***"), "{text}");
     let ui = BuyUi { session: Some((Seller::Epik, Secret::new("epik-key-9876543210-secret"))), ..BuyUi::default() };
     let text = format!("{ui:?}");
     assert!(!text.contains("9876543210") && !text.contains("epik-key"), "{text}");
@@ -56,27 +55,27 @@ fn the_key_that_is_typed_is_never_printed_not_even_in_the_debug_text_of_the_stat
 
 #[test]
 fn a_typed_key_is_one_line_with_no_space_and_is_trimmed() {
-    assert!(typed_key(String::new()).is_err());
-    assert!(typed_key("   ".to_string()).is_err());
-    assert!(typed_key("two words".to_string()).is_err());
-    assert!(typed_key("line\nbreak".to_string()).is_err());
-    assert!(typed_key("a".repeat(MAX_KEY_CHARS + 1)).is_err());
-    assert_eq!(typed_key("a".repeat(MAX_KEY_CHARS)).map(|key| key.expose().len()), Ok(MAX_KEY_CHARS));
-    let key = typed_key("  abc123  ".to_string()).expect("a key");
+    assert!(typed_key(&azul_crypto::SecretText::new(String::new())).is_err());
+    assert!(typed_key(&azul_crypto::SecretText::new("   ".to_string())).is_err());
+    assert!(typed_key(&azul_crypto::SecretText::new("two words".to_string())).is_err());
+    assert!(typed_key(&azul_crypto::SecretText::new("line\nbreak".to_string())).is_err());
+    assert!(typed_key(&azul_crypto::SecretText::new("a".repeat(MAX_KEY_CHARS + 1))).is_err());
+    assert_eq!(typed_key(&azul_crypto::SecretText::new("a".repeat(MAX_KEY_CHARS))).map(|key| key.expose().len()), Ok(MAX_KEY_CHARS));
+    let key = typed_key(&azul_crypto::SecretText::new("  abc123  ".to_string())).expect("a key");
     assert_eq!(key.expose(), "abc123");
-    let refusal = typed_key("a b".to_string()).expect_err("a key with a space");
+    let refusal = typed_key(&azul_crypto::SecretText::new("a b".to_string())).expect_err("a key with a space");
     assert_eq!(refusal.key, "azworkspace-buy-key-shape");
 }
 
 #[test]
 fn saving_a_key_takes_the_text_out_of_the_draft_at_once() {
     let mut ws = window("test-draft");
-    ws.drafts.buy.key = SAMPLE_CF_TOKEN.to_string();
+    ws.drafts.buy.key = azul_crypto::SecretText::new(SAMPLE_CF_TOKEN);
     let out = effects(&mut ws, BuyAct::KeySave);
     assert!(ws.drafts.buy.key.is_empty());
     assert_eq!(out.len(), 1);
     // a key that is not one is refused in words and the draft is empty as well
-    ws.drafts.buy.key = "no good".to_string();
+    ws.drafts.buy.key = azul_crypto::SecretText::new("no good");
     let out = effects(&mut ws, BuyAct::KeySave);
     assert!(out.is_empty());
     assert!(ws.drafts.buy.key.is_empty());

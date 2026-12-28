@@ -18,6 +18,7 @@ use std::{
 };
 
 use azul_storage::keyring::KeyringStore;
+use azul_crypto::SecretText;
 use azworkspace_core::{
     key_files,
     key_list::{can_be_put, same_file, ListedKey, Role, UsedOn},
@@ -44,17 +45,11 @@ use crate::{
 };
 
 /// What is typed for the keys. A secret is cleared as soon as a job took it.
-#[derive(Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct SshDrafts {
-    pub(crate) password: String,
+    pub(crate) password: SecretText,
     /// The name of the new key.
     pub(crate) name: String,
-}
-
-impl std::fmt::Debug for SshDrafts {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SshDrafts").finish_non_exhaustive()
-    }
 }
 
 /// The fields of the keys.
@@ -68,28 +63,19 @@ pub(crate) enum SshField {
 
 impl SshDrafts {
     pub(crate) fn set(&mut self, field: SshField, text: &str) {
-        let slot = match field {
-            SshField::Password => &mut self.password,
-            SshField::Name => &mut self.name,
-        };
-        slot.clear();
-        slot.push_str(text);
+        match field {
+            SshField::Password => self.password = SecretText::new(text),
+            SshField::Name => self.name = text.to_string(),
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn get(&self, field: SshField) -> &str {
+    pub(crate) fn get(&self, field: SshField) -> String {
         match field {
-            SshField::Password => &self.password,
-            SshField::Name => &self.name,
+            SshField::Password => self.password.with(str::to_string),
+            SshField::Name => self.name.clone(),
         }
     }
-}
-
-/// Takes a secret out of a draft: the draft is empty afterwards.
-fn take(text: &mut String) -> Secret {
-    let secret = Secret::new(text);
-    text.clear();
-    secret
 }
 
 /// The presses. A key is named by its id on the page, a server by its id in the workspace.
@@ -416,7 +402,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
 /// The first sign-in to `server` with the password that was typed: it puts the key of the server there. The password goes with the job and is
 /// kept nowhere.
 pub(crate) fn first_login_job(ws: &mut Ws, server: &str) -> Option<WsJob> {
-    let password = take(&mut ws.ssh_ui.drafts.password);
+    let password = std::mem::take(&mut ws.ssh_ui.drafts.password).with(Secret::new);
     let (target, key) = (target_of(ws, server)?, ws.workspace.server(server)?.key.clone()?);
     let (services, keyring) = (ws.services_for(server), ws.services.keyring_for_jobs());
     Some(job_of(KeyJob::FirstLogin { server: server.to_string(), target, key, password, services, keyring }))

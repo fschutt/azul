@@ -823,7 +823,7 @@ fn to(ws: &mut Ws, stage: Stage) {
 }
 
 fn by_code(ws: &mut Ws, out: &mut Vec<Effect>) {
-    let code = Zeroizing::new(ws.drafts.recovery_code.to_string());
+    let code = ws.drafts.recovery_code.with(|text| Zeroizing::new(text.to_string()));
     if let Some(removal) = &mut ws.accounts_ui.removal {
         removal.is_by_code = true;
     }

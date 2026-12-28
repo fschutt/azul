@@ -142,25 +142,25 @@ impl Ws {
 
     /// The draft of `field`.
     #[cfg(test)]
-    pub(crate) fn draft(&self, field: &Field) -> &str {
+    pub(crate) fn draft(&self, field: &Field) -> String {
         match field {
-            Field::Networks(field) => self.networks_ui.drafts.get(*field),
-            Field::Databases(field) => self.databases_ui.drafts.get(*field),
-            Field::Adv(field) => self.site_ui.adv.text(*field),
-            Field::Out(field) => self.site_ui.out.text(*field),
-            Field::SiteKeys(field) => self.site_ui.keys.form.get(*field),
-            Field::Deploy(field) => self.deploy_ui.drafts.get(*field),
-            Field::Runners(field) => self.runners_ui.drafts.get(*field),
+            Field::Networks(field) => self.networks_ui.drafts.get(*field).to_string(),
+            Field::Databases(field) => self.databases_ui.drafts.get(*field).to_string(),
+            Field::Adv(field) => self.site_ui.adv.text(*field).to_string(),
+            Field::Out(field) => self.site_ui.out.text(*field).to_string(),
+            Field::SiteKeys(field) => self.site_ui.keys.form.get(*field).to_string(),
+            Field::Deploy(field) => self.deploy_ui.drafts.get(*field).to_string(),
+            Field::Runners(field) => self.runners_ui.drafts.get(*field).to_string(),
             Field::Ssh(field) => self.ssh_ui.drafts.get(*field),
-            Field::Pages(field) => self.pages_ui.drafts.get(*field),
-            Field::NewSite(field) => self.newsite_ui.get(*field),
-            Field::File(crate::ws_openfile::FileField::Host) => &self.file_ui.host,
-            Field::PageConnect(field) => self.connect_ui.drafts.get(*field),
-            Field::Zone(field) => self.zone_ui.text(*field),
-            Field::Requests(field) => self.requests_ui.drafts.get(*field),
-            Field::Vm(field) => self.vm.typed.get(*field),
-            Field::CiRepository => &self.ci_server.address,
-            Field::Rule(field) => self.monitor.alerts.editor.as_ref().map_or("", |editor| editor.text(*field)),
+            Field::Pages(field) => self.pages_ui.drafts.get(*field).to_string(),
+            Field::NewSite(field) => self.newsite_ui.get(*field).to_string(),
+            Field::File(crate::ws_openfile::FileField::Host) => self.file_ui.host.clone(),
+            Field::PageConnect(field) => self.connect_ui.drafts.get(*field).to_string(),
+            Field::Zone(field) => self.zone_ui.text(*field).to_string(),
+            Field::Requests(field) => self.requests_ui.drafts.get(*field).to_string(),
+            Field::Vm(field) => self.vm.typed.get(*field).to_string(),
+            Field::CiRepository => self.ci_server.address.clone(),
+            Field::Rule(field) => self.monitor.alerts.editor.as_ref().map_or("", |editor| editor.text(*field)).to_string(),
             other => self.drafts.get(other),
         }
     }

@@ -13,7 +13,7 @@
 //!   the steps of "Connect" keep their token until they are done.
 //! - What the window had to say is kept for the person ([`Ws::aside`]): on the page that signs in stands nothing of the workspace.
 
-use azworkspace_core::{accounts_here::Told, secrets_flow, words::Words};
+use azworkspace_core::{accounts_here::Told, words::Words};
 
 use crate::{
     ws::{Field, Sheet, Ws},
@@ -126,19 +126,19 @@ impl crate::ws::Drafts {
             &mut self.key_text,
             &mut self.recovery_code,
             &mut self.team_code,
-            &mut self.move_key.0,
+            &mut self.move_key,
             &mut self.mail.token,
             &mut self.mail.ovh_app,
             &mut self.mail.ovh_secret,
             &mut self.mail.ovh_consumer,
             &mut self.mail.relay_secret,
             &mut self.buy.key,
-            &mut self.drive.upload_secret.0,
+            &mut self.drive.upload_secret,
+            &mut self.local_password,
         ] {
-            secrets_flow::wipe(secret);
+            secret.clear();
         }
-        self.local_password = Default::default();
-        self.cf_token = crate::ws_cloudflare::PastedKey::None;
+        self.cf_token = None;
         self.secrets.wipe_secrets();
     }
 }
@@ -186,7 +186,7 @@ impl Ws {
         // the page of the company reads its access anew
         self.vm.loaded = false;
         (self.buy.session, self.buy.loaded) = (None, false);
-        secrets_flow::wipe(&mut self.ssh_ui.drafts.password);
+        self.ssh_ui.drafts.password.clear();
         // the link opens the page for whoever has it
         self.pages_ui.drafts.link.clear();
         crate::ws_secrets::locked(self);

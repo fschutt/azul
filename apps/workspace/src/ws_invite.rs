@@ -441,7 +441,7 @@ pub(crate) fn join_next(ws: &mut Ws, out: &mut Vec<Effect>) {
     ws.join.problem = None;
     match (ws.join.step, ws.join.found.as_ref().map(|found| Service::code_of_bytes(&found.key))) {
         (JoinStep::Paste, _) => {
-            let text = Zeroizing::new(ws.drafts.team_code.clone());
+            let text = ws.drafts.team_code.with(|text| Zeroizing::new(text.to_string()));
             read(ws, &text);
         }
         (JoinStep::Look, Some(Ok(code))) => ws_team::join(ws, code, out),
@@ -458,7 +458,7 @@ fn join_page(ws: &Ws, app: &RefAny) -> (Vec<Dom>, Main) {
     let mut rows = Vec::new();
     let main = match (ws.join.step, &ws.join.found) {
         (JoinStep::Paste, _) | (JoinStep::Look, None) => {
-            rows.push(field(app, Field::TeamCode, &ws.drafts.team_code, "azworkspace-join-link", "azworkspace-join-link-placeholder", "workspace-team-code", "gap: 3px; align-items: stretch;"));
+            rows.push(ws.drafts.team_code.with(|text| field(app, Field::TeamCode, text, "azworkspace-join-link", "azworkspace-join-link-placeholder", "workspace-team-code", "gap: 3px; align-items: stretch;")));
             rows.extend(problem(ws.join.problem.as_ref()));
             go("azworkspace-button-next", TeamAct::JoinNext)
         }

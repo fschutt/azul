@@ -8,11 +8,17 @@
 //! a command line. The client, the plan and the writing are the core crate's (`cloudflare`, `providers`, `dns_writer`). This file
 //! holds what the page knows and draws it.
 
+use std::sync::Arc;
+
 use azul::prelude::*;
 use azul_appkit::{
     commands::{Command, Commands},
     l10n::{t, t_args, Arg},
     pieces,
+};
+use azul_crypto::{
+    scoped::{Scoped, Typed},
+    SecretText,
 };
 use azworkspace_core::{
     checks::Level,
@@ -33,7 +39,6 @@ use crate::{
     ws_actions::{current_domain, Act},
     ws_commands::{again, page_bar, BUSY},
     ws_connect::pasted_fields,
-    ws_move_dns::KeyDraft,
     ws_look::{self, button, controls, dot, heading, muted, plain, secret_field},
     ws_zone::{self, LoadEnd},
 };
@@ -100,39 +105,9 @@ pub(crate) struct KeyFor {
     pub(crate) company: Company,
 }
 
-/// The key in the field of the card. It prints as `***`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum PastedKey {
-    #[default]
-    None,
-    For(KeyFor, KeyDraft),
-}
-
-impl PastedKey {
-    /// Keeps `text`, as it stands in the field drawn for `owner`.
-    pub(crate) fn typed(owner: &KeyFor, text: &str) -> PastedKey {
-        if text.is_empty() {
-            PastedKey::None
-        } else {
-            PastedKey::For(owner.clone(), KeyDraft(text.to_string()))
-        }
-    }
-
-    /// The text for `owner`; empty when the key was pasted for another domain or another company.
-    fn text_for(&self, owner: &KeyFor) -> &str {
-        match self {
-            PastedKey::For(of, text) if of == owner => &text.0,
-            PastedKey::For(..) | PastedKey::None => "",
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn text(&self) -> &str {
-        match self {
-            PastedKey::For(_, text) => &text.0,
-            PastedKey::None => "",
-        }
-    }
+/// What stands in the field drawn for `owner`, as the key for it.
+pub(crate) fn pasted(owner: &KeyFor, text: &str) -> Option<Scoped<KeyFor>> {
+    (!text.is_empty()).then(|| Scoped::new(owner.clone(), SecretText::new(text)))
 }
 
 /// The company that keeps the names of `domain` and takes a key; `None` when none of them does, or it is not known.
@@ -147,7 +122,7 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
     if before == current_domain(ws) {
         return;
     }
-    ws.drafts.cf_token = PastedKey::None;
+    ws.drafts.cf_token = None;
     leave_zone(ws);
     if let Some(view) = before.and_then(|name| ws.domains.iter_mut().find(|view| view.name == name)) {
         check_again(view);
@@ -165,23 +140,25 @@ pub(crate) fn leave_zone(ws: &mut Ws) {
 /// Keeps what is typed for `owner`. Another key than the one that was checked is checked before anything is written with it, and so is the
 /// saved one that is taken when the field is empty.
 pub(crate) fn type_key(ws: &mut Ws, owner: &KeyFor, text: &str) {
-    if ws.drafts.cf_token.text_for(owner) != text {
+    let pasted = pasted(owner, text);
+    let is_same = match Typed::of(ws.drafts.cf_token.as_ref(), owner) {
+        Typed::Here(key) => pasted.as_ref() == Some(key),
+        Typed::Nothing | Typed::Elsewhere(_) => pasted.is_none(),
+    };
+    if !is_same {
         if let Some(view) = ws.domains.iter_mut().find(|view| view.name == owner.domain) {
             view.cf = Cf::Idle;
             view.cf_key = KeyCheck::Open;
         }
     }
-    ws.drafts.cf_token = PastedKey::typed(owner, text);
+    ws.drafts.cf_token = pasted;
 }
 
 /// Another company keeps the names of `domain` now: nothing the old one said is on the card, neither its lines in the way nor the button that
 /// replaces them.
 pub(crate) fn company_changed(ws: &mut Ws, domain: &str) {
-    match &ws.drafts.cf_token {
-        PastedKey::For(owner, _) if owner.domain == domain => ws.drafts.cf_token = PastedKey::None,
-        // the key of another domain stays in its field
-        PastedKey::For(..) | PastedKey::None => {}
-    }
+    // the key of another domain stays in its field
+    ws.drafts.cf_token = ws.drafts.cf_token.take().filter(|key| key.scope().domain != domain);
     let view = ws.domain_view(domain);
     view.cf = Cf::Idle;
     view.cf_key = KeyCheck::Open;
@@ -248,21 +225,27 @@ pub(crate) fn check_ended(ws: &mut Ws, domain: &str, company: Company, key: &Key
 /// Where the key for a call comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeyFrom {
-    /// The field.
-    Typed(Secret),
+    /// The field, with what the key is for.
+    Typed(Arc<Scoped<KeyFor>>),
     /// The field is empty: the token that "Advanced" or "Connect" of a page saved for the zone. The job reads it.
     Saved(SavedTokens),
 }
 
 impl KeyFrom {
-    /// The key itself. Blocking: a worker calls it.
-    pub(crate) fn read(self, keyring: &dyn KeyringStore, domain: &str) -> Result<Secret, Words> {
-        match self {
-            KeyFrom::Typed(key) => Ok(key),
-            KeyFrom::Saved(_) => match ws_zone::load(keyring, domain)? {
-                LoadEnd::Found(kept) => Ok(kept.token),
-                LoadEnd::Nothing => Err(Words::new("azworkspace-cf-no-token")),
+    /// The key for `what`; one for another domain or another company is none. Blocking: a worker calls it.
+    pub(crate) fn read(&self, keyring: &dyn KeyringStore, what: &KeyFor) -> Result<Arc<Scoped<KeyFor>>, Words> {
+        let none = || Words::new("azworkspace-cf-no-token");
+        match (self, what.company) {
+            (KeyFrom::Typed(key), _) => match Typed::of(Some(key.as_ref()), what) {
+                Typed::Here(_) => Ok(key.clone()),
+                Typed::Nothing | Typed::Elsewhere(_) => Err(none()),
             },
+            // the tokens of the keychain are those of Cloudflare
+            (KeyFrom::Saved(_), Company::Cloudflare) => match ws_zone::load(keyring, &what.domain)? {
+                LoadEnd::Found(kept) => Ok(Arc::new(Scoped::new(what.clone(), SecretText::new(kept.token.expose())))),
+                LoadEnd::Nothing => Err(none()),
+            },
+            (KeyFrom::Saved(_), Company::Other(_)) => Err(none()),
         }
     }
 }
@@ -272,22 +255,31 @@ pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, KeyFrom), Words> 
     let Some(company) = company_of(ws, domain) else {
         return Err(Words::new("azworkspace-cf-no-company").arg("domain", domain));
     };
-    let text = ws.drafts.cf_token.text_for(&KeyFor { domain: domain.to_string(), company }).trim();
-    match company {
+    let typed = match Typed::of(ws.drafts.cf_token.as_ref(), &KeyFor { domain: domain.to_string(), company }) {
+        Typed::Here(key) => key.try_map(well_formed)?,
+        Typed::Nothing | Typed::Elsewhere(_) => None,
+    };
+    match (typed, company) {
+        (Some(key), _) => Ok((company, KeyFrom::Typed(Arc::new(key)))),
+        (None, Company::Cloudflare) => Ok((company, KeyFrom::Saved(ws.saved_tokens))),
+        (None, Company::Other(_)) => Err(Words::new("azworkspace-pageconnect-provider-key-empty")),
+    }
+}
+
+/// The typed key without the white space around it, when it is one the company could have given; `None` when nothing but white space is typed.
+fn well_formed(what: &KeyFor, text: &str) -> Result<Option<SecretText>, Words> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match what.company {
         Company::Other(id) => {
-            if text.is_empty() {
-                return Err(Words::new("azworkspace-pageconnect-provider-key-empty"));
-            }
             SavedKey::new(id, &pasted_fields(id, text)?)?;
         }
-        Company::Cloudflare if text.is_empty() => return Ok((company, KeyFrom::Saved(ws.saved_tokens))),
-        Company::Cloudflare => {
-            if text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
-                return Err(Words::new("azworkspace-cf-token-shape"));
-            }
-        }
+        Company::Cloudflare if text.len() > KEY_MAX || text.chars().any(char::is_whitespace) => return Err(Words::new("azworkspace-cf-token-shape")),
+        Company::Cloudflare => {}
     }
-    Ok((company, KeyFrom::Typed(Secret::new(text))))
+    Ok(Some(SecretText::new(text)))
 }
 
 /// The company that keeps the names of this domain, when the app can write its lines: the name
@@ -322,43 +314,53 @@ fn in_use(found: Option<Zone>, domain: &str) -> Result<Works, Words> {
     }
 }
 
-/// Asks the company whether the key works and the domain is in its account, and in use there.
-pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company: Company, key: Secret) -> Result<Works, Words> {
-    let Company::Other(id) = company else {
-        let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
-        client.verify_token()?;
-        return in_use(client.find_zone(domain)?, domain);
-    };
-    let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
-    let pace = SystemPace;
-    providers::connect(&key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
-    Ok(Works::At(id))
+/// The key of the other company as its fields.
+fn key_of(id: ProviderId, key: &Scoped<KeyFor>) -> Result<SavedKey, Words> {
+    key.with(|_, text| SavedKey::new(id, &pasted_fields(id, text)?))
 }
 
-/// Writes the lines at the company (`replace`: also the lines of the user's that are in the way).
-fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Company, key: Secret, replace: bool) -> Result<WriteReport, Words> {
-    let Company::Other(id) = company else {
-        let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
-        return CloudflareWriter { client: &client, replace_conflicts: replace }.write(wanted);
-    };
-    let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
-    let pace = SystemPace;
-    let api = providers::connect(&key, &Site::Production, http, &pace, limits.clone())?;
-    ProviderWriter { api: api.as_ref(), replace_conflicts: replace }.write(wanted)
-}
-
-/// Writes with the key that `from` names. The saved token is read only now, and the keychain may hold another one than when the card was
-/// checked: it is checked once more first. Blocking: a worker calls it.
-pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, wanted: &Wanted, company: Company, from: KeyFrom, replace: bool) -> Result<WriteReport, Words> {
-    let key = match from {
-        KeyFrom::Typed(key) => key,
-        KeyFrom::Saved(_) => {
-            let key = from.read(keyring, &wanted.zone)?;
-            let _works = check(http, limits, &wanted.zone, company, key.clone())?;
-            key
+/// Asks the company the key is for whether it works and the domain it is for is in its account, and in use there.
+pub(crate) fn check(http: &dyn Transport, limits: &Limits, key: &Scoped<KeyFor>) -> Result<Works, Words> {
+    let domain = key.scope().domain.as_str();
+    match key.scope().company {
+        Company::Cloudflare => {
+            let client = Cloudflare::new(http, key.with(|_, text| Secret::new(text)), Endpoints::production(), limits.clone());
+            client.verify_token()?;
+            in_use(client.find_zone(domain)?, domain)
         }
-    };
-    write(http, limits, wanted, company, key, replace)
+        Company::Other(id) => {
+            providers::connect(&key_of(id, key)?, &Site::Production, http, &SystemPace, limits.clone())?.check(domain)?;
+            Ok(Works::At(id))
+        }
+    }
+}
+
+/// Writes the lines at the company the key is for (`replace`: also the lines of the user's that are in the way). `wanted` names the domain it
+/// is for.
+fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, key: &Scoped<KeyFor>, replace: bool) -> Result<WriteReport, Words> {
+    match key.scope().company {
+        Company::Cloudflare => {
+            let client = Cloudflare::new(http, key.with(|_, text| Secret::new(text)), Endpoints::production(), limits.clone());
+            CloudflareWriter { client: &client, replace_conflicts: replace }.write(wanted)
+        }
+        Company::Other(id) => {
+            let api = providers::connect(&key_of(id, key)?, &Site::Production, http, &SystemPace, limits.clone())?;
+            ProviderWriter { api: api.as_ref(), replace_conflicts: replace }.write(wanted)
+        }
+    }
+}
+
+/// Writes with the key that `from` names, which has to be the one for the zone of `wanted` at `company`. The saved token is read only now, and
+/// the keychain may hold another one than when the card was checked: it is checked once more first. Blocking: a worker calls it.
+pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, wanted: &Wanted, company: Company, from: &KeyFrom, replace: bool) -> Result<WriteReport, Words> {
+    let key = from.read(keyring, &KeyFor { domain: wanted.zone.clone(), company })?;
+    match from {
+        KeyFrom::Typed(_) => {}
+        KeyFrom::Saved(_) => {
+            let _works = check(http, limits, &key)?;
+        }
+    }
+    write(http, limits, wanted, &key, replace)
 }
 
 /// What a check of the key found: the domain's zone, or why not.
@@ -401,7 +403,12 @@ fn key_part(ws: &Ws, app: &RefAny, owner: &KeyFor) -> Vec<Dom> {
         Company::Cloudflare => "azworkspace-cf-key-placeholder-saved",
         Company::Other(_) => "azworkspace-cf-key-placeholder",
     };
-    let field = |label: &str| secret_field(app, Field::CfToken(owner.clone()), ws.drafts.cf_token.text_for(owner), label, placeholder, "workspace-cf-token", "gap: 3px; max-width: 420px;");
+    let nothing = SecretText::default();
+    let typed = match Typed::of(ws.drafts.cf_token.as_ref(), owner) {
+        Typed::Here(key) => key.secret(),
+        Typed::Nothing | Typed::Elsewhere(_) => &nothing,
+    };
+    let field = |label: &str| secret_field(app, Field::CfToken(owner.clone()), typed, label, placeholder, "workspace-cf-token", "gap: 3px; max-width: 420px;");
     let Company::Other(id) = owner.company else {
         return vec![muted(&t("azworkspace-cf-where")), field("azworkspace-cf-key")];
     };
@@ -431,7 +438,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
         .held_while(!ready, "azworkspace-cf-need-check")
         .held_while(running, BUSY);
     let list = if ready { list.main(write).with(check) } else { list.main(check).with(write) };
-    let is_kept = !ws.drafts.cf_token.text_for(&owner).is_empty();
+    let is_kept = matches!(Typed::of(ws.drafts.cf_token.as_ref(), &owner), Typed::Here(_));
     // only the field is emptied
     let list = list.with_some(is_kept.then(|| Command::new("workspace-cf-forget", "azworkspace-cf-forget", "backspace", Act::CfForget(domain.clone()))));
     out.push(page_bar(app, &list));

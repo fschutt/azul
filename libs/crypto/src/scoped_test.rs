@@ -20,9 +20,10 @@ fn a_request_is_made_of_both() {
 
 #[test]
 fn what_is_read_again_stays_for_the_same_scope() {
-    let short = key("a.test").try_map(|_, text| Ok::<_, ()>(SecretText::new(&text[..7]))).unwrap();
+    let short = key("a.test").try_map(|_, text| Ok::<_, ()>(Some(SecretText::new(&text[..7])))).unwrap().unwrap();
     assert_eq!(short, Scoped::new("a.test".to_string(), SecretText::new("Kestrel")));
     assert_eq!(key("a.test").try_map(|_, _| Err("no key")), Err("no key"));
+    assert_eq!(key("a.test").try_map(|_, _| Ok::<_, ()>(None)), Ok(None));
 }
 
 #[test]

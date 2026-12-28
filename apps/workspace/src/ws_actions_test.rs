@@ -273,7 +273,7 @@ fn an_empty_pasted_key_is_refused_and_a_full_one_goes_to_a_worker() {
     assert_eq!(ws.sheet, Sheet::Key);
     assert!(reduce(&mut ws, Act::UseKey).is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-server-key-empty"));
-    ws.drafts.key_text = "-----BEGIN OPENSSH PRIVATE KEY-----".to_string();
+    ws.drafts.key_text = azul_crypto::SecretText::new("-----BEGIN OPENSSH PRIVATE KEY-----");
     assert_eq!(jobs(&reduce(&mut ws, Act::UseKey)), vec!["import-key"]);
     assert!(ws.drafts.key_text.is_empty(), "the text moved into the job");
 }
