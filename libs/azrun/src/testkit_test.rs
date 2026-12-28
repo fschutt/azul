@@ -180,6 +180,25 @@ fn serve_one(mut stream: TcpStream) {
         "/halfchunks" => drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n")),
         "/die" => std::process::exit(3),
         "/hang" => thread::sleep(Duration::from_secs(3600)),
+        // Three pages without an end: one that computes, one that writes and does not care who reads, one that waits for an answer of its database.
+        "/computes" => loop {
+            std::hint::spin_loop();
+        },
+        "/writes" => {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n");
+            while stream.write_all(&[b'x'; 1024]).is_ok() || query == "whoever-reads" {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        "/waits" => {
+            let database = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let _ = TcpStream::connect(database.local_addr().unwrap()).unwrap().read(&mut [0u8; 1]);
+        }
+        // It writes a little, and computes for ever.
+        "/begins" => {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhello");
+            thread::sleep(Duration::from_secs(3600));
+        }
         "/headers" => respond(&mut stream, "200 OK", &[("X-Powered-By", "fake"), ("Server", "fake"), ("Set-Cookie", "a=b; Path=/"), ("Set-Cookie", "c=d"), ("X-Kept", "yes")], b"headers", true),
         "/env" => {
             let name = query.strip_prefix("name=").unwrap_or("");
