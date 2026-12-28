@@ -1,4 +1,5 @@
-//! The press that brings the mail of a domain here: it asks before, it waits for what it needs, and nothing before it moves the mail.
+//! The button that moves the mail of a domain to the new server. It is locked until the DNS records and a mailbox are there, it asks for
+//! confirmation, and the MX record changes only after that.
 
 use azworkspace_core::{
     admin_model::{sample, Mailbox, Page, ServerRole},

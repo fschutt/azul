@@ -230,7 +230,7 @@ fn a_new_password_is_in_the_store_and_in_no_words() {
     let words = new_password(&server("AZ-NEW=refused"), &store, &target(), &Limits::default()).unwrap_err();
     assert_eq!(words.key, "azworkspace-login-password-refused");
     assert!(kept_password(&store, &target()).unwrap() == first);
-    // nobody knows: the other one is kept beside it
+    // the server gave no answer: the new password is kept beside the old one
     let words = new_password(&server(""), &store, &target(), &Limits::default()).unwrap_err();
     assert_eq!(words.key, "azworkspace-login-password-failed");
     assert!(store.get(&format!("{}-next", password_name(&target()))).unwrap().is_some());

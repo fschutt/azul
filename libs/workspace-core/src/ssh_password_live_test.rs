@@ -1,5 +1,5 @@
 //! The first sign-in with a password against a real sshd. Ignored: it needs `/usr/sbin/sshd`, `cc` and libpam. It needs no root: the bed
-//! (`testbeds/ssh_password`) gives an sshd that runs as this user a login with a password of its own, and nothing of the machine is read or changed.
+//! (`testbeds/ssh_password`) gives an sshd that runs as this user a login with a password of its own, all in a folder of the test.
 //!
 //! `cargo test -p azlin-workspace-core --lib ssh_password_live_test -- --ignored`
 
@@ -173,7 +173,7 @@ impl Bed {
         turn_off_password(&self.key_way(), &self.target, &Limits::default())
     }
 
-    /// The new password counts, it is in the key store, and nobody wrote it down.
+    /// The server takes the new password, it is in the key store, and the log of the bed is free of it.
     fn was_renewed(&self) {
         let kept = kept_password(&self.store, &self.target).unwrap();
         assert_eq!(self.read("password"), kept.expose(), "the server and the key store have the same one");
@@ -250,7 +250,7 @@ fn a_server_that_asks_for_the_password_as_a_question_is_closed_too() {
     assert_eq!(bed.log_in(FIRST).unwrap(), FirstIn::KeyAdded);
     bed.turn_off().unwrap();
     assert_eq!(bed.ways(), [SignInWay::Key]);
-    // a line before the folder of the app keeps the questions on: nothing is claimed, and nothing is left there
+    // an earlier line of sshd_config keeps password questions on: the app reports that they are still on and removes its own file again
     let bed = Bed::new("KbdInteractiveAuthentication yes\n", PASSWORD_ONLY);
     assert_eq!(bed.log_in(FIRST).unwrap(), FirstIn::KeyAdded);
     assert_eq!(bed.turn_off().unwrap_err().key, "azworkspace-password-off-still-on");

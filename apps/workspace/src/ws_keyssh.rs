@@ -101,7 +101,8 @@ impl SshTransport for KeySsh {
         self.of(target)?.copy_file(target, local, remote, timeout)
     }
 
-    /// Nobody signs in for this, so it needs no key of the person: the pure-Rust client asks, also where the ssh of the computer does the rest.
+    /// Asks the server which ways to sign in it offers. This happens before signing in and works without a key, so the pure-Rust client always
+    /// does it, even when the `ssh` program of the computer is used for everything else.
     fn offers(&self, target: &Target) -> Outcome<Offers> {
         StoreSsh::scanner().offers(target)
     }

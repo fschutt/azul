@@ -373,8 +373,8 @@ impl RusshSsh {
         Ok(LetInBy::Nobody)
     }
 
-    /// A server that lets the old password in and runs nothing before it has a new one asks for it on a terminal: `passwd` in place of the
-    /// command. Answers its questions.
+    /// Changes an expired password. Such a server accepts the old password, then starts `passwd` on the terminal instead of the command. This answers
+    /// its questions: the old password once, the new one twice.
     async fn renew_on_terminal(session: &client::Handle<HostCheck>, user: &str, old: &Secret, new: &Secret) -> Result<(), Fail> {
         let mut channel = session.channel_open_session().await.map_err(|error| fail_of(&error))?;
         channel.request_pty(false, "vt100", 200, 24, 0, 0, &[]).await.map_err(|error| fail_of(&error))?;

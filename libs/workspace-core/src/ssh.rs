@@ -176,7 +176,7 @@ pub enum SignInWay {
     Password,
     /// Questions and answers (`keyboard-interactive`): on nearly every server the password under another name.
     Questions,
-    /// It lets everybody in and asks for nothing.
+    /// The server lets everybody in without a key or a password (the method `none`).
     Nothing,
 }
 
@@ -259,8 +259,8 @@ pub trait SshTransport: Send + Sync {
         Err(Words::new("azworkspace-ssh-copy-unsupported"))
     }
 
-    /// The ways to sign in that the server names. Nobody is signed in, and no key and no password is sent. The host key is checked as in
-    /// [`SshTransport::run`].
+    /// Asks the server which ways to sign in it offers, for example `publickey,password`. It ends before the sign-in, so keys and passwords stay
+    /// here. The host key is checked as in [`SshTransport::run`].
     ///
     /// # Errors
     ///

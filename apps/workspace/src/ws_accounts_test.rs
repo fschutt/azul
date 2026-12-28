@@ -142,7 +142,7 @@ fn the_list_has_the_accounts_and_the_one_that_was_used_last_first() {
     assert_eq!(ids, [two.berta.clone(), two.anna.clone()]);
 }
 
-/// Each account goes from the page that signs in, the last one too, and then the page begins from nothing.
+/// Every account can be removed on the sign-in page. After the last one the page shows the first set-up again.
 #[test]
 fn the_last_account_can_be_removed_on_the_page_that_signs_in() {
     let _english = crate::l10n::in_english();

@@ -631,7 +631,7 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
     waited && saved_for(ws).port25.due(i64::try_from(now).unwrap_or(i64::MAX))
 }
 
-/// The first look at port 25 of a mail server that was just set up: nobody has to ask whether it can send.
+/// Checks port 25 once by itself after a mail server was set up, so the page shows right away whether the server can send mail.
 pub(crate) fn first_look(ws: &mut Ws) -> Option<WsJob> {
     if saved_for(ws).port25.last.is_some() {
         return None;
@@ -790,7 +790,8 @@ fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
         (None, None) => list,
     };
     out.push(card_bar(app, &list.with_some(crate::ws_mail_relay::instead(ws))));
-    // where the customer opens the port himself nobody is written to, and the next look says whether it is open
+    // at some providers the customer opens the port in the control panel; the next check then shows it as open. Elsewhere the customer writes to
+    // the provider, and the row below keeps the date of that request
     if entry.way.value.by_customer() && saved.port25.filed_at.is_none() {
         out.push(muted(&t_args("azworkspace-port25-then-look", &[("provider", Arg::from(entry.name))])));
     } else {

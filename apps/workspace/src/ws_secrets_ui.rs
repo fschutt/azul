@@ -155,7 +155,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
             children.push(secret_row(ws, app, &view.active, info, i, may));
         }
     } else {
-        // nobody can say which of them have a value
+        // until the key stores are read, the page shows all names in one list; after that the names without a value come first
         let all: Vec<&SecretRef> = ws.workspace.runners.secrets.iter().collect();
         children.extend(name_rows(ws, app, &all, false, may));
     }
