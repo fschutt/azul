@@ -4,6 +4,8 @@
 #   release.sh prepare OUT_DIR PROGRAM VERSION SERIAL COMMIT NEXT PLATFORM[@LEVEL]=FILE...
 #       Makes OUT_DIR (it must not exist): PROGRAM/manifest (format 2, with its issued line), the program files, the text of the record of each
 #       program for Linux and macOS (FILE.release, what `azci node add` checks), and rows.json. Signs nothing, needs no key and no network.
+#       An azci for a Mac gets the flag `restrict` in its ad hoc signature (mac_restrict.py), and it is read back from the file of the release: with it
+#       no other program of the user reads the environment of azci. A file that is signed with a certificate has to have the flag already.
 #   release.sh finish OUT_DIR RELEASE_SIGN
 #       For the holder of the release key: RELEASE_SIGN FILE SIG signs the manifest and each record. Then every signature is checked with
 #       azlin-verify and the release key (release_check.py), and the folder of the upload is made (OUT_DIR/upload). It uploads nothing and prints the commands.
@@ -24,6 +26,15 @@ sha384_of() {
   if command -v sha384sum > /dev/null 2>&1; then sha384sum "$1" | cut -d' ' -f1; else shasum -a 384 "$1" | cut -d' ' -f1; fi
 }
 
+# Every azci for a Mac in the release has the flag: read from the file that people get, before it is signed for and again before the upload.
+restricted() { # OUT PROGRAM
+  local file
+  [ "$2" = azci ] || return 0
+  for file in "$1/azci/azci-"*-macos; do
+    [ ! -f "$file" ] || python3 -I "$HERE/mac_restrict.py" check "$file" || die "$file does not hide its environment: the flag restrict is missing"
+  done
+}
+
 prepare() {
   [ $# -ge 7 ] || die "usage: release.sh prepare OUT_DIR PROGRAM VERSION SERIAL COMMIT NEXT PLATFORM[@LEVEL]=FILE..."
   local out="$1" program="$2" version="$3" serial="$4" commit="$5" next="$6"
@@ -31,7 +42,23 @@ prepare() {
   [ ! -e "$out" ] || die "$out exists: a release is never written over another one"
   printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "the commit is 40 hex digits, not '$commit'"
   mkdir -p "$out"
-  bash "$HERE/make-manifest.sh" "$out" "$program" "$version" "$serial" "$next" - "$@"
+  local one platform files=()
+  for one in "$@"; do
+    platform="${one%%=*}"
+    case "$program-$platform" in
+      azci-*-macos)
+        # a copy: the file of the build stays what it is
+        cp "${one#*=}" "$out/$platform.signed"
+        python3 -I "$HERE/mac_restrict.py" check "$out/$platform.signed" > /dev/null 2>&1 || python3 -I "$HERE/mac_restrict.py" sign "$out/$platform.signed" || die "the azci for $platform does not get the flag restrict"
+        files+=("$platform=$out/$platform.signed") ;;
+      *) files+=("$one") ;;
+    esac
+  done
+  bash "$HERE/make-manifest.sh" "$out" "$program" "$version" "$serial" "$next" - "${files[@]}"
+  for one in "$out"/*.signed; do
+    [ ! -f "$one" ] || rm -- "$one"
+  done
+  restricted "$out" "$program"
   python3 -I - "$out" "$program" "$version" "$serial" "$commit" << 'PY'
 import hashlib, json, pathlib, sys
 out, program, version, serial, commit = pathlib.Path(sys.argv[1]), *sys.argv[2:]
@@ -74,6 +101,7 @@ finish() {
   [ -f "$out/to-sign.sha384" ] || die "$out holds no prepared release"
   [ -x "$sign" ] || die "$sign is not a program"
   [ ! -e "$out/upload" ] || die "$out/upload exists"
+  [ ! -d "$out/azci" ] || restricted "$out" azci
   while read -r want file; do
     [ "$(sha384_of "$out/$file")" = "$want" ] || die "$file changed after it was prepared: nothing was signed"
   done < "$out/to-sign.sha384"
