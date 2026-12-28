@@ -77,6 +77,7 @@ fn the_command_is_the_program_with_the_arguments_and_nothing_else() {
     assert_eq!(command.get_program(), "/opt/wasmer/bin/wasmer");
     let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(args, ["run", "--cranelift", "wasmer/bash"]);
-    assert_eq!(command.get_envs().count(), 0);
+    // but the folder that it looks for first
+    assert_eq!(command.get_envs().collect::<Vec<_>>(), [(std::ffi::OsStr::new("WASMER_DIR"), Some(std::ffi::OsStr::new("/")))]);
     assert_eq!(engine.program(), Path::new("/opt/wasmer/bin/wasmer"));
 }
