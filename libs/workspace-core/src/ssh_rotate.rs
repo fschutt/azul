@@ -16,11 +16,12 @@
 //! `<file>.old`, a key of the key store stays there. It is deleted by a press of its own, behind a question.
 
 use std::{
-    io::Write,
+    ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    time::Duration,
 };
 
+use azlin_run_program::{self as run, Cap, Input, Program, Run, Time};
 use azul_crypto::ids::SuiteId;
 use zeroize::Zeroizing;
 
@@ -73,6 +74,9 @@ pub trait Reach {
     fn run(&self, spot: &Spot, with: SignIn<'_>, script: &str) -> Result<Output, String>;
 }
 
+/// How long one of the short scripts here may take, with the sign-in.
+const OWN_SSH_LIMIT: Duration = Duration::from_secs(120);
+
 /// Runs a script on a host of the config of ssh with the person's own `ssh`: batch mode, no agent, no connection that is open already. The
 /// config may name more key files for the host, and [`Output::let_in`] says which key it was.
 ///
@@ -83,29 +87,28 @@ pub fn own_ssh(host: &str, identity: &Path, script: &str) -> Result<Output, Stri
     if host.is_empty() || host.starts_with('-') || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("host".to_string());
     }
-    let mut child = azlin_start_mode::no_console_window(&mut Command::new("ssh"))
-        .args(["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=10"])
-        .args(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ControlMaster=no", "-o", "ControlPath=none"])
-        .args(["-o", "LogLevel=DEBUG1", "-o", "FingerprintHash=sha256", "-i"])
-        .arg(identity)
-        .args(["--", host, "sh", "-s"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let options = ["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=10"]
+        .into_iter()
+        .chain(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ControlMaster=no", "-o", "ControlPath=none"])
+        .chain(["-o", "LogLevel=DEBUG1", "-o", "FingerprintHash=sha256", "-i"])
+        .map(OsStr::new)
+        .chain([identity.as_os_str()])
+        .chain(["--", host, "sh", "-s"].map(OsStr::new));
+    let ran = Run::new(Program::on_path("ssh"), options, Time::AtMost(OWN_SSH_LIMIT))
+        .input(Input::Bytes(Zeroizing::new(script.as_bytes().to_vec())))
+        .out(run::Output::Kept(Cap::first(64 * 1024)))
+        // the log names the key that was let in among many other lines
+        .err(run::Output::Kept(Cap::first(1024 * 1024)))
+        .run()
         .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // drop: a program that ended before it read everything says why in its exit code
-        let _ = stdin.write_all(script.as_bytes());
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&out.stdout).chars().take(64 * 1024).collect();
-    let log = String::from_utf8_lossy(&out.stderr);
+    let log = ran.err.text();
     let stderr: String = log.lines().filter(|line| !line.starts_with("debug")).flat_map(|line| line.chars().chain(['\n'])).take(64 * 1024).collect();
-    if out.status.code() == Some(255) {
-        return Err(stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").chars().take(200).collect());
-    }
-    Ok(Output { code: out.status.code().unwrap_or(-1), stdout, stderr, let_in: let_in(&log), ..Output::default() })
+    let code = match ran.end {
+        run::End::Code(255) => return Err(stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").chars().take(200).collect()),
+        run::End::Code(code) => code,
+        end => return Err(format!("ssh {end}")),
+    };
+    Ok(Output { code, stdout: ran.out.text().into_owned(), stderr, let_in: let_in(&log), ..Output::default() })
 }
 
 /// The script that names the OpenSSH version of a host.
