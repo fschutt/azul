@@ -10,7 +10,7 @@ use std::{
 use crate::{
     pipes::{feed, thread, LastWord, Reader},
     sys::{self, Life, Tree},
-    End, Input, Limits, NotStarted, Output, Printed, Ran, Run, Stop, Stream, Time, Why,
+    End, Input, Limits, NotStarted, Output, OverCap, Printed, Ran, Run, Stop, Stream, Time, Why,
 };
 
 /// How often a program is looked at while it runs: at first often, since most of them end soon.
@@ -162,10 +162,13 @@ impl Running {
             if let Some(limit) = self.limits.quiet.filter(|limit| self.last_word.silence() >= *limit) {
                 break Some(End::Quiet(limit));
             }
+            if self.limits.over_cap == OverCap::Ends && [&self.out, &self.err].into_iter().flatten().any(Reader::is_over_cap) {
+                break Some(End::TooMuch);
+            }
             std::thread::sleep(look.min(left));
             look = (look * 2).min(LONGEST_LOOK);
         };
-        if matches!(end, Some(End::OverTime(_) | End::Quiet(_) | End::Stopped)) {
+        if matches!(end, Some(End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped)) {
             self.ask_to_end();
         }
         self.finish(end)

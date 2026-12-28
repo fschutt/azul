@@ -63,6 +63,9 @@ impl Kept {
     }
 }
 
+/// The room for an output at the start. A buffer that grows leaves copies of what it held behind, and an output can be a secret.
+const ROOM: usize = 64 * 1024;
+
 /// One output that is being read.
 pub struct Reader {
     kept: Arc<Mutex<Kept>>,
@@ -75,7 +78,7 @@ impl Reader {
     ///
     /// The system gives no more threads.
     pub fn start(mut from: impl Read + Send + 'static, which: Stream, cap: Cap, last_word: LastWord, heard: Option<Heard>) -> io::Result<Reader> {
-        let kept = Arc::new(Mutex::new(Kept { cap, bytes: VecDeque::new(), dropped: 0 }));
+        let kept = Arc::new(Mutex::new(Kept { cap, bytes: VecDeque::with_capacity(cap.bytes.min(ROOM)), dropped: 0 }));
         let (say, ended) = mpsc::channel();
         let shared = Arc::clone(&kept);
         thread("program output").spawn(move || {
@@ -94,10 +97,15 @@ impl Reader {
                     Err(e) => break Some(e.kind()),
                 }
             };
+            zeroize::Zeroize::zeroize(&mut piece[..]);
             // whoever waited may have given up
             let _ = say.send(end);
         })?;
         Ok(Reader { kept, ended })
+    }
+
+    pub fn is_over_cap(&self) -> bool {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).dropped > 0
     }
 
     /// What was printed. Waits until `until` for the end of the output.
