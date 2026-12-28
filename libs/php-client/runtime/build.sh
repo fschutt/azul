@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds php.wasm (PHP 8.3 for browsers) from the pinned sources of sources.txt. Linux x86-64, bash, make, cc, perl, pkg-config,
-# python3, curl, xz. Same input, same bytes.
+# Builds php.wasm (PHP 8.3 for browsers) from the pinned sources of sources.txt. Linux on x86-64 or aarch64, bash, make, cc, perl, pkg-config,
+# python3, curl, xz. Same input, same bytes. The tools are those for the processor of this machine; the result is one file for all.
 #
 #   WORK=/dir/of/its/own bash build.sh [STAGE...]     stages: fetch tools zlib xml php link pack
 #   JOBS=4 compilers at once, NICE="chrt -i 0 nice -n 19" the prefix of every compiler run.
@@ -18,7 +18,14 @@ WORK=$(cd "$WORK" && pwd)
 PHP=php-8.3.38
 em=$WORK/tc/install/emscripten
 export EM_CONFIG=$WORK/tc/emconfig.py EMCC_CORES=$JOBS EM_CACHE=$WORK/tc/cache
-node=$WORK/tc/node-v22.24.0-linux-x64/bin/node
+# The tools for this machine. Any other processor stops here, before a download: nothing is emulated.
+cpu=$(uname -m)
+case $cpu in
+  x86_64) node_name=node-v22.24.0-linux-x64 em_file=wasm-binaries-7.0.5.tar.xz ;;
+  aarch64) node_name=node-v22.24.0-linux-arm64 em_file=wasm-binaries-arm64-7.0.5.tar.xz ;;
+  *) echo "[build] no tools for the processor $cpu, only for x86_64 and aarch64" >&2; exit 1 ;;
+esac
+node=$WORK/tc/$node_name/bin/node
 
 # -Oz: the download counts more than the run time (numbers in STATE). The new wasm exceptions carry setjmp/longjmp, because a
 # JavaScript frame between PHP and its caller would forbid to suspend (JSPI).
@@ -31,6 +38,7 @@ fetch() {
   local file sum url rest
   while read -r file sum url rest; do
     case $file in ''|'#'*) continue ;; esac
+    case $rest in *tool-*) [ "${rest##*tool-}" = "$cpu" ] || continue ;; esac
     if [ ! -f "$WORK/dl/$file" ]; then
       note "download $url"
       curl -fsSL --max-time 1800 -o "$WORK/dl/$file.part" "$url"
@@ -48,8 +56,8 @@ unpack() { # unpack FILE FOLDER: once for each file
 }
 
 tools() {
-  unpack wasm-binaries-7.0.5.tar.xz "$WORK/tc"
-  unpack node-v22.24.0-linux-x64.tar.xz "$WORK/tc"
+  unpack "$em_file" "$WORK/tc"
+  unpack "$node_name.tar.xz" "$WORK/tc"
   cat > "$WORK/tc/emconfig.py" <<END
 LLVM_ROOT = '$WORK/tc/install/bin'
 BINARYEN_ROOT = '$WORK/tc/install'
@@ -101,6 +109,7 @@ php_source() {
 }
 
 php_run_configure() {
+  # --build has one fixed name on every machine, so that it cannot change the result.
   # Checks that would run a program: the answers for this machine. The rest is as on any Linux with musl.
   export ac_cv_header_ucontext_h=yes php_cv_sizeof_intmax_t=8 ac_cv_func_mmap_fixed_mapped=yes php_cv_shm_mmap_anon=yes php_cv_shm_ipc=no \
     ac_cv_func_getaddrinfo=yes ac_cv_func_fnmatch_works=yes ac_cv_crypt_blowfish=yes cv_php_mbstring_stdarg=yes ac_cv_func_memcpy=yes \
