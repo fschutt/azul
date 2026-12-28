@@ -271,7 +271,7 @@ fn a_whole_account_ends_by_itself_only_when_it_was_one_persons() {
     let clara = id(&ws, "clara");
     let shell = Place::Shell { server: "s".into() };
     ws.access.holdings.push(Holding { person: clara.clone(), place: shell.clone(), item: Ref::new(RefKind::SshKey, "SHA256:clara", ""), device: String::new() });
-    let account = |name: &str, usage: AccountUse, key: &str| crate::access::model::Account { name: name.into(), usage, keys: vec![key.into()] };
+    let account = |name: &str, usage: AccountUse, key: &str| crate::access::Account { name: name.into(), usage, keys: vec![key.into()], stops: crate::access::Stops::default() };
     let seen = Seen {
         entries: vec![entry(RefKind::SshKey, "SHA256:clara", None), entry(RefKind::SshKey, "SHA256:ben", None)],
         accounts: vec![account("clara", AccountUse::OnePerson, "SHA256:clara"), account("deploy", AccountUse::Shared, "SHA256:clara"), account("root", AccountUse::Ours, "SHA256:clara"), account("ben", AccountUse::OnePerson, "SHA256:ben")],

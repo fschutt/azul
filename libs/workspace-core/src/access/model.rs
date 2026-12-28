@@ -160,7 +160,7 @@ impl Ends {
 }
 
 /// How an account on a server is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountUse {
     /// Exactly one key can sign in, and all its programs belong to ssh sessions. Example: `clara`, used only by Clara.
     OnePerson,
@@ -171,13 +171,36 @@ pub enum AccountUse {
     Ours,
 }
 
+/// Names that a server listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Names {
+    /// The list could not be read. The page says so.
+    #[default]
+    NotKnown,
+    Of(Vec<String>),
+}
+
+/// What stops when all programs of an account are ended ([`Ends::EverythingOf`]), by name. The page shows it before the click.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stops {
+    /// Services, and the timers and sockets that start them: `site.service`, `site.timer`.
+    pub services: Names,
+    /// The crontab and the at jobs of the account: `/var/spool/cron/crontabs/deploy`.
+    pub jobs: Names,
+    /// Cron files of root that start programs as this account: `/etc/cron.d/site`. They stay, and a person has to change them.
+    pub root_jobs: Names,
+    /// Websites that azproxy serves from this account: `example.org`.
+    pub sites: Names,
+}
+
 /// An account on a server that has at least one key in its `authorized_keys` file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub name: String,
     pub usage: AccountUse,
     /// The fingerprints of its keys.
     pub keys: Vec<String>,
+    pub stops: Stops,
 }
 
 impl Account {
@@ -353,8 +376,8 @@ pub enum Hand {
     /// here, or somebody else has a machine of that name now.
     Back { place: Place, items: Vec<Ref> },
     /// A removed key was back in the file a few seconds later, because a program of the account restored it. `accounts` are the affected
-    /// account names. `items` are the keys, plus one [`RefKind::ServerAccount`] for each account whose programs can be ended.
-    WroteBack { place: Place, items: Vec<Ref>, accounts: Vec<String> },
+    /// accounts, with the names of what stops. `items` are the keys, plus one [`RefKind::ServerAccount`] for each account whose programs can be ended.
+    WroteBack { place: Place, items: Vec<Ref>, accounts: Vec<Account> },
     /// Only one login of a server could be read.
     ServerPartial { server: Id },
     /// The mailbox on a device that is lost.
@@ -390,7 +413,7 @@ impl Hand {
             Hand::Foreign { place: Place::DeployKeys { .. }, .. } => Words::new("azworkspace-access-keys-ask"),
             Hand::Foreign { items, .. } => Words::new("azworkspace-access-hand-foreign").arg("count", items.len()),
             Hand::Back { items, .. } => Words::new("azworkspace-access-hand-back").arg("count", items.len()),
-            Hand::WroteBack { accounts, .. } => Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.join(", "))),
+            Hand::WroteBack { accounts, .. } => Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))),
             Hand::ServerPartial { .. } => Words::new("azworkspace-access-hand-partial"),
             Hand::DeviceMail { address } => Words::new("azworkspace-access-hand-device-mail").arg("address", address),
             Hand::Devices { count, max } => Words::new("azworkspace-access-hand-devices").arg("count", count).arg("max", max),
@@ -470,12 +493,22 @@ pub struct Step {
     /// More was added while a worker had it: it runs once more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// Folders on the server with what was stopped, for example `/var/lib/azlin-ended/clara`. `back.sh` in the folder brings it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 impl Step {
     #[must_use]
     pub fn is_done(&self) -> bool {
         matches!(self.state, StepState::Done { .. })
+    }
+
+    /// Where the stopped jobs of an account are and the command that brings them back. `None` when the step moved no files.
+    #[must_use]
+    pub fn kept_words(&self) -> Option<Words> {
+        let commands: Vec<String> = self.kept.iter().map(|folder| format!("sudo sh {folder}/back.sh")).collect();
+        (!commands.is_empty()).then(|| Words::new("azworkspace-access-kept").arg("folders", self.kept.join(", ")).arg("commands", commands.join("; ")))
     }
 }
 

@@ -3,7 +3,7 @@ use std::{io::Write, path::PathBuf, process::{Command, Stdio}};
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{access::model::{AccountUse, Sessions}, ssh::{HostKey, Output}, words::Outcome};
+use crate::{access::model::{AccountUse, Names, Sessions}, ssh::{HostKey, Output}, words::Outcome};
 
 const KEEP: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA azlin-workspace";
 const CLARA: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
@@ -82,8 +82,17 @@ impl LocalSh {
         );
         program(
             &bin.join("systemctl"),
-            &format!("case \"$1\" in show) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;; stop) shift; echo \"$@\" >> '{home}/stopped' ;; esac"),
+            &format!(
+                "case \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
+                 is-enabled) if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
+                 is-active) if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
+                 disable) grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
+                 stop) shift; echo \"$@\" >> '{home}/stopped'; : > '{home}/active' ;;\nesac"
+            ),
         );
+        program(&bin.join("loginctl"), &format!("if [ \"$1\" = disable-linger ]; then /bin/rm -f \"{home}/linger/$2\"; fi"));
+        // note() asks whether the folders above azlin-ended belong to root. In the test they belong to the user who runs it
+        program(&bin.join("stat"), &format!("case \"$*\" in *'{home}/deploy'* | *'{home}/.ssh'* | *'{home}/root'*) exec /usr/bin/stat \"$@\" ;; *'%u %A'*) echo '0 drwxr-xr-x' ;; *) exec /usr/bin/stat \"$@\" ;; esac"));
         if let Meddles::WritesBack = self.meddles {
             std::fs::copy(self.home.join("deploy/.ssh/authorized_keys"), self.home.join("as-it-was")).unwrap();
             program(&bin.join("sleep"), &format!("if [ \"$1\" = 5 ] && [ -s '{home}/programs' ]; then cp '{home}/as-it-was' '{home}/deploy/.ssh/authorized_keys'; fi"));
@@ -106,7 +115,7 @@ impl SshTransport for LocalSh {
         let bin = self.home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let home = self.home.display();
-        program(&bin.join("ps"), &format!("case \"$2\" in *stat=*) echo \"$(cat '{home}/shell') 1 1000 1000 S\"; cat '{home}/programs' ;; *) if [ \"$1\" = -eo ]; then cat <<'LIST'\n{}\nLIST\nfi ;; esac", self.processes));
+        program(&bin.join("ps"), &format!("case \"$2\" in *cgroup=*) echo \"$(cat '{home}/shell') 1000 sh 0::/\"; cat '{home}/groups' 2>/dev/null ;; *stat=*) echo \"$(cat '{home}/shell') 1 1000 1000 S\"; cat '{home}/programs' ;; *) if [ \"$1\" = -eo ]; then cat <<'LIST'\n{}\nLIST\nfi ;; esac", self.processes));
         match self.settings {
             Settings::KeysOnly => program(&bin.join("sshd"), "echo 'authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2'\necho 'passwordauthentication no'"),
             Settings::Fail => program(&bin.join("sshd"), "echo 'passwordauthentication no'; exit 1"),
@@ -123,6 +132,12 @@ impl SshTransport for LocalSh {
         };
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let script = script.replace("SUDO='sudo -n'", &sudo).replace("[ \"$(id -u)\" = 0 ]", "false");
+        // the folders of the system that the script changes are folders of the test
+        let script = script
+            .replace("/var/spool/", &format!("{home}/spool/"))
+            .replace("/var/lib/systemd/linger/", &format!("{home}/linger/"))
+            .replace("/var/lib/azlin-ended", &format!("{home}/azlin-ended"))
+            .replace("/etc/crontab /etc/cron.d", &format!("{home}/cron.d"));
         let script = format!("echo $$ > \"$HOME/shell\"\n{script}");
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
@@ -452,11 +467,117 @@ fn a_key_that_is_written_back_is_no_success_until_everything_ends() {
     assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), "");
 }
 
+fn put(bed: &Bed, name: &str, text: &str) -> PathBuf {
+    let path = bed.dir.path().join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// A server on which `deploy` has a service with a timer, lingering, a crontab, and runs azproxy with one website.
+#[cfg(unix)]
+fn with_everything(name: &str) -> Bed {
+    let mut bed = Bed::as_root(name, &format!("ssh-ed25519 {CLARA} clara\n"));
+    bed.ssh.programs = vec![900_021];
+    put(&bed, "services", "User=deploy\nId=site.service\nTriggeredBy=site.timer\n\n");
+    put(&bed, "enabled", "site.timer\n");
+    put(&bed, "active", "site.timer\nsite.service\n");
+    put(&bed, "linger/deploy", "");
+    put(&bed, "spool/cron/crontabs/deploy", "* * * * * true\n");
+    put(&bed, "groups", "900021 2 azproxy 0::/user.slice/user-2.slice/user@2.service/app.slice/azproxy.service\n");
+    put(&bed, "deploy/.local/share/azproxy/sites/example.org/x", "");
+    bed
+}
+
+#[test]
+#[cfg(unix)]
+fn a_look_names_what_stops_with_an_account() {
+    let bed = with_everything("shell-stops");
+    put(&bed, "cron.d/site", "# a note deploy\n* * * * * deploy true\n");
+    put(&bed, "cron.d/other", "* * * * * root echo deploy\n");
+    let seen = bed.access().look().unwrap();
+    let stops = &seen.accounts.iter().find(|a| a.name == "deploy").unwrap().stops;
+    let of = |names: &[&str]| Names::Of(names.iter().map(|n| (*n).to_string()).collect());
+    assert_eq!(stops.services, of(&["site.service", "site.timer", "azproxy.service"]));
+    assert_eq!(stops.sites, of(&["example.org"]));
+    let Names::Of(jobs) = &stops.jobs else { panic!("{stops:?}") };
+    assert!(jobs.len() == 1 && jobs[0].ends_with("spool/cron/crontabs/deploy"), "{jobs:?}");
+    let Names::Of(jobs) = &stops.root_jobs else { panic!("{stops:?}") };
+    assert!(jobs.len() == 1 && jobs[0].ends_with("cron.d/site"), "{jobs:?}");
+}
+
+#[test]
+fn a_list_without_its_last_line_is_not_known() {
+    struct NoLists;
+    impl SshTransport for NoLists {
+        fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+            Err(Words::new("azworkspace-ssh-no-key"))
+        }
+        fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
+            let stdout = format!("AZ-SCOPE=all\nAZ-USER=deploy\nAZ-LINE=ssh-ed25519 {CLARA}\nAZ-USE=quiet\nAZ-SERVICE=site.service\nAZ-STOPS=jobs\nAZ-END=1\n");
+            Ok(Output { code: 0, stdout, stderr: String::new(), truncated: false, ..Output::default() })
+        }
+    }
+    let bed = Bed::new("shell-no-lists", "");
+    let access = ShellAccess { ssh: &NoLists, ..bed.access() };
+    let seen = access.look().unwrap();
+    let stops = &seen.accounts[0].stops;
+    assert_eq!((&stops.services, &stops.jobs, &stops.sites), (&Names::NotKnown, &Names::Of(vec![]), &Names::NotKnown));
+}
+
+#[test]
+#[cfg(unix)]
+fn an_ended_account_does_not_start_again_after_a_restart() {
+    let bed = with_everything("shell-restart");
+    let crontab = bed.dir.path().join("spool/cron/crontabs/deploy");
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((&taken.gone, &taken.left, &taken.open), (&vec![key(CLARA), everything()], &vec![], &None));
+    assert!(!bed.dir.path().join("linger/deploy").exists() && !crontab.exists());
+    assert_eq!((bed.noted("enabled"), bed.noted("active")), (String::new(), String::new()));
+    let [folder] = &taken.kept[..] else { panic!("{taken:?}") };
+    assert!(folder.ends_with("azlin-ended/deploy"));
+    let back = bed.noted("azlin-ended/deploy/back.sh");
+    for command in ["systemctl enable --now 'site.timer'", "systemctl start 'site.service'", "loginctl enable-linger 'deploy'"] {
+        assert!(back.lines().any(|line| line == command), "{command}: {back}");
+    }
+    // the commands bring the crontab back, and run once
+    let bin = format!("{}:/usr/bin:/bin", bed.dir.path().join("bin").display());
+    assert!(Command::new("sh").arg(bed.dir.path().join("azlin-ended/deploy/back.sh")).env("PATH", bin).status().unwrap().success());
+    assert_eq!(std::fs::read_to_string(&crontab).unwrap(), "* * * * * true\n");
+    assert!(!bed.dir.path().join("azlin-ended/deploy/back.sh").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn what_can_still_start_is_named_and_the_account_does_not_count_as_ended() {
+    let bed = with_everything("shell-remains");
+    put(&bed, "cron.d/site", "@daily deploy true\n");
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![key(CLARA)], vec![]));
+    let open = taken.open.unwrap();
+    assert_eq!(open.key, "azworkspace-access-open-remains");
+    assert!(open.get("names").unwrap().contains("cron.d/site"), "{open:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn root_and_our_own_login_are_refused_before_anything_changes() {
+    let bed = Bed::as_root("shell-ours", &format!("ssh-ed25519 {CLARA} clara\n"));
+    let own = Ref::new(RefKind::ServerAccount, "u", "");
+    let refused = bed.access().take(&[key(CLARA), own]).unwrap_err();
+    assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-ours", false));
+    assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA));
+    // the script refuses by itself too
+    let output = bed.ssh.run(&bed.target, &take_script(&[CLARA.to_string()], &[], &["u".to_string()], KEEP.split(' ').nth(1).unwrap()), Duration::from_secs(60)).unwrap();
+    assert!(output.code == 4 && output.stdout.lines().any(|l| l == "AZ-KEY=ours"), "{output:?}");
+    assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA));
+}
+
 /// Lists every command that the two scripts run as root. A new one has to be added here on purpose. Files of users go through
 /// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "ps ", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "grep -rhsE '^[^#]' /etc/crontab /etc/cron.d "];
+    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "ps ", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "grep -rHsE '^[^#]' /etc/crontab /etc/cron.d ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
     for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());
@@ -491,6 +612,7 @@ fn on_this_server_as_root() {
         let seen = access.look().unwrap();
         for account in &seen.accounts {
             println!("PROOF account {} {:?} {}", account.name, account.usage, account.keys.len());
+            println!("PROOF stops {} {:?}", account.name, account.stops);
         }
         match &seen.sessions {
             Sessions::Of(open) => open.iter().for_each(|key| println!("PROOF session {key}")),
@@ -504,7 +626,7 @@ fn on_this_server_as_root() {
     match access.take(&items) {
         Ok(taken) => {
             let back: Vec<&str> = taken.back.iter().map(|a| a.name.as_str()).collect();
-            println!("PROOF taken gone {} left {} back {back:?} open {:?}", taken.gone.len(), taken.left.len(), taken.open);
+            println!("PROOF taken gone {} left {} back {back:?} kept {:?} open {:?}", taken.gone.len(), taken.left.len(), taken.kept, taken.open);
         }
         Err(off) => println!("PROOF refused {} {:?}", off.why.key, off.why.get("names")),
     }
