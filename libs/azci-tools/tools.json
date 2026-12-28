@@ -11,8 +11,10 @@
   "wasix_build": {
     "cargo_wasix": "0.1.34",
     "toolchain": "v2026-09-18.1+rust-1.97",
-    "toolchain_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
-    "toolchain_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9",
+    "linux_amd64_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
+    "linux_amd64_sha256": "b57356d9592fdf6aa7c3b65f83ad7b6c9879a99263b6337f04ee652c704cacd9",
+    "linux_aarch64_url": "https://github.com/wasix-org/rust/releases/download/v2026-09-18.1%2Brust-1.97/rust-toolchain-aarch64-unknown-linux-gnu.tar.gz",
+    "linux_aarch64_sha256": "f3d1b7f269c2086806e0c5d0fc4681d509e69465b72a76a894402b89f0c984bd",
     "toolchain_license": "MIT OR Apache-2.0"
   },
   "perl_build": {
@@ -717,6 +719,60 @@
           "why": "A program that ended while somebody waited for it took the programs with it that it had started: a server that a script or pg_ctl starts was gone at once."
         },
         {
+          "file": "libs/azci-tools/wasmer-bugs/variables-are-bytes.patch",
+          "sha384": "aa171fdc9ac182b52df0ddfd47df7eeb37978613d2501d1c88df892e2f0926821650cb4e2149004ca6c3ccb699134b4f",
+          "upstream": null,
+          "why": "A variable that is not UTF-8 ended the program that called execve, and after vfork its parent too, without a message. The list goes on as it is, and a list that cannot be read gives an error number."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/stdin-byte-by-byte.patch",
+          "sha384": "7b9e52f15e5b060f9e8c96c6fb4e32fbdafda0c5da44aec09511c2aa69db8ef17729280eaa6fff736de99d99bac0490b",
+          "upstream": null,
+          "why": "A program that reads its standard input without a buffer saw the end after the first byte when the input came from outside of the engine: openssl found no certificate in wasmer run openssl < file."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/empty-environment.patch",
+          "sha384": "cebbbd2e6447888b7f4c3bb7ffbb5582ffdce32706d55a9e3a049085cebd5e0621f7b101ac95f197be1fadf4ca9e7fe6",
+          "upstream": null,
+          "why": "env -i PROGRAM and execve with an empty list handed on all variables of the caller, also the ones it wanted to keep back. Only the older calls of the engine, where the list cannot say so, still do."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/unreadable-folder.patch",
+          "sha384": "1feda34776a8141f32894938aff695d9c8fb464cb1688c6e9e7ee007016932a53b29e58128ea20c405fafa2d6dc5f043",
+          "upstream": null,
+          "why": "Opening a folder without the permission to read it worked, and only reading it failed, with EPERM. It gives EACCES at once, as on Linux, also in a stack of file systems and in a part of one."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exec-in-deleted-folder.patch",
+          "sha384": "e4e8def365858bcf150e05a9bf1e99510fe42d2dc2327374f19c86b01ba3da50d8d65ce08b0d235d682cef915ae782f0",
+          "upstream": null,
+          "why": "execve ended the calling program with 44 and without a message when its working folder was gone, as in a script that removes the folder it stands in. The folder was asked for and not used."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/cached-module-forks.patch",
+          "sha384": "caceb859800448cf45a8198e9903f97d8017a7f749607a9be954194962380472f7ef4ab9344540aaac0b84a778dd709a",
+          "upstream": null,
+          "why": "A module that another compiler had made was taken from the cache although it had no code for fork, and every fork of the program failed with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/async-call-traps.patch",
+          "sha384": "38048ca1e8cc381c996db3556518617ed72b0347568b2b2583993eb51280178c99e1095d726bac165130c6bfb6c70664",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7263",
+          "why": "After two async calls had taken turns on a thread, as with the fibers of a program, a stack overflow ended the engine with all programs of the run instead of the one that caused it."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/bulk-length.patch",
+          "sha384": "94ebf275c27e6537b213cd58efa86d180e6d2826b26a419ad31b73e852c894fa495b4d6219012554fb105f92c518602a",
+          "upstream": null,
+          "why": "memory.copy, memory.fill and memory.init checked their bounds with a branch only. A processor that guesses the branch wrong runs the copy for a moment beyond the memory of the program, and the program can measure what was read (Spectre v1, as RUSTSEC-2026-0639)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/cranelift-advisories.patch",
+          "sha384": "3bd7f6d7c2ba66930dde0beec8714c755063a894eadaa80fd7757c3d98783cddd67ce1d55111c7553e49594eb9184b54",
+          "upstream": null,
+          "why": "In a very large function two values could get the same place on the stack, and a jump at the end of its range could go elsewhere: a made-up program could leave its sandbox. The compiler is moved to the interface of this cranelift, serde_json 1.0.157 goes with it, and modules that the compiler of before wrote are compiled again."
+        },
+        {
           "file": "libs/azci-tools/wasmer-bugs/napi-globals-at-exit.patch",
           "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
           "upstream": null,
@@ -725,16 +781,17 @@
       ],
       "wasixcc": true,
       "build": [
-        "cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"
+        "bash \"$AZCI_TOOLS/engine/build.sh\""
       ],
       "binary": "release/wasmer",
-      "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v26",
+      "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v27",
       "engines": {
         "x86_64-unknown-linux-gnu": {
           "size": 135495264,
           "sha384": "eb7d9dec35e8f22b2d05b67159caab81fc338491ca02549210ee84f8232b72db9b86070dfcaf304e74f9698dff56a7cd",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "built_in_run": "vps2 queue job 654 2026-12-23, fork commit 2df597a468, ingest.sh wasmer (sha256 ee4708a721f1)",
           "regress_run": "vps1 queue job 497 2026-12-23, on exactly this file: see conformance.json beside the upload"
         },
@@ -743,6 +800,7 @@
           "sha384": "36279b481f7b49bee3fa7187101adec2d572767ef5cdda2ddbedd2f8377d4e6ded2f49c668af96993dbed5e05be66a9e",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 (vps2 queue job 740, 2026-12-23): the same short script with bash as on the Mac and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 656 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         },
         "aarch64-apple-darwin": {
@@ -750,6 +808,7 @@
           "sha384": "b0526c42eb2f007bb738be34b9444c51c0f04a3fb5a0dff18b561121921e6eb33cfd49223f3577e075384e93a186f09a",
           "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
           "store_version": "7.6.0-p104",
+          "stale": true,
           "untried": "The conformance suite needs Linux and did not run on it. Tried on an Apple-silicon Mac on 2026-12-23: a short script with bash (umask, a pipe, a subshell, a killed loop) and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 657 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         }
       },
@@ -1440,8 +1499,10 @@
       },
       "deps": [
         {
-          "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
-          "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+          "linux_amd64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+          "linux_amd64_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+          "linux_aarch64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+          "linux_aarch64_sha256": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971"
         },
         {
           "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz",
@@ -1701,8 +1762,10 @@
       },
       "deps": [
         {
-          "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
-          "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+          "linux_amd64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+          "linux_amd64_sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+          "linux_aarch64_url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+          "linux_aarch64_sha256": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971"
         }
       ],
       "patches": [
