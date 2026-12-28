@@ -76,7 +76,7 @@ fn an_older_package_keeps_its_rules() {
 #[test]
 fn the_template_of_wordpress_keeps_no_page_of_its_admin_area() {
     let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find("wordpress").unwrap(), "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
-    let rules = Rules::of(&azlin_sdt::sitefile::parse(&text, "0.3.0").unwrap().meta).expect("it keeps pages");
+    let rules = Rules::of(&azlin_sdt::sitefile::parse(&text, env!("CARGO_PKG_VERSION")).unwrap().meta).expect("it keeps pages");
     let of = |path: &str, query: &str| rules.keeps(path, query, &Known { linked: &|_| true, left_alone: &none, shared: true }).is_ok();
     for path in ["/wp-admin/", "/wp-admin/edit.php", "/%77p-admin/edit.php", "/wp-login.php", "/wp-json/wp/v2/posts"] {
         assert!(!of(path, "") && !of(path, "x=1"), "{path}");
