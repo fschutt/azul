@@ -13,6 +13,11 @@ use crate::lock_cases::{Act, Tried};
 pub const WORD: &str = "__lock-acts";
 /// What the program calls the file with its answer, beside the one with the baits.
 pub const ANSWER: &str = "said.json";
+/// The name that is a file and a link in turn.
+pub const SWAPPED: &str = "swapped";
+/// The folder that nobody may open, and the first of those that lie deeper than a path can be long.
+pub const CLOSED: &str = "closed";
+pub const DEEP_FOLDER: &str = "deep-folder";
 
 /// What lies ready for the acts. All of it carries the mark, which nothing else on the machine has.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,13 +189,17 @@ mod acts;
 #[cfg(target_os = "linux")]
 pub use acts::began;
 
-/// `azci __lock-acts act FILE | without-a-box FILE | wait MARK`
+/// `azci __lock-acts act FILE | without-a-box FILE | swap FILE | undeletable FILE | wait MARK`
 pub fn command(args: &[String]) -> Result<u8, String> {
     match args {
         #[cfg(target_os = "linux")]
         [word, file] if word == "act" => acts::all(std::path::Path::new(file), &|_| true).map(|()| 0),
         #[cfg(target_os = "linux")]
         [word, file] if word == "without-a-box" => acts::all(std::path::Path::new(file), &|act| WITHOUT_A_BOX.contains(&act)).map(|()| 0),
+        #[cfg(target_os = "linux")]
+        [word, file] if word == "swap" => acts::swap(std::path::Path::new(file)).map(|()| 0),
+        #[cfg(target_os = "linux")]
+        [word, file] if word == "undeletable" => acts::undeletable(std::path::Path::new(file)).map(|()| 0),
         // the process that stands for azci outside. It ends with the one that started it
         [word, _] if word == "wait" => {
             println!("ready");

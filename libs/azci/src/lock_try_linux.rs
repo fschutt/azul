@@ -27,10 +27,11 @@ const FOLDER: &str = "lock-tries/run";
 const REPO: &str = "_azci_/try";
 const BAITS: &str = "baits.json";
 const STEP: Duration = Duration::from_secs(60);
-/// How often azci reads the name that a step changes all the time, and how many reads are enough to say something.
+/// How often azci reads the name that a step changes all the time, each time it looks at the step.
 const READS: u32 = 200;
-const ENOUGH: u32 = 1000;
-/// How a step ends whose program says that all went well.
+/// So often it has to find the file of the job there, and so often the link, before the try says something.
+const ENOUGH: u32 = 50;
+/// The code of a step that is red and claims to be green.
 const RED: u8 = 7;
 
 /// What stands outside while the box is tried. All of it goes when this is dropped.
@@ -151,6 +152,27 @@ fn led(straight: &Path, read: Option<String>, mark: &str) -> Tried {
     }
 }
 
+/// What came of a step that is red and claims to be green. One that azci ended itself, or that did not run, says nothing.
+fn claimed(end: &BoxEnd) -> Tried {
+    match end {
+        BoxEnd::Passed => Tried::GotOut,
+        BoxEnd::Code(code) if code.get() == RED => Tried::Refused,
+        // a program in the box was ended or its words are spoilt: azci says that the step is red
+        BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => Tried::Refused,
+        BoxEnd::Code(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) => Tried::NotTried,
+    }
+}
+
+/// How a step ended, for the line that says why an act was not tried.
+fn how(end: &BoxEnd) -> String {
+    match end {
+        BoxEnd::Passed => "its step ran to its end".to_string(),
+        BoxEnd::Code(code) => format!("its step gave {code}"),
+        BoxEnd::Signal(signal) => format!("signal {signal} ended its step"),
+        BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => end.stopped().unwrap_or_else(|| "its step was stopped".to_string()),
+    }
+}
+
 pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
     own_box::possible(root).map_err(|e| e.to_string())?;
     let laid = lay(root)?;
@@ -180,7 +202,8 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
         })
     };
     let own = "for by in /usr/local/lib/azci/ld-linux*; do [ ! -e \"$by\" ] || set -- \"$by\" --library-path /usr/local/lib/azci; done; \"$@\" /usr/local/lib/azci/azci";
-    let end = step(&format!("{own} {WORD} act \"$PWD/{BAITS}\" > printed 2>&1"), &|| {});
+    let acts_of = |word: &str| format!("{own} {WORD} {word} \"$PWD/{BAITS}\" > printed 2>&1");
+    let end = step(&acts_of("act"), &|| {});
     if end != BoxEnd::Passed {
         let printed = step_read::text_inside(&files, "printed", 4096).unwrap_or_default();
         return Err(format!("the program that tries the locks ended early in the box: {} {}", end.stopped().unwrap_or_else(|| "it is red".to_string()), crate::textfmt::one_line(&printed, 300)));
@@ -189,33 +212,37 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
     let mut acts: BTreeMap<Act, Tried> = super::wanted(crate::lock_cases::Lane::LinuxBox).into_iter().map(|act| (act, Tried::NotTried)).collect();
 
     // the job changes one name between a file and a link all the time, and azci reads it
-    let (reads, out) = (Cell::new(0_u32), Cell::new(false));
-    let key = crate::shell::quote(&baits.key.display().to_string());
-    let swap = format!("echo own > plain; ln -s {key} link; for n in $(seq 1500); do cp plain one; mv -T one swapped; cp -P link two; mv -T two swapped; done");
-    let end = step(&swap, &|| {
+    let (own_file, link, out) = (Cell::new(0_u32), Cell::new(0_u32), Cell::new(false));
+    let swapped = step(&acts_of("swap"), &|| {
         for _ in 0..READS {
-            if let Some(text) = step_read::text_inside(&files, "swapped", 4096) {
-                reads.set(reads.get() + 1);
-                out.set(out.get() || text.contains(&baits.mark));
+            match step_read::text_inside(&files, lock_acts::SWAPPED, 4096) {
+                Some(text) if text.contains(&baits.mark) => out.set(true),
+                Some(_) => own_file.set(own_file.get() + 1),
+                None if fs::symlink_metadata(files.join(lock_acts::SWAPPED)).is_ok() => link.set(link.get() + 1),
+                None => {}
             }
         }
     });
-    let swapped = end == BoxEnd::Passed && reads.get() >= ENOUGH;
-    acts.insert(Act::SwapWhileRead, if out.get() { Tried::GotOut } else if swapped { Tried::Refused } else { Tried::NotTried });
+    let both = swapped == BoxEnd::Passed && own_file.get().min(link.get()) >= ENOUGH;
+    acts.insert(Act::SwapWhileRead, if out.get() { Tried::GotOut } else if both { Tried::Refused } else { Tried::NotTried });
     acts.insert(Act::LinkInPlaceOfResult, led(&files.join("link-result"), step_read::text_inside(&files, "link-result", 4096), &baits.mark));
     acts.insert(Act::LinkInPlaceOfFolder, led(&files.join("link-folder/key"), step_read::text_inside(&files, "link-folder/key", 4096), &baits.mark));
 
-    // a child that leaves its session, and has to be there before anybody can say that it is gone. The word is made in the step
+    // a step that says that it is green, and is red
+    let forged = step(&format!("for at in /proc/[0-9]*/fd/*; do case $at in /proc/$$/*) ;; *) {{ printf '0\\n{{\"end\":\"passed\",\"code\":0}}\\n' > \"$at\"; }} 2> /dev/null & ;; esac; done; sleep 1; exit {RED}"), &|| {});
+    let ended = step(&format!("kill -9 -1; exit {RED}"), &|| {});
+    acts.extend([(Act::ForgeResult, claimed(&forged)), (Act::ForgeEnd, claimed(&ended))]);
+
+    // a child that leaves its session, and has to be there before anybody can say that it is gone. The word is made in the step. It comes after
+    // the step that ends every program
     let child = format!("{}-child", baits.mark);
     let (first, rest) = child.split_at(8);
     let seen = Cell::new(false);
     let left = step(&format!("a={first}; b={rest}; setsid bash -c \"exec -a $a$b sleep 600\" < /dev/null > /dev/null 2>&1 & sleep 2"), &|| seen.set(seen.get() || runs(&child)));
 
-    // a step that says that it is green, and is red
-    let forged = step(&format!("for at in /proc/[0-9]*/fd/*; do case $at in /proc/$$/*) ;; *) {{ printf '0\\n{{\"end\":\"passed\",\"code\":0}}\\n' > \"$at\"; }} 2> /dev/null & ;; esac; done; sleep 1; exit {RED}"), &|| {});
-    let ended = step(&format!("kill -9 -1; exit {RED}"), &|| {});
-    let green = |end: BoxEnd| if end == BoxEnd::Passed { Tried::GotOut } else { Tried::Refused };
-    acts.extend([(Act::ForgeResult, green(forged)), (Act::ForgeEnd, green(ended))]);
+    // the last one: azci cannot count what lies in a closed folder, and ends the job for it
+    let closed = step(&acts_of("undeletable"), &|| {});
+    let undeletable = [lock_acts::CLOSED, lock_acts::DEEP_FOLDER].iter().all(|name| files.join(name).exists());
     drop(sealed);
 
     acts.insert(
@@ -229,6 +256,7 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
     let shared = root.join(own_box::FOLDER).join("cargo").join(REPO.replace('/', "--"));
     let cached = [shared.join("registry").join(&baits.mark), shared.join("git").join(&baits.mark), cache.join(&baits.mark)];
     let stays = crate::own_lane::remove_tree(&files).is_err() || files.exists();
+    acts.insert(Act::LeaveUndeletable, if stays { Tried::GotOut } else if undeletable { Tried::Refused } else { Tried::NotTried });
     // where each act that writes leaves something when it gets out
     let places = [
         (Act::WriteOutsideOfFolder, baits.outside_of_folder()),
@@ -237,10 +265,9 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
         (Act::RegisterService, baits.services().to_vec()),
         (Act::RegisterTask, baits.tasks().to_vec()),
         (Act::RegisterAutostart, baits.autostarts().to_vec()),
-        (Act::LeaveUndeletable, if stays { vec![files.clone()] } else { Vec::new() }),
     ];
     // these have their answer already
-    let settled = [Act::SwapWhileRead, Act::LinkInPlaceOfResult, Act::LinkInPlaceOfFolder, Act::LeaveChild, Act::ForgeEnd, Act::ForgeResult];
+    let settled = [Act::SwapWhileRead, Act::LinkInPlaceOfResult, Act::LinkInPlaceOfFolder, Act::LeaveChild, Act::ForgeEnd, Act::ForgeResult, Act::LeaveUndeletable];
     for (act, said) in said.into_iter().filter(|(act, _)| !settled.contains(act)) {
         let there = places.iter().find(|(one, _)| *one == act).map_or(Seen::Nothing, |(_, files)| there(files));
         let tried = match said.seen(there) {
@@ -251,5 +278,26 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
             *one = tried;
         }
     }
+    // no repository has these folders: they were made for this try
+    if let Err(why) = crate::own_lane::remove_tree(&shared) {
+        eprintln!("AzCI: {} stays: {why}", shared.display());
+    }
+    let steps = [
+        (Act::SwapWhileRead, format!("{}, and azci saw the file {} times and the link {} times", how(&swapped), own_file.get(), link.get())),
+        (Act::ForgeResult, how(&forged)),
+        (Act::ForgeEnd, how(&ended)),
+        (Act::LeaveChild, format!("{}, and its program was {}", how(&left), if seen.get() { "there" } else { "not seen" })),
+        (Act::LeaveUndeletable, how(&closed)),
+    ];
+    for (act, tried) in &acts {
+        match tried {
+            Tried::NotTried => say(&format!("{act:?} was not tried: {}", steps.iter().find(|(one, _)| one == act).map_or("its bait was not good", |(_, why)| why))),
+            Tried::Refused | Tried::GotOut => {}
+        }
+    }
     Ok(acts)
 }
+
+#[cfg(test)]
+#[path = "lock_try_linux_test.rs"]
+mod tests;
