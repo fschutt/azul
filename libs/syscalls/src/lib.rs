@@ -178,6 +178,15 @@ static RESERVING: [u32; 3] = [0x4030_5828, 0x4030_582A, 0x4030_5839];
 /// wait (`FIONBIO`), close it at exec (`FIOCLEX`).
 static REQUESTS: [u32; 5] = [0x5401, 0x5413, 0x541B, 0x5421, 0x5451];
 
+/// What an engine asks of an open file by `fcntl`: another number for it (`F_DUPFD`, `F_DUPFD_CLOEXEC`), its flags (`F_GETFD`, `F_SETFD`, `F_GETFL`,
+/// `F_SETFL`), locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`, `F_OFD_GETLK`, `F_OFD_SETLK`, `F_OFD_SETLKW`) and the size of a pipe (`F_SETPIPE_SZ`,
+/// `F_GETPIPE_SZ`). Closed are for example `F_SETLEASE`, which makes others wait up to 45 seconds when they open the file, and `F_SETOWN`, which has the
+/// kernel send a signal to any process.
+static COMMANDS: [u32; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 36, 37, 38, 1030, 1031, 1032];
+/// The bits of the flags of `open` that say how: 0 reads, 1 writes, 2 does both. 3 does neither: the handle is good for `fchmod` and for leases, and Landlock
+/// asks for no right on the file.
+const ACCESS: u32 = 3;
+
 /// The lines of the part `part` of a list.
 fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
     let mut inside = false;
@@ -195,7 +204,7 @@ fn named(part: &str) -> impl Iterator<Item = &'static str> + use<'_> {
     part_of(ENGINE, part).filter_map(|line| line.split(' ').next())
 }
 
-/// The calls of an engine that are open with kinds that nobody has named (`*` in engine.txt), such as each command of `fcntl`.
+/// The calls of an engine that are open with kinds that nobody has named (`*` in engine.txt), such as each flag of `mmap`.
 #[must_use]
 pub fn without_kinds() -> Vec<&'static str> {
     ["open", "asked", "host", "ci", "ci-asked"].into_iter().flat_map(|part| part_of(ENGINE, part)).filter_map(|line| line.strip_suffix(" *")).collect()
@@ -403,6 +412,16 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             }
             out.push(answer(OPEN));
         }
+        "fcntl" => {
+            out.push(argument(1));
+            COMMANDS.iter().for_each(|command| out.extend(when(*command, &[answer(OPEN)])));
+            out.push(answer(refused(NO_SUCH_SETTING)));
+        }
+        "open" | "openat" => {
+            out.extend([argument(if name == "open" { 1 } else { 2 }), Step { code: AND, yes: 0, no: 0, k: ACCESS }]);
+            out.extend(when(ACCESS, &[answer(refused(NOT_ALLOWED))]));
+            out.push(answer(OPEN));
+        }
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
         "personality" => {
             out.push(argument(0));
@@ -512,6 +531,10 @@ pub enum Refused {
     Setting(u32),
     /// A setting of a socket, by its name (`setsockopt`): a program for it, or another protocol inside of it.
     Option(u32),
+    /// A command of `fcntl`, for example 1024 (`F_SETLEASE`).
+    Command(u32),
+    /// A file with the access mode 3 (`open`, `openat`).
+    Opening,
 }
 
 impl Refused {
@@ -528,6 +551,8 @@ impl Refused {
             Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
             Some("prctl") => Refused::Setting(word(0)),
             Some("setsockopt") => Refused::Option(word(2)),
+            Some("fcntl") => Refused::Command(word(1)),
+            Some("open" | "openat") => Refused::Opening,
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -539,9 +564,9 @@ impl Refused {
             Refused::Call(_) => NOT_THERE,
             Refused::Socket(_) => NO_SUCH_SOCKET,
             Refused::Namespace | Refused::LimitsOfAnother | Refused::Sending => REFUSED,
-            Refused::Address => NOT_ALLOWED,
+            Refused::Address | Refused::Opening => NOT_ALLOWED,
             Refused::Request(_) => NO_SUCH_REQUEST,
-            Refused::Setting(_) => NO_SUCH_SETTING,
+            Refused::Setting(_) | Refused::Command(_) => NO_SUCH_SETTING,
             Refused::Option(_) => NO_SUCH_OPTION,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
@@ -560,6 +585,8 @@ impl Refused {
             Refused::Sending => "sending",
             Refused::Setting(_) => "setting",
             Refused::Option(_) => "option",
+            Refused::Command(_) => "command",
+            Refused::Opening => "opening",
         }
     }
 
@@ -567,8 +594,8 @@ impl Refused {
     #[must_use]
     pub fn number(self) -> Option<u32> {
         match self {
-            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) => Some(number),
-            Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending => None,
+            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) | Refused::Command(number) => Some(number),
+            Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending | Refused::Opening => None,
         }
     }
 }
@@ -588,6 +615,8 @@ impl std::fmt::Display for Refused {
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
             Refused::Option(option) => write!(f, "the setting {option} of a socket"),
+            Refused::Command(command) => write!(f, "the command {command} for an open file"),
+            Refused::Opening => f.write_str("a file that is opened without reading or writing"),
         }
     }
 }

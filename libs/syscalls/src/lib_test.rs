@@ -257,6 +257,36 @@ fn an_engine_makes_a_thread_with_the_flags_that_have_a_name() {
 }
 
 #[test]
+fn an_engine_has_the_commands_for_files_that_have_a_name() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for who in [Who::Engine, Who::Host] {
+            let filter = compiled(machine, who, Told::ToTheWatch);
+            let ask = |command: u32| run(&filter, machine.way(), number(machine, "fcntl"), [3, u64::from(command), 0, 0, 0, 0]);
+            assert!(COMMANDS.iter().all(|command| ask(*command) == OPEN), "{who:?}");
+            let open: Vec<u32> = (0..3000).filter(|command| ask(*command) != TELL).collect();
+            assert_eq!(open, COMMANDS, "{who:?}");
+        }
+        // F_SETOWN, F_SETOWN_EX, F_SETLEASE and F_SETDELEG, which came with Linux 6.19
+        assert_eq!([8, 15, 1024, 1040].map(|command| engine(machine, Who::Engine, "fcntl", [3, command, 0])), [(TELL, NO_SUCH_SETTING); 4]);
+    }
+}
+
+/// Such a handle needs no right of Landlock, and `fchmod` takes it: an app could make the files of another site unreadable.
+#[test]
+fn an_engine_opens_a_file_to_read_or_to_write_it() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for who in [Who::Engine, Who::Host] {
+            // O_RDONLY, O_WRONLY and O_RDWR with O_CREAT, O_TRUNC and O_CLOEXEC
+            let at = |flags: u64| engine(machine, who, "openat", [3, 0, flags]);
+            assert_eq!([0, 1, 2, 0o2001101, 3, 0o2000003].map(at), [(OPEN, OPEN), (OPEN, OPEN), (OPEN, OPEN), (OPEN, OPEN), (TELL, NOT_ALLOWED), (TELL, NOT_ALLOWED)]);
+            assert_eq!(engine(machine, who, "openat2", [3, 0, 0]), (NOT_THERE, NOT_THERE), "its flags stand behind a pointer");
+        }
+    }
+    let old = |flags: u64| engine(Machine::X86_64, Who::Engine, "open", [0, flags, 0]).0;
+    assert_eq!([0, 2, 3].map(old), [OPEN, OPEN, TELL]);
+}
+
+#[test]
 fn a_sandbox_loses_what_only_its_host_needed() {
     for machine in [Machine::X86_64, Machine::Arm64] {
         let filter = last(machine);
@@ -388,7 +418,7 @@ fn what_is_looked_at_does_not_stand_among_the_open_ones() {
     for asked in named("asked") {
         assert!(!["open", "host", "ci"].iter().any(|open| named(open).any(|name| name == asked)), "{asked}");
     }
-    for name in ["listen", "bind", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
+    for name in ["listen", "bind", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl", "fcntl", "open", "openat"] {
         assert!(named("asked").any(|asked| asked == name), "{name}");
     }
 }
@@ -397,6 +427,6 @@ fn what_is_looked_at_does_not_stand_among_the_open_ones() {
 fn a_call_that_is_open_with_every_kind_is_counted() {
     let open = without_kinds();
     // It may only fall. A call with a new star is a decision: write down what it opens.
-    assert_eq!(open.len(), 33, "{open:?}");
-    assert!(!["socket", "socketpair", "prctl", "ioctl", "clone", "prlimit64"].iter().any(|name| open.contains(name)));
+    assert_eq!(open.len(), 31, "{open:?}");
+    assert!(!["socket", "socketpair", "prctl", "ioctl", "clone", "prlimit64", "fcntl"].iter().any(|name| open.contains(name)));
 }

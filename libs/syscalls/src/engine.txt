@@ -4,7 +4,7 @@
 # `host` is open besides, for the process that has the engine for the server functions: it splits off a process for each sandbox and builds its walls.
 # `last` is closed for good in such a sandbox, once its walls stand.
 # A `*` says that the call has kinds (commands, options, flags) that this list does not name: all of them are open, also one that a newer kernel brings.
-# Example: every command of `fcntl`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
+# Example: every flag of `mmap`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
 # A test counts the stars, so that a new one is a decision.
 # `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]). `ci-asked` looks at the arguments there, whatever `open` says.
 [open]
@@ -38,7 +38,6 @@ faccessat2 *
 fadvise64 *
 fchmod
 fchmodat
-fcntl *
 fdatasync
 flock
 fstat
@@ -78,9 +77,6 @@ msync
 munmap
 nanosleep
 newfstatat
-open *
-openat *
-openat2 *
 pipe
 pipe2 *
 poll
@@ -137,6 +133,9 @@ waitid *
 write
 writev
 [asked]
+open *
+openat *
+fcntl
 sendmmsg *
 sendmsg *
 sendto *
@@ -158,6 +157,7 @@ io_uring_setup
 mbind
 mlock
 mlock2
+openat2
 pidfd_open
 pkey_alloc
 pkey_free
