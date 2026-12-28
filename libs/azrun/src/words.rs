@@ -313,13 +313,8 @@ impl Kept {
     }
 }
 
-/// The names that PHP runs: a file with one of these extensions is never sent as bytes, neither from a persistent folder here nor from the
-/// files of a version by the proxy.
-#[must_use]
-pub fn runs_as_code(name: &str) -> bool {
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension).to_ascii_lowercase();
-    matches!(extension.as_str(), "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "pht" | "phps" | "phar" | "inc")
-}
+/// Neither a persistent folder here nor the files of a version at the proxy give such a file as bytes.
+pub use azlin_sdt::path::runs_as_code;
 
 #[cfg(test)]
 #[path = "words_test.rs"]
