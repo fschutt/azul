@@ -97,7 +97,9 @@ jobs:
 
 ## Actions of the marketplace
 
-A step with `uses: OWNER/REPO@VERSION` runs its action. JavaScript actions and composite actions run in the guest of the step, with the secrets that the step names and with the GitHub API when the step hands over the token of the job. azci fetches an action once, keeps it by its commit, and writes the commit into the run. `azci check` names every action whose version is a branch or a tag: a full commit always means the same code. The caches, the artifacts, the checkout and the setup actions of GitHub are done by azci itself.
+A step with `uses: OWNER/REPO@VERSION` runs its action. JavaScript actions and composite actions run in the guest of the step, with the secrets that the step names and with the GitHub API when the step hands over the token of the job. azci fetches an action once, keeps it by its commit, and writes the commit into the run. `azci check` names every action whose version is a branch or a tag: a full commit always means the same code. When a tag names another commit than before, the job is held until you [approve it](/ci/docs/azci-json).
+
+`actions/download-artifact` gives a step the artifacts of its own run. A workflow without `permissions:` may only read from the GitHub API that azci answers: a job that makes a release or starts a workflow names its right. The caches, the artifacts, the checkout and the setup actions of GitHub are done by azci itself.
 
 ## Docker
 
