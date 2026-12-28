@@ -79,7 +79,9 @@ fn whatever_is_added_first_the_same_presses_are_left_and_all_is_ready_at_the_end
         assert!(ws.things().iter().all(|thing| ws.stand(thing) == Some(Stand::Ready)), "{order:?}");
     }
     assert_eq!(ends[0].len(), 5);
-    assert!(ends.iter().all(|end| *end == ends[0]), "{ends:?}");
+    // the number of an entry says when it was added
+    let presses: Vec<String> = ends.iter().map(|end| format!("{end:?}").replace(|c: char| c.is_ascii_digit(), "")).collect();
+    assert!(presses.iter().all(|one| *one == presses[0]), "{presses:?}");
 }
 
 #[test]

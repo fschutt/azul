@@ -37,6 +37,8 @@ for k in sys.argv[2].split("."): d=d[k]
 print(d)' "$HERE/tools.json" "$1"; }
 
 . "$HERE/pins.sh" # the Wasmer and the wasixcc of this machine: azci_platform, azci_has_pin, azci_pin, azci_check_sha
+AZCI_HOST="$(azci_platform)" # the key of this computer, for the build inputs that are programs
+export AZCI_HOST
 
 # engine [name ...]: does the selection hold a tool that runs under wasmer? (A tool with a
 # "base" is a native program and does not, unless it has "cargo" or "go": a Rust or Go program for WASIX. The CA file does not run at all.)
@@ -73,11 +75,11 @@ sys.exit(skipped or not any(t["get"]=="build" and k in t and (not n or t["name"]
 pin_lines() { python3 -c 'import json,sys; n = sys.argv[2:]
 print("\n".join(sorted({t["wasixcc_pin"] for t in json.load(open(sys.argv[1]))["tools"] if t["get"]=="build" and "wasixcc_pin" in t and (not n or t["name"] in n)})))' "$HERE/tools.json" "$@"; }
 
-# The WASIX toolchain archive is pinned for Linux x86_64 only. A run that names no tool skips the rows with a wasix_program on another
+# The WASIX toolchain archive is pinned for Linux on both processors. A run that names no tool skips the rows with a wasix_program on another
 # machine and prints that; a run that names such a tool stops with exit 2, so a named build ends only with its tool.
-if [ "$(uname -sm)" != "Linux x86_64" ] && needs wasix_program "$@"; then
-  [ "$#" -gt 0 ] && { echo "the WASIX toolchain archive is pinned for Linux x86_64, not $(uname -sm)" >&2; exit 2; }
-  echo "ingest: the rows with a wasix_program are skipped on $(uname -sm): their toolchain archive is pinned for Linux x86_64 (name a row to get an error)" >&2
+if needs wasix_program "$@" && ! azci_has_pin wasix_build; then
+  [ "$#" -gt 0 ] && { echo "the WASIX toolchain archive is not pinned for $(uname -sm)" >&2; exit 2; }
+  echo "ingest: the rows with a wasix_program are skipped on $(uname -sm): no toolchain archive is pinned for it (name a row to get an error)" >&2
   export AZCI_SKIP_WASIX_PROGRAM=1
 fi
 
@@ -116,8 +118,8 @@ if needs wasix_program "$@"; then
   { command -v ld.lld >/dev/null || command -v wasm-ld >/dev/null; } || { echo "ld.lld or wasm-ld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }
   { ld.lld --version || wasm-ld --version; } 2>/dev/null | head -n 1
   mkdir -p "$OUT/wasix-toolchain"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasix-toolchain.tar.gz" "$(pin wasix_build.toolchain_url)"
-  azci_check_sha "$(pin wasix_build.toolchain_sha256)" "$OUT/wasix-toolchain.tar.gz"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasix-toolchain.tar.gz" "$(azci_pin wasix_build url)"
+  azci_check_sha "$(azci_pin wasix_build sha256)" "$OUT/wasix-toolchain.tar.gz"
   tar -xzf "$OUT/wasix-toolchain.tar.gz" -C "$OUT/wasix-toolchain"
   find "$OUT/wasix-toolchain" -type f -path '*/bin/*' -exec chmod u+rx {} + # the archive keeps no execute bit: rustc, rustdoc and rust-lld need it
   AZCI_WASIX_RUSTC="$(find "$OUT/wasix-toolchain" -type f -path '*/bin/rustc' | head -n 1)"
@@ -359,7 +361,7 @@ def apply_patches(t, folder, patches=None):
 
 
 def build_native(t):
-    """A program for this machine, from a pinned git commit plus our patches."""
+    """A program for this machine, or for AZCI_TARGET when its build line knows that, from a pinned git commit plus our patches."""
     base, src = t["base"], OUT / "work" / t["name"]
     if not src.exists():
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--recurse-submodules", "--shallow-submodules",
@@ -372,7 +374,7 @@ def build_native(t):
         raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
     apply_patches(t, src)
     target = REPO / "target" / f"azci-{t['name']}"
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target), AZCI_TOOLS=str(REPO / "libs/azci-tools"))
     env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
     env.pop("GITHUB_TOKEN", None)
     for line in t["build"]:
@@ -381,7 +383,7 @@ def build_native(t):
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
             raise RuntimeError(f"build line failed: {line}")
     rustc = subprocess.run(["rustc", "-vV"], cwd=src, capture_output=True, text=True, check=True).stdout
-    t["target"] = next(l.split()[1] for l in rustc.splitlines() if l.startswith("host:"))
+    t["target"] = os.environ.get("AZCI_TARGET") or next(l.split()[1] for l in rustc.splitlines() if l.startswith("host:"))
     path = OUT / "files" / f"{t['name']}-{t['version']}-{t['target']}"
     shutil.copy(target / t["binary"], path)
     return path
@@ -694,8 +696,14 @@ def build_wasix_program(t):
 
 def smoke_native(t, path):
     """The tool's own smoke script, run on the program that was just built."""
-    s = t["smoke"]
-    ok, out = run(["bash", str(HERE / s["script"]), str(path), str(OUT / "tmp" / t["name"])], timeout=1800)
+    s, program, scratch = t["smoke"], path, OUT / "tmp" / t["name"]
+    runner = pathlib.Path(os.environ.get("AZCI_SYSROOTS", "")) / "bin" / f"run-{t['target'].split('-')[0]}"
+    if os.environ.get("AZCI_TARGET") and runner.is_file():  # built for the other processor: qemu-user starts it
+        scratch.mkdir(parents=True, exist_ok=True)
+        program = scratch / "emulated"
+        program.write_text(f"#!/bin/sh\nexec {shlex.quote(str(runner.resolve()))} {shlex.quote(str(path.resolve()))} \"$@\"\n")
+        program.chmod(0o755)
+    ok, out = run(["bash", str(HERE / s["script"]), str(program), str(scratch)], timeout=1800 if program is path else 7200)
     print(out[-3000:], flush=True)
     return ok and s["expect"] in out, {"smoke": f"bash libs/azci-tools/{s['script']} {path.name} <scratch>"}
 
@@ -848,10 +856,20 @@ def pack_tree(t, work, tree, top, adds=()):
     return path
 
 
+def for_this_computer(dep):
+    """A "dep" is one file for every computer (url, sha256), or a program of the build with a file for each (linux_amd64_url, linux_aarch64_url, ...)."""
+    if "url" in dep:
+        return dep
+    key = os.environ["AZCI_HOST"]
+    if f"{key}_url" not in dep:
+        raise SystemExit(f"a build input is not pinned for this computer ({key or 'unknown'}): {', '.join(k[:-4] for k in dep if k.endswith('_url'))} only")
+    return dep | {"url": dep[f"{key}_url"], "sha256": dep[f"{key}_sha256"]}
+
+
 def unpack_sources(t, work):
     """The pinned "source" archive and the "deps" next to it, unpacked in work; returns their folders, the source first."""
     folders = []
-    for s in [t["source"], *t.get("deps", [])]:
+    for s in [t["source"], *map(for_this_computer, t.get("deps", []))]:
         if s.get("unpack") is False:  # a file that the build lines read as it is (a ready package that they patch): its own folder
             folder = work / "file"
             folder.mkdir(exist_ok=True)
@@ -1068,7 +1086,7 @@ for t in spec["tools"]:
     if t["get"] == "no" or (wanted and t["name"] not in wanted):
         continue
     if "wasix_program" in t and os.environ.get("AZCI_SKIP_WASIX_PROGRAM"):
-        why = "the toolchain archive of wasix_program rows is pinned for Linux x86_64"
+        why = "no toolchain archive of wasix_program rows is pinned for this computer"
         print(f"== {t['name']} skipped: {why}", flush=True)
         skipped.append({"name": t["name"], "version": t["version"], "why": why})
         continue

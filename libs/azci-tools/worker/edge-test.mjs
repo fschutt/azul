@@ -145,6 +145,7 @@ export async function seed(world) {
   await putTool(world, "bigtool", "1.0", "wasm32-wasix", fx.bigObject);
   // real zstd where this Node has it, so that the same rows can be read by test.mjs against a store
   const packedPlain = pattern(30_000, 3);
+  fx.packedPlain = packedPlain;
   fx.packedStored = typeof zlib.zstdCompressSync === "function" ? zlib.zstdCompressSync(packedPlain) : pattern(10_000, 2);
   fx.packedObject = await putObject(world, packedPlain, { encoding: "zstd", stored: fx.packedStored });
   await putTool(world, "packtool", "2.0", "wasm32-wasix", fx.packedObject);
@@ -418,6 +419,13 @@ async function run(world) {
   assert.equal((await counted(world, TOOLS, PART(fx.bigObject), { ...FIRST_MIB, "if-none-match": `"${fx.bigObject.digest}"` })).answer.status, 206, "the tag of the old form is no longer current");
   await world.sql([["UPDATE tools SET encoding = 'identity', stored_size = ?2 WHERE digest = ?1", fx.bigObject.digest, fx.big.length]]);
   world.clock.now += 61_000;
+
+  // One file twice: plain as a file of a release, packed as a tool. The list says "zstd" at the tool, so that is what its parts are.
+  await putTool(world, "arelease", "1", "package-pack", await putObject(world, fx.packedPlain, {}));
+  world.clock.now += 61_000;
+  const twice = await counted(world, TOOLS, PART(fx.packedObject), { range: "bytes=0-9999" });
+  assert.equal(twice.answer.headers.get("etag"), `"zstd:${fx.packedObject.digest}"`, "a file that is also in a release stays packed for whoever reads the tool");
+  assert.ok(twice.body.equals(fx.packedStored.subarray(0, 10_000)));
 
   // 6. The install source: check tools by digest, the pair of a program, the size cap.
   for (const [platform, pin] of Object.entries(fx.pins.tools)) {

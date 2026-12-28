@@ -201,7 +201,7 @@ fn a_server_with_known_holes_is_a_line_of_the_overview_that_opens_its_programs()
     };
     let (lower, serious) = (add(&mut ws, "203.0.113.41"), add(&mut ws, "203.0.113.42"));
     let install = |ws: &mut Ws, id: &str, version: &str| ws.workspace.server_mut(id).expect("the server").install.version = Some(format!("stalwart {version}"));
-    install(&mut ws, &first, "1.3.2");
+    install(&mut ws, &first, "1.4.0");
     install(&mut ws, &lower, "1.3.1");
     install(&mut ws, &serious, "1.1.1");
     // a version with the lesser holes only
@@ -234,7 +234,7 @@ fn the_app_asks_by_itself_once_a_day_when_there_is_a_mail_server() {
     ws.services.sample_dns = None;
     ws.workspace.servers[0].install.version = None;
     assert!(!releases_due(&ws, 2_000_000_000), "no mail server");
-    ws.workspace.servers[0].install.version = Some("stalwart 1.3.2".to_string());
+    ws.workspace.servers[0].install.version = Some("stalwart 1.4.0".to_string());
     assert!(releases_due(&ws, 2_000_000_000));
     ws.releases.asked_at = 2_000_000_000 - 60;
     assert!(!releases_due(&ws, 2_000_000_000), "a try a minute ago");

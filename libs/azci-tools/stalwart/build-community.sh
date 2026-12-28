@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build-community.sh VERSION CLI_VERSION OUT_DIR
 #
-# Builds the Community edition of Stalwart (AGPL-3.0, no enterprise code) for our store, on a Linux x86_64 host without root, and puts
+# Builds the Community edition of Stalwart (AGPL-3.0, no enterprise code) for our store, on a Linux host of either processor without root, and puts
 # the project's own CLI files beside it. README.md says why the project's own server file may not be in the store.
 #   OUT_DIR/stalwart-server-ARCH-linux.tar.gz   stalwart, LICENSE, NOTICE (static musl; ARCH: x86_64, aarch64)
 #   OUT_DIR/stalwart-tool-ARCH-linux.tar.xz     the CLI of the project as it is, its attested hash checked against TOOL_SHA below
@@ -13,7 +13,8 @@ export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
 die() { printf 'build-community.sh: %s\n' "$*" >&2; exit 2; }
 [ $# -eq 3 ] || die "usage: build-community.sh VERSION CLI_VERSION OUT_DIR"
 VERSION="$1" CLI="$2"
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "the build host must be Linux on x86_64"
+HOST="$(uname -m)"
+case "$(uname -s)-$HOST" in Linux-x86_64 | Linux-aarch64) ;; *) die "the build host must be Linux on x86_64 or aarch64" ;; esac
 [ ! -e "$3/built.txt" ] || die "$3 holds a build already: give a new folder"
 
 # What is built, by commit: a tag can be moved.
@@ -27,6 +28,7 @@ esac
 # the project's own list of features (Dockerfile.build) without `enterprise`
 FEATURES="sqlite postgres mysql rocks foundationdb s3 redis keep azure nats exchange"
 ZIG=0.17.0 ZIG_SHA=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+[ "$HOST" = x86_64 ] || ZIG_SHA=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
 ZIGBUILD=0.24.1 ZIGBUILD_SHA=3b86eef6428a2c4554e1ecdb8b193a698732f242bb15a245bf12c7935914802a
 
 mkdir -p "$3"; OUT="$(cd "$3" && pwd)"
@@ -44,9 +46,9 @@ checked() { # FILE SHA URL
   echo "$2  $1.part" | sha256sum -c --quiet - || die "$3 is not the pinned file"
   mv "$1.part" "$1"
 }
-checked "$WORK/tools/zig.tar.xz" "$ZIG_SHA" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
-[ -x "$WORK/tools/zig-x86_64-linux-$ZIG/zig" ] || tar -xJf "$WORK/tools/zig.tar.xz" -C "$WORK/tools"
-export PATH="$WORK/tools/bin:$WORK/tools/zig-x86_64-linux-$ZIG:$PATH"
+checked "$WORK/tools/zig.tar.xz" "$ZIG_SHA" "https://ziglang.org/download/$ZIG/zig-$HOST-linux-$ZIG.tar.xz"
+[ -x "$WORK/tools/zig-$HOST-linux-$ZIG/zig" ] || tar -xJf "$WORK/tools/zig.tar.xz" -C "$WORK/tools"
+export PATH="$WORK/tools/bin:$WORK/tools/zig-$HOST-linux-$ZIG:$PATH"
 export CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 if [ ! -x "$WORK/tools/bin/cargo-zigbuild" ]; then
   checked "$WORK/tools/zigbuild.crate" "$ZIGBUILD_SHA" "https://static.crates.io/crates/cargo-zigbuild/cargo-zigbuild-$ZIGBUILD.crate"
@@ -100,7 +102,7 @@ NOTICE
   sha="TOOL_SHA_$arch"
   checked "$OUT/stalwart-tool-$arch-linux.tar.xz" "${!sha}" "https://github.com/stalwartlabs/cli/releases/download/$CLI/stalwart-cli-$arch-unknown-linux-musl.tar.xz"
 done
-"$WORK/pack-x86_64/stalwart" --version | grep -qF "${VERSION#v}" || die "the build does not say ${VERSION#v}"
+"$WORK/pack-$HOST/stalwart" --version | grep -qF "${VERSION#v}" || die "the build does not say ${VERSION#v}"
 
 # the source: both trees, the forks at the commits of the lock file, and how it was built
 offer="$WORK/stalwart-source"; mkdir -p "$offer/forks"
