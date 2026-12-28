@@ -146,7 +146,7 @@ fn engine(machine: Machine, who: Who, name: &str, arguments: [u64; 3]) -> (u32, 
 
 #[test]
 fn the_list_of_the_engine_is_a_part_of_the_other_one_and_every_name_of_it_is_known() {
-    for part in ["open", "asked", "quiet", "host", "last"] {
+    for part in ["open", "asked", "quiet", "pretend", "host", "last", "ci"] {
         for name in named(part) {
             assert!(PARTS.iter().any(|part| part_of(CALLS, part).any(|line| line.split(' ').next() == Some(name))), "{name}");
         }
@@ -271,7 +271,23 @@ fn an_engine_has_the_commands_for_files_that_have_a_name() {
     }
 }
 
-/// Such a handle needs no right of Landlock, and `fchmod` takes it: an app could make the files of another site unreadable.
+/// Landlock looks at no mode: an app could make the files of another site unreadable, or the engine's own for all sites.
+#[test]
+fn the_mode_of_a_file_stays_when_an_app_names_it_by_its_path() {
+    let step = Who::CiEngine(Sockets { local: Local::Open, internet: Internet::Tcp });
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for who in [Who::Engine, Who::Host] {
+            assert_eq!(engine(machine, who, "fchmodat", [3, 0, 0]), (PRETEND, PRETEND), "{who:?}");
+        }
+        // the watch looks at the open file of an app; a sandbox of the server functions changes no file
+        assert_eq!((engine(machine, Who::Engine, "fchmod", [3, 0o644, 0]), engine(machine, Who::Host, "fchmod", [3, 0o644, 0])), ((TELL, TELL), (PRETEND, PRETEND)));
+        // the files of a job belong to the job alone, and a program that it builds has to be made executable
+        assert_eq!((engine(machine, step, "fchmodat", [3, 0, 0]), engine(machine, step, "fchmod", [3, 0, 0])), ((OPEN, OPEN), (OPEN, OPEN)));
+    }
+    assert_eq!((engine(Machine::X86_64, Who::Engine, "chmod", [0; 3]).0, engine(Machine::X86_64, step, "chmod", [0; 3]).0), (PRETEND, OPEN));
+}
+
+/// A handle that does neither needs no right of Landlock.
 #[test]
 fn an_engine_opens_a_file_to_read_or_to_write_it() {
     for machine in [Machine::X86_64, Machine::Arm64] {

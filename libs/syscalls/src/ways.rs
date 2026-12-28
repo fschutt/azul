@@ -15,6 +15,8 @@
 //! `listen` is open for unix sockets, and for a TCP socket that got its port from this watch. On any other one the kernel would choose a port and open it on
 //! every address of the machine, and Landlock looks at ports in `bind` and `connect` alone.
 //!
+//! `fchmod` of an app comes here as well: an open file that the app writes gets the mode, and one that it only reads keeps its own ([`mode`]).
+//!
 //! The path of a unix socket is opened first and judged by where it really leads, so a link out of the folder of the job is refused.
 //!
 //! The watch has one thread. A `connect` that waits holds up the other connections of the same engine; the engines use sockets that do not wait.
@@ -22,11 +24,12 @@
 use std::{
     collections::VecDeque,
     ffi::CString,
+    fs::{File, Permissions},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::PermissionsExt},
     },
     path::{Path, PathBuf},
     time::Duration,
@@ -146,11 +149,12 @@ impl Watch {
                 self.bind(&self.socket(asked)?, &address)
             }
             Some("listen") => self.listen(&self.socket(asked)?, asked.arguments[1]),
+            Some("fchmod") => Ok(mode(&File::from(self.socket(asked)?), asked.arguments[1])?),
             _ => Err(Said::Refused(asked.refused(self.machine))),
         }
     }
 
-    /// A copy of the socket that the call is about.
+    /// A copy of the socket that the call is about, or of the file.
     fn socket(&self, asked: &Asked) -> io::Result<OwnedFd> {
         let other;
         let process = if Path::new(&format!("/proc/{}/task/{}", self.child, asked.pid)).exists() {
@@ -212,6 +216,18 @@ impl Watch {
         // SAFETY: plain numbers.
         Ok(done(unsafe { libc::listen(socket.as_raw_fd(), waiting) })?)
     }
+}
+
+/// Sets the mode of a file that the app has open to write, for example of an upload that it has just written. Every other handle keeps its mode, and the
+/// answer is "done" all the same: the compiled code that an app reads belongs to all sites, and with the mode 0 none of them would start any more.
+fn mode(file: &File, wanted: u64) -> io::Result<()> {
+    // SAFETY: plain numbers.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if [libc::O_WRONLY, libc::O_RDWR].contains(&(flags & libc::O_ACCMODE)) && file.metadata()?.is_file() {
+        let bits = u32::try_from(wanted & 0o777).unwrap_or(0);
+        file.set_permissions(Permissions::from_mode(bits))?;
+    }
+    Ok(())
 }
 
 /// The number of the process that a thread belongs to.

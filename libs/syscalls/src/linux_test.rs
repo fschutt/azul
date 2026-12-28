@@ -1,6 +1,6 @@
 use std::{
     net::{SocketAddr, TcpListener, TcpStream},
-    os::unix::process::CommandExt as _,
+    os::unix::{fs::PermissionsExt as _, process::CommandExt as _},
     process::Command,
     sync::mpsc::channel,
     time::{Duration, Instant},
@@ -133,6 +133,18 @@ fn the_process_inside() {
         // SAFETY: plain numbers.
         assert_eq!((unsafe { libc::listen(nameless.as_raw_fd(), 1) }, io::Error::last_os_error().raw_os_error()), (-1, Some(libc::EACCES)));
     }
+    // the mode of a file by its path, and of one that is open to read: the answer is "done", and the file keeps the one that it had
+    let file = std::env::temp_dir().join(format!("azlin-syscalls-{}", std::process::id()));
+    std::fs::write(&file, "x").unwrap();
+    let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    let before = mode();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::File::open(&file).unwrap().set_permissions(std::fs::Permissions::from_mode(0)).unwrap();
+    assert!(before != 0 && mode() == before, "{before:o} {:o}", mode());
+    // a file that is open to write gets it, without the bit that gives a program the rights of its owner
+    std::fs::File::options().write(true).open(&file).unwrap().set_permissions(std::fs::Permissions::from_mode(0o4640)).unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o640);
+    std::fs::remove_file(&file).unwrap();
     std::thread::spawn(|| std::thread::sleep(Duration::from_millis(1))).join().unwrap();
     assert!(std::fs::read("/proc/self/maps").is_ok());
 }

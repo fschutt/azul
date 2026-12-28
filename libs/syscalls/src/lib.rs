@@ -385,6 +385,12 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         // The watch looks at the address and makes the call, whoever hears of the refusals. A `listen` on a socket without a port takes one of the system's
         // choice on every address, and the rules of Landlock for ports look at `bind` and `connect` only. The host has sockets of this machine only.
         "connect" | "bind" | "listen" => out.push(answer(if who == Who::Host { OPEN } else { TELL })),
+        // Landlock looks at no mode of a file. The files of a step belong to its job alone.
+        "fchmod" => out.push(answer(match who {
+            Who::Engine => TELL,
+            Who::Host => PRETEND,
+            Who::Job { .. } | Who::CiEngine(_) => OPEN,
+        })),
         // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
         "sendto" | "sendmmsg" | "sendmsg" => {
             out.push(argument(if name == "sendmsg" { 2 } else { 3 }));

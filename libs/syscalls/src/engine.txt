@@ -1,6 +1,9 @@
 # The system calls that the engine of an app needs (Wasmer, its C library and the threads that it starts), by the names of calls.txt. A call that is not
 # here ends with ENOSYS in the app's process and is counted: a guest inside the engine cannot make one, so somebody got out.
 # `quiet` is closed too, and not counted: programs ask for these and go on without them.
+# `pretend` answers "done" and does nothing: Landlock does not look at the mode of a file, so an app could make the files of another site unreadable by
+# their path. All apps run as one user, and a program such as WordPress sets the mode of a file after an upload and stops when that fails. For `fchmod` the
+# watch looks at the open file: it sets the mode of one that the app writes, and one that it only reads keeps its mode.
 # `host` is open besides, for the process that has the engine for the server functions: it splits off a process for each sandbox and builds its walls.
 # `last` is closed for good in such a sandbox, once its walls stand.
 # A `*` says that the call has kinds (commands, options, flags) that this list does not name: all of them are open, also one that a newer kernel brings.
@@ -13,7 +16,6 @@ accept4 *
 access
 arch_prctl *
 brk
-chmod
 clock_getres
 clock_gettime
 clock_nanosleep
@@ -35,8 +37,6 @@ exit_group
 faccessat
 faccessat2 *
 fadvise64 *
-fchmod
-fchmodat
 fdatasync
 flock
 fstat
@@ -148,6 +148,10 @@ fallocate
 connect
 bind
 listen
+fchmod
+[pretend]
+chmod
+fchmodat
 [quiet]
 clone3
 copy_file_range
@@ -192,3 +196,5 @@ setpriority
 signalfd
 signalfd4
 [ci]
+chmod
+fchmodat
