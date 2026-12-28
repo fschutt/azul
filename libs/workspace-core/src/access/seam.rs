@@ -4,7 +4,7 @@
 //! sign-ins that really check, for the tests. Every call blocks and runs on a worker.
 
 use crate::{
-    access::model::{Place, Ref, Seen},
+    access::model::{Account, Place, Ref, Seen},
     admin_model::Who,
     words::Words,
 };
@@ -55,6 +55,8 @@ pub struct Taken {
     pub missed: Vec<String>,
     /// Why access may still be open although nothing of `left` is there: the step stays open with it.
     pub open: Option<Words>,
+    /// The accounts of a server where a key was there again after it was taken out. Then nothing counts as gone.
+    pub back: Vec<Account>,
     /// How to tell the locked mailboxes from ones that came back from an old copy: address and mark.
     pub marks: Vec<(String, String)>,
 }

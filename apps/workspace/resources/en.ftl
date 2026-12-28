@@ -5338,9 +5338,20 @@ azworkspace-access-foreign-effect = Anyone who uses a removed login has to sign 
 azworkspace-access-foreign-all-go = Remove all
 azworkspace-access-foreign-all-stay = Keep all
 azworkspace-access-hand-ways = Check the other ways to sign in on this server
+azworkspace-access-ends-sessions = { $count ->
+    [0] No open session
+    [one] Ends 1 session
+   *[other] Ends { $count } sessions
+}
+azworkspace-access-ends-its-sessions = Ends the sessions of the key
+azworkspace-access-ends-only-sessions = Sessions of the key only
+azworkspace-access-ends-all = Ends all programs of { $name }
+azworkspace-access-shared = Others use { $name } too
+azworkspace-access-hand-wrote-back = The key came back. A program writes it again: { $names }
+azworkspace-access-open-sessions-unread = The open sessions of the server could not be read.
 azworkspace-access-open-sessions = { $count ->
-    [one] 1 open connection cannot be linked to a person. It is checked again until it has ended.
-   *[other] { $count } open connections cannot be linked to a person. They are checked again until they have ended.
+    [one] It is not known who opened this session: { $names }
+   *[other] It is not known who opened these { $count } sessions: { $names }
 }
 azworkspace-access-hand-foreign = { $count ->
     [one] 1 key on another mailbox may come from this person:

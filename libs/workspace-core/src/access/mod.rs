@@ -39,7 +39,7 @@ pub mod seam;
 pub mod shell;
 pub mod work;
 
-pub use model::{Book, Cause, Hand, Holding, Job, Phase, Place, Ref, RefKind, Seen, Step, StepState, Work};
+pub use model::{Account, AccountUse, Book, Cause, Ends, Hand, Holding, Job, Phase, Place, Ref, RefKind, Seen, Sessions, Step, StepState, Work};
 
 #[cfg(all(test, unix))]
 mod live_test;

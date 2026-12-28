@@ -254,6 +254,12 @@ pub(crate) fn button_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
     text_button(app, text, id, act, ButtonType::Default)
 }
 
+/// The red button with words that are already made.
+#[must_use]
+pub(crate) fn danger_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
+    text_button(app, text, id, act, ButtonType::Danger)
+}
+
 fn text_button(app: &RefAny, text: &str, id: &str, act: Act, kind: ButtonType) -> Dom {
     let mut button = Button::create(s(text)).with_button_type(kind);
     if let Some(words) = refusal(app, &act) {
