@@ -2,6 +2,7 @@ use std::process::Command;
 
 use super::*;
 use crate::scratch::Scratch;
+use crate::standing::KeptFor;
 use crate::{ci_run::{CacheUse, Fate, Final}, end::{Agreed, Cause, HadBegun, Left, Silent}};
 
 fn c(n: u64) -> Code {
