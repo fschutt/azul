@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin_model::Workspace,
+    admin_model::{Server, Workspace},
     dns::{DnsLookup, Kind},
     words::Words,
 };
@@ -65,11 +65,16 @@ impl Leftover {
     }
 }
 
+/// The addresses the list knows of a server.
+fn addresses_of(server: &Server) -> Vec<IpAddr> {
+    [Some(server.host.as_str()), server.ipv4.as_deref()].into_iter().flatten().filter_map(|text| text.trim_matches(['[', ']']).parse().ok()).collect()
+}
+
 impl Workspace {
     /// Writes down the names of the server `id`, which is about to leave the list.
     pub(crate) fn remember_names_of(&mut self, id: &str) {
         let Some(server) = self.server(id) else { return };
-        let addresses: Vec<IpAddr> = [Some(server.host.as_str()), server.ipv4.as_deref()].into_iter().flatten().filter_map(|text| text.trim_matches(['[', ']']).parse().ok()).collect();
+        let addresses = addresses_of(server);
         for name in self.on_server(id).names() {
             let zone = self.domains.iter().map(|domain| &domain.name).filter(|zone| name == **zone || name.strip_suffix(zone.as_str()).is_some_and(|rest| rest.ends_with('.'))).max_by_key(|zone| zone.len()).cloned();
             for address in &addresses {
@@ -84,7 +89,7 @@ impl Workspace {
 
     /// Notes what a look found: a name that points somewhere else is settled, and one whose address belongs to a server of the list again.
     pub fn note_leftovers(&mut self, looked: &[(Leftover, Points)]) {
-        let ours: Vec<IpAddr> = self.servers.iter().flat_map(|server| [Some(server.host.as_str()), server.ipv4.as_deref()]).flatten().filter_map(|text| text.parse().ok()).collect();
+        let ours: Vec<IpAddr> = self.servers.iter().flat_map(addresses_of).collect();
         self.leftovers.retain_mut(|left| {
             let found = looked.iter().find(|(asked, _)| asked.name == left.name && asked.address == left.address).map(|(_, points)| *points);
             match found {
