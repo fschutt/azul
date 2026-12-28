@@ -89,6 +89,8 @@ fn a_page_that_never_reads_loses_the_stream_and_then_the_socket() {
     // It gives credit and does not read the socket: the system's buffers are full, and the connection ends.
     let mut page = Page::new(&running, None);
     page.gives_credit = false;
+    // A system may hold more for one connection than all eight answers.
+    rustix::net::sockopt::set_socket_recv_buffer_size(&page.stream, 4096).unwrap();
     for id in 1..=8 {
         let mut sql = Sql::open(&mut page, id);
         sql.ask(&format!("CALL az_{}('a')", handle(3)));

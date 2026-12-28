@@ -247,7 +247,7 @@ fn deep_and_long_files_take_no_more_than_their_length() {
         format!("<?php // {}", "x".repeat(10 * 1024 * 1024)),
         format!("<?php $x = \"{}\";", "{$a} ".repeat(200_000)),
     ] {
-        let started = std::time::Instant::now();
+        let started = azul_storage::testing::Worked::new();
         let mut facts = Facts::default();
         facts.add(text.as_bytes(), true);
         let mut review = crate::package::review::Review::default();

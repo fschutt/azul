@@ -428,6 +428,8 @@ fn a_prepared_write_is_told_each_time_it_runs() {
 fn values_of_many_megabytes_pass_both_ways() {
     let rig = rig(2);
     let mut app = App::new(&rig.front);
+    // The relay answers or closes the connection, so nothing here counts the seconds.
+    app.stream.set_read_timeout(None).unwrap();
     // Exactly one whole packet, and more than one.
     for size in [1 << 20, WHOLE_PACKET - 1, WHOLE_PACKET, (17 << 20) + 3] {
         assert_eq!(app.query(&format!("INSERT INTO t VALUES ('{}')", "y".repeat(size)), 1)[0][0], 0, "{size}");
