@@ -224,8 +224,8 @@ fn a_refused_call_is_read_as_what_it_was() {
 #[test]
 fn the_engine_of_a_step_makes_no_process_and_asks_before_it_connects() {
     for machine in [Machine::X86_64, Machine::Arm64] {
-        let of = |local, datagrams| Who::CiEngine(Sockets { local, datagrams });
-        let closed = of(Local::Closed, Datagrams::Closed);
+        let of = |local, internet| Who::CiEngine(Sockets { local, internet });
+        let closed = of(Local::Closed, Internet::Tcp);
         let ask = |who, name: &str, arguments: [u64; 4]| run(&compiled(machine, who, Told::Nobody), machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], arguments[3], 0, 0]);
         // a thread, and a process
         assert_eq!((ask(closed, "clone", [0x3D_0F00, 0, 0, 0]), ask(closed, "clone", [17, 0, 0, 0]), ask(closed, "clone", [0x3D_0F00 | 1 << 28, 0, 0, 0])), (OPEN, REFUSED, REFUSED));
@@ -234,7 +234,7 @@ fn the_engine_of_a_step_makes_no_process_and_asks_before_it_connects() {
         // the flags of a type do not change it
         let stream = 1 | 0o2000 | 0o2000000;
         assert_eq!((ask(closed, "socket", [2, stream, 0, 0]), ask(closed, "socket", [2, 2, 0, 0]), ask(closed, "socket", [2, 3, 0, 0]), ask(closed, "socket", [1, stream, 0, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
-        let open = of(Local::Open, Datagrams::Open);
+        let open = of(Local::Open, Internet::TcpAndUdp);
         assert_eq!((ask(open, "socket", [10, 2, 0, 0]), ask(open, "socket", [1, stream, 0, 0]), ask(open, "socket", [1, 2, 0, 0]), ask(open, "socket", [38, 5, 0, 0])), (OPEN, OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
         // out of band, and a send that connects
         assert_eq!((ask(open, "sendto", [3, 0, 1, 0x4000]), ask(open, "sendto", [3, 0, 1, 1]), ask(open, "sendto", [3, 0, 1, 0x2000_0000]), ask(open, "sendmsg", [3, 0, 1, 0])), (OPEN, REFUSED, REFUSED, REFUSED));
@@ -308,12 +308,15 @@ fn the_engine_of_an_app_has_tcp_alone_and_no_send_connects() {
 #[test]
 fn the_engine_of_a_step_has_no_other_protocol_over_the_internet() {
     for machine in [Machine::X86_64, Machine::Arm64] {
-        for (datagrams, ours) in [(Datagrams::Open, true), (Datagrams::Closed, false)] {
-            let who = Who::CiEngine(Sockets { local: Local::Closed, datagrams });
-            for protocol in 0..300 {
-                assert_eq!(engine(machine, who, "socket", [2, 1, protocol]).1 == OPEN, [0, 6].contains(&protocol), "stream {protocol}");
-                assert_eq!(engine(machine, who, "socket", [10, 2, protocol]).1 == OPEN, ours && [0, 17].contains(&protocol), "datagram {protocol}");
+        for (internet, tcp, udp) in [(Internet::Closed, false, false), (Internet::Tcp, true, false), (Internet::TcpAndUdp, true, true)] {
+            let who = Who::CiEngine(Sockets { local: Local::Open, internet });
+            for family in [2, 10] {
+                for protocol in 0..300 {
+                    assert_eq!(engine(machine, who, "socket", [family, 1, protocol]).1 == OPEN, tcp && [0, 6].contains(&protocol), "{internet:?} stream {protocol}");
+                    assert_eq!(engine(machine, who, "socket", [family, 2, protocol]).1 == OPEN, udp && [0, 17].contains(&protocol), "{internet:?} datagram {protocol}");
+                }
             }
+            assert_eq!(engine(machine, who, "socket", [1, 1, 0]).1, OPEN, "the network inside of the job");
         }
     }
 }

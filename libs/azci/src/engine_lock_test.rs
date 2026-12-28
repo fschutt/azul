@@ -202,6 +202,37 @@ mod inside {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Which sockets for the internet the program inside gets.
+    #[test]
+    fn the_sockets_inside() {
+        if std::env::var_os(PLACE).is_none() {
+            return;
+        }
+        for (name, family, kind) in [("tcp", libc::AF_INET, libc::SOCK_STREAM), ("tcp6", libc::AF_INET6, libc::SOCK_STREAM), ("udp", libc::AF_INET, libc::SOCK_DGRAM), ("udp6", libc::AF_INET6, libc::SOCK_DGRAM)] {
+            // SAFETY: plain numbers; the process ends with its sockets.
+            if unsafe { libc::socket(family, kind, 0) } >= 0 {
+                println!("GOT {name}");
+            }
+        }
+        println!("GOT to the end");
+    }
+
+    #[test]
+    fn a_job_without_a_network_has_no_socket_for_the_internet() {
+        let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
+        let door = Net::Door("127.0.0.1:9".parse().unwrap());
+        for (net, wanted) in [(Net::Closed, vec![]), (door, vec!["tcp", "tcp6"]), (Net::Ports(vec![443]), vec!["tcp", "tcp6", "udp", "udp6"])] {
+            let reach = Reach { net: net.clone(), ..Reach::nothing(lock) };
+            let args = ["engine_lock::tests::inside::the_sockets_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
+            let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();
+            start.command().env(PLACE, "x");
+            let out = start.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let got: Vec<&str> = text.lines().filter_map(|line| Some(line.split_once("GOT ")?.1)).collect();
+            assert_eq!(got, [wanted, vec!["to the end"]].concat(), "{net:?} {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
     /// Without the lock each try works, or this test would prove nothing. Three need a right or a module that a machine may lack.
     #[test]
     fn without_the_lock_the_same_program_reaches_everything() {
@@ -229,7 +260,7 @@ mod inside {
         };
         let (without, with) = (took(Lock::Off), took(Lock::with(Setting::On).unwrap()));
         let began = Instant::now();
-        let filter = azlin_syscalls::compiled(azlin_syscalls::Machine::here().unwrap(), azlin_syscalls::Who::CiEngine(azlin_syscalls::Sockets { local: azlin_syscalls::Local::Open, datagrams: azlin_syscalls::Datagrams::Closed }), azlin_syscalls::Told::ToTheWatch);
+        let filter = azlin_syscalls::compiled(azlin_syscalls::Machine::here().unwrap(), azlin_syscalls::Who::CiEngine(azlin_syscalls::Sockets { local: azlin_syscalls::Local::Open, internet: azlin_syscalls::Internet::Tcp }), azlin_syscalls::Told::ToTheWatch);
         println!("a start: {without:?} without the lock, {with:?} with it (median of 40), {:?} of it for the {} steps of the filter", began.elapsed(), filter.len());
         // a build without optimisation on a busy machine takes several times as long as a release
         let most = Duration::from_millis(if cfg!(debug_assertions) { 250 } else { 25 });

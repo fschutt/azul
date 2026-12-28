@@ -49,8 +49,7 @@ pub enum Who {
 pub struct Sockets {
     /// Of this machine, as streams: the network inside of a job is made of them.
     pub local: Local,
-    /// UDP, for questions to the DNS.
-    pub datagrams: Datagrams,
+    pub internet: Internet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,10 +58,14 @@ pub enum Local {
     Closed,
 }
 
+/// The sockets for the internet. Where they lead is looked at when they connect ([`ways`]); UDP needs no connection, so nobody looks at that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Datagrams {
-    Open,
+pub enum Internet {
+    /// None at all.
     Closed,
+    Tcp,
+    /// And UDP, for an engine that asks the DNS by itself.
+    TcpAndUdp,
 }
 
 /// Who hears of a call that an engine may not make.
@@ -253,9 +256,9 @@ fn argument(number: u32) -> Step {
     Step { code: LOAD, yes: 0, no: 0, k: 16 + 8 * number }
 }
 
-/// The sockets of an engine for the internet: TCP, and UDP where it asks the DNS by itself. The rules of Landlock for ports look at plain TCP only, so
+/// The sockets of an engine for the internet. The rules of Landlock for ports look at plain TCP only, so
 /// any other type or protocol would reach every port of the machine.
-fn internet(datagrams: Datagrams, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
+fn internet(open: Internet, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
     let by_protocol = |protocols: &[u32], word: u32| {
         let mut out = vec![argument(2)];
         protocols.iter().for_each(|protocol| out.extend(when(*protocol, &[answer(word)])));
@@ -263,11 +266,11 @@ fn internet(datagrams: Datagrams, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
         out
     };
     let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-    then.extend(when(STREAM, &by_protocol(&OF_STREAMS, OPEN)));
-    then.extend(when(DATAGRAM, &match datagrams {
-        Datagrams::Open => by_protocol(&[0, 17], OPEN),
+    then.extend(when(STREAM, &by_protocol(match open { Internet::Closed => &[], Internet::Tcp | Internet::TcpAndUdp => &OF_STREAMS }, OPEN)));
+    then.extend(when(DATAGRAM, &match open {
+        Internet::TcpAndUdp => by_protocol(&[0, 17], OPEN),
         // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
-        Datagrams::Closed => by_protocol(&[0], NO_SUCH_SOCKET),
+        Internet::Closed | Internet::Tcp => by_protocol(&[0], NO_SUCH_SOCKET),
     }));
     then.push(answer(refused(NO_SUCH_SOCKET)));
     [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
@@ -307,13 +310,13 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
                 // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
                 // That is refused like the others and not told: each app that looks up a name does it.
                 Who::Engine => {
-                    out.extend(internet(Datagrams::Closed, &refused));
+                    out.extend(internet(Internet::Tcp, &refused));
                     out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)]));
                     out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
                 }
                 Who::Host => {}
                 Who::CiEngine(sockets) => {
-                    out.extend(internet(sockets.datagrams, &refused));
+                    out.extend(internet(sockets.internet, &refused));
                     match sockets.local {
                         Local::Open => {
                             let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];

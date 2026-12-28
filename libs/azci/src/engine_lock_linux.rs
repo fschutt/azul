@@ -14,7 +14,7 @@ use std::{
 use azlin_syscalls::{
     linux::{self, Ear, Watching},
     ways::{self, Internet, Ways},
-    Datagrams, Local, Sockets, Who,
+    Local, Sockets, Who,
 };
 
 use super::{Lock, Net, Reach, Refusal};
@@ -157,14 +157,14 @@ impl Watch {
 /// Puts the lock on the process that `command` starts.
 pub fn put(command: &mut Command, program: &Path, version: u32, reach: &Reach) -> Result<Watch, String> {
     let rules = rules_of(program, version, reach)?;
-    let internet = match &reach.net {
-        Net::Closed => Internet::Closed,
-        Net::Door(door) => Internet::Only(*door),
-        Net::Ports(ports) => Internet::Ports(ports.iter().copied().chain([53]).collect()),
+    // the engine asks the DNS by itself only where no door does it
+    let (sockets, internet) = match &reach.net {
+        Net::Closed => (azlin_syscalls::Internet::Closed, Internet::Closed),
+        Net::Door(door) => (azlin_syscalls::Internet::Tcp, Internet::Only(*door)),
+        Net::Ports(ports) => (azlin_syscalls::Internet::TcpAndUdp, Internet::Ports(ports.iter().copied().chain([53]).collect())),
     };
-    let datagrams = if let Net::Ports(_) = reach.net { Datagrams::Open } else { Datagrams::Closed };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
-    let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, datagrams })).map_err(|e| format!("the lock of the engine: {e}"))?;
+    let (calls, ear) = linux::ready(Who::CiEngine(Sockets { local, internet: sockets })).map_err(|e| format!("the lock of the engine: {e}"))?;
     // SAFETY: the closure runs between fork and exec, takes no lock, allocates nothing and makes calls of the system only.
     unsafe {
         command.pre_exec(move || {

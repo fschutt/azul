@@ -24,8 +24,9 @@
 //! has the empty environment only, `azci native setup --print` shows it, and so does the log of each job.
 //!
 //! What stays open: before Linux 6.12 (Landlock 6) the engine can send signals to its own threads by a call that also takes those of other processes of
-//! this user (`tgkill`). It reads the files below `/usr/lib` and the numbers of the machine in `/proc`. In a job without a door it has UDP, to ask the
-//! DNS, and nobody looks where that goes: the filter does not see an address, and Landlock has no rule for UDP.
+//! this user (`tgkill`). It reads the files below `/usr/lib` and the numbers of the machine in `/proc`. A step that has hosts and no door (a
+//! JavaScript action without one, a package of the registry of Wasmer) has UDP to ask the DNS, and nobody looks where that goes: the filter does not see
+//! an address, and Landlock has no rule for UDP. A job without a network has no socket for the internet at all.
 //!
 //! # macOS
 //!
