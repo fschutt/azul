@@ -100,6 +100,37 @@ fn moment_of(handle: &OwnedHandle) -> io::Result<String> {
     Ok(format!("{}", (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime)))
 }
 
+/// The name of the program that runs in the process with this number.
+#[cfg(target_os = "linux")]
+pub fn name(number: u32) -> io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(format!("/proc/{number}/comm"))?).trim_end().to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub fn name(number: u32) -> io::Result<String> {
+    let name: Vec<u8> = about(number)?.pbi_name.iter().map(|letter| letter.to_ne_bytes()[0]).take_while(|letter| *letter != 0).collect();
+    Ok(String::from_utf8_lossy(&name).into_owned())
+}
+
+#[cfg(windows)]
+pub fn name(number: u32) -> io::Result<String> {
+    use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    let process = opened(number, 0)?;
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the handle is open, and the call writes at most `length` letters into `path`, which lives until it returns.
+    if unsafe { QueryFullProcessImageNameW(process.as_raw_handle(), PROCESS_NAME_WIN32, path.as_mut_ptr(), &raw mut length) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = String::from_utf16_lossy(path.get(..length as usize).unwrap_or_default());
+    Ok(path.rsplit('\\').next().unwrap_or_default().to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn name(_number: u32) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// When the process with this number started.
 #[cfg(windows)]
 pub fn moment(number: u32) -> io::Result<String> {
