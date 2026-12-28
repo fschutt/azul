@@ -588,12 +588,13 @@ fn a_busy_site_turns_a_visitor_away_when_the_queue_is_full_or_the_wait_is_over()
 fn the_log_has_one_line_for_each_request_without_the_query() {
     let rig = rig(test_limits());
     let runner = live(&rig, "memory_mb = 64");
-    let _ = visit(&runner, &request("GET", "/echo?token=hunter2", &[("Cookie", "session=abc"), ("X-Forwarded-For", "203.0.113.9")]), b"");
+    let _ = visit(&runner, &request("GET", "/echo?token=hunter2", &[("Cookie", "session=not-in-hex"), ("X-Forwarded-For", "203.0.113.9")]), b"");
     let instance = runner.lookup("blog.test", None).unwrap();
     let lines = instance.logs().tail(50);
     let line = lines.iter().find(|line| line.contains(" request ") && line.contains("GET /echo 200")).unwrap_or_else(|| panic!("{lines:?}"));
     assert!(line.contains("ms ") && line.contains("B v1"), "{line}");
-    for secret in ["hunter2", "abc", "203.0.113.9"] {
+    // None of them can be a piece of the random id of the request.
+    for secret in ["hunter2", "not-in-hex", "203.0.113.9"] {
         assert!(!lines.iter().any(|line| line.contains(secret)), "{secret} is not logged: {lines:?}");
     }
     runner.shutdown();
