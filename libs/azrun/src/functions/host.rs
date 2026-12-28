@@ -410,7 +410,7 @@ impl Owned {
     /// The memory that belongs to this process alone and is no copy of a file.
     fn anonymous_kib(&self) -> Option<u64> {
         let pid = locked(&self.process).pid?;
-        let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let text = room::text_of(format!("/proc/{pid}/status")).ok()?;
         text.lines().find_map(|line| line.strip_prefix("RssAnon:"))?.split_whitespace().next()?.parse().ok()
     }
 }
