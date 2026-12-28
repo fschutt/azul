@@ -16,7 +16,7 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{job_run::glob_match, standing::KeptFor};
+use crate::{job_run::glob_match, standing::KeptFor, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
@@ -99,8 +99,7 @@ fn matches_pattern(pattern: &str, name: &str) -> bool {
 }
 
 /// The digest of a file, read in pieces: a file of any size goes through a small buffer.
-fn hex_of_file(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
+fn hex_of_file(mut file: impl std::io::Read) -> std::io::Result<String> {
     let mut hasher = Hasher::new(HashAlg::Sha256);
     let mut piece = vec![0; 64 << 10];
     loop {
@@ -171,7 +170,7 @@ impl Listing {
         let mut hasher = Hasher::new(HashAlg::Sha256);
         let mut any = false;
         for name in all.iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
-            let Ok(digest) = hex_of_file(&self.root.join(name)) else { continue };
+            let Some(digest) = step_read::file_inside(&self.root, name).and_then(|open| hex_of_file(open.bytes()).ok()) else { continue };
             any = true;
             hasher.update(name.as_bytes());
             hasher.update(&[0]);
@@ -253,37 +252,30 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
-/// Copies a file or a folder, links as links. The bytes copied; an error when more than `room` would be.
-fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
-    let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if meta.is_dir() {
-        fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-            if !crate::step_place::is_ours(&entry.file_name().to_string_lossy()) {
-                copy_into(&entry.path(), &to.join(entry.file_name()), room)?;
+/// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
+/// error when it is more than `room`. `deep`: how many folders are above it.
+fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
+    let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
+    match from {
+        // it went while its folder was read
+        Stands::Nothing => Ok(()),
+        Stands::File(open) => open.copy_to(to, room),
+        Stands::Other(shown) => Err(step_read::no_file(&shown)),
+        Stands::Folder(_) if deep >= step_read::MOST_DEEP => Err(format!("more than {} folders inside each other", step_read::MOST_DEEP)),
+        Stands::Folder(folder) => {
+            fs::create_dir_all(to).map_err(failed)?;
+            for name in folder.names()? {
+                if !crate::step_place::is_ours(&name.to_string_lossy()) {
+                    copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1)?;
+                }
             }
+            Ok(())
         }
-        return Ok(());
-    }
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    if meta.file_type().is_symlink() {
         #[cfg(unix)]
-        {
-            let target = fs::read_link(from).map_err(|e| format!("{}: {e}", from.display()))?;
-            let _ = fs::remove_file(to);
-            std::os::unix::fs::symlink(target, to).map_err(|e| format!("{}: {e}", to.display()))?;
-        }
-        return Ok(());
+        Stands::Link(target) => std::os::unix::fs::symlink(target, to).map_err(failed),
+        #[cfg(not(unix))]
+        Stands::Link(_) => Ok(()),
     }
-    // a pipe or a device would hold azci for ever
-    if !meta.is_file() {
-        return Err(format!("{} is no file, no folder and no link", from.display()));
-    }
-    *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
-    fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
-    Ok(())
 }
 
 /// The folder below the folder of a node that holds the caches of the jobs from other machines, one for each sender and repository.
@@ -441,15 +433,17 @@ impl DirCache {
             return Ok(Saved::Exists);
         }
         // a path that leads through a link names files of this machine, not of the job
-        // without the slash at its end, which would make the system follow a link that the path itself is
-        let plain: Vec<String> = paths.iter().map(|p| crate::step_place::joined("", p)).collect();
-        if let Some(link) = plain.iter().filter_map(|p| p.rsplit_once('/')).find_map(|(folder, _)| crate::step_place::link_on_the_way(work, folder)) {
-            return Err(format!("cache: a path goes through the link {}", link.display()));
+        let mut present: Vec<(usize, String)> = Vec::new();
+        for (i, path) in paths.iter().map(|path| crate::step_place::joined("", path)).enumerate() {
+            match step_read::below(work, &path).map_err(|why| format!("cache: {path}: {why}"))? {
+                Stands::Nothing => {}
+                Stands::Folder(_) | Stands::File(_) | Stands::Link(_) | Stands::Other(_) => present.push((i, path)),
+            }
         }
-        let present: Vec<(usize, &String)> = plain.iter().enumerate().filter(|(_, p)| fs::symlink_metadata(work.join(p)).is_ok()).collect();
         if present.is_empty() {
             return Ok(Saved::Absent);
         }
+        // by name: it only says early what the copy would find out as well
         let total: u64 = present.iter().map(|(_, p)| size_of(&work.join(p))).sum();
         if total > most {
             return Ok(Saved::TooBig(total));
@@ -459,15 +453,17 @@ impl DirCache {
         let _ = fs::remove_dir_all(&tmp);
         let made = (|| -> Result<(), String> {
             let mut room = most;
+            let data = tmp.join("data");
+            fs::create_dir_all(&data).map_err(|e| crate::fsio::io_error(&data, &e))?;
             for (i, path) in &present {
-                copy_into(&work.join(path), &tmp.join("data").join(i.to_string()), &mut room)?;
+                copy_into(step_read::below(work, path)?, &data.join(i.to_string()), &mut room, 0)?;
             }
             fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| crate::fsio::io_error(&tmp.join("paths"), &e))?;
             fs::write(Self::key_file(&tmp), key).map_err(|e| crate::fsio::io_error(&Self::key_file(&tmp), &e))
         })();
         if let Err(why) = made {
             let _ = fs::remove_dir_all(&tmp);
-            return if why == "too big" { Ok(Saved::TooBig(total)) } else { Err(format!("cache: {why}")) };
+            return Err(format!("cache: {why}"));
         }
         if fs::rename(&tmp, &entry).is_err() {
             // another job saved the same key in the meantime

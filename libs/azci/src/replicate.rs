@@ -292,12 +292,12 @@ pub(crate) fn sha384(feed: impl FnOnce(&mut dyn Write) -> Result<(), String>) ->
 }
 
 pub fn sha384_of(file: &Path) -> Result<String, String> {
-    sha384(|input| {
-        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-        let mut file = fs::File::open(file).map_err(failed)?;
-        std::io::copy(&mut file, input).map_err(failed)?;
-        Ok(())
-    })
+    sha384_of_reader(fs::File::open(file).map_err(|e| crate::fsio::io_error(file, &e))?).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The sha384 of what a reader gives, as [`sha384_of`] has it.
+pub fn sha384_of_reader(mut from: impl io::Read) -> Result<String, String> {
+    sha384(|input| std::io::copy(&mut from, input).map(|_| ()).map_err(|e| e.to_string()))
 }
 
 /// The sha384 of the plain bytes that the stored stream in `file` decodes to.

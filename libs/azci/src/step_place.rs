@@ -17,24 +17,25 @@ pub fn is_ours(name: &str) -> bool {
 /// The most parts of the path of an output (a longer path is refused with one line).
 pub const MOST_PARTS: usize = 64;
 
-/// An open folder, closed when it goes.
+/// Opens the name in an open folder. No program that azci starts gets the handle.
 #[cfg(unix)]
-struct Dir(libc::c_int);
-
-#[cfg(unix)]
-impl Drop for Dir {
-    fn drop(&mut self) {
-        // SAFETY: the handle was opened by this module and is closed once.
-        unsafe { libc::close(self.0) };
+pub(crate) fn open_in(folder: &std::fs::File, name: &std::ffi::CStr, flags: libc::c_int, mode: libc::c_uint) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // SAFETY: an open folder and a C string that lives through the call.
+    let raw = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    // SAFETY: `raw` is a new descriptor that nothing else owns.
+    Ok(unsafe { std::fs::File::from_raw_fd(raw) })
 }
 
 /// Holds the folders of `rel` below `root` open one by one (`mkdirat` for a folder that is missing, `openat` with `O_NOFOLLOW`), and
 /// returns the last folder, the name below it and the path as shown in a message. With `whole` the last part is a folder as well.
 #[cfg(unix)]
-fn walk(root: &Path, rel: &str, whole: bool) -> Result<(Dir, std::ffi::CString, PathBuf), String> {
+fn walk(root: &Path, rel: &str, whole: bool) -> Result<(std::fs::File, std::ffi::CString, PathBuf), String> {
     use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::OpenOptionsExt}};
     use std::path::Component;
 
     let mut names = Vec::new();
@@ -50,37 +51,26 @@ fn walk(root: &Path, rel: &str, whole: bool) -> Result<(Dir, std::ffi::CString, 
     if names.len() > MOST_PARTS {
         return Err(format!("{rel}: the path of an output has more than {MOST_PARTS} parts"));
     }
-    let start = CString::new(root.as_os_str().as_bytes()).map_err(|_| format!("{}: the path holds a zero byte", root.display()))?;
-    // SAFETY: `start` is a C string that lives through the call.
-    let raw = unsafe { libc::open(start.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-    if raw < 0 {
-        return Err(format!("{}: {}", root.display(), std::io::Error::last_os_error()));
-    }
-    let mut held = Dir(raw);
+    let mut held = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut shown = root.to_path_buf();
     let folders = if whole { names.len() } else { names.len() - 1 };
     for name in &names[..folders] {
         shown.push(std::ffi::OsStr::from_bytes(name.as_bytes()));
-        // SAFETY: `held.0` is an open folder and `name` a C string that lives through the call.
-        let made = unsafe { libc::mkdirat(held.0, name.as_ptr(), 0o777) };
+        // SAFETY: `held` is an open folder and `name` a C string that lives through the call.
+        let made = unsafe { libc::mkdirat(held.as_raw_fd(), name.as_ptr(), 0o777) };
         if made < 0 {
             let why = std::io::Error::last_os_error();
             if why.kind() != std::io::ErrorKind::AlreadyExists {
                 return Err(format!("{}: {why}", shown.display()));
             }
         }
-        // SAFETY: as above; O_NOFOLLOW makes a link at `name` an error.
-        let next = unsafe { libc::openat(held.0, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-        if next < 0 {
-            let why = std::io::Error::last_os_error();
-            return Err(match why.raw_os_error() {
-                Some(libc::ELOOP | libc::ENOTDIR) => {
-                    format!("{}: a symbolic link or a file where a folder of the checkout belongs; the step cache restores into real folders only", shown.display())
-                }
-                _ => format!("{}: {why}", shown.display()),
-            });
-        }
-        held = Dir(next);
+        // O_NOFOLLOW makes a link at `name` an error
+        held = open_in(&held, name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0).map_err(|why| match why.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => {
+                format!("{}: a symbolic link or a file where a folder of the checkout belongs; the step cache restores into real folders only", shown.display())
+            }
+            _ => format!("{}: {why}", shown.display()),
+        })?;
     }
     let last = names.pop().expect("a path with a part");
     Ok((held, last, shown))
@@ -90,11 +80,11 @@ fn walk(root: &Path, rel: &str, whole: bool) -> Result<(Dir, std::ffi::CString, 
 /// link is replaced and not followed.
 #[cfg(unix)]
 pub fn place_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
     let (held, last, _) = walk(root, rel, false)?;
     let source = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| format!("{}: the path holds a zero byte", from.display()))?;
-    // SAFETY: both names are C strings that live through the call, and `held.0` is an open folder.
-    let moved = unsafe { libc::renameat(libc::AT_FDCWD, source.as_ptr(), held.0, last.as_ptr()) };
+    // SAFETY: both names are C strings that live through the call, and `held` is an open folder.
+    let moved = unsafe { libc::renameat(libc::AT_FDCWD, source.as_ptr(), held.as_raw_fd(), last.as_ptr()) };
     if moved < 0 {
         return Err(format!("{}: {}", root.join(rel).display(), std::io::Error::last_os_error()));
     }
@@ -105,7 +95,7 @@ pub fn place_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
 /// [`place_below`] does. A file is written to a name of its own and renamed into place, so a reader never sees half of it.
 #[cfg(unix)]
 pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    use std::os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::PermissionsExt}};
     let failed = |e: std::io::Error| format!("{}: {e}", root.join(rel).display());
     let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
     if meta.is_dir() {
@@ -115,7 +105,7 @@ pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
         let target = std::fs::read_link(from).map_err(|e| format!("{}: {e}", from.display()))?;
         let target = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|_| format!("{}: a link target holds a zero byte", from.display()))?;
         // SAFETY: C strings that live through the calls, and an open folder; a file or link of that name goes, a folder stays.
-        let (gone, linked) = unsafe { (libc::unlinkat(held.0, last.as_ptr(), 0), libc::symlinkat(target.as_ptr(), held.0, last.as_ptr())) };
+        let (gone, linked) = unsafe { (libc::unlinkat(held.as_raw_fd(), last.as_ptr(), 0), libc::symlinkat(target.as_ptr(), held.as_raw_fd(), last.as_ptr())) };
         let _ = gone;
         if linked < 0 {
             return Err(failed(std::io::Error::last_os_error()));
@@ -130,31 +120,25 @@ pub fn copy_below(root: &Path, rel: &str, from: &Path) -> Result<(), String> {
 /// Writes what `input` gives to the file `rel` below the folder `root` through open folders. A link in the place of the file is replaced.
 #[cfg(unix)]
 pub fn stream_below(root: &Path, rel: &str, input: &mut dyn std::io::Read, mode: u32) -> Result<(), String> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     let failed = |e: std::io::Error| format!("{}: {e}", root.join(rel).display());
     {
         let (held, last, _) = walk(root, rel, false)?;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let temp = std::ffi::CString::new(format!(".azci-copy-{}-{nanos}", std::process::id())).expect("a name without a zero byte");
-        // SAFETY: an open folder and a C string; O_EXCL and O_NOFOLLOW keep the name from being a link that was there.
-        let raw = unsafe { libc::openat(held.0, temp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
-        if raw < 0 {
-            return Err(failed(std::io::Error::last_os_error()));
-        }
-        // SAFETY: `raw` is a new descriptor that nothing else owns.
-        let mut out = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+        // O_EXCL and O_NOFOLLOW keep the name from being a link that was there
+        let mut out = open_in(&held, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600).map_err(failed)?;
         let written = std::io::copy(input, &mut out).and_then(|_| out.set_permissions(std::fs::Permissions::from_mode(mode)));
         drop(out);
         let result = match written {
             // SAFETY: the same folder and names as above.
-            Ok(()) if unsafe { libc::renameat(held.0, temp.as_ptr(), held.0, last.as_ptr()) } >= 0 => Ok(()),
+            Ok(()) if unsafe { libc::renameat(held.as_raw_fd(), temp.as_ptr(), held.as_raw_fd(), last.as_ptr()) } >= 0 => Ok(()),
             Ok(()) => Err(failed(std::io::Error::last_os_error())),
             Err(e) => Err(failed(e)),
         };
         if result.is_err() {
             // SAFETY: the same folder and name; the temporary file goes.
-            unsafe { libc::unlinkat(held.0, temp.as_ptr(), 0) };
+            unsafe { libc::unlinkat(held.as_raw_fd(), temp.as_ptr(), 0) };
         }
         result
     }
@@ -204,7 +188,7 @@ pub fn joined(folder: &str, path: &str) -> String {
 }
 
 /// The first link on the way from `root` to `rel` (the path itself or a folder before it), when there is one. A step can leave a link
-/// that names any place of this machine: whatever the host reads below a work folder is read after this look, while no guest runs.
+/// that names any place of this machine. For a message before anything is done: what is read there is read through `step_read`.
 pub fn link_on_the_way(root: &Path, rel: &str) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {

@@ -13,6 +13,7 @@ use crate::{
     docker_image::{self, Image, Row, Table},
     job_run::plain_relative,
     shell::{self, Command, Shell},
+    step_read,
 };
 
 /// Below the folder of the job: the text of the functions, the folders of the named volumes, and what is to be told of a run.
@@ -64,7 +65,7 @@ fn calls_at(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
         }
         let word = if matches!(command.program.as_str(), "bash" | "sh" | "source" | ".") { command.args.iter().find(|word| !word.starts_with('-')) } else { Some(&command.program) };
         let Some(file) = word.map(|word| shell::unquote(word)).filter(|word| depth < DEEPEST_SCRIPT && word.contains(['/', '.']) && plain_relative(word)) else { return false };
-        crate::fsio::read_text_capped(&root.join(file), LARGEST_SCRIPT).is_ok_and(|text| calls_at(root, &text, kind, depth + 1))
+        step_read::text_inside(root, &file, LARGEST_SCRIPT).is_some_and(|text| calls_at(root, &text, kind, depth + 1))
     })
 }
 
@@ -168,12 +169,13 @@ pub fn of_job(table: &Table, image: &str, options: &[String]) -> Result<(Vec<Str
 /// Reads one of the two files that the runs of a step write ([`NOTES`], [`REFUSED`]), and empties it: each line once. A link in its place is a
 /// line of its own: the step did that, and nothing is known of its runs.
 pub fn take_lines(work: &Path, file: &str) -> Vec<String> {
-    if crate::step_place::link_on_the_way(work, file).is_some() {
-        return vec![format!("{file} is a link")];
-    }
-    let file = work.join(file);
-    let text = crate::fsio::read_text_capped(&file, 64 << 10).unwrap_or_default();
-    let _ = fs::remove_file(&file);
+    let text = match step_read::file_if_there(work, file) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(open)) => open.text(64 << 10).unwrap_or_default(),
+        Err(why) => return vec![why],
+    };
+    // drop: the next step has a file of its own
+    let _ = step_read::remove_below(work, file);
     let mut seen = BTreeSet::new();
     text.lines().filter(|line| !line.is_empty() && seen.insert(line.to_string())).take(8).map(|line| crate::textfmt::cut(line, 300)).collect()
 }

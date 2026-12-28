@@ -460,7 +460,7 @@ fn a_save_is_refused_for_a_credential_file_a_secret_value_a_missing_output_and_a
     let mut long = vec![b'a'; CHUNK - 5];
     long.extend_from_slice(b"s3cr3t-value-123456");
     fs::write(root.join("gen/log.txt"), &long).unwrap();
-    assert!(file_holds(&root.join("gen/log.txt"), &secret.secrets).unwrap());
+    assert!(file_holds(&root, "gen/log.txt", &secret.secrets).unwrap());
     fs::remove_file(root.join("gen/log.txt")).unwrap();
 
     fs::write(root.join("gen/big.bin"), noise(2 << 20, 7)).unwrap();
