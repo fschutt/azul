@@ -934,15 +934,13 @@ const OPEN: &str = r#"# azlin-upgrade:open
 @@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@if ! $SUDO grep -q '^OPENED=' "$STATE"; then printf 'OPENED=%s\n' "$(date +%s)" | $SUDO tee -a "$STATE" >/dev/null; fi
 $SUDO sed -i 's/^STAGE=.*/STAGE=opened/' "$STATE"
 hold_off
-# a system that keeps the old rule for a service that runs gets a new start
-if ! reached_from_outside >/dev/null; then
-  $SUDO systemctl restart stalwart.service
-  for _ in $(seq 1 60); do
-    if [ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]; then break; fi
-    sleep 1
-  done
-  if ! reached_from_outside >/dev/null; then echo 'AZ-ERROR=still-closed' >&2; exit 41; fi
-fi
+# systemd gives a service that runs neither the rule nor its end: only a new start does (seen on systemd 257)
+$SUDO systemctl restart stalwart.service
+for _ in $(seq 1 60); do
+  if [ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]; then break; fi
+  sleep 1
+done
+if ! reached_from_outside >/dev/null; then echo 'AZ-ERROR=still-closed' >&2; exit 41; fi
 $SUDO sed -n 's/^OPENED=/OPENED_AT=/p' "$STATE" | head -1
 echo 'AZ-STATE=changed'
 "#;
