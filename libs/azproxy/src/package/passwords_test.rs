@@ -107,9 +107,14 @@ fn a_password_that_the_overlay_left_out_is_named_until_something_closes_it() {
         (r#", "access": { "mode": "team", "require": ["/kasse/*", "*/a.csv"] }"#, 0),
         (r#", "access": { "mode": "passkeys", "require": ["/kasse/*"] }"#, 1),
         (r#", "access": { "mode": "passkeys", "require": ["/kasse/alt/*"] }"#, 2),
-        (r#", "routes": { "deny": ["/kasse/*"], "preview_only": ["*/a.csv"] }"#, 0),
-        (r#", "routes": { "deny": ["/k*"] }"#, 1),
     ] {
         assert_eq!(open(more), left, "{more}");
+    }
+    // What nobody gets needs no password. Only a site with an app says it so, and the check reads the same list.
+    for (deny, preview_only, left) in [(["/kasse/*"].as_slice(), ["*/a.csv"].as_slice(), 0), (&["/k*"], &[], 1)] {
+        let mut meta = meta("");
+        let list = |patterns: &[&str]| patterns.iter().map(|pattern| (*pattern).to_string()).collect::<Vec<_>>();
+        (meta.routes.deny, meta.routes.preview_only) = (list(deny), list(preview_only));
+        assert_eq!(left_open(&before, &meta).len(), left, "{deny:?}");
     }
 }
