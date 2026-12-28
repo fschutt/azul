@@ -18,7 +18,8 @@
 //! 7. **Health**: the server is asked again and compared with the baseline, and nobody else reaches it.
 //! 8. **Mail**: with a [`MailCheck`], mail is tried as a mail program does ([`crate::mail_check`]), on the server itself. It is tried
 //!    before the first change as well: only what worked then, and does not now, is a failure, and only when it is red three times.
-//! 9. **Open**: the marker says "opened", and the drop-in goes. From here on people use the new version.
+//! 9. **Open**: the marker says "opened", the drop-in goes, and the rule is lifted while the server runs. From here on people use the
+//!    new version, the same process that was tested.
 //! 10. **Outside**: what others see is tried. When that is well too, the marker is removed.
 //!
 //! Any failure from step 2 to step 8 makes the app roll back by itself: the old program is linked again,
@@ -78,6 +79,8 @@ pub const HEALTH_TRIES: u32 = 10;
 
 /// The drop-in of the unit that keeps everybody else out while the new version is tried.
 pub const HOLD_FILE: &str = "/etc/systemd/system/stalwart.service.d/azlin-hold.conf";
+/// Where `systemctl set-property --runtime` writes down what it was told, until the computer is started again.
+const LIVE_RULE: &str = "/run/systemd/system.control/stalwart.service.d";
 /// The longest baseline that is written into the marker, in bytes: it is one argument of `sed`, and it has to be read back whole.
 const MAX_BASELINE: usize = 96 * 1024;
 
@@ -938,12 +941,19 @@ const OPEN: &str = r#"# azlin-upgrade:open
 $SUDO sed -i 's/^STAGE=.*/STAGE=opened/' "$STATE"
 hold_off
 sync
-# systemd gives a service that runs neither the rule nor its end: only a new start does (seen on systemd 257)
-$SUDO systemctl restart stalwart.service
-for _ in $(seq 1 60); do
-  if [ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]; then break; fi
-  sleep 1
-done
+# the server that was tested goes on, only the rule goes: the file alone changes nothing for a service that runs, this does (seen on
+# systemd 257). A new start is the second way
+if ! { $SUDO systemctl set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow= >/dev/null 2>&1 && reached_from_outside >/dev/null; }; then
+  $SUDO systemctl restart stalwart.service
+  for _ in $(seq 1 60); do
+    if [ "$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]; then break; fi
+    sleep 1
+  done
+fi
+# what set-property wrote down for the next start says nothing any more
+$SUDO rm -f @@LIVE_RULE@@/50-IPAddressDeny.conf @@LIVE_RULE@@/50-IPAddressAllow.conf
+$SUDO rmdir @@LIVE_RULE@@ 2>/dev/null || true
+$SUDO systemctl daemon-reload
 if ! reached_from_outside >/dev/null; then echo 'AZ-ERROR=still-closed' >&2; exit 41; fi
 $SUDO sed -n 's/^OPENED=/OPENED_AT=/p' "$STATE" | head -1
 echo 'AZ-STATE=changed'
@@ -989,7 +999,7 @@ impl<'a> Upgrade<'a> {
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("HOLD_FILE", HOLD_FILE), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("HOLD_FILE", HOLD_FILE), ("LIVE_RULE", LIVE_RULE), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }

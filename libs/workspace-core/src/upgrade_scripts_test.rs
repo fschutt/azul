@@ -113,7 +113,7 @@ impl Bed {
     }
 
     fn command(&self, script: &str) -> Command {
-        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade.lock", &self.at("lock").display().to_string());
+        let mut script = script.replace("/etc/systemd/system/", &format!("{}/", self.at("unit").display())).replace("/run/azlin-upgrade.lock", &self.at("lock").display().to_string()).replace("/run/systemd/system.control/", &format!("{}/", self.at("live").display()));
         for (from, to) in [("/var/backups/azlin", "backups"), ("/var/lib/stalwart", "lib"), ("/etc/stalwart", "etc"), ("/opt/stalwart", "opt")] {
             script = script.replace(from, &self.at(to).display().to_string());
         }
@@ -531,7 +531,8 @@ fn an_answer_nobody_understands_is_not_a_server_that_is_stopped() {
 #[test]
 fn others_get_in_only_when_the_marker_says_so_or_the_old_server_is_back() {
     let rule = |bed: &Bed| bed.at("unit/stalwart.service.d/azlin-hold.conf").exists();
-    // one address, on which the server answers as long as there is no rule
+    // one address, on which the server answers as long as the process that runs has no rule: it gets the one of its files when it starts,
+    // and set-property changes it while it runs, unless this systemd cannot (`stiff`)
     let ready = || {
         let bed = Bed::copied();
         assert!(rule(&bed), "closed from the stop on");
@@ -540,14 +541,30 @@ fn others_get_in_only_when_the_marker_says_so_or_the_old_server_is_back() {
         bed.service("active");
         program(&bed.at("bin/ip"), "#!/bin/sh\necho '2: eth0    inet 203.0.113.7/24 scope global eth0'\n");
         let at = bed.at("").display().to_string();
-        program(&bed.at("bin/curl"), &format!("#!/bin/sh\ncase \"$*\" in *203.0.113.7*) if [ -e '{at}/unit/stalwart.service.d/azlin-hold.conf' ] && [ ! -e '{at}/leaks' ]; then printf 0.000000; exit 7; else printf 0.001; fi ;; *) printf 200 ;; esac\n"));
+        let at = at.trim_end_matches('/');
+        let systemctl = fs::read_to_string(bed.at("bin/systemctl")).unwrap();
+        let rules = format!(
+            "set-property) [ -e '{at}/stiff' ] && exit 1; mkdir -p '{at}/live/stalwart.service.d'; for f in Deny Allow; do echo x > \"{at}/live/stalwart.service.d/50-IPAddress$f.conf\"; done; rm -f '{at}/ruled' ;;\n  start|restart) if [ -e '{at}/unit/stalwart.service.d/azlin-hold.conf' ]; then : > '{at}/ruled'; else rm -f '{at}/ruled'; fi;"
+        );
+        program(&bed.at("bin/systemctl"), &systemctl.replace("start|restart)", &rules));
+        fs::write(bed.at("ruled"), "").unwrap();
+        program(&bed.at("bin/curl"), &format!("#!/bin/sh\ncase \"$*\" in *203.0.113.7*) if [ -e '{at}/ruled' ] && [ ! -e '{at}/leaks' ]; then printf 0.000000; exit 7; else printf 0.001; fi ;; *) printf 200 ;; esac\n"));
         bed
     };
     let bed = ready();
     bed.ok(&Upgrade::script(CLOSED, &[]));
     assert!(bed.marker_text().contains("STAGE=started"));
+    let before = bed.starts();
     bed.ok(&Upgrade::script(OPEN, &[]));
     assert!(!rule(&bed) && bed.marker_text().contains("STAGE=opened") && bed.marker_text().contains("OPENED="));
+    assert_eq!(bed.starts(), before, "the server that was tested goes on");
+    assert!(!bed.at("live/stalwart.service.d").exists(), "nothing stays for the next start");
+    // a systemd that cannot lift it while the server runs: a new start does
+    let stiff = ready();
+    fs::write(stiff.at("stiff"), "").unwrap();
+    let before = stiff.starts().len();
+    stiff.ok(&Upgrade::script(OPEN, &[]));
+    assert!(stiff.starts().len() == before + 1 && !stiff.at("ruled").exists() && stiff.marker_text().contains("STAGE=opened"));
     // after that the app takes nothing back, and a start does not close it again
     let app = rollback("1").replace("[ person = app ]", "[ app = app ]");
     assert_eq!(bed.run(&app).code, 37);

@@ -10,8 +10,8 @@
 # Everything happens in a network and in mounts of its own (`unshare -rmn`): /etc is a copy, and /opt, /var and /run begin empty; they are
 # folders of NEW-FOLDER. The ports are the real ones and nobody outside sees them. What a user without root cannot have is a stand-in in NEW-FOLDER/bin: systemctl
 # (starts and stops the real server), systemd-run, useradd, chown, install, tar, openssl for that certificate, and curl for the addresses of the archives alone.
-# The rule IPAddressDeny= of systemd is a stand-in too: a packet filter of this network, put on and taken off when the service starts, because the real
-# one also takes effect only then (seen on systemd 257). That the real rule keeps others out is not proved here.
+# The rule IPAddressDeny= of systemd is a stand-in too: a packet filter of this network, put on and taken off when the service starts or with
+# set-property, because the real one also takes effect only then (seen on systemd 257). That the real rule keeps others out is not proved here.
 set -euo pipefail
 if [ "${1:-}" != --inside ]; then
   [ $# = 3 ] || { sed -n '3,5p' "$0"; exit 2; }
@@ -71,6 +71,12 @@ case "$1" in
   start) case "$2" in stalwart.service) starts ;; esac ;;
   stop) case "$2" in stalwart.service) stops ;; stalwart-recovery.service) [ -s /run/recovery.pid ] && { kill "$(cat /run/recovery.pid)" 2>/dev/null; while kill -0 "$(cat /run/recovery.pid)" 2>/dev/null; do sleep 0.1; done; : > /run/recovery.pid; } ;; esac; exit 0 ;;
   restart) stops; starts ;;
+  set-property)
+    # set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow=: for the server that runs
+    [ "$*" = 'set-property --runtime stalwart.service IPAddressDeny= IPAddressAllow=' ] || exit 1
+    mkdir -p /run/systemd/system.control/stalwart.service.d
+    for f in Deny Allow; do echo "[Service]" > "/run/systemd/system.control/stalwart.service.d/50-IPAddress$f.conf"; done
+    closed-to-others off hold || exit 1 ;;
   show) if runs; then cat $P; else echo 0; fi ;;
 esac
 exit 0
