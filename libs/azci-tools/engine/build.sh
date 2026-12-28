@@ -49,6 +49,13 @@ if [ -n "${AZCI_SYSROOTS:-}" ]; then
 elif [ "$target" != "$own" ]; then
   die "$target on $own needs AZCI_SYSROOTS"
 fi
+# V8 for ARM calls the atomics library of gcc; taken into the program, so no server needs a package for it
+if [ "$target" = aarch64-unknown-linux-gnu ]; then
+  compiler="CC_aarch64_unknown_linux_gnu"
+  atomic="$("${!compiler:-cc}" -print-file-name=libatomic.a)"
+  [ -f "$atomic" ] || die "no libatomic.a for ARM (package libgcc-12-dev or newer)"
+  export NAPI_V8_EXTRA_LIBS="$atomic"
+fi
 cargo build --release --locked --target "$target" --manifest-path lib/cli/Cargo.toml --features "$features,napi-v8" --bin wasmer
 mkdir -p "$CARGO_TARGET_DIR/release"
 cp "$CARGO_TARGET_DIR/$target/release/wasmer" "$CARGO_TARGET_DIR/release/wasmer"
