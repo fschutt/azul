@@ -1,5 +1,5 @@
 use azlin_metrics::tally::{count, view::{Ask, View}};
-use azul_crypto::{rng::Rng, RngError};
+use azul_crypto::rng::OsRng;
 
 use super::{key::Seed, *};
 
@@ -11,22 +11,8 @@ fn done(address: &str, path: &'static str) -> Done<'static> {
     Done { address: Some(address.parse().unwrap()), agent: "Mozilla/5.0 Firefox/146.0", referrer: "", host: "blog.example", path, get: true, status: 200, kind: Some("text/html"), bytes: 10, micros: 100, made: Made::Before }
 }
 
-/// The same bytes in each run. The number of visitors is an estimate that depends on the key: with a random one, two of 25 visitors share a place now and
-/// then, and the estimate says 24.
-struct Same(u8);
-
-impl Rng for Same {
-    fn fill(&mut self, out: &mut [u8]) -> Result<(), RngError> {
-        for byte in out {
-            self.0 = self.0.wrapping_mul(5).wrapping_add(1);
-            *byte = self.0;
-        }
-        Ok(())
-    }
-}
-
-fn fresh(now: u64, start: u8) -> Seed {
-    Seed::fresh(now, key::day_number(now), &mut Same(start)).unwrap()
+fn fresh(now: u64) -> Seed {
+    Seed::fresh(now, key::day_number(now), &mut OsRng).unwrap()
 }
 
 fn key(seed: &Seed) -> SiteKey {
@@ -43,7 +29,7 @@ fn people(cell: &Cell) -> Vec<u64> {
 
 #[test]
 fn an_hour_and_a_day_end_at_midnight_and_the_visitor_is_a_new_one() {
-    let (seed, tomorrow) = (fresh(NOW, 1), fresh(NOW + 10, 2));
+    let (seed, tomorrow) = (fresh(NOW), fresh(NOW + 10));
     let meter = Meter::default();
     let hour = hour_of(NOW);
     meter.fold(NOW, 1, Some(&key(&seed)));
@@ -76,7 +62,7 @@ fn an_hour_and_a_day_end_at_midnight_and_the_visitor_is_a_new_one() {
 fn a_restart_goes_on_and_counts_nobody_twice() {
     let now = NOW - 7_200;
     let first = Meter::default();
-    let today = key(&fresh(now, 1));
+    let today = key(&fresh(now));
     first.fold(now, 1, Some(&today));
     for last in 1..=20 {
         first.count(last, &done(&format!("192.0.2.{last}"), "/a"));
@@ -92,9 +78,19 @@ fn a_restart_goes_on_and_counts_nobody_twice() {
     second.fold(now + 3, 1, Some(&today));
     let day = day_of(hour_of(now));
     let after = second.book(SERVER);
+    // The number of visitors is an estimate that depends on the key: now and then two of the 25 share a place, and it says 24. So it is compared with
+    // the one of a meter that saw the same 25 without a restart.
+    let whole = Meter::default();
+    whole.fold(now, 1, Some(&today));
+    for last in 1..=25 {
+        whole.count(last, &done(&format!("192.0.2.{last}"), "/a"));
+    }
+    whole.fold(now + 1, 1, Some(&today));
+    let everybody = people(cell(&whole.book(SERVER), Span::Day, day));
+    assert!((20..=25).contains(&everybody[0]), "{everybody:?}");
     assert_eq!(cell(&after, Span::Day, day).get(count::REQUESTS), 35);
     assert_eq!(cell(&after, Span::Hour, hour_of(now)).get(count::REQUESTS), 35);
-    assert_eq!(people(cell(&after, Span::Day, day)), [25]);
+    assert_eq!(people(cell(&after, Span::Day, day)), everybody);
     assert_eq!(cell(&after, Span::Day, day).tops[&names::PATHS].items[0].count, 35);
     // A copy that was written before is no more than the one after it.
     let mut joined = after.clone();
@@ -102,14 +98,14 @@ fn a_restart_goes_on_and_counts_nobody_twice() {
     assert_eq!(joined, after);
     // A machine that started again has lost the key: the visitors who come back count again, and only they.
     let third = Meter::default();
-    let other = fresh(now, 2);
+    let other = fresh(now);
     third.resume(&after, SERVER, now + 4);
     third.fold(now + 4, 1, Some(&key(&other)));
     third.count(0, &done("192.0.2.1", "/a"));
     third.fold(now + 5, 1, Some(&key(&other)));
     let mut found = people(cell(&third.book(SERVER), Span::Day, day));
     found.sort_unstable();
-    assert_eq!(found, [1, 25]);
+    assert_eq!(found, [1, everybody[0]]);
 }
 
 #[test]
@@ -161,7 +157,7 @@ fn sockets_are_counted_and_the_most_that_were_open() {
 fn a_page_that_one_person_opened_has_no_name_in_the_book() {
     let meter = Meter::default();
     let now = NOW - 7_200;
-    let today = key(&fresh(now, 1));
+    let today = key(&fresh(now));
     meter.fold(now, 1, Some(&today));
     for _ in 0..50 {
         meter.count(0, &done("192.0.2.1", "/for/one-person"));
@@ -182,7 +178,7 @@ fn a_page_that_one_person_opened_has_no_name_in_the_book() {
 fn two_states_of_a_day_do_not_tell_what_one_visitor_did_in_between() {
     let meter = Meter::default();
     let now = NOW - 7_200;
-    let today = key(&fresh(now, 1));
+    let today = key(&fresh(now));
     let state = |after: u64| {
         meter.fold(now + after, 1, Some(&today));
         let book = meter.book(SERVER);
