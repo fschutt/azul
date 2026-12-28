@@ -69,7 +69,7 @@ use crate::{
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site, SiteFile},
-    sites::{Route, Sites},
+    sites::{Caller, Route, Sites},
     store::Store,
     traffic::{Fault, Way},
 };
@@ -1107,7 +1107,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
             sites.get(name)?
         }
         _ => match sites.route_plain(Some(host.as_str())) {
-            Route::Site(shared) if sites.asks_app(&said, local, address) => shared,
+            Route::Site(shared) if sites.asks_app(&said, local, Caller::of(address, head)) => shared,
             // The listener gives the page for a foreign name then.
             Route::Site(_) | Route::Nobody | Route::Foreign => return None,
         },

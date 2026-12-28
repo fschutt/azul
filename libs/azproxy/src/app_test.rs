@@ -1294,18 +1294,24 @@ fn an_app_hears_a_name_near_here_only_from_a_visitor_who_is_near() {
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
-    let ask = |caller: [u8; 4], host: &str| {
+    let ask_with = |caller: [u8; 4], host: &str, more: &str| {
         let mut out = crate::proxy_protocol::SIGNATURE.to_vec();
         out.extend_from_slice(&[0x21, 0x11, 0, 12]);
         out.extend_from_slice(&caller);
         out.extend_from_slice(&[127, 0, 0, 1, 0x9c, 0x40, 0, 80]);
-        out.extend_from_slice(format!("GET /reset HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes());
+        out.extend_from_slice(format!("GET /reset HTTP/1.1\r\nHost: {host}\r\n{more}Connection: close\r\n\r\n").as_bytes());
         talk(addr, out)
     };
+    let ask = |caller: [u8; 4], host: &str| ask_with(caller, host, "");
     let near = ["192.168.1.5", "localhost", "box.lan", "127.0.0.1", "[::1]:80"];
     for host in near {
         let answer = ask([6, 6, 6, 6], host);
         assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains("app says hi"), "{host}: {answer}");
+    }
+    // A tunnel in the network that nobody named: it is near, and its visitor is not.
+    for more in ["X-Forwarded-For: 6.6.6.6\r\n", "Forwarded: for=6.6.6.6\r\n", "Via: 1.1 tunnel\r\n"] {
+        let answer = ask_with([192, 168, 1, 9], "localhost", more);
+        assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains("app says hi"), "{more}: {answer}");
     }
     assert_eq!(fake.seen(), Vec::<String>::new());
     for host in near {

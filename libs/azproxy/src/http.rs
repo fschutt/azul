@@ -296,6 +296,13 @@ pub fn extras(head: &[u8]) -> Extras {
     extras
 }
 
+/// Whether a request says that somebody passed it on: a balancer, a tunnel or a proxy names the visitor or itself in one of these headers.
+#[must_use]
+pub fn is_passed_on(head: &[u8]) -> bool {
+    static STARTS: [&[u8]; 5] = [b"x-forwarded-", b"forwarded:", b"via:", b"x-real-ip:", b"cf-connecting-ip:"];
+    head.split(|byte| *byte == b'\n').skip(1).any(|line| STARTS.iter().any(|start| line.get(..start.len()).is_some_and(|name| name.eq_ignore_ascii_case(start))))
+}
+
 /// The longest query that is kept for a redirect.
 pub const MAX_QUERY: usize = 2048;
 /// The most characters of an `Accept-Encoding` header that are kept.
