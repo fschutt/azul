@@ -127,9 +127,17 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
 
-# Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
+# Windows: the free space of a disk, and the job object, the account and the processes of a program of another machine. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).

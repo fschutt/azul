@@ -241,6 +241,34 @@ pub static COMMANDS: &[Cmd] = &[
         ],
     },
     Cmd {
+        name: "run-program",
+        group: Group::Run,
+        tops: &[("azci run-program --node NAME -- PROGRAM", "run a program that you built on a machine of your network, with its log and exit code here")],
+        sentence: "Runs a ready-made program on another machine of your network, shows its log here and ends with its exit code.",
+        usages: &[
+            "azci run-program --node NAME -- PROGRAM",
+            "azci run-program --node NAME --with PATH --var NAME=VALUE --timeout 10m --out DIR -- PROGRAM WORDS",
+        ],
+        examples: &[
+            ("a Windows program that this Linux machine built", "azci run-program --node win -- target/x86_64-pc-windows-gnu/release/app.exe --version"),
+            ("with the folder that it reads", "azci run-program --node win --with testdata -- target/x86_64-pc-windows-gnu/debug/tests.exe"),
+        ],
+        flags: &[
+            ("--node", "NAME", "the machine of your network that runs it"),
+            ("--with", "PATH", "a file or a folder below this folder that goes along, under the same name; once for each"),
+            ("--var", "NAME=VALUE", "a variable of the program; once for each"),
+            ("--timeout", "T", "how long it may run (30m), at most 5 hours"),
+            ("--out", "DIR", "the files that the program wrote are copied there"),
+        ],
+        notes: &[
+            "The person at the other machine allows it once, there: azci native allow programs NAME, with the name of this machine.",
+            "The program has the system and the processor of the other machine: Linux or Windows, x86-64 or ARM64. azci reads both from the file.",
+            "It starts in a folder of its own that holds the files that went along, and it writes only there. Its variables are those of --var and a few of the system; secrets and the network stay closed to it.",
+            "When it ends, everything that it started ends with it.",
+            "cargo test runs its tests there with this line as the runner of the target, for example in CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER: azci run-program --node win --",
+        ],
+    },
+    Cmd {
         name: "status",
         group: Group::Run,
         tops: &[
@@ -1385,6 +1413,8 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci native list", "show the programs this node runs natively"),
             ("azci native allow linux PROGRAM", "put a program of this Linux node on the list that @linux steps run from"),
             ("azci native forbid linux PROGRAM", "take a program off that list"),
+            ("azci native allow programs NAME", "run ready-made programs that the machine NAME of your network sends"),
+            ("azci native forbid programs NAME", "stop running the programs of that machine"),
             ("sudo azci native box", "once on a machine: what the boxes of native jobs need of its administrator"),
             ("sudo azci native box --undo", "take back what that line changed"),
             ("azci native setup --print", "the lines that make a user for native steps, and what this node holds now"),
@@ -1396,6 +1426,8 @@ pub static COMMANDS: &[Cmd] = &[
             "azci native list",
             "azci native allow linux PROGRAM",
             "azci native forbid linux PROGRAM",
+            "azci native allow programs NAME",
+            "azci native forbid programs NAME",
             "sudo azci native box",
             "sudo azci native box --undo",
             "azci native setup --print",
@@ -1411,6 +1443,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("make a user of its own for the steps", "azci native setup --print"),
             ("a job that runs it", "azci run -- '@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64 -nographic -drive format=raw,file=boot.img'"),
             ("allow the Mac", "azci native allow macos"),
+            ("run the programs that the machine laptop sends", "azci native allow programs laptop"),
         ],
         flags: &[
             ("--busy-load", "X", "with allow macos: the load above which the Mac refuses a step"),

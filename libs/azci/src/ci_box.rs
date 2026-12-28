@@ -127,7 +127,7 @@ fn git_inside(root: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// The first link below `root`.
-fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
+pub fn link_inside(root: &Path) -> Result<Option<PathBuf>, String> {
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))? {

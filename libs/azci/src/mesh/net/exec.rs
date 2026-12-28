@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    ci_ask, ci_box,
+    ci_ask, ci_box, exe_ask, exe_box,
     job::{Code, Job, Spec, Status, Store},
     refusal::Fault,
     runner,
@@ -76,6 +76,12 @@ impl Executor for RunnerExecutor {
     }
 
     fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        // a ready-made program needs no engine
+        if exe_ask::is_ask(&spec.command) {
+            let job = exe_box::start(&self.store, spec, secrets, sender, fill)?;
+            return Ok(Box::new(RunnerRunning { store: self.store.clone(), job }));
+        }
+        exe_box::other_jobs().map_err(|no| no.to_string())?;
         runner::find_wasmer(&self.store).map_err(|why| format!("this machine cannot run jobs: {why}"))?;
         if ci_ask::is_ask(&spec.command) {
             let job = ci_box::start(&self.store, spec, secrets, sender, fill)?;
@@ -125,6 +131,9 @@ impl Running for RunnerRunning {
         let ci = ci_box::is_one(&self.job);
         if ci && state.status == Status::Lost {
             ci_box::reap(&self.store, &self.job);
+        }
+        if state.status == Status::Lost {
+            exe_box::reap(&self.job);
         }
         let work = if ci { ci_box::out_of(&self.job) } else { self.job.work() };
         let (mut status, mut exit) = (state.status, state.exit);

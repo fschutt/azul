@@ -62,6 +62,20 @@ mod engine;
 pub mod engine_embedded;
 mod event;
 mod expr;
+mod exe_ask;
+mod exe_box;
+#[cfg(target_os = "linux")]
+mod exe_filter;
+#[cfg(target_os = "linux")]
+mod exe_jail_linux;
+#[cfg(not(any(target_os = "linux", windows)))]
+mod exe_jail_none;
+#[cfg(windows)]
+mod exe_jail_windows;
+mod exe_list;
+mod exe_send;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod exe_words;
 mod export;
 mod follow;
 mod help;
@@ -389,6 +403,11 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
+        // the first process of a program of another machine, and the one that ends what it left
+        #[cfg(target_os = "linux")]
+        Some(exe_jail_linux::FIRST) => return exe_jail_linux::first(&args[1..]),
+        #[cfg(windows)]
+        Some(exe_jail_windows::SWEEP) => return exe_jail_windows::sweep_here(),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -400,6 +419,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
         retention::sweep_at_start(&store);
+    }
+    // a program for another machine: its words are its own, and it goes to a member of the network only
+    if args.first().is_some_and(|a| a == exe_send::WORD) {
+        return exe_send::command(&store, &args[1..]);
     }
     let (via, args) = nodes::take_via(args)?;
     let (nodes, args) = take_nodes(&args)?;
@@ -589,6 +612,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "job" => return job_run::command(&store, rest),
         "regress" => return regress::command(&store, rest),
         ci_box::VERB => ci_box::supervise(&store, &job_named(&store, rest)?)?,
+        exe_box::VERB => exe_box::supervise(&store, &job_named(&store, rest)?)?,
         "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
         "__remote" => remote::follow(&store, &job_named(&store, rest)?)?,
         "-V" | "--version" => say(&format!("azci {}", update::build())),
