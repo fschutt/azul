@@ -165,7 +165,7 @@ final class AzlWordPress implements AzlApp
         }
     }
 
-    public function make(array $values, array $secrets, bool $fresh, callable $seen): string
+    public function make(array $values, array $secrets, bool $fresh, AzlTables $tables): string
     {
         // Nothing goes out: no mail with the address of the site, no trial request to a site that does not answer yet.
         if (!function_exists('wp_new_blog_notification')) {
@@ -179,14 +179,18 @@ final class AzlWordPress implements AzlApp
         if (is_blog_installed()) {
             throw new AzlEnd('a WordPress is in this database already');
         }
+        add_filter('query', static function ($sql) use ($tables) {
+            $tables->before((string) $sql);
+            return $sql;
+        }, PHP_INT_MAX);
         // The tables are there and empty: from here on the site carries the mark.
-        add_action('populate_options', function () use ($seen): void {
+        add_action('populate_options', function () use ($tables): void {
+            $tables->hold();
             $this->mark();
-            $seen();
         }, 0);
         defined('WP_SITEURL') || define('WP_SITEURL', defined('WP_HOME') ? WP_HOME : 'https://' . $values['site']);
         $made = wp_install($values['title'], $values['admin'], $values['email'], ($values['public'] ?? '1') !== '0', '', $secrets['password'], $values['language'] === 'en_US' ? '' : $values['language']);
-        $seen();
+        $tables->hold();
         $user = get_user_by('login', $values['admin']);
         if (!is_array($made) || !$user || !wp_check_password($secrets['password'], $user->user_pass, $user->ID)) {
             throw new AzlEnd('WordPress did not make the admin');
@@ -205,7 +209,7 @@ final class AzlWordPress implements AzlApp
         }
         foreach (self::plugins($values) as $plugin) {
             $done = activate_plugin($plugin);
-            $seen();
+            $tables->hold();
             if (is_wp_error($done)) {
                 throw new AzlEnd('the plugin ' . $plugin . ' does not start: ' . $done->get_error_message());
             }

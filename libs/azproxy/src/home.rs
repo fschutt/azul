@@ -55,6 +55,9 @@ pub use azlin_sdt::proxy::{home_dir, valid_name, NAME_MAX, RECORD_HEADER, SITE_H
 
 /// The failure for an error of the shared reader of these files: a name that is none is a usage failure, a file that is
 /// damaged a config failure, the disk 74.
+/// A change of a network asks its servers, so its turn lasts longer than one write: this many times the wait for the lock of the folder (3 minutes).
+const TURN_WAITS: u32 = 36;
+
 pub(crate) fn proxy_failure(error: &SdtError) -> Failure {
     match (error.kind, error.code) {
         (_, "sdt-name" | "sdt-site-name") => Failure::usage(error.detail.clone()),
@@ -338,6 +341,52 @@ impl Home {
         azlin_sdt::network::load_network(&self.dir, name).map_err(|error| proxy_failure(&error))
     }
 
+    /// Reads the network `name`, changes it and writes it, all of it under the lock of the folder: what another program wrote just before is in it.
+    /// Gives it as it is now, with what `change` gave.
+    ///
+    /// # Errors
+    ///
+    /// As [`Home::network`] and [`Home::save_network`], and what `change` says; then nothing is written.
+    pub fn change_network<T>(&self, name: &str, change: impl FnOnce(&mut Network) -> Result<T, Failure>) -> Result<(Network, T), Failure> {
+        let lock = self.lock()?;
+        let before = self.network(name)?;
+        let mut network = before.clone();
+        let done = change(&mut network)?;
+        if network != before {
+            self.write_network(&lock, &network)?;
+        }
+        Ok((network, done))
+    }
+
+    /// Makes the network `network`, and gives `false` when there is one of that name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Home::save_network`].
+    pub fn make_network(&self, network: &Network) -> Result<bool, Failure> {
+        let lock = self.lock()?;
+        if self.networks_dir().join(&network.name).exists() {
+            return Ok(false);
+        }
+        self.write_network(&lock, network).map(|()| true)
+    }
+
+    /// Whose turn it is to change the network `name` and its signed list. Whoever changes one asks its servers first, which takes a while; another program that
+    /// did the same meanwhile would sign a list from what was there before, and take back what the first one did. Held by [`crate::proxylist::CaughtUp`].
+    ///
+    /// # Errors
+    ///
+    /// (75) when another program still has it after some minutes, with its name.
+    pub fn turn(&self, name: &str) -> Result<HomeLock, Failure> {
+        if !valid_name(name) {
+            return Err(Failure::usage(format!("{name:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})")));
+        }
+        lock::acquire(&self.dir.join("turns").join(name), &self.program, self.lock_wait * TURN_WAITS).map_err(|failure| match failure.code.as_str() {
+            "home-in-use" => Failure { message: format!("the network {name} is being changed: {}", failure.message), ..failure },
+            _ => failure,
+        })
+    }
+
     /// Writes (or replaces) a network.
     ///
     /// # Errors
@@ -345,12 +394,16 @@ impl Home {
     /// A usage failure (64) for a name that cannot be one, (78) for a network that could not be read back (members that are not in
     /// order, or too many), an IO failure (74).
     pub fn save_network(&self, network: &Network) -> Result<(), Failure> {
+        self.write_network(&self.lock()?, network)
+    }
+
+    /// `_lock` is the proof that no other program writes now.
+    fn write_network(&self, _lock: &HomeLock, network: &Network) -> Result<(), Failure> {
         if !valid_name(&network.name) {
             return Err(Failure::usage(format!("{:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})", network.name)));
         }
         // what cannot be read back would take the network away from every command
         azlin_sdt::network::read_network(&network.name, &network.to_text()).map_err(|error| proxy_failure(&error))?;
-        let _lock = self.lock()?;
         perm::make_private_dir(&self.networks_dir())?;
         perm::write_file(&self.networks_dir().join(&network.name), network.to_text().as_bytes(), 0o600, true)
     }
@@ -432,6 +485,16 @@ impl Home {
             fs::rename(&place, &kept).map_err(|error| Failure::io(&kept.display().to_string(), &error))?;
         }
         Ok(to)
+    }
+
+    /// The last record of `name` that was taken out ([`Home::retire_record`]).
+    #[must_use]
+    pub fn removed_record(&self, name: &str) -> Option<ProxyRecord> {
+        let files = fs::read_dir(self.dir.join("removed-proxies")).into_iter().flatten().flatten();
+        let time = |file: &fs::DirEntry| file.file_name().to_str()?.strip_prefix(name)?.strip_prefix('-').filter(|time| time.bytes().all(|b| b.is_ascii_digit()))?.parse::<u64>().ok();
+        let (_, path) = files.filter_map(|file| Some((time(&file)?, file.path()))).max()?;
+        let text = String::from_utf8(perm::read_capped(&path, crate::strict::MAX_BYTES as u64).ok()?).ok()?;
+        ProxyRecord::parse(name, &text).ok()
     }
 
     /// The records of the proxies that were taken out ([`Home::retire_record`]). One that cannot be read is not among them.

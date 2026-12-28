@@ -598,6 +598,7 @@ impl Instance {
         }
         let (this, before, text) = (Arc::clone(self), self.lock().restarts, why.to_string());
         let rest = move || {
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the new start of one app", || {
             // The other workers go on while the first process is exchanged.
             let (first, permit) = if this.many { (this.workers.rest_first(wait), None) } else { (None, this.site.gate.acquire(usize::MAX, usize::MAX, wait).ok()) };
             // Somebody else may have had it started anew by now.
@@ -605,6 +606,7 @@ impl Instance {
                 this.start_anew(&text, crate::jobs::NEW_START);
             }
             drop((first, permit));
+            });
             this.waits_for_rest.store(false, Ordering::SeqCst);
         };
         if thread::Builder::new().name(format!("azrun-rest-v{}", self.plan.version)).spawn(rest).is_err() {
@@ -637,6 +639,7 @@ impl Instance {
         self.site.logs.line("runner", &format!("v{} drains: no new requests, {} seconds for the ones in flight", self.plan.version, seconds));
         let this = Arc::clone(self);
         let _ = thread::Builder::new().name(format!("azrun-drain-v{}", self.plan.version)).spawn(move || {
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the wait for the last answers of one version", || {
             let deadline = Instant::now() + Duration::from_secs(seconds);
             let mut count = this.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             while *count > 0 {
@@ -644,6 +647,7 @@ impl Instance {
                 count = this.drained.wait_timeout(count, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
             }
             drop(count);
+            });
             this.stop();
         });
     }
@@ -677,8 +681,9 @@ impl Instance {
     ///
     /// # Errors
     ///
-    /// Those of [`engine::line`].
+    /// Those of [`engine::line`], and what the server lacks to keep an app to its files.
     pub(crate) fn line(&self, listens: Option<&Listens>, command: &[String]) -> Result<Line, NoLine> {
+        engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
                 self.ctx.compiled.give(&self.ctx, &line, &store, &engine::code_folder(&self.run_dir), &self.site.logs);
@@ -1067,8 +1072,10 @@ impl Instance {
         let (ctx, host, path) = (Arc::clone(&self.ctx), self.plan.host.clone(), self.plan.health.path.clone());
         // drop: without a thread nobody tells, and `watch` takes that for no answer
         let _ = thread::Builder::new().name("azrun-health".to_string()).spawn(move || {
-            // drop: nobody listens any more when the process was ended first
-            let _ = tell.send(probe(&ctx.callers, port, &host, &path, limit));
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "one question for the health of an app", || {
+                // drop: nobody listens any more when the process was ended first
+                let _ = tell.send(probe(&ctx.callers, port, &host, &path, limit));
+            });
         });
         answer
     }

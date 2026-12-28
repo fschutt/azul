@@ -791,7 +791,7 @@ pub(super) fn attend(target: &Arc<Target>) {
     let weak = Arc::downgrade(target);
     let mut reading = Reading::new();
     let mut watch = Watch::default();
-    let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
+    let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || crate::fault::again("the fresh answers of one database", &|| weak.strong_count() == 0, &mut || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
         if answers.is_down() {
@@ -810,7 +810,7 @@ pub(super) fn attend(target: &Arc<Target>) {
             Round::Over | Round::GaveWay => AFTER_A_ROUND,
             Round::NoAnswer => AFTER_NO_ANSWER,
         });
-    });
+    }));
     drop(started);
 }
 
@@ -826,9 +826,15 @@ fn ask_ahead(target: &Arc<Target>, visit: &Arc<Visit>) {
     for _ in 0..visit.waiting().min(target.most_ahead()) {
         let (target, visit) = (Arc::clone(target), Arc::clone(visit));
         let started = thread::Builder::new().name("azl-ahead".to_string()).spawn(move || {
-            let mut line: Option<Line> = None;
+            let (mut line, wall) = (None::<Line>, azlin_contain::Wall::new());
             while let Some((ticket, plain)) = visit.next() {
-                match ahead(&target, &visit, &plain.question, &mut line) {
+                // A question that is not answered here is asked by the page itself.
+                let rows = wall.hold(|| ahead(&target, &visit, &plain.question, &mut line)).unwrap_or_else(|fault| {
+                    crate::fault::say(&"one question ahead of its page", &fault);
+                    line = None;
+                    None
+                });
+                match rows {
                     Some(rows) => visit.came(ticket, &plain.key, rows),
                     None => {
                         visit.leave(ticket, &plain.key);
@@ -977,10 +983,17 @@ fn round(target: &Arc<Target>, answers: &Answers) -> Round {
     if workers == 0 {
         return Round::Over;
     }
+    // Each of them has its own wall: the walls belong to threads.
+    let held = || {
+        azlin_contain::on_this_thread(work).unwrap_or_else(|fault| {
+            crate::fault::say(&"one round of fresh answers", &fault);
+            Round::NoAnswer
+        })
+    };
     thread::scope(|scope| {
         // One that is not started leaves its part to the others.
-        let others: Vec<_> = (1..workers).map_while(|_| thread::Builder::new().name("azl-answers-again".to_string()).spawn_scoped(scope, work).ok()).collect();
-        let own = work();
+        let others: Vec<_> = (1..workers).map_while(|_| thread::Builder::new().name("azl-answers-again".to_string()).spawn_scoped(scope, held).ok()).collect();
+        let own = held();
         others.into_iter().map(|other| other.join().unwrap_or(Round::NoAnswer)).fold(own, Round::max)
     })
 }

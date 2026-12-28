@@ -173,9 +173,14 @@ final class AzlLaravel implements AzlApp
         }
     }
 
-    public function make(array $values, array $secrets, bool $fresh, callable $seen): string
+    public function make(array $values, array $secrets, bool $fresh, AzlTables $tables): string
     {
         $this->app->make('config')->set('mail.default', 'array');
+        $db = $this->app->make('db')->connection();
+        if (!method_exists($db, 'beforeExecuting')) {
+            throw new AzlEnd('this setup needs Laravel 9 or newer');
+        }
+        $db->beforeExecuting(static fn ($sql) => $tables->before((string) $sql));
         $done = $this->app->make('migration.repository');
         if (!$done->repositoryExists()) {
             $done->createRepository();
@@ -183,12 +188,12 @@ final class AzlLaravel implements AzlApp
         if (!$this->is_marked([$this->mark_table()])) {
             $done->log(self::MARK, 0);
         }
-        $seen();
-        $this->app->make('events')->listen('Illuminate\Database\Events\MigrationEnded', static function () use ($seen): void {
-            $seen();
+        $tables->hold();
+        $this->app->make('events')->listen('Illuminate\Database\Events\MigrationEnded', static function () use ($tables): void {
+            $tables->hold();
         });
         $this->artisan('migrate');
-        $seen();
+        $tables->hold();
         // The seeders are for tables that are empty.
         if ($fresh && ($values['seed'] ?? '0') === '1') {
             $this->artisan('db:seed');

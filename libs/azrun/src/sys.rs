@@ -265,64 +265,6 @@ fn no_new_rights() -> std::io::Result<()> {
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) } != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// A filter of the calls of the system (seccomp). Landlock does not look at a connection to a unix socket, and the socket of the runner, with the
-/// files of every site behind it, belongs to the user that the apps run as. An engine needs no such socket, so it gets none: `socket(AF_UNIX)`
-/// says that there is no such kind. A pair of joined sockets has no path and is given. `io_uring` makes sockets without that call and is refused,
-/// and so is every call in the numbers of another processor.
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-mod calls {
-    use std::io;
-
-    const fn step(code: u16, yes: u8, no: u8, k: u32) -> libc::sock_filter {
-        libc::sock_filter { code, jt: yes, jf: no, k }
-    }
-    /// Reads a word of the call: its number at 0, the processor at 4, the first argument at 16.
-    const LOAD: u16 = 0x20;
-    const IS: u16 = 0x15;
-    const FROM: u16 = 0x35;
-    const ANSWER: u16 = 0x06;
-    const ALLOW: u32 = 0x7fff_0000;
-    const ERROR: u32 = 0x0005_0000;
-    #[cfg(target_arch = "x86_64")]
-    const PROCESSOR: u32 = 0xc000_003e;
-    #[cfg(target_arch = "aarch64")]
-    const PROCESSOR: u32 = 0xc000_00b7;
-    /// The numbers of these two calls are the same on both processors but for `socket`.
-    const IO_URING_SETUP: u32 = 425;
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    static FILTER: [libc::sock_filter; 12] = [
-        step(LOAD, 0, 0, 4),
-        step(IS, 0, 9, PROCESSOR),
-        step(LOAD, 0, 0, 0),
-        // the second set of numbers of x86-64
-        step(FROM, 7, 0, 0x4000_0000),
-        step(IS, 0, 2, libc::SYS_socket as u32),
-        step(LOAD, 0, 0, 16),
-        step(IS, 2, 1, libc::AF_UNIX as u32),
-        step(IS, 2, 0, IO_URING_SETUP),
-        step(ANSWER, 0, 0, ALLOW),
-        step(ANSWER, 0, 0, ERROR | libc::EAFNOSUPPORT as u32),
-        step(ANSWER, 0, 0, ERROR | libc::ENOSYS as u32),
-        step(ANSWER, 0, 0, ERROR | libc::EPERM as u32),
-    ];
-
-    const SET_FILTER: libc::c_ulong = 1;
-    /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP
-    /// gets slower. The filter is no wall against such guesses, and without it they were allowed too.
-    const KEEP_SPEED: libc::c_ulong = 4;
-
-    /// Puts the filter on this thread, for good, after [`super::no_new_rights`]. Runs between fork and exec: it calls the system and nothing else.
-    pub fn enter() -> io::Result<()> {
-        let program = libc::sock_fprog { len: 12, filter: FILTER.as_ptr().cast_mut() };
-        // SAFETY: the call copies the twelve steps of `FILTER` and changes nothing.
-        if unsafe { libc::syscall(libc::SYS_seccomp, SET_FILTER, KEEP_SPEED, std::ptr::from_ref(&program)) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
 /// The version of Landlock of this kernel: 0 without it (and on every other system), the ports of the machine from 4 on.
 #[must_use]
 pub fn landlock_version() -> u32 {
@@ -338,20 +280,73 @@ pub struct Rules {
     /// None on a kernel without Landlock: the filter of the calls stands there too.
     #[cfg(target_os = "linux")]
     fd: Option<std::os::fd::OwnedFd>,
+    /// The filter of the calls of the system ([`azlin_syscalls`]). Landlock does not look at a connection to a unix socket, and it leaves the most of
+    /// the kernel open.
+    #[cfg(target_os = "linux")]
+    calls: azlin_syscalls::linux::Ready,
 }
 
-/// Writes the walls down for the kernel; `None` on another system than Linux. A folder of the system that is not there is passed over; one of the app
+/// The way on which a process says who may hear of what it is refused.
+#[derive(Debug)]
+pub struct Ear {
+    #[cfg(target_os = "linux")]
+    ear: azlin_syscalls::linux::Ear,
+}
+
+/// Hears of the refused calls of a process as long as it is kept.
+#[derive(Debug)]
+pub struct Watching {
+    #[cfg(target_os = "linux")]
+    _watching: Option<azlin_syscalls::linux::Watching>,
+}
+
+impl Ear {
+    /// Says every refused call of the process to `heard`, once it was started.
+    ///
+    /// # Errors
+    ///
+    /// The error of the system. The process is refused the calls all the same.
+    #[cfg(target_os = "linux")]
+    pub fn count(self, heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
+        let listener = self.ear.listener()?;
+        Ok(Watching { _watching: listener.map(|listener| azlin_syscalls::linux::watch(listener, heard)).transpose()? })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn count(self, _heard: impl FnMut(azlin_syscalls::Refused) + Send + 'static) -> std::io::Result<Watching> {
+        Ok(Watching {})
+    }
+}
+
+/// Only the filter of the calls, for the process with the engine of the server functions: each of its sandboxes gets the walls for files when it is
+/// split off ([`split::confine`]).
+///
+/// # Errors
+///
+/// The error of the system.
+pub fn calls_of_the_host() -> std::io::Result<(Rules, Ear)> {
+    #[cfg(target_os = "linux")]
+    {
+        let (calls, ear) = azlin_syscalls::linux::ready(azlin_syscalls::Who::Host)?;
+        Ok((Rules { fd: None, calls }, Ear { ear }))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok((Rules {}, Ear {}))
+}
+
+/// Writes the walls down for the kernel; on another system than Linux there are none. A folder of the system that is not there is passed over; one of the app
 /// that is not there is an error.
 ///
 /// # Errors
 ///
 /// The error of the system, with the path it is about.
 #[cfg(target_os = "linux")]
-pub fn rules(walls: &crate::walls::Walls) -> std::io::Result<Option<Rules>> {
+pub fn rules(walls: &crate::walls::Walls) -> std::io::Result<(Rules, Ear)> {
     use std::io;
+    let (calls, ear) = azlin_syscalls::linux::ready(azlin_syscalls::Who::Engine)?;
     let version = landlock::version();
     if version == 0 {
-        return Ok(Some(Rules { fd: None }));
+        return Ok((Rules { fd: None, calls }, Ear { ear }));
     }
     let fd = landlock::begin(version)?;
     let named = |path: &std::path::Path, error: io::Error| io::Error::new(error.kind(), format!("the walls of the app: {}: {error}", path.display()));
@@ -376,12 +371,12 @@ pub fn rules(walls: &crate::walls::Walls) -> std::io::Result<Option<Rules>> {
             landlock::allow_port(&fd, *port, landlock::CONNECT)?;
         }
     }
-    Ok(Some(Rules { fd: Some(fd) }))
+    Ok((Rules { fd: Some(fd), calls }, Ear { ear }))
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn rules(_walls: &crate::walls::Walls) -> std::io::Result<Option<Rules>> {
-    Ok(None)
+pub fn rules(_walls: &crate::walls::Walls) -> std::io::Result<(Rules, Ear)> {
+    Ok((Rules {}, Ear {}))
 }
 
 /// Makes the child that `command` starts go into a control group before its program begins, so that nothing of it is ever outside: `procs` is the open
@@ -411,7 +406,7 @@ pub fn own_group(command: &mut Command, rules: Option<Rules>) {
     #[cfg(target_os = "linux")]
     let parent = i32::try_from(std::process::id()).unwrap_or(0);
     // SAFETY: the closure runs between fork and exec and calls only pthread_sigmask, sigemptyset, prctl, getppid and the calls of
-    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `calls::enter`; it takes no lock and allocates nothing.
+    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `Ready::enter`; it takes no lock and allocates nothing.
     unsafe {
         command.pre_exec(move || {
             #[cfg(target_os = "linux")]
@@ -432,8 +427,7 @@ pub fn own_group(command: &mut Command, rules: Option<Rules>) {
                 if let Some(fd) = &rules.fd {
                     landlock::enter(std::os::fd::AsRawFd::as_raw_fd(fd))?;
                 }
-                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-                calls::enter()?;
+                rules.calls.enter()?;
             }
             Ok(())
         });
@@ -618,7 +612,8 @@ pub mod split {
     }
 
     /// The walls that the kernel itself keeps (Landlock): from here on this process, whatever runs in it, changes no file of the machine, runs
-    /// no program of it, reads files below `read` only, and has no TCP. Unix sockets are not touched by it. Has to be called while the process
+    /// no program of it, reads files below `read` only, and has no TCP; and the calls of the system that only the host needed are closed. Unix sockets
+    /// are not touched by it. Has to be called while the process
     /// has one thread; the ones it starts have the same walls. Returns the version of Landlock, 0 for a kernel without it.
     ///
     /// # Errors
@@ -632,6 +627,7 @@ pub mod split {
             super::landlock::allow(&rules, version, read, super::landlock::READ)?;
             super::landlock::enter(rules.as_raw_fd())?;
         }
+        azlin_syscalls::linux::install_last()?;
         Ok(version)
     }
 

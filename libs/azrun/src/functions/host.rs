@@ -19,6 +19,7 @@
 //! too.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -37,6 +38,7 @@ use std::{
 };
 
 use azlin_sdt::rng::{OsRng, Rng};
+use azlin_syscalls::Refused;
 use serde_json::{json, Value};
 
 use super::{
@@ -48,6 +50,7 @@ use crate::{
     cap::{Caps, Group, Place},
     engine,
     logs::{redact, Logs},
+    refusals::{Heard, Refusals},
     room, sys,
 };
 
@@ -152,6 +155,7 @@ pub struct Sandboxes {
     arrivals: Arc<Arrivals>,
     hosts: Mutex<BTreeMap<String, Arc<Host>>>,
     caps: Arc<Caps>,
+    refusals: Arc<Refusals>,
 }
 
 impl Sandboxes {
@@ -161,7 +165,7 @@ impl Sandboxes {
     /// # Errors
     ///
     /// A sentence for a folder, a file or a socket that cannot be made.
-    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>) -> Result<Sandboxes, String> {
+    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>, refusals: Arc<Refusals>) -> Result<Sandboxes, String> {
         let dir = home.join("sandbox");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let socket = dir.join("s.sock");
@@ -172,8 +176,8 @@ impl Sandboxes {
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", socket.display()))?;
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
-        thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || arrive(&listener, &table)).map_err(|error| format!("cannot start a thread: {error}"))?;
-        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps })
+        thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || crate::fault::again("azrun", "the door for new sandboxes", &|| false, &mut || arrive(&listener, &table))).map_err(|error| format!("cannot start a thread: {error}"))?;
+        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps, refusals })
     }
 
     fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, String> {
@@ -188,29 +192,36 @@ impl Sandboxes {
         }
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.cache).map_err(|error| format!("{}: {error}", self.cache.display()))?;
         let (azrun, program, cache, socket) = (self.program.clone(), set.program.clone(), self.cache.clone(), self.socket.clone());
-        let start = move |group: Option<&Group>| -> io::Result<Child> {
+        let start = move |group: Option<&Group>| -> io::Result<(Child, sys::Ear)> {
             let mut command = Command::new(&azrun);
             command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&program).arg("--cache").arg(&cache).arg("--socket").arg(&socket);
             command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
             if let Some(group) = group {
                 group.enter(&mut command)?;
             }
-            sys::own_group(&mut command, None);
-            command.spawn()
+            let (rules, ear) = sys::calls_of_the_host()?;
+            sys::own_group(&mut command, Some(rules));
+            Ok((command.spawn()?, ear))
         };
-        let host = start_host(start, Arc::clone(&self.caps))?;
+        let host = start_host(start, Arc::clone(&self.caps), Arc::clone(&self.refusals))?;
         hosts.insert(key, Arc::clone(&host));
         Ok(host)
     }
 }
 
 /// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it.
-fn start_host(start: impl Fn(Option<&Group>) -> io::Result<Child> + Send + 'static, caps: Arc<Caps>) -> Result<Arc<Host>, String> {
+fn start_host(start: impl Fn(Option<&Group>) -> io::Result<(Child, sys::Ear)> + Send + 'static, caps: Arc<Caps>, refusals: Arc<Refusals>) -> Result<Arc<Host>, String> {
     let (tell, told) = channel::<Result<Arc<Host>, String>>();
     thread::Builder::new()
         .name("azrun-sandbox-host".to_string())
         .spawn(move || {
             let say = |refused: &str| eprintln!("azrun: the engine of the sandboxes: {refused}");
+            let heard = RefCell::new(None);
+            let start = |group: Option<&Group>| {
+                let (child, ear) = start(group)?;
+                *heard.borrow_mut() = Some(ear);
+                Ok(child)
+            };
             let (mut child, place) = match caps.functions(&say).start(&caps, start, &say) {
                 Ok(started) => started,
                 Err(error) => {
@@ -218,6 +229,12 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<Child> + Send + 'stat
                     return;
                 }
             };
+            let count = move |refused: Refused| match refusals.heard(refused) {
+                Heard::First => eprintln!("azrun: the engine of the sandboxes asked for {refused}, which it never needs, and was refused: somebody may have broken out of a server function"),
+                Heard::Again => {}
+            };
+            // Kept until the host ends: what it holds counts for every sandbox too.
+            let _refused = heard.take().map(|ear: sys::Ear| ear.count(count)).and_then(|counted| counted.map_err(|error| say(&format!("nobody counts what it is refused by the system: {error}"))).ok());
             // While it compiles it holds as much as an app, and it is the one to end then, like an app.
             if let Err(error) = room::ends_first(child.id(), room::Mark::OfAnApp) {
                 say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));
@@ -225,7 +242,7 @@ fn start_host(start: impl Fn(Option<&Group>) -> io::Result<Child> + Send + 'stat
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
             let host = Arc::new(Host { commands: Mutex::new(stdin), processes: Mutex::new(HashMap::new()), place, state: Mutex::new(None), changed: Condvar::new() });
             let _ = tell.send(Ok(Arc::clone(&host)));
-            host.listen(stdout);
+            crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the engine of the sandboxes", || host.listen(stdout));
             sys::signal_group(child.id(), true);
             let how = host.place.how(child.wait().ok());
             host.set(Err(format!("the engine of the sandboxes ended ({how})")));
@@ -245,7 +262,7 @@ fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
             continue;
         };
         let table = Arc::clone(table);
-        let _ = thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || {
+        crate::fault::begun("azrun", "the arrival of one sandbox", thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the arrival of one sandbox", || {
             let mut head = [0u8; ID_DIGITS + 1];
             if stream.set_read_timeout(Some(ARRIVE_WAIT)).is_err() || stream.read_exact(&mut head).is_err() || stream.set_read_timeout(None).is_err() {
                 return;
@@ -255,7 +272,7 @@ fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
             if let Some(to) = to {
                 let _ = to.send((head[ID_DIGITS], stream));
             }
-        });
+        })));
     }
 }
 

@@ -38,6 +38,7 @@ use crate::{
     mounts,
     outside::Outside,
     plan::{Announce, Mode, Plan, RelayLink},
+    refusals::Refusals,
     setup::Order,
     stands::Stands,
     words::Kept,
@@ -105,6 +106,8 @@ pub struct Runner {
     paused: Mutex<BTreeMap<String, Instant>>,
     /// The log of each site that has an app or server functions: one for both.
     books: Mutex<BTreeMap<String, Arc<Logs>>>,
+    /// What the kernel refused the engine of the server functions, for all sites together: they share it.
+    refusals: Arc<Refusals>,
     /// The sandboxes of the server functions, made when the first site has some.
     pools: Mutex<Option<Arc<Pools>>>,
     stopped: Mutex<bool>,
@@ -146,9 +149,9 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
-        let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
+        crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
         runner
     }
 
@@ -163,10 +166,7 @@ impl Runner {
 
     /// What the kernel keeps the apps of this runner to.
     pub fn walls(&self) -> Kept {
-        match self.ctx.engine {
-            Engine::Direct => Kept::NotAsked,
-            Engine::Wasmer { .. } => Kept::of_landlock(crate::sys::landlock_version()),
-        }
+        crate::engine::kept(&self.ctx.engine)
     }
 
     /// Why this runner runs no server functions; `None` when it does. The engine for them is in the program with the feature `sandbox`; without
@@ -175,7 +175,7 @@ impl Runner {
         if self.ctx.engine != Engine::Direct && !cfg!(all(feature = "sandbox", target_os = "linux")) {
             return Some("this azrun was built without the engine for server functions (cargo build --features sandbox)".to_string());
         }
-        None
+        crate::engine::may_start(self.walls()).err().map(|why| why.to_string())
     }
 
     /// The sandboxes of the server functions.
@@ -196,7 +196,7 @@ impl Runner {
             Engine::Direct => Arc::new(Direct::new()),
             Engine::Wasmer { tools, cache, .. } => {
                 let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
-                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps)).map_err(|why| ApiError::new(500, why))?)
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals)).map_err(|why| ApiError::new(500, why))?)
             }
         };
         let made = Pools::start(
@@ -349,7 +349,7 @@ impl Runner {
         existing.stop();
         let (runner, existing) = (Arc::clone(self), Arc::clone(existing));
         let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
-        let _ = thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || {
+        crate::fault::begun("azrun", "a new start of one version", thread::Builder::new().name(format!("azrun-anew-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "a new start of one version", || {
             if !existing.wait_ended(wait) {
                 existing.logs().line("runner", &format!("v{version} did not end within {} seconds: it starts anew when it is announced again", wait.as_secs()));
                 return;
@@ -362,7 +362,7 @@ impl Runner {
             if let Err(error) = runner.add(plan) {
                 existing.logs().line("runner", &format!("v{version} did not start anew: {}", error.text));
             }
-        });
+        })));
     }
 
     /// A thread that waits for a version announced as live to be healthy, then switches to it.
@@ -370,7 +370,7 @@ impl Runner {
         let runner = Arc::clone(self);
         let site = site.to_string();
         let wait = Duration::from_secs(instance.plan.run.limits.start_seconds + 60);
-        let _ = thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || {
+        crate::fault::begun("azrun", "the switch to one version", thread::Builder::new().name(format!("azrun-activate-v{version}")).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the switch to one version", || {
             if let Err(why) = instance.wait_ready(wait) {
                 instance.logs().line("runner", &format!("v{version} did not become live: {why}"));
                 return;
@@ -381,7 +381,7 @@ impl Runner {
                     instance.logs().line("runner", &format!("v{version} is healthy and the switch failed: {}", error.text));
                 }
             }
-        });
+        })));
     }
 
     /// Makes a ready version the live one of its site.
@@ -608,6 +608,8 @@ impl Runner {
                 "wanted_live": site.wanted_live,
                 "versions": versions,
                 "folders": folders,
+                // What the kernel refused the engines of its apps ([`crate::refusals`]).
+                "refused": site.shared.logs.refusals.view(),
                 "gate": { "places": gate.total(), "free": gate.free(), "waiting": gate.waiting() },
             });
             list.insert(name.clone(), site_json);
@@ -620,6 +622,7 @@ impl Runner {
             "server_functions": self.why_no_functions().is_none(),
             "no_functions": self.why_no_functions(),
             "functions": functions,
+            "functions_refused": self.refusals.view(),
             "version": crate::VERSION,
             // What the kernel keeps the apps to ([`Kept::word`]).
             "walls": self.walls().word(),
@@ -731,7 +734,7 @@ impl Runner {
         }
     }
 
-    fn housekeeping(self: Arc<Runner>) {
+    fn housekeeping(self: &Arc<Runner>) {
         let mut next_quota = Instant::now() + Duration::from_secs(60);
         loop {
             {

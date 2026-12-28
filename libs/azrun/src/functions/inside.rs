@@ -334,7 +334,7 @@ fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     let tree = PathBuf::from(text(order, "tree")?);
     // While this process has one thread: the others get the walls from it.
     if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 {
-        eprintln!("this kernel has no Landlock: the sandbox has the walls of the engine only");
+        return Err("this kernel has no Landlock: no server function runs without the walls of the kernel".to_string());
     }
 
     let tasks = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(32).enable_all().build().map_err(|error| error.to_string())?;

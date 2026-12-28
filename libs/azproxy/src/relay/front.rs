@@ -620,7 +620,7 @@ impl Front {
             .name("azl-relay-door".to_string())
             .spawn({
                 let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
-                move || accept(&listener, &shared, &stop)
+                move || crate::fault::again("the door to one database", &|| stop.load(Ordering::SeqCst), &mut || accept(&listener, &shared, &stop))
             })
             .map_err(|error| format!("no thread for the relay: {error}"))?;
         Ok(Front { socket: socket.to_path_buf(), shared, stop, thread: Some(thread), made })
