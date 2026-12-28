@@ -1,0 +1,20 @@
+[package]
+name = "azlin-update-flow"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    One way to update everything that Azlin installs: tested before, a copy kept, put in, tested after, and back by itself when something is worse than
+    it was. The order, the record on the disk that survives a power cut, the lock, the comparison and the list of what can be updated. What a part is
+    and how it is tested, copied and put in says the program that uses it. No window, no network, no key.
+"""
+publish = false
+
+[lib]
+name = "azlin_update_flow"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

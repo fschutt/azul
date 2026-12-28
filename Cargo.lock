@@ -2793,6 +2793,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-update-flow"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-videocut"
 version = "0.1.0"
 dependencies = [
