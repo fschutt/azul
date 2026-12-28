@@ -151,12 +151,14 @@ mod loopback;
 mod lost;
 #[allow(dead_code)]
 pub mod lock_cases;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod lock_acts;
 mod lock_linux;
 mod lock_mac;
 #[allow(dead_code)]
 mod lock_tries;
 pub mod lock_told;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod lock_try;
 mod lock_windows;
 mod retention;
