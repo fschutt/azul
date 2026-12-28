@@ -86,6 +86,7 @@ fn a_process_a_socket_and_a_terminal_are_looked_at() {
         // the kernel makes pairs of two families, and only those of this machine are open
         assert_eq!((ask("socketpair", [1, 1, 0]), ask("socketpair", [30, 1, 0]), ask("socketpair", [1 << 32 | 30, 1, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
         assert_eq!(ask("fallocate", [3, 0, 0]), NOT_ON_THIS_DISK);
+        assert_eq!([15, 22, 35, 82].map(|setting| ask("prctl", [setting, 0, 0])), [OPEN, OPEN, NO_SUCH_SETTING, NO_SUCH_SETTING]);
         assert_eq!(ask("ioctl", [0, 0x5423, 0]), REFUSED);
         // a file that is reserved whole, by the older names of the call
         assert_eq!([0x4030_5828, 0x4030_582A, 0x4030_5839].map(|kind| ask("ioctl", [0, kind, 0])), [NOT_ON_THIS_DISK; 3]);
@@ -177,6 +178,7 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("mmap", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
+            assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
             assert_eq!(engine(machine, who, "clone3", [0; 3]), (NOT_THERE, NOT_THERE), "asked for by every C library, and not counted");
         }
         // Each of the two has the sockets that it needs, and not those of the other.
@@ -208,7 +210,7 @@ fn a_refused_call_is_read_as_what_it_was() {
     assert_eq!(of("ptrace", [0; 3]), Refused::Call(117));
     assert_eq!((of("ioctl", [0, 0x5412, 0]), of("prlimit64", [9, 0, 0])), (Refused::Request(0x5412), Refused::LimitsOfAnother));
     // the same errors with and without the watch
-    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST)] {
+    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING)] {
         assert_eq!(refused.error(), (word & 0xFFFF) as i32);
     }
 }
