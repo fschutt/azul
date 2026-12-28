@@ -1,6 +1,7 @@
 //! What the process of an app may touch of the machine. The engine keeps an app in its folders. Behind it stand walls of the kernel, for the day the
-//! engine has a fault, and no app starts on a system without them ([`crate::engine::may_start`]): Landlock for files and ports, and a filter of the calls of the system for unix sockets, which Landlock does not look at (the
-//! one of the runner leads to the files of every site).
+//! engine has a fault, and no app starts on a system without them ([`crate::engine::may_start`]): on Linux Landlock for files and ports, and a filter
+//! of the calls of the system for unix sockets, which Landlock does not look at (the one of the runner leads to the files of every site). A Mac has
+//! walls of its own ([`crate::walls_mac`]).
 //!
 //! - **Starts:** the engine, once. No other program of the machine.
 //! - **Reads:** its version, its runtime with the compiled code of it, and the libraries of the system.
@@ -14,7 +15,11 @@
 //! On a kernel before Linux 6.2 (Landlock 1 and 2) nothing is said when a file is cut short; before 5.19 (Landlock 1) a file is not moved from one
 //! folder to another: the app gets the error of another disk and copies, as every program has to.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use azlin_sdt::sitemeta_run::Program;
 
@@ -71,6 +76,22 @@ pub fn of(program: &Path, tools: &Path, plan: &Plan, mounts: &[MountPath], run_d
     }
     read.dedup();
     Walls { run: vec![program.to_path_buf()], read, write, bind: port.into_iter().collect(), connect: ways::doors(plan) }
+}
+
+/// The command that starts `program`: on a Mac behind `walls`. On Linux the child puts them on itself, before its program begins ([`crate::sys::own_group`]).
+///
+/// # Errors
+///
+/// The error of the system for a path that is not there.
+pub fn command(program: &str, args: &[String], walls: Option<&Walls>) -> io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    if let Some(walls) = walls {
+        return crate::walls_mac::command(Path::new(program), args, walls);
+    }
+    let _ = walls;
+    let mut command = Command::new(program);
+    command.args(args);
+    Ok(command)
 }
 
 #[cfg(all(test, target_os = "linux"))]

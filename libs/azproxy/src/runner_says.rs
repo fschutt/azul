@@ -118,7 +118,7 @@ impl OfRunner for Kept {
 
     fn is_a_problem(self) -> bool {
         match self {
-            Kept::Files | Kept::FilesAndPorts => false,
+            Kept::Files | Kept::FilesAndPorts | Kept::Profile => false,
             Kept::NotAsked | Kept::EngineOnly | Kept::EngineAgreed => true,
         }
     }

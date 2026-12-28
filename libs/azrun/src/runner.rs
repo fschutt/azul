@@ -194,9 +194,9 @@ impl Runner {
         let limits = &self.ctx.limits;
         let starter: Arc<dyn Start> = match &self.ctx.engine {
             Engine::Direct => Arc::new(Direct::new()),
-            Engine::Wasmer { tools, cache, landlock, .. } => {
+            Engine::Wasmer { tools, cache, kept, .. } => {
                 let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
-                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals), *landlock).map_err(|why| ApiError::new(500, why))?)
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals), crate::engine::Walled::of(*kept)).map_err(|why| ApiError::new(500, why))?)
             }
         };
         let made = Pools::start(

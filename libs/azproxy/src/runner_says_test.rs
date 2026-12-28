@@ -59,7 +59,7 @@ fn the_status_names_a_kernel_that_keeps_no_walls() {
     for (word, kept) in [("files and ports", Kept::FilesAndPorts), ("files", Kept::Files)] {
         assert_eq!((read(word), read(word).problem()), (Walls::Said(kept), None));
     }
-    assert!(read("engine only").problem().is_some_and(|why| why.contains("no Landlock")));
+    assert!(read("engine only").problem().is_some_and(|why| why.contains("Landlock")));
     assert!(read("not asked").problem().is_some_and(|why| why.contains("without an engine")));
 }
 

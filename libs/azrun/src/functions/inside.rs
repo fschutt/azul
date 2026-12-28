@@ -47,7 +47,7 @@ use wasmer_wasix::{
 use super::{doors::Word, kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
 use crate::{
     child,
-    engine::Landlock,
+    engine::Walled,
     sys::split::{self, Side},
 };
 
@@ -171,12 +171,12 @@ struct Args {
     program: String,
     cache: PathBuf,
     socket: PathBuf,
-    landlock: Landlock,
+    walls: Walled,
 }
 
 impl Args {
     fn parse(words: &[String]) -> Result<Args, String> {
-        let mut args = Args { package: PathBuf::new(), program: String::new(), cache: PathBuf::new(), socket: PathBuf::new(), landlock: Landlock::Needed };
+        let mut args = Args { package: PathBuf::new(), program: String::new(), cache: PathBuf::new(), socket: PathBuf::new(), walls: Walled::Needed };
         let mut rest = words.iter();
         while let Some(word) = rest.next() {
             let value = rest.next().ok_or_else(|| format!("{word} needs a value"))?;
@@ -185,7 +185,7 @@ impl Args {
                 "--program" => args.program.clone_from(value),
                 "--cache" => args.cache = value.into(),
                 "--socket" => args.socket = value.into(),
-                "--landlock" if value == "without" => args.landlock = Landlock::GoWithout,
+                "--walls" if value == "without" => args.walls = Walled::GoWithout,
                 _ => return Err(format!("{word} is no flag of the sandbox host")),
             }
         }
@@ -334,7 +334,7 @@ fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     #[cfg(feature = "real-engine-tests")]
     try_the_walls("before", args);
     // While this process has one thread: the others get the walls from it.
-    if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 && args.landlock == Landlock::Needed {
+    if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 && args.walls == Walled::Needed {
         return Err("this kernel has no Landlock: no server function runs without the walls of the kernel".to_string());
     }
     #[cfg(feature = "real-engine-tests")]
