@@ -7,6 +7,7 @@
 //! - [`tell`]: the changes of each server by number, so that nobody misses one.
 //! - [`files`]: large files in pieces, each with its digest, from every server that has some.
 //! - [`answer`]: what came of a command that several servers got, one row for each.
+//! - [`heard`]: which servers confirmed a change, and the one way to say that all of them did.
 //! - [`fault`]: why a link is none, or ended.
 //!
 //! What is made of it:
@@ -38,6 +39,7 @@ pub mod answer;
 pub mod door;
 pub mod fault;
 pub mod files;
+pub mod heard;
 pub mod kept;
 pub mod link;
 pub mod list;
