@@ -219,7 +219,7 @@ impl Runtime {
             }
         }
         #[cfg(not(feature = "install"))]
-        let _ = (home, env);
+        let _ = (home, env); // drop: a build without install knows no release, so it needs neither
         Runtime::Nowhere
     }
 }
