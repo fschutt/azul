@@ -4,7 +4,10 @@
 //! A line ends with LF or CRLF; a header that continues on the next line (obsolete folding) is refused, so a header cannot hide
 //! in another. A name is a token, a value holds no NUL, and the request line has a method, a target and `HTTP/1.0` or `HTTP/1.1`.
 
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    io::{self, BufRead, Read, Write},
+    time::{Duration, Instant},
+};
 
 /// The headers a head may have.
 pub const MAX_HEADERS: usize = 100;
@@ -248,6 +251,62 @@ pub fn framing(headers: &[(String, String)]) -> Result<Framing, &'static str> {
         length = Some(number);
     }
     Ok(length.map_or(Framing::None, Framing::Fixed))
+}
+
+/// The bytes of a body that a visitor sends in a second at the least, on the whole: a telephone at the edge of its net has more.
+pub const LEAST_BYTES_PER_SECOND: u64 = 8 * 1024;
+/// The seconds that a body may take on top of that.
+pub const BODY_GRACE: Duration = Duration::from_secs(30);
+
+/// The body of a visitor, who must not take for ever: the time that a read waits for him counts against what he has sent, and a body that falls
+/// behind ends with a timeout. The timeout of the connection alone starts again with each byte. What the other side does meanwhile, such as an app
+/// that starts, is not his time.
+pub struct Paced<'a, R> {
+    inner: &'a mut R,
+    grace: Duration,
+    waited: Duration,
+    came: u64,
+}
+
+impl<'a, R: BufRead> Paced<'a, R> {
+    pub fn new(inner: &'a mut R, grace: Duration) -> Paced<'a, R> {
+        Paced { inner, grace, waited: Duration::ZERO, came: 0 }
+    }
+
+    fn in_time(&self) -> io::Result<()> {
+        if self.waited > self.grace.saturating_add(Duration::from_secs(self.came / LEAST_BYTES_PER_SECOND)) {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        Ok(())
+    }
+}
+
+impl<R: BufRead> Read for Paced<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.in_time()?;
+        let began = Instant::now();
+        let read = self.inner.read(buffer);
+        self.waited += began.elapsed();
+        if let Ok(count) = &read {
+            self.came += *count as u64;
+        }
+        read
+    }
+}
+
+impl<R: BufRead> BufRead for Paced<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.in_time()?;
+        let began = Instant::now();
+        let filled = self.inner.fill_buf();
+        self.waited += began.elapsed();
+        filled
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.came += count as u64;
+        self.inner.consume(count);
+    }
 }
 
 /// Copies exactly `len` bytes from `reader` to `sink`.

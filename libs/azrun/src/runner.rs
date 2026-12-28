@@ -32,7 +32,7 @@ use crate::{
         set::FunctionSet,
     },
     gate::Gate,
-    instance::{Context, Inflight, Instance, Refusal, SiteShared, State, Wish},
+    instance::{Context, Entered, Instance, Refusal, SiteShared, State, Wish},
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
@@ -140,8 +140,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What a request finds at its app.
 #[must_use]
 pub enum Entry {
-    /// The app takes it. It counts as in flight from now on, also while its body still comes.
-    Admitted(Inflight),
+    /// The app lets it in. What happens to the process from now on is no reason to send it away; it still needs a place of the app.
+    Entered(Entered),
     /// The app takes no request now, and this is what the visitor is told. Its uploaded files can still be sent.
     Closed(Arc<Instance>, Refusal),
 }
@@ -548,7 +548,7 @@ impl Runner {
         self.find(site_name, version)
     }
 
-    /// Finds the app of a request and has the request admitted, in one step: an app whose process ends a moment later still owes this request its
+    /// Finds the app of a request and has the request let in, in one step: an app whose process ends a moment later still owes this request its
     /// next process. While the app starts the request waits, `patience` at most: a visitor gets the page a moment later instead of a sentence that
     /// asks to try again. An app that failed is not waited for.
     ///
@@ -559,12 +559,12 @@ impl Runner {
         let until = Instant::now() + patience;
         let mut place = None;
         loop {
-            let entry = self.find(site_name, version).map(|instance| match instance.admit() {
-                Ok(inflight) => Entry::Admitted(inflight),
+            let entry = self.find(site_name, version).map(|instance| match instance.enter() {
+                Ok(entered) => Entry::Entered(entered),
                 Err(refusal) => Entry::Closed(instance, refusal),
             });
             let coming = match &entry {
-                Ok(Entry::Admitted(_)) => false,
+                Ok(Entry::Entered(_)) => false,
                 Ok(Entry::Closed(_, refusal)) | Err(refusal) => self.is_coming(site_name, refusal.app),
             };
             if !coming || Instant::now() >= until {

@@ -24,6 +24,7 @@ use std::{
     net::TcpStream,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -32,7 +33,7 @@ use azlin_sdt::rng::{OsRng, Rng};
 use crate::{
     gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
-    instance::{Instance, Reached},
+    instance::{Entered, Instance, Reached},
     logs,
     mounts,
     runner::{Entry, Runner},
@@ -501,7 +502,8 @@ struct Queued {
 
 /// Waits for a place in the app. When its only process starts again meanwhile, the request gives its place back, so that the start is not held up, and
 /// waits `patience` for the new process. A process that refuses the connection has ended: nothing of the request was sent, so it goes to another one.
-fn place_in(instance: &Instance, queued: &Queued, patience: Duration) -> Result<Admitted, Turned> {
+fn place_in(entered: &Entered, queued: &Queued, patience: Duration) -> Result<Admitted, Turned> {
+    let instance = entered.instance();
     let began = Instant::now();
     // However often it stands in the queue, it waits no longer than once.
     let (until, end) = (began + patience, began + patience.max(queued.wait));
@@ -559,8 +561,8 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     // One budget for all waits for the app. The time that the visitor takes for his body is not one of them.
     let patience = patience.saturating_sub(started.elapsed());
-    let (instance, admitted) = match entry {
-        Entry::Admitted(inflight) => (Arc::clone(inflight.instance()), Ok(inflight)),
+    let (instance, entered) = match entry {
+        Entry::Entered(entered) => (Arc::clone(entered.instance()), Ok(entered)),
         Entry::Closed(instance, refusal) => (instance, Err(refusal)),
     };
     let stands = || instance.stands();
@@ -578,7 +580,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     if framing == Framing::None && matches!(request.method.as_str(), "GET" | "HEAD") {
         if let Some(found) = mount_file(&instance, request) {
             // The app has no part in it, and a long download holds no version back that is on its way out.
-            drop(admitted);
+            drop(entered);
             answer_file(&instance, request, found, writer, started);
             return true;
         }
@@ -588,11 +590,23 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return true;
         }
     }
-    let inflight = match admitted {
-        Ok(inflight) => inflight,
+    let entered = match entered {
+        Ok(entered) => entered,
         Err(refusal) => {
             refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);
             return framing == Framing::None;
+        }
+    };
+    let coming = if framing == Framing::None {
+        None
+    } else {
+        let from = request.header("X-Forwarded-For").and_then(|address| address.trim().parse().ok());
+        match instance.bodies().one_from(from, limits.bodies()) {
+            Ok(coming) => Some(coming),
+            Err(too_many) => {
+                refuse(writer, 503, too_many.sentence(), Some(5), Stands::Started);
+                return false;
+            }
         }
     };
     let run_limits = &instance.plan.run.limits;
@@ -608,11 +622,12 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
+    let mut body = http::Paced::new(reader, Duration::from_secs(limits.read_seconds));
     let read = match framing {
         Framing::None => Ok(()),
         Framing::Fixed(length) if length > body_cap => Err(ReadError::BodyTooLarge),
-        Framing::Fixed(length) => http::copy_fixed(reader, length, &mut spool),
-        Framing::Chunked => http::read_chunked(reader, body_cap, &mut spool).map(|_| ()),
+        Framing::Fixed(length) => http::copy_fixed(&mut body, length, &mut spool),
+        Framing::Chunked => http::read_chunked(&mut body, body_cap, &mut spool).map(|_| ()),
     };
     if let Err(error) = read {
         match error {
@@ -624,6 +639,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
         return false;
     }
+    drop(coming);
     let mut beside = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
     let mut seconds = run_limits.queue_seconds;
     // A page that the proxy asks for to keep it is a reader's: visitors may wait for it.
@@ -637,7 +653,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
         Rank::Reader => {}
     }
-    let Admitted { permit, reached, app } = match place_in(&instance, &Queued { rank, beside, wait: Duration::from_secs(seconds) }, patience) {
+    let Admitted { permit, reached, app } = match place_in(&entered, &Queued { rank, beside, wait: Duration::from_secs(seconds) }, patience) {
         Ok(admitted) => admitted,
         Err(turned) => {
             let (text, app) = match turned {
@@ -671,7 +687,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     }
     drop(reached);
     drop(permit);
-    drop(inflight);
+    drop(entered);
     let done = match outcome {
         Ok(done) => done,
         Err(failure) => {
