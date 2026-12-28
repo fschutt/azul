@@ -4475,6 +4475,8 @@ azworkspace-pages-memory-edit = Arbeitsspeicher ändern
 azworkspace-save = Speichern
 
 # AzCI-Verbund-Aktionen für Rechner
+azworkspace-mesh-update-went-back = Auf { $name } läuft wieder die alte Version: { $why }
+azworkspace-mesh-update-open = Prüfen Sie { $name }: { $why }
 azworkspace-mesh-update-pull-only = { $name } aktualisiert sich selbst. Führen Sie dort `azci update --apply` aus.
 azworkspace-mesh-remove-founder = { $name } hat den Eigentümerschlüssel und bleibt im Netzwerk. Führen Sie dort `azci leave` aus, um das Netzwerk zu beenden.
 azworkspace-mesh-remove-owner-only = Nur der Computer mit dem Eigentümerschlüssel kann { $name } aus dem Netzwerk entfernen.

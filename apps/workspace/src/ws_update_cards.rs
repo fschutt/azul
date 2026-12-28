@@ -110,6 +110,7 @@ fn azci_card(machine: &Machine) -> Card {
         UpdateState::Failed | UpdateState::Unknown => match machine.state {
             MachineState::Unasked | MachineState::Unconfirmed => Offer::NotLooked,
             MachineState::Idle | MachineState::Running(_) | MachineState::Silent(_) => Offer::NoAnswer(String::new()),
+            MachineState::Refused(ref why) => Offer::NoAnswer(say(why)),
         },
     };
     let mut card = Card::of(part(format!("azci@{}", machine.id), Kind::Azci, "azci".to_string(), Where::Machine(machine.name.clone()), have, offer));

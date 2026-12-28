@@ -4475,6 +4475,8 @@ azworkspace-pages-memory-edit = Change memory
 azworkspace-save = Save
 
 # AzCI mesh machine actions
+azworkspace-mesh-update-went-back = { $name } runs its old version again: { $why }
+azworkspace-mesh-update-open = Check { $name }: { $why }
 azworkspace-mesh-update-pull-only = { $name } updates itself. Run `azci update --apply` on it.
 azworkspace-mesh-remove-founder = { $name } has the owner key and stays in the network. Run `azci leave` on it to end the network.
 azworkspace-mesh-remove-owner-only = Only the computer with the owner key can remove { $name } from the network.
