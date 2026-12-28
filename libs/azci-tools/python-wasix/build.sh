@@ -9,7 +9,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"; V=3.13
 folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
-run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "python: $* failed" >&2; exit 4; }; }
+into() { local d; d="$(folder "$1")"; cd "$d"; } # into zlib-: goes to the folder zlib-1.3.2 and ends the build when the release is missing
+run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2 || true; echo "--"; tail -n 15 "$log" >&2; echo "python: $* failed" >&2; exit 4; }; }
 # exceptions carry setjmp, vfork and the errors of C++ wheels; a program that loads libraries is position independent
 export WASIXCC_WASM_EXCEPTIONS=yes WASIXCC_PIC=yes WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export SOURCE_DATE_EPOCH="$(stat -c %Y "$SRC/configure")" # the time that sys.version names
@@ -30,25 +31,25 @@ host)
   ;;
 libs)
   mkdir -p "$L/lib" "$L/include"; export CC=wasixcc
-  cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
-  cd "$(folder xz-)"; run xz ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-nls --disable-doc --disable-sandbox --enable-threads=posix \
+  into zlib-; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
+  into xz-; run xz ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-nls --disable-doc --disable-sandbox --enable-threads=posix \
     --disable-xz --disable-xzdec --disable-lzmadec --disable-lzmainfo --disable-scripts --disable-lzma-links CFLAGS="$OPT"
   run xz-make make -j"$J"; run xz-install make install
-  cd "$(folder expat-)"; run expat ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --without-xmlwf --without-examples --without-tests --without-docbook CFLAGS="$OPT"
+  into expat-; run expat ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --without-xmlwf --without-examples --without-tests --without-docbook CFLAGS="$OPT"
   run expat-make make -j"$J"; run expat-install make install
   # one file; the options are those of the Python of the Wasmer registry
-  cd "$(folder sqlite-autoconf-)"
+  into sqlite-autoconf-
   run sqlite wasixcc $OPT -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_{COLUMN_METADATA,DBSTAT_VTAB,FTS3,FTS3_PARENTHESIS,FTS3_TOKENIZER,FTS4,FTS5,GEOPOLY,MATH_FUNCTIONS,PERCENTILE,PREUPDATE_HOOK,RBU,RTREE,SESSION,STMT_SCANSTATUS,UNLOCK_NOTIFY} \
     -DSQLITE_SECURE_DELETE -DSQLITE_SOUNDEX -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_MAX_EXPR_DEPTH=10000 -DHAVE_USLEEP=1 -DHAVE_FDATASYNC=1 -c sqlite3.c -o sqlite3.o
   rm -f "$L/lib/libsqlite3.a"; wasixar rcs "$L/lib/libsqlite3.a" sqlite3.o; cp sqlite3.h sqlite3ext.h "$L/include/"
-  cd "$(folder openssl-)"
+  into openssl-
   # as for ruby-wasix: C code only; mlock and mprotect are missing; the authorities are read from /etc/ssl (cert.pem, certs/) or from SSL_CERT_FILE
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-module no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix=/python --libdir=lib --openssldir=/etc/ssl CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O3 -g0 -pthread" # it writes its folders and flags into the program
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev DESTDIR="$PWD/dest"; cp -R dest/python/lib dest/python/include "$L/"
-  cd "$(folder bzip2-)"; run bzip2 make -j"$J" libbz2.a CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT -D_FILE_OFFSET_BITS=64"; cp libbz2.a "$L/lib/"; cp bzlib.h "$L/include/"
+  into bzip2-; run bzip2 make -j"$J" libbz2.a CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT -D_FILE_OFFSET_BITS=64"; cp libbz2.a "$L/lib/"; cp bzlib.h "$L/include/"
   # the part of libffi for wasm is JavaScript for Emscripten: ffi_wasix.c stands in its place, and configure only makes the headers
-  cd "$(folder libffi-)"; run libffi ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-docs CFLAGS="$OPT"
+  into libffi-; run libffi ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-docs CFLAGS="$OPT"
   cp "$HERE/ffi_wasix.c" src/wasm/
   I=wasm32-unknown-wasi/include; [ -s "$I/ffi.h" ] && [ -s "$I/../fficonfig.h" ] || { echo "python: configure of libffi made no headers in $I" >&2; exit 5; } # msvc_build brings the headers of another processor
   for f in src/prep_cif.c src/types.c src/wasm/ffi_wasix.c; do run "libffi-$(basename "$f" .c)" wasixcc $OPT -I"$I" -Iinclude -Isrc/wasm -Iwasm32-unknown-wasi -c "$f" -o "$(basename "$f" .c).o"; done
