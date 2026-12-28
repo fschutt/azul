@@ -139,6 +139,10 @@ pub mod databases;
 pub mod databases_backend;
 pub mod databases_backend_fake;
 pub mod limits;
+pub mod mail_check;
+pub mod mail_check_fake;
+#[cfg(feature = "mail-names")]
+pub mod mail_names;
 pub mod local_account;
 pub mod local_account_terminal;
 pub mod move_dns;
@@ -322,3 +326,8 @@ mod upgrade_tests;
 mod words_tests;
 #[cfg(test)]
 mod zone_net_tests;
+
+// the update with the real programs
+#[cfg(all(test, feature = "mail-names", unix))]
+#[path = "mail_update_live_test.rs"]
+mod mail_update_live_test;

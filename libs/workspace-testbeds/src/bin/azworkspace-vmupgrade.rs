@@ -229,7 +229,7 @@ fn wait_for_mails(ssh: &dyn SshTransport, target: &Target, address: &str, passwo
 fn send_mail(ssh: &dyn SshTransport, target: &Target, address: &str, subject: &str) -> Result<(), String> {
     let script = format!(
         r#"printf 'From: probe@example.net\r\nTo: {address}\r\nSubject: {subject}\r\n\r\nthe mail of the test\r\n' > /tmp/azworkspace-vmupgrade.eml
-curl -s --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt '{address}' -T /tmp/azworkspace-vmupgrade.eml && echo SENT
+curl -s --url smtp://127.0.0.1:25/probe.example.net --mail-from probe@example.net --mail-rcpt '{address}' -T /tmp/azworkspace-vmupgrade.eml && echo SENT
 rm -f /tmp/azworkspace-vmupgrade.eml
 "#
     );
