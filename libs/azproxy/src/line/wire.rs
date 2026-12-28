@@ -2,7 +2,6 @@
 
 use std::{
     io::{self, IoSlice, Read, Write},
-    os::fd::{AsRawFd, RawFd},
 };
 
 use crate::{
@@ -78,7 +77,3 @@ pub(super) fn drain(wire: &mut Wire) -> io::Result<bool> {
     }
 }
 
-/// The number of the socket; -1, which the system refuses, when there is none.
-pub(super) fn number(wire: &Wire) -> RawFd {
-    wire.socket().map_or(-1, AsRawFd::as_raw_fd)
-}

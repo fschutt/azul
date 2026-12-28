@@ -19,7 +19,6 @@ use std::{
     fs,
     io::{self, BufReader, Cursor, Read, Write},
     net::{IpAddr, Ipv4Addr},
-    os::unix::fs::{chown, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
@@ -243,7 +242,7 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         // renamed in place, so no look sees half of it.
         let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
         perm::write_file(&file, fresh.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", file.display()))?;
+        azrun::os::fs::set_mode(&file, 0o600).map_err(|error| format!("{}: {error}", file.display()))?;
         crate::peers::secrets::mark_made(root, host, name, &fresh);
         out.push((name.clone(), fresh));
     }
@@ -317,8 +316,9 @@ impl Ways {
 /// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
 #[must_use]
 pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
+    let socket = socket_for(root);
+    let (seconds, parts) = azrun::os::fs::changed(&fs::symlink_metadata(&socket).ok()?);
+    Some((azrun::os::fs::identity(&socket).ok()?.1, seconds, parts))
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
@@ -380,11 +380,10 @@ pub(crate) fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Resul
     }
     for folder in way.iter().rev() {
         let meta = fs::metadata(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-        if meta.permissions().mode() & 0o777 == 0o710 && meta.gid() == group {
+        if azrun::os::fs::shared_as(&meta, 0o710, group) {
             continue;
         }
-        chown(folder, None, Some(group)).map_err(|error| format!("{}: the group of the runner cannot be set: {error}", folder.display()))?;
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o710)).map_err(|error| format!("{}: {error}", folder.display()))?;
+        azrun::os::fs::share(folder, 0o710, Some(group)).map_err(|error| format!("{}: its rights and the group of the runner cannot be set: {error}", folder.display()))?;
     }
     Ok(())
 }

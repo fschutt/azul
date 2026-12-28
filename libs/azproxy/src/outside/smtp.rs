@@ -13,11 +13,11 @@
 
 use std::{
     io::{self, BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use azrun::os::net::UnixStream;
 use azlin_sdt::text::plain_words;
 use azul_crypto::ct::ct_eq;
 

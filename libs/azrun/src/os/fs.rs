@@ -88,6 +88,36 @@ pub fn shared_as(meta: &Metadata, mode: u32, group: u32) -> bool {
     }
 }
 
+/// Whether nobody but the owner may do anything with `path` (on Windows: nobody but he, the system and the administrators).
+///
+/// # Errors
+///
+/// A sentence that says who may, or the error of the system.
+pub fn closed(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let meta = fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+            return Err(format!("{} is open to other users: chmod 700 it", path.display()));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    system::closed_to_others(path)
+}
+
+/// Waits until the names in a folder are on the disk. Windows writes them by itself and has no call for it.
+///
+/// # Errors
+///
+/// The one of the system.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return File::open(folder)?.sync_all();
+    #[cfg(windows)]
+    fs::symlink_metadata(folder).map(|_| ())
+}
+
 /// When a file was last changed or renamed, in seconds and parts of one; on Windows, when it was last written.
 #[must_use]
 pub fn changed(meta: &Metadata) -> (i64, i64) {

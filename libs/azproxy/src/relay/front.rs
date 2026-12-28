@@ -18,7 +18,6 @@ use std::{
     collections::VecDeque,
     fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -28,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azrun::os::net::{UnixListener, UnixStream};
 use azul_crypto::{ct::ct_eq, rng::OsRng, Rng};
 use zeroize::Zeroizing;
 

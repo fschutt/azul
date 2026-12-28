@@ -20,7 +20,6 @@
 use std::{
     collections::BTreeMap,
     io::{self, BufReader, Read, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -30,6 +29,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use azrun::os::net::UnixStream;
 use azdrive_cli::tools::perm;
 use azlin_mesh::{
     fault::Fault,

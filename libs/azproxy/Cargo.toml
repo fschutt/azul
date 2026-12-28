@@ -114,6 +114,10 @@ zeroize = { version = "1.8", features = ["alloc"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "event", "process", "thread"], optional = true }
 
+# Windows watches only sockets of mio itself (src/line/watch.rs).
+[target.'cfg(windows)'.dependencies]
+mio = { version = "1.2", default-features = false, features = ["os-poll", "net"], optional = true }
+
 # The allocator of the program of a server (musl): the one of musl has a single lock for all threads (see main.rs).
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
