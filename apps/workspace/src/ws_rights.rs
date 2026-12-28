@@ -74,7 +74,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         // the check may read the token of the company that this computer keeps
         Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
         Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) => servers(ANY),
-        Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) | Act::MailMove(_) => servers(ANY),
+        Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) | Act::MailMove(_) | Act::UseServer(_) => servers(ANY),
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
         Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::QuickAddress | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
         Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow => servers(ANY),

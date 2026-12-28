@@ -1206,6 +1206,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                         entry.ipv4 = Some(found.report.ipv4.clone());
                     }
                     entry.checks = found.checks;
+                    entry.cpu = admin_model::Cpu::of(&found.report.arch).or_else(|| entry.cpu.take());
                     if moved {
                         ws.workspace.plan_lines_of(&server);
                     }
@@ -1248,6 +1249,7 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
             entry.checks = resumed.installed.checks.clone();
             entry.checked_at = now();
             entry.install.version = Some(resumed.installed.version.clone());
+            entry.cpu = admin_model::Cpu::of(&host.report.arch).or_else(|| entry.cpu.take());
             entry.note(now(), Went::Well, Words::new("azworkspace-history-mail").arg("version", &resumed.installed.version));
             if !host.report.ipv4.is_empty() {
                 entry.ipv4 = Some(host.report.ipv4.clone());
@@ -1265,6 +1267,7 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
             if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Install {
                 ws.workspace.onboarding.next();
             }
+            return Next { jobs: crate::ws_port25::first_look(ws).into_iter().collect(), ..Next::save() };
         }
         Err(words) => {
             entry.note(now(), Went::Wrong, words.clone());

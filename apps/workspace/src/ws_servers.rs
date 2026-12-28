@@ -235,6 +235,7 @@ fn server_page(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     let open = ws.servers_ui.tab;
     let back = icon_button(app, "azworkspace-section-servers", "arrow_back", "workspace-server-back", Act::BackToServers);
     let mut head = vec![pieces::selectable(pieces::address(format!("{}@{}", server.user, server.host).as_str()))];
+    head.extend(server.cpu.as_ref().map(|cpu| tag(cpu.name(), GREY).with_id("workspace-server-cpu")));
     head.extend(tags(ws, server));
     let tabs = ServerTab::ALL.map(|tab| Choice::new(tab.name(), tab.words(), Act::ServerTab(tab)));
     let mut children = vec![

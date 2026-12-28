@@ -74,7 +74,7 @@ fn the_spf_line_that_is_copied_and_written_is_made_anew_of_each_look() {
         ws.note_lines(&name, records, 7);
         ws.lines_to_have(&name).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
     };
-    assert_eq!(look(&mut ws, "v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
+    assert_eq!(look(&mut ws, "v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com mx include:mailgun.org ~all");
     // the person takes that sender out: it is not wanted any more
     assert_eq!(look(&mut ws, "v=spf1 mx ~all"), "v=spf1 mx include:mailgun.org ~all");
     let planned = |ws: &Workspace| ws.domains[0].records.iter().find(|r| r.role == Role::Spf).map(|r| r.value.clone());

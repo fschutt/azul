@@ -315,29 +315,13 @@ fn a_person_is_added_with_an_address_and_a_mailbox_to_make() {
 // ---- the first setup ----
 
 #[test]
-fn looking_around_needs_no_setup_so_the_app_opens() {
-    let mut ws = window_on(Workspace::default());
-    assert!(!ws.onboarding_open);
-    reduce(&mut ws, Act::Resume);
-    assert!(ws.onboarding_open);
-    reduce(&mut ws, Act::Next);
-    assert_eq!(ws.workspace.onboarding.page, Page::Goal);
-    reduce(&mut ws, Act::Choose(Goal::Look));
-    let effects = reduce(&mut ws, Act::Next);
-    assert!(effects.contains(&Effect::Save));
-    assert!(ws.workspace.onboarding.finished);
-    assert!(!ws.onboarding_open);
-}
-
-#[test]
 fn stopping_keeps_every_answer_and_coming_back_continues_or_starts_again() {
     let mut ws = window_on(Workspace::default());
     reduce(&mut ws, Act::Resume);
     assert!(ws.onboarding_open);
+    ws.drafts.domain = "example.org".to_string();
     reduce(&mut ws, Act::Next);
-    reduce(&mut ws, Act::Choose(Goal::Mail));
-    reduce(&mut ws, Act::Next);
-    assert_eq!(ws.workspace.onboarding.page, Page::Storage);
+    assert_eq!(ws.workspace.onboarding.page, Page::Server);
     let effects = reduce(&mut ws, Act::Stop);
     assert!(effects.contains(&Effect::Save));
     assert!(ws.workspace.onboarding.stopped);
@@ -346,20 +330,19 @@ fn stopping_keeps_every_answer_and_coming_back_continues_or_starts_again() {
     reduce(&mut ws, Act::Resume);
     assert!(!ws.workspace.onboarding.stopped);
     assert!(ws.onboarding_open);
-    assert_eq!(ws.workspace.onboarding.page, Page::Storage);
-    assert_eq!(ws.workspace.onboarding.goal, Some(Goal::Mail));
+    assert_eq!(ws.workspace.onboarding.page, Page::Server);
+    assert_eq!(ws.workspace.onboarding.domain, "example.org");
     reduce(&mut ws, Act::Stop);
     assert!(!ws.onboarding_open);
     reduce(&mut ws, Act::StartAgain);
     assert!(ws.onboarding_open);
-    assert_eq!(ws.workspace.onboarding.page, Page::Welcome);
-    assert_eq!(ws.workspace.onboarding.goal, None);
+    assert_eq!(ws.workspace.onboarding.page, Page::WebAddress);
+    assert!(ws.workspace.onboarding.domain.is_empty());
 }
 
 #[test]
 fn the_web_address_page_adds_the_domain_and_looks_it_up_and_does_not_go_on_without_one() {
     let mut ws = window_on(Workspace::default());
-    ws.workspace.onboarding.go_to(Page::Welcome);
     ws.workspace.onboarding.page = Page::WebAddress;
     ws.workspace.onboarding.furthest = Page::WebAddress;
     assert!(reduce(&mut ws, Act::Next).is_empty());
@@ -375,15 +358,14 @@ fn the_web_address_page_adds_the_domain_and_looks_it_up_and_does_not_go_on_witho
 #[test]
 fn back_goes_to_the_page_before_and_the_rail_only_to_pages_that_were_reached() {
     let mut ws = window_on(Workspace::default());
-    reduce(&mut ws, Act::Next);
-    reduce(&mut ws, Act::Choose(Goal::Mail));
+    ws.drafts.domain = "example.org".to_string();
     reduce(&mut ws, Act::Next);
     reduce(&mut ws, Act::Back);
-    assert_eq!(ws.workspace.onboarding.page, Page::Goal);
+    assert_eq!(ws.workspace.onboarding.page, Page::WebAddress);
     reduce(&mut ws, Act::GoTo(Page::Install));
-    assert_eq!(ws.workspace.onboarding.page, Page::Goal, "a page that was not reached stays shut");
-    reduce(&mut ws, Act::GoTo(Page::Storage));
-    assert_eq!(ws.workspace.onboarding.page, Page::Storage);
+    assert_eq!(ws.workspace.onboarding.page, Page::WebAddress, "a page that was not reached stays shut");
+    reduce(&mut ws, Act::GoTo(Page::Server));
+    assert_eq!(ws.workspace.onboarding.page, Page::Server);
 }
 
 #[test]
@@ -531,7 +513,7 @@ fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_th
     let carla = ws.workspace.person("carla@example.org").expect("the person was added");
     assert!(carla.has_mailbox());
     assert_eq!(carla.role, Role::Owner);
-    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert_eq!(ws.workspace.onboarding.page, Page::MoveMail);
     assert_eq!(ws.workspace.onboarding.first_address, "carla");
     match &ws.sheet {
         Sheet::Password { address, password, ended } => {
@@ -593,7 +575,7 @@ fn a_mailbox_that_is_made_lets_the_user_go_on_without_asking_the_server_again() 
     ws.drafts.first_address = "anna".to_string();
     let effects = reduce(&mut ws, Act::Next);
     assert!(jobs(&effects).is_empty());
-    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert_eq!(ws.workspace.onboarding.page, Page::MoveMail);
 }
 
 #[test]
@@ -638,7 +620,7 @@ fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be
     let effects = reduce(&mut ws, Act::Next);
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
     work_through(&mut ws, effects);
-    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert_eq!(ws.workspace.onboarding.page, Page::MoveMail);
 }
 
 #[test]
