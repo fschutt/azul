@@ -498,6 +498,7 @@ pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, now: u6
             shared = parts(&output.stdout, "SHARED", &instance);
         }
     }
+    crate::machines::leave_own_networks(home, name)?;
     let moved = if listed { Some(home.retire_record(name, now)?) } else { None };
     Ok(Removed { name: name.to_string(), login: record.login, how, gone, kept, shared, record: moved })
 }

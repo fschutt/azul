@@ -240,8 +240,11 @@ A network is a name for proxies that get the same pages. It is a file on the own
 folder of azproxy. AzWorkspace reads and writes the same file through the library of this program. The `/deploy` of AzDrive
 puts a page on one proxy, the one of its record in `proxies/NAME`, and does not read the networks:
 
+The first server that is installed makes the network `main`; a later one joins when it is told to (`install --network main`,
+or `network add`):
+
 ```text
-azproxy network create main one two
+azproxy network add main two
 azproxy deploy ./site --site pages.example.org
 azproxy status --network main
 ```
@@ -714,6 +717,6 @@ of two proxies on one server (the first and an instance) with three sites agains
 `deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`discover`, `announce`, `remove`). Also runners
 only.
 
-To try azproxy on a Linux computer of your own, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it, deploys a page twice,
-rolls the second version out and back, and takes azproxy off again. The computer is changed for real, so use a new virtual
-machine.
+To prove azproxy on a real server, x86-64 or ARM, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it with the app runner,
+deploys a page and a PHP app, rolls a version out and back, starts the services again and takes everything off. It checks that
+every program there is one for the processor. The server is changed for real, so use a new one.
