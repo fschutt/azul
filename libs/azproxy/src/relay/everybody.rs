@@ -16,12 +16,12 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     io::{self, BufReader, BufWriter, Write},
-    os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
+use azrun::os::net::UnixStream;
 use super::{
     backend::RelayError,
     dialect::{self, begins, has, Translator},

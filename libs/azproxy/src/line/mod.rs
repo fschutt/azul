@@ -23,6 +23,7 @@ pub mod plan;
 pub mod reach;
 pub mod settings;
 pub mod sql;
+mod watch;
 mod wire;
 pub mod ws;
 

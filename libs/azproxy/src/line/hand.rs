@@ -13,7 +13,6 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io,
     net::{Shutdown, TcpStream, UdpSocket},
-    os::fd::AsRawFd,
     sync::{
         atomic::{AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex, PoisonError,
@@ -23,7 +22,7 @@ use std::{
 };
 
 use azul_crypto::{rng::OsRng, Rng};
-use mio::{unix::SourceFd, Events, Interest, Poll, Token, Waker};
+use mio::{Events, Poll, Token, Waker};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
@@ -46,6 +45,7 @@ use super::{
     reach::Away,
     relay_of, session_of,
     sql::{self, Names, Step, Turn},
+    watch::{Watch, Watchable},
     wire, ws,
     ws::{Event, Fault},
     Admitted, Core,
@@ -162,7 +162,7 @@ impl Hand {
         let poll = Poll::new()?;
         let inbox = Arc::new(Inbox { notes: Mutex::default(), waker: Waker::new(poll.registry(), WAKE)? });
         let count = Arc::new(AtomicUsize::new(0));
-        let mut work = Work { poll, inbox: Arc::clone(&inbox), core: Arc::clone(core), count: Arc::clone(&count), sockets: HashMap::new(), far: HashMap::new(), last: WAKE.0, again: Vec::new(), buffer: vec![0; PIECE], connections: AtomicU32::new(0), wall: azlin_contain::Wall::new() };
+        let mut work = Work { poll, watch: Watch::default(), inbox: Arc::clone(&inbox), core: Arc::clone(core), count: Arc::clone(&count), sockets: HashMap::new(), far: HashMap::new(), last: WAKE.0, again: Vec::new(), buffer: vec![0; PIECE], connections: AtomicU32::new(0), wall: azlin_contain::Wall::new() };
         thread::Builder::new().name(format!("azl-line-{number}")).spawn(move || crate::fault::again("the WebSockets of one thread", &|| false, &mut || work.run()))?;
         Ok(Hand { inbox, count })
     }
@@ -305,6 +305,7 @@ enum Stay {
 
 struct Work {
     poll: Poll,
+    watch: Watch,
     inbox: Arc<Inbox>,
     core: Arc<Core>,
     count: Arc<AtomicUsize>,
@@ -318,10 +319,6 @@ struct Work {
     buffer: Vec<u8>,
     connections: AtomicU32,
     wall: azlin_contain::Wall,
-}
-
-fn both() -> Interest {
-    Interest::READABLE | Interest::WRITABLE
 }
 
 impl Socket {
@@ -476,12 +473,32 @@ impl Work {
                 self.again.push(id);
             }
         }
+        #[cfg(windows)]
+        if self.ask(id, &socket).is_err() {
+            self.gone(id, socket);
+            return;
+        }
         self.sockets.insert(id, socket);
+    }
+
+    /// Asks the system for the next change of a socket and of the far sides of its streams ([`Watch::ask`]).
+    #[cfg(windows)]
+    fn ask(&mut self, id: usize, socket: &Socket) -> io::Result<()> {
+        let registry = self.poll.registry();
+        self.watch.ask(registry, id, socket.readable, socket.writable)?;
+        for stream in socket.streams.values() {
+            match &stream.body {
+                Body::Tcp(far) => self.watch.ask(registry, far.token, far.readable || far.far_ended, far.writable)?,
+                Body::Udp(far) => self.watch.ask(registry, far.token, far.readable, far.writable)?,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn gone(&mut self, id: usize, mut socket: Socket) {
         self.drop_streams(&mut socket);
-        let _ = self.poll.registry().deregister(&mut SourceFd(&wire::number(&socket.wire)));
+        self.watch.end(self.poll.registry(), id);
         self.again.retain(|again| *again != id);
         self.core.held.fetch_sub(socket.held, Ordering::Relaxed);
         self.core.shares.leave(&socket.parts, socket.held);
@@ -505,9 +522,9 @@ impl Work {
     }
 
     fn drop_body(&mut self, site: &Arc<str>, body: Body) {
-        let (number, token) = match &body {
-            Body::Tcp(far) => (far.link.as_raw_fd(), far.token),
-            Body::Udp(far) => (far.link.as_raw_fd(), far.token),
+        let token = match &body {
+            Body::Tcp(far) => far.token,
+            Body::Udp(far) => far.token,
             _ => {
                 if let Body::Sql { transaction, .. } = body {
                     self.let_go(site, transaction);
@@ -516,7 +533,7 @@ impl Work {
             }
         };
         self.far.remove(&token);
-        let _ = self.poll.registry().deregister(&mut SourceFd(&number));
+        self.watch.end(self.poll.registry(), token);
     }
 
     /// Takes a stream away on the side of the server.
@@ -527,16 +544,16 @@ impl Work {
     }
 
     /// A new number for something that the system watches, both ways.
-    fn watch(&mut self, number: i32) -> io::Result<usize> {
+    fn watched(&mut self, socket: &impl Watchable) -> io::Result<usize> {
         self.last += 1;
-        self.poll.registry().register(&mut SourceFd(&number), Token(self.last), both())?;
+        self.watch.begin(self.poll.registry(), socket, self.last)?;
         Ok(self.last)
     }
 
     fn add(&mut self, entry: Entry) -> Option<usize> {
         let Entry { wire, rest, shared, admitted } = entry;
         let now = Instant::now();
-        let Ok(id) = self.watch(wire::number(&wire)) else {
+        let Some(id) = wire.socket().and_then(|socket| self.watched(socket).ok()) else {
             self.count.fetch_sub(1, Ordering::SeqCst);
             return None;
         };
@@ -1106,8 +1123,8 @@ impl Work {
 
     /// The far side of a stream is there.
     #[allow(clippy::too_many_arguments)]
-    fn connected<S: AsRawFd>(&mut self, id: usize, socket: &mut Socket, stream: u32, (early, ended, name): (VecDeque<Vec<u8>>, bool, String), link: S, hold: Hold, make: fn(Far<S>) -> Body) {
-        let Ok(token) = self.watch(link.as_raw_fd()) else {
+    fn connected<S: Watchable>(&mut self, id: usize, socket: &mut Socket, stream: u32, (early, ended, name): (VecDeque<Vec<u8>>, bool, String), link: S, hold: Hold, make: fn(Far<S>) -> Body) {
+        let Ok(token) = self.watched(&link) else {
             self.refuse(socket, stream, "reach", &Refusal::after("AZ_BUSY", "try again", 1));
             return self.remove(socket, stream);
         };

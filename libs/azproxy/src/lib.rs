@@ -26,8 +26,8 @@
 // A module that both sides use has things that only the server's side takes. A build with `server` still names what nobody uses.
 #![cfg_attr(not(feature = "server"), allow(dead_code))]
 
-#[cfg(all(feature = "server", not(unix)))]
-compile_error!("azproxy: the feature `server` is for Linux and macOS. Build with `--no-default-features --features desktop` here.");
+#[cfg(all(feature = "server", not(any(unix, windows))))]
+compile_error!("azproxy: the feature `server` is for Linux, macOS and Windows. Build with `--no-default-features --features desktop` here.");
 #[cfg(not(any(feature = "server", feature = "install")))]
 compile_error!("azproxy: a build with neither `server` nor `install` does nothing. The program of a server is built with `--no-default-features --features server`.");
 #[cfg(all(test, not(feature = "server")))]
