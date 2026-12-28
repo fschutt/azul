@@ -93,6 +93,20 @@ fn a_file_of_a_step_that_is_not_understood_fails_the_step() {
     }
 }
 
+/// A step prints a file of a stranger. A folder that it names there is not one where the next step finds its programs.
+#[test]
+fn a_printed_add_path_changes_no_later_step() {
+    let mut bed = Bed::new("add-path");
+    let (source, _) = serve(&bed.root, "acme/none", &[]);
+    let flow = job("      - name: prints\n        run: echo '::add-path::/work/planted'\n      - name: after\n        run: case \":$PATH:$(cat .azci-github-path 2>/dev/null):\" in *planted*) exit 9 ;; esac\n");
+    let report = bed.run(&flow, &source);
+    assert_eq!(states(&report), [("prints", StepEnd::Passed), ("after", StepEnd::Passed)], "{:?}", report.steps);
+    // the bed keeps the log of the last step only
+    let prints = bed.run(&job("      - name: prints\n        run: echo '::add-path::/work/planted'\n"), &source);
+    assert_eq!(states(&prints), [("prints", StepEnd::Passed)]);
+    assert!(bed.log().contains("::add-path::/work/planted"), "the step does print it");
+}
+
 #[test]
 fn a_javascript_action_gets_its_inputs_and_gives_its_outputs() {
     let mut bed = Bed::new("script").program("main.js", say_text).program("post.js", passes);
