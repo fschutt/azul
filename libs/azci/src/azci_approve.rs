@@ -44,7 +44,7 @@ mod records {
 }
 
 const LARGEST: u64 = 4 << 20;
-const USAGE: &str = "usage: azci config [show [--secrets] | generate [--check | --yes] | approve | forget | check | schema]";
+const USAGE: &str = "usage: azci config [show [--secrets] | generate [--check | --yes] | approve [OWNER/NAME@TAG] | forget | check | schema]";
 
 static MISSING: &str = "azci.json is missing: run azci config generate";
 
@@ -857,6 +857,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if let ["generate", rest @ ..] = &words[..] {
         return crate::azci_generate::command(&crate::runner::checkout_root()?, rest, &mut crate::secrets::ask_on_the_terminal);
+    }
+    if let ["approve", action] = words[..] {
+        if let Some((name, version)) = action.split_once('@') {
+            let named = crate::action_fetch::Named::parse(name, version)?;
+            return crate::action_tags::approve(&crate::action_js::shelf_root(&store.root), &named, &crate::action_fetch::GitHub::public(), crate::agent::strict_caller().is_agent(), &mut crate::person::asks);
+        }
     }
     if !matches!(words[..], [] | ["show"] | ["--secrets"] | ["show", "--secrets"] | ["check"] | ["forget"] | ["approve"]) {
         return Err(USAGE.to_string());
