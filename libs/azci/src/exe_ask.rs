@@ -268,6 +268,33 @@ impl fmt::Display for No {
     }
 }
 
+/// Something of the machine that a program gets only when the sender names it. All others stay without it, and the log of the job says who has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ability {
+    /// What PowerShell and other .NET programs of Windows need: COM in their own process, and event records of their own. Without it they wait forever.
+    DotNet,
+}
+
+impl Ability {
+    /// The word on the command line and in the question.
+    pub fn word(self) -> &'static str {
+        match self {
+            Ability::DotNet => "dotnet",
+        }
+    }
+
+    pub fn of(word: &str) -> Option<Ability> {
+        [Ability::DotNet].into_iter().find(|there| there.word() == word)
+    }
+
+    /// The line in the log of the job.
+    pub fn said(self) -> &'static str {
+        match self {
+            Ability::DotNet => "the program may use COM of Windows and write event records (--ability dotnet)",
+        }
+    }
+}
+
 /// What is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -276,6 +303,8 @@ pub struct Ask {
     pub program: String,
     pub words: Vec<String>,
     pub variables: Vec<(String, String)>,
+    /// What it gets beside the usual, each once.
+    pub abilities: Vec<Ability>,
     /// How long it may run.
     pub seconds: u64,
 }
@@ -329,7 +358,8 @@ fn is_device(part: &str) -> bool {
 impl Ask {
     pub fn to_command(&self) -> String {
         let variables: Vec<Value> = self.variables.iter().map(|(name, value)| json!([name, value])).collect();
-        let value = json!({"v": PROTOCOL, "kind": self.kind.to_json(), "program": self.program, "words": self.words, "variables": variables, "seconds": self.seconds});
+        let abilities: Vec<&str> = self.abilities.iter().map(|ability| ability.word()).collect();
+        let value = json!({"v": PROTOCOL, "kind": self.kind.to_json(), "program": self.program, "words": self.words, "variables": variables, "abilities": abilities, "seconds": self.seconds});
         format!("{MARK}{value}")
     }
 
@@ -344,11 +374,14 @@ impl Ask {
         let words = list("words")?.iter().map(|word| word.as_str().map(str::to_string).ok_or("a word of the program is no text")).collect::<Result<_, _>>()?;
         let pair = |pair: &Value| Some((pair.get(0)?.as_str()?.to_string(), pair.get(1)?.as_str()?.to_string()));
         let variables = list("variables")?.iter().map(|one| pair(one).ok_or("a variable of the program is no pair")).collect::<Result<_, _>>()?;
+        let ability = |one: &Value| one.as_str().and_then(Ability::of).ok_or("the program asks for an ability that this azci does not know (azci update)");
+        let abilities = list("abilities")?.iter().map(ability).collect::<Result<_, _>>()?;
         let ask = Ask {
             kind: Kind::from_json(&value["kind"]).ok_or("the question does not say for which system and processor the program is")?,
             program: value["program"].as_str().ok_or("the question names no program")?.to_string(),
             words,
             variables,
+            abilities,
             seconds: value["seconds"].as_u64().ok_or("the question does not say how long the program may run")?,
         };
         ask.check()?;
@@ -367,6 +400,15 @@ impl Ask {
             return Err("a word of the program is too long or holds a zero byte".to_string());
         }
         self.variables.iter().try_for_each(|(name, value)| check_variable(name, value))?;
+        if self.abilities.iter().enumerate().any(|(at, one)| self.abilities[..at].contains(one)) {
+            return Err("an ability is named twice".to_string());
+        }
+        for ability in &self.abilities {
+            match ability {
+                Ability::DotNet if self.kind.os != Os::Windows => return Err(format!("the ability {} is for Windows programs", ability.word())),
+                Ability::DotNet => {}
+            }
+        }
         if !(1..=MOST_SECONDS).contains(&self.seconds) {
             return Err(format!("a program runs for 1 to {MOST_SECONDS} seconds"));
         }

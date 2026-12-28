@@ -8,7 +8,7 @@ fn store(name: &str) -> Scratch {
 }
 
 fn question(kind: Kind) -> String {
-    Ask { kind, program: "x".to_string(), words: Vec::new(), variables: Vec::new(), seconds: 5 }.to_command()
+    Ask { kind, program: "x".to_string(), words: Vec::new(), variables: Vec::new(), abilities: Vec::new(), seconds: 5 }.to_command()
 }
 
 #[test]

@@ -23,7 +23,7 @@ use crate::{
     clock::now_ms,
     defender::Since,
     disk_guard,
-    exe_ask::{Ask, FileSays, Kind, No},
+    exe_ask::{Ability, Ask, FileSays, Kind, No},
     exe_list,
     fsio::{io_error, write_whole},
     job::{Job, Printed, Spec, State, Status, Store},
@@ -75,6 +75,9 @@ pub struct Plan<'a> {
     pub words: &'a [String],
     /// Those of the sender. The walls add what the system needs.
     pub variables: &'a [(String, String)],
+    /// Only Windows has any, and `Ask` refuses them for a program of another system.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub abilities: &'a [Ability],
     pub work: PathBuf,
     pub home: PathBuf,
     pub tmp: PathBuf,
@@ -292,9 +295,12 @@ fn run(store: &Store, job: &Job) -> Result<(Ended, Vec<String>), String> {
     let own = [work.clone(), mark(job, "own")];
     own_limits::disk_has_room(&store.root, own_limits::Limits { disk: most.disk, ..own_limits::Limits::small() }, &job.dir).map_err(|why| why.to_string())?;
     let came = exe_back::came(&work)?;
-    let plan = Plan { job: &job.dir, program, words: &ask.words, variables: &ask.variables, work: work.clone(), home, tmp, log: job.log_path(), most, seconds: ask.seconds };
+    let plan = Plan { job: &job.dir, program, words: &ask.words, variables: &ask.variables, abilities: &ask.abilities, work: work.clone(), home, tmp, log: job.log_path(), most, seconds: ask.seconds };
     if job.cancel_requested() {
         return Ok((Ended::Cancelled, Vec::new()));
+    }
+    for ability in &ask.abilities {
+        eprintln!("AzCI: {}", ability.said());
     }
     let mut raised = jail::raise(&plan)?;
     let ended = watch(store, job, &ask, most, &own, &mut raised);

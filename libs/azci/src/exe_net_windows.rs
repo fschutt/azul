@@ -76,7 +76,8 @@ fn is_sid(text: &str) -> bool {
 pub fn command(args: &[String]) -> Result<(), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
-        ["as-before"] => change(None),
+        // also the entry on NUL: this is all that azci changed for its programs beside files and accounts
+        ["as-before"] => change(None).and(crate::exe_container_windows::open_nul(false)),
         _ => Err("azci starts this by itself, when it sets up a Windows server".to_string()),
     }
 }

@@ -28,6 +28,7 @@ use windows_sys::Win32::{
 
 use crate::{
     exe_account_windows::{self, Ours},
+    exe_container_windows,
     exe_jail_windows::{failed, text_of, Held, ENDED},
     exe_net_windows,
     fsio::{self, io_error},
@@ -181,6 +182,7 @@ fn renew(root: &Path) -> Result<(), String> {
     for account in &old {
         exe_account_windows::remove(account)?;
     }
+    exe_container_windows::open_nul(true)?;
     let (new, password) = exe_account_windows::make()?;
     // closed before anybody knows its password
     exe_net_windows::off(&new.sid)?;

@@ -9,6 +9,7 @@ fn ask() -> Ask {
         program: "app-tests.exe".to_string(),
         words: vec!["--exact".to_string(), "a \"b\" c\nd".to_string(), String::new()],
         variables: vec![("RUST_BACKTRACE".to_string(), "1".to_string())],
+        abilities: vec![Ability::DotNet],
         seconds: 60,
     }
 }
@@ -43,6 +44,11 @@ fn a_question_with_anything_odd_is_refused() {
     assert!(with(&|a| a.words = vec!["x".to_string(); MOST_WORDS + 1]).is_err());
     assert!(with(&|a| a.words = vec!["a\0b".to_string()]).is_err());
     assert!(with(&|a| a.seconds = 0).is_err());
+    // an ability is one of Windows, named once and known
+    assert!(with(&|a| a.abilities.clear()).is_ok());
+    assert!(with(&|a| a.abilities.push(Ability::DotNet)).is_err());
+    assert!(with(&|a| a.kind.os = Os::Linux).unwrap_err().contains("Windows programs"));
+    assert!(Ask::parse(&ask().to_command().replace("dotnet", "everything")).unwrap_err().contains("ability"));
     assert!(with(&|a| a.seconds = MOST_SECONDS + 1).is_err());
     assert!(Ask::parse("@azci-exe {}").is_err());
     assert!(Ask::parse("@azci-exe [[[").is_err());

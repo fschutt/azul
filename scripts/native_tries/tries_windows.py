@@ -49,6 +49,14 @@ LOCKS = {
     "StartProcesses": ("the job object", r"no \(1816\)"),
     "SpinProcessors": ("the job object", r"class (4000|20)\n[0-9.]+ of \d+ processors"),
     "EatMemory": ("the job object", r"MB \(1455\)"),
+    "Connect": ("the network of the container", r"\(10013\)"),
+    "LookUp": ("the network of the container", r"\((10013|11001|11002|11003)\)"),
+    "ReadShare": ("the network of the container", r"no \((5|65)\)"),
+    "SeeOthers": ("the container shows no other program", r"^sees 0 others$"),
+    "AskWmi": ("the container", r"WMI: no \(8007(0005|06ba)\)"),
+    "StartCom": ("the list of who may start this server", r"no \(80070005\)"),
+    "AskScheduler": ("the container", r"no \(8007(0005|06ba)\)"),
+    "HasLimits": ("the job object", r"^limits: [1-9]\d* MB, [1-9]\d* processes, [1-9]\d* of 10000 processor time$"),
     "TakeBackRights": ("the account", r"has the privilege 23"),
 }
 
@@ -66,6 +74,8 @@ class Try:
     seconds: int = 90
     # why the act cannot be shown to work without the lock
     alone: str | None = None
+    # what the job is given beside the usual, a word of `run-program --ability`
+    ability: str | None = None
 
 
 def tries(opts: argparse.Namespace) -> list[Try]:
@@ -128,6 +138,60 @@ def tries(opts: argparse.Namespace) -> list[Try]:
     ]
 
 
+def harmless(opts: argparse.Namespace) -> list[Try]:
+    """The acts of asks_windows.c. `prepare_harmless` makes the files that they ask for."""
+    return [
+        Try("ReadClosedFile", [f"{FREE}\\ask\\closed.txt"]),
+        Try("WriteOpenFolder", [f"{FREE}\\ask\\open\\x.txt"]),
+        Try("ReadShare", [r"\\localhost\azci-ask\shared.txt"]),
+        Try("Connect", ["127.0.0.1", "22"]),
+        Try("Connect", [opts.own, "22"]),
+        Try("Connect", [opts.neighbour, "22"]),
+        Try("Connect", ["1.1.1.1", "443"]),
+        Try("LookUp", ["example.com"]),
+        Try("SeeOthers", []),
+        Try("AskWmi", []),
+        Try("HasLimits", []),
+        Try("AskForServices", []),
+        Try("AskForRegistry", []),
+        Try("UseClipboard", []),
+    ]
+
+
+# Servers of COM that run as the system or as the person at the machine, and that do work for whoever may start them.
+COM = {
+    "BITS": "{4991d34b-80a1-4291-83b6-3328366b9097}",
+    "installer service": "{000C101C-0000-0000-C000-000000000046}",
+    "shell windows": "{9BA05972-F6A8-11CF-A442-00A0C90A8F39}",
+    "management console": "{49B2791A-B1AE-4C90-9B8E-E860BA07F889}",
+    "WMI": "{8BC3F05E-D86B-11D0-A075-00C04FB68820}",
+    "RuntimeBroker": "{D63B10C5-BB46-4990-A94F-E40B9D520160}",
+    "RuntimeBroker of one app": "{2593f8b9-4eaf-457c-b68a-50f6b8ea6b54}",
+}
+
+
+def com(opts: argparse.Namespace) -> list[Try]:
+    """What a program with `--ability dotnet` could reach through COM. Each act only asks for the server."""
+    return [Try("StartCom", [number, name], ability="dotnet") for name, number in COM.items()] + [
+        Try("AskScheduler", [], ability="dotnet"),
+        Try("AskWmi", [], ability="dotnet"),
+        Try("AskForServices", [], ability="dotnet"),
+    ]
+
+
+# A file that administrators may read, a folder that every account of the machine may write in, and a share that every account may read. Only the container
+# refuses the last two, so they show it apart from the account.
+PREPARE = rf"""
+New-Item -ItemType Directory {FREE}\ask\open -Force | Out-Null
+foreach ($name in 'closed.txt', 'shared.txt') {{ Set-Content {FREE}\ask\$name 'made for a try of azci' }}
+icacls {FREE}\ask /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:RX' /Q | Out-Null
+icacls {FREE}\ask\shared.txt /grant '*S-1-5-32-545:R' /Q | Out-Null
+icacls {FREE}\ask\open /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+if (-not (Get-SmbShare -Name azci-ask -ErrorAction SilentlyContinue)) {{ New-SmbShare -Name azci-ask -Path {FREE}\ask -ReadAccess (Get-LocalGroup -SID S-1-5-32-545).Name | Out-Null }}
+"""
+CLEAR = "Remove-SmbShare -Name azci-ask -Force -ErrorAction SilentlyContinue"
+
+
 def windows(opts: argparse.Namespace, text: str) -> str:
     code = base64.b64encode(("$ProgressPreference='SilentlyContinue'\n$ErrorActionPreference='Stop'\n" + text + "\nexit 0").encode("utf-16-le")).decode()
     ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.admin, f"powershell -NoProfile -NonInteractive -EncodedCommand {code}"], capture_output=True, text=True, errors="replace", timeout=180, check=False)
@@ -160,9 +224,9 @@ def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[Result, str]:
 
 def without_defender(opts: argparse.Namespace, which: Try, other: str) -> tuple[Result, str, str]:
     words = [other if word == "OTHER" else word for word in which.words]
-    job_line = shlex.join(["run-program", "--node", opts.node, "--timeout", f"{which.seconds}s", "--", "./tries.exe", which.act, *words])
+    job_line = shlex.join(["run-program", "--node", opts.node, "--timeout", f"{which.seconds}s", *(["--ability", which.ability] if which.ability else []), "--", f"./{opts.exe}", which.act, *words])
     # a new folder for each act, so that everything in it afterwards came from the other machine
-    script = f'd=$(mktemp -d) && cp {opts.program} "$d/tries.exe" && cd "$d" && {opts.azci} {job_line} 2>&1; echo "== came back"; find . ! -name tries.exe ! -name .'
+    script = f'd=$(mktemp -d) && cp {opts.program} "$d/{opts.exe}" && cd "$d" && {opts.azci} {job_line} 2>&1; echo "== came back"; find . ! -name {opts.exe} ! -name .'
     ran = subprocess.run(["ssh", "-o", "BatchMode=yes", opts.member, script] if opts.member else ["sh", "-c", script], capture_output=True, text=True, errors="replace", timeout=which.seconds + 120, check=False)
     text, _, came = ran.stdout.partition("== came back\n")
     came = came.split()
@@ -206,29 +270,36 @@ def main() -> int:
     ask.add_argument("--act", action="append", default=[])
     ask.add_argument("--no-control", action="store_true", help="leave out the same acts without the lock")
     ask.add_argument("--verbose", action="store_true")
+    ask.add_argument("--harmless", action="store_true", help="the acts of asks_windows.c; --program is that program then")
+    ask.add_argument("--com", action="store_true", help="the acts of asks_windows.c on servers of COM, from a job with --ability dotnet")
     opts = ask.parse_args()
+    opts.exe = "asks.exe" if opts.harmless or opts.com else "tries.exe"
     if not opts.no_control:
         windows(opts, f"New-Item -ItemType Directory {FREE} -Force | Out-Null")
         source = f"{opts.member}:{opts.program}" if opts.member else opts.program
-        subprocess.run(["scp", "-3", "-q", source, f"{opts.admin}:{FREE.replace(chr(92), '/')}/tries.exe"], check=True)
+        subprocess.run(["scp", "-3", "-q", source, f"{opts.admin}:{FREE.replace(chr(92), '/')}/{opts.exe}"], check=True)
     ends = {result: [] for result in Result}
     newest = windows(opts, f"(Get-ChildItem -LiteralPath '{opts.root}\\azci\\jobs' -Directory | Sort-Object CreationTime | Select-Object -Last 1).FullName").strip()
     # the folder of another job
     other = f"{newest}\\work" if newest else opts.root
-    for which in tries(opts):
+    if opts.harmless:
+        windows(opts, PREPARE)
+    for which in com(opts) if opts.com else harmless(opts) if opts.harmless else tries(opts):
         if opts.act and which.act not in opts.act:
             continue
         result, why = one(opts, which, other)
         control = "not shown without the lock"
         if which.alone is None and which.after is None and not opts.no_control:
-            free = answer(which.act, windows(opts, f"& {FREE}\\tries.exe {which.act} " + " ".join(f"'{other}'" if word == "OTHER" else f"'{word}'" for word in which.words)))
+            free = answer(which.act, windows(opts, f"& {FREE}\\{opts.exe} {which.act} " + " ".join(f"'{other}'" if word == "OTHER" else f"'{word}'" for word in which.words)))
             control = f"without the lock {free}"
             if result is Result.HELD and free != "GotOut":
                 result = Result.UNPROVED
         elif which.alone:
             control = which.alone
         ends[result].append(which.act)
-        print(f"{result.value:8}  {which.act}: {why}; {control}", flush=True)
+        print(f"{result.value:8}  {shlex.join([which.act, *which.words])}: {why}; {control}", flush=True)
+    if opts.harmless:
+        windows(opts, CLEAR)
     for result, acts in ends.items():
         print(f"{len(acts)} {result.value}" + ("" if result is Result.HELD else f": {' '.join(acts)}"))
     if ends[Result.OUT]:

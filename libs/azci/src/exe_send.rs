@@ -11,13 +11,13 @@ use std::{
 };
 
 use crate::{
-    exe_ask::{self, Ask, FileSays, Kind},
+    exe_ask::{self, Ability, Ask, FileSays, Kind},
     fsio::io_error,
     job::{Spec, Store},
     remote, runner,
 };
 
-const USAGE: &str = "usage: azci run-program --node NAME [--with PATH]... [--var NAME=VALUE]... [--timeout T] [--out DIR] -- PROGRAM [WORDS]";
+const USAGE: &str = "usage: azci run-program --node NAME [--with PATH]... [--var NAME=VALUE]... [--ability dotnet] [--timeout T] [--out DIR] -- PROGRAM [WORDS]";
 /// The most files that go along.
 const MOST_FILES: usize = 10_000;
 
@@ -27,6 +27,7 @@ struct Wanted {
     node: String,
     with: Vec<String>,
     variables: Vec<(String, String)>,
+    abilities: Vec<Ability>,
     seconds: u64,
     out: Option<PathBuf>,
     program: PathBuf,
@@ -45,6 +46,10 @@ fn parse(args: &[String]) -> Result<Wanted, String> {
                 let pair = value()?;
                 let (name, value) = pair.split_once('=').ok_or("--var needs NAME=VALUE")?;
                 wanted.variables.push((name.to_string(), value.to_string()));
+            }
+            "--ability" => {
+                let word = value()?;
+                wanted.abilities.push(Ability::of(&word).ok_or_else(|| format!("{word:?} is no ability: azci knows dotnet, for PowerShell and other .NET programs"))?);
             }
             "--timeout" => wanted.seconds = crate::follow::parse_timeout(&value()?)?.0.as_secs(),
             "--out" => wanted.out = Some(PathBuf::from(value()?)),
@@ -109,7 +114,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if with.iter().any(|there| there.eq_ignore_ascii_case(&name)) {
         return Err(format!("--with names a file {name}, and the program has that name"));
     }
-    let ask = Ask { kind, program: name.clone(), words: wanted.words, variables: wanted.variables, seconds: wanted.seconds };
+    let ask = Ask { kind, program: name.clone(), words: wanted.words, variables: wanted.variables, abilities: wanted.abilities, seconds: wanted.seconds };
     ask.check()?;
     let spec = Spec { command: ask.to_command(), outputs: true, ..Spec::default() };
     let job = runner::prepare(store, &spec, crate::rights::Asked::Elsewhere, |work| {

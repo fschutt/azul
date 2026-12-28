@@ -261,6 +261,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--node", "NAME", "the machine of your network that runs it"),
             ("--with", "PATH", "a file or a folder below this folder that goes along, under the same name; once for each"),
             ("--var", "NAME=VALUE", "a variable of the program; once for each"),
+            ("--ability", "dotnet", "for PowerShell and other .NET programs on Windows, which hang without it: they get COM and event records of Windows"),
             ("--timeout", "T", "how long it may run (30m), at most 5 hours"),
             ("--out", "DIR", "the files that the program wrote are copied there"),
         ],

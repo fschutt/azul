@@ -29,7 +29,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree, SetHandleInformation, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
-        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, ACCESS_MODE, EXPLICIT_ACCESS_W, GRANT_ACCESS, REVOKE_ACCESS, SE_WINDOW_OBJECT, TRUSTEE_IS_SID},
+        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, ACCESS_MODE, EXPLICIT_ACCESS_W, GRANT_ACCESS, REVOKE_ACCESS, SE_OBJECT_TYPE, SE_WINDOW_OBJECT, TRUSTEE_IS_SID},
         ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     },
     System::{
@@ -206,8 +206,8 @@ pub fn text_of(number: PSID) -> Result<String, String> {
     Ok(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) }))
 }
 
-/// Changes who may use a window station or a desktop: the account gets `rights` beside those that may already, or what it had is taken back.
-fn let_use(object: HANDLE, sid: &str, mode: ACCESS_MODE, rights: u32, what: &str) -> Result<(), String> {
+/// Changes who may use a window station, a desktop or a device: the account gets `rights` beside those that may already, or what it had is taken back.
+pub fn let_use(object: HANDLE, kind: SE_OBJECT_TYPE, sid: &str, mode: ACCESS_MODE, rights: u32, what: &str) -> Result<(), String> {
     let told = |code: u32, step: &str| if code == 0 { Ok(()) } else { Err(format!("{what}, {step}: {}", std::io::Error::from_raw_os_error(code.cast_signed()))) };
     if object.is_null() {
         return Err(failed(what));
@@ -215,7 +215,7 @@ fn let_use(object: HANDLE, sid: &str, mode: ACCESS_MODE, rights: u32, what: &str
     let who = exe_account_windows::sid(sid)?;
     let (mut before, mut about, mut after): (*mut ACL, PSECURITY_DESCRIPTOR, *mut ACL) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: the handle belongs to this process, and the pointers are to local values. `before` points into `about`.
-    let code = unsafe { GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), &raw mut before, ptr::null_mut(), &raw mut about) };
+    let code = unsafe { GetSecurityInfo(object, kind, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), &raw mut before, ptr::null_mut(), &raw mut about) };
     let _about = Local(about);
     told(code, "its rights")?;
     let mut entry = EXPLICIT_ACCESS_W { grfAccessPermissions: rights, grfAccessMode: mode, ..Default::default() };
@@ -225,7 +225,7 @@ fn let_use(object: HANDLE, sid: &str, mode: ACCESS_MODE, rights: u32, what: &str
     let _after = Local(after.cast());
     told(code, "the new rights")?;
     // SAFETY: the list was made by the call above.
-    told(unsafe { SetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), after, ptr::null()) }, "setting them")
+    told(unsafe { SetSecurityInfo(object, kind, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), after, ptr::null()) }, "setting them")
 }
 
 fn station() -> HANDLE {
@@ -246,7 +246,7 @@ impl Drop for Desktop {
         // SAFETY: `make` opened it, and nothing else closes it.
         unsafe { CloseDesktop(self.handle) };
         for sid in &self.let_in {
-            if let Err(why) = let_use(station(), sid, REVOKE_ACCESS, 0, "the window station") {
+            if let Err(why) = let_use(station(), SE_WINDOW_OBJECT, sid, REVOKE_ACCESS, 0, "the window station") {
                 eprintln!("AzCI: {why}");
             }
         }
@@ -270,8 +270,8 @@ impl Desktop {
         desktop.name = format!("{}\\{name}", String::from_utf16_lossy(room.split(|unit| *unit == 0).next().unwrap_or(&[])));
         for sid in who {
             desktop.let_in.push(sid.to_string());
-            let_use(station(), sid, GRANT_ACCESS, ON_THE_STATION, "the window station")?;
-            let_use(desktop.handle.cast(), sid, GRANT_ACCESS, ON_THE_DESKTOP, "the desktop")?;
+            let_use(station(), SE_WINDOW_OBJECT, sid, GRANT_ACCESS, ON_THE_STATION, "the window station")?;
+            let_use(desktop.handle.cast(), SE_WINDOW_OBJECT, sid, GRANT_ACCESS, ON_THE_DESKTOP, "the desktop")?;
         }
         Ok(desktop)
     }
@@ -391,7 +391,7 @@ pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
     let (object, desktop) = (object(plan.most)?, Desktop::make(&name, [&account.sid, &container])?);
     let log = crate::private::append(&plan.log).map_err(|e| io_error(&plan.log, &e))?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut words = vec![exe_container_windows::FIRST.to_string(), name, desktop.name.clone(), work.display().to_string(), program.display().to_string()];
+    let mut words = vec![exe_container_windows::FIRST.to_string(), name, desktop.name.clone(), work.display().to_string(), exe_container_windows::abilities_word(plan.abilities), program.display().to_string()];
     words.extend(plan.words.iter().cloned());
     let line = exe_words::line(&me.display().to_string(), &words)?;
     // the first process starts in a folder that is open to it: that of the system

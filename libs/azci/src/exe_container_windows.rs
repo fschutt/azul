@@ -6,8 +6,8 @@
 //! - WMI and the task scheduler, which start a process outside the job object;
 //! - the other processes of its own account: they stand higher, so it can neither end nor write to them. It sees none in the list either.
 //!
-//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. The abilities that it
-//! has beside that are the list `MAY`, each with what does not work without it.
+//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system. What it may do
+//! beside that is the list `MAY`, and for a program whose sender asked for more also the list of that ability.
 //!
 //! Only a process of the account can put a program of that account into a container, so the service starts azci itself there (`first`), and that one makes the
 //! container, starts the program in it, counts what it has open and ends with its exit code.
@@ -17,10 +17,12 @@ use std::ptr;
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
+        Authorization::{GRANT_ACCESS, REVOKE_ACCESS, SE_KERNEL_OBJECT},
         FreeSid,
         Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath},
         PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
     },
+    Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE, READ_CONTROL, WRITE_DAC},
     System::{
         Com::CoTaskMemFree,
         Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
@@ -35,11 +37,12 @@ use windows_sys::Win32::{
 
 use crate::{
     exe_account_windows,
-    exe_jail_windows::{failed, text_of, wide, Held},
+    exe_ask::Ability,
+    exe_jail_windows::{failed, let_use, text_of, wide, Held},
     exe_words,
 };
 
-/// `azci __exe-first CONTAINER DESKTOP FOLDER PROGRAM WORDS...`
+/// `azci __exe-first CONTAINER DESKTOP FOLDER ABILITIES PROGRAM WORDS...`
 pub const FIRST: &str = "__exe-first";
 /// The exit code of a first process whose program never ran; why stands in the log.
 pub const NOT_STARTED: u32 = 0xE0A2_C1F1;
@@ -76,17 +79,49 @@ impl Container {
     }
 }
 
-/// The abilities that a program gets by name, each as the number that it has on every Windows.
-const MAY: [&str; 3] = [
+/// What a program may do beside the little that every strict container may, each as the number that it has on every Windows. This is the whole list: something
+/// new that a later Windows offers stays closed until somebody adds it here.
+const MAY: [&str; 2] = [
     // registryRead: reads the registry where every user may. Without it no program in the container starts another one (error 5).
     "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681",
+    NUL,
+];
+/// An ability that azci made up (`azciNul`), so that only its programs have it. The device NUL lets it in, see [`open_nul`].
+const NUL: &str = "S-1-15-3-1024-1588536300-1761653-3718869012-3112387444-2869854640-2285936115-2681692985-2674119414";
+/// With `--ability dotnet`.
+const DOTNET: [&str; 2] = [
+    // lpacCom: starts COM in its own process. Without it each thread of the pool of .NET ends at once, and PowerShell waits forever.
+    // A service of COM has its own list of who may start it, and those lists decide what a program with this ability reaches; asks_windows.c asks them.
+    "S-1-15-3-1024-2405443489-874036122-4286035555-1823921565-1746547431-2453885448-3625952902-991631256",
     // lpacInstrumentation: registers its own records for the tools that look at programs. Without it PowerShell ends with an error of its class PSEtwLog.
     "S-1-15-3-1024-3153509613-960666767-3724611135-2725662640-12138253-543910227-1950414635-4190290187",
-    // lpacCom: starts COM in its own process. Without it each thread of the pool of .NET ends at once, and PowerShell, dotnet and msbuild wait forever.
-    // It opens no service by itself: a service of COM has its own list of who may start it, and the standard list of Windows Server 2025 names no container.
-    // WMI, the task scheduler and the download service (BITS) are closed that way; tries_windows.py asks them.
-    "S-1-15-3-1024-2405443489-874036122-4286035555-1823921565-1746547431-2453885448-3625952902-991631256",
 ];
+
+/// The abilities as one word for the first process: `dotnet`, or `-` for none.
+pub fn abilities_word(abilities: &[Ability]) -> String {
+    if abilities.is_empty() { "-".to_string() } else { abilities.iter().map(|ability| ability.word()).collect::<Vec<_>>().join(",") }
+}
+
+fn numbers_of(word: &str) -> Result<Vec<&'static str>, String> {
+    let mut all = MAY.to_vec();
+    for one in word.split(',').filter(|one| *one != "-") {
+        match Ability::of(one).ok_or("azci starts this by itself")? {
+            Ability::DotNet => all.extend(DOTNET),
+        }
+    }
+    Ok(all)
+}
+
+/// Lets the programs of azci use the device NUL, or takes that back. Windows lets every account use it and no container, so `echo x> nul` ended with
+/// "Access is denied". The entry names the ability [`NUL`] alone: other containers of the machine stay as they are. Windows forgets it at a restart, so
+/// the look before each program makes it again. Only an administrator or the system can do this.
+pub fn open_nul(open: bool) -> Result<(), String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    let nul = std::fs::OpenOptions::new().access_mode(READ_CONTROL | WRITE_DAC).open(r"\\.\NUL").map_err(|e| format!("the device NUL: {e}"))?;
+    let mode = if open { GRANT_ACCESS } else { REVOKE_ACCESS };
+    let_use(nul.as_raw_handle(), SE_KERNEL_OBJECT, NUL, mode, FILE_GENERIC_READ | FILE_GENERIC_WRITE, "the device NUL")
+}
+
 const SE_GROUP_ENABLED: u32 = 4;
 
 /// How often the first process counts what the program has open.
@@ -165,7 +200,7 @@ fn make(name: &str) -> Result<Container, String> {
 }
 
 fn run(args: &[String]) -> Result<u32, String> {
-    let [name, desktop, folder, program, words @ ..] = args else { return Err("azci starts this by itself".to_string()) };
+    let [name, desktop, folder, abilities, program, words @ ..] = args else { return Err("azci starts this by itself".to_string()) };
     let container = make(name)?;
     let (mut line, program, folder, mut desktop) = (wide(exe_words::line(program, words)?), wide(program), wide(folder), wide(desktop));
     // SAFETY: the calls take a number.
@@ -174,7 +209,7 @@ fn run(args: &[String]) -> Result<u32, String> {
     let mut handles = vec![input, output, error];
     handles.sort_unstable();
     handles.dedup();
-    let may = MAY.iter().map(|number| exe_account_windows::sid(number)).collect::<Result<Vec<_>, String>>()?;
+    let may = numbers_of(abilities)?.into_iter().map(|number| exe_account_windows::sid(number)).collect::<Result<Vec<_>, String>>()?;
     let mut has: Vec<SID_AND_ATTRIBUTES> = may.iter().map(|number| SID_AND_ATTRIBUTES { Sid: number.0, Attributes: SE_GROUP_ENABLED }).collect();
     let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, CapabilityCount: has.len() as u32, Capabilities: has.as_mut_ptr(), Reserved: 0 };
     let mut attributes = Attributes::new(4)?;
@@ -235,3 +270,7 @@ fn open_in_the_job() -> Result<u32, String> {
     }
     Ok(sum)
 }
+
+#[cfg(test)]
+#[path = "exe_container_windows_test.rs"]
+mod tests;
