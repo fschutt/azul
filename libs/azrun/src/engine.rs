@@ -130,7 +130,7 @@ impl System {
                 Err(why) => (Kept::EngineOnly, Some(why)),
                 Ok(()) => {
                     let look = std::env::current_exe().map_or_else(|error| crate::walls_mac::Peek::NotTried(error.to_string()), |program| crate::walls_mac::peek(&program, &[crate::walls_mac::TRY_WORD.to_string()]));
-                    (Kept::Profile, Some(look.sentence()))
+                    (Kept::Profile, Some(look.sentence(crate::sys_mac::restricted())))
                 }
             },
             #[cfg(not(target_os = "macos"))]

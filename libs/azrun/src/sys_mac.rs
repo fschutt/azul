@@ -64,6 +64,23 @@ pub fn words_of(number: u32) -> Option<Vec<u8>> {
     (code == 0).then_some(words)
 }
 
+unsafe extern "C" {
+    /// The state of a code signature (sys/codesign.h), which the libc crate has no name for.
+    fn csops(number: libc::pid_t, what: libc::c_uint, to: *mut libc::c_void, size: libc::size_t) -> libc::c_int;
+}
+/// `CS_OPS_STATUS`: the flags of the signature.
+const STATUS: libc::c_uint = 0;
+/// `CS_RESTRICT`: macOS keeps the environment of such a program to itself, and the loader takes no `DYLD_` variable from it.
+const RESTRICT: u32 = 0x0800;
+
+/// Whether this program was signed with the flag `restrict`; `None` when the system does not say.
+pub fn restricted() -> Option<bool> {
+    let mut flags = 0u32;
+    // SAFETY: 0 stands for this process, and the call writes the four bytes of `flags`.
+    let code = unsafe { csops(0, STATUS, (&raw mut flags).cast(), size_of::<u32>()) };
+    (code == 0).then_some(flags & RESTRICT != 0)
+}
+
 #[cfg(test)]
 #[path = "sys_mac_test.rs"]
 mod tests;
