@@ -746,7 +746,7 @@ impl Checker<'_> {
         let fit = tool_version::fit(program, &tool_version::asked(program, with, self.root), &have);
         match &fit {
             Fit::Same | Fit::Instead { .. } | Fit::NotStated => {}
-            Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, &have).map(|why| (Verdict::Missing, why))),
+            Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, std::slice::from_ref(&have)).map(|why| (Verdict::Missing, why))),
             // what is not known refuses nothing: the job runs, and the run says it (`tool_version::Told`)
             Fit::InTheRun { asked } => found.push((Verdict::Patched, format!("{} {asked} is known when the job runs; azci has {}", program.input(), have.text(program)))),
             Fit::FileNotRead { file, why } => found.push((Verdict::Patched, format!("the version in {file} was not read ({why}); azci has {}", have.text(program)))),
