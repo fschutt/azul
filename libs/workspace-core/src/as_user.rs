@@ -12,6 +12,7 @@
 ///
 /// | Function | What it does |
 /// |---|---|
+/// | `limited PROGRAM...` | runs the program with the rights of the script (root or sudo) for at most 30 seconds, without input and error text |
 /// | `can_switch` | true when the server has `setpriv` or `runuser` (both in util-linux) to switch to another user |
 /// | `as_user USER PROGRAM...` | runs the program as that user, for at most 30 seconds. It reads the standard input of the caller |
 /// | `user_reads USER UID FILE COPY` | writes the file into COPY and sets `ANSWER`: `known`, `not-there` (the file does not exist) or `not-known` (reading failed) |
@@ -20,6 +21,8 @@
 pub(crate) const AS_USER: &str = r#"PATH="$PATH:/usr/sbin:/sbin"; export PATH
 LC_ALL=C; export LC_ALL
 SWITCH=none
+# without a limit, a systemctl that waits for a service would hold up the whole removal
+limited() { $SUDO timeout -k 5 30 "$@" </dev/null 2>/dev/null; }
 can_switch() {
   if [ "$ALL" = 0 ]; then return 0; fi
   # the setpriv of busybox cannot change the user

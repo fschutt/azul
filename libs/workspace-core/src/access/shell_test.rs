@@ -86,7 +86,7 @@ impl LocalSh {
             &format!(
                 "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
                  is-enabled) if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
-                 is-active) if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
+                 is-active) if [ -e '{home}/no-state' ]; then exit 1; fi; if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
                  disable) grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
                  stop) shift; echo \"$@\" >> '{home}/stopped'; : > '{home}/active' ;;\nesac"
             ),
@@ -542,6 +542,20 @@ fn services_that_cannot_be_listed_keep_the_step_open() {
     assert_eq!(bed.noted("ended"), "900021\n", "what can be ended is ended");
 }
 
+#[test]
+#[cfg(unix)]
+fn a_service_without_an_answer_does_not_count_as_stopped() {
+    let mut bed = with_everything("shell-no-state");
+    put(&bed, "no-state", "");
+    let refused = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
+    assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-programs", true));
+    assert!(std::fs::read_to_string(bed.deploy()).unwrap().contains(CLARA), "the next try starts from the same state");
+    assert_eq!(bed.noted("enabled"), "site.timer\n", "and with the same services");
+    std::fs::remove_file(bed.dir.path().join("no-state")).unwrap();
+    bed.ssh.programs.clear();
+    assert_eq!(bed.access().take(&[key(CLARA), everything()]).unwrap().open, None);
+}
+
 fn put(bed: &Bed, name: &str, text: &str) -> PathBuf {
     let path = bed.dir.path().join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -655,12 +669,19 @@ fn root_and_our_own_login_are_refused_before_anything_changes() {
 /// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup 2>/dev/null'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
+    let known = ["true ", "getent passwd", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
     for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());
-        for step in own.split("$SUDO ").skip(1) {
+        for step in own.split("$SUDO ").skip(1).chain(own.split("limited ").skip(1)) {
             assert!(known.iter().any(|k| step.starts_with(k)), "a new step as root: {}", step.lines().next().unwrap_or_default());
+        }
+        // programs that can wait for something else only run with the time limit. `note` writes some of these names into back.sh
+        let lines = own.lines().filter(|line| !line.trim_start().starts_with('#') && !line.contains("note \"$1\" \""));
+        for line in lines {
+            for name in ["systemctl ", "loginctl ", "journalctl ", "getent "] {
+                assert_eq!(line.matches(name).count(), line.matches(&format!("limited {name}")).count(), "without a time limit: {line}");
+            }
         }
     }
 }
