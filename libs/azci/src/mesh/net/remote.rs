@@ -339,6 +339,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
     match code {
         Ok((code, keeper)) => {
             record.job = Some(code);
+            record.log_from = job.log_bytes();
             record.note = keeper.note(&target.name);
             let _ = remote::write(job, record);
             ci_remote::forget_fault(job);
@@ -381,7 +382,7 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, calle
     let Some(code) = record.job.clone() else { return };
     let (mut wait, mut last_answer) = (FOLLOW_RETRY[0], Instant::now());
     loop {
-        match attach_once(setup, job, caller, target, blob_store, &code, &mut last_answer).await {
+        match attach_once(setup, job, caller, target, blob_store, (&code, record.log_from), &mut last_answer).await {
             Ok(Attached::Renew) => wait = FOLLOW_RETRY[0],
             Ok(Attached::Ended(outcome)) => {
                 // what a machine says that was taken out while it ran the job does not count
@@ -474,14 +475,15 @@ enum Attached {
     Renew,
 }
 
-/// One connection: the log from the byte this folder has, until the box says the job has ended. A cancel that is asked for goes
+/// One connection: the log from the byte this folder has (what was in the log before the job began there does not count), until the box says the job has ended. A cancel that is asked for goes
 /// to the box over the same connection.
-async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, code: &str, last_answer: &mut Instant) -> Result<Attached, Follow> {
+async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, (code, log_from): (&str, u64), last_answer: &mut Instant) -> Result<Attached, Follow> {
     let link = caller.call(target).await.map_err(|none| Follow::Broken(none.into()))?;
     let called = Instant::now();
     *last_answer = called;
     let mut log = fs::OpenOptions::new().create(true).append(true).open(job.log_path()).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
-    let offset = log.metadata().map_or(0, |m| m.len());
+    let here = log.metadata().map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?.len();
+    let offset = here.saturating_sub(log_from);
     let work = job.work();
     let attaching = client::attach(&link, &setup.identity, blob_store, code, offset, Some(&work), &mut log, now_s());
     tokio::pin!(attaching);
