@@ -1,5 +1,5 @@
 //! What the process of an app may touch of the machine. The engine keeps an app in its folders. Behind it stand walls of the kernel, for the day the
-//! engine has a fault, and no app starts on a Linux without them ([`crate::engine::may_start`]): Landlock for files and ports, and a filter of the calls of the system for unix sockets, which Landlock does not look at (the
+//! engine has a fault, and no app starts on a system without them ([`crate::engine::may_start`]): Landlock for files and ports, and a filter of the calls of the system for unix sockets, which Landlock does not look at (the
 //! one of the runner leads to the files of every site).
 //!
 //! - **Starts:** the engine, once. No other program of the machine.
