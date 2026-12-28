@@ -1097,7 +1097,7 @@ impl Server {
             }
         };
         let record = match held {
-            Some((envelope, found)) if release::blob_file(&self.home, &found.id).is_file() => {
+            Some((envelope, found)) if release::blob_file(&self.home, &found.id).is_file() && !release::is_on_trial(&self.home, &found, env!("CARGO_PKG_VERSION")) => {
                 session.giving.allow(found.id.clone(), release::blob_file(&self.home, &found.id));
                 envelope
             }

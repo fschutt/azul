@@ -22,7 +22,7 @@
 use std::{io::BufRead, sync::Arc, time::Duration};
 
 use azlin_update_flow::{
-    flow::{End, Report},
+    flow::Report,
     lock::Turn,
     rollout::{self, AfterFault, Step, Turnout},
 };
@@ -1183,13 +1183,11 @@ fn take_from_members(store: &Store, home: &Home, turn: &Turn, files: &Files) -> 
     }
     let Some((found, envelope, from)) = got else { return Ok(Took::Nothing { notes }) };
     let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
-    let report = machine_update::bring(turn, files.clone(), current, &found.version, &mut ThisMachine::new(store), &mut machine_update::say_step).map_err(|why| why.to_string())?;
-    // a machine hands on only what it runs itself
-    if matches!(report.end, End::Done { .. }) {
-        if let Err(why) = release::keep(home, &envelope, &found, Some(&blob)) {
-            eprintln!("AzCI: this machine does not hand the release on: {why}");
-        }
+    // the record is here before the program is replaced: the watch of this machine asks it whether the owner signed the new one
+    if let Err(why) = release::keep_for_trial(home, &envelope, &found, &blob) {
+        eprintln!("AzCI: the record of the release is not kept here: {why}");
     }
+    let report = machine_update::bring(turn, files.clone(), current, &found.version, &mut ThisMachine::new(store), &mut machine_update::say_step).map_err(|why| why.to_string())?;
     let _ = std::fs::remove_file(&blob); // drop: a second copy; the next clean-up of the folder takes it
     Ok(Took::Ran { report, from })
 }

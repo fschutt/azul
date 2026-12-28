@@ -292,6 +292,29 @@ pub fn keep(home: &Home, envelope: &Value, release: &Release, file: Option<&Path
     Ok(true)
 }
 
+/// Where the id of the release stands that an update of this machine brings.
+fn trial_file(home: &Home, target: &str) -> PathBuf {
+    home.releases_dir().join(format!("{target}.trial"))
+}
+
+/// Keeps the record of a release that this machine is about to run, before its program is replaced. Others get it only when this machine runs it
+/// ([`is_on_trial`]).
+pub fn keep_for_trial(home: &Home, envelope: &Value, release: &Release, file: &Path) -> Result<(), String> {
+    fs::create_dir_all(home.releases_dir()).map_err(|e| format!("{}: {e}", home.releases_dir().display()))?;
+    // the mark stands before the record: a record without it would be handed on
+    if load(home, &keys::verify_keys_of(&envelope_owner_keys(envelope)?)?, &release.target).ok().flatten().is_none_or(|(_, held)| held.id != release.id) {
+        write_private(&trial_file(home, &release.target), release.id.as_bytes())?;
+    }
+    keep(home, envelope, release, Some(file)).map(drop)
+}
+
+/// Whether the release came with an update of this machine and `running` is another version: the update is not over, or it went back.
+pub fn is_on_trial(home: &Home, release: &Release, running: &str) -> bool {
+    let path = trial_file(home, &release.target);
+    // a mark that cannot be read holds the release back
+    path.exists() && release.version != running && read_capped(&path, 200).map_or(true, |id| id == release.id.as_bytes())
+}
+
 /// The owner keys that the body of a record names (the record is checked against the pinned ones elsewhere).
 fn envelope_owner_keys(envelope: &Value) -> Result<String, String> {
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the record has no body")?;
@@ -312,7 +335,7 @@ pub fn summary(home: &Home, owner: &VerifyKeys) -> Value {
                 break;
             }
             if let Ok(Some((_, release))) = load(home, owner, target) {
-                if blob_file(home, &release.id).is_file() {
+                if blob_file(home, &release.id).is_file() && !is_on_trial(home, &release, env!("CARGO_PKG_VERSION")) {
                     all.insert(release.target, json!({"version": release.version, "id": release.id}));
                 }
             }

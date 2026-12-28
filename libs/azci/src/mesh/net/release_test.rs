@@ -230,6 +230,23 @@ fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
     assert_eq!(load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
 }
 
+#[test]
+fn a_release_that_an_update_brings_is_handed_on_only_when_this_machine_runs_it() {
+    let (home, owner, file, _kept) = founded("release-trial");
+    let target = "x86_64-unknown-linux-musl";
+    let coming = release("98.0.0");
+    keep_for_trial(&home, &coming.sign(&owner).unwrap(), &coming, &file).unwrap();
+    let held = load(&home, &owner.verify, target).unwrap().unwrap().1;
+    assert_eq!(held, coming, "the watch of this machine finds the record before the program is replaced");
+    assert!(is_on_trial(&home, &held, "0.2.0"), "the old program runs: before the end, and after a way back");
+    assert!(!is_on_trial(&home, &held, "98.0.0"), "the new program runs");
+    assert!(summary(&home, &owner.verify).get(target).is_none(), "nobody hears of it");
+    // what the owner publishes here is no trial, whatever this machine runs
+    let (_, published) = publish(&home, &owner, &file, "99.0.0", target).unwrap();
+    assert!(!is_on_trial(&home, &published, "0.2.0"));
+    assert_eq!(summary(&home, &owner.verify)[target]["version"], "99.0.0");
+}
+
 #[cfg(unix)]
 mod swap {
     use super::*;
