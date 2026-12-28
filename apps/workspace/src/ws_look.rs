@@ -380,9 +380,11 @@ struct FieldRef {
     field: Field,
 }
 
-/// What stands in a field. The copy that is made of it here is wiped: it may be a secret.
-fn text_in(text: azul::str::String) -> SecretText {
-    SecretText::new(text.into_library_owned_string())
+/// What stands in a field. The copy the field gave is wiped: it may be a secret.
+fn text_in(mut text: azul::str::String) -> SecretText {
+    let secret = SecretText::new(text.as_str());
+    text.zeroize();
+    secret
 }
 
 fn keep(data: &mut RefAny, text: &SecretText) -> Update {

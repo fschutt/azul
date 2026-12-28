@@ -14,9 +14,8 @@
 //! that looks once every few seconds (no thread sleeps), and a look sends only a `GET`.
 //!
 //! The app takes no payment: the seller charges the user's own account. The key is the user's own
-//! and is kept in the key store only; what is typed is in `BuyDrafts` (its `Debug` blanks it) until
+//! and is kept in the key store only; what is typed is in `BuyDrafts` until
 //! a button takes it.
-
 
 use azul_appkit::l10n::t;
 use azul_crypto::SecretText;
