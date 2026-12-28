@@ -1331,7 +1331,7 @@ pub fn parse_probe(stdout: &str, limits: &Limits) -> HostReport {
         openssh: one("OPENSSH"),
         cores: number(&one("CORES")),
         passwords: match values(stdout, "PASSWORDS", 10).as_slice() {
-            // both ways are told, or nothing is known
+            // the server reports two settings (passwords and keyboard questions); "no" needs both, a missing one means "not said"
             [first, second] if *first == "no" && *second == "no" => TakesPasswords::No,
             ways if ways.iter().any(|way| *way == "yes") => TakesPasswords::Yes,
             _ => TakesPasswords::NotSaid,

@@ -77,7 +77,7 @@ fn the_move_waits_for_all_that_the_mail_needs_and_then_for_a_press() {
     assert_eq!(ws.move_stands(AT), MoveStand::Waits(Wait::Lines));
     all_there(&mut ws);
     assert_eq!(ws.move_stands(AT), MoveStand::Waits(Wait::Look));
-    // no answer is not "nobody"
+    // when DNS gives no answer, the move waits
     assert!(!ws.note_holder(AT, Holder::Unknown));
     assert_eq!(ws.move_mail(AT).unwrap_err().key, Wait::Look.key());
     assert_eq!(ws.domain(AT).unwrap().mail_move, MailMove::Ahead);

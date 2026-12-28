@@ -8,7 +8,7 @@
 //! of the provider and `su` go on taking the mailed one otherwise. A password that the app makes is in the key store before the server hears of
 //! it, goes to the server on the standard input of a script or as the answer to a question, and is in no argument, no log and no words.
 //!
-//! The host key comes before all of it: a transport sends nothing to a server whose key is not the one that was confirmed.
+//! The host key is checked first: the password is sent only to a server that shows the key the person confirmed.
 
 use std::time::Duration;
 
@@ -65,8 +65,9 @@ AZ_END
 then echo 'AZ-NEW=done'; else echo 'AZ-NEW=refused'; exit 4; fi
 "#;
 
-/// The characters of a password that the app makes. The console of a provider is a keyboard whose layout nobody knows: these lie on the same
-/// key with every layout of the languages of the app, and none looks like another one.
+/// The characters of a password that the app makes. People type it into the web console of a provider, which may use another keyboard layout. These
+/// letters are on the same key in every layout of the app's languages (`y` and `z` are left out, German swaps them), and look-alikes such as `l` and
+/// `1` are left out too.
 const LETTERS: &[u8] = b"abcdefghijkmnopqrstuvwxABCDEFGHJKLMNPQRSTUVWX23456789";
 /// Four groups of six: about 137 bits.
 const GROUPS: usize = 4;
@@ -292,7 +293,7 @@ fn put_key(password: &dyn PasswordWay, target: &Target, public_line: &str, limit
             }
         }
     };
-    // a company that mails a root password has it changed at the first sign-in: such a server runs nothing before that
+    // some providers mail a root password that has to be changed at the first sign-in; until then the server answers every command with this text
     if [&out.stderr, &out.stdout].iter().any(|text| text.contains("Password change required") || text.contains("password has expired")) {
         return Ok(Put::Expired);
     }
@@ -383,8 +384,8 @@ fn renew_expired(password: &dyn PasswordWay, store: &dyn KeyStore, target: &Targ
     }
 }
 
-/// Gives the login of `target` a new password, over a sign-in with the key: the mailed one opens nothing any more. The new one is in `store`
-/// from before the server hears of it.
+/// Gives the login of `target` a new password, over a sign-in with the key. After that the password from the provider's mail is refused. The
+/// new one is saved in `store` before it is sent to the server.
 ///
 /// # Errors
 ///
@@ -402,7 +403,7 @@ pub fn new_password(key_ssh: &dyn SshTransport, store: &dyn KeyStore, target: &T
         Some("done") => kept.settle(store, &new),
         Some("not-root") => store.remove(&kept.next).and(Err(refused("azworkspace-login-password-not-root"))),
         Some("refused") => store.remove(&kept.next).and(Err(refused("azworkspace-login-password-refused"))),
-        // nobody knows whether it was changed: both stay
+        // the answer is missing, so the password may be the old or the new one: both stay in the key store
         _ => Err(refused("azworkspace-login-password-failed")),
     }
 }

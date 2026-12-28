@@ -432,8 +432,8 @@ fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
     look(anna);
     let ((log, hers), (their_log, _)) = (list_of(folder), list_of(&theirs));
     assert!(hers > last && hers < last + 4, "{last} {hers}");
-    // Behind her last line something that nobody signed, and then a line that follows neither: two that follow each other would be the rest of a
-    // history that was given up, and hold nothing up.
+    // After her last line come a file without a signature and a line whose predecessor is missing. (Two lines that follow each other would count
+    // as the rest of an abandoned history, and the app would go on without them.)
     let name = |number: u64| line_in(&their_log, number).file_name().unwrap().to_owned();
     std::fs::write(log.join(name(hers + 1)), "x").unwrap();
     std::fs::copy(line_in(&their_log, hers + 2), log.join(name(hers + 2))).unwrap();

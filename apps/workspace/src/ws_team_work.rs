@@ -480,7 +480,7 @@ fn refused(job: &Job, code: &str, why: DriveError) -> Stop {
     }
 }
 
-/// A look that has seen nothing yet.
+/// An empty result, filled in while the check runs.
 fn found_nothing(file: TeamFile, service: Service) -> Found {
     Found {
         file,

@@ -63,7 +63,7 @@ fn sending(ws: &Ws) -> Vec<Dom> {
     crate::ws_port25::lines(ws).into_iter().map(row).collect()
 }
 
-/// The card, or nothing where the domain has no mail server or its mail is here.
+/// The card that moves the mail of a domain to the new server. `None` when the domain has no mail server, or its mail already arrives there.
 pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     let entry = ws.workspace.domain(domain)?;
     let stand = ws.workspace.move_stands(domain);

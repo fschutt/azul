@@ -181,7 +181,7 @@ impl Install {
     }
 }
 
-/// The processor of a server, as the server says it. Nobody is asked for it.
+/// The processor of a server. The app reads it from the server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cpu {
     X86_64,

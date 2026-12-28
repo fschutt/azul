@@ -21,7 +21,7 @@ pub struct Join<'a> {
 }
 
 impl Join<'_> {
-    /// The line. Only letters, digits, `.`, `_` and `-` go into it, so nothing in it is a command of its own.
+    /// The line. Only letters, digits, `.`, `_` and `-` go into it, so a name such as `a; del x` is refused.
     ///
     /// # Errors
     ///
