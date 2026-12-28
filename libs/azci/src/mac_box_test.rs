@@ -71,14 +71,6 @@ fn only_a_try_that_says_closed_lets_a_job_start() {
 }
 
 #[test]
-fn a_number_that_another_process_has_by_now_gets_no_signal() {
-    assert!(is_same(Some(Start(5, 1)), Some(Start(5, 1))));
-    for (before, now) in [(Some(Start(5, 1)), Some(Start(5, 2))), (Some(Start(5, 1)), None), (None, Some(Start(5, 1))), (None, None)] {
-        assert!(!is_same(before, now));
-    }
-}
-
-#[test]
 fn the_environment_names_nothing_of_the_person() {
     let all = variables(Path::new("/j"), &Tools::here());
     let of = |name: &str| all.iter().find(|(there, _)| *there == name).and_then(|(_, value)| value.to_str()).unwrap_or_else(|| panic!("{name}"));

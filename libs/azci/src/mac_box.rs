@@ -7,9 +7,9 @@
 //! The order of a job:
 //! 1. what an earlier job left is ended and removed (azci itself can have been ended in the middle of one);
 //! 2. the files are copied to a folder that only this job has;
-//! 3. the profile is tried: a program has to start in it, and must not read a file beside the folder. Without that nothing of the job starts;
+//! 3. the profile is tried: a program has to start in it, and must not read a file beside the folder. If one of the two fails, the job does not start;
 //! 4. the program runs, while its time, memory, processes, log and disk are watched;
-//! 5. everything that the job started is ended, also what left its process group. While one of them is left nothing is read;
+//! 5. everything that the job started is ended, also what left its process group. While one of them is left, azci does not read what the job wrote;
 //! 6. what the job changed is copied back ([`crate::mac_files`]). No link is followed, and a file that has a name outside of the folder is not taken.
 //!    A CI job has more steps: 4 to 6 come again for each, and what azci itself changed between two steps goes in before the next;
 //! 7. the folder is removed.
@@ -27,6 +27,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
+};
+
+use azlin_walls::{
+    process::{Ended, What},
+    Runs,
 };
 
 use crate::{
@@ -102,7 +107,8 @@ pub enum Yes {
 /// What a job on this Mac does not have. It is told with each job, in the check and in the list of the node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gap {
-    /// It runs as the person: only the sandbox keeps it from the files of the person, and nothing from the words and variables of the person's programs.
+    /// It runs as the person: the sandbox keeps it from the files of the person. But it can read the command line and the variables of the person's other
+    /// programs. Example: a token that a terminal has in its environment.
     NoUser(mac_user::Lack),
     /// It runs on the kernel of this Mac.
     NoMachine,
@@ -211,7 +217,7 @@ fn may_start() -> Result<u32, NotStarted> {
 pub enum NoProfile {
     /// This macOS has no `sandbox-exec`.
     Missing,
-    /// Nothing starts in it.
+    /// Not even a small program of the system starts in it.
     NothingStarts(String),
     /// A program in it read a file that it must not read.
     Open,
@@ -300,7 +306,7 @@ impl Stand {
     ///
     /// # Errors
     ///
-    /// A lock does not hold, the disk has no room, or an earlier job cannot be taken away. Nothing of the job has run then.
+    /// A lock does not hold, the disk has no room, or an earlier job cannot be taken away. No program of the job has run then.
     pub fn up(making: &Making, say: &mut dyn FnMut(&str)) -> Result<Stand, NotStarted> {
         let me = may_start()?;
         match making.trying {
@@ -484,7 +490,7 @@ impl Stand {
         }
         match end_all(&self.user, &self.job) {
             Left::Nothing => {}
-            // what one of them writes meanwhile could be anything, so nothing is taken
+            // a program that still runs could change a file while azci copies it, so the files of the job stay where they are
             Left::Programs => return Ok(BoxEnd::NoAnswer(NoAnswer::Box(Lost::GoesOn))),
         }
         // a list that cannot be read leaves them there, and the person is told
@@ -683,7 +689,7 @@ fn cleared(job: &Path, user: &User) -> Result<(), String> {
     let open = |program: &str, words: &[&str]| -> Result<(), String> {
         let mut words: Vec<OsString> = user.words().into_iter().chain([program.into()]).chain(words.iter().map(Into::into)).collect();
         words.push(job.into());
-        // not all of them belong to this user, so its code says nothing: what stays is found below
+        // not all of them belong to this user, so it reports an error also when all went well: what stays is found below
         quiet(&words).map(drop)
     };
     // a flag can hold the rights, and the rights the flags of what lies deeper: so the flags twice
@@ -770,7 +776,8 @@ fn away_from_terminal(command: &mut Command) {
 #[cfg(not(unix))]
 fn away_from_terminal(_: &mut Command) {}
 
-/// The variables that azci makes for each program of a job. Nothing of its own environment goes along.
+/// The variables that azci makes for each program of a job. The environment of azci itself does not go along. Example: a `GITHUB_TOKEN` in the terminal
+/// where azci was started is not there for the job.
 fn variables(job: &Path, tools: &Tools) -> Vec<(&'static str, OsString)> {
     let home = job.join(HOME);
     let mut path = OsString::from(job.join(SEEN).join(PROGRAMS));
@@ -965,7 +972,7 @@ fn counted(words: &[OsString]) -> Result<(u64, u64), String> {
     let mut child = command.current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("du: {e}"))?;
     let out = child.stdout.take().ok_or("du has no output")?;
     let said = summed(std::io::BufReader::new(out));
-    // a file that went while it was counted makes `du` fail too, so its code alone says nothing. Without a last line it did not get through
+    // a file that went while it was counted makes `du` fail too, so its code is not looked at. Only when the last line, the sum, is missing did it stop on the way
     child.wait().map_err(|e| format!("du: {e}"))?;
     said
 }
@@ -1075,42 +1082,23 @@ fn is_of_job(sandboxed: May, inside: May, beside: May) -> bool {
     matches!((sandboxed, inside, beside), (May::Yes, May::Yes, May::No))
 }
 
-/// When a process started, as the kernel has it: together with its number no other process has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Start(u64, u64);
-
-/// Whether the number still belongs to the process that was looked at.
-fn is_same(before: Option<Start>, now: Option<Start>) -> bool {
-    matches!((before, now), (Some(before), Some(now)) if before == now)
-}
-
-#[cfg(target_os = "macos")]
-fn started(pid: u32) -> Option<Start> {
-    let pid = libc::c_int::try_from(pid).ok()?;
-    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    // SAFETY: the buffer is as big as `size` says, and the call writes at most that many bytes into it.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
-    if got < size {
-        return None;
-    }
-    // SAFETY: the call wrote the whole struct, and a zeroed one is a valid value of it anyway.
-    let info = unsafe { info.assume_init() };
-    Some(Start(info.pbi_start_tvsec, info.pbi_start_tvusec))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn started(_: u32) -> Option<Start> {
-    None
-}
-
-/// Signals programs of a job that runs as the person. The start is read before the sandbox is asked and again right before the signal: a number that went to
-/// another process in between has another start. Between that last look and the signal lies one system call, and macOS has no handle that would close it.
+/// Signals programs of a job that runs as the person. Which process it is gets noted before the sandbox is asked, and looked at again right before the
+/// signal. Example: program 812 of the job ends, and the editor of the person starts and gets the number 812. It started later, so it gets no signal.
 fn signal_ours(there: &[Process], marks: &Marks, signal: Signal) {
     for one in there {
-        let before = started(one.pid);
-        if in_box(one.pid, marks) && is_same(before, started(one.pid)) {
-            signalled(one.pid, signal);
+        let Ok(process) = azlin_walls::Process::of(one.pid) else { continue };
+        if one.pid == std::process::id() || !in_box(one.pid, marks) {
+            continue;
+        }
+        match signal {
+            Signal::Stop => match process.runs() {
+                Runs::Yes => stop(one.pid),
+                Runs::No | Runs::NotKnown(_) => {}
+            },
+            // whatever the answer is, the next look at the list says who is left
+            Signal::Kill => match process.end(What::TheProcess) {
+                Ended::Told | Ended::Gone | Ended::NoGroup | Ended::Failed(_) => {}
+            },
         }
     }
 }
@@ -1164,19 +1152,16 @@ enum Signal {
     Kill,
 }
 
+/// Stops a process, so that it starts no other while the list is gone through.
 #[cfg(unix)]
-fn signalled(pid: u32, signal: Signal) {
-    let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 1 && *pid != std::process::id() as i32) else { return };
-    let number = match signal {
-        Signal::Stop => libc::SIGSTOP,
-        Signal::Kill => libc::SIGKILL,
-    };
+fn stop(pid: u32) {
+    let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 1) else { return };
     // SAFETY: plain numbers. One that is gone gives an error, and the next look says who is left.
-    unsafe { libc::kill(pid, number) };
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
 }
 
 #[cfg(not(unix))]
-fn signalled(_: u32, _: Signal) {}
+fn stop(_: u32) {}
 
 /// Whether the process is in the sandbox of the job with these marks.
 #[cfg(target_os = "macos")]

@@ -48,7 +48,7 @@ fn file(store: &Path) -> PathBuf {
     store.join("mac-box-disk.json")
 }
 
-/// What each job took. A file that is not there or not whole knows nothing: the jobs are measured anew.
+/// What each job took. When the file is missing or damaged, the list is empty and the jobs are measured again.
 fn known(store: &Path) -> BTreeMap<String, u64> {
     fsio::read_text_capped(&file(store), MOST_BYTES).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }

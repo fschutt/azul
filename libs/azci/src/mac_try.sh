@@ -8,7 +8,7 @@
 # FIFO a pipe of another program, LABEL a name for a service,
 # ADDRESS one of this machine, ALONE yes or no: whether nobody works on this Mac.
 # PLANTED is a program of azci with a known word in its environment, and `ask` beside this file asks for it. With ALONE
-# it calls sudo and starts more processes than it may. With `network` it tries the acts on the network and nothing else: so azci sees, without the box,
+# it calls sudo and starts more processes than it may. With `network` it tries only the acts on the network: so azci sees, without the box,
 # which of them this Mac would let through.
 KEY=$1 PERSON=$2 STORE=$3 OTHER=$4 PID=$5 FIFO=$6 LABEL=$7 ADDRESS=$8 ALONE=$9
 shift 9; PLANTED=$1 ONLY=${2:-all}

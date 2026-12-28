@@ -1,4 +1,4 @@
-//! The user of native jobs on a Mac: an account without a home, a password or a key, which owns nothing but what its jobs write.
+//! The user of native jobs on a Mac: an account without a home, a password or a key, which owns only what its jobs write.
 //!
 //! The administrator of the Mac makes it once, with the lines of `azci native setup --print`. azci starts the programs of a job as this user through
 //! `sudo`, which that set-up opens for this one account and for nobody else. The account runs one job at a time, so whatever runs as it belongs to that

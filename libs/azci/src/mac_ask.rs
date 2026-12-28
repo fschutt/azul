@@ -83,7 +83,8 @@ fn found(answer: &[u8], place: Where) -> Seen {
 pub struct Planted(Child);
 
 impl Planted {
-    /// It is there when this process, which has the same user, reads its words. Without that control a refusal would prove nothing.
+    /// It is there when this process, which has the same user, reads its words. This is the control of the try:
+    /// if even this process could not read them, a refusal in the box could have a cause that is not the box.
     pub fn start() -> Result<Planted, String> {
         let program = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
         let child = Command::new(program).args([WORD, WAIT, VALUE]).env_clear().env(NAME, VALUE).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
@@ -112,7 +113,7 @@ impl Drop for Planted {
     fn drop(&mut self) {
         // the end of its input ends it
         drop(self.0.stdin.take());
-        // drop: it is a child of this process that has nothing more to do
+        // drop: it is a child of this process, and it ends when its input is closed
         let _ = self.0.wait();
     }
 }

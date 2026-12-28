@@ -1,7 +1,8 @@
 //! The files of a job on a Mac: they are copied into the folder of its box, and what the job changed is copied back. On APFS a copy takes no room until
 //! one of the two changes.
 //!
-//! Nothing here follows a link that the job can have made, and all programs of the job have ended whenever azci reads or writes its folder.
+//! A link that the job made is not followed. Example: the job puts a link to `~/.ssh` in the place of its folder `out`; azci then does not read or write
+//! in `~/.ssh`. And all programs of the job have ended whenever azci reads or writes its folder.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -127,7 +128,7 @@ pub fn copied_in(from: &Path, to: &Path, opens: Opens) -> Result<List, String> {
     all_below(to, u64::MAX)
 }
 
-/// Copies one entry in. Nothing is at `new`.
+/// Copies one entry in. `new` does not exist yet.
 fn one_in(old: &Path, new: &Path, what: &Seen, opens: Opens) -> Result<(), String> {
     match what {
         Seen::Folder => {
@@ -165,7 +166,8 @@ fn stays_inside(rel: &Path, target: &Path) -> bool {
     })
 }
 
-/// Copies what the job changed back to `to`. All programs of the job have ended, so nothing changes any more while it is read. Gives what did not come.
+/// Copies what the job changed back to `to`. All programs of the job have ended, so the files stay the same while they are read.
+/// Gives the names of what was left behind.
 pub fn taken_out(from: &Path, to: &Path, before: &List, limits: Limits) -> Result<Vec<String>, String> {
     let now = all_below(from, limits.files)?;
     let names = names_of(from, &now)?;
@@ -266,7 +268,7 @@ fn names_of(_: &Path, _: &List) -> Result<BTreeMap<u64, Names>, String> {
     Ok(BTreeMap::new())
 }
 
-/// Takes away outside what the job took away inside. A folder goes when nothing else is in it.
+/// Takes away outside what the job took away inside. A folder goes only when it is empty by then: a file that the person put there meanwhile stays.
 pub fn taken_away(from: &Path, to: &Path, before: &List) -> Result<(), String> {
     // a folder comes before what is in it, so backwards what is in it goes first
     for (rel, was) in before.iter().rev() {
@@ -286,7 +288,7 @@ pub fn taken_away(from: &Path, to: &Path, before: &List) -> Result<(), String> {
 }
 
 /// Copies in what changed outside since `before`, and takes away inside what is gone there. A step that put a link in the place of a folder on the way
-/// gets nothing more: azci would write where the link leads.
+/// gets an error and no more files: azci would write where the link leads.
 pub fn carried_in(from: &Path, to: &Path, before: &List, opens: Opens) -> Result<(), String> {
     let now = all_below(from, u64::MAX)?;
     let way = |rel: &Path| match link_on_the_way(to, rel) {

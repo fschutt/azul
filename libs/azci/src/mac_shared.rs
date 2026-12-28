@@ -1,6 +1,6 @@
 //! Shared memory, message queues and semaphores that a job on a Mac makes and leaves.
 //!
-//! The sandbox refuses a job to attach a segment, so nothing is read or shared through one. It does not refuse to make one, and the system has 32
+//! The sandbox refuses a job to attach a segment, so two jobs cannot exchange data through one. It does not refuse to make one, and the system has 32
 //! places for all its users together. So azci ends a job that has more than [`MOST`], and takes them away after it.
 //!
 //! A job with a user of its own is known by that user. Without one there is only the number of the program that made it: azci removes what a program of the
@@ -87,7 +87,7 @@ enum Whose {
     Job,
     /// It was there before the job, or belongs to another user.
     Others,
-    /// It is new, and nothing says that the job made it.
+    /// It is new, but it may belong to another program: it cannot be told whether the job made it.
     NotKnown,
 }
 

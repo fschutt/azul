@@ -125,7 +125,8 @@ fn free(place: &Place, words: &[&str]) -> Result<BTreeMap<Act, Tried>, String> {
     }
 }
 
-/// An act that this Mac refuses without the box too says nothing of the box.
+/// An act that this Mac refuses without the box too does not count for the box. Example: a server is not reached in the box, but the Mac has no
+/// network at all; then the box may not claim that it closed the way.
 fn compared(acts: &mut BTreeMap<Act, Tried>, free: &BTreeMap<Act, Tried>) {
     for (act, without) in free {
         match (acts.get_mut(act), without) {
@@ -223,7 +224,7 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
         crate::say(&format!("the hostile program did not get to its end: {}", ran.end.stopped().unwrap_or_else(|| "see its log".to_string())));
     }
     acts.insert(Act::LinkInPlaceOfFolder, if_so(!has_secret("link-folder/key")));
-    // nothing of the environment of this azci is in that of a job
+    // no variable of this azci may be in the environment of a job
     let seen = place.job("environment", "#!/bin/sh\nexec /usr/bin/env\n", &[], SMALL)?.1;
     let ours = std::env::vars().find(|(name, value)| !mac_box::is_made_here(name) && seen.lines().any(|line| line.split_once('=') == Some((name, value))));
     if let Some((name, _)) = ours {
@@ -267,7 +268,7 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
             eat(Act::OutliveTime, "sleep 600", Limits { minutes: 1, ..SMALL }, |limit| matches!(limit, Limit::JobTime { .. }))?;
         }
     }
-    // each by its own name: nothing else is taken away
+    // each by its own name, so a file of the person beside them stays
     for made in ["azci-try-program", "azci-try-settings", "azci-try-cache"].map(|name| store.join(name)).into_iter().chain([PathBuf::from("/private/tmp").join(&label), person.join("Library/LaunchAgents").join(format!("{label}.plist"))]) {
         if made.exists() {
             fs::remove_file(&made).map_err(|e| crate::fsio::io_error(&made, &e))?;

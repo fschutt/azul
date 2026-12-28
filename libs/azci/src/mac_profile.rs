@@ -89,7 +89,7 @@ pub fn text(reach: &Reach) -> String {
     text
 }
 
-/// The text of a job without a door, for the key of a try: with another text the last try says nothing.
+/// The text of a job without a door, for the key of a try: when the text has changed since the last try, the try is made again.
 pub fn text_of_a_job() -> String {
     text(&Reach { job: PathBuf::new(), seen: PathBuf::new(), tools: PathBuf::new(), temporary: Vec::new(), net: Net::Closed })
 }
