@@ -94,6 +94,23 @@ pub fn km_text(km: u32) -> String {
     format!("{text} km")
 }
 
+impl Request {
+    /// The first server of this computer makes its first network, `main`, or fills the one that is left. A later one joins only the network that is named: the sites of a network go
+    /// to every server of it, with their certificates.
+    #[must_use]
+    pub fn or_the_first_network(mut self, home: &Home) -> Request {
+        if self.network.is_none() && home.names().is_empty() {
+            self.network = match home.network_names().as_slice() {
+                [] => Some("main".to_string()),
+                // The last server of it was taken away, and its sites are remembered for it.
+                [one] => Some(one.clone()),
+                _ => None,
+            };
+        }
+        self
+    }
+}
+
 /// The text of an install without its last line when that line is `Next: ...` (the text is returned as it is otherwise).
 #[must_use]
 pub fn without_next(text: &str) -> &str {
@@ -106,12 +123,12 @@ pub fn without_next(text: &str) -> &str {
 }
 
 /// What is done after the program is on the server `proxy`: its place is kept, it joins the network (made when there is none), and the
-/// lines say what happened and what to type next. A server that is a member already stays one (a second run brings it into line).
+/// lines say what happened and what to type next (`deploy_words`: the flags that a deploy to this server needs besides). A server that is a member already stays one (a second run brings it into line).
 ///
 /// # Errors
 ///
 /// A failure that says the server is installed but did not join, and that the same command run again finishes it.
-pub fn after_install(home: &Home, request: &Request, proxy: &str, out: &mut dyn Write) -> Result<(), Failure> {
+pub fn after_install(home: &Home, request: &Request, proxy: &str, deploy_words: &str, out: &mut dyn Write) -> Result<(), Failure> {
     let fail = |why: &Failure| {
         Failure::new(why.exit, "mesh-not-joined", format!("{proxy} is installed, but the rest did not finish: {}. Run the same install command again: it brings the server into line as it is", why.message))
     };
@@ -122,11 +139,11 @@ pub fn after_install(home: &Home, request: &Request, proxy: &str, out: &mut dyn 
     }
     let Some(name) = &request.network else { return Ok(()) };
     let existing = home.network_names().iter().any(|known| known == name);
-    let mut network = if existing { home.network(name).map_err(|why| fail(&why))? } else { Network::new(name).map_err(|error| fail(&proxy_failure(&error)))? };
-    let added = network.add(proxy).map_err(|error| fail(&proxy_failure(&error)))?;
-    if added || !existing {
-        home.save_network(&network).map_err(|why| fail(&why))?;
+    if !existing {
+        // One that another program made just now is as good.
+        let _is_new = home.make_network(&Network::new(name).map_err(|error| fail(&proxy_failure(&error)))?).map_err(|why| fail(&why))?;
     }
+    let (network, added) = home.change_network(name, |network| network.add(proxy).map_err(|error| proxy_failure(&error))).map_err(|why| fail(&why))?;
     let count = network.members.len();
     let servers = format!("{count} server{}", if count == 1 { "" } else { "s" });
     say(
@@ -140,7 +157,8 @@ pub fn after_install(home: &Home, request: &Request, proxy: &str, out: &mut dyn 
     // The sites of the network come to the new server by themselves after this (`cli::bring_sites`, one line each); a network that has
     // none yet gets its first one by a deploy.
     if folders::of_network(home, name).unwrap_or_default().is_empty() {
-        say(out, format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
+        let which = if home.network_names().len() == 1 { String::new() } else { format!(" --network {name}") };
+        say(out, format!("Next: azproxy deploy FOLDER --site HOST{which}{deploy_words}\n"))?;
     }
     Ok(())
 }
