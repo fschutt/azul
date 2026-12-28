@@ -413,14 +413,14 @@ fn what_nobody_signed_stops_nobody() {
     assert_eq!(ben.workspace.name, "After it");
 }
 
-/// `who` signs lines that do not follow the others, so that nobody can read on: three lines, and the list goes on without the first one.
+/// `who` signs lines that do not follow the others, so that nobody can read on: a few lines, and the list goes on without the first ones.
 fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
     let (before, theirs) = (TempDir::new("team-before"), TempDir::new("team-theirs"));
     copy_tree(folder.path(), before.path());
     let (_, last) = list_of(folder);
     let space = who.space(team::SPACE, false).unwrap();
     let log = space.log(team::LOG).unwrap();
-    for _ in 0..3 {
+    for _ in 0..6 {
         log.append("").unwrap();
     }
     copy_tree(folder.path(), theirs.path());
@@ -429,8 +429,10 @@ fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
     copy_tree(before.path(), folder.path());
     anna.workspace.name = "Hers".to_string();
     look(anna);
-    let ((log, _), (their_log, _)) = (list_of(folder), list_of(&theirs));
-    for number in [last + 2, last + 3] {
+    // behind every line of hers, however many she wrote
+    let ((log, hers), (their_log, _)) = (list_of(folder), list_of(&theirs));
+    assert!(hers > last && hers + 2 <= last + 6, "{last}, {hers}");
+    for number in [hers + 1, hers + 2] {
         let line = line_in(&their_log, number);
         std::fs::copy(&line, log.join(line.file_name().unwrap())).unwrap();
     }
