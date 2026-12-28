@@ -1338,7 +1338,7 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                     return Err(format!("--only {text:?}: the names of branches, at most {MOST_ACCOUNTS}, such as main,release/*"));
                 }
             }
-            "--native" => out.extra.push(arg.clone()),
+            "--native" | crate::vm::FLAG => out.extra.push(arg.clone()),
             "--file" => {
                 let name = it.value("--file")?;
                 if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
@@ -1364,6 +1364,10 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     }
     if out.once && out.hook.is_some() {
         return Err("--hook is for the service: --once looks once and ends".to_string());
+    }
+    let has = |flag: &str| out.extra.iter().any(|word| word == flag);
+    if has(crate::vm::FLAG) && !has("--native") {
+        return Err(crate::vm::ALONE.to_string());
     }
     if ci_files::event_of(&out.word).is_ok_and(|event| event == "pull_request") {
         crate::own_lane::takes_event(out.extra.iter().any(|word| word == "--native").then_some("pull_request"), None)?;

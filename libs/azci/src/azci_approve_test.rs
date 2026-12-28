@@ -353,7 +353,7 @@ fn the_native_lane_is_open_with_the_approved_line_and_while_main_has_it() {
     let (with, without) = (r#"{"version": 1, "native": {}}"#, r#"{"version": 1, "network": {"allow": ["a.example"]}}"#);
     let desk = Desk::new("native", Some(without));
     let lane = || native_lane("Acme/Shop", &|name| Ok(desk.kept.borrow().clone().filter(|_| name == "github.com/acme/shop")));
-    let size = || crate::own_lane::in_its_box("acme/shop", &desk.run().0.rules).map(|limits| limits.cpus);
+    let size = || crate::own_lane::in_its_box("acme/shop", &desk.run().0.rules).map(|native| native.limits.cpus);
     let gone = || Err(crate::own_end::Refused::NotApproved { repo: "acme/shop".to_string(), why: NotNative::Gone });
     assert_eq!((lane(), size()), (Err(NotNative::Shut(Shut::NoRecord)), gone()));
     desk.accept();

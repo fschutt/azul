@@ -48,6 +48,7 @@ use crate::{
     plan,
     terminal::plain,
     tool_version::{self, Ours, Program},
+    vm::Secure,
     verdict::{self, JobVerdict, Lane},
     workflow::{Job, Os, Workflow},
 };
@@ -1202,7 +1203,7 @@ pub struct JobLine<'a> {
     pub ran: &'a [String],
     pub bust: &'a [String],
     /// The commit that the job runs at on this machine itself, with `--native`.
-    pub native_at: Option<&'a str>,
+    pub native_at: Option<&'a NativeAt>,
 }
 
 impl JobLine<'_> {
@@ -1229,11 +1230,23 @@ impl JobLine<'_> {
         }
         // the rules of azci.json and the secrets come over the standard input
         out.push("--from-run".into());
-        if let Some(sha) = self.native_at {
+        if let Some(NativeAt { sha, secure }) = self.native_at {
             out.extend(["--native".into(), "--at".into(), sha.into()]);
+            if *secure == Secure::On {
+                out.push(crate::vm::FLAG.into());
+            }
         }
         out
     }
+}
+
+/// How the jobs of a run with `--native` run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeAt {
+    /// The commit of the run.
+    pub sha: String,
+    /// Whether each has a virtual machine of its own.
+    pub secure: Secure,
 }
 
 /// Starts `azci job` for each job, in the folder of the checkout, with a log and a report of its own in the folder of the run.
@@ -1262,7 +1275,7 @@ pub struct Spawner {
     /// The file with the inputs of the dispatch.
     pub inputs: Option<PathBuf>,
     /// The commit of a run with `--native`: its jobs run on this machine itself.
-    pub native_at: Option<String>,
+    pub native_at: Option<NativeAt>,
     pub judge: Rc<crate::rights::Judge>,
 }
 
@@ -1407,7 +1420,7 @@ impl Launcher for Spawner {
         let handed = own.with_secrets(&self.secrets.pack_for(entry))?;
         let ran: Vec<String> = needed.iter().map(|need| name_in_file(entry, need).to_string()).collect();
         let given: Vec<(String, PathBuf)> = ran.iter().cloned().zip(needed.iter().map(|need| self.art(need))).filter(|(_, dir)| dir.is_dir()).collect();
-        let line = JobLine { file: &entry.file, key: &entry.key, id: &entry.cell, art: &art, no_cache: self.no_cache, tools: &entry.tools, files: &[], given: &given, ran: &ran, bust: &self.bust, native_at: self.native_at.as_deref() };
+        let line = JobLine { file: &entry.file, key: &entry.key, id: &entry.cell, art: &art, no_cache: self.no_cache, tools: &entry.tools, files: &[], given: &given, ran: &ran, bust: &self.bust, native_at: self.native_at.as_ref() };
         let mut command = own_lane::program(&self.exe, self.native_at.is_some());
         command.args(line.arguments());
         if let Some(event) = &self.event {
@@ -1450,7 +1463,7 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--input NAME=VALUE]... [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--native] [--file NAME]... [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--input NAME=VALUE]... [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--native [--secure]] [--file NAME]... [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -1484,6 +1497,8 @@ pub struct Arguments {
     pub dispatch: bool,
     /// `--native`: the jobs run on this machine itself (`own_lane.rs`).
     pub native: bool,
+    /// `--secure`: each in a virtual machine of its own (`vm.rs`).
+    pub secure: Secure,
     /// `--file NAME`, with ci:EVENT: only these of the files that the event starts, by their names.
     pub of_files: Vec<String>,
 }
@@ -1527,6 +1542,7 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             "--run" => out.run = Some(Code::read(&it.value("--run")?)?),
             "--no-cache" => out.no_cache = true,
             "--native" => out.native = true,
+            crate::vm::FLAG => out.secure = Secure::On,
             "--file" => out.of_files.push(it.value("--file")?),
             "--bust-cache" => out.bust = crate::step_plan::bust_names(&it.value("--bust-cache")?)?,
             other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
@@ -1547,6 +1563,9 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
     }
     if out.pages_percent.is_some() && out.pages_to.is_none() {
         return Err("--pages-percent goes with --pages-to".to_string());
+    }
+    if out.secure == Secure::On && !out.native {
+        return Err(crate::vm::ALONE.to_string());
     }
     if out.native && !out.wanted.names.is_empty() {
         return Err("--secret is for a job in the WASM lane: a native job gets no secret".to_string());
@@ -1789,6 +1808,9 @@ pub fn run_command(store: &Store, args: &[String], given: &crate::secrets::Given
     if options.native {
         own_lane::admitted(&store.root, &repo)?;
     }
+    if options.secure == Secure::On {
+        crate::vm::demanded(&store.root).map_err(|lack| crate::vm::refusal(&lack))?;
+    }
     let (at, line) = ref_of(&options, &repo, event.as_deref(), &variable)?;
     if let Some(line) = line {
         eprintln!("AzCI: {line}");
@@ -1955,7 +1977,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let wanted = crate::secrets::Wanted { names: options.wanted.names.iter().filter(|name| given.contains(*name)).cloned().collect(), store: options.wanted.store.clone().filter(|_| is_free), ..options.wanted.clone() };
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     if native.is_some() {
-        own_lane::in_its_box(&repo_of_lane, &opened.rules)?;
+        // a run that cannot give its jobs what azci.json asks for starts none of them
+        if own_lane::in_its_box(&repo_of_lane, &opened.rules)?.secure == Secure::On {
+            crate::vm::demanded(&store.root).map_err(|lack| crate::vm::refusal(&lack))?;
+        }
     }
     let own_door = native.is_some() && crate::door_guest::native_has_one();
     if native.is_none() && !doors {
@@ -2158,7 +2183,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         loaded: Rc::new(Loaded { withheld: Vec::new(), ..opened.clone() }),
         withheld: withheld.clone(),
         inputs: None,
-        native_at: native,
+        native_at: native.map(|sha| NativeAt { sha, secure: options.secure }),
         judge: Rc::default(),
     };
     if !options.inputs.is_empty() {

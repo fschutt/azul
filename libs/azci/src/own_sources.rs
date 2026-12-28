@@ -53,6 +53,18 @@ impl Mount {
         Ok(Mount { from: canonical(&below(own, Path::new(name))?)?, to: to.to_string(), how, layer: PathBuf::new() })
     }
 
+    /// A file that azci made or chose for a virtual machine, never one of a job: the box around the machine shows it at `to`.
+    #[cfg(target_os = "linux")]
+    pub fn of_a_machine(path: &Path, to: &str, how: How) -> Result<Mount, NoBox> {
+        Ok(Mount { from: canonical(path)?, to: to.to_string(), how, layer: PathBuf::new() })
+    }
+
+    /// The same mount for the box inside of a machine, where the folder lies at another place.
+    #[cfg(target_os = "linux")]
+    pub fn moved(&self, from: PathBuf, layer: PathBuf) -> Mount {
+        Mount { from, to: self.to.clone(), how: self.how, layer }
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn from(&self) -> &Path {
         &self.from

@@ -21,7 +21,7 @@ use std::{
 
 use crate::{own_end::{Answer, Emptied, Left}, own_filter, own_sources::{How, Mount}};
 
-use super::{Plan, Request, Step, STEP};
+use super::{Plan, Request, Step, What, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
@@ -204,15 +204,21 @@ pub fn enter(args: &[String]) -> Result<u8, String> {
     let file = args.first().ok_or("the plan of the box is missing")?;
     let plan: Plan = serde_json::from_str(&crate::fsio::read_text_capped(Path::new(file), 1 << 20)?).map_err(|e| format!("{file}: {e}"))?;
     let bound = limits(&plan)?;
-    let listener = listener(&plan.socket)?;
+    let listener = match plan.what {
+        What::Job => Some(listener(&plan.socket)?),
+        What::Machine { .. } => None,
+    };
     // what whoever started this left open is not for the box
-    close_from(LISTENER + 1)?;
+    close_from(first_closed(plan.what))?;
     alone(&plan.root)?;
     // SAFETY: this process has one thread: `command` comes here before azci starts another.
     let child = checked("fork", libc::c_long::from(unsafe { libc::fork() }))? as libc::pid_t;
     if child != 0 {
         drop(listener);
-        return Ok(guard(child));
+        return Ok(match plan.what {
+            What::Job => guard(child),
+            What::Machine { minutes } => guard_machine(child, Duration::from_secs(minutes * 60 + 300)),
+        });
     }
     // it ends with the process that waits for it
     // SAFETY: plain numbers.
@@ -233,6 +239,40 @@ fn guard(child: libc::pid_t) -> u8 {
         libc::close(1);
         libc::close(LISTENER);
         while libc::waitpid(child, &raw mut status, 0) < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {}
+    }
+    std::process::ExitStatus::from_raw(status).code().and_then(|code| u8::try_from(code).ok()).unwrap_or(137)
+}
+
+/// The first handle that the box does not have.
+fn first_closed(what: What) -> RawFd {
+    match what {
+        What::Job => LISTENER + 1,
+        What::Machine { .. } => LISTENER,
+    }
+}
+
+/// The same for a virtual machine. Nothing in it is asked to end it: this process does, when its time is over or when the other end of its input is
+/// closed, which is when azci is gone.
+fn guard_machine(child: libc::pid_t, time: Duration) -> u8 {
+    let until = std::time::Instant::now() + time;
+    let mut status = 0;
+    // SAFETY: plain numbers, one int that the call writes and one struct that lives until the call returns.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+        libc::close(1);
+        loop {
+            let ended = libc::waitpid(child, &raw mut status, libc::WNOHANG);
+            if ended == child {
+                break;
+            }
+            let mut input = libc::pollfd { fd: 0, events: 0, revents: 0 };
+            let closed = libc::poll(&raw mut input, 1, 100) > 0 && input.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0;
+            if closed || ended < 0 || std::time::Instant::now() > until {
+                libc::kill(child, libc::SIGKILL);
+                while libc::waitpid(child, &raw mut status, 0) < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {}
+                break;
+            }
+        }
     }
     std::process::ExitStatus::from_raw(status).code().and_then(|code| u8::try_from(code).ok()).unwrap_or(137)
 }
@@ -328,7 +368,11 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
     checked("the mounts of the box", libc::c_long::from(unsafe { libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, none.cast()) }))?;
     // the devices, by their handles and their numbers, before anything lies over /dev
     let mut devices = Vec::new();
-    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)] {
+    let kvm = match plan.what {
+        What::Job => None,
+        What::Machine { .. } => Some(("kvm", 10, 232)),
+    };
+    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)].into_iter().chain(kvm) {
         let device = handle(libc::AT_FDCWD, &Path::new("/dev").join(name), NO_LINKS)?;
         let is = about(&device)?;
         if is.st_mode & libc::S_IFMT != libc::S_IFCHR || (libc::major(is.st_rdev), libc::minor(is.st_rdev)) != (major, minor) {
@@ -361,7 +405,7 @@ fn inside(plan: &Plan, bound: bool) -> Done<Never> {
         checked("the root of the box", libc::c_long::from(libc::chdir(c"/".as_ptr())))?;
     }
     drop(root);
-    close_from(LISTENER + 1)?;
+    close_from(first_closed(plan.what))?;
     if std::env::current_dir().ok().as_deref() != Some(Path::new("/")) || Path::new("/").join(plan.root.strip_prefix("/").unwrap_or(&plan.root)).exists() {
         return Err("the root of the machine is still there".to_string());
     }

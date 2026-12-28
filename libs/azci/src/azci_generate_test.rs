@@ -91,7 +91,7 @@ fn the_file_has_one_entry_a_line_and_the_line_native_for_the_jobs_that_need_it()
     assert!(found.sheet().contains("on the machine itself:\n  tests in build.yml"), "{}", found.sheet());
     let text = found.json();
     let file = azci_json::read(&text).unwrap();
-    assert!(file.asks.contains(&Ask::Native(crate::own_limits::Limits::small())) && found.lacking(&file).is_empty(), "{text}");
+    assert!(file.asks.contains(&Ask::Native(crate::azci_json::Native { limits: crate::own_limits::Limits::small(), secure: crate::vm::Secure::Off })) && found.lacking(&file).is_empty(), "{text}");
     let mut hosts: Vec<String> = found.hosts.keys().map(|host| format!("      {}", json!(host))).collect();
     hosts.sort();
     let native = "  \"native\": {\n    \"cpus\": 2,\n    \"disk\": 10,\n    \"memory\": 4,\n    \"minutes\": 60\n  }";

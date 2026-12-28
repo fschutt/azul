@@ -32,7 +32,10 @@ use crate::{
     own_sources::{self, How, Mount, Private, Rustup, Shared, Source, Sources, Whose},
     private,
     system::{self, Ended},
+    vm::{self, Secure},
 };
+#[cfg(target_os = "linux")]
+use crate::vm_host::{self, Machine};
 
 /// The folder of the images and of the files of the boxes, below the store.
 pub const FOLDER: &str = "box";
@@ -134,6 +137,8 @@ pub struct Outside<'a> {
     /// there, the next git of the person obeys.
     pub persons: Option<&'a Path>,
     pub limits: Limits,
+    /// Whether the box stands in a virtual machine of its own.
+    pub secure: Secure,
     /// Whether the job was cancelled, asked while it waits for room.
     pub stop: &'a dyn Fn() -> bool,
     /// What the job fetches and compiles stays for the next ones. Else it reads what is there, and what it writes goes with the box.
@@ -145,7 +150,7 @@ pub struct Outside<'a> {
 
 /// A box that stands. It goes when this is dropped, and also when azci is ended: its first process lives as long as the pipe to it.
 pub struct Sealed {
-    raised: Raised,
+    raised: Stands,
     seen: PathBuf,
     /// Paths outside, and what they are called inside.
     names: Vec<(String, String)>,
@@ -164,7 +169,7 @@ pub struct Sealed {
 // a box that stands
 
 /// The folder of this user for what goes with the machine.
-fn run_folder() -> PathBuf {
+pub(crate) fn run_folder() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").filter(|text| !text.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", crate::native_linux::current_uid())))
 }
 
@@ -208,111 +213,23 @@ impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
     fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
         let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
-        let upper = made(own.join("box"))?;
-        for part in ["up", "work", "root", "up/etc"] {
-            made(upper.join(part))?;
-        }
-        // nobody else is in the folder yet
-        for (file, text) in [("hosts", "127.0.0.1 localhost runner\n::1 localhost ip6-localhost ip6-loopback\n"), ("hostname", "runner\n"), ("resolv.conf", "")] {
-            let path = upper.join("up/etc").join(file);
-            fs::write(&path, text).map_err(|e| fsio::io_error(&path, &e))?;
-        }
-        open_to_read(&[upper.join("up"), upper.join("up/etc")])?;
         mounts.push(Mount::own(own, "programs", PROGRAMS, How::Read)?);
-        for (at, one) in mounts.iter_mut().enumerate() {
-            match one.how() {
-                How::Write | How::Read => {}
-                How::Over => {
-                    let layer = made(own.join(format!("over-{at}")))?;
-                    for part in ["up", "work"] {
-                        made(layer.join(part))?;
-                    }
-                    one.set_layer(layer);
-                }
-                How::Covered(number) => one.set_layer(own.join(own_sources::cover_folder(number))),
+        laid(own, &mut mounts)?;
+        for one in &mut mounts {
+            if let How::Covered(number) = one.how() {
+                one.set_layer(own.join(own_sources::cover_folder(number)));
             }
         }
+        let upper = own.join("box");
         let sockets = made(run_folder().join("azci-box"))?;
         let socket = sockets.join(format!("{name}.sock"));
-        let mut first = vec![format!("{PROGRAMS}/rustc"), HOLD.to_string(), limits.text()];
         if let Some((socket, door)) = door {
-            let port = door.rsplit(':').next().unwrap_or(door).to_string();
             pass_on(&socket.join(SOCKET), door)?;
-            first.extend([format!("{SEEN}/{SOCKET}"), port]);
         }
-        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, socket: socket.clone(), first };
-        let file = own.join("plan.json");
-        private::write(&file, serde_json::to_string(&plan).map_err(|e| e.to_string())?).map_err(|e| fsio::io_error(&file, &e))?;
-        let mut command = Command::new("systemd-run");
-        command.args(["--user", "--scope", "--quiet", "--collect"]).arg(format!("--slice={}", own_limits::SLICE)).arg(format!("--unit={name}"));
-        for limit in [format!("MemoryMax={}M", limits.memory), "MemorySwapMax=0".to_string(), format!("TasksMax={}", limits.processes), format!("CPUQuota={}%", limits.cpus * 100)] {
-            command.arg(format!("--property={limit}"));
-        }
-        command.arg("--").arg(std::env::current_exe().map_err(|e| e.to_string())?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
-        let first = stand(command).inspect_err(|_| drop(gone(name)))?;
+        let first = first_words(limits, door.map(|(_, door)| door));
+        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: shm_mb(limits), cpus: limits.cpus, socket: socket.clone(), first, what: own_jail::What::Job };
+        let first = stand(in_a_scope(name, own, "plan.json", &plan, limits)?).inspect_err(|_| drop(gone(name)))?;
         Ok(Raised { first, name: name.to_string(), own: own.to_path_buf(), socket, steps: std::cell::Cell::new(0) })
-    }
-
-    /// The command that asks the box for a step. What the step gets stands in a file for this user only, never in the list of the processes.
-    fn step(&self, step: own_jail::Step) -> Step {
-        let number = self.steps.get();
-        self.steps.set(number + 1);
-        let (file, told) = (self.own.join(format!("step-{number}.json")), self.own.join(format!("step-{number}.end")));
-        // the folder of a layer has one name for ever: an answer that an ended azci left there is not the one of this step
-        let asked = crate::own_lane::remove_tree(&told).and_then(|()| serde_json::to_string(&Request::Step(step)).map_err(|e| e.to_string())).and_then(|text| private::write(&file, text).map_err(|e| fsio::io_error(&file, &e)));
-        let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azci")));
-        command.arg(own_jail::STEP).arg(&self.socket).arg(file).arg(&told).stdin(Stdio::null());
-        // a step that cannot be asked for has no answer, whatever lies there. This says why
-        let told = asked.map_or_else(|why| { eprintln!("AzCI: {why}"); PathBuf::new() }, |()| told);
-        Step { command, told }
-    }
-
-    /// Runs a step in the box, which is awake, and says how it ended. `time`: how long it may take, and the limit that this is. `started` gets the process
-    /// group of the program that asks for it, `cancelled` is asked while it runs. What azci had to end is gone with every program of the job. The box
-    /// rests after it, or it is ended: azci reads the files of the job next.
-    fn run(&self, mut step: Step, time: (Duration, Limit), watch: &std::cell::RefCell<own_limits::Watch>, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
-        let killed = self.killed_for_memory();
-        let ended = system::run_watched(&mut step.command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
-        let end = match ended {
-            Err(e) => BoxEnd::NotStarted(NotStarted::NotAsked(e.to_string())),
-            Ok(Ended::Limit) if cancelled() => BoxEnd::Cancelled,
-            Ok(Ended::Limit) => BoxEnd::Limit(watch.borrow_mut().over().unwrap_or(time.1)),
-            Ok(ended) => step.answer(ended),
-        };
-        let end = match end {
-            // a shell passes on the end of its program as a code of its own
-            BoxEnd::Code(_) | BoxEnd::Signal(_) if killed.zip(self.killed_for_memory()).is_some_and(|(before, now)| now > before) => BoxEnd::Limit(Limit::Memory { megabytes: watch.borrow().limits.memory }),
-            end => end,
-        };
-        match &end {
-            // only the program that asked for it has ended: those of the step are still there
-            BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NoAnswer(_) => self.end_all(),
-            BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::NotStarted(_) => {}
-        }
-        match (end, self.rest()) {
-            // a step whose box did not last to its end has not passed, whatever its code says
-            (BoxEnd::Passed, Err(lost)) => BoxEnd::NoAnswer(NoAnswer::Box(lost)),
-            (end, _) => end,
-        }
-    }
-
-    /// Ends every program of the job, and leaves the box.
-    fn end_all(&self) {
-        match own_jail::end_all(&self.socket) {
-            Ok(Left::Nothing) => {}
-            Ok(Left::Programs) => eprintln!("AzCI: the programs of the step go on until the box ends"),
-            Err(why) => eprintln!("AzCI: the programs of the step go on until the box ends: {why}"),
-        }
-    }
-
-    /// Stops everything in the box. One that does not come to rest is ended: between two steps azci reads and writes files in the folders of the job, and a
-    /// program that still ran could put a link there between the look at a file and its opening.
-    fn rest(&self) -> Result<(), Lost> {
-        self.freeze(true).inspect_err(|_| {
-            if gone(&self.name) == Left::Programs {
-                eprintln!("AzCI: the box {} does not end", self.name);
-            }
-        })
     }
 
     /// How many programs of the box the kernel has ended because it had all of its memory, where the kernel says it. Without that number such a step ends with
@@ -357,6 +274,222 @@ impl Raised {
         // drop: the folder of the sockets is this user's own, and a box of this name takes the file away before it listens
         let _ = fs::remove_file(&self.socket);
         left
+    }
+}
+
+/// Makes the folders in `own` where a box writes: over its image, and over each mount that is [`How::Over`].
+pub(crate) fn laid(own: &Path, mounts: &mut [Mount]) -> Result<(), String> {
+    let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
+    let upper = made(own.join("box"))?;
+    for part in ["up", "work", "root", "up/etc"] {
+        made(upper.join(part))?;
+    }
+    // nobody else is in the folder yet
+    for (file, text) in [("hosts", "127.0.0.1 localhost runner\n::1 localhost ip6-localhost ip6-loopback\n"), ("hostname", "runner\n"), ("resolv.conf", "")] {
+        let path = upper.join("up/etc").join(file);
+        fs::write(&path, text).map_err(|e| fsio::io_error(&path, &e))?;
+    }
+    open_to_read(&[upper.join("up"), upper.join("up/etc")])?;
+    for (at, one) in mounts.iter_mut().enumerate() {
+        match one.how() {
+            // whoever covers a repository says where the cover lies
+            How::Write | How::Read | How::Covered(_) => {}
+            How::Over => {
+                let layer = made(own.join(format!("over-{at}")))?;
+                for part in ["up", "work"] {
+                    made(layer.join(part))?;
+                }
+                one.set_layer(layer);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The shared memory of a box, in MB.
+pub(crate) fn shm_mb(limits: Limits) -> u64 {
+    (limits.memory / 64).max(64)
+}
+
+/// The first program in a box with its words. `door`: the address of the door outside; inside it has the same port.
+fn first_words(limits: Limits, door: Option<&str>) -> Vec<String> {
+    let door = door.map(|door| [format!("{SEEN}/{SOCKET}"), door.rsplit(':').next().unwrap_or(door).to_string()]);
+    [format!("{PROGRAMS}/rustc"), HOLD.to_string(), limits.text()].into_iter().chain(door.into_iter().flatten()).collect()
+}
+
+/// The command that builds the walls of `plan`, which it writes into the folder `own`, in a cgroup with these limits.
+pub(crate) fn in_a_scope(name: &str, own: &Path, file: &str, plan: &Plan, limits: Limits) -> Result<Command, String> {
+    let file = own.join(file);
+    private::write(&file, serde_json::to_string(plan).map_err(|e| e.to_string())?).map_err(|e| fsio::io_error(&file, &e))?;
+    let mut command = Command::new("systemd-run");
+    command.args(["--user", "--scope", "--quiet", "--collect"]).arg(format!("--slice={}", own_limits::SLICE)).arg(format!("--unit={name}"));
+    for limit in [format!("MemoryMax={}M", limits.memory), "MemorySwapMax=0".to_string(), format!("TasksMax={}", limits.processes), format!("CPUQuota={}%", limits.cpus * 100)] {
+        command.arg(format!("--property={limit}"));
+    }
+    command.arg("--").arg(std::env::current_exe().map_err(|e| e.to_string())?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
+    Ok(command)
+}
+
+/// What a machine of its own is made of, when the job was asked to have one.
+fn asked_machine(store: &Path, secure: Secure) -> Result<Option<vm::Files>, NoBox> {
+    match secure {
+        Secure::Off => Ok(None),
+        Secure::On => vm::demanded(store).map(Some).map_err(NoBox::NoMachine),
+    }
+}
+
+/// Where the programs of a job run.
+enum Stands {
+    /// In a box on this machine.
+    Box(Raised),
+    /// In a box in a virtual machine of its own.
+    #[cfg(target_os = "linux")]
+    Machine(Machine),
+}
+
+impl Stands {
+    fn own(&self) -> &Path {
+        match self {
+            Stands::Box(raised) => &raised.own,
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => &machine.own,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Stands::Box(raised) => &raised.name,
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => &machine.name,
+        }
+    }
+
+    fn place(&self) -> &'static str {
+        match self {
+            Stands::Box(_) => "",
+            #[cfg(target_os = "linux")]
+            Stands::Machine(_) => ", in a virtual machine of its own",
+        }
+    }
+
+    /// The command that asks for a step. What the step gets stands in a file for this user only, never in the list of the processes.
+    fn step(&self, step: own_jail::Step) -> Step {
+        let (steps, word, socket) = match self {
+            Stands::Box(raised) => (&raised.steps, own_jail::STEP, raised.socket.clone()),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => (&machine.steps, vm_host::STEP, machine.socket()),
+        };
+        let number = steps.get();
+        steps.set(number + 1);
+        let (file, told) = (self.own().join(format!("step-{number}.json")), self.own().join(format!("step-{number}.end")));
+        // the folder of a layer has one name for ever: an answer that an ended azci left there is not the one of this step
+        let asked = crate::own_lane::remove_tree(&told).and_then(|()| serde_json::to_string(&Request::Step(step)).map_err(|e| e.to_string())).and_then(|text| private::write(&file, text).map_err(|e| fsio::io_error(&file, &e)));
+        let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azci")));
+        command.arg(word).arg(socket).arg(file).arg(&told).stdin(Stdio::null());
+        // a step that cannot be asked for has no answer, whatever lies there. This says why
+        let told = asked.map_or_else(|why| { eprintln!("AzCI: {why}"); PathBuf::new() }, |()| told);
+        Step { command, told }
+    }
+
+    /// Runs a step in the box, which is awake, and says how it ended. `time`: how long it may take, and the limit that this is. `started` gets the process
+    /// group of the program that asks for it, `cancelled` is asked while it runs. What azci had to end is gone with every program of the job. The box
+    /// rests after it, or it is ended: azci reads the files of the job next.
+    fn run(&self, mut step: Step, time: (Duration, Limit), watch: &std::cell::RefCell<own_limits::Watch>, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
+        let killed = self.killed_for_memory();
+        let ended = system::run_watched(&mut step.command, time.0, crate::own_lane::GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
+        let end = match ended {
+            Err(e) => BoxEnd::NotStarted(NotStarted::NotAsked(e.to_string())),
+            Ok(Ended::Limit) if cancelled() => BoxEnd::Cancelled,
+            Ok(Ended::Limit) => BoxEnd::Limit(watch.borrow_mut().over().unwrap_or(time.1)),
+            Ok(ended) => step.answer(ended),
+        };
+        // a virtual machine says with its files how many programs its kernel ended for their memory
+        let rested = match (&end, self) {
+            #[cfg(target_os = "linux")]
+            (BoxEnd::Code(_) | BoxEnd::Signal(_), Stands::Machine(_)) => Some(self.rest()),
+            _ => None,
+        };
+        let end = match end {
+            // a shell passes on the end of its program as a code of its own
+            BoxEnd::Code(_) | BoxEnd::Signal(_) if killed.zip(self.killed_for_memory()).is_some_and(|(before, now)| now > before) => BoxEnd::Limit(Limit::Memory { megabytes: watch.borrow().limits.memory }),
+            end => end,
+        };
+        let rested = match &end {
+            // only the program that asked for it has ended: those of the step are still there
+            BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NoAnswer(_) => {
+                self.end_all();
+                None
+            }
+            BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::NotStarted(_) => rested,
+        };
+        match (end, rested.unwrap_or_else(|| self.rest())) {
+            // a step whose box did not last to its end has not passed, whatever its code says
+            (BoxEnd::Passed, Err(lost)) => BoxEnd::NoAnswer(NoAnswer::Box(lost)),
+            (end, _) => end,
+        }
+    }
+
+    /// Ends every program of the job, and leaves the box.
+    fn end_all(&self) {
+        let left = match self {
+            Stands::Box(raised) => own_jail::end_all(&raised.socket),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => machine.end_all(),
+        };
+        match left {
+            Ok(Left::Nothing) => {}
+            Ok(Left::Programs) => eprintln!("AzCI: the programs of the step go on until the box ends"),
+            Err(why) => eprintln!("AzCI: the programs of the step go on until the box ends: {why}"),
+        }
+    }
+
+    /// Stops everything in the box. One that does not come to rest is ended: between two steps azci reads and writes files in the folders of the job, and a
+    /// program that still ran could put a link there between the look at a file and its opening.
+    fn rest(&self) -> Result<(), Lost> {
+        let rested = match self {
+            Stands::Box(raised) => raised.freeze(true),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => machine.rest(),
+        };
+        rested.inspect_err(|_| {
+            if gone(self.name()) == Left::Programs {
+                eprintln!("AzCI: the box {} does not end", self.name());
+            }
+        })
+    }
+
+    /// Lets it go on after a rest.
+    fn wake(&self) -> Result<(), Lost> {
+        match self {
+            Stands::Box(raised) => raised.freeze(false),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => machine.go(),
+        }
+    }
+
+    fn killed_for_memory(&self) -> Option<u64> {
+        match self {
+            Stands::Box(raised) => raised.killed_for_memory(),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => Some(machine.killed_for_memory()),
+        }
+    }
+
+    /// The folders where it writes, but for its mounts. The disk of a virtual machine has its size from the beginning.
+    fn writes(&self) -> Vec<PathBuf> {
+        match self {
+            Stands::Box(raised) => raised.writes(),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(_) => Vec::new(),
+        }
+    }
+
+    fn end(&mut self) -> Left {
+        match self {
+            Stands::Box(raised) => raised.end(),
+            #[cfg(target_os = "linux")]
+            Stands::Machine(machine) => machine.end(),
+        }
     }
 }
 
@@ -405,7 +538,7 @@ fn release_of(label: &str) -> &'static Release {
     RELEASES.iter().find(|release| release.codename == codename).unwrap_or(&RELEASES[0])
 }
 
-fn key(parts: &[&str]) -> String {
+pub(crate) fn key(parts: &[&str]) -> String {
     let bytes: Vec<&[u8]> = parts.iter().flat_map(|part| [part.as_bytes(), b"\0".as_slice()]).collect();
     let id = crate::cache::id_of(azul_crypto::hash::HashRole::Id, &bytes);
     id[id.len() - 16..].to_string()
@@ -452,7 +585,7 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
             let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
             let own = canonical(&own)?;
             let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
-            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
+            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string()))).map(Stands::Box).map_err(|why| why.to_string())?;
             let log = own.join("made.txt");
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
@@ -518,7 +651,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
 }
 
 /// The last lines that say something, for an error.
-fn last_lines(text: &str) -> String {
+pub(crate) fn last_lines(text: &str) -> String {
     let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).rev().take(3).collect();
     lines.reverse();
     if lines.is_empty() { "it ended without a word".to_string() } else { lines.join(" / ") }
@@ -578,7 +711,7 @@ fn is_gone(e: &std::io::Error) -> bool {
 
 /// Takes a box away with everything that runs in it, and says what is left of it. On a machine whose disk is busy the kernel can take a minute to
 /// end it.
-fn gone(name: &str) -> Left {
+pub(crate) fn gone(name: &str) -> Left {
     let scope = scope_of(name);
     let until = Instant::now() + Duration::from_secs(60);
     loop {
@@ -669,7 +802,15 @@ fn sweep(folder: &Path) {
         if free && crate::own_lane::remove_tree(&used.with_extension("")).is_ok() {
             // drop: a note without its layer names nothing, and the next sweep finds it again
             let _ = fs::remove_file(&used);
+            for image in ["erofs", "image-lock"] {
+                // drop: most layers have none, and an image without its layer is found by nobody
+                let _ = fs::remove_file(used.with_extension(image));
+            }
         }
+    }
+    #[cfg(target_os = "linux")]
+    if !stands {
+        vm_host::sweep(folder, LAYER_S);
     }
 }
 
@@ -717,7 +858,7 @@ fn copied(mut from: &fs::File, to: &Path) -> Result<(), String> {
 
 /// Puts this program, its libraries, the script that starts it (`rustc`: the wrapper of the compile cache), `sudo`, and in `rust` the programs
 /// of rustup into `folder`, which the box only reads. Each file is opened once, without following a link, and what was opened is what the box gets.
-fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
+pub(crate) fn own_programs(folder: &Path, rustup: Option<&fs::File>) -> Result<(), NoBox> {
     // a second name of the running program can be left there: a copy over it would empty the program itself
     crate::own_lane::remove_tree(folder)?;
     private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
@@ -757,6 +898,11 @@ impl Sealed {
     /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
     pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
+        // a job that has to have a machine of its own is refused before anything is made for it, and never runs without one
+        #[cfg(target_os = "linux")]
+        let machine = asked_machine(outside.store, outside.secure)?;
+        #[cfg(not(target_os = "linux"))]
+        asked_machine(outside.store, outside.secure)?;
         // what the job may not see is said before anything is made for it
         let guarded = Private::of(outside.store);
         guarded.store(outside.store)?;
@@ -779,7 +925,11 @@ impl Sealed {
         sweep(&folder);
         own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
         let name = name_of(outside.job);
-        let room = own_limits::room(&folder.join("room"), &name, outside.limits, outside.stop, say)?;
+        #[cfg(target_os = "linux")]
+        let taken = if machine.is_some() { Limits { memory: vm_host::takes(outside.limits.memory), ..outside.limits } } else { outside.limits };
+        #[cfg(not(target_os = "linux"))]
+        let taken = outside.limits;
+        let room = own_limits::room(&folder.join("room"), &name, taken, outside.stop, say)?;
         let began = Instant::now();
         let image = image_for(&folder, needs, say)?;
         // the packages of the job can have taken the room
@@ -890,13 +1040,26 @@ impl Sealed {
             let file = own.join(own_limits::WRITER);
             private::write(&file, writes.name()).map_err(|e| fsio::io_error(&file, &e))?;
         }
-        let raised = Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?;
+        #[cfg(target_os = "linux")]
+        let raised = match machine {
+            None => Stands::Box(Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?),
+            Some(files) => {
+                let mut mounts = mounts;
+                mounts.push(Mount::own(&own, "programs", PROGRAMS, How::Read)?);
+                let door = door.map(|door| (seen.join(SOCKET), door));
+                let first = first_words(limits, door.as_ref().map(|(_, door)| *door));
+                Stands::Machine(Machine::up(vm_host::Wanted { name: &name, own: &own, boxes: &folder, files: &files, layers: image, mounts, limits, first, door }, say)?)
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let raised = Stands::Box(Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?);
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
         let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), repositories, watch, _room: room };
         made.raised.rest().map_err(NoBox::Lost)?;
-        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
+        let where_to = made.raised.place();
+        say(&format!("the job runs in an empty Ubuntu {} of its own{where_to}, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
         let writes = own_limits::Writes { own, ..writes };
@@ -918,7 +1081,7 @@ impl Sealed {
     /// and after it; what earlier steps left running runs beside it. `started` gets a process group that ends the step when it is ended, and `cancelled` is
     /// asked while it runs.
     pub fn run(&self, step: Step, limit: Duration, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
-        if let Err(lost) = self.raised.freeze(false) {
+        if let Err(lost) = self.raised.wake() {
             return NotStarted::NoBox(NoBox::Lost(lost)).into();
         }
         let left = Duration::from_secs(self.limits.minutes * 60).saturating_sub(self.began.elapsed());
@@ -973,12 +1136,12 @@ impl Drop for Sealed {
     fn drop(&mut self) {
         // the folder of a box that stays is what tells the next job to take it away
         if self.raised.end() == Left::Nothing {
-            away(&self.raised.own);
+            away(self.raised.own());
             if let Some(job) = self.seen.parent() {
                 cleared(job);
             }
         } else {
-            eprintln!("AzCI: the box {} is still ending: the next job takes it away", self.raised.name);
+            eprintln!("AzCI: the box {} is still ending: the next job takes it away", self.raised.name());
         }
     }
 }
@@ -1029,7 +1192,7 @@ fn translated(variables: &[(String, String)], names: &[(String, String)], node: 
 }
 
 /// Starts the box and waits for the word of its first process.
-fn stand(mut command: Command) -> Result<Child, String> {
+pub(crate) fn stand(mut command: Command) -> Result<Child, String> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
     let out = child.stdout.take().ok_or("the output of the box is missing")?;
     let (tell, told) = std::sync::mpsc::channel();
@@ -1069,7 +1232,7 @@ fn bound(socket: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
 
 /// Outside: every connection to the socket goes to the door.
 #[cfg(unix)]
-fn pass_on(socket: &Path, door: &str) -> Result<(), String> {
+pub(crate) fn pass_on(socket: &Path, door: &str) -> Result<(), String> {
     let _ = fs::remove_file(socket);
     let listener = bound(socket).map_err(|e| fsio::io_error(socket, &e))?;
     let door = door.to_string();
@@ -1105,7 +1268,7 @@ fn pass_on(_socket: &Path, _door: &str) -> Result<(), String> {
 
 /// Copies `from` to `to` and `answer` to `back` until both have ended; each end is handed on.
 #[cfg(unix)]
-fn both<A: Read + Send + 'static, B: Write + Send + 'static, C: Read, D: Write>(mut from: A, mut to: B, mut answer: C, mut back: D, end_back: impl Fn(&D), end_to: impl Fn(&B) + Send + 'static) {
+pub(crate) fn both<A: Read + Send + 'static, B: Write + Send + 'static, C: Read, D: Write>(mut from: A, mut to: B, mut answer: C, mut back: D, end_back: impl Fn(&D), end_to: impl Fn(&B) + Send + 'static) {
     let there = std::thread::spawn(move || {
         let _ = std::io::copy(&mut from, &mut to);
         end_to(&to);

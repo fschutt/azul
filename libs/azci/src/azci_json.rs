@@ -18,7 +18,7 @@ use serde::{
 use azul_crypto::{hash::{HashAlg, Hasher}, vectors::encode_hex as hex};
 use serde_json::{Map, Value};
 
-use crate::{docker_image::{self, Row}, own_limits::Limits};
+use crate::{docker_image::{self, Row}, own_limits::Limits, vm::Secure};
 
 /// The name of the file, at the top of the repository.
 pub static NAME: &str = "azci.json";
@@ -94,18 +94,37 @@ impl How {
     }
 }
 
-/// The limits of a box as their own text, `cpus=6 memory=7168 ...`.
+/// The box of a native job: its size, and whether it stands in a virtual machine of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Native {
+    pub limits: Limits,
+    pub secure: Secure,
+}
+
+impl Native {
+    /// What of a line counts where `most` was approved: never a bigger box, and never one with less around it than either of them says.
+    fn within(self, most: Native) -> Native {
+        Native { limits: lower(most.limits, self.limits), secure: most.secure.or(self.secure) }
+    }
+}
+
+/// The box as its own text, `cpus=6 memory=7168 ... secure`.
 mod limits_text {
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
 
-    use super::Limits;
+    use super::{Limits, Native, Secure};
 
-    pub fn serialize<S: Serializer>(limits: &Limits, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&limits.text())
+    /// The last word of a box that stands in a virtual machine of its own.
+    const SECURE: &str = " secure";
+
+    pub fn serialize<S: Serializer>(native: &Native, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&(native.limits.text() + match native.secure { Secure::Off => "", Secure::On => SECURE }))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Limits, D::Error> {
-        Limits::small().with(&String::deserialize(from)?).map_err(D::Error::custom)
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Native, D::Error> {
+        let text = String::deserialize(from)?;
+        let (limits, secure) = text.strip_suffix(SECURE).map_or((text.as_str(), Secure::Off), |limits| (limits, Secure::On));
+        Ok(Native { limits: Limits::small().with(limits).map_err(D::Error::custom)?, secure })
     }
 }
 
@@ -126,7 +145,7 @@ pub enum Ask {
     Branch(String),
     /// The jobs may run on the machine itself (`own_lane.rs`), each in a box of this size.
     #[serde(with = "limits_text")]
-    Native(Limits),
+    Native(Native),
     /// The result of each run beside its commit, on the server of the repository.
     CommitStatus,
     /// A job passes although azci leaves this step of it out.
@@ -155,7 +174,13 @@ impl fmt::Display for Ask {
                 write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
             }
             Ask::Branch(name) => write!(f, "give the secrets to the commits of the branch {name} too"),
-            Ask::Native(limits) => write!(f, "run native jobs on the machine itself, with {} processors, {} MB of memory, {} MB of disk and {} minutes for each", limits.cpus, limits.memory, limits.disk, limits.minutes),
+            Ask::Native(Native { limits, secure }) => {
+                let own = match secure {
+                    Secure::Off => "",
+                    Secure::On => ", each in a virtual machine of its own",
+                };
+                write!(f, "run native jobs on the machine itself, with {} processors, {} MB of memory, {} MB of disk and {} minutes for each{own}", limits.cpus, limits.memory, limits.disk, limits.minutes)
+            }
             Ask::CommitStatus => write!(f, "write the result of each run beside its commit, on the server of the repository"),
             Ask::Without { step, job, file } => {
                 let job = job.as_ref().map_or_else(|| "of any job".to_string(), |job| format!("of the job {job}"));
@@ -201,7 +226,7 @@ impl Ask {
             (Ask::Allow { host, classical }, Ask::Allow { host: to, classical: old }) => (*classical || !*old) && covers_host(host, to),
             (Ask::MayGo { secret, host }, Ask::MayGo { secret: of, host: to }) => secret == of && covers_host(host, to),
             (Ask::Branch(name), Ask::Branch(of)) => name == of || is_branch(name, of),
-            (Ask::Native(most), Ask::Native(limits)) => lower(*most, *limits) == *limits,
+            (Ask::Native(most), Ask::Native(asked)) => asked.within(*most) == *asked,
             (Ask::Deploy(to), Ask::Deploy(of)) => to == of || (to.how == How::Live && *to == Deploy { how: How::Live, ..of.clone() }),
             (Ask::Without { step, job, file }, Ask::Without { step: of, job: in_job, file: in_file }) => step == of && any(job, in_job) && any(file, in_file),
             (one, other) => one == other,
@@ -245,7 +270,7 @@ pub fn meet(approved: &BTreeSet<Ask>, asked: &BTreeSet<Ask>) -> Met {
     for wider in &waiting {
         for line in approved {
             match (line, wider) {
-                (Ask::Native(most), Ask::Native(limits)) => drop(old.insert(Ask::Native(lower(*most, *limits)))),
+                (Ask::Native(most), Ask::Native(asked)) => drop(old.insert(Ask::Native(asked.within(*most)))),
                 (line, wider) if wider.covers(line) || is_same_question(line, wider) => drop(old.insert(line.clone())),
                 _ => {}
             }
@@ -645,9 +670,14 @@ pub fn read(text_of_file: &str) -> Result<File, String> {
     read_value(&value).map_err(|why| format!("{NAME}: {why}"))
 }
 
-/// `"native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240}`: the memory and the disk in GB. The number of processes and files grows with them.
-fn native(value: &Value) -> Result<Limits, String> {
-    let map = object(value, "native", &["cpus", "memory", "disk", "minutes"])?;
+/// `"native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240, "secure": true}`: the memory and the disk in GB. The number of processes and files
+/// grows with them.
+fn native(value: &Value) -> Result<Native, String> {
+    let map = object(value, "native", &["cpus", "memory", "disk", "minutes", "secure"])?;
+    let secure = match map.get("secure").map(|value| value.as_bool().ok_or("native.secure is true or false")).transpose()? {
+        None | Some(false) => Secure::Off,
+        Some(true) => Secure::On,
+    };
     let small = Limits::small();
     let number = |name: &str, small: u64, most: u64| match map.get(name) {
         None => Ok(small),
@@ -656,7 +686,8 @@ fn native(value: &Value) -> Result<Limits, String> {
     let (cpus, minutes) = (number("cpus", small.cpus, 1024)?, number("minutes", small.minutes, 24 * 60)?);
     let (memory, disk) = (number("memory", small.memory / 1024, 4096)? * 1024, number("disk", small.disk / 1024, 65_536)? * 1024);
     let times = |own: u64, little: u64| own.div_ceil(little).max(1);
-    Ok(Limits { cpus, minutes, memory, disk, processes: small.processes * times(cpus, small.cpus), files: small.files * times(disk, small.disk), log: small.log * times(minutes, small.minutes), open: if cpus > small.cpus { 65_536 } else { small.open } })
+    let limits = Limits { cpus, minutes, memory, disk, processes: small.processes * times(cpus, small.cpus), files: small.files * times(disk, small.disk), log: small.log * times(minutes, small.minutes), open: if cpus > small.cpus { 65_536 } else { small.open } };
+    Ok(Native { limits, secure })
 }
 
 /// `"pass_without": [{"file": "release.yml", "job": "publish", "step": "Publish"}]`
@@ -814,9 +845,9 @@ impl Rules {
         self.asks.iter().filter_map(|ask| if let Ask::Branch(name) = ask { Some(name.clone()) } else { None }).collect()
     }
 
-    /// What a native job may take, when the owner agreed to more than the little that every one gets.
-    pub fn limits(&self) -> Option<Limits> {
-        self.asks.iter().find_map(|ask| if let Ask::Native(limits) = ask { Some(*limits) } else { None })
+    /// The box of a native job, when the owner agreed to one. Of two lines that count the closed one holds.
+    pub fn native(&self) -> Option<Native> {
+        self.asks.iter().filter_map(|ask| if let Ask::Native(native) = ask { Some(*native) } else { None }).reduce(|one, other| other.within(one))
     }
 
     /// Whether a job that holds no secret reaches this host.

@@ -16,7 +16,7 @@ use std::{
 };
 
 /// Whether a job was asked to have a machine of its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Secure {
     #[default]
     Off,
@@ -32,6 +32,10 @@ impl Secure {
         }
     }
 }
+
+/// The switch on the command line, and what is said to who gives it without the one that it belongs to.
+pub const FLAG: &str = "--secure";
+pub const ALONE: &str = "--secure gives a native job a virtual machine of its own: it goes with --native";
 
 /// Whether this installation may use machines of their own. The one place that is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +117,18 @@ pub fn ready(store: &Path) -> Result<Files, Lack> {
     asked(Path::new("/dev/kvm"))?;
     let folder = std::env::var_os(FOLDER_VARIABLE).filter(|name| !name.is_empty()).map_or_else(|| store.join(FOLDER), PathBuf::from);
     files_in(&folder)
+}
+
+/// The same for a job that has to have a machine of its own: without the files it does not start.
+pub fn demanded(store: &Path) -> Result<Files, Lack> {
+    match may_use() {
+        May::Yes => ready(store),
+    }
+}
+
+/// What is said to a job that has to have one and cannot.
+pub fn refusal(lack: &Lack) -> String {
+    format!("the job asks for a virtual machine of its own (--secure, or native.secure in azci.json) and does not start: {lack}")
 }
 
 /// The locks that a job can have here. One function for the scheduler, the check of the machine and the pages.

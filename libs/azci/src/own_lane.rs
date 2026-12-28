@@ -29,7 +29,7 @@ use std::{
 use crate::{
     approval::Shut,
     azci_approve::{native_lane, recorded, Find, NotNative},
-    azci_json::Rules,
+    azci_json::{Native, Rules},
     ci_run::Fate,
     dircache::Listing,
     end::{Cause, Full},
@@ -43,6 +43,7 @@ use crate::{
     own_limits, private, runner, system,
     tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
+    vm::Secure,
     workflow::{self, Workflow},
 };
 
@@ -54,6 +55,8 @@ static DEFAULT_PLACE: &str = "build";
 pub const PLACES: &str = "places";
 /// The file in the folder of a job that makes it a command of this lane: the folder that the command runs in.
 const FOLDER_FILE: &str = "own-folder";
+/// The file beside it when the command has to have a virtual machine of its own.
+const SECURE_FILE: &str = "own-secure";
 /// The file in the folder of a job that marks a workflow job of this lane.
 const PLACE_FILE: &str = "own-place";
 /// The file in the folder of a job with the number of the process group that runs for it now.
@@ -1333,8 +1336,8 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_b
 
 /// The size of the box, out of the rules of a run: the line `native` as far as it is approved, as the main branch still has it, and as the commit of the run
 /// has it. Without one the lane is shut for this commit, whatever was approved before.
-pub fn in_its_box(repo: &str, rules: &Rules) -> Result<own_limits::Limits, Refused> {
-    rules.limits().ok_or_else(|| Refused::NotApproved { repo: repo.to_string(), why: NotNative::Gone })
+pub fn in_its_box(repo: &str, rules: &Rules) -> Result<Native, Refused> {
+    rules.native().ok_or_else(|| Refused::NotApproved { repo: repo.to_string(), why: NotNative::Gone })
 }
 
 /// The branch that origin names as its own, else master or main, whichever is there.
@@ -1349,9 +1352,10 @@ fn of_the_default(clone: &Path, sha: &str) -> bool {
 }
 
 impl Own {
-    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run.
+    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box. `rules`: those of the run. `secure`: what its command line
+    /// says of a virtual machine; azci.json can ask for one too.
     #[allow(clippy::too_many_arguments)]
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules) -> Result<Own, String> {
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>, rules: &Rules, secure: Secure) -> Result<Own, String> {
         let let_in = admitted(&store.root, checkout)?;
         let Admitted { repo, top: checkout, .. } = &let_in;
         let line = in_its_box(repo, rules)?;
@@ -1367,8 +1371,8 @@ impl Own {
             if let Some(branch) = branch {
                 place.on_branch(branch, sha)?;
             }
-            let limits = own_limits::Limits::here(line)?;
-            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+            let limits = own_limits::Limits::here(line.limits)?;
+            let outside = own_box::Outside { store: &store.root, limits, secure: secure.or(line.secure), stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
             let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
@@ -1413,7 +1417,11 @@ impl Own {
 // one command in this lane: `azci run --native -- 'COMMAND'`
 
 /// Makes the job a command of this lane that runs in `folder`. Only the command line of this machine calls it.
-pub fn note_command(job: &Job, folder: &Path) -> Result<(), String> {
+pub fn note_command(job: &Job, folder: &Path, secure: Secure) -> Result<(), String> {
+    match secure {
+        Secure::Off => {}
+        Secure::On => crate::fsio::write_whole(&job.dir.join(SECURE_FILE), b"")?,
+    }
     crate::fsio::write_whole(&job.dir.join(FOLDER_FILE), folder.as_os_str().as_encoded_bytes())
 }
 
@@ -1441,8 +1449,10 @@ fn supervise_by(store: &Store, job: &Job, find: Find) -> native_linux::Done {
         let temporary = job.dir.join("tmp");
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
         let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs(), find)?;
-        let limits = own_limits::Limits::here(in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?)?;
-        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let line = in_its_box(repo, &crate::azci_approve::load_of(&store.root, top, common, None, find)?.rules)?;
+        let limits = own_limits::Limits::here(line.limits)?;
+        let asked = if job.dir.join(SECURE_FILE).exists() { Secure::On } else { Secure::Off };
+        let outside = own_box::Outside { store: &store.root, limits, secure: asked.or(line.secure), stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;

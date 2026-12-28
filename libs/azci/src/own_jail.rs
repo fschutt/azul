@@ -55,6 +55,19 @@ pub struct Plan {
     pub socket: PathBuf,
     /// The first program inside with its words.
     pub first: Vec<String>,
+    #[serde(default)]
+    pub what: What,
+}
+
+/// What stands in the box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum What {
+    /// The programs of a job. The first one takes steps from a socket.
+    #[default]
+    Job,
+    /// The program that makes a virtual machine (`vm_host.rs`). It gets `/dev/kvm` and no socket, and it is ended from outside, after this time or when
+    /// azci is gone.
+    Machine { minutes: u64 },
 }
 
 /// What the first process of a box is asked.

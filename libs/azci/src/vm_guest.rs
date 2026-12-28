@@ -210,6 +210,10 @@ impl Machine {
                 said("the answer", vm_wire::put_part(&mut stream, &Part::End(end)))
             }
             Ask::EndAll => {
+                // one that rests does not hear it. Where it is gone nothing is left to be ended, and the next line says so
+                if let Err(why) = self.freeze(false) {
+                    eprintln!("AzCI in the machine: {why}");
+                }
                 let left = match own_jail::end_all(&self.begin.plan_socket()) {
                     Ok(Left::Nothing) => Emptied::Nothing,
                     Ok(Left::Programs) => Emptied::Programs,

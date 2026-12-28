@@ -2738,6 +2738,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut native, mut as_json, mut unknown) = (false, false, Unknown::Block);
     // `--at SHA`, of `azci run --native`: the commit that the own lane puts into the place of the job
     let mut own_at: Option<String> = None;
+    let mut secure = crate::vm::Secure::Off;
     let mut json_to: Option<PathBuf> = None;
     let mut metrics_to: Option<String> = None;
     // `--forge NODE`: the job runs on the runner of a forge, with the options of this list
@@ -2773,6 +2774,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 options.collect = Some(PathBuf::from(dir));
             }
             "--native" => native = true,
+            crate::vm::FLAG => secure = crate::vm::Secure::On,
             "--at" => own_at = Some(it.next().ok_or(USAGE)?.clone()),
             "--no-cache" => {
                 options.no_cache = true;
@@ -2835,6 +2837,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (Some(file), Some(job_name)) = (file, job_name) else { return Err(USAGE.to_string()) };
     if own_at.is_some() && !native {
         return Err("--at goes with --native".to_string());
+    }
+    // the runner of a CI service is a machine of its own already
+    if secure == crate::vm::Secure::On && own_at.is_none() {
+        return Err(crate::vm::ALONE.to_string());
     }
     if native && own_at.is_none() {
         native_gate(&|name| std::env::var(name).ok())?;
@@ -2949,7 +2955,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules)?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules, secure)?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());

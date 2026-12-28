@@ -212,19 +212,37 @@ fn the_machine_itself_is_a_line_that_waits_for_a_yes() {
     let file = read(r#"{"version": 1, "native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240}}"#).unwrap();
     let line = file.asks.iter().next().unwrap().to_string();
     assert_eq!(line, "run native jobs on the machine itself, with 6 processors, 7168 MB of memory, 25600 MB of disk and 240 minutes for each");
-    assert_eq!(unapproved(Some(&file)).limits(), None);
-    let got = rules(&file, Some(&file)).limits().unwrap();
+    assert_eq!(unapproved(Some(&file)).native(), None);
+    let got = rules(&file, Some(&file)).native().unwrap().limits;
     assert_eq!((got.cpus, got.memory, got.disk, got.minutes, got.processes), (6, 7168, 25_600, 240, 1536));
     // a smaller box is asked nobody, and of a bigger one that part counts that was approved
     let small = read(r#"{"version": 1, "native": {"cpus": 4, "memory": 4, "disk": 25, "minutes": 60}}"#).unwrap();
     let less = rules(&file, Some(&small));
-    assert!(less.waiting.is_empty() && less.limits().unwrap().cpus == 4);
+    assert!(less.waiting.is_empty() && less.native().unwrap().limits.cpus == 4);
     let more = rules(&small, Some(&file));
-    let got = more.limits().unwrap();
+    let got = more.native().unwrap().limits;
     assert_eq!((more.waiting.len(), got.cpus, got.memory, got.minutes), (1, 4, 4096, 60));
     for wrong in [r#"{"cpus": 0}"#, r#"{"memory": "7 GB"}"#, r#"{"ram": 7}"#, r#"{"minutes": 5000}"#] {
         assert!(read(&format!(r#"{{"version": 1, "native": {wrong}}}"#)).is_err(), "{wrong}");
     }
+}
+
+/// A file can ask for the machine of its own without a new yes. To go without one again is asked.
+#[test]
+fn a_machine_of_its_own_is_never_lost_on_the_way() {
+    let with = |native: &str| read(&format!(r#"{{"version": 1, "native": {native}}}"#)).unwrap();
+    let (off, on, bigger) = (with("{}"), with(r#"{"secure": true}"#), with(r#"{"secure": true, "cpus": 8}"#));
+    assert_eq!(with(r#"{"secure": false}"#).asks, off.asks);
+    assert!(on.asks.iter().next().unwrap().to_string().ends_with("each in a virtual machine of its own"));
+    let of = |approved: &File, asked: &File| rules(approved, Some(asked));
+    assert_eq!((of(&off, &on).native().unwrap().secure, of(&off, &on).waiting.len()), (Secure::On, 0));
+    assert_eq!((of(&on, &off).native().unwrap().secure, of(&on, &off).waiting.len()), (Secure::On, 1));
+    let more = of(&off, &bigger);
+    assert_eq!((more.native().unwrap().secure, more.native().unwrap().limits.cpus, more.waiting.len()), (Secure::On, 2, 1));
+    assert!(read(r#"{"version": 1, "native": {"secure": "yes"}}"#).is_err());
+    // it was asked for once: the approval of the time before does not open the way back
+    let left = after_change(off.asks.clone(), Some(&off), Some(&on));
+    assert_eq!(left, on.asks);
 }
 
 #[test]
@@ -381,9 +399,12 @@ fn the_digest_is_that_of_the_bytes_of_the_file() {
 #[test]
 fn the_limits_of_a_native_job_come_back_from_the_record_as_they_were() {
     let limits = crate::own_limits::Limits::small().with("cpus=6 memory=7168 disk=14336 minutes=240").unwrap();
-    let written = serde_json::to_string(&Ask::Native(limits)).unwrap();
-    assert!(written.contains("cpus=6 memory=7168 disk=14336"), "{written}");
-    assert_eq!(serde_json::from_str::<Ask>(&written).unwrap(), Ask::Native(limits));
+    for secure in [Secure::Off, Secure::On] {
+        let line = Ask::Native(Native { limits, secure });
+        let written = serde_json::to_string(&line).unwrap();
+        assert!(written.contains("cpus=6 memory=7168 disk=14336") && written.contains("secure") == (secure == Secure::On), "{written}");
+        assert_eq!(serde_json::from_str::<Ask>(&written).unwrap(), line);
+    }
     // a record without its limits is no record
     assert!(serde_json::from_str::<Ask>(r#"{"ask":"native"}"#).is_err());
 }

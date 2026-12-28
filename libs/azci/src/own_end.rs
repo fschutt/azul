@@ -101,6 +101,11 @@ pub enum NoBox {
     StoreInCheckout { store: PathBuf, top: PathBuf },
     /// The job would see something that no job sees.
     NotShown { path: PathBuf, why: Hidden },
+    /// It was asked to stand in a machine of its own, and this one cannot make that.
+    NoMachine(crate::vm::Lack),
+    /// The machine of its own did not start.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Machine(String),
     /// Something went wrong while it was made.
     Made(String),
 }
@@ -352,6 +357,8 @@ impl fmt::Display for NoBox {
                 write!(f, "the job gets no box, because the folder of azci, {}, lies in the checkout {}, and an earlier job can have written there. Give AZCI_HOME another folder", store.display(), top.display())
             }
             NoBox::NotShown { path, why } => write!(f, "the job gets no box, because it would see {}: {why}", path.display()),
+            NoBox::NoMachine(lack) => write!(f, "{}", crate::vm::refusal(lack)),
+            NoBox::Machine(why) => write!(f, "the job gets no virtual machine: {why}"),
             NoBox::Made(why) => f.write_str(why),
         }
     }

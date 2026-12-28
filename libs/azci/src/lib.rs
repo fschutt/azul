@@ -186,6 +186,21 @@ mod own_jail;
 mod own_lane;
 mod own_limits;
 mod own_sources;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod vm;
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod vm_files;
+#[cfg(target_os = "linux")]
+mod vm_guest;
+#[cfg(target_os = "linux")]
+mod vm_host;
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod vm_image;
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod vm_wire;
 mod pack;
 mod landlock;
 pub mod private;
@@ -389,6 +404,11 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
+        // the first program in the virtual machine of a job, and the one that asks it for a step
+        #[cfg(target_os = "linux")]
+        Some(vm_guest::WORD) => return vm_guest::first(),
+        #[cfg(target_os = "linux")]
+        Some(vm_host::STEP) => return vm_host::step(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -649,11 +669,13 @@ struct Run {
     resume_run: Option<String>,
     /// `--native`: bash of this machine runs the command in this folder (`own_lane.rs`).
     native: bool,
+    /// `--secure`: it does so in a virtual machine of its own (`vm.rs`).
+    secure: vm::Secure,
 }
 
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
-    const USAGE: &str = "usage: azci run [--native] [--arch x64|arm64] [--use PKG] [--tool NAME] [--engine E] \
+    const USAGE: &str = "usage: azci run [--native [--secure]] [--arch x64|arm64] [--use PKG] [--tool NAME] [--engine E] \
                          [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T] | --attach] [--out DIR] \
                          [--on-finish A] [--on-fail A] [--on-any A] [--on-check A] [--then-resume] [--job-timeout T] \
                          [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] [--resume-run NAME] -- '<command>'";
@@ -664,7 +686,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut var_bytes = 0;
     let mut base = BaseFrom::Sender;
     let (mut json, mut and_wait, mut attach, mut timeout, mut out) = (false, false, false, None, None);
-    let (mut native, mut arch) = (false, None);
+    let (mut native, mut secure, mut arch) = (false, vm::Secure::Off, None);
     let mut flags = jobhook::Flags::default();
     let mut args = args.iter();
     loop {
@@ -685,6 +707,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             Some("--json") => json = true,
             Some("--and-wait") => and_wait = true,
             Some("--native") => native = true,
+            Some(vm::FLAG) => secure = vm::Secure::On,
             Some("--arch") => {
                 let word = args.next().ok_or(USAGE)?;
                 arch = Some(plan::arch_of(word).ok_or_else(|| format!("--arch takes x64 or arm64, not {word:?}"))?);
@@ -726,10 +749,13 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if arch.is_some() && !native && !native_linux::is_step(&spec.command) {
         return Err("--arch names the processor of a command that runs natively (--native, @linux): a job in WASM is the same on every processor".to_string());
     }
+    if secure == vm::Secure::On && !native {
+        return Err(vm::ALONE.to_string());
+    }
     if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
         return Err(sentence);
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, base, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native, arch: arch.unwrap_or_else(plan::this_arch) })
+    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, base, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native, secure, arch: arch.unwrap_or_else(plan::this_arch) })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -804,6 +830,9 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
             return Err("--native runs the command with the programs of this machine and without secrets: --secret, --tool, --use and @linux are not for it".to_string());
         }
         own_lane::admitted(&store.root, &here)?;
+        if run.secure == vm::Secure::On {
+            vm::demanded(&store.root).map_err(|lack| vm::refusal(&lack))?;
+        }
     }
     let (config, config_notes) = agentcfg::Config::load(&store.root);
     for note in &config_notes {
@@ -829,7 +858,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
     let job = match node {
         None if run.native => {
             let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), |_| Ok(()))?;
-            own_lane::note_command(&job, &here)?;
+            own_lane::note_command(&job, &here, run.secure)?;
             runner::note_origin(&job, "local")?;
             runner::note_repo(&job, &here)?;
             job

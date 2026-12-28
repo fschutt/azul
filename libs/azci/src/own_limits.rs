@@ -15,7 +15,7 @@ use std::{
 use crate::own_end::{Limit, NoBox};
 
 /// What a box may take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub cpus: u64,
     /// In MB. There is no swap.
