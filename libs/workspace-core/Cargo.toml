@@ -39,6 +39,8 @@ microdns = "0.2.1"
 azlin-crypto = { path = "../crypto", features = ["serde"] }
 # Finds private keys in bytes without keeping them: the audit of ~/.ssh (`ssh_audit`); azproxy package shares it.
 azlin-keyfind = { path = "../keyfind" }
+# An answer that can say "not known", and the questions of a script with value and exit code.
+azlin-known = { path = "../known" }
 # A secret (a pasted key, a password) is zeroed when it is dropped.
 zeroize = "1"
 

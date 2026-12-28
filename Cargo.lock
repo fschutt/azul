@@ -1845,6 +1845,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-known"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-lan"
 version = "0.1.0"
 
@@ -2867,6 +2871,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-directory",
  "azlin-keyfind",
+ "azlin-known",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-secrets",

@@ -101,6 +101,9 @@
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 
+/// What was read, with "not known" as an answer of its own.
+pub use azlin_known as known;
+
 pub mod access;
 pub mod account;
 /// What an account leaves on this computer when it is removed.
