@@ -120,7 +120,7 @@ fn a_look_asks_for_a_job_and_remembers_when_it_was_asked() {
     let answer = run(job);
     assert_eq!(answer.what, What::Look);
     assert!(answer.result.is_ok());
-    assert_eq!(answer.machines.as_ref().map(|found| found.list.len()).ok(), Some(3));
+    assert_eq!(answer.machines.as_ref().map(|found| found.list.len()).ok(), Some(5));
 }
 
 #[test]

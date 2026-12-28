@@ -8,8 +8,10 @@ use crate::{
     ws_nav::Section,
 };
 
+/// A build that can fetch apps.
 fn manager() -> Manager {
-    Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
+    let updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;
+    Manager::for_test(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), updates)
 }
 
 /// The case of a start: what is installed, whether an app asked for its update, whether the window is a phone's.
@@ -36,6 +38,7 @@ fn every_start_opens_the_frame_and_never_the_install_by_itself() {
     let app = RefAny::new(0u8);
     for case in &CASES {
         let mut m = manager();
+        m.ws.workspace.wants = azworkspace_core::wants::Wants::of(&[azworkspace_core::wants::Want::Everything]);
         if case.apps {
             m.apps = model::sample_installed(1_800_000_000);
         }

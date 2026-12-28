@@ -193,6 +193,7 @@ fn a_save_puts_the_domain_and_the_server_together() {
 /// Every kind of need and of press has words.
 #[test]
 fn every_need_and_press_has_its_words() {
+    let _words = crate::l10n::in_english();
     let id = || "x".to_string();
     let presses = [
         Press::GiveKey(id()),
