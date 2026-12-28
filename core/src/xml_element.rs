@@ -345,13 +345,13 @@ fn render_svg(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
 /// Renders an SVG shape (`path`, `circle`, `rect`, `ellipse`, `line`, `polygon`, `polyline`)
 /// as a viewport-sized clip-masked box (`SvgNodeData::Path`) with intrinsic `fill` / `stroke`.
 ///
-/// `fill="none"` is omitted rather than emitting transparent background so stylesheet rules
-/// can still apply a fill.
+/// The attributes `fill`, `stroke` and `stroke-width` have a lower priority than CSS: with
+/// `<rect fill="red" style="fill: blue"/>`, the shape is blue.
 fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
     let mut node = NodeData::create_node(super::tag_to_node_type(element.tag));
     let mut intrinsic = viewport_box();
-    // A presentation attribute is a CSS declaration of the same name: one parser for both, so
-    // every value a stylesheet takes (`currentColor`, `system:accent`, ...) works here as well.
+    // `fill="red"` is parsed as the CSS declaration `fill: red`. The attributes therefore support
+    // the same values as a stylesheet, for example `currentColor` and `system:accent`.
     for name in ["fill", "stroke", "stroke-width"] {
         if let Some(value) = element.attribute(name) {
             intrinsic.extend(presentation_attribute(name, value, landing));
@@ -579,7 +579,8 @@ fn svg_text_hints(element: &Element<'_>, with_family: bool) -> String {
     css
 }
 
-/// The declaration that an SVG presentation attribute stands for, with the builder's key map.
+/// Parses an SVG presentation attribute as a CSS declaration, for example `fill="red"` as
+/// `fill: red`. Uses the CSS key map of the builder if it has one, otherwise the default map.
 fn presentation_attribute(name: &str, value: &str, landing: &Landing<'_>) -> Vec<CssPropertyWithConditions> {
     let map = landing.css_key_map.unwrap_or_else(|| azul_css::props::property::css_key_map());
     super::attributes::declaration(name, value, map)

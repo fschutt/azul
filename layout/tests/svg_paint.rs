@@ -320,9 +320,9 @@ fn stroke_comes_through_css_as_well_as_the_attribute() {
     assert!(red > 32, "a stylesheet stroke must paint, got {red}");
 }
 
-/// `fill="currentColor"` is the text colour of the shape: the one it inherits, or its own. The
-/// attribute was read as a colour it cannot name, so the shape had no fill and painted nothing
-/// (issue #485), while `style="fill: currentColor"` did.
+/// `fill="currentColor"` fills the shape with its text colour, which is either inherited (here: red
+/// from `<body>`) or set on the shape itself (here: green). Regression test for issue #485, where
+/// such a shape was invisible, although `style="fill: currentColor"` worked.
 #[test]
 fn fill_current_color_paints_in_the_text_colour() {
     const RED: [u8; 4] = [176, 0, 0, 255];
@@ -355,8 +355,9 @@ fn fill_current_color_paints_in_the_text_colour() {
     assert_eq!(count_of(&ruled, GREEN), 64, "a declared `fill` beats the attribute");
 }
 
-/// `fill`, `stroke` and `stroke-width` as attributes are read by the CSS parser: each value paints
-/// as it does in `style`, and one that is not valid sets nothing, also not what follows a `;`.
+/// The attributes `fill`, `stroke` and `stroke-width` are parsed by the CSS parser, so
+/// `fill="#00ff00"` draws the same image as `style="fill: #00ff00"`. A shape with an invalid value,
+/// such as `fill="nocolour"`, looks like a shape without the attribute.
 #[test]
 fn a_presentation_attribute_paints_like_the_same_declaration() {
     let picture = |attributes: &str| {
@@ -371,7 +372,7 @@ fn a_presentation_attribute_paints_like_the_same_declaration() {
         );
         [[176, 0, 0, 255], [0, 255, 0, 255]].map(|colour| count_of(&drawn, colour))
     };
-    let nothing = picture("");
+    let without_attributes = picture("");
     for (name, value) in [
         ("fill", "currentColor"),
         ("fill", "#00ff00"),
@@ -381,7 +382,7 @@ fn a_presentation_attribute_paints_like_the_same_declaration() {
     ] {
         let width = if name == "stroke" { r#"stroke-width="2""# } else { "" };
         let attribute = picture(&format!(r#"{name}="{value}" {width}"#));
-        assert_ne!(attribute, nothing, "{name}={value} paints");
+        assert_ne!(attribute, without_attributes, "{name}={value} paints");
         assert_eq!(attribute, picture(&format!(r#"style="{name}: {value}" {width}"#)), "{name}={value}");
     }
     for width in ["2", "2px", " 2 "] {
@@ -391,13 +392,14 @@ fn a_presentation_attribute_paints_like_the_same_declaration() {
             "stroke-width={width}"
         );
     }
+    // The last value is a whole CSS block: the attribute only accepts a single value.
     for wrong in ["none", "", "nocolour", "#00ff00; stroke: #00ff00; stroke-width: 2px"] {
-        assert_eq!(picture(&format!(r#"fill="{wrong}""#)), nothing, "fill={wrong}");
+        assert_eq!(picture(&format!(r#"fill="{wrong}""#)), without_attributes, "fill={wrong}");
     }
 }
 
-/// A shape with no fill paints NOTHING - `fill="none"` is a real value, and
-/// defaulting it to black would put a black box behind every stroked outline.
+/// A shape with `fill="none"` is transparent. If it were black, the default fill in SVG, every
+/// outline icon would get a black background.
 #[test]
 fn fill_none_paints_nothing() {
     let r = render(
