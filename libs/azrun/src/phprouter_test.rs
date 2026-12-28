@@ -353,6 +353,10 @@ fn the_php_template_never_sends_a_source_file_as_text() {
         if template == "php" {
             secret.extend([".env", ".env.production", ".git/config", ".htpasswd", "php.ini", "dump.sql", "page.php_old"]);
         }
+        if template == "wordpress" {
+            // What a visitor put into the uploads does not run.
+            secret.push("wp-content/uploads/run.php");
+        }
         for name in &secret {
             put(name, "planted");
         }
