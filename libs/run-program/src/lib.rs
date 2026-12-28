@@ -377,7 +377,8 @@ impl Run {
     }
 
     fn not_on_the_window_thread(&self) -> Result<(), NotStarted> {
-        if window_thread::is_here() { Err(NotStarted { program: self.program.name(), why: Why::OnTheWindowThread }) } else { Ok(()) }
+        let is_short = matches!(self.limits.time, Time::AtMost(limit) if limit <= window_thread::MOST);
+        if window_thread::is_here() && !is_short { Err(NotStarted { program: self.program.name(), why: Why::OnTheWindowThread }) } else { Ok(()) }
     }
 
     /// Runs it, and `read` gets its standard output while it is printed. For a long list: it takes little memory, and the program waits while `read` works.
@@ -595,7 +596,8 @@ pub enum Why {
     Busy,
     /// [`Program::File`] with a path that is not absolute.
     NotAbsolute,
-    /// This thread draws the window, which would stand still until the program ends.
+    /// This thread draws the window, which would stand still until the program ends. Only a run of at most half a second is allowed there
+    /// ([`window_thread::MOST`]).
     OnTheWindowThread,
     /// The system could not put it into a group or job of its own, so its children could not be ended.
     NoGroup(io::ErrorKind),

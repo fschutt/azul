@@ -224,10 +224,10 @@ fn the_thread_of_the_window_does_not_wait() {
     let on_the_window = std::thread::spawn(|| {
         window_thread::mark();
         let refused = child(&["code", "0"], LONG).run().unwrap_err().why;
-        // one that runs beside is allowed
-        (refused, child(&["code", "0"], LONG).start().is_ok())
+        // one that runs beside is allowed, and one that is short
+        (refused, child(&["code", "0"], LONG).start().is_ok(), child(&["wait"], SHORT).run().is_ok())
     });
-    assert_eq!(on_the_window.join().unwrap(), (Why::OnTheWindowThread, true));
+    assert_eq!(on_the_window.join().unwrap(), (Why::OnTheWindowThread, true, true));
     assert_eq!(child(&["code", "0"], LONG).run().unwrap().end, End::Code(0));
 }
 
