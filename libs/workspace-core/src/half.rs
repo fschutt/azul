@@ -27,6 +27,7 @@ use crate::{
     dns_records::{self, State},
     installs::Program,
     limits::Limits,
+    mail_move::{MoveStand, Wait},
     pages::{Page, PageMode},
     words::{Outcome, Words},
 };
@@ -111,6 +112,8 @@ pub enum Press {
     PutProgram(Id, Program),
     /// Write the DNS records of the domain.
     AddRecords(String),
+    /// New mail of the domain comes here from now on.
+    MoveMail(String),
     /// Create the mailbox of the person.
     MakeMailbox(Id),
     /// Say which address visitors type.
@@ -179,7 +182,7 @@ impl Press {
     pub fn thing(&self) -> Thing {
         match self {
             Press::GiveKey(id) | Press::ConfirmServer(id) | Press::SetUpMail(id) | Press::PutProgram(id, _) => Thing::Server(id.clone()),
-            Press::AddRecords(name) => Thing::Domain(name.clone()),
+            Press::AddRecords(name) | Press::MoveMail(name) => Thing::Domain(name.clone()),
             Press::MakeMailbox(id) => Thing::Address(id.clone()),
             Press::SetAddress(id) | Press::PickServer(id) | Press::Publish(id) | Press::SetLink(id) => Thing::Website(id.clone()),
         }
@@ -193,10 +196,11 @@ impl Press {
             Press::PutProgram(..) => 8,
             Press::AddRecords(_) => 9,
             Press::MakeMailbox(_) => 10,
-            Press::SetAddress(_) => 11,
-            Press::PickServer(_) => 12,
-            Press::Publish(_) => 13,
-            Press::SetLink(_) => 14,
+            Press::MoveMail(_) => 11,
+            Press::SetAddress(_) => 12,
+            Press::PickServer(_) => 13,
+            Press::Publish(_) => 14,
+            Press::SetLink(_) => 15,
         }
     }
 }
@@ -373,7 +377,15 @@ impl Workspace {
             State::Waiting | State::CouldNotAsk => true,
             State::Found | State::Missing | State::Wrong(_) => false,
         });
-        if unread || domain.records.is_empty() { Stand::Settling } else { Stand::Ready }
+        if unread || domain.records.is_empty() {
+            return Stand::Settling;
+        }
+        match self.move_stands(&domain.name) {
+            MoveStand::Ready => Stand::Asks(Press::MoveMail(domain.name.clone())),
+            MoveStand::Waits(Wait::Look) => Stand::Settling,
+            // a mailbox is asked for by the person who gets it
+            MoveStand::NoServer | MoveStand::Waits(Wait::Server | Wait::Lines | Wait::Mailbox) | MoveStand::Moved => Stand::Ready,
+        }
     }
 
     fn server_stands(&self, server: &Server) -> Stand {
