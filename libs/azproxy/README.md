@@ -278,9 +278,10 @@ azproxy status --network main
   with `preview = "empty"` (a cache, backups) does not count, and neither does the folder of the database file when the site has its database
   on another machine (`azproxy relay bind`). `azproxy status --network NAME` says where each app runs and what a person has to decide.
 * **The servers of a network trust each other with the visitors and the secrets of all apps.** They run the app requests of each other and
-  hand each other the secrets that azproxy made for an app (the key of its login cookies). Whoever takes over one server of the network can
-  use that on every other one. Not among it: the files an app keeps on another server, secrets that a person set, passwords of databases,
-  the keys of the certificates, and new versions, which only the publisher can sign. A server that has to be kept apart goes into another
+  hand each other the secrets that azproxy made for an app (the key of its login cookies) and the certificates of the sites of the network
+  with their keys, which each of these servers shows to visitors. Whoever takes over one server of the network can use that on every other
+  one. Not among it: the files an app keeps on another server, secrets that a person set, passwords of databases,
+  and new versions, which only the publisher can sign. A server that has to be kept apart goes into another
   network, or none. A server that is in two networks runs its apps by itself: it does not know which network a site belongs to.
 * `network remove` and `remove` sign a new list, and the others refuse the server that is out from the moment they have it. It still
   knows the secrets that the apps had; the command names them and how to set new ones.
@@ -337,8 +338,9 @@ so and the same command finishes it.
   signs a short text for each site: its host, the key that signs its versions, its mode, whether only some visitors see it, and the build
   that was approved. A server keeps the texts (`<state>/network-sites/NETWORK/HOST.txt`), makes each site it does not have and takes the highest
   version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
-  one server with `--proxy` stays there. The key of a certificate does not go from server to server: `azproxy cert HOST --network NAME`
-  gives it to all of them.
+  one server with `--proxy` stays there. The certificate comes from the others too (`certshare.rs`),
+  sealed to the key of the server that asks: for a server that has none, or whose own ends within 30 days. So a renewal on one server
+  is one on all, and one that was exchanged early stays exchanged.
 * `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
   records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token

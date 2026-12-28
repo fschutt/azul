@@ -1,6 +1,6 @@
 //! Which sites a network has: one small signed text for each. A server that joins the network, or was off when a site was put on the others,
 //! hears of the site from them ([`crate::catchup`]), makes it, and takes its version, so that nobody has to give it to that server
-//! again. The key of a certificate does not travel this way: the owner gives the new server its certificate (`azproxy cert`).
+//! again. Its certificate comes from them as well ([`crate::certshare`]).
 //!
 //! ```text
 //! azproxy-network-site 1
