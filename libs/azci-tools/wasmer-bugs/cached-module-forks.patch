@@ -3,7 +3,7 @@ fix(wasix, compiler): a cached module without the code for fork is compiled agai
 A module that another compiler had made was taken from the cache although it had no code
 for fork, and every fork of the program failed with ENOSYS.
 
-Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 0434739.
+Fork branch ci-wip/azci-engine-25 at 09723a514ca0, commits 0434739.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after exec-in-deleted-folder.patch.
 
 diff --git a/lib/compiler/src/engine/inner.rs b/lib/compiler/src/engine/inner.rs

@@ -4,7 +4,7 @@ After two async calls had taken turns on a thread, as with the fibers of a progr
 stack overflow ended the engine with all programs of the run instead of the one that
 caused it.
 
-Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 43c80bf, 0ae616c.
+Fork branch ci-wip/azci-engine-25 at 09723a514ca0, commits 43c80bf, 0ae616c.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after cached-module-forks.patch.
 
 diff --git a/lib/api/src/backend/sys/async_runtime.rs b/lib/api/src/backend/sys/async_runtime.rs

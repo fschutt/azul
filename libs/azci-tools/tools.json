@@ -720,55 +720,55 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/variables-are-bytes.patch",
-          "sha384": "40986d4d9c9cab65bba3a45e8913e87f78a48394892623ecc5a198e1af882aa6e1ef665e6538f1dcbc678870bcb4e58b",
+          "sha384": "569e9d50cfb8b86267d457e9bca78fc8d169f153557da595f57a9372333131c078b156dfa64c30b83facca1ce36f3d54",
           "upstream": null,
           "why": "A variable that is not UTF-8 ended the program that called execve, and after vfork its parent too, without a message. The list goes on as it is, and a list that cannot be read gives an error number."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/stdin-byte-by-byte.patch",
-          "sha384": "6b51ce6b593c3234f133d21a6c80aae5bf4f91927b74fee0812a3174320391f0156d444eed8183a93a9110c755e6155c",
+          "sha384": "f99503c6c19772ed593fabdac82b8ccc09c117b8ac7314255cdb5555bd25d07a17fda61138005f170d75aaf2498c0c09",
           "upstream": null,
           "why": "A program that reads its standard input without a buffer saw the end after the first byte when the input came from outside of the engine: openssl found no certificate in wasmer run openssl < file."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/empty-environment.patch",
-          "sha384": "0b495e4bef8308a3893796bedc57182de31e157974dd5e6c5625703b43381d247fa15f8ac4734f17242b5a99986aead4",
+          "sha384": "03d920a2cc32b17c994eb2239bda734f4a87c831a9f195795f5396da9f515190f2b825303b728858d17a5876d888ee73",
           "upstream": null,
           "why": "env -i PROGRAM and execve with an empty list handed on all variables of the caller, also the ones it wanted to keep back. Only the older calls of the engine, where the list cannot say so, still do."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/unreadable-folder.patch",
-          "sha384": "8c1ffbbd7a34833a035064e96e52a765b8f184f679400426a0452f605821f94147a2f54a4ed7875ff91fa20899e057a3",
+          "sha384": "f52d122aab99b7c5dced243129c38f110b7ffc26ece9c2bc78f015d432fd8def59bd961fe45cff608a846a17ba3827be",
           "upstream": null,
           "why": "Opening a folder without the permission to read it worked, and only reading it failed, with EPERM. It gives EACCES at once, as on Linux, also in a stack of file systems and in a part of one."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/exec-in-deleted-folder.patch",
-          "sha384": "ca5345e14bef47beb619f942dd32db0c3022a365f67b321ef1850efb850a8f55ce2d9f7809f4c09f412233c2beac151f",
+          "sha384": "63307c2a7a6bbee6e81172661b8404bd48e998b2f12bea3057aebd40b4bee1473026aa9de1d90c477a55af60e2516bf7",
           "upstream": null,
           "why": "execve ended the calling program with 44 and without a message when its working folder was gone, as in a script that removes the folder it stands in. The folder was asked for and not used."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/cached-module-forks.patch",
-          "sha384": "51afdfb9c3560624ea20f786b01214128e557c176085736d021591982406935fd4d6fe4e9ab79931113c64ca547e98f3",
+          "sha384": "81c53611882eff82359519b52d6b0f2a5501f3863f6ee2573505baee20d2ae8efae5dc93fdb03485371dc795a361c0c0",
           "upstream": null,
           "why": "A module that another compiler had made was taken from the cache although it had no code for fork, and every fork of the program failed with ENOSYS."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/async-call-traps.patch",
-          "sha384": "370b9b541d3bc5a6b4123487f8442c4d46ef7e4a1e947ea40341e8fff27014aa43a846c6fdcab8e930848947f5e827d3",
+          "sha384": "c0467da761bf867b01862945de5e09decb04c8c1c7b457c6687666f93e5d756d0ab24a7c277ddfd03f6d1260934d996b",
           "upstream": "https://github.com/wasmerio/wasmer/pull/7263",
           "why": "After two async calls had taken turns on a thread, as with the fibers of a program, a stack overflow ended the engine with all programs of the run instead of the one that caused it."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/bulk-length.patch",
-          "sha384": "9bef13deb44f060566e8ec1b123472850e91a4795c780438ef798af48fd2a3737e3f25b7307cb2369198a81589d6962d",
+          "sha384": "a7c06133e380d0c6e77bb86908881ccdc3a8df8a5482c34fe5e816c9b217b48a38947f4a7cc6c6eb8287c87c862c673f",
           "upstream": null,
-          "why": "memory.copy, memory.fill and memory.init checked their bounds with a branch only. A processor that guesses the branch wrong runs the copy for a moment beyond the memory of the program, and the program can measure what was read (Spectre v1, as RUSTSEC-2026-0639)."
+          "why": "memory.copy, memory.fill, memory.init and the same for tables checked their bounds with a branch only. A processor that guesses the branch wrong runs the copy for a moment beyond the memory of the program, and the program can measure what was read (Spectre v1, as RUSTSEC-2026-0639)."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/cranelift-advisories.patch",
-          "sha384": "aa6675d4502e5cb9c0c693b7a804ea67a3bf1d642376cbd3ec7e6709371a34e1d29e78f9bc42ba0d9e341020eb673384",
+          "sha384": "748e07122222335bbf661f690b2d4b184b2ba723aa3bfbd2b0557db5c1fbef0f1a3013f9550b28912994d3e638ecb898",
           "upstream": null,
           "why": "In a very large function two values could get the same place on the stack, and a jump at the end of its range could go elsewhere: a made-up program could leave its sandbox. The compiler is moved to the interface of this cranelift, serde_json 1.0.157 goes with it, and modules that the compiler of before wrote are compiled again."
         },
