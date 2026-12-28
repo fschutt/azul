@@ -463,7 +463,7 @@ pub async fn join_with(
                 ids.dedup();
                 if found.is_empty() {
                     failure = Some(if others.is_empty() {
-                        format!("no machine of {wanted} was found on the local network; name one with --at ID@IP:PORT or --ssh USER@HOST")
+                        format!("no machine of {wanted} was found on the local network; name one with --at IP or --ssh USER@HOST")
                     } else {
                         format!("no machine announces {wanted} on the local network; the local network announces: {}", networks_line(&others))
                     });

@@ -54,8 +54,10 @@ fn a_program_reaches_no_process_but_its_own() {
         assert_eq!(to("tgkill", 77), REFUSED);
         assert_eq!(to("tkill", i64::from(FIRST)), REFUSED);
         assert_eq!(to("pidfd_send_signal", 3), REFUSED);
-        assert_eq!(says(machine, false, "fcntl", [3, 8, 77, 0, 0, 0]), REFUSED);
-        assert_eq!(says(machine, false, "fcntl", [3, 1, 0, 0, 0, 0]), OPEN);
+        for signals in [false, true] {
+            assert_eq!(says(machine, signals, "fcntl", [3, 8, 77, 0, 0, 0]), REFUSED);
+            assert_eq!(says(machine, signals, "fcntl", [3, 1, 0, 0, 0, 0]), OPEN);
+        }
         // a kernel that keeps signals inside
         assert_eq!(says(machine, true, "kill", [77, 9, 0, 0, 0, 0]), OPEN);
         assert_eq!(says(machine, true, "prlimit64", [77, 0, 0, 0, 0, 0]), REFUSED);
