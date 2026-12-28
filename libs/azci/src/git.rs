@@ -13,6 +13,7 @@
 //! here say. The first two get [`NOT_IN_SUBMODULES`], a fetch gets [`FETCH`], and `git add` of a checkout is not used.
 
 use std::{
+    cell::OnceCell,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, Read, Write},
@@ -22,7 +23,10 @@ use std::{
     time::Duration,
 };
 
-use crate::git_config::{Fault, Settings};
+use crate::{
+    git_config::{Fault, Settings},
+    git_read::{NotRead, Reader},
+};
 
 /// For `git status` and `git diff`: a submodule is judged by the commit it is at, and no git looks into its files.
 pub static NOT_IN_SUBMODULES: &str = "--ignore-submodules=dirty";
@@ -67,6 +71,8 @@ pub enum Trouble {
     EndedInPartialClone { word: String, said: String },
     /// Another program holds the lock of what has to be written.
     Busy(PathBuf),
+    /// A question that azci answers itself has no answer.
+    Read(NotRead),
 }
 
 /// What is not done in a repository that keeps its refs in a table.
@@ -99,7 +105,14 @@ impl fmt::Display for Trouble {
                 write!(to, "git {word}: {said} (this clone was made without all of its files, and azci fetches none on the way: `git fetch --refetch --no-filter` gets them)")
             }
             Trouble::Busy(at) => write!(to, "{} is there: another program writes this just now", at.display()),
+            Trouble::Read(why) => why.fmt(to),
         }
+    }
+}
+
+impl From<NotRead> for Trouble {
+    fn from(why: NotRead) -> Trouble {
+        Trouble::Read(why)
     }
 }
 
@@ -749,6 +762,8 @@ pub struct Repository {
     pub common: PathBuf,
     /// What the repository says. It is data: git gets other settings.
     pub settings: Settings,
+    /// It has files of the shadow open, so it stands before it: what stands first goes first.
+    reader: OnceCell<Reader>,
     shadow: Shadow,
 }
 
@@ -802,7 +817,26 @@ impl Repository {
         }
         // the folder itself: git finds the way from the top to it
         let asked = fs::canonicalize(from).map(plain).map_err(broken(from))?;
-        Ok(Repository { asked, top, folder, common, settings, shadow })
+        Ok(Repository { asked, top, folder, common, settings, reader: OnceCell::new(), shadow })
+    }
+
+    /// The repository, open for questions that no git is started for.
+    pub fn reader(&self) -> Result<&Reader, Trouble> {
+        if let Some(reader) = self.reader.get() {
+            return Ok(reader);
+        }
+        let reader = self.reader_of(self.top.as_deref())?;
+        Ok(self.reader.get_or_init(|| reader))
+    }
+
+    /// The same with another folder as the one that has the files.
+    pub fn reader_of(&self, files: Option<&Path>) -> Result<Reader, Trouble> {
+        Reader::of(&self.shadow.0, files).map_err(Trouble::Read)
+    }
+
+    /// The way from the top of the files to the folder that this was opened from: `libs/azci/`, and an empty one for the top.
+    pub fn below_top(&self) -> Result<&Path, Trouble> {
+        self.top.as_ref().and_then(|top| self.asked.strip_prefix(top).ok()).ok_or(Trouble::Read(NotRead::NoFiles))
     }
 
     fn git(&self, reach: Reach) -> Command {

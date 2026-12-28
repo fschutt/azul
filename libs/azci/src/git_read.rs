@@ -13,7 +13,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
 
@@ -27,7 +27,7 @@ use gix::{
 };
 
 use crate::{
-    git_tree::{Objects, Refused},
+    git_tree::{judged, BadName, Objects, Refused},
     git_wire::{plain_text, Id, NoId, KIND},
 };
 
@@ -39,6 +39,11 @@ const LARGEST_FOLDER: u64 = 64 << 20;
 const MOST_COMMITS: usize = 20_000_000;
 /// How many tags lie on each other: git makes one.
 const MOST_TAGS: usize = 16;
+/// The most files and folders of one commit, the most bytes of all their paths, and the most folders in each other. The first two are for a commit that
+/// has the same folder again and again: 20 folders that each hold the next one ten times are a few kilobytes, and more files than any disk takes.
+const MOST_FILES: usize = 4_000_000;
+const MOST_NAMES: usize = 512 << 20;
+const MOST_DEPTH: usize = 2_048;
 
 /// Why there is no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +62,12 @@ pub enum NotRead {
     NoFiles,
     /// The name of a file is no UTF-8. This is the name with a sign for each part that is none.
     NotUtf8(String),
+    /// A commit has a name that no checkout may have: `..`, `.git`.
+    Refused(Refused),
+    /// The commit has more files than are read, or longer paths.
+    TooManyFiles(Id),
+    /// Something on the disk cannot be read.
+    Disk { at: PathBuf, why: String },
 }
 
 impl fmt::Display for NotRead {
@@ -64,22 +75,36 @@ impl fmt::Display for NotRead {
         match self {
             NotRead::Sha256 => write!(to, "{}", NoId::Sha256),
             NotRead::Broken { what, why } => write!(to, "{what} cannot be read: {}", plain_text(why.as_bytes(), 300)),
-            NotRead::Missing(id) => write!(to, "this clone lacks {id}"),
+            NotRead::Missing(id) => write!(to, "this clone lacks {id}: `git fetch --refetch --no-filter` gets what it was made without"),
             NotRead::OtherKind { id, kind, wanted } => write!(to, "{id} is {kind} and not {wanted}"),
             NotRead::TooLarge { id, most } => write!(to, "{id} is larger than {most} bytes"),
             NotRead::TooMany(most) => write!(to, "the history has more than {most} commits"),
             NotRead::NoFiles => write!(to, "this repository has no files beside it"),
             NotRead::NotUtf8(name) => write!(to, "the name of a file is not UTF-8: {}", plain_text(name.as_bytes(), 300)),
+            NotRead::Refused(why) => why.fmt(to),
+            NotRead::TooManyFiles(id) => write!(to, "the commit {id} has more files than azci reads, or longer paths"),
+            NotRead::Disk { at, why } => write!(to, "{}: {why}", at.display()),
         }
     }
 }
 
-fn broken(what: &str) -> impl Fn(gix::Error) -> NotRead + '_ {
+impl From<NotRead> for String {
+    fn from(why: NotRead) -> String {
+        why.to_string()
+    }
+}
+
+pub(crate) fn broken(what: &str) -> impl Fn(gix::Error) -> NotRead + '_ {
     move |e| NotRead::Broken { what: what.to_string(), why: e.to_string() }
 }
 
+/// The same for something on the disk.
+pub(crate) fn disk(at: &Path) -> impl Fn(std::io::Error) -> NotRead + '_ {
+    move |e| NotRead::Disk { at: at.to_path_buf(), why: e.to_string() }
+}
+
 /// A path as text. One that is no text is an error: a file that azci lists under another name than its own is a file that it does not see.
-fn text(path: &BStr) -> Result<String, NotRead> {
+pub(crate) fn text(path: &BStr) -> Result<String, NotRead> {
     path.to_str().map(str::to_string).map_err(|_| NotRead::NotUtf8(path.to_str_lossy().into_owned()))
 }
 
@@ -274,12 +299,18 @@ pub enum Loose {
 
 /// A repository, open for questions.
 pub struct Reader {
-    repository: gix::Repository,
+    pub(crate) repository: gix::Repository,
     objects: Objects,
     /// The commits whose history the clone was made without.
     cut: HashSet<Id>,
     /// What was read of the history already.
     known: RefCell<HashMap<Id, Parents>>,
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.debug_struct("Reader").field("folder", &self.repository.git_dir()).field("files", &self.repository.workdir()).finish_non_exhaustive()
+    }
 }
 
 /// The commits before one.
@@ -292,27 +323,21 @@ enum Parents {
 impl Reader {
     /// `folder` is a repository with settings that azci wrote; `files` is where its files are.
     pub fn of(folder: &Path, files: Option<&Path>) -> Result<Reader, NotRead> {
-        let mut settings: Vec<BString> = [
+        let settings = [
             // a ref below refs/replace/ shows one commit in the place of another, and this file says which commit comes before which without the commits
-            "core.useReplaceRefs=false".to_string(),
-            "core.commitGraph=false".to_string(),
-            "core.fsmonitor=false".to_string(),
-            format!("gitoxide.objects.allocLimit={LARGEST_OBJECT}"),
-        ]
-        .into_iter()
-        .map(Into::into)
-        .collect();
-        if let Some(files) = files {
-            let mut place = b"core.worktree=".to_vec();
-            place.extend_from_slice(&gix::path::into_bstr(files).map_err(broken("the name of the folder"))?);
-            settings.push(place.into());
-        }
+            BString::from("core.useReplaceRefs=false"),
+            BString::from("core.commitGraph=false"),
+            BString::from("core.fsmonitor=false"),
+            BString::from(format!("gitoxide.objects.allocLimit={LARGEST_OBJECT}")),
+        ];
         // the folder was made by azci or judged by `git.rs`, and the owner of the files was looked at there
         let options = gix::open::Options::isolated().open_path_as_is(true).with_enforced_trust(gix::sec::Trust::Full).config_overrides(settings);
-        let repository = gix::open_opts(folder, options).map_err(|e| {
+        let mut repository = gix::open_opts(folder, options).map_err(|e| {
             let is_other = e.to_string().to_ascii_lowercase().contains("sha256");
             if is_other { NotRead::Sha256 } else { broken("the repository")(e) }
         })?;
+        // where the files are is said here and in no settings: a setting can say it in another way for each system
+        repository.set_workdir(files.map(Path::to_path_buf)).map_err(broken("the folder with the files"))?;
         let cut = crate::git_wire::shallow_of(repository.common_dir()).map_err(|fault| NotRead::Broken { what: "the list of the commits without history".to_string(), why: fault.to_string() })?;
         let objects = Objects::at(&repository.common_dir().join("objects"), LARGEST_OBJECT).map_err(|e| NotRead::Broken { what: "the folder of the objects".to_string(), why: e.to_string() })?;
         Ok(Reader { repository, objects, cut: cut.into_iter().collect(), known: RefCell::default() })
@@ -427,7 +452,8 @@ impl Reader {
             return Ok(known.clone());
         }
         let found = match self.held(id)? {
-            Held::Missing => Parents::Unknown(Unknown::Missing(id)),
+            // it is not kept in mind: a fetch can bring it
+            Held::Missing => return Ok(Parents::Unknown(Unknown::Missing(id))),
             Held::Here { .. } => {
                 let text = self.bytes(id, ObjectKind::Commit, LARGEST_COMMIT)?;
                 let mut ids = Vec::new();
@@ -581,6 +607,43 @@ impl Reader {
             }
         }
         Ok(at)
+    }
+
+    /// The files of a commit with their paths from the top, as `git ls-tree -r` lists them. Links and submodules are among them, and folders are parts of
+    /// the paths. A name that leads elsewhere is an error, so a path of this list can be joined to a folder.
+    pub fn files_of(&self, commit: Id) -> Result<BTreeMap<BString, At>, NotRead> {
+        let mut out = BTreeMap::new();
+        let (mut count, mut names) = (0, 0);
+        let mut open = vec![(BString::default(), self.folder_of(commit)?, 0)];
+        while let Some((above, folder, depth)) = open.pop() {
+            let data = self.bytes(folder, ObjectKind::Tree, LARGEST_FOLDER)?;
+            for entry in gix::objs::TreeRefIter::from_bytes(&data, KIND) {
+                let entry = entry.map_err(broken("a folder"))?;
+                let mut path = above.clone();
+                path.extend_from_slice(entry.filename);
+                (count, names) = (count + 1, names + path.len());
+                if count > MOST_FILES || names > MOST_NAMES || depth >= MOST_DEPTH {
+                    return Err(NotRead::TooManyFiles(commit));
+                }
+                match judged(entry.filename, cfg!(windows)) {
+                    // the caller says whether it needs a text
+                    Ok(_) | Err(BadName::NotUtf8) => {}
+                    Err(what) => return Err(NotRead::Refused(Refused::Name { path: path.to_str_lossy().into_owned(), what })),
+                }
+                match At::of(entry.mode.value(), Id::of(entry.oid.to_owned())) {
+                    At::Folder(id) => {
+                        path.push(b'/');
+                        open.push((path, id, depth + 1));
+                    }
+                    at => {
+                        if out.insert(path.clone(), at).is_some() {
+                            return Err(NotRead::Refused(Refused::Twice(path.to_str_lossy().into_owned())));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Each change of a path in the commits that `to` has and `from` has not, the oldest first. A merge is compared with each side.
