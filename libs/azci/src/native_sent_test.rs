@@ -45,7 +45,7 @@ fn a_question_with_anything_strange_is_refused() {
         ask(&good.to_command()),
         ask("@linux qemu-img info disk"),
         sent(&|sent| sent.commit = "--upload-pack=x".to_string()),
-        sent(&|sent| drop(sent.by_person.insert("NPM_TOKEN".to_string()))),
+        sent(&|sent| assert!(sent.by_person.insert("NPM_TOKEN".to_string()))),
     ];
     for below in ["../other", "/etc", "a/../b", "."] {
         bad.push(Ask { below: below.to_string(), ..good.clone() });
