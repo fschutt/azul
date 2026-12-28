@@ -118,6 +118,43 @@ fn a_secret_that_a_later_commit_removed_is_found_once_with_its_commits_and_refs(
 }
 
 #[test]
+fn a_clone_that_lacks_a_file_starts_no_program_that_its_settings_name() {
+    let dir = fixture("pkg-history-partial", &[("a.txt", "one"), ("b.txt", "two")]);
+    let (repo, proof) = (dir.path(), dir.path().join("was-started"));
+    git(repo, &["init", "-q"]);
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-q", "-m", "one"]);
+    // one blob goes, and the settings say that a server has it, which is reached with a program of the repository
+    let gone = Run::new(Program::on_path("git"), ["rev-parse", "HEAD:b.txt"], Time::AtMost(QUICK)).folder(repo).run().unwrap().out.text().trim().to_string();
+    std::fs::remove_file(repo.join(".git/objects").join(&gone[..2]).join(&gone[2..])).unwrap();
+    let program = format!("touch '{}' #", proof.display());
+    for (name, value) in [
+        ("core.repositoryFormatVersion", "1"),
+        ("core.sshCommand", program.as_str()),
+        ("remote.origin.url", "ssh://far.example.test/a.git"),
+        ("remote.origin.promisor", "true"),
+        ("extensions.partialClone", "origin"),
+    ] {
+        git(repo, &["config", name, value]);
+    }
+    let history = scan_history(repo, ScanLimits::default(), &|_| false);
+    assert!(!proof.exists(), "the program of the repository ran");
+    // git before 2.44 ends at the missing file with an error, a newer one goes on
+    match history {
+        Ok(history) => assert_eq!((history.blobs, history.blobs_read, history.over_size), (2, 1, 1)),
+        Err(why) => assert!(why.starts_with("git cat-file"), "{why}"),
+    }
+}
+
+#[test]
+fn a_field_that_is_too_long_is_left_out_and_the_next_one_is_right() {
+    let mut said = Vec::new();
+    let long = [b"one\0".to_vec(), vec![b'x'; 200_000], b"\0two\0three".to_vec()].concat();
+    fields(&mut long.as_slice(), |field| said.push(String::from_utf8_lossy(field).into_owned())).unwrap();
+    assert_eq!(said, ["one", "two", "three"]);
+}
+
+#[test]
 fn the_caps_of_the_history_hold() {
     let env = ["DB_PASSWORD=", &body(10), "\n"].concat();
     let dir = fixture("pkg-history-caps", &[(".env", &env), ("big.txt", &"x".repeat(5000))]);

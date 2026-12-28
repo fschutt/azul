@@ -7,16 +7,19 @@
 //!    caps (a blob over `max_blob_bytes` is judged by its name; the total is `max_history_bytes`), and scans it like a file.
 //! 3. For the blobs with a finding, the tree of every branch and tag (`git ls-tree -r`) says whether the ref still holds it.
 //!
-//! There is no checkout and no text diff. git runs with the hooks, the file monitor, the pager, the replace refs, the text conversion
-//! and the external diff of the repository turned off, because the repository is not trusted.
+//! There is no checkout and no text diff. The repository is not trusted, so git runs with its hooks, file monitor, pager, replace refs, text conversion
+//! and external diff turned off. In a clone made without all of its files git would fetch a missing blob, with the ssh program or the login helper that
+//! the settings of the repository name: that is turned off too, and such a blob counts as not read.
 
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    ffi::OsStr,
+    io::{self, BufRead, Read},
     path::Path,
-    process::{Child, Command, Stdio},
-    thread::{self, JoinHandle},
+    time::Duration,
 };
+
+use azlin_run_program::{Cap, Input, Output, Program, Ran, Run, Time, Zeroizing};
 
 use super::secrets::{scan_bytes, scan_name, Class, Finding, ScanLimits, Seen, Values, MAX_SEEN};
 
@@ -38,7 +41,7 @@ pub struct History {
     /// The blobs read and scanned, and their bytes.
     pub blobs_read: usize,
     pub bytes_read: u64,
-    /// The blobs larger than the cap of one blob (judged by their names only).
+    /// The blobs that were judged by their names only: larger than the cap of one blob, or missing in this clone.
     pub over_size: usize,
     /// The refs whose trees were checked.
     pub refs_checked: usize,
@@ -132,9 +135,9 @@ impl RawLog {
 /// The URL of the remote `origin`, with a user name or token in it taken out (the second field says so). `None` without one.
 #[must_use]
 pub fn origin_url(repo: &Path) -> Option<(String, bool)> {
-    let output = git(repo).args(["config", "--get", "remote.origin.url"]).output().ok()?;
-    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() || url.is_empty() || url.contains(['\n', '\'']) {
+    let ran = git(repo, &["config", "--get", "remote.origin.url"], QUICK).run().ok()?;
+    let url = ran.out.text().trim().to_string();
+    if !ran.went_well() || url.is_empty() || url.contains(['\n', '\'']) {
         return None;
     }
     Some(without_user_info(&url))
@@ -151,112 +154,115 @@ pub fn without_user_info(url: &str) -> (String, bool) {
     }
 }
 
+/// For a question that git answers from one small file.
+const QUICK: Duration = Duration::from_secs(30);
+/// For one walk through the whole history or through all blobs. The largest public repositories take some minutes.
+const WALK: Duration = Duration::from_secs(2 * 3600);
+
 /// git in `repo`, with what the repository could make it run turned off.
-fn git(repo: &Path) -> Command {
-    let mut command = Command::new("git");
-    azlin_start_mode::no_console_window(&mut command)
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "core.quotePath=false", "-c", "log.showSignature=false"])
-        .args(["--no-pager", "--no-replace-objects"])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    command
+fn git(repo: &Path, words: &[&str], limit: Duration) -> Run {
+    let fixed = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "core.quotePath=false", "-c", "log.showSignature=false"];
+    let after = fixed.iter().chain(&["--no-pager", "--no-replace-objects"]).chain(words).map(|word| OsStr::new(*word));
+    let all = [OsStr::new("-C"), repo.as_os_str()].into_iter().chain(after);
+    Run::new(Program::on_path("git"), all, Time::AtMost(limit))
+        .without_those("GIT_")
+        .variable("GIT_CONFIG_NOSYSTEM", "1")
+        .variable("GIT_TERMINAL_PROMPT", "0")
+        .variable("GIT_OPTIONAL_LOCKS", "0")
+        .variable("GIT_NO_LAZY_FETCH", "1")
+        .variable("GIT_ALLOW_PROTOCOL", "none")
+        .plain_words()
+        .err(Output::Kept(Cap::last(4096)))
 }
 
-/// Starts `git cat-file MODE` and writes `oids` to it from a thread of its own, so a full pipe never stops the reader.
-fn cat_file(repo: &Path, mode: &str, oids: Vec<String>) -> Result<(Child, JoinHandle<()>), String> {
-    let mut child = git(repo).args(["cat-file", mode]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|error| format!("git cat-file cannot be started: {error}"))?;
-    let stdin = child.stdin.take().ok_or("git cat-file took no input")?;
-    let writer = thread::spawn(move || {
-        let mut writer = BufWriter::new(stdin);
-        for oid in oids {
-            if writeln!(writer, "{oid}").is_err() {
-                return;
-            }
+/// `git cat-file MODE` for these objects.
+fn cat_file(repo: &Path, mode: &str, oids: impl Iterator<Item = String>) -> Run {
+    let lines: Vec<u8> = oids.flat_map(|oid| (oid + "\n").into_bytes()).collect();
+    git(repo, &["cat-file", mode], WALK).input(Input::Bytes(Zeroizing::new(lines)))
+}
+
+/// An error when git did not end by itself with 0: what it printed is not whole then.
+fn whole(ran: &Ran, what: &str) -> Result<(), String> {
+    if ran.went_well() {
+        return Ok(());
+    }
+    let said = ran.err.text();
+    Err(match said.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        Some(line) => format!("{what} {}: {line}", ran.end),
+        None => format!("{what} {}", ran.end),
+    })
+}
+
+/// Calls `take` with each NUL-separated field. One of more than 64 KiB is longer than any path or header and is left out.
+fn fields(out: &mut dyn BufRead, mut take: impl FnMut(&[u8])) -> io::Result<()> {
+    const LONGEST: u64 = 64 * 1024;
+    let mut field = Vec::new();
+    let mut is_rest = false;
+    loop {
+        field.clear();
+        let count = (&mut *out).take(LONGEST).read_until(0, &mut field)?;
+        if count == 0 {
+            return Ok(());
         }
-        let _ = writer.flush();
-    });
-    Ok((child, writer))
-}
-
-fn end(mut child: Child, writer: JoinHandle<()>, what: &str) -> Result<(), String> {
-    let _ = writer.join();
-    let status = child.wait().map_err(|error| format!("{what} did not end: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{what} failed ({status})"))
+        let is_whole = field.last() == Some(&0);
+        if is_whole {
+            field.pop();
+        }
+        if !is_rest && (is_whole || (count as u64) < LONGEST) {
+            take(&field);
+        }
+        is_rest = !is_whole;
     }
 }
 
 /// Step 1: the blobs that the commits added.
 fn raw_log(repo: &Path, limits: ScanLimits) -> Result<RawLog, String> {
-    let mut child = git(repo)
-        .args(["log", "--all", "--topo-order", "--reverse", "--raw", "--no-abbrev", "--no-renames", "-m", "--root", "-z", "--no-textconv", "--no-ext-diff", "--no-color", "--format=commit %H"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("git cannot be started ({error}): the history of {} was not scanned", repo.display()))?;
-    let stdout = child.stdout.take().ok_or("git log gave no output")?;
-    let mut reader = BufReader::new(stdout);
+    let words = ["log", "--all", "--topo-order", "--reverse", "--raw", "--no-abbrev", "--no-renames", "-m", "--root", "-z", "--no-textconv", "--no-ext-diff", "--no-color", "--format=commit %H"];
     let mut log = RawLog::new(limits.max_blobs);
-    let mut field = Vec::new();
-    loop {
-        field.clear();
-        let count = reader.by_ref().take(64 * 1024).read_until(0, &mut field).map_err(|error| format!("the output of git log cannot be read: {error}"))?;
-        if count == 0 {
-            break;
-        }
-        if field.last() == Some(&0) {
-            field.pop();
-        } else if count == 64 * 1024 {
-            // A field longer than any path or header: skip to its end.
-            let mut rest = Vec::new();
-            let _ = reader.read_until(0, &mut rest);
-            continue;
-        }
-        log.field(&field);
-    }
-    let status = child.wait().map_err(|error| format!("git log did not end: {error}"))?;
-    if !status.success() {
-        return Err(format!("git log failed in {} ({status})", repo.display()));
-    }
+    let (read, ran) = git(repo, &words, WALK)
+        .read_by(|out| fields(out, |field| log.field(field)))
+        .map_err(|error| format!("{error}: the history of {} was not scanned", repo.display()))?;
+    whole(&ran, "git log").map_err(|error| format!("{error}: the history of {} was not scanned", repo.display()))?;
+    read.map_err(|error| format!("the output of git log cannot be read: {error}"))?;
     Ok(log)
 }
 
 /// Step 2: the size of each blob (`None` when git does not have it).
 fn sizes(repo: &Path, blobs: &[Blob]) -> Result<Vec<Option<u64>>, String> {
-    let (mut child, writer) = cat_file(repo, "--batch-check", blobs.iter().map(|blob| blob.oid.clone()).collect())?;
-    let stdout = child.stdout.take().ok_or("git cat-file gave no output")?;
-    let mut sizes = Vec::with_capacity(blobs.len());
-    let mut line = String::new();
-    let mut reader = BufReader::new(stdout);
-    while sizes.len() < blobs.len() {
-        line.clear();
-        if reader.read_line(&mut line).map_err(|error| format!("git cat-file: {error}"))? == 0 {
-            break;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        sizes.push(match parts.as_slice() {
-            [_, "blob", size] => size.parse().ok(),
-            _ => None,
-        });
-    }
-    end(child, writer, "git cat-file --batch-check")?;
-    Ok(sizes)
+    let (sizes, ran) = cat_file(repo, "--batch-check", blobs.iter().map(|blob| blob.oid.clone()))
+        .read_by(|out| {
+            let size = |line: io::Result<String>| {
+                line.map(|line| match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [_, "blob", size] => size.parse().ok(),
+                    _ => None,
+                })
+            };
+            out.lines().map(size).collect::<io::Result<Vec<Option<u64>>>>()
+        })
+        .map_err(|error| error.to_string())?;
+    whole(&ran, "git cat-file --batch-check")?;
+    sizes.map_err(|error| format!("the output of git cat-file cannot be read: {error}"))
 }
+
+/// How much of the list of branches and tags is read.
+const MOST_REFS: usize = 64 << 20;
 
 /// Step 3: the refs whose tree holds each of `wanted`.
 fn refs_holding(repo: &Path, wanted: &HashSet<String>, limits: ScanLimits, history: &mut History) -> HashMap<String, Vec<String>> {
     let mut holding: HashMap<String, Vec<String>> = HashMap::new();
-    let Ok(output) = git(repo).args(["for-each-ref", "--format=%(objectname) %(refname)"]).output() else {
-        history.notes.push("the branches and tags could not be listed: which of them still hold a finding is not known".to_string());
-        return holding;
+    let listed = git(repo, &["for-each-ref", "--format=%(objectname) %(refname)"], WALK).out(Output::Kept(Cap::first(MOST_REFS)));
+    let ran = match listed.run().map_err(|error| error.to_string()).and_then(|ran| whole(&ran, "git for-each-ref").map(|()| ran)) {
+        Ok(ran) => ran,
+        Err(why) => {
+            history.notes.push(format!("the branches and tags could not be listed: which of them still hold a finding is not known ({why})"));
+            return holding;
+        }
     };
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if ran.out.whole().is_err() {
+        history.capped = true;
+        history.notes.push(format!("the list of branches and tags is longer than {} MiB: only its beginning was checked", MOST_REFS >> 20));
+    }
+    let text = ran.out.text();
     let mut by_commit: Vec<(String, Vec<String>)> = Vec::new();
     for line in text.lines() {
         let Some((object, name)) = line.split_once(' ') else { continue };
@@ -270,22 +276,27 @@ fn refs_holding(repo: &Path, wanted: &HashSet<String>, limits: ScanLimits, histo
         history.notes.push(format!("{} commits are named by refs; the trees of the first {} were checked", by_commit.len(), limits.max_refs));
         by_commit.truncate(limits.max_refs);
     }
+    let mut unread = 0usize;
     for (object, names) in by_commit {
-        let Ok(output) = git(repo).args(["ls-tree", "-r", "-z", "--full-tree", &object]).output() else { continue };
-        history.refs_checked += names.len();
-        for entry in output.stdout.split(|&byte| byte == 0) {
-            let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else { continue };
+        let entry = |entry: &[u8]| {
+            let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else { return };
             let head = String::from_utf8_lossy(&entry[..tab]);
-            let Some(oid) = head.split(' ').nth(2) else { continue };
-            if wanted.contains(oid) {
-                let list = holding.entry(oid.to_string()).or_default();
-                for name in &names {
-                    if !list.contains(name) && list.len() < MAX_SEEN {
-                        list.push(name.clone());
-                    }
+            let Some(oid) = head.split(' ').nth(2).filter(|oid| wanted.contains(*oid)) else { return };
+            let list = holding.entry(oid.to_string()).or_default();
+            for name in &names {
+                if !list.contains(name) && list.len() < MAX_SEEN {
+                    list.push(name.clone());
                 }
             }
+        };
+        match git(repo, &["ls-tree", "-r", "-z", "--full-tree", &object], WALK).read_by(|out| fields(out, entry)) {
+            Ok((Ok(()), ran)) if ran.went_well() => history.refs_checked += names.len(),
+            // a tag may name a single file, and a clone without all of its files may lack the tree
+            _ => unread += names.len(),
         }
+    }
+    if unread > 0 {
+        history.notes.push(format!("the files of {unread} branches and tags could not be listed: whether they still hold a finding is not known"));
     }
     holding
 }
@@ -352,42 +363,43 @@ pub fn scan_history(repo: &Path, limits: ScanLimits, stock: &dyn Fn(&Finding) ->
             }
         }
     }
-    let (mut child, writer) = cat_file(repo, "--batch", chosen.iter().map(|&at| blobs[at].oid.clone()).collect())?;
-    let stdout = child.stdout.take().ok_or("git cat-file gave no output")?;
-    let mut reader = BufReader::new(stdout);
-    let mut header = String::new();
-    for &at in &chosen {
-        header.clear();
-        if reader.read_line(&mut header).map_err(|error| format!("git cat-file: {error}"))? == 0 {
-            break;
+    let read = |out: &mut dyn BufRead| -> io::Result<()> {
+        let mut header = String::new();
+        for &at in &chosen {
+            header.clear();
+            if out.read_line(&mut header)? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let size: Option<usize> = match header.split_whitespace().collect::<Vec<_>>().as_slice() {
+                [_, "blob", size] => size.parse().ok(),
+                _ => None,
+            };
+            let Some(size) = size else { continue };
+            let mut bytes = vec![0u8; size];
+            out.read_exact(&mut bytes)?;
+            let mut newline = [0u8; 1];
+            out.read_exact(&mut newline)?;
+            history.blobs_read += 1;
+            history.bytes_read += size as u64;
+            let Some(path) = blobs[at].paths.first() else { continue };
+            let mut over = false;
+            for finding in scan_bytes(path, &bytes, limits, Some(&mut history.values)) {
+                over |= take(finding, at, &mut found);
+            }
+            if over {
+                history.stopped = true;
+                history.capped = true;
+                history.notes.push(format!("more than {} findings in the history: the rest were not listed", limits.max_findings));
+                break;
+            }
         }
-        let size: Option<usize> = match header.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [_, "blob", size] => size.parse().ok(),
-            _ => None,
-        };
-        let Some(size) = size else { continue };
-        let mut bytes = vec![0u8; size];
-        reader.read_exact(&mut bytes).map_err(|error| format!("git cat-file: {error}"))?;
-        let mut newline = [0u8; 1];
-        reader.read_exact(&mut newline).map_err(|error| format!("git cat-file: {error}"))?;
-        history.blobs_read += 1;
-        history.bytes_read += size as u64;
-        let Some(path) = blobs[at].paths.first() else { continue };
-        let mut over = false;
-        for finding in scan_bytes(path, &bytes, limits, Some(&mut history.values)) {
-            over |= take(finding, at, &mut found);
-        }
-        if over {
-            history.stopped = true;
-            history.capped = true;
-            history.notes.push(format!("more than {} findings in the history: the rest were not listed", limits.max_findings));
-            break;
-        }
+        Ok(())
+    };
+    let (read, ran) = cat_file(repo, "--batch", chosen.iter().map(|&at| blobs[at].oid.clone())).read_by(read).map_err(|error| error.to_string())?;
+    if let Err(error) = read {
+        whole(&ran, "git cat-file --batch")?;
+        return Err(format!("the output of git cat-file cannot be read: {error}"));
     }
-    drop(reader);
-    let _ = child.kill();
-    let _ = writer.join();
-    let _ = child.wait();
     let wanted: HashSet<String> = found.iter().map(|(_, at)| blobs[*at].oid.clone()).collect();
     let holding = if wanted.is_empty() { HashMap::new() } else { refs_holding(repo, &wanted, limits, &mut history) };
     for (mut finding, at) in found {
