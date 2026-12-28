@@ -43,10 +43,12 @@ fn a_name_stays_in_the_list_until_it_points_somewhere_else() {
 #[test]
 fn no_answer_settles_nothing_and_an_address_that_is_ours_again_does() {
     let (mut ws, address) = without_the_mail_server();
+    let mut again = sample().servers.remove(0);
     let looked: Vec<_> = ws.leftovers.iter().cloned().map(|left| (left, Points::NoAnswer)).collect();
     ws.note_leftovers(&looked);
     assert_eq!(ws.leftovers.len(), looked.len());
-    ws.servers.first_mut().map(|server| server.ipv4 = Some(address)).expect("another server");
+    again.ipv4 = Some(address);
+    ws.servers.push(again);
     ws.note_leftovers(&[]);
     assert!(ws.leftovers.is_empty());
 }
