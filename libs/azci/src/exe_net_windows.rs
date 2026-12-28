@@ -2,10 +2,9 @@
 //!
 //! The firewall of Windows never looks at a connection that a machine makes to itself: with its rule alone a program reached the ssh server of its own
 //! machine (seen on Windows Server 2025), and so everything that listens there for people of this machine only. The layer below the firewall does look. Four
-//! filters stand there for good: to connect and to be connected to, over IPv4 and IPv6, for that one account.
+//! filters stand there for good: to connect and to be connected to, over IPv4 and IPv6, for the account of the program that runs.
 //!
-//! Not closed by this, tried on the same server: the lookup of a name and a ping. Windows itself sends both in place of the program, so a program that wants
-//! to can get a few bytes out with them. It holds nothing but what its sender gave it.
+//! It is the second wall: the container (`exe_container_windows`) has no network at all, also where Windows itself connects for a program.
 
 use std::ptr;
 
@@ -27,7 +26,7 @@ use windows_sys::{
     },
 };
 
-/// `azci __exe-network off SID`, `azci __exe-network as-before`: the set-up of a Windows server starts this as administrator.
+/// `azci __exe-network as-before`: taking azci off a Windows server starts this as administrator.
 pub const VERB: &str = "__exe-network";
 
 const OURS: GUID = GUID::from_u128(0x722f573d_c68f_4eff_94ff_b6a20bae6031);
@@ -77,10 +76,14 @@ fn is_sid(text: &str) -> bool {
 pub fn command(args: &[String]) -> Result<(), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
-        ["off", sid] if is_sid(sid) => change(Some(sid)),
         ["as-before"] => change(None),
         _ => Err("azci starts this by itself, when it sets up a Windows server".to_string()),
     }
+}
+
+/// Closes the network to an account, and opens it to the one before.
+pub fn off(account: &str) -> Result<(), String> {
+    if is_sid(account) { change(Some(account)) } else { Err("no number of an account".to_string()) }
 }
 
 /// All of it or nothing: the old filters go, and with an account the new ones stand.
@@ -105,7 +108,7 @@ fn change(account: Option<&str>) -> Result<(), String> {
 }
 
 fn add(engine: &Engine, account: &str) -> Result<(), String> {
-    let (mut name, mut about) = (wide("azci: programs of other machines"), wide("No network for the account azci-job"));
+    let (mut name, mut about) = (wide("azci: programs of other machines"), wide("No network for the account of the program"));
     let mut place = FWPM_SUBLAYER0 { subLayerKey: OURS, flags: FWPM_SUBLAYER_FLAG_PERSISTENT, weight: u16::MAX, ..Default::default() };
     place.displayData.name = name.as_mut_ptr();
     place.displayData.description = about.as_mut_ptr();

@@ -18,7 +18,7 @@ fn the_line_needs_a_network_and_an_address() {
 
 #[test]
 fn the_script_names_the_folders_and_the_file_that_azci_reads() {
-    for word in ["'exe-account'", "__serve", "'azci-listener'", "'Azlin'", "-LocalUser", "ExecutionTimeLimit", "service.log", "[switch]$Later", "[switch]$Start,"] {
+    for word in ["'azci-look'", "'look'", "__serve", "'azci-listener'", "'Azlin'", "__exe-look", "ExecutionTimeLimit", "service.log", "[switch]$Later", "[switch]$Start,"] {
         assert!(SCRIPT.contains(word), "{word}");
     }
     assert!(SCRIPT.is_ascii());
@@ -50,4 +50,10 @@ fn only_a_typed_yes_is_a_yes() {
     for no in ["", "\n", "n", "ye", "j\n", "yesterday"] {
         assert!(!is_yes(no), "{no:?}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_script_knows_the_accounts_of_programs_by_the_words_that_azci_gives_them() {
+    assert!(SCRIPT.contains(crate::exe_account_windows::MARK));
 }

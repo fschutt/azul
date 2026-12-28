@@ -1,25 +1,34 @@
-//! The container of one program of another machine: an AppContainer of Windows without any capability, as browsers use it for a page.
+//! The container of one program of another machine: an AppContainer of Windows without any capability, in its strict form, as browsers use it for a page.
 //!
-//! What it closes, each tried on Windows Server 2025 where the account `azci-job` alone left it open:
-//! - files: the program writes only in the folders that name its container. The account alone may write in `C:\ProgramData`, `C:\Windows\Temp` and others;
+//! What it closes, each tried on Windows Server 2025 where the account alone left it open:
+//! - files: the program writes only in the folders that name its container. An account alone may write in `C:\ProgramData`, `C:\Windows\Temp` and others;
 //! - the network, also where Windows itself connects for a program: shares of this machine and of others, name lookups, pings;
-//! - WMI, which starts a process outside the job object;
-//! - the other processes of its own account: they stand higher, so it can neither end nor write to them.
+//! - WMI and the task scheduler, which start a process outside the job object;
+//! - the other processes of its own account: they stand higher, so it can neither end nor write to them. It sees none in the list either.
 //!
-//! The container has the name of the job, so the folders of another job do not name it.
+//! The strict form means that it opens only what names its container or is open to all strict ones, such as the libraries of the system.
 //!
 //! Only a process of the account can put a program of that account into a container, so the service starts azci itself there (`first`), and that one makes the
-//! container, starts the program in it and ends with its exit code.
+//! container, starts the program in it, counts what it has open and ends with its exit code.
 
-use std::{ffi::c_void, ptr};
+use std::ptr;
 
 use windows_sys::Win32::{
-    Foundation::{RtlNtStatusToDosError, HANDLE, WAIT_OBJECT_0},
-    Security::{FreeSid, Isolation::DeriveAppContainerSidFromAppContainerName, PSID, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY},
+    Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Security::{
+        FreeSid,
+        Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath},
+        PSID, SECURITY_CAPABILITIES,
+    },
     System::{
+        Com::CoTaskMemFree,
         Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
-        LibraryLoader::{GetModuleHandleW, GetProcAddress},
-        Threading::{CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW},
+        JobObjects::{JobObjectBasicProcessIdList, QueryInformationJobObject},
+        Threading::{
+            CreateProcessW, GetExitCodeProcess, GetProcessHandleCount, InitializeProcThreadAttributeList, OpenProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
+            EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+        },
     },
 };
 
@@ -32,6 +41,8 @@ use crate::{
 pub const FIRST: &str = "__exe-first";
 /// The exit code of a first process whose program never ran; why stands in the log.
 pub const NOT_STARTED: u32 = 0xE0A2_C1F1;
+/// The exit code of a first process whose program had more than [`MOST_OPEN`] things open.
+pub const TOO_MUCH_OPEN: u32 = 0xE0A2_C1F2;
 
 /// The name of the container of a job. The code of a job is random.
 pub fn name_of(job: &std::path::Path) -> Result<String, String> {
@@ -63,35 +74,38 @@ impl Container {
     }
 }
 
-/// `NtCreateLowBoxToken` stands in no header. The usual way to start a program in a container wants a profile folder of the account, which it has not.
-type LowBox = unsafe extern "system" fn(*mut HANDLE, HANDLE, u32, *const c_void, PSID, u32, *const c_void, u32, *const HANDLE) -> i32;
+/// How often the first process counts what the program has open.
+const LOOK_MS: u32 = 250;
+/// How much all processes of a program have open together. Windows has no limit for that, and what is open takes memory of the system itself.
+pub const MOST_OPEN: u32 = 200_000;
 
-fn low_box() -> Result<LowBox, String> {
-    let library = wide("ntdll.dll");
-    // SAFETY: ntdll is in every process, and both names end with a zero.
-    let found = unsafe { GetProcAddress(GetModuleHandleW(library.as_ptr()), c"NtCreateLowBoxToken".as_ptr().cast()) }.ok_or("this Windows makes no containers")?;
-    // SAFETY: the function has these arguments since Windows 8.
-    Ok(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, LowBox>(found) })
-}
+/// What the program may not do even where the container would let it, as the numbers of Windows: no code of others through windows and keyboards, no fonts from
+/// files (they are read in the kernel), and no programs from shares.
+const NOT_EVEN: u64 = (1 << 32) | (1 << 48) | (1 << 52);
 
-/// The rights of this process, closed into the container.
-fn token(container: &Container) -> Result<Held, String> {
-    // every right that the kind of thing has
-    const ALL: u32 = 0x000F_01FF;
-    let mut own: HANDLE = ptr::null_mut();
-    // SAFETY: the handle of this process needs no closing, and the pointer is to a local value.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &raw mut own) } == 0 {
-        return Err(failed("the rights of this process"));
+/// The attributes of a start, with all that they point to.
+struct Attributes(Vec<usize>);
+
+impl Attributes {
+    fn new(count: u32) -> Result<Attributes, String> {
+        let mut size = 0;
+        // SAFETY: asked without a list, the call says how large it has to be.
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
+        let mut list = Attributes(vec![0; size.div_ceil(size_of::<usize>())]);
+        // SAFETY: the room is as large as the call asked for.
+        if unsafe { InitializeProcThreadAttributeList(list.at(), count, 0, &raw mut size) } == 0 { Err(failed("the way to start a program")) } else { Ok(list) }
     }
-    let (own, make, mut made) = (Held(own), low_box()?, ptr::null_mut());
-    // SAFETY: no name, no capability and no handle is given, and the pointers are to values that live until the call returns.
-    let status = unsafe { make(&raw mut made, own.0, ALL, ptr::null(), container.0, 0, ptr::null(), 0, ptr::null()) };
-    if status < 0 {
-        // SAFETY: the call takes a number.
-        let why = std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) }.cast_signed());
-        return Err(format!("the container: {why}"));
+
+    fn at(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr().cast()
     }
-    Ok(Held(made))
+
+    /// `value` has to live until the program is started.
+    fn set<T: ?Sized>(&mut self, which: u32, value: &T) -> Result<(), String> {
+        // SAFETY: the list was made for as many as are set, and the size is the one of the value.
+        let done = unsafe { UpdateProcThreadAttribute(self.at(), 0, which as usize, ptr::from_ref(value).cast(), size_of_val(value), ptr::null_mut(), ptr::null()) };
+        if done == 0 { Err(failed(&format!("the way to start a program, {which:#x}"))) } else { Ok(()) }
+    }
 }
 
 /// Starts the program in its container, waits for it and ends with its exit code.
@@ -103,24 +117,99 @@ pub fn first(args: &[String]) -> ! {
     std::process::exit(code.cast_signed())
 }
 
+/// Makes the container known to Windows. The account is new and nobody has used it, so a container that is there already is somebody else's.
+fn make(name: &str) -> Result<Container, String> {
+    let (wide_name, mut made) = (wide(name), ptr::null_mut());
+    // SAFETY: the texts end with a zero, no capability is given, and the pointer is to a local value.
+    let code = unsafe { CreateAppContainerProfile(wide_name.as_ptr(), wide_name.as_ptr(), wide_name.as_ptr(), ptr::null(), 0, &raw mut made) };
+    if code < 0 || made.is_null() {
+        return Err(format!("the container: {code:#x}"));
+    }
+    let container = Container(made);
+    // Windows gives it a folder below the one of the account, which nobody counts. The program has those of its job
+    let (number, mut path) = (wide(container.text()?), ptr::null_mut());
+    // SAFETY: the text ends with a zero, and the pointer is to a local value.
+    let code = unsafe { GetAppContainerFolderPath(number.as_ptr(), &raw mut path) };
+    if code < 0 || path.is_null() {
+        return Err(format!("the folder of the container: {code:#x}"));
+    }
+    // SAFETY: the text ends with a zero.
+    let length = (0..).take_while(|at| unsafe { *path.add(*at) } != 0).count();
+    // SAFETY: as above.
+    let folder = std::path::PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, length) }));
+    // SAFETY: the call gave the text out this way.
+    unsafe { CoTaskMemFree(path.cast()) };
+    let folder = folder.parent().ok_or("the folder of the container has none above it")?;
+    std::fs::remove_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
+    Ok(container)
+}
+
 fn run(args: &[String]) -> Result<u32, String> {
-    let [container, desktop, folder, program, words @ ..] = args else { return Err("azci starts this by itself".to_string()) };
-    let token = token(&Container::of(container)?)?;
+    let [name, desktop, folder, program, words @ ..] = args else { return Err("azci starts this by itself".to_string()) };
+    let container = make(name)?;
     let (mut line, program, folder, mut desktop) = (wide(exe_words::line(program, words)?), wide(program), wide(folder), wide(desktop));
     // SAFETY: the calls take a number.
     let [input, output, error] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| unsafe { GetStdHandle(which) });
-    let about = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: desktop.as_mut_ptr(), dwFlags: STARTF_USESTDHANDLES, hStdInput: input, hStdOutput: output, hStdError: error, ..Default::default() };
+    // each one once, or Windows takes none of them
+    let mut handles = vec![input, output, error];
+    handles.sort_unstable();
+    handles.dedup();
+    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, ..Default::default() };
+    let mut attributes = Attributes::new(4)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+    // not what every program in a container may open, only what is open to all of them by name
+    attributes.set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &1u32)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_slice())?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &NOT_EVEN)?;
+    let mut about = STARTUPINFOEXW { lpAttributeList: attributes.at(), ..Default::default() };
+    about.StartupInfo = STARTUPINFOW { cb: size_of::<STARTUPINFOEXW>() as u32, lpDesktop: desktop.as_mut_ptr(), dwFlags: STARTF_USESTDHANDLES, hStdInput: input, hStdOutput: output, hStdError: error, ..Default::default() };
     let mut made = PROCESS_INFORMATION::default();
-    // SAFETY: every text ends with a zero, the line may be written to, and all of them live until the call returns. The program gets the variables of this process, which
-    // are its own already, and stands in the same job object.
-    let done = unsafe { CreateProcessAsUserW(token.0, program.as_ptr(), line.as_mut_ptr(), ptr::null(), ptr::null(), 1, CREATE_NO_WINDOW, ptr::null(), folder.as_ptr(), &raw const about, &raw mut made) };
+    // SAFETY: every text ends with a zero, the line may be written to, and all of them and the attributes live until the call returns. The program gets the
+    // variables of this process, which are its own already, and stands in the same job object.
+    let done = unsafe {
+        CreateProcessW(program.as_ptr(), line.as_mut_ptr(), ptr::null(), ptr::null(), 1, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, ptr::null(), folder.as_ptr(), (&raw const about).cast(), &raw mut made)
+    };
     if done == 0 {
         return Err(failed("the program in its container"));
     }
     let (process, _thread, mut code) = (Held(made.hProcess), Held(made.hThread), 0);
-    // SAFETY: the handle is open, and the number lives until the call returns.
-    if unsafe { WaitForSingleObject(process.0, INFINITE) } != WAIT_OBJECT_0 || unsafe { GetExitCodeProcess(process.0, &raw mut code) } == 0 {
-        return Err(failed("the end of the program"));
+    loop {
+        // SAFETY: the handle is open.
+        match unsafe { WaitForSingleObject(process.0, LOOK_MS) } {
+            WAIT_OBJECT_0 => break,
+            WAIT_TIMEOUT if open_in_the_job()? > MOST_OPEN => {
+                // the service ends everything when this process has ended
+                return Ok(TOO_MUCH_OPEN);
+            }
+            WAIT_TIMEOUT => {}
+            _ => return Err(failed("the end of the program")),
+        }
     }
-    Ok(code)
+    // SAFETY: the handle is open, and the number lives until the call returns.
+    if unsafe { GetExitCodeProcess(process.0, &raw mut code) } == 0 { Err(failed("the end of the program")) } else { Ok(code) }
+}
+
+/// How much the processes of the job have open together.
+fn open_in_the_job() -> Result<u32, String> {
+    // two counts of 4 bytes, and then the processes
+    let mut room = [0usize; 1 + 1024];
+    // SAFETY: the room is as large as it is said to be, and null stands for the job of this process.
+    if unsafe { QueryInformationJobObject(ptr::null_mut(), JobObjectBasicProcessIdList, room.as_mut_ptr().cast(), size_of_val(&room) as u32, ptr::null_mut()) } == 0 {
+        return Err(failed("the processes of the job"));
+    }
+    let listed = (room[0] >> 32).min(1024);
+    let mut sum = 0u32;
+    for id in &room[1..=listed] {
+        // SAFETY: the call takes three numbers.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, *id as u32) };
+        // null: it has ended since
+        if !process.is_null() {
+            let (process, mut count) = (Held(process), 0);
+            // SAFETY: the handle is open, and the pointer is to a local value.
+            if unsafe { GetProcessHandleCount(process.0, &raw mut count) } != 0 {
+                sum = sum.saturating_add(count);
+            }
+        }
+    }
+    Ok(sum)
 }

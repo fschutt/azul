@@ -94,6 +94,8 @@ pub enum First {
     Signal(i32),
     /// The program never started.
     NotStarted(String),
+    /// It took more than it may have, and how much that is.
+    Over(String),
 }
 
 /// How the job ended.
@@ -319,6 +321,7 @@ fn watch(store: &Store, job: &Job, ask: &Ask, most: Most, own: &[PathBuf], raise
             First::Code(code) => return Ok(over(&mut disk)?.map_or(Ended::Code(code), Ended::Stopped)),
             First::Signal(signal) => return Ok(Ended::Signal(signal)),
             First::NotStarted(why) => return Ok(Ended::NotStarted(why)),
+            First::Over(why) => return Ok(Ended::Stopped(why)),
         }
         if job.cancel_requested() {
             return Ok(Ended::Cancelled);

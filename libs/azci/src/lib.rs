@@ -76,6 +76,8 @@ mod exe_jail_none;
 #[cfg(windows)]
 mod exe_jail_windows;
 #[cfg(windows)]
+mod exe_account_windows;
+#[cfg(windows)]
 mod exe_container_windows;
 #[cfg(windows)]
 mod exe_look_windows;

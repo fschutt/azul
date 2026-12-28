@@ -2,8 +2,8 @@
 //!
 //! The service has no rights over other accounts, so Windows does not tell it whose a process is, and a process of the account can hide from everybody of
 //! its own account or end the one that looks. So the set-up makes a second task, `azci-look`, which runs as SYSTEM. The service may start it and tell it
-//! nothing. It ends every process of the account until none is left, removes the folders that a job closed to the service, and writes what it found into
-//! `Azlin\look\last`, a file that only the system writes. An answer that does not come, that is old or that cannot be read is no answer: something may be left.
+//! nothing. It ends every process of the accounts that programs had until none is left, removes the folders that a job closed to the service, removes those
+//! accounts, makes a new one for the next program (`exe_account_windows`), and writes what it found into `Azlin\look\last`, a file that only the system writes. An answer that does not come, that is old or that cannot be read is no answer: something may be left.
 
 use std::{
     fs,
@@ -27,14 +27,18 @@ use windows_sys::Win32::{
 };
 
 use crate::{
+    exe_account_windows::{self, Ours},
     exe_jail_windows::{failed, text_of, Held, ENDED},
+    exe_net_windows,
     fsio::{self, io_error},
     own_end::Left,
     step_read,
 };
 
-/// `azci __exe-look SID`, the whole of what the task does.
+/// `azci __exe-look`, the whole of what the task does.
 pub const VERB: &str = "__exe-look";
+/// Beside the answer: why it is not a good one.
+const WHY: &str = "why";
 const TASK: &str = "azci-look";
 /// In the folder of a job: names in it that the service could not remove.
 const CLOSED: &str = "closed";
@@ -75,6 +79,11 @@ fn root() -> Result<PathBuf, String> {
     Ok(bin.parent().ok_or("a program without a folder")?.to_path_buf())
 }
 
+/// Where the answers of the system stand, and the account of the next program.
+pub fn folder() -> Result<PathBuf, String> {
+    Ok(root()?.join("look"))
+}
+
 /// Reads an answer: when the look began, in milliseconds since the start of the machine, and what it found.
 fn read(text: &str) -> Option<(u64, Found)> {
     let (began, word) = text.trim().split_once(' ')?;
@@ -85,7 +94,11 @@ fn read(text: &str) -> Option<(u64, Found)> {
 pub fn left() -> Left {
     match asked() {
         Ok(Found::Nothing) => Left::Nothing,
-        Ok(Found::Something) => Left::Programs,
+        Ok(Found::Something) => {
+            let why = folder().and_then(|look| fsio::read_text_capped(&look.join(WHY), 4096)).unwrap_or_else(|_| "no reason was written".to_string());
+            eprintln!("AzCI: the clean-up after a program did not end well: {}", why.trim());
+            Left::Programs
+        }
         Err(why) => {
             eprintln!("AzCI: whether the program left something running is not known: {why}");
             Left::Programs
@@ -135,27 +148,43 @@ pub fn remove(job: &Path, name: &str) -> Result<(), String> {
     }
 }
 
-/// `azci __exe-look SID`, as SYSTEM.
+/// `azci __exe-look`, as SYSTEM: what is left of the last program goes, and the next one gets an account of its own.
 pub fn command(args: &[String]) -> Result<u8, String> {
-    let [sid] = args else { return Err("the task of azci starts this".to_string()) };
+    let [] = args else { return Err("the task of azci starts this".to_string()) };
     let root = root()?;
     let began = since_start();
     for name in [SE_DEBUG_NAME, SE_BACKUP_NAME, SE_RESTORE_NAME] {
         lend(name)?;
     }
-    let until = Instant::now() + Duration::from_secs(20);
-    let found = loop {
-        match end_all(sid)? {
-            0 => break Found::Nothing,
-            _ if Instant::now() > until => break Found::Something,
-            _ => std::thread::sleep(Duration::from_millis(20)),
+    let found = match renew(&root) {
+        Ok(()) => Found::Nothing,
+        Err(why) => {
+            // the task has no window: the service shows this file
+            fsio::write_whole(&root.join("look").join(WHY), &why)?;
+            Found::Something
         }
     };
-    if found == Found::Nothing {
-        clear(&root.join("azci").join("jobs"));
-    }
     fsio::write_whole(&root.join("look").join("last"), format!("{began} {}\n", found.word()))?;
     Ok(0)
+}
+
+fn renew(root: &Path) -> Result<(), String> {
+    let old = exe_account_windows::all()?;
+    let until = Instant::now() + Duration::from_secs(20);
+    while end_all(&old)? > 0 {
+        if Instant::now() > until {
+            return Err("a program does not end, or a process has no account that Windows names".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    clear(&root.join("azci").join("jobs"));
+    for account in &old {
+        exe_account_windows::remove(account)?;
+    }
+    let (new, password) = exe_account_windows::make()?;
+    // closed before anybody knows its password
+    exe_net_windows::off(&new.sid)?;
+    exe_account_windows::hand_over(&root.join("look"), &new, &password)
 }
 
 /// Removes in every job that has the note what its program had. The service writes these folders, so everything goes through open folders and by fixed names.
@@ -212,8 +241,9 @@ fn account_of(process: &Held) -> Result<String, String> {
     text_of(unsafe { (*room.as_ptr().cast::<TOKEN_USER>()).User.Sid })
 }
 
-/// Ends every process of the account and says how many there were. A process whose account Windows does not name counts as well.
-fn end_all(sid: &str) -> Result<usize, String> {
+/// Ends every process of the accounts and says how many there were. A process whose account Windows does not name counts as well.
+fn end_all(accounts: &[Ours]) -> Result<usize, String> {
+    let of_them = |sid: &str| accounts.iter().any(|account| account.sid == sid);
     let (mut level, mut list, mut count) = (0u32, ptr::null_mut::<u16>(), 0u32);
     // SAFETY: null stands for this machine, and the pointers are to local values.
     if unsafe { WTSEnumerateProcessesExW(ptr::null_mut(), &raw mut level, EVERY_SESSION, &raw mut list, &raw mut count) } == 0 {
@@ -233,14 +263,14 @@ fn end_all(sid: &str) -> Result<usize, String> {
             continue;
         }
         // an account that cannot be written down counts as well
-        if text_of(one.pUserSid).map_or(true, |account| account == sid) {
+        if text_of(one.pUserSid).map_or(true, |account| of_them(&account)) {
             found += 1;
             // SAFETY: the call takes three numbers; null: it has ended by itself, or the next look finds it again.
             let process = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, one.ProcessId) };
             if !process.is_null() {
                 let process = Held(process);
                 // the number of a process that has just ended can be the one of another already
-                if account_of(&process).is_ok_and(|account| account == sid) {
+                if account_of(&process).is_ok_and(|account| of_them(&account)) {
                     // SAFETY: the handle is open.
                     unsafe { TerminateProcess(process.0, ENDED) };
                 }

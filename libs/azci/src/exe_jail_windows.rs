@@ -1,12 +1,14 @@
 //! The walls of a program of another machine on Windows.
 //!
-//! - an account of its own (`azci-job`) without rights, made when azci was set up: the files of azci, its keys and the folders of the people are closed to it;
+//! - an account of its own without rights, made for this one program and removed after it (`exe_account_windows`): the files of azci, its keys and the folders of
+//!   the people are closed to it;
 //! - a container of its own (`exe_container_windows`): it writes in the folders of its job only and has no network. The filters of `exe_net_windows` close the
 //!   network to the account once more;
 //! - a job object: memory, processors, the number of processes, no way out of it, no clipboard and no switch-off. It ends with the last handle, so also when azci is
 //!   killed. The first process is put in while it still stands still, so nothing of it ever runs outside;
 //! - a desktop of its own, so it has no window in common with azci;
-//! - after it, the system itself ends everything that still runs under that account and counts it (`exe_look_windows`). So there is one program at a time.
+//! - after it, the system itself ends everything that still runs under that account, counts it and removes the account (`exe_look_windows`). So there is one
+//!   program at a time.
 //!
 //! A program under this account has the sign-in of azci as well, and Windows would let it read and end the processes of azci: `own_process_windows` closes
 //! them.
@@ -27,7 +29,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree, SetHandleInformation, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
-        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_WINDOW_OBJECT, TRUSTEE_IS_NAME, TRUSTEE_IS_SID},
+        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, ACCESS_MODE, EXPLICIT_ACCESS_W, GRANT_ACCESS, REVOKE_ACCESS, SE_WINDOW_OBJECT, TRUSTEE_IS_SID},
         ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     },
     System::{
@@ -43,7 +45,7 @@ use windows_sys::Win32::{
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
         Threading::{
             CreateProcessWithLogonW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-            CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+            CREATE_UNICODE_ENVIRONMENT, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
         },
     },
 };
@@ -52,15 +54,14 @@ use azlin_secrets::Zeroizing;
 
 use crate::{
     exe_box::{First, Most, Plan},
+    exe_account_windows,
     exe_container_windows::{self, Container},
     exe_look_windows, exe_words,
     fsio::{self, io_error},
     own_end::Left,
 };
 
-pub const HOW: &str = "under the account azci-job, in the folder of the job, in a container without a network and without the folders of anybody else";
-/// The name and the password of the account, one on each line, beside the folder of azci. Only azci and the administrators read it.
-const ACCOUNT_FILE: &str = "exe-account";
+pub const HOW: &str = "under an account of their own that is gone afterwards, in the folder of the job, in a container without a network and without the folders of anybody else";
 /// What a program needs of the window station and the desktop it starts in, found by trying on Windows Server 2025: with fewer rights `user32.dll` does not
 /// start. Not among them: to change the list of rights and to take the object over.
 const ON_THE_STATION: u32 = 0x0002_036f;
@@ -96,25 +97,26 @@ pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 struct Account {
     name: String,
     password: Zeroizing<String>,
+    /// Its number, `S-1-5-21-...`.
+    sid: String,
 }
 
-fn account_file() -> Result<PathBuf, String> {
-    let root = crate::job::Store::default_root()?;
-    Ok(root.join(ACCOUNT_FILE))
-}
-
+/// The account that the last look made. Only the system writes the file, and only azci and the administrators read it.
 fn account() -> Result<Account, String> {
-    let file = account_file()?;
-    let text = Zeroizing::new(fsio::read_text_capped(&file, 4096).map_err(|why| format!("the account for programs is missing: azci was not set up as a server here ({why})"))?);
-    let mut lines = text.lines().map(str::trim);
-    match (lines.next().filter(|name| !name.is_empty()), lines.next().filter(|password| !password.is_empty())) {
-        (Some(name), Some(password)) => Ok(Account { name: name.to_string(), password: Zeroizing::new(password.to_string()) }),
-        _ => Err(format!("{}: a name and a password are needed", file.display())),
+    let file = exe_look_windows::folder()?.join(exe_account_windows::FILE);
+    let text = Zeroizing::new(fsio::read_text_capped(&file, 4096)?);
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    match (lines.next(), lines.next(), lines.next()) {
+        (Some(name), Some(password), Some(sid)) => Ok(Account { name: name.to_string(), password: Zeroizing::new(password.to_string()), sid: sid.to_string() }),
+        _ => Err(format!("{}: a name, a password and a number are needed", file.display())),
     }
 }
 
 pub fn stands() -> Result<(), String> {
-    account().map(|_| ())
+    match exe_look_windows::folder() {
+        Ok(folder) if folder.is_dir() => Ok(()),
+        _ => Err("azci was not set up as a server here: azci native server".to_string()),
+    }
 }
 
 fn memory_mb() -> Result<u64, String> {
@@ -204,30 +206,21 @@ pub fn text_of(number: PSID) -> Result<String, String> {
     Ok(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) }))
 }
 
-/// Lets the account use a window station or a desktop, beside those that may already.
-fn let_use(object: HANDLE, who: &Who<'_>, rights: u32, what: &str) -> Result<(), String> {
+/// Changes who may use a window station or a desktop: the account gets `rights` beside those that may already, or what it had is taken back.
+fn let_use(object: HANDLE, sid: &str, mode: ACCESS_MODE, rights: u32, what: &str) -> Result<(), String> {
     let told = |code: u32, step: &str| if code == 0 { Ok(()) } else { Err(format!("{what}, {step}: {}", std::io::Error::from_raw_os_error(code.cast_signed()))) };
     if object.is_null() {
         return Err(failed(what));
     }
-    let mut name = match who {
-        Who::Account(account) => wide(&account.name),
-        Who::AnyContainer => Vec::new(),
-    };
-    // `S-1-15-2-1`, every program in a container: its version, how many numbers follow, whose number it is (15), and the numbers. The station is the one of this
-    // service, and nobody else has a container there
-    let mut any: [u32; 4] = [u32::from_ne_bytes([1, 2, 0, 0]), u32::from_ne_bytes([0, 0, 0, 15]), 2, 1];
+    let who = exe_account_windows::sid(sid)?;
     let (mut before, mut about, mut after): (*mut ACL, PSECURITY_DESCRIPTOR, *mut ACL) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: the handle belongs to this process, and the pointers are to local values. `before` points into `about`.
     let code = unsafe { GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), &raw mut before, ptr::null_mut(), &raw mut about) };
     let _about = Local(about);
     told(code, "its rights")?;
-    let mut entry = EXPLICIT_ACCESS_W { grfAccessPermissions: rights, grfAccessMode: GRANT_ACCESS, ..Default::default() };
-    match who {
-        Who::Account(_) => (entry.Trustee.TrusteeForm, entry.Trustee.ptstrName) = (TRUSTEE_IS_NAME, name.as_mut_ptr()),
-        Who::AnyContainer => (entry.Trustee.TrusteeForm, entry.Trustee.ptstrName) = (TRUSTEE_IS_SID, any.as_mut_ptr().cast()),
-    }
-    // SAFETY: one entry, whose name or number is whole and lives until the call returns.
+    let mut entry = EXPLICIT_ACCESS_W { grfAccessPermissions: rights, grfAccessMode: mode, ..Default::default() };
+    (entry.Trustee.TrusteeForm, entry.Trustee.ptstrName) = (TRUSTEE_IS_SID, who.0.cast());
+    // SAFETY: one entry, whose number is whole and lives until the call returns.
     let code = unsafe { SetEntriesInAclW(1, &raw const entry, before, &raw mut after) };
     let _after = Local(after.cast());
     told(code, "the new rights")?;
@@ -235,45 +228,50 @@ fn let_use(object: HANDLE, who: &Who<'_>, rights: u32, what: &str) -> Result<(),
     told(unsafe { SetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), after, ptr::null()) }, "setting them")
 }
 
-/// Who gets to use the station or a desktop.
-enum Who<'a> {
-    Account(&'a Account),
-    AnyContainer,
+fn station() -> HANDLE {
+    // SAFETY: the handle needs no closing.
+    unsafe { GetProcessWindowStation() }.cast()
 }
 
-/// The desktop of one program, which goes with it.
+/// The desktop of one program, which goes with it. The station forgets the account and the container then.
 struct Desktop {
     handle: HDESK,
+    /// With its station: `Service-0x0-...\\azci.job...`.
     name: String,
+    let_in: Vec<String>,
 }
 
 impl Drop for Desktop {
     fn drop(&mut self) {
         // SAFETY: `make` opened it, and nothing else closes it.
         unsafe { CloseDesktop(self.handle) };
+        for sid in &self.let_in {
+            if let Err(why) = let_use(station(), sid, REVOKE_ACCESS, 0, "the window station") {
+                eprintln!("AzCI: {why}");
+            }
+        }
     }
 }
 
 impl Desktop {
-    fn make(account: &Account, name: &str) -> Result<Desktop, String> {
-        // SAFETY: the handle needs no closing.
-        let station = unsafe { GetProcessWindowStation() };
+    fn make(name: &str, who: [&str; 2]) -> Result<Desktop, String> {
         let called = wide(name);
         // SAFETY: the name ends with a zero, and null stands for the usual.
         let handle = unsafe { CreateDesktopW(called.as_ptr(), ptr::null(), ptr::null(), 0, GENERIC_ALL, ptr::null()) };
         if handle.is_null() {
             return Err(failed("a desktop for the program"));
         }
+        let mut desktop = Desktop { handle, name: String::new(), let_in: Vec::new() };
         let (mut room, mut length) = ([0u16; 128], 0);
         // SAFETY: the room is as large as it is said to be. One place stays empty, so the text ends with a zero.
-        let told = unsafe { GetUserObjectInformationW(station.cast(), UOI_NAME, room.as_mut_ptr().cast(), 254, &raw mut length) };
-        let desktop = Desktop { handle, name: format!("{}\\{name}", String::from_utf16_lossy(room.split(|unit| *unit == 0).next().unwrap_or(&[]))) };
-        if told == 0 {
+        if unsafe { GetUserObjectInformationW(station(), UOI_NAME, room.as_mut_ptr().cast(), 254, &raw mut length) } == 0 {
             return Err(failed("the name of the window station"));
         }
-        for who in [Who::Account(account), Who::AnyContainer] {
-            let_use(station.cast(), &who, ON_THE_STATION, "the window station")?;
-            let_use(desktop.handle.cast(), &who, ON_THE_DESKTOP, "the desktop")?;
+        desktop.name = format!("{}\\{name}", String::from_utf16_lossy(room.split(|unit| *unit == 0).next().unwrap_or(&[])));
+        for sid in who {
+            desktop.let_in.push(sid.to_string());
+            let_use(station(), sid, GRANT_ACCESS, ON_THE_STATION, "the window station")?;
+            let_use(desktop.handle.cast(), sid, GRANT_ACCESS, ON_THE_DESKTOP, "the desktop")?;
         }
         Ok(desktop)
     }
@@ -308,7 +306,8 @@ fn start(account: &Account, object: &Held, desktop: &Desktop, program: &Path, li
             name.as_ptr(),
             here.as_ptr(),
             password.as_ptr(),
-            0,
+            // the container needs a place in the registry of the account
+            LOGON_WITH_PROFILE,
             program.as_ptr(),
             line.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
@@ -366,7 +365,7 @@ fn variables(plan: &Plan<'_>, account: &Account) -> Vec<(String, String)> {
 /// Gives the account and the container the folders that the program writes, and nothing above them. The program needs both.
 fn hand_over(account: &Account, container: &str, folders: [&Path; 3]) -> Result<(), String> {
     for folder in folders {
-        let done = Command::new("icacls").arg(folder).args(["/grant", &format!("{}:(OI)(CI)M", account.name), &format!("*{container}:(OI)(CI)M"), "/T", "/C", "/Q"]).stdin(Stdio::null()).output().map_err(|e| format!("icacls: {e}"))?;
+        let done = Command::new("icacls").arg(folder).args(["/grant", &format!("*{}:(OI)(CI)M", account.sid), &format!("*{container}:(OI)(CI)M"), "/T", "/C", "/Q"]).stdin(Stdio::null()).output().map_err(|e| format!("icacls: {e}"))?;
         if !done.status.success() {
             return Err(format!("icacls {}: {}", folder.display(), String::from_utf8_lossy(&done.stderr).trim()));
         }
@@ -380,16 +379,16 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
-    let account = account()?;
     let alone = fsio::lock_file_for(&account_lock()?, FOR_A_LOOK)?.ok_or("another program of another machine runs here, and there is one at a time")?;
-    // what an azci left that was killed
+    // what an azci left that was killed goes, and this program gets an account that nobody had before
     if exe_look_windows::left() == Left::Programs {
         return Err("whether a program of an earlier job still runs here is not known, or it could not be ended".to_string());
     }
-    let name = exe_container_windows::name_of(plan.job)?;
+    let (account, name) = (account()?, exe_container_windows::name_of(plan.job)?);
+    let container = Container::of(&name)?.text()?;
     let (program, work) = (plain(&plan.program), plain(&plan.work));
-    hand_over(&account, &Container::of(&name)?.text()?, [&work, &plain(&plan.home), &plain(&plan.tmp)])?;
-    let (object, desktop) = (object(plan.most)?, Desktop::make(&account, &name)?);
+    hand_over(&account, &container, [&work, &plain(&plan.home), &plain(&plan.tmp)])?;
+    let (object, desktop) = (object(plan.most)?, Desktop::make(&name, [&account.sid, &container])?);
     let log = crate::private::append(&plan.log).map_err(|e| io_error(&plan.log, &e))?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut words = vec![exe_container_windows::FIRST.to_string(), name, desktop.name.clone(), work.display().to_string(), program.display().to_string()];
@@ -424,7 +423,7 @@ const FOR_A_LOOK: Duration = Duration::from_secs(70);
 
 /// Held by the one that uses the account, for a program or for a sweep.
 fn account_lock() -> Result<PathBuf, String> {
-    Ok(account_file()?.with_extension("lock"))
+    Ok(crate::job::Store::default_root()?.join("exe-account.lock"))
 }
 
 fn code(process: &Held) -> Result<u32, String> {
@@ -439,7 +438,11 @@ impl Raised {
         match unsafe { WaitForSingleObject(self.program.0, 0) } {
             WAIT_TIMEOUT => Ok(First::Runs),
             // the 32 bits as they are: a crash is a large number (0xC0000005), and 0 is 0 only
-            WAIT_OBJECT_0 => code(&self.program).map(|code| if code == exe_container_windows::NOT_STARTED { First::NotStarted("the lines above say why".to_string()) } else { First::Code(code.cast_signed()) }),
+            WAIT_OBJECT_0 => Ok(match code(&self.program)? {
+                exe_container_windows::NOT_STARTED => First::NotStarted("the lines above say why".to_string()),
+                exe_container_windows::TOO_MUCH_OPEN => First::Over(format!("it had more than {} things open", exe_container_windows::MOST_OPEN)),
+                code => First::Code(code.cast_signed()),
+            }),
             _ => Err(failed("waiting for the program")),
         }
     }
