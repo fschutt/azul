@@ -276,3 +276,55 @@ fn a_native_job_has_tcp_udp_and_ping_and_no_page_of_a_file_goes_into_a_socket() 
         assert_eq!((ask("sendto", [3, 0, 1, 0x2000_4000]), ask("sendmsg", [3, 0, 0x4000, 1])), (OPEN, OPEN));
     }
 }
+
+#[test]
+fn the_engine_of_an_app_has_tcp_alone_and_no_send_connects() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for flags in [0, 0o4000 | 0o2000000] {
+            for family in [2, 10] {
+                for protocol in 0..300 {
+                    let right = if [0, 6].contains(&protocol) { (OPEN, OPEN) } else { (TELL, NO_SUCH_SOCKET) };
+                    assert_eq!(engine(machine, Who::Engine, "socket", [family, 1 | flags, protocol]), right, "stream {protocol}");
+                    // the C library asks for the first one when it sorts the addresses of a name, and goes on without: no alarm
+                    let told = if protocol == 0 { NO_SUCH_SOCKET } else { TELL };
+                    assert_eq!(engine(machine, Who::Engine, "socket", [family, 2 | flags, protocol]), (told, NO_SUCH_SOCKET), "datagram {protocol}");
+                }
+                assert_eq!([3, 4, 5, 6].map(|kind| engine(machine, Who::Engine, "socket", [family, kind | flags, 0])), [(TELL, NO_SUCH_SOCKET); 4]);
+            }
+        }
+        for who in [Who::Engine, Who::Host] {
+            let send = |name: &str, flags: u64| {
+                let arguments = if name == "sendmsg" { [3, 0, flags, 0, 0, 0] } else { [3, 0, 1, flags, 0, 0] };
+                run(&compiled(machine, who, Told::Nobody), machine.way(), number(machine, name), arguments)
+            };
+            for name in ["sendto", "sendmsg", "sendmmsg"] {
+                // MSG_NOSIGNAL with MSG_DONTWAIT; MSG_FASTOPEN alone and among them; MSG_OOB
+                assert_eq!([0x4040, 0x2000_0000, 0x2000_4040, 1].map(|flags| send(name, flags)), [OPEN, REFUSED, REFUSED, REFUSED], "{who:?} {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_engine_of_a_step_has_no_other_protocol_over_the_internet() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for (datagrams, ours) in [(Datagrams::Open, true), (Datagrams::Closed, false)] {
+            let who = Who::CiEngine(Sockets { local: Local::Closed, datagrams });
+            for protocol in 0..300 {
+                assert_eq!(engine(machine, who, "socket", [2, 1, protocol]).1 == OPEN, [0, 6].contains(&protocol), "stream {protocol}");
+                assert_eq!(engine(machine, who, "socket", [10, 2, protocol]).1 == OPEN, ours && [0, 17].contains(&protocol), "datagram {protocol}");
+            }
+        }
+    }
+}
+
+/// The first answer of a filter counts, and `open` comes first: a name in both parts would be open without a look.
+#[test]
+fn what_is_looked_at_does_not_stand_among_the_open_ones() {
+    for asked in part_of(ENGINE, "asked") {
+        assert!(!["open", "host", "ci"].iter().any(|open| part_of(ENGINE, open).any(|name| name == asked)), "{asked}");
+    }
+    for name in ["setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
+        assert!(part_of(ENGINE, "asked").any(|asked| asked == name), "{name}");
+    }
+}
