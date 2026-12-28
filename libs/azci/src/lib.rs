@@ -157,6 +157,8 @@ mod lock_linux;
 mod lock_mac;
 #[allow(dead_code)]
 mod lock_tries;
+#[allow(dead_code)]
+mod lock_told;
 mod lock_try;
 mod lock_windows;
 mod retention;

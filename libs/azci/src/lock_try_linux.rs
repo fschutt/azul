@@ -170,7 +170,7 @@ pub fn native_box(root: &Path, say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act
     baits_in(&files, baits)?;
     let cache = laid.run.join("cache");
     let outside = Outside { store: root, limits: LIMITS, stop: &|| false, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, persons: None, keeps: false, repo: REPO, cache: cache.clone() };
-    let sealed = Sealed::start(&outside, &Needs { label: "ubuntu-24.04".to_string(), packages: Vec::new(), node: None }, None, say).map_err(|e| e.to_string())?;
+    let sealed = Sealed::start_to_try(&outside, &Needs { label: "ubuntu-24.04".to_string(), packages: Vec::new(), node: None }, None, say).map_err(|e| e.to_string())?;
     let step = |script: &str, look: &dyn Fn()| {
         let step = sealed.step(script, &[]);
         sealed.run(step, STEP, &mut |_| {}, &|| {
