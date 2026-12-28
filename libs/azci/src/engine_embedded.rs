@@ -200,7 +200,7 @@ impl Runtime for WasmerEmbedded {
 
     fn command(&self, args: &[String]) -> Command {
         let mut command = self.start();
-        command.args(args).env("WASMER_CACHE_DIR", &self.cache).env(crate::engine::ZONE.0, crate::engine::ZONE.1);
+        command.args(args).env("WASMER_CACHE_DIR", &self.cache).envs([azlin_service_parent::GUEST_ZONE]);
         command
     }
 

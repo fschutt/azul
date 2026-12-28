@@ -80,7 +80,7 @@ impl Runtime for WasmerChild {
         let mut command = Command::new(&self.program);
         command.args(args);
         command.envs(crate::nodehome::wasmer_env_ready_in(&|name| std::env::var(name).ok()));
-        command.env(ZONE.0, ZONE.1);
+        command.envs([azlin_service_parent::GUEST_ZONE]);
         crate::private::like_the_user(&mut command);
         command
     }
@@ -93,10 +93,6 @@ impl Runtime for WasmerChild {
         runtime::patch_set_of(store, &self.program)
     }
 }
-
-/// The zone of the engine process, never the one of the computer: V8 asks the process for it, so `new Date().getHours()` of a job was
-/// another on a server in Berlin than on one in UTC. The guest's own `TZ` comes with `--env` and is not this one.
-pub(crate) const ZONE: (&str, &str) = ("TZ", "UTC");
 
 /// Whether the engine that `start` starts has a feature: the flag of the feature is in its help.
 pub(crate) fn knows(mut start: Command, feature: &str) -> Result<bool, String> {
