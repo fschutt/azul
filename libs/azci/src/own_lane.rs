@@ -3,9 +3,8 @@
 //!
 //! The line stands in the azci.json of the main branch, and a person approves it with everything else there (`azci config approve`, or AzWorkspace).
 //! Then `azci run ci:push --native` runs the jobs of its workflows here, and `azci run --native -- 'COMMAND'` one command. The repository is the one that
-//! the `origin` of the checkout names. One without that line and a pull request stay in the WASM lane, and so does what another machine sends, unless it is a single command and the owner of
-//! the network switched that on for this machine (`native_sent.rs`). When the line
-//! goes from the main branch, or the approval does (`azci config forget`), the lane is shut again.
+//! the `origin` of the checkout names. One without that line and a pull request stay in the WASM lane. So does what another machine sends, unless it is a
+//! single command and both the owner of the network and the person at this machine allowed that here (`native_sent.rs`). When the line goes from the main branch, or the approval does (`azci config forget`), the lane is shut again.
 //!
 //! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
 //! everything goes that is not a file of the commit, but for the folders that a build tool marks as a cache (`CACHEDIR.TAG`, as cargo does for
@@ -512,8 +511,9 @@ impl Place {
             format!("the place {}: {why}{left}", dir.display())
         })?;
         let kept = if kept.is_empty() { "nothing".to_string() } else { kept.join(", ") };
-        say(&format!("{} has the files of the sender; kept from the jobs before: {kept}", dir.display()));
-        self.used(root, say);
+        say(&format!("the place {} has the files of the sender; kept from the jobs before: {kept}", dir.file_name().unwrap_or_default().display()));
+        // the sender reads the log of the job, and what goes here are places of other repositories
+        self.used(root, &mut |line| eprintln!("AzCI: {line}"));
         Ok(())
     }
 
