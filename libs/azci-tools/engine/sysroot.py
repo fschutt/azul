@@ -101,7 +101,7 @@ def package(debs, digest, file):
 def unpack(cpu, names, to, debs):
     rows = [(name, *pinned()[cpu, name]) for name in names]
     mark = to.with_name(to.name + ".made-from")
-    text = "".join(f"{name} {version} {digest}\n" for name, version, digest, _ in rows)
+    text = "links inside\n" + "".join(f"{name} {version} {digest}\n" for name, version, digest, _ in rows)
     if to.exists() and mark.exists() and mark.read_text() == text:
         return
     made = to.with_name(to.name + ".part")
@@ -113,6 +113,11 @@ def unpack(cpu, names, to, debs):
     for link in ("lib", "lib64"):  # Ubuntu's own base package makes these links
         if (made / "usr" / link).is_dir() and not (made / link).exists():
             (made / link).symlink_to(f"usr/{link}")
+    for link in made.rglob("*"):  # /lib64/ld-linux-x86-64.so.2 names /lib/..., which is the loader of this computer
+        if link.is_symlink() and os.readlink(link).startswith("/"):
+            inside = made / os.readlink(link).lstrip("/")
+            link.unlink()
+            link.symlink_to(os.path.relpath(inside, link.parent.resolve()))
     shutil.rmtree(to, ignore_errors=True)
     made.rename(to)
     mark.write_text(text)
