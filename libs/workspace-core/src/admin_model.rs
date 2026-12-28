@@ -796,7 +796,7 @@ pub struct Workspace {
     /// The folders that wait for a web server ([`crate::half::SentFolder`]). Left out of the file while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sent: Vec<crate::half::SentFolder>,
-    /// The names that pointed to a server which left the list ([`crate::vm::leftover`]). Left out of the file while there are none.
+    /// The DNS names that pointed to a deleted server ([`crate::vm::leftover`]). An empty list is left out of the saved file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<crate::vm::leftover::Leftover>,
     pub onboarding: Onboarding,

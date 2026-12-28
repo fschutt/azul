@@ -89,7 +89,7 @@ pub(crate) enum Job {
     End { env: Env, seq: u64, shown: ShownDelete },
     /// The person looked at the account and the server of order `seq` is gone there.
     Gone { env: Env, seq: u64 },
-    /// Whether the names of servers that are gone still point to them.
+    /// Asks DNS whether the names of deleted servers still point to their old addresses.
     Names { dns: Arc<dyn DnsLookup>, names: Vec<Leftover> },
     /// The server is among the servers: the key made for it does not wait any more.
     ForgetKey { dir: PathBuf },

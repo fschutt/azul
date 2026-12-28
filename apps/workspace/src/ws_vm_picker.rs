@@ -211,7 +211,7 @@ pub(crate) enum VmSheet {
 pub(crate) enum VmAct {
     /// The servers of an earlier version and the key that waits are read (the timer, once a run).
     Load,
-    /// DNS is asked for the names of servers that are gone (the timer, every four hours).
+    /// The timer asks DNS, every four hours, whether names such as `mail.example.org` still point to a deleted server.
     LookNames,
     /// The flow is shown, and begun when it was not.
     Start,
@@ -285,7 +285,7 @@ pub(crate) enum OpenedFrom {
 /// What the flow holds while the window runs. Nothing of it is saved but the note about the key.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct VmUi {
-    /// When the names of servers that are gone were looked at last (seconds since 1970).
+    /// When DNS was last asked for the names of deleted servers (seconds since 1970).
     pub(crate) names_at: u64,
     pub(crate) role: Role,
     pub(crate) asks_role: AsksRole,
@@ -886,15 +886,15 @@ pub(crate) fn due(ws: &Ws) -> Option<VmAct> {
     (!waits && !ws.vm.loaded).then_some(VmAct::Load)
 }
 
-/// How often the names of servers that are gone are looked at, in seconds.
+/// The time between two DNS lookups for the names of deleted servers, in seconds.
 const NAMES_EVERY: u64 = 4 * 60 * 60;
 
-/// Whether the names of servers that are gone are looked at now. Only DNS is asked.
+/// Whether it is time to ask DNS again for the names of deleted servers.
 pub(crate) fn names_due(ws: &Ws, now: u64) -> bool {
     ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open && !ws.workspace.leftovers.is_empty() && now.saturating_sub(ws.vm.names_at) >= NAMES_EVERY
 }
 
-/// A line for each name that still points to a server that is gone. Its button opens the domain, where the record can be deleted.
+/// One line for each name that still points to a deleted server. Its button opens the domain, where the DNS record can be deleted.
 pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     let still = ws.workspace.leftovers.iter().filter(|left| left.seen == Seen::StillThere);
     still

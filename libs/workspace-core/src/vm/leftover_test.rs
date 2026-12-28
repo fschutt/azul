@@ -31,7 +31,7 @@ fn a_name_stays_in_the_list_until_it_points_somewhere_else() {
     look(&mut ws, &dns);
     assert!(!ws.leftovers.is_empty() && ws.leftovers.iter().all(|left| left.seen == Seen::StillThere));
 
-    // the file keeps it
+    // the name is still there after saving and loading the workspace
     let text = serde_json::to_string(&ws).expect("a file");
     assert_eq!(serde_json::from_str::<Workspace>(&text).expect("the same").leftovers, ws.leftovers);
 
