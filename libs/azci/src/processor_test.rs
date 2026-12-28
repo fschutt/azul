@@ -181,6 +181,24 @@ fn an_older_linux_with_a_handler_makes_no_box() {
 }
 
 #[test]
+fn a_machine_that_emulates_is_told_how_to_stop_it() {
+    let bed = Bed::new("told");
+    let folder = bed.folder.join("handlers");
+    for (file, magic) in [("python3.13", "2b0e0d0a"), ("llvm-19-runtime.binfmt", "4243")] {
+        fs::write(folder.join(file), format!("enabled\ninterpreter /usr/bin/{file}\nflags: \noffset 0\nmagic {magic}\n")).unwrap();
+    }
+    let names = named_well(handlers(&folder).into_iter().filter(Handler::is_for_programs).map(|handler| handler.name));
+    assert_eq!(names, ["qemu-aarch64"], "Java, Python and LLVM are harmless");
+    let line = emulates_line(&names).unwrap();
+    assert!(line.contains("sudo sh -c") && line.contains("echo -1 > /proc/sys/fs/binfmt_misc/qemu-aarch64"), "{line}");
+    assert_eq!(emulates_line(&[]), None);
+    // the names come from another machine, and the line runs as root
+    let bad = ["a'; rm x; '", "../../etc/passwd", "$(id)", "", ".hidden", "-x", "a b"].map(str::to_string);
+    assert_eq!(named_well(bad.into_iter()), Vec::<String>::new());
+    assert_eq!(named_well((0..99).map(|at| format!("qemu-{at}"))).len(), 16);
+}
+
+#[test]
 fn a_handler_that_is_no_text_of_linux_is_none() {
     for text in ["", "enabled\n", "enabled\nmagic 7f4\n", "enabled\nmagic zz\n", "enabled\noffset x\nmagic 7f\n", "enabled\nextension .py\ninterpreter /usr/bin/python3\n"] {
         assert_eq!(Handler::parse("one", text), None, "{text:?}");
