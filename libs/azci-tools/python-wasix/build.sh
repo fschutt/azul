@@ -46,8 +46,8 @@ libs)
   # the part of libffi for wasm is JavaScript for Emscripten: ffi_wasix.c stands in its place, and configure only makes the headers
   cd "$(folder libffi-)"; run libffi ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-docs CFLAGS="$OPT"
   cp "$HERE/ffi_wasix.c" src/wasm/
-  I="$(dirname "$(find . -name ffi.h -path '*include*' | head -n 1)")"
-  for f in src/prep_cif.c src/types.c src/wasm/ffi_wasix.c; do run "libffi-$(basename "$f" .c)" wasixcc $OPT -I"$I" -Iinclude -Isrc/wasm -I"$(dirname "$(find . -name fficonfig.h | head -n 1)")" -c "$f" -o "$(basename "$f" .c).o"; done
+  I=wasm32-unknown-wasi/include; [ -s "$I/ffi.h" ] && [ -s "$I/../fficonfig.h" ] || { echo "python: configure of libffi made no headers in $I" >&2; exit 5; } # msvc_build brings the headers of another processor
+  for f in src/prep_cif.c src/types.c src/wasm/ffi_wasix.c; do run "libffi-$(basename "$f" .c)" wasixcc $OPT -I"$I" -Iinclude -Isrc/wasm -Iwasm32-unknown-wasi -c "$f" -o "$(basename "$f" .c).o"; done
   rm -f "$L/lib/libffi.a"; wasixar rcs "$L/lib/libffi.a" prep_cif.o types.o ffi_wasix.o; cp "$I/ffi.h" "$I/ffitarget.h" "$L/include/"
   # ncurses for this machine first: its tic writes the terminals that the package brings
   N="$(folder ncurses-)"; mkdir -p "$TOP/host-ncurses"
