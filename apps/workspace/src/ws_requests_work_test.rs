@@ -153,6 +153,10 @@ impl Bench {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("sdt.toml"), format!("format = 2\n\n[site]\nname = \"Shop\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n{more}")).unwrap();
         std::fs::write(folder.join("index.html"), body).unwrap();
+        // the file that the packing before made of `sdt.toml`
+        if folder.join("azproxy.json").exists() {
+            std::fs::remove_file(folder.join("azproxy.json")).unwrap();
+        }
         let out = self.dir.path().join(format!("page-{version}.sdt"));
         let request = pack::Request { folder: &folder, out: &out, version: Some(version), allow: &[], now: self.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION, browser: None };
         let mut ledger = FixedLedger { site_id: [5; 16], highest: None };

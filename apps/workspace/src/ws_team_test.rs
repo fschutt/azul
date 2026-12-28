@@ -229,6 +229,7 @@ fn whoever_is_taken_out_is_out() {
     assert_eq!((anna.workspace.people.len(), anna.workspace.name.as_str()), (1, "After him"));
     act(&mut ben, TeamAct::Look);
     assert!(ben.is_stranger() && ben.workspace.name != "After him", "{:?}", ben.team.problem);
+    at_ben.save(&ben);
     assert!(at_ben.start().actor_role().is_none());
 }
 
@@ -420,7 +421,7 @@ fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
     let (_, last) = list_of(folder);
     let space = who.space(team::SPACE, false).unwrap();
     let log = space.log(team::LOG).unwrap();
-    for _ in 0..3 {
+    for _ in 0..5 {
         log.append("").unwrap();
     }
     copy_tree(folder.path(), theirs.path());
@@ -429,11 +430,13 @@ fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
     copy_tree(before.path(), folder.path());
     anna.workspace.name = "Hers".to_string();
     look(anna);
-    let ((log, _), (their_log, _)) = (list_of(folder), list_of(&theirs));
-    for number in [last + 2, last + 3] {
-        let line = line_in(&their_log, number);
-        std::fs::copy(&line, log.join(line.file_name().unwrap())).unwrap();
-    }
+    let ((log, hers), (their_log, _)) = (list_of(folder), list_of(&theirs));
+    assert!(hers > last && hers < last + 4, "{last} {hers}");
+    // Behind her last line something that nobody signed, and then a line that follows neither: two that follow each other would be the rest of a
+    // history that was given up, and hold nothing up.
+    let name = |number: u64| line_in(&their_log, number).file_name().unwrap().to_owned();
+    std::fs::write(log.join(name(hers + 1)), "x").unwrap();
+    std::fs::copy(line_in(&their_log, hers + 2), log.join(name(hers + 2))).unwrap();
     act(anna, TeamAct::Look);
 }
 
@@ -577,7 +580,7 @@ fn a_stranger_does_not_put_the_owner_out() {
     act(&mut anna, TeamAct::Look);
     assert_eq!((&anna.team.door, &anna.team.strangers), (&Door::ClosedToOwner, &vec![her.clone()]));
     act(&mut anna, TeamAct::TakeOut(her.member));
-    assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0));
+    assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0), "{:?} {:?}", anna.team.problem, anna.notice);
     assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2, "she is out");
     act(&mut carla, TeamAct::Look);
     act(&mut anna, TeamAct::Look);
