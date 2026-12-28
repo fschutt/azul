@@ -15,7 +15,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
