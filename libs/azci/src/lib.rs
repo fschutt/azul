@@ -146,6 +146,12 @@ mod login_keychain;
 mod location;
 mod loopback;
 mod lost;
+// `azci check --machine` and the refusal of other people's jobs read it next
+#[allow(dead_code)]
+mod lock_cases;
+mod lock_linux;
+mod lock_mac;
+mod lock_windows;
 mod retention;
 pub mod refusal;
 pub mod rights;
