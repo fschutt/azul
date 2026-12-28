@@ -793,21 +793,20 @@
       "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v27",
       "engines": {
         "x86_64-unknown-linux-gnu": {
-          "size": 135495264,
-          "sha384": "eb7d9dec35e8f22b2d05b67159caab81fc338491ca02549210ee84f8232b72db9b86070dfcaf304e74f9698dff56a7cd",
-          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
-          "store_version": "7.6.0-p104",
-          "stale": true,
-          "built_in_run": "vps2 queue job 654 2026-12-23, fork commit 2df597a468, ingest.sh wasmer (sha256 ee4708a721f1)",
-          "regress_run": "vps1 queue job 497 2026-12-23, on exactly this file: see conformance.json beside the upload"
+          "size": 135409776,
+          "sha384": "b4a4eef713bf396c2475b4aaf31937fa6ab84f012fe5fae1523a3568b6bff53bdac5511332b7ca8e0dde0c90fb235901",
+          "patch_set": "sha384:3d4710e0dcf0b0a9a3d540ba1851df62e79b1e30cc498698c514f94242dcc27966fd0915fa0801b6473ff84005eee61b",
+          "store_version": "7.6.0-p114",
+          "built_in_run": "28 December 2026: engine/build.sh on azbuild-new2 at azul commit db94469ff7, fork commit 09723a514c (sha256 42dd613d73e4)",
+          "regress_run": "28 December 2026 on azbuild-new1 (Ubuntu 24.04, kernel 7.0), on exactly this file: the record is conformance.json beside the upload"
         },
         "aarch64-unknown-linux-gnu": {
-          "size": 52863128,
-          "sha384": "36279b481f7b49bee3fa7187101adec2d572767ef5cdda2ddbedd2f8377d4e6ded2f49c668af96993dbed5e05be66a9e",
-          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
-          "store_version": "7.6.0-p104",
-          "stale": true,
-          "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 (vps2 queue job 740, 2026-12-23): the same short script with bash as on the Mac and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 656 2026-12-23 from 2df597a468, without N-API: node does not run on it."
+          "size": 135413896,
+          "sha384": "ed18b0e05295954714fa21bd57caeca5fcd2010d378f40d7b8fdbf0594bc9363a74d3ec44df6922945ceb23fe2cfe191",
+          "patch_set": "sha384:3d4710e0dcf0b0a9a3d540ba1851df62e79b1e30cc498698c514f94242dcc27966fd0915fa0801b6473ff84005eee61b",
+          "store_version": "7.6.0-p114",
+          "built_in_run": "28 December 2026: engine/build.sh on azbuild-new2 at azul commit db94469ff7, fork commit 09723a514c (sha256 8dd0a2eb0a31)",
+          "regress_run": "28 December 2026 on azbuild-arm1, a real ARM server (Debian 13, 2 processors, 4 GB), on exactly this file: 995 of 1016 cases ok (linux-tz-node only because the clock of that server is in Berlin), 20 known gaps, 1 skipped; the record is conformance-aarch64-unknown-linux-gnu.json beside the upload"
         },
         "aarch64-apple-darwin": {
           "size": 71388624,

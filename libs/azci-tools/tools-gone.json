@@ -342,16 +342,32 @@
    "version": "7.6.0",
    "target": "aarch64-unknown-linux-gnu",
    "digest": "sha384:882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175",
-   "instead": "wasmer 7.6.0-p104 aarch64-unknown-linux-gnu",
-   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+   "instead": "wasmer 7.6.0-p114 aarch64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p114, which is the one that tools.json pins"
   },
   {
    "name": "wasmer",
    "version": "7.6.0",
    "target": "x86_64-unknown-linux-gnu",
    "digest": "sha384:b0ebb7529ddacb2aa77bd8dde18ac3f62b16d9515bffaecf6243a6284f93400e4a455906211a3038463629066b3dd5f0",
-   "instead": "wasmer 7.6.0-p104 x86_64-unknown-linux-gnu",
-   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+   "instead": "wasmer 7.6.0-p114 x86_64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p114, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0-p104",
+   "target": "aarch64-unknown-linux-gnu",
+   "digest": "sha384:36279b481f7b49bee3fa7187101adec2d572767ef5cdda2ddbedd2f8377d4e6ded2f49c668af96993dbed5e05be66a9e",
+   "instead": "wasmer 7.6.0-p114 aarch64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p114, which is the one that tools.json pins"
+  },
+  {
+   "name": "wasmer",
+   "version": "7.6.0-p104",
+   "target": "x86_64-unknown-linux-gnu",
+   "digest": "sha384:eb7d9dec35e8f22b2d05b67159caab81fc338491ca02549210ee84f8232b72db9b86070dfcaf304e74f9698dff56a7cd",
+   "instead": "wasmer 7.6.0-p114 x86_64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p114, which is the one that tools.json pins"
   },
   {
    "name": "wasmer",
@@ -366,16 +382,16 @@
    "version": "7.6.0-p83",
    "target": "aarch64-unknown-linux-gnu",
    "digest": "sha384:c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
-   "instead": "wasmer 7.6.0-p104 aarch64-unknown-linux-gnu",
-   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+   "instead": "wasmer 7.6.0-p114 aarch64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p114, which is the one that tools.json pins"
   },
   {
    "name": "wasmer",
    "version": "7.6.0-p83",
    "target": "x86_64-unknown-linux-gnu",
    "digest": "sha384:918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
-   "instead": "wasmer 7.6.0-p104 x86_64-unknown-linux-gnu",
-   "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+   "instead": "wasmer 7.6.0-p114 x86_64-unknown-linux-gnu",
+   "reason": "an engine before 7.6.0-p114, which is the one that tools.json pins"
   },
   {
    "name": "wget",
