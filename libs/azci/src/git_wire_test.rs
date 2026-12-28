@@ -1,5 +1,5 @@
 use std::{
-    io::{Cursor, Write as _},
+    io::Cursor,
     process::{Command, Stdio},
     sync::Mutex,
 };

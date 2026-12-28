@@ -291,7 +291,7 @@ impl fmt::Debug for Login {
 
 /// One request to a server.
 pub struct Call<'a> {
-    pub method: Method,
+    pub method: Method<'a>,
     pub url: &'a str,
     /// Names and values. A value can hold a login: it is in no message.
     pub headers: &'a [(&'a str, String)],
