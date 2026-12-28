@@ -21,8 +21,12 @@ host)
   # the same Python for this machine: it runs the parts of the build that are written in Python
   mkdir -p "$TOP/host"; cd "$TOP/host"
   unset AR RANLIB NM
-  run host-configure env -u CC "$SRC/configure" --prefix="$TOP/host" --without-ensurepip --disable-test-modules CC=gcc
+  # this Python unpacks the wheel of pip, which needs zlib: it gets the zlib of this recipe, so a build machine without zlib1g-dev works too
+  Z="$TOP/host-zlib"; rm -rf "${Z:?}"; cp -R "$(folder zlib-)" "$Z"
+  (cd "$Z"; CC=gcc CFLAGS="-O2 -fPIC" run host-zlib ./configure --static; run host-zlib-make make -j"$J" libz.a)
+  run host-configure env -u CC ZLIB_CFLAGS="-I$Z" ZLIB_LIBS="$Z/libz.a" "$SRC/configure" --prefix="$TOP/host" --without-ensurepip --disable-test-modules CC=gcc
   run host-make make -j"$J"
+  ./python -c 'import zlib' || { echo "python: the Python of the build machine has no zlib" >&2; exit 5; }
   ;;
 libs)
   mkdir -p "$L/lib" "$L/include"; export CC=wasixcc
