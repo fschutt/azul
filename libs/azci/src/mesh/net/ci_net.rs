@@ -125,7 +125,10 @@ impl Fleet {
 
     /// [`Fleet::start`] for a command that only shows something: the keyring never asks.
     pub fn look(store: &Store) -> Result<Fleet, String> {
-        Fleet::ask(store, Home::open_quietly()?)
+        match super::rights::home_in_network().map_err(|why| why.to_string())? {
+            Some(home) => Fleet::ask(store, home),
+            None => Ok(Fleet { members: Vec::new(), stop: Arc::new(AtomicBool::new(false)), thread: None }),
+        }
     }
 
     fn ask(store: &Store, home: Home) -> Result<Fleet, String> {
