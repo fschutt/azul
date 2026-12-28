@@ -7,6 +7,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
+    time::Duration,
 };
 
 use crate::{
@@ -191,6 +192,18 @@ pub fn patch_set_of(store: &Store, wasmer: &Path) -> Option<String> {
     whole.then(|| set.to_string())
 }
 
+/// How long a job waits for the Wasmer that another job of this machine fetches: some hundred megabytes over a slow line.
+const FETCH_WAIT: Duration = Duration::from_secs(1800);
+
+/// Fetches the Wasmer unless it is there: the jobs that start together fetch into the same files, so one does it and the others wait for it.
+fn once(store: &Store, wait: Duration, is_there: &dyn Fn() -> bool, fetch: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    let folder = store.root.join("wasmer");
+    crate::private::make_folder(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
+    let lock = folder.join("fetch.lock");
+    let _alone = crate::fsio::lock_file_for(&lock, wait)?.ok_or_else(|| format!("{}: another job has been fetching the Wasmer for {} minutes", lock.display(), wait.as_secs() / 60))?;
+    if is_there() { Ok(()) } else { fetch() }
+}
+
 fn runs(wasmer: &Path) -> bool {
     WasmerChild::new(wasmer).version().is_some()
 }
@@ -209,7 +222,7 @@ pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
     }
     let own = binary(store);
     if !is_pinned_build(store) {
-        fetch(store)?;
+        once(store, FETCH_WAIT, &|| is_pinned_build(store), &|| fetch(store))?;
     }
     if !runs(&own) {
         return Err(format!("{} does not run on this machine{}", own.display(), what_to_check()));
