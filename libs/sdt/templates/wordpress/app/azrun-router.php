@@ -4,7 +4,7 @@
 // Not parse_url(): it reads `//config.inc` as the name of a host, and the server would send the file.
 $path = rawurldecode(substr($_SERVER['REQUEST_URI'], 0, strcspn($_SERVER['REQUEST_URI'], '?#')));
 $file = realpath('/app' . $path);
-if ($file !== false && strncmp($file, '/app', 4) === 0) {
+if ($file !== false && ($file === '/app' || str_starts_with($file, '/app/'))) {
     if (is_dir($file) && (is_file($file . '/index.php') || is_file($file . '/index.html'))) {
         return false;
     }
@@ -15,7 +15,7 @@ if ($file !== false && strncmp($file, '/app', 4) === 0) {
             exit;
         }
         $private = preg_match('#^/app/wp-content/(uploads|database)/#', $file) === 1
-            || (strncmp($file, '/app/wp-includes/', 17) === 0 && basename($file) !== 'wp-tinymce.php');
+            || (str_starts_with($file, '/app/wp-includes/') && basename($file) !== 'wp-tinymce.php');
         if ($private && substr($file, -4) === '.php') {
             http_response_code(403);
             exit;

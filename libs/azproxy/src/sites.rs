@@ -239,12 +239,13 @@ impl Sites {
     }
 
     /// Whether an app may be asked in the name `host`. An app writes links with the host of the request, also into a mail with a new password, so it
-    /// hears only names that lead to its site: the ones of the sites here, and on the plain listener an address or a name that leads no further than
+    /// hears only names that lead to its site: the ones of the sites here, the ones that its signed file lists, and on the plain listener an address or a name that leads no further than
     /// this computer and its network.
     #[must_use]
     pub fn is_name_for_an_app(&self, host: &str) -> bool {
         static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
-        self.get(host).is_some() || !host.contains('.') || host.parse::<std::net::IpAddr>().is_ok() || NEAR.iter().any(|end| host.ends_with(end))
+        let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.iter().any(|one| one == host))) == Some(true);
+        self.get(host).is_some() || !host.contains('.') || host.parse::<std::net::IpAddr>().is_ok() || NEAR.iter().any(|end| host.ends_with(end)) || self.read().values().any(listed)
     }
 }
 

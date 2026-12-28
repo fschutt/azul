@@ -838,6 +838,8 @@ fn the_php_template_packages_and_a_folder_without_php_files_does_not() {
         fs::remove_file(dir.path().join(name)).unwrap();
     }
     put(dir.path(), "app/readme.txt", "x");
+    let settings = fs::read_to_string(dir.path().join("azproxy.json")).unwrap();
+    put(dir.path(), "azproxy.json", &settings.replace(", \"/app/azrun-router.php\"", ""));
     fails(run(dir.path(), &out), "sdt-pack-file", "the folder after -t (/) holds no .php file");
 }
 
