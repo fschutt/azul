@@ -13,7 +13,7 @@
 #
 # package-php-browser is PHP for the browsers of visitors: `azproxy package` and `deploy` fetch it for a site with "runs": "browser".
 # The engine and the PHP package are what AzWorkspace puts on a server with "Run apps on this server". None of the three is built here: each FILE must
-# be one whose SHA-256 stands in ../azci-tools/install/SERVER-FILES.md, with its origin and its licence.
+# be the one whose SHA-256 ../azci-tools/install/SERVER-FILES.md gives for this very name, with its origin and its licence.
 #
 # SERIAL is higher with every release (a date and a number: 2026122101). The version is the one of the crate azlin-azproxy.
 # AZLIN_MANIFEST_NEEDS_CLIENT is the least client level that can update a server to this release (default: the level of the
@@ -33,7 +33,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for extra in "${@:5}"; do
   case "$extra" in engine-x86_64-linux=* | engine-aarch64-linux=* | package-php=* | package-php-browser=*) ;; *) die "'$extra' is none of engine-x86_64-linux=FILE, engine-aarch64-linux=FILE, package-php=FILE, package-php-browser=FILE" ;; esac
   [ -f "${extra#*=}" ] || die "${extra#*=} is not there"
-  grep -qF "\`$(shasum -a 256 "${extra#*=}" | cut -d' ' -f1)\`" "$HERE/../azci-tools/install/SERVER-FILES.md" || die "${extra#*=} does not stand in SERVER-FILES.md: write down where it comes from first"
+  grep -qxF "${extra%%=*} $(shasum -a 256 "${extra#*=}" | cut -d' ' -f1)" "$HERE/../azci-tools/install/SERVER-FILES.md" || die "${extra#*=} is not the ${extra%%=*} of SERVER-FILES.md: write down where it comes from first"
 done
 [ ! -e "$3" ] || die "$3 exists: give a new folder"
 mkdir -p "$3/build"
