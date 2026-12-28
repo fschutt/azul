@@ -17,8 +17,11 @@
 #   scripts/remote.sh run <branch> macos-15 'bash libs/azci-tools/ingest.sh wasmer' \
 #       --artifacts $'azci-out/ingest.json\nazci-out/files/wasmer-*'
 #
-# WASMER=<path> picks the wasmer binary. Without one, the machine (uname -sm) picks the pinned release: Linux x86_64, Linux aarch64 and macOS arm64 have one
-# (the keys linux_amd64, linux_aarch64 and darwin_arm64 of tools.json); another machine needs WASMER=<path>. AZCI_PLATFORM=<key> overrides the key.
+# The environment: the script starts itself again with the variables of the list KEPT below and with no other. A build therefore gives the same tool on every
+# machine: CFLAGS or RUSTFLAGS of the person who starts it do not get into it, and a build script of somebody else finds no token there.
+# The engine is the one that tools.json pins for this machine (engine_pin.py loads it from the tools store). WASMER=<path> names a file that is there already, and
+# it has to be the same one. To try another engine, set AZCI_ENGINE_TRIAL=1 beside WASMER; upload.py sends no tool of such a run.
+# AZCI_PLATFORM=<key> takes the pins of another machine (linux_amd64, linux_aarch64 or darwin_arm64).
 # AZCI_JOBS=<n> sets the parallel jobs of the C builds (default: the processors of the machine), for a machine that others share.
 # AZCI_WORK (default /work) is where a build happens. The source tree is mounted there at run time.
 # A package of a third party (a row with "publisher" in tools.json) runs its smoke test without network, as root in a new network namespace
@@ -27,10 +30,24 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+# The variables that a build may see. PATH finds git, cargo, make and the C compiler of the machine; HOME, CARGO_HOME and RUSTUP_HOME find the Rust toolchains.
+# A new switch of this script or of a build script needs its name here, or the script reads it as empty.
+KEPT="PATH HOME USER LOGNAME TMPDIR CARGO_HOME RUSTUP_HOME WASMER WASMER_DIR WASMER_CACHE_DIR AZCI_OUT AZCI_WORK AZCI_JOBS AZCI_PLATFORM AZCI_TARGET AZCI_SYSROOTS
+  AZCI_NETLESS AZCI_DOWNLOAD_PAUSE AZCI_ENGINE_TRIAL AZCI_REPO_COMMIT AZCI_REPO_BRANCH"
+if [ "${1:-}" != --clean-env ]; then
+  kept=()
+  for name in $KEPT; do
+    [ -z "${!name:-}" ] || kept+=("$name=${!name}")
+  done
+  # The token of GitHub goes through the file descriptor 3 and not through the environment, where every program of the build could read it.
+  exec env -i "${kept[@]}" LC_ALL=C TZ=UTC "$BASH" "$HERE/ingest.sh" --clean-env "$@" 3<<< "${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+fi
+shift
+IFS= read -r TOKEN <&3 || true
+exec 3<&-
+umask 022
 OUT="${AZCI_OUT:-$REPO/azci-out}"
 mkdir -p "$OUT/files" "$OUT/tmp"
-# cargo-wasix asks the GitHub API for its toolchain; a token avoids its rate limit. (wasixcc's toolchain comes from pin_wasixcc.sh.)
-if [ -n "${GH_TOKEN:-}" ]; then export GITHUB_TOKEN="${GITHUB_TOKEN:-$GH_TOKEN}"; fi
 
 pin() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
 for k in sys.argv[2].split("."): d=d[k]
@@ -45,26 +62,23 @@ export AZCI_HOST
 engine() { python3 -c 'import json,sys; n = sys.argv[2:]
 sys.exit(not any(t["get"]!="no" and "ca" not in t and ("base" not in t or "cargo" in t or "go" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
-if [ -z "${WASMER:-}" ] && engine "$@"; then
-  if command -v wasmer >/dev/null; then
-    WASMER="$(command -v wasmer)"
-  elif azci_has_pin wasmer; then
-    mkdir -p "$OUT/wasmer"
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasmer.tar.gz" "$(azci_pin wasmer url)"
-    azci_check_sha "$(azci_pin wasmer sha256)" "$OUT/wasmer.tar.gz"
-    tar -xzf "$OUT/wasmer.tar.gz" -C "$OUT/wasmer"
-    WASMER="$OUT/wasmer/bin/wasmer"
-    export WASMER_DIR="$OUT/wasmer"
+ENGINE=null # what engine_pin.py says about the engine of this run, for ingest.json; null when no tool of the selection runs under one
+if engine "$@"; then
+  if [ -n "${WASMER:-}" ]; then
+    ENGINE="$(python3 -I "$HERE/engine_pin.py" ${AZCI_ENGINE_TRIAL:+--trial} "$WASMER")"
   else
-    echo "no wasmer pinned for this machine ($(uname -sm)): set WASMER=<path>" >&2
-    exit 2
+    ENGINE="$(python3 -I "$HERE/engine_pin.py" --into "$OUT/engine")"
   fi
-fi
-if [ -n "${WASMER:-}" ]; then
+  WASMER="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["path"])' "$ENGINE")"
+  # its cache and its settings, without the wasmer.toml of the user (that file can hold a login)
+  export WASMER_DIR="${WASMER_DIR:-$OUT/wasmer-dir}"
+  mkdir -p "$WASMER_DIR" "$OUT/engine/bin"
   "$WASMER" --version
-  PATH="$(dirname "$WASMER"):$PATH" # cargo-wasix looks for wasmer there
+  ln -sfn "$WASMER" "$OUT/engine/bin/wasmer" # cargo-wasix starts `wasmer` from the PATH
+  PATH="$OUT/engine/bin:$PATH"
   export PATH
 fi
+export WASMER="${WASMER:-}"
 
 # needs <key> [name ...]: does the selection hold a tool to build that has this key?
 needs() { python3 -c 'import json,os,sys; k, n = sys.argv[2], sys.argv[3:]
@@ -93,7 +107,11 @@ fi
 if needs crate "$@" || needs cargo "$@"; then
   needs cargo "$@" && [ "$(uname -s)" = Linux ] && { command -v ld.lld >/dev/null || { echo "ld.lld is missing: install the lld package of this distribution, and the run prints its version" >&2; exit 2; }; }
   command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version "$(pin wasix_build.cargo_wasix)" --locked
-  cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
+  # It asks the interface of GitHub, which answers more often with a token. This one command gets it. (The toolchain of wasixcc comes from pin_wasixcc.sh.)
+  (
+    if [ -n "$TOKEN" ]; then export GITHUB_TOKEN="$TOKEN"; fi
+    exec cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
+  )
 fi
 
 # A program of this checkout for wasm32-wasip1 (luajit-syntax, gpg-sign) needs that target in the toolchain that builds the crate: the target is added to
@@ -164,11 +182,13 @@ if [ "$need_cc" != 0 ]; then
   for line in $(pin_lines "$@"); do azci_pin_wasixcc_line "$line" "$OUT/wasixcc/$line"; done
 fi
 
-WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import contextlib, gzip, hashlib, http.client, importlib.util, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
+INGEST_ENGINE="$ENGINE" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
+import contextlib, gzip, hashlib, http.client, importlib.util, io, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time
+import urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
 WASMER = os.environ["WASMER"]
+ENGINE = json.loads(os.environ.pop("INGEST_ENGINE"))  # taken out, so that no build sees it
 spec = json.loads((HERE / "tools.json").read_text())
 wanted = sys.argv[1:]
 
@@ -204,11 +224,53 @@ def sha256(path):
     return h.hexdigest()
 
 
+class TookTooLong(RuntimeError):
+    """A program did not end within its time limit, and it was stopped."""
+
+
+KEEP = 16 << 20  # the bytes of an output that are kept: the last ones, where the error of a build is
+
+
+def command(args, timeout=1800, check=False, text=False, **more):
+    """Runs a program without input and returns its exit status, stdout and stderr, as subprocess.run does. Both outputs are read at the same time, so a
+    program that writes much to one of them goes on, and the last 16 MB of each are kept. The program gets a session of its own: when it takes longer than
+    `timeout` seconds, it is stopped together with every process that it started (a build line is a bash that has started make and compilers).
+    With check=True another status than 0 raises an error with the end of the output."""
+    said = " ".join(map(str, args))[:200]
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **more)
+    kept = bytearray(), bytearray()
+
+    def read(stream, into):
+        for block in iter(lambda: stream.read1(1 << 16), b""):
+            into += block
+            if len(into) > 2 * KEEP:
+                del into[:-KEEP]
+
+    readers = [threading.Thread(target=read, args=pair, daemon=True) for pair in zip((p.stdout, p.stderr), kept)]
+    for one in readers:
+        one.start()
+    try:
+        p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        raise TookTooLong(f"no end after {timeout} s, stopped: {said}") from None
+    for one in readers:
+        one.join(30)  # a process that the program left behind can keep its output open: what was read until then is taken
+    out, err = (bytes(b[-KEEP:]) for b in kept)
+    if check and p.returncode:
+        raise RuntimeError(f"exit {p.returncode}: {said}\n{(out + err).decode('utf-8', 'replace')[-4000:]}")
+    if text:
+        out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+
 def run(args, timeout=900):
     """(ok, output) of one command; a timeout is a failure."""
     try:
-        p = subprocess.run(args, capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+        p = command(args, timeout=timeout)
+    except TookTooLong:
         return False, f"timeout after {timeout} s"
     return p.returncode == 0, (p.stdout + p.stderr).decode("utf-8", "replace")
 
@@ -216,8 +278,8 @@ def run(args, timeout=900):
 def run_exit(args, want):
     """Like run, but ok when the command ends with exit code `want`."""
     try:
-        p = subprocess.run(args, capture_output=True, timeout=900)
-    except subprocess.TimeoutExpired:
+        p = command(args, timeout=900)
+    except TookTooLong:
         return False, "timeout after 900 s"
     return p.returncode == want, (p.stdout + p.stderr).decode("utf-8", "replace")
 
@@ -231,7 +293,7 @@ def netless():
     if not _NETLESS:
         prefix = None
         if os.environ.get("AZCI_NETLESS") != "0" and shutil.which("unshare") and shutil.which("sudo") \
-                and subprocess.run(["sudo", "-n", "unshare", "-n", "true"], capture_output=True).returncode == 0:
+                and command(["sudo", "-n", "unshare", "-n", "true"]).returncode == 0:
             home = tempfile.mkdtemp(prefix="azci-netless-")
             prefix = ["sudo", "-n", "unshare", "-n", "--", "env", f"WASMER_DIR={home}", f"WASMER_CACHE_DIR={home}/cache", f"HOME={home}",
                       f"PATH={os.environ.get('PATH', '')}"]
@@ -301,12 +363,12 @@ def provenance(t):
             if not re.fullmatch(r"[0-9a-f]{40}", commit):
                 raise RuntimeError(f"AZCI_REPO_COMMIT is not a commit (40 hex digits): {commit[:60]!r}")
             if (REPO / ".git").exists():
-                head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+                head = command(["git", "rev-parse", "HEAD"], cwd=REPO, text=True, check=True).stdout.strip()
                 if head != commit:
                     raise RuntimeError(f"AZCI_REPO_COMMIT is {commit} and this checkout is at {head}")
             branch = os.environ.get("AZCI_REPO_BRANCH", "HEAD").strip() or "HEAD"
         else:
-            git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+            git = lambda *a: command(["git", *a], cwd=REPO, text=True, check=True).stdout.strip()
             commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
         base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
     elif sysroot_row(t):  # the tag archive of wasix-libc
@@ -352,7 +414,7 @@ def apply_patches(t, folder, patches=None):
         # The ceiling keeps git from taking a plain folder for part of our repository, where
         # it would skip the patch and report success.
         env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(folder.resolve().parent))
-        r = subprocess.run(["git", "apply", "--verbose", str(path)], cwd=folder, env=env, capture_output=True, text=True)
+        r = command(["git", "apply", "--verbose", str(path)], cwd=folder, env=env, text=True)
         if r.returncode or "Skipped patch" in r.stderr:
             hint = (f"If upstream has the fix ({p['upstream']}), delete its entry in tools.json."
                     if p["upstream"] else "This patch is ours alone: rebase it on the new base.")
@@ -364,9 +426,9 @@ def build_native(t):
     """A program for this machine, or for AZCI_TARGET when its build line knows that, from a pinned git commit plus our patches."""
     base, src = t["base"], OUT / "work" / t["name"]
     if not src.exists():
-        subprocess.run(["git", "clone", "-q", "--depth", "1", "--recurse-submodules", "--shallow-submodules",
+        command(["git", "clone", "-q", "--depth", "1", "--recurse-submodules", "--shallow-submodules",
                         "--branch", base["ref"], base["repo"], str(src)], check=True)
-    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+    git = lambda *a: command(["git", "-C", str(src), *a], text=True, check=True).stdout.strip()
     git("checkout", "-q", "--force", base["commit"])  # undoes the patches of an earlier run
     git("clean", "-fdq")  # and takes away the files they made
     git("submodule", "update", "-q", "--init", "--recursive", "--force")  # and those in a submodule (lib/napi of Wasmer)
@@ -375,14 +437,12 @@ def build_native(t):
     apply_patches(t, src)
     target = REPO / "target" / f"azci-{t['name']}"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), AZCI_TOOLS=str(REPO / "libs/azci-tools"))
-    env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
-    env.pop("GITHUB_TOKEN", None)
     for line in t["build"]:
-        p = subprocess.run(["bash", "-ec", line], cwd=src, env=env, capture_output=True, timeout=3600)
+        p = command(["bash", "-ec", line], cwd=src, env=env, timeout=3600)
         if p.returncode:
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
             raise RuntimeError(f"build line failed: {line}")
-    rustc = subprocess.run(["rustc", "-vV"], cwd=src, capture_output=True, text=True, check=True).stdout
+    rustc = command(["rustc", "-vV"], cwd=src, text=True, check=True).stdout
     t["target"] = os.environ.get("AZCI_TARGET") or next(l.split()[1] for l in rustc.splitlines() if l.startswith("host:"))
     path = OUT / "files" / f"{t['name']}-{t['version']}-{t['target']}"
     shutil.copy(target / t["binary"], path)
@@ -405,7 +465,7 @@ def patch_crates(t, src, env):
     entries = t.get("crate_patches", [])
     if not entries:
         return []
-    p = subprocess.run(["cargo", "fetch", "--locked"], cwd=src, env=env, capture_output=True, timeout=1800)
+    p = command(["cargo", "fetch", "--locked"], cwd=src, env=env, timeout=1800)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo fetch --locked failed")
@@ -448,8 +508,8 @@ def build_cargo(t):
     base, src = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "cargo" / t["name"]
     if not src.exists():
         src.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
-    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+        command(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
+    git = lambda *a: command(["git", "-C", str(src), *a], text=True, check=True).stdout.strip()
     git("checkout", "-q", "--force", base["commit"])
     if git("rev-parse", "HEAD") != base["commit"]:
         raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
@@ -458,25 +518,23 @@ def build_cargo(t):
     for pin in ("rust-toolchain.toml", "rust-toolchain"):  # the WASIX rustc, not the project's pin
         if (src / pin).exists():
             (src / pin).rename(src / (pin + ".off"))
-    sysroot = subprocess.run(["wasixccenv", "print-sysroot"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    sysroot = command(["wasixccenv", "print-sysroot"], text=True, check=True).stdout.split()[-1]
     libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
     stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
     stubs.mkdir(parents=True, exist_ok=True)
     if not (stubs / "libsetjmp.a").exists():
-        subprocess.run(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
-    rustc = subprocess.run(["rustup", "which", "--toolchain", "wasix", "rustc"], capture_output=True, text=True, check=True).stdout.strip()
+        command(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
+    rustc = command(["rustup", "which", "--toolchain", "wasix", "rustc"], text=True, check=True).stdout.strip()
     env = dict(os.environ, RUSTC=rustc, RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
                CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar",
                CARGO_TARGET_DIR=str(REPO / "target" / f"azci-{t['name']}"),
                CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}'
                + "".join(" " + f for f in t["cargo"].get("rustflags", [])))
-    env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
-    env.pop("GITHUB_TOKEN", None)
     patched = patch_crates(t, src, env)
     if patched:
         env["CARGO_NET_OFFLINE"] = "true"  # every crate was fetched and checked above: the build reads nothing from the network
-    p = subprocess.run(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]],
-                       cwd=src, env=env, capture_output=True, timeout=3600)
+    p = command(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]],
+                       cwd=src, env=env, timeout=3600)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
@@ -525,7 +583,7 @@ def patch_modules(t, folder, work, go, env):
     shutil.copyfile(folder / "go.sum", top / "go.sum")
     for i, m in enumerate(entries):
         def ask(*args):
-            p = subprocess.run([go, *args], cwd=folder, env=dict(env, GOPROXY="off"), capture_output=True, text=True, timeout=600)
+            p = command([go, *args], cwd=folder, env=dict(env, GOPROXY="off"), text=True, timeout=600)
             if p.returncode:
                 raise RuntimeError(f"module_patches {m['module']}: go {args[0]}: {(p.stdout + p.stderr)[-600:]}")
             return p.stdout.strip()
@@ -555,8 +613,8 @@ def build_go(t):
     root = go_root()
     if not src.exists():
         src.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
-    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+        command(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
+    git = lambda *a: command(["git", "-C", str(src), *a], text=True, check=True).stdout.strip()
     git("checkout", "-q", "--force", base["commit"])
     if git("rev-parse", "HEAD") != base["commit"]:
         raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
@@ -567,7 +625,7 @@ def build_go(t):
     path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
 
     def step(what, *args, **more):
-        p = subprocess.run([go, *args], cwd=folder, env=dict(env, **more), capture_output=True, timeout=3600)
+        p = command([go, *args], cwd=folder, env=dict(env, **more), timeout=3600)
         if p.returncode:
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
             raise RuntimeError(f"{what} failed")
@@ -580,8 +638,8 @@ def build_go(t):
 
 
 def go_env(root, work):
-    """The fixed environment of a Go build: no setting of the machine (GOFLAGS, GOPRIVATE, a go.work, another toolchain) and no token reaches it."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GO", "CGO_")) and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    """The fixed environment of a Go build: no setting of the machine (GOFLAGS, GOPRIVATE, a go.work, another toolchain) reaches it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GO", "CGO_")) }
     env.update(GOROOT=str(root), GOPATH=str(work / "path"), GOCACHE=str(work / "cache"), GOENV="off", GOWORK="off", GOTOOLCHAIN="local", GOFLAGS="-mod=readonly",
                GOPROXY="https://proxy.golang.org", GOSUMDB="sum.golang.org", CGO_ENABLED="0")
     return env
@@ -614,8 +672,8 @@ def build_go_toolchain(t):
     (tree / "bin").mkdir()
     env = dict(go_env(root, work), GOOS="wasip1", GOARCH="wasm", GOPROXY="off", GOFLAGS="")
     for out, link, names in ((tree / "bin", "-s -w -X runtime.defaultGOROOT=/goroot", ["go", "gofmt"]), (tools, "-s -w", t["go_toolchain"]["tools"])):
-        p = subprocess.run([str(root / "bin" / "go"), "build", "-trimpath", "-buildvcs=false", f"-ldflags={link}", "-o", str(out) + "/", *("cmd/" + n for n in names)],
-                           cwd=root / "src", env=env, capture_output=True, timeout=3600)
+        p = command([str(root / "bin" / "go"), "build", "-trimpath", "-buildvcs=false", f"-ldflags={link}", "-o", str(out) + "/", *("cmd/" + n for n in names)],
+                           cwd=root / "src", env=env, timeout=3600)
         if p.returncode:
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
             raise RuntimeError("go build of the toolchain failed")
@@ -652,10 +710,8 @@ def build_program(t):
     crate = REPO / t["program"]["crate"]
     target = OUT / "work" / ("target-" + t["name"])
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    env.pop("GH_TOKEN", None)  # the build scripts of the crates do not get the token
-    env.pop("GITHUB_TOKEN", None)
-    p = subprocess.run(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasip1"], cwd=crate, env=env,
-                       capture_output=True, timeout=1800)
+    p = command(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasip1"], cwd=crate, env=env,
+                       timeout=1800)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
@@ -671,20 +727,18 @@ def build_wasix_program(t):
     dependencies is compiled by wasixcc. "wasix_program": {"crate": the folder, "bin": the program}."""
     crate = REPO / t["wasix_program"]["crate"]
     target = OUT / "work" / ("target-" + t["name"])
-    sysroot = subprocess.run(["wasixccenv", "print-sysroot"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    sysroot = command(["wasixccenv", "print-sysroot"], text=True, check=True).stdout.split()[-1]
     libc = sorted(pathlib.Path(sysroot).rglob("libc.a"))[0]
     stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
     stubs.mkdir(parents=True, exist_ok=True)
     if not (stubs / "libsetjmp.a").exists():
-        subprocess.run(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
+        command(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
     env = dict(os.environ, RUSTC=os.environ["AZCI_WASIX_RUSTC"], RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
                CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar", CARGO_TARGET_DIR=str(target),
                CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs} -C link-arg=-lc')
     # -lc: a dependency with crate-type cdylib (rpm-version, rpmrepo_metadata) is built by cargo as a cdylib, and a cdylib names the libc of the sysroot only through this flag
-    env.pop("GH_TOKEN", None)  # the build scripts of the crates do not get the token
-    env.pop("GITHUB_TOKEN", None)
-    p = subprocess.run(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env,
-                       capture_output=True, timeout=3600)
+    p = command(["cargo", "build", "--release", "--locked", "--target", "wasm32-wasmer-wasi"], cwd=crate, env=env,
+                       timeout=3600)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
@@ -728,9 +782,7 @@ def build_sysroot(t):
         patches.append(str(path))
     env = dict(os.environ, AZCI_SYSROOT_SOURCE=str(source), AZCI_SYSROOT_PATCHES="\n".join(patches), AZCI_SYSROOT_WORK=str(work),
                AZCI_SYSROOT_OUT=str(work / "out"), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(min(os.cpu_count() or 2, 8)))
-    env.pop("GH_TOKEN", None)  # the build scripts of wasix-libc do not get the token
-    env.pop("GITHUB_TOKEN", None)
-    p = subprocess.run(["bash", str(HERE / s["build"])], env=env, capture_output=True, timeout=5400)
+    p = command(["bash", str(HERE / s["build"])], env=env, timeout=5400)
     text = (p.stdout + p.stderr).decode("utf-8", "replace")
     print(text[-3000:], flush=True)
     if p.returncode:
@@ -740,8 +792,8 @@ def build_sysroot(t):
     if wrong:
         raise RuntimeError("the sysroots are not the pinned bytes: " + "; ".join(wrong))
     path = OUT / "files" / f"{t['name']}-{t['version']}.tar"
-    r = subprocess.run(["python3", "-I", str(HERE / "wasix-libc" / "bundle.py"), str(work / "out"), str(path), t["name"], *s["sha256"]],
-                       capture_output=True, text=True)
+    r = command(["python3", "-I", str(HERE / "wasix-libc" / "bundle.py"), str(work / "out"), str(path), t["name"], *s["sha256"]],
+                       text=True)
     if r.returncode:
         raise RuntimeError(f"bundle.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
     if sha256(path) != s["bundle_sha256"]:
@@ -817,7 +869,7 @@ def build_perl_tree(t):
         adds = ["--add", f"{work / 'cpanm' / ('App-cpanminus-' + pins['cpanm_version']) / 'bin' / 'cpanm'}=bin/cpanm"]
     stage = work / "stage"
     env = dict(os.environ, AZCI_STAGE=str(stage), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(os.cpu_count() or 2))
-    p = subprocess.run(["bash", str(HERE / "perl-wasix" / "build.sh")], cwd=src, env=env, capture_output=True, timeout=5400)
+    p = command(["bash", str(HERE / "perl-wasix" / "build.sh")], cwd=src, env=env, timeout=5400)
     text = (p.stdout + p.stderr).decode("utf-8", "replace")
     if p.returncode:
         print("\n".join([l for l in text.splitlines() if re.search(r"error|undefined", l)][:90]) + "\n----\n" + text[-2500:], flush=True)
@@ -832,8 +884,8 @@ def pack_tree(t, work, tree, top, adds=()):
     archives = []
     for i in (1, 2):
         out = work / f"{t['name']}-tree-{i}.tar.gz"
-        r = subprocess.run(["python3", "-I", str(HERE / "perl-wasix" / "pack.py"), "--tree", str(tree), "--top", top, "--out", str(out), *adds],
-                           capture_output=True, text=True)
+        r = command(["python3", "-I", str(HERE / "perl-wasix" / "pack.py"), "--tree", str(tree), "--top", top, "--out", str(out), *adds],
+                           text=True)
         if r.returncode:
             raise RuntimeError(f"pack.py failed: {r.stdout[-800:]}{r.stderr[-800:]}")
         archives.append(out)
@@ -888,7 +940,7 @@ def run_build_lines(t, folder, env):
     """The shell lines of "build", in the source folder; the first that fails stops the build with its error lines. One line has 1500 seconds, or
     "build_timeout" seconds."""
     for line in t["build"]:
-        p = subprocess.run(["bash", "-ec", line], cwd=folder, env=env, capture_output=True, timeout=t.get("build_timeout", 1500))
+        p = command(["bash", "-ec", line], cwd=folder, env=env, timeout=t.get("build_timeout", 1500))
         if p.returncode:
             text = (p.stdout + p.stderr).decode("utf-8", "replace")
             errors = [l for l in text.splitlines() if re.search(r"error|undefined", l) and "warning" not in l]
@@ -1020,7 +1072,7 @@ def build(t):
     shutil.copytree(REPO / t["crate"], crate, dirs_exist_ok=True)
     with open(crate / "Cargo.toml", "a") as f:  # a copy: its own workspace, outside ours
         f.write("\n[workspace]\n\n[profile.release]\nstrip = true\ndebug-assertions = true\noverflow-checks = true\n")
-    subprocess.run(["cargo", "wasix", "test", "--release", "--no-run"], cwd=crate, check=True)
+    command(["cargo", "wasix", "test", "--release", "--no-run"], cwd=crate, check=True)
     modules = {}
     # Where cargo puts a test binary differs between its versions (deps/ or build/<pkg>/<hash>/out/).
     for p in sorted((crate / "target").rglob("*.wasm")):
@@ -1138,7 +1190,7 @@ for t in spec["tools"]:
     print(json.dumps(r), flush=True)
     results.append(r)
 
-(OUT / "ingest.json").write_text(json.dumps({"wasmer": spec["wasmer"]["version"], "tools": results, "skipped": skipped}, indent=2) + "\n")
+(OUT / "ingest.json").write_text(json.dumps({"wasmer": spec["wasmer"]["version"], "engine": ENGINE, "tools": results, "skipped": skipped}, indent=2) + "\n")
 failed = [r["name"] for r in results if not r["ok"]]
 print(f"ingest: {len(results) - len(failed)} ok, {len(failed)} failed {failed}, {len(skipped)} skipped {[s['name'] for s in skipped]}")
 # 3 as azci says it: something was left out

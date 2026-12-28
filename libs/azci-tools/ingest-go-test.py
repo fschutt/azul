@@ -16,7 +16,7 @@ assert not any(work.iterdir()), "the work folder is not empty"
 repo = work / "repo"
 tools_dir = repo / "libs" / "azci-tools"
 tools_dir.mkdir(parents=True)
-for name in ("ingest.sh", "pins.sh", "upload.py"):
+for name in ("ingest.sh", "pins.sh", "engine_pin.py", "upload.py"):
     shutil.copy(HERE / name, tools_dir / name)
 
 
@@ -36,6 +36,15 @@ fake_wasmer = work / "fake" / "wasmer"
 fake_wasmer.parent.mkdir()
 fake_wasmer.write_text('#!/bin/bash\n[ "${1:-}" = "--version" ] && { echo "wasmer 7.6.0"; exit 0; }\ncat "$2"\n')
 fake_wasmer.chmod(0o755)
+
+
+def pinned_engine(path):
+    """The row "wasmer" of tools.json that pins this stand-in as the engine of every machine (engine_pin.py checks it)."""
+    data = path.read_bytes()
+    pin = {"size": len(data), "sha384": hashlib.sha384(data).hexdigest(), "store_version": "7.6.0-test"}
+    return {"name": "wasmer", "version": "7.6.0", "get": "no", "engines": {k: pin for k in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")}}
+
+
 # the fake go: `build` writes what it was given, and the standard library it saw, to the file after -o
 fake_go = b"""#!/bin/bash
 echo "$* PROXY=$GOPROXY" >> "$GOROOT/calls"
@@ -73,7 +82,7 @@ def row(name, at=commit, **more):
 
 
 def ingest(name, go_build, *rows):
-    (tools_dir / "tools.json").write_text(json.dumps({"wasmer": {"version": "7.6.0"}, "go_build": go_build, "tools": list(rows)}))
+    (tools_dir / "tools.json").write_text(json.dumps({"wasmer": {"version": "7.6.0"}, "go_build": go_build, "tools": [pinned_engine(fake_wasmer), *rows]}))
     out = work / name
     env = {k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}
     env.update(WASMER=str(fake_wasmer), AZCI_OUT=str(out), AZCI_WORK=str(work / ("w-" + name)), AZCI_PLATFORM="linux_amd64",
