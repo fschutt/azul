@@ -1777,40 +1777,51 @@ fn to_give_the_list(home: &Home, network: &str, first: &str, missing: &[String])
 }
 
 #[cfg(feature = "install")]
-fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn remove_command(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    use crate::farewell::{self, How};
     let [name] = parsed.positionals.as_slice() else {
         return Err(Failure::usage("remove: say which proxy: azproxy remove NAME (azproxy list shows them). Try: azproxy help remove"));
     };
-    let how = match (parsed.has("forget"), parsed.has("uninstall")) {
-        (true, true) => return Err(Failure::usage("remove: --uninstall deletes on the server and --forget does not ask the server: give one of them")),
-        (true, false) => machines::How::Forget,
-        (false, true) => machines::How::Uninstall,
-        (false, false) => machines::How::Stop,
-    };
+    let how = if parsed.has("forget") { How::Forget } else { How::TakeAway };
     let token = dns_token(parsed, env)?;
     if token.is_some() && !parsed.has("yes") {
         return Err(Failure::usage("remove --token -: the standard input holds the token, so there is no answer to read: give --yes"));
     }
     let home = home_of(env)?;
-    let record = home.record(name)?;
+    let record = match how {
+        How::Forget => home.record(name)?,
+        How::TakeAway => farewell::find(&home, name)?,
+    };
     let networks = still_in(&home, name);
-    if !parsed.has("yes") {
-        let leaves = if networks.is_empty() { String::new() } else { format!(" It leaves the network {} and its proxy list.", networks.join(", ")) };
-        let question = if how == machines::How::Forget {
-            format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login)
-        } else if how == machines::How::Uninstall {
-            let instance = record.server()?;
-            let user = if instance.mode() == Mode::System { ", and its user" } else { "" };
-            format!("Delete azproxy on {}: {}, its settings, its folder {} with the keys and the pages on it{user}? This cannot be undone.", record.login, instance.service(), instance.root().replace("$HOME", "~"))
+    let json = parsed.has("json");
+    let found = match how {
+        How::Forget => None,
+        How::TakeAway => Some(farewell::look(ssh, &home, name).map_err(|failure| if failure.code == outcome::SSH_UNREACHABLE {
+            Failure { message: format!("{}. Nothing was changed. Next: azproxy remove {name} --forget   (when the machine is gone)", failure.message), ..failure }
         } else {
-            format!("Stop {} on {} and take {name} out of your list? Nothing is deleted on the server or here.", record.server()?.service(), record.login)
+            failure
+        })?),
+    };
+    // Said with --yes too: what is deleted is in the output of the run that deleted it.
+    let listed = found.as_ref().map(farewell::Found::to_text).unwrap_or_default();
+    if json {
+        err.write_all(listed.as_bytes()).map_err(|error| Failure::io("the output", &error))?;
+    } else {
+        say(out, &listed)?;
+    }
+    // On a server with nothing of azproxy there is nothing to agree to but the networks.
+    let empty = found.as_ref().is_some_and(farewell::Found::is_empty);
+    if !parsed.has("yes") && !(empty && networks.is_empty()) {
+        let leaves = if networks.is_empty() { String::new() } else { format!(" It leaves the network {} and its proxy list.", networks.join(", ")) };
+        let question = match how {
+            How::Forget => format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login),
+            How::TakeAway if empty => format!("Take {name} out of your list?"),
+            How::TakeAway => format!("Take azproxy away from {}? What goes for good cannot be brought back.", record.login),
         };
         if !ask(&format!("{question}{leaves}")) {
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
-    let ssh = CliSsh::of(env);
-    let json = parsed.has("json");
     // The server leaves its networks first, so no deploy and no proxy list reaches it any more, and the servers that stay get the list
     // without it before it stops. With --json the lines of the networks go to the error output and the object names the networks.
     let mut lines: Vec<u8> = Vec::new();
@@ -1820,11 +1831,11 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     let mut no_dns: Vec<(&str, Failure)> = Vec::new();
     note_leaving(&home, name, &networks)?;
     let about = match how {
-        machines::How::Forget => About::Without(name),
-        machines::How::Stop | machines::How::Uninstall => About::Network,
+        How::Forget => About::Without(name),
+        How::TakeAway => About::Network,
     };
     for network in &networks {
-        let caught = crate::proxylist::catch_up(&ssh, &home, network, about, env.now, &mut lines, err);
+        let caught = crate::proxylist::catch_up(ssh, &home, network, about, env.now, &mut lines, err);
         // Whatever stops the rest, the next list that is signed goes without it.
         crate::proxylist::will_leave(&home, network, &[name])?;
         let members = home.network(network).and_then(|mut members| {
@@ -1841,7 +1852,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
             }
         };
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
-        match network_changed(&home, &ssh, env, network, caught, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
+        match network_changed(&home, ssh, env, network, caught, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
             Ok(done) => {
                 status = if status == exit::OK { done } else { status };
                 say(&mut lines, &secrets_left(&home, network, name))?;
@@ -1856,11 +1867,11 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
             let _ = writeln!(err, "azproxy: the new list of {network} is not on {}: {name} keeps its access there\nNext: {}", missing.join(", "), to_give_the_list(&home, network, first, &missing));
         }
     }
-    let words = format!("{}{}", if how == machines::How::Uninstall { " --uninstall" } else { "" }, if token.is_some() { " --yes --token - < TOKEN-FILE" } else { "" });
+    let words = if token.is_some() { " --yes --token - < TOKEN-FILE" } else { "" };
     if let Some((_, first)) = not_told.first() {
         let which: Vec<String> = not_told.iter().map(|(network, failure)| format!("{network}: {}", failure.message)).collect();
         let _ = writeln!(err, "azproxy: the servers that stay were not told that {name} is out of {}", which.join("; "));
-        if how == machines::How::Forget {
+        if how == How::Forget {
             // the server is not asked anyway: it is out of the network here, and the others hear it with the next list ([`crate::proxylist::will_leave`])
             status = if status == exit::OK { first.exit } else { status };
         } else {
@@ -1871,16 +1882,17 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     if let Some((_, first)) = no_dns.first() {
         err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
         let which: Vec<String> = no_dns.iter().map(|(network, failure)| format!("{network}: {}", failure.message)).collect();
-        let forget = if how == machines::How::Forget { " --forget" } else { "" };
+        let forget = if how == How::Forget { " --forget" } else { "" };
         return Err(Failure::new(first.exit, NO_DNS, format!("the servers that stay know that {name} is out, and the DNS host did not take the new records ({}). The name still leads visitors to {name}, so it was not stopped. Next: azproxy remove {name}{forget}{words}   (the same command again, until it ends with 0)", which.join("; "))));
     }
     // What only this server knows of who may see a site is noted before nobody can ask it any more.
     let asks = match how {
-        machines::How::Stop | machines::How::Uninstall => crate::visitor::owner::Asks::Sites,
-        machines::How::Forget => crate::visitor::owner::Asks::Nothing,
+        How::TakeAway if empty => crate::visitor::owner::Asks::Nothing,
+        How::TakeAway => crate::visitor::owner::Asks::Sites,
+        How::Forget => crate::visitor::owner::Asks::Nothing,
     };
-    crate::visitor::owner::leaves(&ssh, &home, name, asks)?;
-    let removed = machines::remove(&ssh, &home, name, how, env.now)?;
+    crate::visitor::owner::leaves(ssh, &home, name, asks)?;
+    let removed = farewell::remove(ssh, &home, name, how, env.now)?;
     note_leaving(&home, name, &[])?;
     if json {
         err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
@@ -1891,7 +1903,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         say(out, &String::from_utf8_lossy(&lines))?;
         say(out, &removed.to_text())?;
     }
-    if !json && !removed.uninstalled && acme::acme_dir(&home).is_dir() {
+    if !json && how == How::Forget && acme::acme_dir(&home).is_dir() {
         say(out, &acme_key_left(name, "azproxy cert HOST --acme --new-account"))?;
     }
     Ok(status)
@@ -1944,7 +1956,7 @@ fn note_leaving(home: &Home, name: &str, networks: &[String]) -> Result<(), Fail
     azdrive_cli::tools::perm::write_file(&file, format!("{}\n", networks.join("\n")).as_bytes(), 0o600, true)
 }
 
-/// The line for a server that left a network or was removed without `--uninstall` while the owner's computer has an ACME account: the
+/// The line for a server that left a network, or was taken out of the list with `--forget`, while the owner's computer has an ACME account: the
 /// account key is still on that server, and the token of a zone when one was given; new ones make them good for nothing.
 pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
     format!("Next: {command}   (the account key of the certificate authority is still on {name}; a new account makes it good for nothing, and the servers that stay get the new key. The token of a zone that was given with --dns-01 is still there too: delete it at the DNS host and give a new one)\n")
@@ -3310,6 +3322,27 @@ fn host_of_site<'a>(command: &str, host: &'a str) -> Result<&'a str, Failure> {
     }
 }
 
+/// What a removal of the site `host` takes from each server and what stays there, for a person who is asked next.
+fn site_goes(env: &Env, home: &Home, aims: &[Aim], host: &str) -> String {
+    let mut text = String::new();
+    for aim in aims {
+        let found = match (&aim.root, &aim.proxy) {
+            (Some(store), _) => crate::takeaway::look(store.root(), None, Some(host)).map(|listing| listing.sites.into_iter().next()),
+            #[cfg(feature = "install")]
+            (None, Some(name)) => crate::farewell::look_at_site(&CliSsh::of(env), home, name, host),
+            (None, _) => Ok(None),
+        };
+        text.push_str(&match found {
+            Ok(Some(site)) => site.goes_text(&aim.label),
+            Ok(None) => format!("{}: nothing of {host} is there\n", aim.label),
+            Err(failure) => format!("{}: it cannot be listed what it has of {host}: {}\n  There too the certificate and the passwords of other services go, and the files of the app stay.\n", aim.label, failure.message),
+        });
+    }
+    #[cfg(not(feature = "install"))]
+    let _ = (env, home);
+    text
+}
+
 fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let [host] = rest else {
         return Err(Failure::usage(if rest.is_empty() { "site remove: the host of the site is needed. Try: azproxy help site" } else { "site remove: it takes one host. Try: azproxy help site" }));
@@ -3317,9 +3350,12 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     let host = host_of_site("site remove", host)?;
     let home = home_of(env)?;
     let aims = aims_of("site remove", parsed, &home)?;
+    if parsed.value("out").is_none() {
+        say(err, &site_goes(env, &home, &aims, host))?;
+    }
     if !parsed.has("yes") && parsed.value("out").is_none() {
         let labels: Vec<&str> = aims.iter().map(|aim| aim.label.as_str()).collect();
-        let question = format!("Take the site {host} away from {}? Its folder is kept in sites/.removed there; only a token of its DNS zone is deleted.", labels.join(", "));
+        let question = format!("Take the site {host} away from {}?", labels.join(", "));
         if !ask(&question) {
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
@@ -4342,7 +4378,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "network" => network_command(&parsed, env, out, err),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
-        "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),
+        "keep" => crate::takeaway::command(&parsed, env.now, out),
+        "remove" => remove_command(&CliSsh::of(env), &parsed, env, &mut ask_on_terminal, out, err),
         "update" => update_command(&parsed, env, out, err),
         "discover" => discover_command(&parsed, out),
         "announce" => announce_command(&parsed, env, out, err),

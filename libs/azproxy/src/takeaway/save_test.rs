@@ -1,0 +1,60 @@
+use std::os::unix::fs::PermissionsExt as _;
+
+use super::*;
+use crate::takeaway::tests::{server, HOST};
+
+static NOW: u64 = 1_800_000_000;
+
+fn read(path: PathBuf) -> String {
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
+    let (dir, root, runner) = server();
+    std::os::unix::fs::symlink("/etc/passwd", runner.join(format!("mounts/{HOST}/uploads/link"))).unwrap();
+    let kept = save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    let shop = kept.join(HOST);
+    assert_eq!(read(shop.join("site.sdt")), "signed");
+    assert_eq!(read(shop.join("data/uploads/2026/a.jpg")), "picture");
+    assert_eq!(read(shop.join("data/data.sqlite")), "database");
+    assert_eq!(read(shop.join("replaced/a.jpg")), "before");
+    assert_eq!(read(shop.join("keys/APP_KEY")), "a");
+    assert!(shop.join("visitors.txt").is_file());
+    assert_eq!(fs::read_dir(shop.join("keys")).unwrap().count(), 1, "a password of another service is not kept");
+    assert_eq!(read(kept.join("blog.example.org/version/index.html")), "newer blog");
+    assert!(read(kept.join("not-kept.txt")).contains("link -> /etc/passwd") && !shop.join("data/uploads/link").exists());
+    let how = read(kept.join("PUT-BACK.txt"));
+    assert!(how.contains(HOST) && how.contains("DB_PASSWORD") && how.contains("azproxy deploy") && how.contains("blog.example.org/version holds"), "{how}");
+    assert_eq!(fs::metadata(dir.path().join("kept")).unwrap().permissions().mode() & 0o077, 0);
+    // The originals are where they were, and a second save is a second folder.
+    assert_eq!(read(runner.join(format!("mounts/{HOST}/uploads/2026/a.jpg"))), "picture");
+    assert_ne!(save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap(), kept);
+}
+
+#[test]
+fn the_kept_files_outlive_the_folders_they_came_from() {
+    let (dir, root, runner) = server();
+    let kept = save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&runner).unwrap();
+    assert_eq!(read(kept.join(HOST).join("data/data.sqlite")), "database");
+}
+
+#[test]
+fn a_folder_that_others_can_read_gets_nothing() {
+    let (dir, root, runner) = server();
+    let to = dir.path().join("kept");
+    fs::create_dir(&to).unwrap();
+    fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(save(&root, Some(&runner), &to, NOW).unwrap_err().code, "dir-too-open");
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+}
+
+#[test]
+fn a_server_without_a_website_gets_no_folder() {
+    let (dir, _, _) = server();
+    let to = dir.path().join("kept");
+    assert_eq!(save(&dir.path().join("none"), None, &to, NOW).unwrap(), None);
+    assert!(!to.exists());
+}
