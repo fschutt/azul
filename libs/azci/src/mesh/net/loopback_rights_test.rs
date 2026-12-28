@@ -60,7 +60,9 @@ impl Three {
     async fn send(&self, command: &str, pack: Option<&[u8]>) -> Result<String, String> {
         let caller = caller_of(&self.home).await;
         let link = caller.call(&target_of(&self.box_)).await.map_err(|none| none.to_string())?;
-        let keep = scratch(&format!("rights-tree-{}", command.len()));
+        // the tests of this file run at once, and two of them send the same command
+        let sender: String = self.agent.id_text().chars().take(16).collect();
+        let keep = scratch(&format!("rights-tree-{sender}-{}", command.len()));
         let store = BlobStore::open(self.home.blobs_dir()).unwrap();
         let secrets = match pack {
             Some(pack) => {
