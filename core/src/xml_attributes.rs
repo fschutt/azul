@@ -560,25 +560,32 @@ pub fn apply_settings(
 /// The static declarations of a `style` attribute (`key: value; ...`).
 #[must_use]
 pub fn style_declarations(style: &str, css_key_map: &CssKeyMap) -> Vec<CssPropertyWithConditions> {
-    let mut parsed = Vec::new();
     // Declarations end at a top-level `;` (ignoring semicolons inside parens/quotes
     // such as `url(data:image/png;base64,...)`).
-    for decl in azul_css::props::basic::parse::split_top_level(style, |b| b == b';') {
+    azul_css::props::basic::parse::split_top_level(style, |b| b == b';')
+        .into_iter()
         // Key ends at the first colon; value keeps later colons (`url(https://...)`).
-        let Some((key, value)) = decl.split_once(':') else {
-            continue;
-        };
-        // Called for its side effect (writes the parsed declarations into
-        // `parsed`); the returned value is intentionally discarded.
-        drop(azul_css::parser2::parse_css_declaration(
-            key.trim(),
-            value.trim(),
-            azul_css::parser2::ErrorLocationRange::default(),
-            css_key_map,
-            &mut Vec::new(),
-            &mut parsed,
-        ));
-    }
+        .filter_map(|decl| decl.split_once(':'))
+        .flat_map(|(key, value)| declaration(key, value, css_key_map))
+        .collect()
+}
+
+/// One CSS declaration, read as in a stylesheet; empty when the value is not valid.
+///
+/// Also the reader of an SVG presentation attribute (`fill`, `stroke`, ...), which holds one CSS
+/// value: a `;` in it ends nothing, it makes the value invalid.
+pub fn declaration(key: &str, value: &str, css_key_map: &CssKeyMap) -> Vec<CssPropertyWithConditions> {
+    let mut parsed = Vec::new();
+    // Called for its side effect (writes the parsed declarations into
+    // `parsed`); the returned value is intentionally discarded.
+    drop(azul_css::parser2::parse_css_declaration(
+        key.trim(),
+        value.trim(),
+        azul_css::parser2::ErrorLocationRange::default(),
+        css_key_map,
+        &mut Vec::new(),
+        &mut parsed,
+    ));
     parsed
         .into_iter()
         .filter_map(|d| match d {

@@ -348,69 +348,13 @@ fn render_svg(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
 /// `fill="none"` is omitted rather than emitting transparent background so stylesheet rules
 /// can still apply a fill.
 fn render_svg_shape(element: &Element<'_>, landing: &mut Landing<'_>) -> NodeData {
-    use azul_css::props::{
-        basic::color::{
-            parse_color_or_system, parse_color_or_system_token, ColorOrSystem, CURRENT_COLOR_TOKEN,
-        },
-        property::CssProperty,
-        style::{
-            LayoutBorderBottomWidth, LayoutBorderLeftWidth, LayoutBorderRightWidth,
-            LayoutBorderTopWidth, StyleBackgroundContent, StyleBackgroundContentVec,
-            StyleBorderBottomColor, StyleBorderLeftColor, StyleBorderRightColor,
-            StyleBorderTopColor,
-        },
-    };
-    let simple = CssPropertyWithConditions::simple;
-
     let mut node = NodeData::create_node(super::tag_to_node_type(element.tag));
     let mut intrinsic = viewport_box();
-    // Resolve `system:` color keywords into `SystemColor` / border color tokens for cascade lookup.
-    if let Some(fill) = element.attribute("fill").map(str::trim).filter(|f| *f != "none") {
-        // `currentColor` is the token that the painter replaces by the text colour of the shape.
-        let layer = if fill.eq_ignore_ascii_case("currentcolor") {
-            Some(StyleBackgroundContent::Color(CURRENT_COLOR_TOKEN))
-        } else {
-            parse_color_or_system(fill).ok().map(|color| match color {
-                ColorOrSystem::Color(c) => StyleBackgroundContent::Color(c),
-                ColorOrSystem::System(r) => StyleBackgroundContent::SystemColor(r),
-            })
-        };
-        if let Some(layer) = layer {
-            intrinsic.push(simple(CssProperty::const_background_color(layer)));
-        }
-    }
-    if let Some(stroke) = element.attribute("stroke").map(str::trim).filter(|s| *s != "none") {
-        if let Ok(color) = parse_color_or_system_token(stroke) {
-            intrinsic.extend([
-                simple(CssProperty::const_border_top_color(StyleBorderTopColor { inner: color })),
-                simple(CssProperty::const_border_right_color(StyleBorderRightColor {
-                    inner: color,
-                })),
-                simple(CssProperty::const_border_bottom_color(StyleBorderBottomColor {
-                    inner: color,
-                })),
-                simple(CssProperty::const_border_left_color(StyleBorderLeftColor {
-                    inner: color,
-                })),
-            ]);
-        }
-    }
-    // `stroke-width` is specified in SVG user units.
-    if let Some(width) = super::parse_svg_float(element.attribute("stroke-width")) {
-        if width.is_finite() && width > 0.0 {
-            let px = azul_css::props::basic::PixelValue::px(width);
-            intrinsic.extend([
-                simple(CssProperty::const_border_top_width(LayoutBorderTopWidth { inner: px })),
-                simple(CssProperty::const_border_right_width(LayoutBorderRightWidth {
-                    inner: px,
-                })),
-                simple(CssProperty::const_border_bottom_width(LayoutBorderBottomWidth {
-                    inner: px,
-                })),
-                simple(CssProperty::const_border_left_width(LayoutBorderLeftWidth {
-                    inner: px,
-                })),
-            ]);
+    // A presentation attribute is a CSS declaration of the same name: one parser for both, so
+    // every value a stylesheet takes (`currentColor`, `system:accent`, ...) works here as well.
+    for name in ["fill", "stroke", "stroke-width"] {
+        if let Some(value) = element.attribute(name) {
+            intrinsic.extend(presentation_attribute(name, value, landing));
         }
     }
     land_common(&mut node, element, intrinsic, landing);
@@ -633,6 +577,12 @@ fn svg_text_hints(element: &Element<'_>, with_family: bool) -> String {
         _ => {}
     }
     css
+}
+
+/// The declaration that an SVG presentation attribute stands for, with the builder's key map.
+fn presentation_attribute(name: &str, value: &str, landing: &Landing<'_>) -> Vec<CssPropertyWithConditions> {
+    let map = landing.css_key_map.unwrap_or_else(|| azul_css::props::property::css_key_map());
+    super::attributes::declaration(name, value, map)
 }
 
 /// The declarations of a CSS block, with the builder's key map.
