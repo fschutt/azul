@@ -157,11 +157,7 @@ pub(crate) fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> R
     let epoch: u32 = name.split('-').next().and_then(|e| e.parse().ok()).ok_or_else(|| bad("its name has no epoch"))?;
     // This device lacks the key: another one may have it.
     let no_key = || DriveError::Locked { drive: format!("the upload {name}") };
-    let back = ready.epoch.checked_sub(epoch).ok_or_else(no_key)?;
-    let key = match back {
-        0 => &ready.key,
-        n => ready.older.get(n as usize - 1).ok_or_else(no_key)?,
-    };
+    let key = ready.key_of(epoch).ok_or_else(no_key)?;
     let plain = uploads_keys(key)?.open(what, &context(&space.id, name), sealed)?;
     let (len, rest) = plain.split_at_checked(4).ok_or_else(|| bad("it is cut"))?;
     let len = u32::from_be_bytes(len.try_into().map_err(|_| bad("it is cut"))?) as usize;

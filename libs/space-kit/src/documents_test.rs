@@ -289,6 +289,26 @@ fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
     assert_eq!(texts(&mut ben)[3].as_deref(), Some("after"));
 }
 
+/// The folder of a document is named by the first key of the space. When the drive has lost the file with the older keys, the document "letter" is still
+/// the same document, with its lines.
+#[test]
+fn a_document_is_the_same_one_without_the_file_of_the_older_keys() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    w.anna.invite_device().unwrap();
+    w.anna.withdraw(&w.anna.invitations().unwrap()[0].id).unwrap();
+    assert_eq!(texts(&mut w.doc(&w.anna)), [Some("one".to_string())]);
+    let older = |key: &String| key.starts_with("s/") && key.contains("/o/");
+    let boxes: Vec<String> = azul_storage::ops::list_all(w.drive().as_ref(), "s/").unwrap().into_iter().map(|o| o.key).filter(older).collect();
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    w.drive().delete(&boxes[0]).unwrap();
+    let mut again = w.doc(&w.computers[0].connect().unwrap());
+    assert_eq!(again.id(), anna.id());
+    assert_eq!(texts(&mut again), [Some("one".to_string())]);
+    assert_eq!(again.add(1, b"two").unwrap(), 2);
+}
+
 #[test]
 fn one_key_is_made_and_a_link_made_at_the_same_moment_gets_it() {
     let w = world(Role::Editor);

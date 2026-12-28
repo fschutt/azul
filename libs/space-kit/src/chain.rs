@@ -65,8 +65,16 @@ pub(crate) enum ChainOp {
     Create { manager: String, key: String, uploads: String },
     Grant { member: String, role: String },
     Revoke { member: String },
-    /// `index` is the revision the index of the space had: an older one is not taken for it.
-    Rekey { epoch: u32, key: String, uploads: String, why: String, index: u64 },
+    /// `index` is the revision the index of the space had: an older one is not taken for it. `first`: the first key of the space, sealed under this one.
+    Rekey {
+        epoch: u32,
+        key: String,
+        uploads: String,
+        why: String,
+        index: u64,
+        #[serde(default)]
+        first: FirstKey,
+    },
     Sealed { epoch: u32 },
     Seen,
     /// `whose`: the member whose right to send ended, or that of a device of it. `boxes`: where each file lies,
@@ -89,6 +97,17 @@ pub(crate) enum ChainOp {
     /// A permission link to one document: whoever holds its secret may do `right` there (`documents`). `keys`: its
     /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it.
     Link { link: String, doc: String, keys: PublicKeys, right: String, until: u64 },
+}
+
+/// The first key of a space, as the entry of a key change notes it. The folders of the logs and documents are named by this key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FirstKey {
+    /// The entry is of a version of this library that did not note it. The key is in the file with the older keys then.
+    #[default]
+    Unsaid,
+    /// Sealed under the key of the entry.
+    Under(String),
 }
 
 /// A permission link, as the chain says it.
@@ -232,6 +251,8 @@ pub(crate) struct Chain {
     sealed: u32,
     /// The revision the index had when the newest key was signed.
     index: u64,
+    /// The first key, sealed under the newest one.
+    pub(crate) first_key: FirstKey,
     pub(crate) done: Vec<Done>,
     /// The files that were noted and are not in the space yet, by where they lie. A file may have several notes:
     /// two links end, or a link and the role of its maker. One that lets it in is enough.
@@ -482,6 +503,7 @@ impl Chain {
             epoch_people: 0,
             sealed: 0,
             index: 0,
+            first_key: FirstKey::Unsaid,
             done: Vec::new(),
             arrived: BTreeMap::new(),
             notes: 0,
@@ -869,6 +891,9 @@ impl Chain {
         if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = what {
             unb64(key, uploads)?;
         }
+        if let ChainOp::Rekey { first: FirstKey::Under(sealed), .. } = what {
+            unb64(key, sealed)?;
+        }
         let whose = match what {
             ChainOp::Arrived { whose, .. } => Some(MemberId::from_bytes(id16(key, whose)?)),
             _ => None,
@@ -907,7 +932,10 @@ impl Chain {
                 self.sealed = 1;
                 self.made = view.len;
             }
-            ChainOp::Rekey { index, .. } => self.index = *index,
+            ChainOp::Rekey { index, first, .. } => {
+                self.index = *index;
+                self.first_key = first.clone();
+            }
             ChainOp::Sealed { epoch } => self.sealed = *epoch,
             ChainOp::Arrived { boxes, people, before, .. } => {
                 let as_of = AsOf { people: *people, chain: *before };

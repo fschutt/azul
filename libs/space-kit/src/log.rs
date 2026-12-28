@@ -378,11 +378,7 @@ enum Leaves {
 }
 
 fn line_key(ready: &Ready, epoch: u32) -> Option<zeroize::Zeroizing<[u8; 32]>> {
-    let key = match ready.epoch.checked_sub(epoch)? {
-        0 => &ready.key,
-        back => ready.older.get(back as usize - 1)?,
-    };
-    Some(blake3_derive_key(LINE_KEY, key.as_bytes()))
+    ready.key_of(epoch).map(|key| blake3_derive_key(LINE_KEY, key.as_bytes()))
 }
 
 impl Space {
@@ -396,8 +392,7 @@ impl Space {
             return Err(invalid(format!("a log has a name of 1 to {LOG_NAME_MAX} bytes")));
         }
         let ready = self.ready()?;
-        let key = line_key(&ready, 1).ok_or_else(|| corrupt("a log", "the first key of the space is gone"))?;
-        let folder = blake3_keyed(&*key, name.as_bytes());
+        let folder = blake3_keyed(&*blake3_derive_key(LINE_KEY, ready.first_key()?.as_bytes()), name.as_bytes());
         Ok(Log { space: self, name: name.to_string(), folder: hex(folder.get(..16).unwrap_or(&folder)) })
     }
 

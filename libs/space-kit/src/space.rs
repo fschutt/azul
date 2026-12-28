@@ -7,7 +7,7 @@
 //! | `c/<number>.json` | the chain: who has which role, which key each epoch has (`chain`) |
 //! | `k/<epoch>-<key>/<device>.box` | the space key of an epoch, sealed to one device |
 //! | `k/<epoch>-<key>/recovery.box` | the same, sealed to the recovery code |
-//! | `o/<epoch>-<key>.box` | the keys of the epochs before, sealed under this one |
+//! | `o/<epoch>-<key>.box` | the keys of the epochs before, sealed under this one (`older`) |
 //! | `.azlin/`, `data/` | an encrypted drive of azlin-storage: the index with its history, the files |
 //! | `d/` | uploads of members that cannot read, and of links (`uploads`) |
 //! | `h/` | those that a manager decides about (`held`) |
@@ -23,7 +23,8 @@
 //!
 //! 1. the new key sealed to those who stay, and the older keys sealed under the new one: new files,
 //!    which nothing names yet;
-//! 2. the signed entry that makes the new key the space's (`rekey`), with the revision the index has;
+//! 2. the signed entry that makes the new key the space's (`rekey`), with the revision the index has, and the first
+//!    key of the space sealed under the new one;
 //! 3. the index sealed under the new key, and the keys of the files in it;
 //! 4. the signed entry that says so (`sealed`), and the boxes of older epochs go.
 //!
@@ -31,6 +32,9 @@
 //! and 4 the next manager goes on with 3, and nobody else does; until then the others read the index
 //! under the key before, and write nothing. From 4 on an index under an older key is one that somebody
 //! put back, and is refused.
+//!
+//! 3 and 4 need the file with the older keys. While it is missing the change stays open and the boxes of older epochs
+//! stay where they are, because one of them may hold the last copy of a key.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,11 +61,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{Chain, ChainOp, Outside, Whose, NOTED_MAX},
+    chain::{Chain, ChainOp, FirstKey, Outside, Whose, NOTED_MAX},
     guard::GuardedDrive,
     held::Looked,
     keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
+    older::Older,
     people::{People, PeopleOp},
     places::Kept,
     service::{check_pin, Host, Inner, Service, Work},
@@ -91,6 +96,7 @@ const LOGS_KNOWN_MAX: usize = 1_000;
 const COMMITMENT: &str = "azlin-space-kit space key commitment v1";
 const UPLOADS_SEED: &str = "azlin-space-kit space key: uploads v1";
 const OLDER_KEY: &str = "azlin-space-kit space key: older keys v1";
+const FIRST_KEY: &str = "azlin-space-kit space key: first key v1";
 const NAME_TAG: &[u8] = b"azlin-space-kit space name v1\0";
 /// The name of the recovery code's copy of a key, in the place of a device id.
 const RECOVERY: &str = "recovery";
@@ -187,6 +193,10 @@ fn older_at(epoch: u32, commitment: &[u8; 32]) -> String {
 
 fn older_context(space: &SpaceId, epoch: u32) -> Vec<u8> {
     format!("space/{}/epoch/{epoch}/older", hex(space.as_bytes())).into_bytes()
+}
+
+fn first_context(space: &SpaceId, epoch: u32) -> Vec<u8> {
+    format!("space/{}/epoch/{epoch}/first", hex(space.as_bytes())).into_bytes()
 }
 
 /// Why nobody writes in a space now.
@@ -341,7 +351,7 @@ impl Gate {
 struct Open {
     epoch: u32,
     key: DriveKey,
-    older: Vec<DriveKey>,
+    older: Older,
     files: Arc<Files>,
     /// Whether the index is still under the key before, because a manager has not finished the change.
     behind: bool,
@@ -411,12 +421,28 @@ pub(crate) struct Ready {
     pub(crate) role: Role,
     pub(crate) epoch: u32,
     pub(crate) key: DriveKey,
-    pub(crate) older: Vec<DriveKey>,
+    pub(crate) older: Older,
     pub(crate) files: Arc<Files>,
     /// The key the index is sealed under: the one before while a key change is not finished.
     pub(crate) index_key: DriveKey,
     /// Why nothing is written now.
     waits: Option<Waits>,
+}
+
+impl Ready {
+    /// The key of `epoch`, if this device has it.
+    pub(crate) fn key_of(&self, epoch: u32) -> Option<&DriveKey> {
+        match self.epoch.checked_sub(epoch)? {
+            0 => Some(&self.key),
+            back => self.older.key(back as usize, epoch == 1),
+        }
+    }
+
+    /// The first key of the space: the folders of its logs and documents are named by it.
+    pub(crate) fn first_key(&self) -> Result<&DriveKey> {
+        let file = || self.older.missing_file().unwrap_or("the space");
+        self.key_of(1).ok_or_else(|| corrupt(file(), "the file with the older keys is missing, and its logs and documents are found with the first of them. Put the file back"))
+    }
 }
 
 impl Space {
@@ -886,7 +912,7 @@ impl Space {
         self.look_again((people.next, live.chain.next));
         let outside = live.chain.known_outside(&people).map(Waits::Outside);
         let waits = missing.map(Waits::OlderKeys).or(outside).or(open.behind.then_some(Waits::Unfinished));
-        let index_key = if open.behind { open.older.first().unwrap_or(&open.key) } else { &open.key }.clone();
+        let index_key = if open.behind { open.older.known().first().unwrap_or(&open.key) } else { &open.key }.clone();
         Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, files: open.files, index_key, waits })
     }
 
@@ -925,16 +951,16 @@ impl Space {
     /// cannot be changed for that.
     fn keep_key(&self, live: &mut Live, role: Role) -> Result<(Open, Option<String>)> {
         let mut open = self.opened(live, role)?;
-        let mut missing = None;
-        if role == Role::Manager && self.with_people(live, |chain, people| chain.known_outside(people).is_some())? {
+        let due = role == Role::Manager && self.with_people(live, |chain, people| chain.known_outside(people).is_some())?;
+        if due {
             self.svc.end_old_codes()?;
-            if open.older.len() + 1 == open.epoch as usize {
-                self.rekey(live, &open)?;
+            if let Older::All(older) = &open.older {
+                self.rekey(live, &open, older)?;
                 open = self.opened(live, role)?;
-            } else {
-                missing = Some(older_at(open.epoch, &commitment(&open.key)));
             }
         }
+        let is_open = due || live.chain.sealed() < open.epoch;
+        let missing = open.older.missing_file().filter(|_| is_open).map(String::from);
         match role {
             Role::Manager | Role::Editor => self.look_over_keys(live, &open)?,
             // A viewer has the key, too, and may be the only one left who has it. Where a server gives a
@@ -1143,8 +1169,9 @@ impl Space {
         }
         let key = self.own_key(&live.chain, &self.svc.me.keys, &hex(self.svc.device_id().as_bytes()))?;
         let open = self.open_with(live, key, role)?;
-        // One that is behind is asked for again each time, until the manager is done.
-        live.open = (!open.behind).then(|| open.clone());
+        // One that is behind is asked for again each time, until the manager is done. The same while the file with the older keys is
+        // missing: when it arrives, the next call has it.
+        live.open = (!open.behind && open.older.missing_file().is_none()).then(|| open.clone());
         Ok(open)
     }
 
@@ -1171,23 +1198,39 @@ impl Space {
         hex(self.id.as_bytes())
     }
 
-    /// The keys of the epochs before, newest first, from the box under the newest key. Each is one that
-    /// a signed entry names. Empty when the box is gone: the files are read without it.
-    fn older_keys(&self, chain: &Chain, key: &DriveKey) -> Result<Vec<DriveKey>> {
+    /// The keys of the epochs before, from the box under the newest key. Each is one that a signed entry names.
+    fn older_keys(&self, chain: &Chain, key: &DriveKey) -> Result<Older> {
         let what = "the older keys of a space";
         let epoch = chain.epoch();
+        if epoch <= 1 {
+            return Ok(Older::All(Vec::new()));
+        }
         let at = older_at(epoch, &commitment(key));
-        let Some(sealed) = read(self.bucket.as_ref(), &at, OLDER_LIMIT)? else { return Ok(Vec::new()) };
+        let Some(sealed) = read(self.bucket.as_ref(), &at, OLDER_LIMIT)? else { return Ok(self.without_older(chain, key, at)) };
         let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
         let plain = unseal(what, &under, &older_context(&self.id, epoch), &sealed)?;
         let keys = plain.chunks(32).map(|k| Ok(DriveKey::from_bytes(*key32(what, k)?))).collect::<Result<Vec<_>>>()?;
         let named = |(key, back): (&DriveKey, u32)| {
             epoch.checked_sub(back).is_some_and(|epoch| chain.is_authorized(epoch, &commitment(key)))
         };
-        if keys.iter().zip(1..).all(named) {
-            Ok(keys)
-        } else {
-            Err(corrupt(&at, "it holds a key that no manager signed for"))
+        if !keys.iter().zip(1..).all(named) {
+            return Err(corrupt(&at, "it holds a key that no manager signed for"));
+        }
+        // (A box that lacks some of them counts as missing: the next one would lack them, too.)
+        Ok(if keys.len() + 1 == epoch as usize { Older::All(keys) } else { self.without_older(chain, key, at) })
+    }
+
+    /// What is known when the box `file` is missing: the first key, if the entry of the last key change notes it.
+    fn without_older(&self, chain: &Chain, key: &DriveKey, file: String) -> Older {
+        let FirstKey::Under(sealed) = &chain.first_key else { return Older::Gone { file } };
+        let what = "the first key of a space";
+        let under = blake3_derive_key(FIRST_KEY, key.as_bytes());
+        let first = unb64(what, sealed)
+            .and_then(|sealed| unseal(what, &under, &first_context(&self.id, chain.epoch()), &sealed))
+            .and_then(|plain| Ok(DriveKey::from_bytes(*key32(what, &plain)?)));
+        match first {
+            Ok(first) if chain.is_authorized(1, &commitment(&first)) => Older::OnlyFirst { file, first },
+            _ => Older::Gone { file },
         }
     }
 
@@ -1210,28 +1253,30 @@ impl Space {
         let older = self.older_keys(&live.chain, &key)?;
         // The index only grows, through a key change too. This device may have seen more than the
         // entry of the change says.
-        let floor = older.first().map_or(0, |previous| self.seen_revision(previous)).max(live.chain.index_floor());
+        let floor = older.known().first().map_or(0, |previous| self.seen_revision(previous)).max(live.chain.index_floor());
         if epoch > 1 {
             if let Err(e) = self.index_revision(&key, floor) {
-                if !self.finish_change(live, (&key, &older), floor, role, e)? {
+                if !self.finish_change(live, (&key, older.known()), floor, role, e)? {
                     return self.open_behind(epoch, key, older);
                 }
             }
         }
         let index = self.provider.open_index(&drive, Arc::clone(&self.bucket), &key)?;
         if live.chain.sealed() < epoch && role == Role::Manager {
-            if let Some((previous, before)) = older.split_first() {
-                rewrap_index_with(index.as_ref(), previous, before, &key)?;
+            if let Older::All(older) = &older {
+                if let Some((previous, before)) = older.split_first() {
+                    rewrap_index_with(index.as_ref(), previous, before, &key)?;
+                }
+                self.sign_in(live, |chain, _| {
+                    Ok((chain.epoch() == epoch && chain.sealed() < epoch).then_some(ChainOp::Sealed { epoch }))
+                })?;
+                self.forget_old_boxes(epoch);
             }
-            self.sign_in(live, |chain, _| {
-                Ok((chain.epoch() == epoch && chain.sealed() < epoch).then_some(ChainOp::Sealed { epoch }))
-            })?;
-            self.forget_old_boxes(epoch);
         }
         self.svc.remember_index(&self.id, epoch)?;
         let files = Arc::new(
             EncryptedDrive::new(Arc::clone(&self.bucket), key.clone(), index)
-                .with_older_keys(older.clone())
+                .with_older_keys(older.known().to_vec())
                 .with_reclaim(self.provider.reclaim_mode(&drive)),
         );
         Ok(Open { epoch, key, older, files, behind: false })
@@ -1239,8 +1284,8 @@ impl Space {
 
     /// Opens the space for a member that waits for a manager to finish a key change: the index as it was
     /// left, under the key before.
-    fn open_behind(&self, epoch: u32, key: DriveKey, older: Vec<DriveKey>) -> Result<Open> {
-        let Some((previous, before)) = older.split_first() else { return Err(waiting(&self.name, &Waits::Unfinished)) };
+    fn open_behind(&self, epoch: u32, key: DriveKey, older: Older) -> Result<Open> {
+        let Some((previous, before)) = older.known().split_first() else { return Err(waiting(&self.name, &Waits::Unfinished)) };
         let index = self.provider.open_index(&self.id_text(), Arc::clone(&self.bucket), previous)?;
         let files = EncryptedDrive::new(Arc::clone(&self.bucket), previous.clone(), index).with_older_keys(before.to_vec());
         Ok(Open { epoch, key, files: Arc::new(files), older, behind: true })
@@ -1290,7 +1335,7 @@ impl Space {
     /// Makes a new key and signs the entry that makes it the space's (1 and 2 of the module
     /// documentation). What is written before the entry has names of its own, so two devices that do
     /// this at once do not touch each other's files.
-    fn rekey(&self, live: &mut Live, old: &Open) -> Result<()> {
+    fn rekey(&self, live: &mut Live, old: &Open, older: &[DriveKey]) -> Result<()> {
         let next = old.epoch + 1;
         let key = DriveKey::generate().map_err(|e| corrupt("a new space key", e.to_string()))?;
         let index = self.index_revision(&old.key, live.chain.index_floor())?;
@@ -1302,18 +1347,21 @@ impl Space {
             (live.chain.next, people.next)
         };
         let mut plain = Zeroizing::new(Vec::with_capacity(32 * old.epoch as usize));
-        for older in std::iter::once(&old.key).chain(&old.older) {
-            plain.extend_from_slice(older.as_bytes());
+        for key in std::iter::once(&old.key).chain(older) {
+            plain.extend_from_slice(key.as_bytes());
         }
         let under = blake3_derive_key(OLDER_KEY, key.as_bytes());
         let sealed = seal("the older keys of a space", &under, &older_context(&self.id, next), &plain)?;
         self.bucket.put(&older_at(next, &commitment(&key)), &sealed)?;
+        let under = blake3_derive_key(FIRST_KEY, key.as_bytes());
+        let first = seal("the first key of a space", &under, &first_context(&self.id, next), older.last().unwrap_or(&old.key).as_bytes())?;
         let what = ChainOp::Rekey {
             epoch: next,
             key: hex(&commitment(&key)),
             uploads: uploads_keys(&key)?.public.kem,
             why: RekeyReason::Removal.as_str().to_string(),
             index,
+            first: FirstKey::Under(b64(&first)),
         };
         self.sign_in(live, |chain, people| {
             // Who the key was sealed to is right only for the state it was worked out from.
