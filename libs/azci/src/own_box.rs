@@ -1082,7 +1082,7 @@ impl Sealed {
     /// The step that runs `script` in bash in the folder where the steps begin.
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
-        let variables = translated(variables, &self.names, self.node).into_iter().chain([memory]).collect();
+        let variables = in_guest_zone(translated(variables, &self.names, self.node)).into_iter().chain([memory]).collect();
         self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), most: most_printed(self.limits) })
     }
 
@@ -1110,6 +1110,13 @@ impl Sealed {
     pub fn seen(&self) -> &Path {
         &self.seen
     }
+}
+
+/// The variables of a step with the zone of every guest instead of the one of this machine. A `TZ` of the workflow comes later: the script of the step
+/// sets it.
+fn in_guest_zone(variables: Vec<(String, String)>) -> Vec<(String, String)> {
+    let (name, zone) = azlin_service_parent::GUEST_ZONE;
+    variables.into_iter().filter(|(there, _)| there != name).chain([(name.to_string(), zone.to_string())]).collect()
 }
 
 /// What one step may print before the rest is left out. The watch ends the job a little earlier, but it looks only now and then.

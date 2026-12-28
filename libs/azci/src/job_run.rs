@@ -1161,7 +1161,7 @@ pub(crate) fn step_environment(vars: Vec<(String, String)>, keep: Option<&str>, 
 }
 
 /// The variables of this machine that a command of another member gets: these names, and nothing else that stands in the environment here.
-static MEMBER_NAMES: [&str; 5] = ["LANG", "LANGUAGE", "TERM", "TZ", "CI"];
+static MEMBER_NAMES: [&str; 4] = ["LANG", "LANGUAGE", "TERM", "CI"];
 
 /// The environment of a command that another member sent. What this machine lets through to its own steps ([`KEEP_VARIABLE`]) is not for it.
 pub(crate) fn member_environment(vars: Vec<(String, String)>) -> Vec<(String, String)> {

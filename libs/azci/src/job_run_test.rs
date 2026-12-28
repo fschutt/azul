@@ -2147,7 +2147,7 @@ fn a_job_whose_steps_would_fill_the_memory_is_refused() {
 
 #[test]
 fn a_command_of_another_member_gets_no_variable_that_this_machine_lets_through() {
-    let all = ["LANG", "CI", "NPM_TOKEN", "PATH", "HOME", "USER", "AZCI_STEP_KEEP", "GITHUB_TOKEN", "GITHUB_ACTOR", "RUNNER_NAME", "XDG_RUNTIME_DIR", "RUSTC_WRAPPER", "LC_ALL"];
+    let all = ["LANG", "CI", "TZ", "NPM_TOKEN", "PATH", "HOME", "USER", "AZCI_STEP_KEEP", "GITHUB_TOKEN", "GITHUB_ACTOR", "RUNNER_NAME", "XDG_RUNTIME_DIR", "RUSTC_WRAPPER", "LC_ALL"];
     let vars = all.iter().map(|name| (name.to_string(), "x".to_string())).collect();
     let names: Vec<String> = member_environment(vars).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["LANG", "CI"]);

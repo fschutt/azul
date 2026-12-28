@@ -362,7 +362,7 @@ fn a_sent_command_runs_in_the_place_of_its_sender_and_gets_nothing_of_this_machi
     let seen = bed.seen.borrow();
     assert_eq!(seen.len(), 3);
     assert!(seen[0].files == seen[2].files && seen[0].files != seen[1].files, "{seen:?}");
-    let allowed = ["LANG", "LANGUAGE", "TERM", "TZ", "CI", "RUSTC_WRAPPER"];
+    let allowed = ["LANG", "LANGUAGE", "TERM", "CI", "RUSTC_WRAPPER"];
     for one in seen.iter() {
         assert!(!one.keeps && one.packages == 0 && !one.emulates, "the azci.json that came is not the approved one: {one:?}");
         for (name, _) in &one.variables {

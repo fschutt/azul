@@ -145,3 +145,10 @@ fn the_layers_of_packages_that_nobody_took_for_the_longest_time_go_first() {
     assert_eq!(over_share(layers(), 60), ["old", "middle"].map(PathBuf::from));
     assert_eq!(over_share(layers(), 0).len(), 3);
 }
+
+#[test]
+fn a_step_runs_in_the_zone_of_every_guest_and_not_in_that_of_this_machine() {
+    let of = |all: &[(&str, &str)]| -> Vec<(String, String)> { all.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect() };
+    assert_eq!(in_guest_zone(of(&[("TZ", "Europe/Berlin"), ("LANG", "C")])), of(&[("LANG", "C"), ("TZ", "UTC")]));
+    assert_eq!(in_guest_zone(Vec::new()), of(&[("TZ", "UTC")]));
+}
