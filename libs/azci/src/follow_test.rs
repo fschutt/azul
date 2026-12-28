@@ -166,7 +166,7 @@ fn a_wait_for_any_comes_back_when_one_has_ended() {
     // no timeout: it is the job that has ended that lets it go
     let outcome = wait_for(vec![busy.clone(), done.clone()], true, None);
     assert!(!outcome.timed_out);
-    let (text, code) = answer(&store, &outcome, None, false);
+    let (text, code) = answer(&store, &outcome, None, false, Reader::Person);
     assert_eq!(code, 0);
     assert_eq!(text, format!("jobs {}: 1 passed; still running: {}", done.code, busy.code));
 }
@@ -176,7 +176,7 @@ fn a_passed_job_is_one_line_as_it_always_was() {
     let store = store("wait-one");
     let done = job(&store, "echo a", Status::Passed, Some(0), 3100);
     let outcome = wait_for(vec![done.clone()], false, None);
-    let (text, code) = answer(&store, &outcome, None, false);
+    let (text, code) = answer(&store, &outcome, None, false, Reader::Person);
     assert_eq!((text.as_str(), code), (format!("job {}: passed, 3.1 s", done.code).as_str(), 0));
     // nothing else follows it: one line
     assert_eq!(text.lines().count(), 1);
@@ -187,7 +187,7 @@ fn several_jobs_that_passed_are_one_line() {
     let store = store("wait-three");
     let jobs: Vec<Job> = (0..3).map(|_| job(&store, "echo a", Status::Passed, Some(0), 100)).collect();
     let ids: Vec<Code> = jobs.iter().map(|j| j.code).collect();
-    let (text, code) = answer(&store, &wait_for(jobs, false, None), None, false);
+    let (text, code) = answer(&store, &wait_for(jobs, false, None), None, false, Reader::Person);
     assert_eq!(code, 0);
     assert_eq!(text, format!("jobs {} {} {}: 3 passed", ids[0], ids[1], ids[2]));
 }
@@ -197,7 +197,7 @@ fn a_failed_job_comes_with_its_step_its_exit_code_the_last_20_lines_and_the_comm
     let store = store("wait-failed");
     let failed = job(&store, "cargo test -p azul-layout\necho second line", Status::Failed, Some(101), 3100);
     log(&failed, 30);
-    let (text, code) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, false);
+    let (text, code) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, false, Reader::Person);
     assert_eq!(code, 101);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], format!("job {}: failed (exit 101), 3.1 s", failed.code));
@@ -228,7 +228,7 @@ fn a_failed_step_of_a_workflow_job_is_named_and_its_log_is_the_log_of_its_guest(
     assert_eq!(found.exit, Some(2));
     assert_eq!(found.log_job, guest.code);
     assert_eq!(found.tail, vec!["compiling".to_string(), "error: no such crate".to_string()]);
-    let (text, code) = answer(&store, &wait_for(vec![workflow.clone()], false, None), None, false);
+    let (text, code) = answer(&store, &wait_for(vec![workflow.clone()], false, None), None, false, Reader::Person);
     assert_eq!(code, 1);
     assert!(text.contains("\nstep 3: Build the binary\nexit: 2\nthe last 2 lines of its log:\n  compiling\n  error: no such crate\n"), "{text}");
     assert!(text.ends_with(&format!("the whole log: azci logs {}", guest.code)), "{text}");
@@ -240,7 +240,7 @@ fn a_lost_job_is_a_failure_that_says_it_was_lost() {
     let lost = job(&store, "sleep 1000", Status::Running, None, 0);
     // its supervisor beat once, long ago
     fs::write(lost.dir.join("alive"), "1").unwrap();
-    let (text, code) = answer(&store, &wait_for(vec![lost.clone()], false, None), None, false);
+    let (text, code) = answer(&store, &wait_for(vec![lost.clone()], false, None), None, false, Reader::Person);
     assert_eq!(code, 1);
     assert!(text.starts_with(&format!("job {}: lost", lost.code)), "{text}");
     assert!(text.contains("exit: none, the job was lost"), "{text}");
@@ -256,7 +256,7 @@ fn only_three_digests_are_printed_and_the_rest_are_listed() {
             failed
         })
         .collect();
-    let (text, code) = answer(&store, &wait_for(jobs.clone(), false, None), None, false);
+    let (text, code) = answer(&store, &wait_for(jobs.clone(), false, None), None, false, Reader::Person);
     assert_eq!(code, 3);
     assert!(text.starts_with(&format!("jobs {} {} {} {} {}: 5 failed", jobs[0].code, jobs[1].code, jobs[2].code, jobs[3].code, jobs[4].code)));
     assert_eq!(text.matches("the whole log: azci log").count(), 3);
@@ -268,7 +268,7 @@ fn only_three_digests_are_printed_and_the_rest_are_listed() {
 fn a_cancelled_job_is_not_a_failure_with_a_digest_but_not_green() {
     let store = store("wait-cancelled");
     let stopped = job(&store, "sleep 1000", Status::Cancelled, None, 2000);
-    let (text, code) = answer(&store, &wait_for(vec![stopped.clone()], false, None), None, false);
+    let (text, code) = answer(&store, &wait_for(vec![stopped.clone()], false, None), None, false, Reader::Person);
     assert_eq!(code, 130);
     assert_eq!(text, format!("job {}: cancelled, 2.0 s", stopped.code));
 }
@@ -279,7 +279,7 @@ fn the_json_answer_is_one_object_with_the_digest_in_it() {
     let failed = job(&store, "cargo test", Status::Failed, Some(101), 3100);
     log(&failed, 30);
     let busy = job(&store, "sleep 1000", Status::Running, None, 0);
-    let (text, code) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, true);
+    let (text, code) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, true, Reader::Person);
     assert_eq!(code, 101);
     assert_eq!(text.lines().count(), 1, "one line");
     let value = json_of(&text);
@@ -294,7 +294,7 @@ fn the_json_answer_is_one_object_with_the_digest_in_it() {
     assert_eq!(one["log"], format!("azci logs {}", failed.code));
     // a wait that ran out of time says running, with exit 10
     let outcome = wait_for(vec![busy.clone()], false, Some(Duration::from_millis(150)));
-    let (text, code) = answer(&store, &outcome, Some(Duration::from_secs(1)), true);
+    let (text, code) = answer(&store, &outcome, Some(Duration::from_secs(1)), true, Reader::Person);
     let value = json_of(&text);
     assert_eq!((code, value["state"].as_str(), value["exit"].as_u64()), (10, Some("running"), Some(10)));
     assert_eq!(value["running"], json!([busy.code]));
@@ -392,7 +392,7 @@ fn the_json_lines_keep_the_id_first_and_the_state_of_an_answer_first() {
     let store = store("json-order");
     let failed = job(&store, "cargo test", Status::Failed, Some(101), 3100);
     log(&failed, 3);
-    let (text, _) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, true);
+    let (text, _) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, true, Reader::Person);
     assert!(text.starts_with(&format!("{{\"state\":\"failed\",\"jobs\":[{{\"id\":\"{}\",\"state\":\"failed\",\"exit\":101", failed.code)), "{text}");
     assert_eq!(render(c(7), &Event::Queued, true), format!("{{\"id\":\"{}\",\"event\":\"queued\"}}", c(7)));
     assert!(render(c(7), &Event::Finished { status: Status::Passed, ms: 1 }, true).starts_with(&format!("{{\"id\":\"{}\",\"event\":\"finished\",\"state\":\"passed\"", c(7))));
@@ -405,7 +405,7 @@ fn a_log_of_one_line_is_called_the_last_line() {
     let store = store("one-line");
     let failed = job(&store, "make", Status::Failed, Some(2), 1000);
     fs::write(failed.log_path(), "make: *** no rule\n").unwrap();
-    let (text, _) = answer(&store, &wait_for(vec![failed], false, None), None, false);
+    let (text, _) = answer(&store, &wait_for(vec![failed], false, None), None, false, Reader::Person);
     assert!(text.contains("\nthe last line of its log:\n  make: *** no rule\n"), "{text}");
 }
 
@@ -681,7 +681,7 @@ fn a_failed_job_in_the_json_answer_lists_its_failed_tests_and_how_many_more() {
     fs::write(many.log_path(), big).unwrap();
     let plain = job(&store, "make", Status::Failed, Some(2), 100);
     log(&plain, 3);
-    let (text, code) = answer(&store, &wait_for(vec![failed.clone(), many.clone(), plain.clone()], false, None), None, true);
+    let (text, code) = answer(&store, &wait_for(vec![failed.clone(), many.clone(), plain.clone()], false, None), None, true, Reader::Person);
     assert_eq!((code, text.lines().count()), (101, 1), "{text}");
     let value = json_of(&text);
     let jobs = value["jobs"].as_array().unwrap();
@@ -694,6 +694,6 @@ fn a_failed_job_in_the_json_answer_lists_its_failed_tests_and_how_many_more() {
     // the fields are the ones of before besides these two; a passed job has neither
     assert_eq!(jobs[0]["step"], "cargo test");
     let passed = job(&store, "true", Status::Passed, Some(0), 100);
-    let (text, _) = answer(&store, &wait_for(vec![passed], false, None), None, true);
+    let (text, _) = answer(&store, &wait_for(vec![passed], false, None), None, true, Reader::Person);
     assert!(json_of(&text)["jobs"][0].get("failed_tests").is_none(), "{text}");
 }
