@@ -72,11 +72,8 @@ pub(crate) mod system_style {
     }
 }
 
-/// D-Bus dynamic loader (used by GNOME menus).
+/// libdbus, loaded at run time: the tray icon, the notifications, the inhibition of the screen saver.
 pub mod dbus;
-
-/// GNOME native menu integration via D-Bus (`dlopen`).
-pub mod gnome_menu;
 
 /// Wayland implementation
 #[cfg(target_os = "linux")]
