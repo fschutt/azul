@@ -32,9 +32,9 @@ use crate::{
 };
 
 /// The server version the install uses unless the caller names another. Its hashes are in
-/// [`crate::stalwart_files`]: change both together. Versions before 1.3.2 have known holes, and the project took the
+/// [`crate::stalwart_files`]: change both together. Versions before 1.4.0 have known holes, and the project took the
 /// files of 1.2.0 to 1.3.1 away.
-pub const DEFAULT_STALWART: &str = "v1.3.2";
+pub const DEFAULT_STALWART: &str = "v1.4.0";
 /// The command line tool version the install uses. (2.0.1 cannot start a device sign-in at a server from 1.3.2 on. The scripts
 /// sign in with the administrator's secret and need none.)
 pub const DEFAULT_CLI: &str = "v2.0.1";
@@ -340,14 +340,6 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 /// the source is not there (the caller checks).
 const MAKE_SECRET: &str = "make_secret() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n'; }";
 
-/// A shell function: the line of the server's environment for a secret of the administrator. The server gets its hash and never the secret, so nobody
-/// who reads its environment or its file signs in with it. (192 random bits need no slow hash.) It fails when there is no hash.
-pub const ADMIN_LINE: &str = r#"admin_line() {
-  HASH=$(printf '%s' "$1" | openssl dgst -sha256 -binary | openssl base64 -A)
-  if [ "${#HASH}" != 44 ]; then echo 'AZ-ERROR=no-hash' >&2; return 1; fi
-  printf 'STALWART_RECOVERY_ADMIN=admin:{SHA256}%s\n' "$HASH"
-}"#;
-
 /// What stands in a mailbox plan where the server puts the password it made.
 pub const PASSWORD_PLACEHOLDER: &str = "@@PASSWORD@@";
 
@@ -361,51 +353,6 @@ pub const CLI_FUNCTION: &str = r#"cli() {
 }
 "#;
 
-/// The walls of the mail server, which reads letters from everyone: each line stands in its unit, and the short run in recovery mode has the same
-/// ones. A system call that is missing answers as in a kernel that has none.
-pub(crate) const WALLS: [&str; 32] = [
-    "AmbientCapabilities=CAP_NET_BIND_SERVICE",
-    "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
-    "NoNewPrivileges=true",
-    "LockPersonality=true",
-    "MemoryDenyWriteExecute=true",
-    "SystemCallArchitectures=native",
-    "SystemCallFilter=@system-service",
-    "SystemCallFilter=~@aio @keyring @setuid splice vmsplice tee userfaultfd process_vm_readv process_vm_writev process_madvise kcmp pidfd_getfd name_to_handle_at personality remap_file_pages",
-    "SystemCallErrorNumber=ENOSYS",
-    "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
-    "RestrictNamespaces=true",
-    "RestrictRealtime=true",
-    "RestrictSUIDSGID=true",
-    "RemoveIPC=true",
-    "PrivateDevices=true",
-    "PrivateTmp=true",
-    "ProtectClock=true",
-    "ProtectControlGroups=true",
-    "ProtectHome=true",
-    "ProtectHostname=true",
-    "ProtectKernelLogs=true",
-    "ProtectKernelModules=true",
-    "ProtectKernelTunables=true",
-    "ProtectProc=invisible",
-    "ProtectSystem=strict",
-    "ReadWritePaths=/var/lib/stalwart",
-    "LogsDirectory=stalwart",
-    "UMask=0027",
-    "LimitCORE=0",
-    "LimitNOFILE=65536",
-    "TasksMax=4096",
-    "MemoryMax=80%",
-];
-
-fn walls_of_the_unit() -> String {
-    WALLS.join("\n")
-}
-
-fn walls_of_the_recovery() -> String {
-    WALLS.map(|line| format!("-p '{line}'")).join(" ")
-}
-
 /// Runs a block with the server in recovery mode, and starts it normally again however the block
 /// ends.
 const RECOVERY_SESSION: &str = r#"$SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
@@ -415,7 +362,7 @@ finish() {
   $SUDO systemctl start stalwart.service
 }
 trap finish EXIT
-$SUDO systemd-run --quiet --collect --unit=stalwart-recovery -p User=stalwart @@WALLS@@ -p EnvironmentFile=/etc/stalwart/stalwart.env -p Environment=STALWART_RECOVERY_MODE=1 -p Environment=STALWART_RECOVERY_MODE_PORT=8080 /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json
+$SUDO systemd-run --quiet --collect --unit=stalwart-recovery -p User=stalwart -p EnvironmentFile=/etc/stalwart/stalwart.env -p Environment=STALWART_RECOVERY_MODE=1 -p Environment=STALWART_RECOVERY_MODE_PORT=8080 /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json
 for _ in $(seq 1 90); do
   curl -s -o /dev/null http://127.0.0.1:8080/healthz/live && break
   sleep 1
@@ -583,7 +530,6 @@ echo 'AZ-STATE=changed'
 
 const SERVICE: &str = r#"@@PRELUDE@@MAIL_HOST=@@MAIL_HOST@@
 @@MAKE_SECRET@@
-@@ADMIN_LINE@@
 # the administrator's secret is made on this server once and kept in its file; a second run reads it back
 SECRET=''
 if $SUDO test -r /etc/stalwart/cli.env; then
@@ -614,8 +560,7 @@ trap 'rm -rf "$TMP"' EXIT
 # put reads its text from a file, not from a pipe: a pipe runs it in a subshell and the counters would be lost
 printf '%s\n' '{"@type":"RocksDb","path":"/var/lib/stalwart/data"}' > "$TMP/text"
 put 0640 root:stalwart /etc/stalwart/config.json < "$TMP/text"
-admin_line "$SECRET" > "$TMP/text"
-printf 'STALWART_PUBLIC_URL=https://%s\n' "$MAIL_HOST" >> "$TMP/text"
+printf 'STALWART_RECOVERY_ADMIN=admin:%s\nSTALWART_PUBLIC_URL=https://%s\n' "$SECRET" "$MAIL_HOST" > "$TMP/text"
 put 0640 root:stalwart /etc/stalwart/stalwart.env < "$TMP/text"
 printf 'STALWART_URL=http://127.0.0.1:8080\nSTALWART_USER=admin\nSTALWART_PASSWORD=%s\n' "$SECRET" > "$TMP/text"
 put 0600 root:root /etc/stalwart/cli.env < "$TMP/text"
@@ -642,9 +587,16 @@ User=stalwart
 Group=stalwart
 EnvironmentFile=/etc/stalwart/stalwart.env
 ExecStart=/opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json
-@@WALLS@@
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
 Restart=on-failure
 RestartSec=3
+LimitNOFILE=65536
+LogsDirectory=stalwart
 
 [Install]
 WantedBy=multi-user.target
@@ -675,11 +627,11 @@ if [ "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" = activ
     done
     if ! cli query Domain --json --fields name 2>/dev/null | grep -q "\"$DOMAIN\""; then echo "AZ-DRIFT=domain:$DOMAIN"; DRIFT=$((DRIFT + 1)); fi
     if [ -z "$(cli query DkimSignature --json --fields selector 2>/dev/null || true)" ]; then echo 'AZ-DRIFT=dkim:none'; DRIFT=$((DRIFT + 1)); fi
-@@POSTMASTER_LOOK@@@@REGISTER_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
+@@POSTMASTER_LOOK@@@@DOORS_LOOK@@    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
     exit 0
   fi
   REPAIRED=0
-@@POSTMASTER_REPAIR@@@@REGISTER_REPAIR@@  if [ "$REPAIRED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
+@@POSTMASTER_REPAIR@@@@DOORS_REPAIR@@  if [ "$REPAIRED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
   exit 0
 fi
 if [ "${MODE:-apply}" = check ]; then
@@ -697,7 +649,7 @@ cat > "$TMP/without-certificate.ndjson" <<'PLAN'
 if [ -z "$(cli query Certificate --json --fields id 2>/dev/null)" ]; then PLAN="$TMP/with-certificate.ndjson"; else PLAN="$TMP/without-certificate.ndjson"; fi
 cli apply --file "$PLAN" --dry-run >/dev/null
 cli apply --file "$PLAN"
-@@REGISTER_FIRST@@echo 'AZ-STATE=changed'
+@@DOORS_FIRST@@echo 'AZ-STATE=changed'
 "#;
 
 const FIREWALL: &str = r#"@@PRELUDE@@PORTS='@@PORTS@@'
@@ -942,7 +894,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
         StepId::HostCheck => format!("{}{unchanged}", probe_script()),
         StepId::Download => download_script(spec, triple, &prelude, None),
-        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("ADMIN_LINE", ADMIN_LINE), ("FILE_FUNCTIONS", FILE_FUNCTIONS), ("WALLS", &walls_of_the_unit())]),
+        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
         StepId::Configure => fill(
             CONFIGURE,
             &[
@@ -952,10 +904,10 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("LISTENER_NAMES", &listener_names()),
                 ("POSTMASTER_LOOK", &crate::stalwart_postmaster::look()),
                 ("POSTMASTER_REPAIR", &crate::stalwart_postmaster::repair()),
-                ("REGISTER_LOOK", &crate::stalwart_register::look()),
-                ("REGISTER_REPAIR", &crate::stalwart_register::repair()),
-                ("REGISTER_FIRST", &crate::stalwart_register::first()),
-                ("RECOVERY", &fill(RECOVERY_SESSION, &[("WALLS", &walls_of_the_recovery())])),
+                ("DOORS_LOOK", &crate::stalwart_doors::look()),
+                ("DOORS_REPAIR", &crate::stalwart_doors::repair()),
+                ("DOORS_FIRST", &crate::stalwart_doors::first()),
+                ("RECOVERY", RECOVERY_SESSION),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
             ],
@@ -1097,7 +1049,7 @@ pub fn drift_word(code: &str) -> Words {
         "domain" => "azworkspace-drift-domain",
         "dkim" => "azworkspace-drift-dkim",
         "account" => "azworkspace-drift-account",
-        "register" => "azworkspace-drift-register",
+        "doors" => "azworkspace-drift-doors",
         "drive" => "azworkspace-drift-drive",
         "rules" => "azworkspace-drift-rules",
         "credentials" => "azworkspace-drift-credentials",

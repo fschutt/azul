@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# release-servers.sh SHA SERIAL OUT_DIR HOST [engine-x86_64-linux=FILE] [package-php=FILE]
+# release-servers.sh SHA SERIAL OUT_DIR HOST engine-x86_64-linux=FILE engine-aarch64-linux=FILE package-php=FILE package-php-browser=FILE
 #
 # Makes a release of the server programs (azproxy and azrun) as far as it goes without the release key. Run it on the computer
 # that holds the key. It
@@ -8,11 +8,13 @@
 #   2. runs build-servers.sh of this folder on HOST (ssh; a build host, never a server with live sites: the
 #      build fills some gigabytes) for the commit SHA, which must be pushed;
 #   3. brings the four programs and the notice with their licences to OUT_DIR and compares each with the SHA-256 that the build wrote;
-#   4. writes OUT_DIR/azproxy/manifest with the serial SERIAL, not signed, with OUT_DIR/azproxy/<the programs>;
-#   5. stops, and prints the command that signs it and the ones that check and publish it.
+#   4. runs ../azci-tools/install/release.sh prepare: OUT_DIR/release with the manifest (serial SERIAL, not signed), the programs, and
+#      rows.json, the rows for the store. It stops when a file is missing for one of the two processors;
+#   5. stops, and prints the commands that sign, upload and check it.
 #
-# The engine and the PHP package are what AzWorkspace puts on a server with "Run apps on this server". They are not built here: each FILE must
-# be one whose SHA-256 stands in ../azci-tools/install/SERVER-FILES.md, with its origin and its licence.
+# package-php-browser is PHP for the browsers of visitors: `azproxy package` and `deploy` fetch it for a site with "runs": "browser".
+# The engine and the PHP package are what AzWorkspace puts on a server with "Run apps on this server". None of them is built here: each FILE must
+# be the one whose SHA-256 ../azci-tools/install/SERVER-FILES.md gives for this very name, with its origin and its licence.
 #
 # SERIAL is higher with every release (a date and a number: 2026122101). The version is the one of the crate azlin-azproxy.
 # AZLIN_MANIFEST_NEEDS_CLIENT is the least client level that can update a server to this release (default: the level of the
@@ -21,7 +23,7 @@ set -euo pipefail
 export LC_ALL=C
 
 die() { printf 'release-servers.sh: %s\n' "$*" >&2; exit 2; }
-[ $# -ge 4 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR HOST [engine-x86_64-linux=FILE] [package-php=FILE]"
+[ $# -eq 8 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR HOST engine-x86_64-linux=FILE engine-aarch64-linux=FILE package-php=FILE package-php-browser=FILE"
 SHA="$1" SERIAL="$2" HOST="$4"
 key="$(printf '%s' "${AZPROXY_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')"
 case "$key" in *[!0-9a-fA-F]*) die "AZPROXY_RELEASE_PUBLIC_KEY is not hex" ;; esac
@@ -29,10 +31,14 @@ case "$key" in *[!0-9a-fA-F]*) die "AZPROXY_RELEASE_PUBLIC_KEY is not hex" ;; es
 [ "${#SHA}" = 40 ] || die "SHA is the full id of a pushed commit"
 case "$SERIAL" in '' | *[!0-9]*) die "SERIAL is a number, higher with every release" ;; esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# said before the build, which takes an hour: an app runs on an ARM server only when the release has the engine for it
+for part in engine-x86_64-linux engine-aarch64-linux package-php package-php-browser; do
+  case " ${*:5}" in *" $part="*) ;; *) die "$part=FILE is missing" ;; esac
+done
 for extra in "${@:5}"; do
-  case "$extra" in engine-x86_64-linux=* | engine-aarch64-linux=* | package-php=*) ;; *) die "'$extra' is none of engine-x86_64-linux=FILE, engine-aarch64-linux=FILE, package-php=FILE" ;; esac
+  case "$extra" in engine-x86_64-linux=* | engine-aarch64-linux=* | package-php=* | package-php-browser=*) ;; *) die "'$extra' is none of engine-x86_64-linux=FILE, engine-aarch64-linux=FILE, package-php=FILE, package-php-browser=FILE" ;; esac
   [ -f "${extra#*=}" ] || die "${extra#*=} is not there"
-  grep -qF "\`$(shasum -a 256 "${extra#*=}" | cut -d' ' -f1)\`" "$HERE/../azci-tools/install/SERVER-FILES.md" || die "${extra#*=} does not stand in SERVER-FILES.md: write down where it comes from first"
+  grep -qxF "${extra%%=*} $(shasum -a 256 "${extra#*=}" | cut -d' ' -f1)" "$HERE/../azci-tools/install/SERVER-FILES.md" || die "${extra#*=} is not the ${extra%%=*} of SERVER-FILES.md: write down where it comes from first"
 done
 [ ! -e "$3" ] || die "$3 exists: give a new folder"
 mkdir -p "$3/build"
@@ -58,17 +64,14 @@ for extra in "${@:5}"; do entries+=("$extra"); done
 version="$(sed -n 's/^version //p' "$OUT/build/built.txt")"
 level="$(sed -n 's/^client-level //p' "$OUT/build/built.txt")"
 
-echo "[3/3] the manifest"
-AZLIN_MANIFEST_NEEDS_CLIENT="${AZLIN_MANIFEST_NEEDS_CLIENT:-$level}" bash "$HERE/../azci-tools/install/make-manifest.sh" "$OUT" azproxy "$version" "$SERIAL" "azproxy --help" - "${entries[@]}"
-cat "$OUT/azproxy/manifest"
+echo "[3/3] the manifest and the rows"
+AZLIN_MANIFEST_NEEDS_CLIENT="${AZLIN_MANIFEST_NEEDS_CLIENT:-$level}" bash "$HERE/../azci-tools/install/release.sh" prepare "$OUT/release" azproxy "$version" "$SERIAL" "$SHA" "azproxy --help" "${entries[@]}"
 cat << NEXT
 
 Nothing is signed or published yet. Before you sign: run build-servers.sh with the same commit on a second host that shares nothing with
 $HOST, and compare the "file" lines of its built.txt with $OUT/build/built.txt. Then, with the release key:
-  azlin_sign sign SECRET_FILE $OUT/azproxy/manifest $OUT/azproxy/manifest.sig
-Then upload the folder $OUT/azproxy as the rows
-  (azproxy-install, $SERIAL, manifest) and (azproxy-install, $SERIAL, manifest.sig)
-$(sed -n 's/^file \([^ ]*\) \([^ ]*\) .*/\1 \2/p' "$OUT/azproxy/manifest" | while read -r platform name; do node --input-type=module -e "import { rowTarget } from '$HERE/../azci-tools/worker/install-names.mjs'; console.log('  (azproxy, $SERIAL, ' + rowTarget('azproxy', '$name') + ')  $name')"; done)
-deploy the Worker (libs/azci-tools/worker/deploy.sh: it learned the names of these files), and check:
-  curl -fsS https://tools.azlin.io/install/azproxy/manifest
+  bash $HERE/../azci-tools/install/release.sh finish $OUT/release RELEASE_SIGN
+which prints the lines of the upload. After the upload:
+  bash $HERE/../azci-tools/install/release.sh fetched $OUT/release azproxy
+A name that the download Worker does not know yet needs a deploy of it first (libs/azci-tools/worker/deploy.sh).
 NEXT

@@ -43,7 +43,7 @@ def sources(tool):
     """(address, version or None) of each release that the row is built from."""
     out = [(tool["base"]["repo"], tool["base"].get("ref"))] if "base" in tool else []
     out += [(tool[k]["url"], None) for k in ("source", "archive") if isinstance(tool.get(k), dict) and "url" in tool[k]]
-    out += [(dep["url"], None) for dep in tool.get("deps", [])]
+    out += [(url, None) for dep in tool.get("deps", []) for key, url in dep.items() if key == "url" or key.endswith("_url")]
     publisher = tool.get("publisher", {})
     return out + ([(publisher["source_url"], publisher.get("upstream_version"))] if publisher.get("source_url") else [])
 

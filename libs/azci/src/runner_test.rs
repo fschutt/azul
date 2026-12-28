@@ -352,14 +352,14 @@ fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
 /// The engine of a test, as [`warm_up`] runs one.
 #[cfg(unix)]
 fn started(engine: &Path, limit_mb: Option<u64>) -> Result<Vec<u8>, Unready> {
-    run_engine(&|| Ok(Start::unlocked(Command::new(engine))), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
+    run_engine(&|| Command::new(engine), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
 }
 
 #[cfg(unix)]
 #[test]
 fn a_compiler_that_takes_more_memory_than_the_job_may_have_is_ended_and_the_reason_names_what_it_compiled() {
     // awk holds 400 MB and counts for a while: the limit is 64
-    let eats = fake_engine("eats", "exec awk 'BEGIN { x = \"0123456789abcdef\"; while (length(x) < 1000000) x = x x; for (i = 0; i < 400; i++) a[i] = x i; for (i = 0; i < 1000000000; i++) n += i; print n }'");
+    let eats = fake_engine("eats", "exec awk 'BEGIN { x = \"x\"; while (length(x) < 1000000) x = x x; for (i = 0; i < 400; i++) a[i] = x i; for (i = 0; i < 1000000000; i++) n += i; print n }'");
     let began = Instant::now();
     let why = started(&eats, Some(64)).unwrap_err();
     assert!(matches!(&why, Unready::Full(Full::Memory(64), _)), "{why:?}");

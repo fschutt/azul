@@ -10,7 +10,7 @@ fn list(version: &str, serial: u64) -> String {
         text.push_str(&format!("file tool {triple} {} 10 https://github.com/x/t{digit} https://tools.azlin.io/install/stalwart/t{digit}\n", digit.repeat(64)));
     }
     text.push_str(&format!("file server x86_64-unknown-linux-musl {} 90 https://tools.azlin.io/install/stalwart/own\n", "c".repeat(64)));
-    text.push_str("hole GHSA-aaaa-bbbb-cccc high 1.3.0 1.3.3\n");
+    text.push_str("hole GHSA-aaaa-bbbb-cccc high 1.3.0 1.4.1\n");
     text
 }
 
@@ -20,34 +20,34 @@ fn parse(text: &str) -> Outcome<Approved> {
 
 #[test]
 fn a_whole_list_is_read_with_both_builds_in_its_order() {
-    let read = parse(&list("v1.3.3", 7)).unwrap();
-    assert_eq!((read.serial, read.release.stalwart.as_str(), read.release.cli.as_str()), (7, "v1.3.3", "v2.0.1"));
-    let builds = stalwart_files::find_all(&read.files, Program::Server, "v1.3.3", "x86_64-unknown-linux-musl");
+    let read = parse(&list("v1.4.1", 7)).unwrap();
+    assert_eq!((read.serial, read.release.stalwart.as_str(), read.release.cli.as_str()), (7, "v1.4.1", "v2.0.1"));
+    let builds = stalwart_files::find_all(&read.files, Program::Server, "v1.4.1", "x86_64-unknown-linux-musl");
     assert_eq!(builds.iter().map(|f| f.sha256.chars().next().unwrap()).collect::<String>(), "ac");
     let tool = stalwart_files::find(&read.files, Program::Tool, "v2.0.1", "x86_64-unknown-linux-musl").unwrap();
     assert_eq!(tool.addresses.len(), 2);
-    assert_eq!(read.holes, vec![Hole { advisory: "GHSA-aaaa-bbbb-cccc".to_string(), severity: Severity::Serious, since: version_of("1.3.0"), fixed_in: version_of("1.3.3").unwrap() }]);
+    assert_eq!(read.holes, vec![Hole { advisory: "GHSA-aaaa-bbbb-cccc".to_string(), severity: Severity::Serious, since: version_of("1.3.0"), fixed_in: version_of("1.4.1").unwrap() }]);
     // a word of a later format is left out
-    assert_eq!(parse(&format!("{}colour blue\n", list("v1.3.3", 7))).unwrap(), read);
+    assert_eq!(parse(&format!("{}colour blue\n", list("v1.4.1", 7))).unwrap(), read);
 }
 
 #[test]
 fn a_list_that_is_not_whole_is_refused() {
-    let good = list("v1.3.3", 7);
+    let good = list("v1.4.1", 7);
     for (what, broken) in [
         ("another first line", good.replacen(FIRST_LINE, "azlin-install-manifest 2", 1)),
         ("another program", good.replace("program stalwart", "program azproxy")),
         ("no serial", good.replace("serial 7\n", "")),
         ("serial 0", good.replace("serial 7\n", "serial 0\n")),
         ("two versions", format!("{good}version v1.3.4\n")),
-        ("a version that is a path", good.replace("version v1.3.3", "version v1.3.3/../x")),
-        ("no version", good.replace("version v1.3.3\n", "")),
+        ("a version that is a path", good.replace("version v1.4.1", "version v1.4.1/../x")),
+        ("no version", good.replace("version v1.4.1\n", "")),
         ("a short hash", good.replace(&"a".repeat(64), "abc")),
         ("a plain address", good.replace("https://github.com/x/a", "http://github.com/x/a")),
         ("an address with shell in it", good.replace("https://github.com/x/a", "https://github.com/$(id)")),
         ("a size that is none", good.replace(" 100 ", " x ")),
         ("another program of a file", good.replace("file tool x86_64", "file thing x86_64")),
-        ("a hole without a version", good.replace("1.3.0 1.3.3", "1.3.0")),
+        ("a hole without a version", good.replace("1.3.0 1.4.1", "1.3.0")),
         ("a CPU is missing", good.replace("file server aarch64-unknown-linux-musl", "file server riscv64-unknown-linux-musl")),
         ("nothing", String::new()),
         ("too long", format!("{good}{}", "x\n".repeat(MAX_BYTES))),
@@ -58,7 +58,7 @@ fn a_list_that_is_not_whole_is_refused() {
 
 #[test]
 fn a_list_that_is_too_old_or_from_the_future_is_refused() {
-    let at = |issued: i64| parse(&list("v1.3.3", 7).replace(&format!("issued {}", NOW - 3600), &format!("issued {issued}")));
+    let at = |issued: i64| parse(&list("v1.4.1", 7).replace(&format!("issued {}", NOW - 3600), &format!("issued {issued}")));
     assert!(at(NOW - MAX_AGE_DAYS * 86_400).is_ok());
     assert_eq!(at(NOW - (MAX_AGE_DAYS + 1) * 86_400).unwrap_err().key, "azworkspace-upgrade-list-old");
     assert!(at(NOW + AHEAD_SECONDS).is_ok());
