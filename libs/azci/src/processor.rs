@@ -245,6 +245,7 @@ pub fn handlers(folder: &Path) -> Vec<Handler> {
 
 /// Whether a box without a list of its own can still be sure that nothing in it is emulated: this machine has no handler for programs of another
 /// processor. The error is for an older Linux that has one.
+#[cfg(any(target_os = "linux", test))]
 pub fn closes_by_itself(folder: &Path) -> Result<(), String> {
     match handlers(folder).into_iter().find(Handler::is_for_programs) {
         None => Ok(()),
