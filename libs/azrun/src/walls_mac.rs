@@ -4,7 +4,7 @@
 //! - **Starts:** the engine, once. It cannot split itself in two, so no program of an app is there when the app has gone.
 //! - **Files:** those of [`Walls`], the libraries of the system, the certificates of the system.
 //! - **Ports:** it listens on its own one, on 127.0.0.1 only, and connects to its doors on this machine. An app that asks for all addresses (`0.0.0.0`) is
-//!   refused by the system and does not start: its line has to name `${HOST}`.
+//!   refused by the system and does not start: its command has to say 127.0.0.1, for example `php -S 127.0.0.1:${PORT}`.
 //! - **The system:** no service of macOS is asked, no other process looked at, and only the own one gets signals.
 //!
 //! What Linux has and a Mac has not: a list of single system calls, and a cap of the kernel for the memory of an app.
