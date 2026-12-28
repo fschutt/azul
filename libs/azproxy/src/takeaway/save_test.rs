@@ -34,6 +34,19 @@ fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
     assert_ne!(save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap(), kept);
 }
 
+/// `site remove`, a new deploy, and then everything goes.
+#[test]
+fn the_people_of_a_website_that_came_again_are_kept_too() {
+    let (dir, root, runner) = server();
+    let before = Store::new(root.join(format!("sites/.removed/{HOST}-1700000000")));
+    crate::takeaway::tests::write(&crate::visitor::journal::file(&before), "", "first visitors");
+    let listing = look(&root, Some(&runner), None).unwrap();
+    let shop = listing.sites.iter().find(|site| site.host == HOST).unwrap();
+    assert!(shop.earlier == [format!("{HOST}-1700000000")] && shop.kept_text().contains("earlier times"), "{shop:?}");
+    let kept = save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    assert_eq!(read(kept.join(format!("{HOST}/earlier/{HOST}-1700000000/visitors.txt"))), "first visitors");
+}
+
 #[test]
 fn the_kept_files_outlive_the_folders_they_came_from() {
     let (dir, root, runner) = server();

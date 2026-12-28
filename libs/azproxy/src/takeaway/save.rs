@@ -15,7 +15,7 @@ use azdrive_cli::tools::{
     timefmt::{size, utc},
 };
 
-use super::{below, is_file, look, plain, places, secrets, trouble, version_of, Listing, SiteHas};
+use super::{below, earlier_of, is_file, look, people, plain, places, secrets, trouble, version_of, Listing, SiteHas};
 use crate::{catchup::SIGNED_FILE, store::Store};
 
 /// What stays free on a disk that files are copied to.
@@ -202,15 +202,23 @@ fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whol
             }
             sync(&to.join("keys"))?;
         }
-        if let Some(visitors) = place.map(|from| crate::visitor::journal::file(&Store::new(from))) {
-            if is_file(&visitors)? {
-                file(&visitors, &to.join("visitors.txt"))?;
-            }
+        for (from, name) in place.map(people).transpose()?.unwrap_or_default() {
+            file(&from, &to.join(name))?;
         }
-        if let Some(access) = place.map(|from| crate::visitor::access::file(&Store::new(from))) {
-            if is_file(&access)? {
-                file(&access, &to.join("access.txt"))?;
+        let earlier = earlier_of(root, &site.host, place)?;
+        if !earlier.is_empty() {
+            folder(&to.join("earlier"))?;
+        }
+        for (name, from) in &earlier {
+            let to = to.join("earlier").join(name);
+            folder(&to)?;
+            for (from, name) in people(from)? {
+                file(&from, &to.join(name))?;
             }
+            sync(&to)?;
+        }
+        if !earlier.is_empty() {
+            sync(&to.join("earlier"))?;
         }
         sync(&to)?;
     }
@@ -252,6 +260,9 @@ fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
         }
         if site.visitors {
             text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(root), root = root.display()));
+        }
+        if !site.earlier.is_empty() {
+            text.push_str(&format!("  # {host}/earlier holds the visitors and the sign-in of the times before the website was taken away and came again. Nothing uses them\n"));
         }
         if !site.passwords.is_empty() {
             text.push_str(&format!("  # these passwords were not kept, give them again: {}\n  azproxy set --site {host} --secret NAME --network NETWORK\n", site.passwords.iter().map(|name| plain(name)).collect::<Vec<_>>().join(", ")));
