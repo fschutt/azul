@@ -1987,7 +1987,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut uploads: Option<String> = None;
     let mut entries: Vec<Entry> = Vec::new();
     // the members are asked once for each processor that this machine lacks
-    let mut who: BTreeMap<workflow::Arch, String> = BTreeMap::new();
+    let mut who: BTreeMap<crate::workflow::Arch, String> = BTreeMap::new();
     // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
     let mut step_lines: Vec<String> = Vec::new();
     let mut versions = tool_version::Told::default();
