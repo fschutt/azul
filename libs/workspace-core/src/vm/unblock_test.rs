@@ -52,7 +52,7 @@ fn the_five_providers_the_picker_leads_to_are_rows_by_the_name_of_their_provider
 fn every_fact_names_its_source_honestly() {
     for row in &TABLE {
         for cite in all_cites(row) {
-            assert_eq!(cite.read, READ_ON, "{}", row.id);
+            assert!(cite.read >= READ_ON, "{}: a row that was read again has a later day", row.id);
             match cite.basis {
                 Basis::Page => assert!(cite.url.starts_with("https://"), "{}: a fact read on a page names the page", row.id),
                 Basis::Search | Basis::Memory => assert!(cite.url.is_empty() || cite.url.starts_with("https://"), "{}", row.id),
