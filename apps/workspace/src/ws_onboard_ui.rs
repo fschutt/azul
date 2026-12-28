@@ -17,11 +17,10 @@ use azworkspace_core::{
 };
 
 use crate::{
-    storage,
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
-    ws_certificate, ws_dns,
-    ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
+    ws_certificate,
+    ws_look::{self, button, code, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_nav::Section,
     ws_onboard::{self, Beside, Quick},
     ws_people::Whose,
@@ -153,13 +152,36 @@ fn notice_line(ws: &Ws) -> Option<Dom> {
         .map(|words| pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), pieces::selectable(plain(&ws_look::say(words)))]).with_id("workspace-ob-notice"))
 }
 
+/// The servers that are ready to be used: they are not typed a second time.
+fn own_servers(ws: &Ws, app: &RefAny) -> Option<Dom> {
+    let rows: Vec<Dom> = ws
+        .workspace
+        .servers
+        .iter()
+        .filter(|server| server.key.is_some() && server.host_key.is_some())
+        .map(|server| {
+            let id = format!("workspace-ob-use-{}", server.id);
+            let why = crate::ws_actions::no_mail_there(server);
+            let act = Act::UseServer(server.id.clone());
+            let mut lines = vec![plain(&server.name), code(&server.host)];
+            lines.extend(why.map(|why| muted(&t(why))));
+            let press = match why.or_else(|| (ws.running > 0).then_some("azworkspace-busy")) {
+                Some(why) => idle_button(app, "azworkspace-ob-server-use", &id, act, why),
+                None => button(app, "azworkspace-ob-server-use", &id, act),
+            };
+            pieces::flex_row("gap: 12px; align-items: center;", vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 0px;", lines), press])
+        })
+        .collect();
+    (!rows.is_empty()).then(|| ws_look::card("workspace-ob-servers", std::iter::once(heading(&t("azworkspace-ob-server-yours"))).chain(rows).collect()))
+}
+
 /// What a page holds.
 #[allow(clippy::too_many_lines)] // one match: a page, its content
 fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
     let ws = &m.ws;
     match page {
         Page::WebAddress => crate::ws_picker::content(m, app),
-        Page::Server => vec![
+        Page::Server => own_servers(ws, app).into_iter().chain([
             field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
             field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
             controls(vec![
@@ -167,7 +189,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
             ]),
             controls(vec![button(app, "azworkspace-server-rent-button", "workspace-ob-get-server", Act::AddServerSheet)]),
-        ],
+        ]).collect(),
         Page::Key => {
             let mut rows = vec![ws_servers::key_part(ws, app)];
             rows.extend(quick_line(m));
