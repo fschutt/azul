@@ -3,6 +3,8 @@
 
 use azul_appkit::{args::help, AppSpec};
 
+use crate::ws_mail_cli::{COMMANDS, OPTIONS};
+
 /// A switch of AzWorkspace itself: what the user types, what the value is called, and what the switch does in one sentence.
 pub struct OwnSwitch {
     pub flag: &'static str,
@@ -25,15 +27,31 @@ pub static OWN_SWITCHES: [OwnSwitch; 4] = [
 /// The heading over the switches of AzWorkspace itself.
 pub static OWN_HEADING: &str = "AZWORKSPACE:";
 
+/// A command of AzWorkspace that runs without a window.
+pub struct OwnCommand {
+    pub verb: &'static str,
+    pub help: &'static str,
+}
+
+/// The heading over the commands.
+pub static COMMANDS_HEADING: &str = "COMMANDS:";
+
+/// The lines of the commands, and under them what follows either one.
+fn command_lines() -> Vec<String> {
+    let mut lines: Vec<String> = COMMANDS.iter().map(|c| format!("    {:<25}{}", c.verb, c.help)).collect();
+    lines.push(format!("    {:<25}{OPTIONS}", "with"));
+    lines
+}
+
 /// The lines of the switches of AzWorkspace itself, one on each line, in the columns of azlin-appkit's text.
 pub fn own_lines() -> Vec<String> {
     OWN_SWITCHES.iter().map(|s| format!("    {:<25}{}", format!("{} {}", s.flag, s.value), s.help)).collect()
 }
 
-/// The usage text: azlin-appkit's, then the switches of AzWorkspace itself.
+/// The usage text: azlin-appkit's, then the switches of AzWorkspace itself and its commands.
 #[must_use]
 pub fn usage(spec: &AppSpec) -> String {
-    format!("{}\n{OWN_HEADING}\n{}", help(spec), own_lines().join("\n"))
+    format!("{}\n{OWN_HEADING}\n{}\n{COMMANDS_HEADING}\n{}", help(spec), own_lines().join("\n"), command_lines().join("\n"))
 }
 
 #[cfg(test)]

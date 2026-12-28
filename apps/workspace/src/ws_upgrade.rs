@@ -197,10 +197,9 @@ pub(crate) fn card_of(ws: &Ws, server: &str) -> Option<UpgradeCard> {
     Some(upgrade::card(&crate::ws_versions::refresh_of(&ws.releases), &ws.services.approved, Some(facts), now, false))
 }
 
-/// The release the server of `pre` goes to: the approved one, unless the server has a newer one (the app never goes to an older
+/// The release a server with `pre` goes to: the approved one, unless the server has a newer one (the app never goes to an older
 /// version: the data may not fit it).
-fn target_of(ws: &Ws, pre: &Preflight) -> Option<Release> {
-    let approved = &ws.services.approved.release;
+pub(crate) fn newest_for(approved: &Release, pre: &Preflight) -> Option<Release> {
     let current = release_of_dir(&pre.current)?;
     let both = |release: &Release| (upgrade::parse_version(&release.stalwart), upgrade::parse_version(&release.cli));
     (both(approved) >= both(&current)).then(|| approved.clone())
@@ -368,7 +367,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             match result {
                 Ok(pre) => {
-                    ws.upgrade.target = target_of(ws, &pre);
+                    ws.upgrade.target = newest_for(&ws.services.approved.release, &pre);
                     if pre.marker.is_some() {
                         if !ws.upgrade.pending.contains(&server) {
                             ws.upgrade.pending.push(server);

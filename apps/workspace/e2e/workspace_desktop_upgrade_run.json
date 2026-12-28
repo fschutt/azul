@@ -129,7 +129,7 @@
       {
         "op": "assert_response",
         "path": "result.upgrade_steps",
-        "equals": "preflight:done,hold:done,stop:done,backup:running"
+        "equals": "preflight:done,mail-before:done,hold:done,stop:done,backup:running"
       },
       {
         "op": "print",

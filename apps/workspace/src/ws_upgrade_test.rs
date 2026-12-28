@@ -112,15 +112,15 @@ fn an_upgrade_goes_to_the_approved_version_and_never_back() {
     let (mut ws, _server, _id) = window(Trouble::None);
     // whatever the project published last, and with the tool of the approved version
     let approved = ws.services.approved.release.clone();
-    assert_eq!(target_of(&ws, &found("v1.2.4-v1.0.14")), Some(approved.clone()));
-    assert_eq!(target_of(&ws, &found(&dir_of(&approved))), Some(approved), "the list says that it runs already");
+    assert_eq!(newest_for(&ws.services.approved.release, &found("v1.2.4-v1.0.14")), Some(approved.clone()));
+    assert_eq!(newest_for(&ws.services.approved.release, &found(&dir_of(&approved))), Some(approved), "the list says that it runs already");
     // a server that has a newer one stays there, and one whose version cannot be read is left alone
-    assert_eq!(target_of(&ws, &found("v9.9.9-v2.0.1")), None);
-    assert_eq!(target_of(&ws, &found("")), None);
+    assert_eq!(newest_for(&ws.services.approved.release, &found("v9.9.9-v2.0.1")), None);
+    assert_eq!(newest_for(&ws.services.approved.release, &found("")), None);
     // a signed list names a newer one
     let newer = Release { stalwart: "v1.9.0".to_string(), cli: "v2.1.0".to_string() };
     ws.services.approved = Arc::new(azworkspace_core::stalwart_approved::Approved { release: newer.clone(), ..(*ws.services.approved).clone() });
-    assert_eq!(target_of(&ws, &found("v1.4.0-v2.0.1")), Some(newer));
+    assert_eq!(newest_for(&ws.services.approved.release, &found("v1.4.0-v2.0.1")), Some(newer));
 }
 
 #[test]
@@ -235,10 +235,34 @@ fn the_upgrade_runs_every_step_once_and_the_new_version_runs() {
     }
     assert_eq!(server.count("rollback"), 0);
     let done: Vec<&str> = ws.upgrade.steps.iter().map(|(step, _)| step.name()).collect();
-    assert_eq!(done, vec!["preflight", "hold", "stop", "backup", "replace", "start", "health", "open"]);
+    assert_eq!(done, vec!["preflight", "mail-before", "hold", "stop", "backup", "replace", "start", "health", "mail-after", "open"]);
     assert!(ws.upgrade.steps.iter().all(|(_, mark)| *mark == Mark::Done));
     assert!(ws.upgrade.pending.is_empty());
     assert_eq!(ws.running, 0);
+}
+
+#[test]
+fn an_update_that_loses_mail_goes_back_and_says_what_failed() {
+    let (mut ws, server, id) = window(Trouble::NewLosesMail);
+    upgrade_through(&mut ws, &id);
+    assert_eq!(ws.upgrade.step, Step::Ended(Plan::Upgrade));
+    let Some(Finish::RolledBack { why, backup, mail, .. }) = &ws.upgrade.finish else { panic!("{:?}", ws.upgrade.finish) };
+    assert!(!why.key.is_empty() && !backup.is_empty());
+    assert!(mail.before.as_ref().is_some_and(Checked::works));
+    assert_eq!(server.version(), "1.2.4");
+    assert!(server.running() && server.port25_open() && !server.has_marker());
+}
+
+#[test]
+fn test_mail_is_a_button_of_its_own_and_changes_no_version() {
+    let (mut ws, server, id) = window(Trouble::None);
+    press(&mut ws, act(UpAct::Test(id.clone())));
+    assert!(matches!(ws.upgrade.check_of(&id), Some(Tested::Done { result: Ok(checked), .. }) if checked.works()), "{:?}", ws.upgrade.check_of(&id));
+    assert_eq!(server.version(), "1.2.4");
+    assert_eq!(server.count("hold"), 0);
+    // it goes on no second time while it runs
+    ws.upgrade.put_check(&id, Tested::Running);
+    assert!(jobs_of(&mut ws, UpAct::Test(id)).is_empty());
 }
 
 #[test]
@@ -496,5 +520,5 @@ fn the_english_words_of_the_upgrade_say_what_they_must() {
     let say_ = |key: &str| crate::ws_look::say(&Words::new(key));
     assert_eq!(say_("azworkspace-upgrade-go"), "Upgrade now");
     assert!(say_("azworkspace-upgrade-change-once").contains("does not try again by itself"));
-    assert!(say_("azworkspace-upgrade-change-pause").contains("Senders try again later"));
+    assert!(say_("azworkspace-upgrade-change-pause").contains("try again by themselves"));
 }
