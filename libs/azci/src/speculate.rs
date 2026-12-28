@@ -17,6 +17,7 @@ use crate::{
     clock::{now_ms, seconds},
     job::{Job, Spec, State, Status, Store},
     runner,
+    step_read::{self, Stands},
 };
 
 /// The `RUST_LOG` that makes Wasmer log every WASIX call with its paths.
@@ -292,9 +293,12 @@ fn copy_entry(from: &Path, to: &Path) -> Result<(), String> {
         let target = fs::read_link(from).map_err(failed)?;
         return std::os::unix::fs::symlink(target, to).map_err(failed);
     }
-    fs::copy(from, to).map_err(failed)?;
+    let Stands::File(open) = step_read::at(from)? else { return Err(format!("copying {}: it is no file any more", from.display())) };
+    let modified = open.modified;
+    let mut room = u64::MAX;
+    open.copy_to(to, &mut room)?;
     // the copy keeps the time of the file: git and cargo take a file with another time for a changed one and read all of it again
-    if let Ok(modified) = meta.modified() {
+    if let Some(modified) = modified {
         let _ = fs::File::options().write(true).open(to).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)));
     }
     Ok(())

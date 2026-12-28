@@ -262,9 +262,7 @@ impl Sends {
 /// The text of a script of the checkout, also behind a link that stays in it. A step before can have left a link to any file of this
 /// machine: that one is not read, as the guest does not read it either.
 fn script_below(root: &Path, path: &str) -> Option<String> {
-    let real = fs::canonicalize(root.join(path)).ok()?;
-    let inside = real.starts_with(fs::canonicalize(root).ok()?);
-    inside.then(|| crate::fsio::read_text_capped(&real, shell::LARGEST_SCRIPT as u64).ok()).flatten()
+    crate::step_read::text_inside(root, path, shell::LARGEST_SCRIPT as u64)
 }
 
 /// [`publisher_in`] with more about it.
@@ -316,7 +314,7 @@ fn asks_github(root: &Path, plan: &Plan) -> bool {
 fn calls_github(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
     shell::commands(script, kind).iter().any(|command| {
         let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
-        let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::fsio::read_text_capped(&root.join(path), 1 << 20).ok());
+        let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::step_read::text_inside(root, path, 1 << 20));
         crate::door_reach::is_github_call(command, &|| own_name(root)) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
     })
 }
@@ -1355,8 +1353,7 @@ export -f sudo
 /// variables of the step, and a program that starts others, say it there only).
 fn missing_program(work: &Path, number: usize, said: &said::Said) -> Option<String> {
     // a link that the step put there is not followed: the file would be one of this machine
-    let file = link_on_the_way(work, &missing_file(number)).is_none().then(|| work.join(missing_file(number)));
-    let noted = file.and_then(|file| crate::fsio::read_text_capped(&file, MOST_MISSING_BYTES).ok());
+    let noted = crate::step_read::file(work, &missing_file(number)).ok().and_then(|open| open.text(MOST_MISSING_BYTES).ok());
     let noted = noted.and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()).map(short_line));
     noted.or_else(|| said.missing.clone())
 }
@@ -1486,20 +1483,12 @@ fn give_artifact(from: &Path, work: &Path, to: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies a file of the work folder into an artifact. `from` is its real place ([`upload_paths::Chosen`]); one that is out of the work folder is
-/// refused.
-fn take_artifact(work: &Path, from: &Path, to: &Path) -> Result<(), String> {
-    let failed = |e: std::io::Error| crate::fsio::io_error(from, &e);
-    let inside = work.canonicalize().map_err(|e| crate::fsio::io_error(work, &e))?;
-    let real = from.canonicalize().map_err(failed)?;
-    if !real.starts_with(inside) {
-        return Err(format!("{} leads out of the job's folder", from.display()));
-    }
-    // a pipe or a device would hold azci for ever
-    if !fs::metadata(&real).map_err(failed)?.is_file() {
-        return Err(format!("{} is no file and no folder", from.display()));
-    }
-    fs::copy(&real, to).map(|_| ()).map_err(failed)
+/// Copies a file of the work folder into an artifact. `from` is its real place ([`upload_paths::Chosen`]), so a link on the way there is one that
+/// came since, and it is refused.
+fn take_artifact(work: &Path, from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
+    let out = || format!("{} leads out of the job's folder", from.display());
+    let place = from.strip_prefix(work).map_err(|_| out())?.to_str().ok_or_else(out)?;
+    crate::step_read::file(work, &place.replace('\\', "/"))?.copy_to(to, room)
 }
 
 /// Moves a folder to its place, into the one that is there when a step before made an artifact of this name.
@@ -1531,10 +1520,11 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidde
     if chosen.files.iter().map(|(file, _)| fs::metadata(file).map_or(0, |meta| meta.len())).sum::<u64>() > MOST_ARTIFACT_BYTES {
         return (StepEnd::CouldNotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
     }
+    let mut room = MOST_ARTIFACT_BYTES;
     for (file, place) in &chosen.files {
         let to = target.join(place);
         let made = to.parent().map_or(Ok(()), |folder| fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e)));
-        if let Err(why) = made.and_then(|()| take_artifact(work, file, &to)) {
+        if let Err(why) = made.and_then(|()| take_artifact(work, file, &to, &mut room)) {
             return (StepEnd::CouldNotRun, format!("copying {}: {why}", file.display()));
         }
     }
