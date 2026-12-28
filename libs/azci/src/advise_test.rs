@@ -73,6 +73,47 @@ fn every_finding_names_a_rule_of_the_list_and_says_what_to_change() {
     assert_eq!(sorted.len(), RULES.len());
 }
 
+/// Written with `${{ }}`, a title such as `"; make-a-file; "` is a part of the script. As a variable it stays text.
+#[test]
+fn text_of_an_event_pasted_into_a_script_is_named_with_its_line_and_the_safe_form() {
+    let text = "on: issues
+jobs:
+  greet:
+    runs-on: ubuntu-22.04
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+        run: echo \"$TITLE\"
+      - run: |
+          echo ${{ github.event.issue.number }}
+          echo \"${{ github.event.issue.title }}\"
+      - run: git switch ${{ github.head_ref }}
+      - uses: actions/github-script@3df4ab11eba7bda6032a0b82a6bb43b11571feac
+        with:
+          script: console.log('${{ github.event['comment'].body }}')
+";
+    let findings = found(text);
+    let pasted = rule(&findings, "text-in-script").unwrap();
+    assert_eq!(pasted.line, 11);
+    let places = ["line 11: ${{ github.event.issue.title }}", "line 12: ${{ github.head_ref }}", "line 15: ${{ github.event['comment'].body }}"];
+    assert_eq!(pasted.places, places);
+    assert!(pasted.fix.contains("env: { TITLE: \"${{ github.event.issue.title }}\" }"), "{}", pasted.fix);
+    assert!(pasted.fix.contains("\"$TITLE\""), "{}", pasted.fix);
+}
+
+#[test]
+fn a_value_in_env_and_a_number_of_the_event_are_no_finding() {
+    let text = "on: issues
+jobs:
+  greet:
+    runs-on: ubuntu-22.04
+    steps:
+      - env: { TITLE: \"${{ github.event.issue.title }}\" }
+        run: echo \"$TITLE\" ${{ github.event.issue.number }} ${{ github.sha }} ${{ matrix.os }}
+";
+    assert!(rule(&found(text), "text-in-script").is_none());
+}
+
 #[test]
 fn a_tidy_workflow_has_no_finding() {
     let text = "on:

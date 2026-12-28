@@ -369,11 +369,11 @@ pub fn options_with(file: &Path, event: Option<&Event>) -> Options {
     options
 }
 
-fn get<'a>(yaml: &'a Yaml, name: &str) -> Option<&'a Yaml> {
+pub(crate) fn get<'a>(yaml: &'a Yaml, name: &str) -> Option<&'a Yaml> {
     yaml.as_mapping()?.get(name)
 }
 
-fn text_of(yaml: &Yaml) -> Option<String> {
+pub(crate) fn text_of(yaml: &Yaml) -> Option<String> {
     match yaml {
         Yaml::String(s) => Some(s.clone()),
         Yaml::Bool(b) => Some(b.to_string()),
