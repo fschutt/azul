@@ -861,11 +861,10 @@ pub static MAIN_VERBS: [&str; 7] = ["install", "deploy", "status", "remove", "te
 pub const FIRST_RUN_WIDTH: usize = 62;
 
 /// The first run, one command for each line of the first screen: the command and what it does.
-pub static FIRST_RUN: [(&str, &str); 5] = [
-    ("azproxy install USER@HOST --key FILE --public", "put the program on the server over ssh and start it, with HTTPS on every address"),
+pub static FIRST_RUN: [(&str, &str); 4] = [
+    ("azproxy install USER@HOST", "put the program on the server over ssh and start it"),
     ("azproxy template init static my-site", "write the folder of a template to start the site from"),
-    ("azproxy package my-site my-site.sdt", "make the signed .sdt file of the folder"),
-    ("azproxy deploy my-site.sdt --proxy NAME --acme --accept-terms", "put the file on the server so that visitors see it, and ask Let's Encrypt for the certificate (the server renews it)"),
+    ("azproxy deploy my-site --site HOST --acme --accept-terms", "put the site on the server so that visitors see it, and ask Let's Encrypt for the certificate (the server renews it)"),
     ("azproxy status", "show for each server whether it answers and which version of each site it serves"),
 ];
 
@@ -905,7 +904,14 @@ pub fn overview() -> String {
     for (command, does) in &FIRST_RUN {
         text.push_str(&format!("  {command:<FIRST_RUN_WIDTH$} {does}\n"));
     }
-    text.push_str("\nThe seven verbs:\n");
+    text.push_str(&format!("\n{}", main_verbs()));
+    text
+}
+
+/// The seven verbs, and where the others are.
+#[must_use]
+pub fn main_verbs() -> String {
+    let mut text = "The seven verbs:\n".to_string();
     for name in MAIN_VERBS {
         if let Some(command) = find(name) {
             text.push_str(&verb_line(command));

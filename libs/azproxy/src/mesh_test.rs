@@ -23,7 +23,7 @@ fn parsed(words: &[&str]) -> Parsed {
 
 fn after(home: &Home, request: &Request, proxy: &str) -> (Result<(), Failure>, String) {
     let mut out = Vec::new();
-    let result = after_install(home, request, proxy, &mut out);
+    let result = after_install(home, request, proxy, "", &mut out);
     (result, String::from_utf8(out).unwrap())
 }
 
@@ -92,7 +92,7 @@ fn after_the_install_the_server_joins_a_network_that_is_made_and_keeps_its_place
     let request = Request { network: Some("main".to_string()), place: Some(Position::parse("37.77,-122.42", Some("San Francisco")).unwrap()), ..Request::default() };
     let (result, out) = after(&home, &request, "us-east");
     result.unwrap();
-    assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST --network main\n");
+    assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST\n");
     assert_eq!(home.network("main").unwrap().members, ["us-east"]);
     assert_eq!(home.place("us-east").unwrap().unwrap().coordinates(), "37.77,-122.42");
     let second = Request { network: Some("main".to_string()), place: None, ..Request::default() };
@@ -372,4 +372,16 @@ fn the_last_line_of_an_install_is_left_out_only_when_it_is_the_next_command() {
     assert_eq!(without_next("one\ntwo\n"), "one\ntwo\n");
     assert_eq!(without_next(""), "");
     assert_eq!(without_next("no newline"), "no newline");
+}
+
+#[test]
+fn the_first_server_makes_the_first_network_and_a_later_one_joins_only_what_is_named() {
+    let dir = TempDir::new("azproxy-mesh");
+    let empty = Home::new(dir.path().join("empty"));
+    let of = |home: &Home, words: &[&str]| Request::read(&parsed(words), home).unwrap().or_the_first_network(home).network;
+    assert_eq!(of(&empty, &["root@example.org"]), Some("main".to_string()));
+    assert_eq!(of(&empty, &["root@example.org", "--network", "shop"]), Some("shop".to_string()));
+    let (_dir, home) = home_with(&["web"]);
+    assert!(!home.names().is_empty());
+    assert_eq!(of(&home, &["root@example.org"]), None, "the sites and keys of a network go to no server that nobody put into it");
 }

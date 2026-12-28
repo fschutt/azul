@@ -41,7 +41,7 @@ use crate::{
     pull, push, random,
     records::{self, Body, PageState, PreviewGrant},
     shows, sitelist,
-    store::{pick_site, Store},
+    store::{pick_site, valid_site_name, Store},
     tls::Policy,
     unit::{Instance, Mode, CONFIG_PATH},
     webclient::switch::Order,
@@ -278,6 +278,45 @@ fn need_ssh() -> Result<(), Failure> {
     Err(no_ssh())
 }
 
+/// The servers that a command is for when it was not told.
+enum Whose {
+    Network(String),
+    /// The only server of this computer, which is in no network.
+    Server(String),
+}
+
+/// Which servers `command` is for, when neither `--network`, `--proxy` nor `--root` said it: the network that the site `host` was deployed to, else the
+/// only network there is, else the only server.
+///
+/// # Errors
+///
+/// A usage failure (64) with the names to choose from, or with the command that installs the first server.
+fn whose(command: &str, home: &Home, host: Option<&str>) -> Result<Whose, Failure> {
+    if home.names().is_empty() {
+        return Err(Failure::usage(format!("{command}: there is no server yet. Next: azproxy install USER@HOST")));
+    }
+    if let Some(binding) = host.map(|host| folders::read(home, host)).transpose()?.flatten() {
+        return Ok(Whose::Network(binding.network));
+    }
+    match (home.network_names().as_slice(), home.names().as_slice()) {
+        ([one], _) => Ok(Whose::Network(one.clone())),
+        ([], [one]) => Ok(Whose::Server(one.clone())),
+        ([], many) => Err(Failure::usage(format!("{command}: say which server: --proxy NAME ({}), or put them into one network: azproxy network create main {}", many.join(", "), many.join(" ")))),
+        (many, _) => Err(Failure::usage(format!("{command}: say which network: --network NAME (the networks: {})", many.join(", ")))),
+    }
+}
+
+/// The words of a command with the servers that it is for ([`whose`]), when it did not say them.
+fn placed(command: &str, parsed: &Parsed, home: &Home, host: Option<&str>) -> Result<Parsed, Failure> {
+    if parsed.has("network") || parsed.has("proxy") || parsed.has("root") {
+        return Ok(parsed.clone());
+    }
+    Ok(match whose(command, home, host)? {
+        Whose::Network(network) => parsed.with("network", &network),
+        Whose::Server(name) => parsed.with("proxy", &name),
+    })
+}
+
 /// Where a deploy of `host` goes: what `--network`, `--proxy` or `--root` said, else the network that is remembered for the site,
 /// else the only network there is. The flags are in the returned words, so that the listing and the records that follow reach the
 /// same servers. Also what is remembered for the site, when it is the same network.
@@ -289,17 +328,9 @@ fn deploy_scope(home: &Home, parsed: &Parsed, host: &str) -> Result<(Parsed, Opt
         return Ok((parsed.clone(), None));
     }
     let binding = folders::read(home, host)?;
-    let network = match (parsed.value("network"), &binding) {
-        (Some(network), _) => network.to_string(),
-        (None, Some(binding)) => binding.network.clone(),
-        (None, None) => match home.network_names().as_slice() {
-            [one] => one.clone(),
-            [] => return Err(Failure::usage("deploy: there is no network yet. Make one: azproxy network create main PROXY... (azproxy install USER@HOST adds a server), or say the server: --proxy NAME")),
-            many => return Err(Failure::usage(format!("deploy: say which network: --network NAME (the networks: {})", many.join(", ")))),
-        },
-    };
-    let scoped = if parsed.has("network") { parsed.clone() } else { parsed.with("network", &network) };
-    Ok((scoped, binding.filter(|one| one.network == network)))
+    let scoped = placed("deploy", parsed, home, Some(host))?;
+    let binding = binding.filter(|one| scoped.value("network") == Some(one.network.as_str()));
+    Ok((scoped, binding))
 }
 
 /// Switches the site to the mode staged on each of `aims`, so that the next version is kept back until a share says who sees it. The version that
@@ -966,7 +997,14 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         }
     }
     // The certificate is for the name of the site: one that is closed until its setup has run gets it too.
-    let status = if shows::is_out(&seen) && job.parsed.has("acme") { order_certificate(job, target, out, err)?.max(seen.end().code()) } else { seen.end().code() };
+    let status = match (shows::is_out(&seen), job.parsed.has("acme")) {
+        (true, true) => order_certificate(job, target, out, err)?.max(seen.end().code()),
+        (true, false) => {
+            say_where_the_name_is(job, target, out)?;
+            seen.end().code()
+        }
+        (false, _) => seen.end().code(),
+    };
     Ok(opens.status(status))
 }
 
@@ -1348,21 +1386,38 @@ fn not_ordered(host: &str, version: u64, again: &str, failure: &Failure, out: &m
     Ok(outcome::failed::<()>(failure).end().code())
 }
 
+/// Where the name `host` is and where the servers of `scoped` are; `None` for a folder of this computer.
+fn pointing_of(home: &Home, scoped: &Parsed, host: &str, env: &Env) -> Result<Option<crate::mesh::Pointing>, Failure> {
+    let members = match (scoped.value("network"), scoped.value("proxy")) {
+        (Some(network), _) => networks::members_of(home, network)?.members,
+        (None, Some(proxy)) => vec![proxy.to_string()],
+        (None, None) => return Ok(None),
+    };
+    crate::mesh::Pointing::read(home, host, &members, env.resolve.unwrap_or(crate::mesh::system_resolve)).map(Some)
+}
+
+/// Says it when the name of a site that is out is not at its servers, for then no visitor finds it.
+fn say_where_the_name_is(job: &Job<'_>, target: &Target, out: &mut dyn Write) -> Result<(), Failure> {
+    // What cannot be read of the servers was said by the deploy itself.
+    match pointing_of(job.home, &target.scoped, &target.host, job.env) {
+        Ok(Some(pointing)) if !pointing.points() => say(out, &format!("{}: no visitor finds it yet: {}\n", target.host, pointing.words(&target.host))),
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
 fn order_certificate_with(job: &Job<'_>, target: &Target, ordering: CertificateOrder<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let host = target.host.as_str();
     let scoped = &target.scoped;
     let scope = scope_words(scoped);
     let again = format!("azproxy cert {host} --acme{scope} --accept-terms");
-    let (acme_scope, members) = match (scoped.value("network"), scoped.value("proxy")) {
-        (Some(network), _) => match networks::members_of(job.home, network) {
-            Ok(net) => (acme_owner::Scope::Network(network), net.members),
-            Err(failure) => return not_ordered(host, job.version, &again, &failure, out, err),
-        },
-        (None, Some(proxy)) => (acme_owner::Scope::Proxy(proxy), vec![proxy.to_string()]),
+    let acme_scope = match (scoped.value("network"), scoped.value("proxy")) {
+        (Some(network), _) => acme_owner::Scope::Network(network),
+        (None, Some(proxy)) => acme_owner::Scope::Proxy(proxy),
         (None, None) => return Ok(exit::OK),
     };
-    let pointing = match crate::mesh::Pointing::read(job.home, host, &members, job.env.resolve.unwrap_or(crate::mesh::system_resolve)) {
-        Ok(pointing) => pointing,
+    let pointing = match pointing_of(job.home, scoped, host, job.env) {
+        Ok(Some(pointing)) => pointing,
+        Ok(None) => return Ok(exit::OK),
         Err(failure) => return not_ordered(host, job.version, &again, &failure, out, err),
     };
     match crate::mesh::certificate_step(target.certificates.as_ref(), &pointing, host) {
@@ -1402,7 +1457,7 @@ fn remember(job: &Job<'_>, target: &Target, standing: folders::Staging, err: &mu
 
 /// The bytes of a certificate chain and its key from the files that were named.
 fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
-    let cert = parsed.value("cert").ok_or_else(|| Failure::usage("cert: the certificate file is needed: --cert FILE. Try: azproxy help cert"))?;
+    let cert = parsed.value("cert").ok_or_else(|| Failure::usage("cert: say where the certificate comes from: --acme --accept-terms asks Let's Encrypt for one, --cert FILE --key FILE gives yours. Try: azproxy help cert"))?;
     let mut bytes = azdrive_cli::tools::perm::read_capped(Path::new(cert), certs::bundle_cap(limits) as u64)?;
     match parsed.value("key") {
         Some(key_file) => {
@@ -1483,7 +1538,8 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     if parsed.has("cert") || parsed.has("key") {
         return Err(Failure::usage("cert: give --acme, or --cert (and --key): not both"));
     }
-    let host = cert_host(parsed)?.ok_or_else(|| Failure::usage("cert --acme: say the host the certificate is for: azproxy cert HOST --acme --network NAME"))?;
+    let host = cert_host(parsed)?.ok_or_else(|| Failure::usage("cert --acme: say the host the certificate is for: azproxy cert HOST --acme"))?;
+    let parsed = &placed("cert", parsed, &home_of(env)?, Some(host))?;
     let target = cert_target(parsed)?;
     if parsed.has("dns-hook") && parsed.has("dns-01") {
         return Err(Failure::usage("cert: give --dns-hook or --dns-01, not both"));
@@ -1505,6 +1561,17 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     let dns = cert_dns_of(parsed, env)?;
     let home = home_of(env)?;
     let ask = acme_owner::Ask { dns, ..acme_ask(parsed, env, host)? };
+    // The authority asks the name for the proof, and it takes a handful of wrong tries in an hour. A name with another address may have a
+    // service in front of it that passes the question on.
+    if ask.dns.is_none() {
+        if let Some(pointing) = pointing_of(&home, parsed, host, env)?.filter(|pointing| !pointing.points()) {
+            let words = pointing.words(host);
+            if pointing.host.is_empty() {
+                return Err(Failure::new(exit::REFUSED, "name-not-pointing", format!("no certificate was asked for: {words}. For a certificate before that: --dns-01 cloudflare --token -")));
+            }
+            let _ = writeln!(err, "azproxy: {words}, unless a service in front of the servers has that address");
+        }
+    }
     let connect = acme_connect(&home, env.now);
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let mut rng = azul_crypto::rng::OsRng;
@@ -1603,9 +1670,10 @@ fn cert_hook_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget
 fn acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     let ["off", host] = words.as_slice() else {
-        return Err(Failure::usage("acme: say what to do and for which site: azproxy acme off HOST --network NAME (to ask for a certificate: azproxy cert HOST --acme)"));
+        return Err(Failure::usage("acme: say what to do and for which site: azproxy acme off HOST (to ask for a certificate: azproxy cert HOST --acme)"));
     };
     let host = host_of_site("acme off", host)?;
+    let parsed = &placed("acme off", parsed, &home_of(env)?, Some(host))?;
     match cert_target(parsed).map_err(|failure| Failure::usage(failure.message.replacen("cert:", "acme off:", 1)))? {
         CertTarget::Root(root) => acme_owner::off_local(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?), host, env.now, out),
         CertTarget::Proxy(name) => acme_off_remote(env, acme_owner::Scope::Proxy(name), host, out, err),
@@ -1633,6 +1701,14 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         }
     }
     let site = cert_host(parsed)?;
+    // On a server without a list of its own the certificate is for the proxy that runs there.
+    let told;
+    let parsed = if has_servers(env) && parsed.has("cert") {
+        told = placed("cert", parsed, &home_of(env)?, site)?;
+        &told
+    } else {
+        parsed
+    };
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     if [parsed.has("proxy"), parsed.has("network"), parsed.has("root")].iter().filter(|given| **given).count() > 1 {
@@ -1777,7 +1853,12 @@ fn to_give_the_list(home: &Home, network: &str, first: &str, missing: &[String])
 }
 
 #[cfg(feature = "install")]
-fn remove_command(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    remove_over(&CliSsh::of(env), parsed, env, ask, out, err)
+}
+
+#[cfg(feature = "install")]
+fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     use crate::farewell::{self, How};
     let [name] = parsed.positionals.as_slice() else {
         return Err(Failure::usage("remove: say which proxy: azproxy remove NAME (azproxy list shows them). Try: azproxy help remove"));
@@ -1838,14 +1919,9 @@ fn remove_command(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed
         let caught = crate::proxylist::catch_up(ssh, &home, network, about, env.now, &mut lines, err);
         // Whatever stops the rest, the next list that is signed goes without it.
         crate::proxylist::will_leave(&home, network, &[name])?;
-        let members = home.network(network).and_then(|mut members| {
-            if members.remove(name).map_err(|error| crate::home::proxy_failure(&error))? {
-                home.save_network(&members)?;
-            }
-            Ok(members)
-        });
+        let members = home.change_network(network, |members| members.remove(name).map_err(|error| crate::home::proxy_failure(&error)));
         let (caught, count) = match (caught, members) {
-            (Ok(caught), Ok(members)) => (caught, members.members.len()),
+            (Ok(caught), Ok((members, _))) => (caught, members.members.len()),
             (Err(failure), _) | (Ok(_), Err(failure)) => {
                 not_told.push((network.as_str(), failure));
                 continue;
@@ -2107,7 +2183,7 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
 #[cfg(feature = "install")]
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let mesh_request = crate::mesh::Request::read(parsed, &home)?;
+    let mesh_request = crate::mesh::Request::read(parsed, &home)?.or_the_first_network(&home);
     let token = dns_token(parsed, env)?;
     if token.is_some() {
         let Some(network) = &mesh_request.network else {
@@ -2190,7 +2266,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         Some(network) => Some((network, crate::proxylist::catch_up(&ssh, &home, network, About::Servers(&[&installed.name]), env.now, out, err)?)),
         None => None,
     };
-    crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
+    crate::mesh::after_install(&home, &mesh_request, &installed.name, installed.certificate_words(), out)?;
     let Some((network, caught)) = joins else {
         // It may have another key, address, port or place than before.
         let mut status = exit::OK;
@@ -3239,6 +3315,15 @@ fn ask_on_terminal(question: &str) -> bool {
 }
 
 fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    // What is about one site goes to the servers that it was deployed to; a list is of all servers.
+    let told;
+    let parsed = match parsed.positionals.as_slice() {
+        [word, host, ..] if !matches!(word.as_str(), "list" | "show" | "pinned") && valid_site_name(host) => {
+            told = placed(&format!("site {word}"), parsed, &home_of(env)?, Some(host))?;
+            &told
+        }
+        _ => parsed,
+    };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["list"] => site_list(parsed, env, None, out),
@@ -3446,30 +3531,18 @@ fn percent_of(text: &str) -> Result<u8, Failure> {
 /// else the only network there is). A command that says it itself is not changed. Nothing is asked of a server here.
 fn pointed(command: &str, parsed: &Parsed, home: &Home) -> Result<Parsed, Failure> {
     let mut found = parsed.clone();
-    let mut binding: Option<folders::Binding> = None;
-    match parsed.value("site") {
-        Some(site) => binding = folders::read(home, host_of_site(command, site)?)?,
-        None => match folders::of_folder(home, Path::new("."))?.as_slice() {
+    let mut host = parsed.value("site").map(|site| host_of_site(command, site).map(str::to_string)).transpose()?;
+    if host.is_none() {
+        match folders::of_folder(home, Path::new("."))?.as_slice() {
             [one] => {
                 found = found.with("site", &one.host);
-                binding = Some(one.clone());
+                host = Some(one.host.clone());
             }
             [] => {}
             many => return Err(Failure::usage(format!("{command}: this folder was deployed as more than one site ({}): say which with --site HOST", many.iter().map(|one| one.host.as_str()).collect::<Vec<_>>().join(", ")))),
-        },
+        }
     }
-    if !(parsed.has("proxy") || parsed.has("network") || parsed.has("root")) {
-        let network = match &binding {
-            Some(binding) => binding.network.clone(),
-            None => match home.network_names().as_slice() {
-                [one] => one.clone(),
-                [] => return Err(Failure::usage(format!("{command}: say which servers: --network NAME, --proxy NAME or --root DIR. There is no network yet: azproxy network create main PROXY..."))),
-                many => return Err(Failure::usage(format!("{command}: say which network: --network NAME (the networks: {})", many.join(", ")))),
-            },
-        };
-        found = found.with("network", &network);
-    }
-    Ok(found)
+    placed(command, &found, home, host.as_deref())
 }
 
 /// The servers of a command, asked once and only when something has to be learned from them (a command that is told the
@@ -3675,8 +3748,11 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
         Some(host) => host_of_site("rollback", host)?.to_string(),
         None => servers.only_site("rollback")?,
     };
-    let row = servers.held("rollback", &host)?;
-    let back = row.way_back().map_err(|why| Failure::new(exit::REFUSED, "nothing-to-roll-back", format!("rollback: {why}")))?;
+    let _agreed = servers.held("rollback", &host)?;
+    let (back, lacking) = servers.listing()?.way_back(&host).map_err(|why| Failure::new(exit::REFUSED, "nothing-to-roll-back", format!("rollback: {why}")))?;
+    if !lacking.is_empty() {
+        say(out, &format!("{host}: the version just before is not on {}, so everybody goes to the newest one that every server has\n", lacking.join(", ")))?;
+    }
     let new = azlin_sdt::text::unhex::<32>(&back.from_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
     let old = azlin_sdt::text::unhex::<32>(&back.to_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
     let aims = aims_of("rollback", parsed, &home)?;
@@ -4102,6 +4178,10 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     // On a server, where nothing was installed from, the status is the one of the proxy that runs there.
     if local || (named.is_none() && network.is_none() && !has_servers(env)) {
         let (config, store) = resolve(parsed)?;
+        if !local && !parsed.has("json") && !store.root().exists() {
+            say(out, "no server yet\nNext: azproxy install USER@HOST\n")?;
+            return Ok(exit::OK);
+        }
         let limits = limits_of(parsed, &config)?;
         if parsed.has("json") {
             let listing = sitelist::list_root(&store, env.now, parsed.value("site"))?;
@@ -4133,19 +4213,17 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
 fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let host = parsed.value("site").ok_or_else(|| Failure::usage("check: say which site: azproxy check --site HOST"))?;
     let home = home_of(env)?;
-    let network = match (parsed.value("network"), folders::read(&home, host)?) {
-        (Some(network), _) => network.to_string(),
-        (None, Some(binding)) => binding.network,
-        (None, None) => match home.network_names().as_slice() {
-            [one] => one.clone(),
-            [] => return Err(Failure::usage("check: there is no network yet; a site is checked on the servers of its network (azproxy network create main PROXY...)")),
-            many => return Err(Failure::usage(format!("check: say which network: --network NAME (the networks: {})", many.join(", ")))),
-        },
+    let place = match parsed.value("network") {
+        Some(network) => Whose::Network(network.to_string()),
+        None => whose("check", &home, Some(host))?,
     };
-    let net = networks::members_of(&home, &network)?;
+    let (network, members, scope) = match place {
+        Whose::Network(network) => (network.clone(), networks::members_of(&home, &network)?.members, sitelist::Scope::Network(network)),
+        Whose::Server(name) => (name.clone(), vec![name.clone()], sitelist::Scope::Proxy(name)),
+    };
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
-    let mut servers = Vec::with_capacity(net.members.len());
-    for name in &net.members {
+    let mut servers = Vec::with_capacity(members.len());
+    for name in &members {
         let record = home.record(name)?;
         let (_, login_host) = crate::home::split_login(&record.login)?;
         let bare = login_host.trim_start_matches('[').trim_end_matches(']');
@@ -4154,7 +4232,7 @@ fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     }
     need_ssh()?;
     let ssh = CliSsh::default();
-    let listing = sitelist::listing(&ssh, &home, &sitelist::Scope::Network(network.clone()), Some(host), env.now)?;
+    let listing = sitelist::listing(&ssh, &home, &scope, Some(host), env.now)?;
     let rows: Vec<(String, Result<Option<sitelist::SiteInfo>, String>)> = listing.proxies.iter().map(|proxy| (proxy.proxy.clone(), proxy.sites.clone().map(|sites| sites.into_iter().find(|site| site.host == host)))).collect();
     let found = resolve(host);
     let dns = if found.is_empty() { Err("the lookup of this computer finds none".to_string()) } else { Ok(found) };
@@ -4301,6 +4379,13 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         return dispatch(&rest, &Env { allow_classical_kex: true, ..env.clone() }, out, err);
     }
     let Some(first) = args.first() else {
+        // Whoever has servers sees them, and not how to begin.
+        #[cfg(feature = "install")]
+        if has_servers(env) {
+            say(out, &machines::list_text(&machines::list(&home_of(env)?)))?;
+            say(out, &format!("\n{}", help::main_verbs()))?;
+            return Ok(exit::OK);
+        }
         say(out, &help::overview())?;
         return Ok(exit::OK);
     };
@@ -4378,7 +4463,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
         "keep" => crate::takeaway::command(&parsed, env.now, out),
-        "remove" => remove_command(&CliSsh::of(env), &parsed, env, &mut ask_on_terminal, out, err),
+        "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),
         "update" => update_command(&parsed, env, out, err),
         "discover" => discover_command(&parsed, out),
         "announce" => announce_command(&parsed, env, out, err),

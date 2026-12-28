@@ -71,17 +71,23 @@ fn known(home: &Home, proxies: &[&str]) -> Result<(), Failure> {
     Ok(())
 }
 
+fn is_there_already(name: &str) -> Failure {
+    Failure::new(exit::REFUSED, "network-exists", format!("the network {name} is there already. Add proxies to it: azproxy network add {name} PROXY..."))
+}
+
 fn create(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> {
     let (name, proxies) = split("create", rest, false)?;
     let mut network = Network::new(name).map_err(|error| proxy_failure(&error))?;
     if home.networks_dir().join(name).exists() {
-        return Err(Failure::new(exit::REFUSED, "network-exists", format!("the network {name} is there already. Add proxies to it: azproxy network add {name} PROXY...")));
+        return Err(is_there_already(name));
     }
     known(home, proxies)?;
     for proxy in proxies {
         network.add(proxy).map_err(|error| proxy_failure(&error))?;
     }
-    home.save_network(&network)?;
+    if !home.make_network(&network)? {
+        return Err(is_there_already(name));
+    }
     say(out, &format!("network {name}: made, epoch {}, {}{}\n", network.epoch, plural(network.members.len(), "proxy", "proxies"), members_text(&network)))?;
     if network.members.is_empty() {
         say(out, &format!("Next: azproxy network add {name} PROXY...\n"))?;
@@ -101,20 +107,20 @@ fn members_text(network: &Network) -> String {
 
 fn add(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> {
     let (name, proxies) = split("add", rest, true)?;
-    let mut network = home.network(name)?;
+    home.network(name)?;
     known(home, proxies)?;
     let (mut added, mut already) = (Vec::new(), Vec::new());
-    for proxy in proxies {
-        if network.add(proxy).map_err(|error| proxy_failure(&error))? {
-            added.push(*proxy);
-        } else if !already.contains(proxy) {
-            already.push(*proxy);
-        }
-    }
     // The file is written only when every name was taken: a full network changes nothing.
-    if !added.is_empty() {
-        home.save_network(&network)?;
-    }
+    let (network, ()) = home.change_network(name, |network| {
+        for proxy in proxies {
+            if network.add(proxy).map_err(|error| proxy_failure(&error))? {
+                added.push(*proxy);
+            } else if !already.contains(proxy) {
+                already.push(*proxy);
+            }
+        }
+        Ok(())
+    })?;
     let mut line = format!("network {name}:");
     if !added.is_empty() {
         line.push_str(&format!(" added {}.", added.join(", ")));
@@ -144,17 +150,19 @@ fn is_listed(_home: &Home, _network: &str, _proxy: &str) -> bool {
 
 fn remove(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> {
     let (name, proxies) = split("remove", rest, true)?;
-    let mut network = home.network(name)?;
+    let network = home.network(name)?;
     for proxy in proxies {
         // One that the list names and this computer has no login for, or that could not be taken off the list the last time.
         if !network.members.iter().any(|member| member == proxy) && !is_listed(home, name, proxy) {
             return Err(Failure::new(exit::REFUSED, "not-a-member", format!("{proxy} is no member of the network {name}{}", if network.members.is_empty() { " (it has none)".to_string() } else { format!(" (its members: {})", network.members.join(", ")) })));
         }
     }
-    for proxy in proxies {
-        network.remove(proxy).map_err(|error| proxy_failure(&error))?;
-    }
-    home.save_network(&network)?;
+    let (network, ()) = home.change_network(name, |network| {
+        for proxy in proxies {
+            network.remove(proxy).map_err(|error| proxy_failure(&error))?;
+        }
+        Ok(())
+    })?;
     say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", proxies.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
     say(out, "A proxy that is out gets no further file, and the others take nothing from it and send it no visitor, once they hold the list without it. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
     say(out, &format!("Next: azproxy site list --network {name}\n"))?;
