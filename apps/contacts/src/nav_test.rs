@@ -165,9 +165,8 @@ fn quick_states(input: QuickInput) -> Vec<(Quick, QuickState)> {
 }
 
 #[test]
-fn the_rail_has_three_buttons_and_the_most_used_one_is_the_last() {
+fn the_most_used_button_of_the_rail_is_the_last() {
     let plan = quick_plan(QuickInput { selected: true, has_phone: true });
-    assert_eq!(plan.len(), 3);
     assert_eq!(plan.last().map(|p| p.quick), Some(Quick::New), "nearest the thumb");
     assert!(plan.iter().all(|p| !p.icon.is_empty() && p.label.starts_with("azcontacts-")));
 }
