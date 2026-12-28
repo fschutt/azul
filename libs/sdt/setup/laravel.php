@@ -176,10 +176,17 @@ final class AzlLaravel implements AzlApp
     public function make(array $values, array $secrets, bool $fresh, callable $seen): string
     {
         $this->app->make('config')->set('mail.default', 'array');
+        $db = $this->app->make('db')->connection();
+        // A migration can make a table and fill it.
+        if (method_exists($db, 'beforeExecuting')) {
+            $tables = new AzlTables($seen(...));
+            $db->beforeExecuting(static fn ($sql) => $tables->before((string) $sql));
+        }
         $done = $this->app->make('migration.repository');
         if (!$done->repositoryExists()) {
             $done->createRepository();
         }
+        $seen();
         if (!$this->is_marked([$this->mark_table()])) {
             $done->log(self::MARK, 0);
         }
