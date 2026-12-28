@@ -82,63 +82,69 @@ fn fake_runner(socket: &Path) -> Fake {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let Ok(request) = raw::read_request(&mut reader, 65536) else { continue };
-            let length = request.header("Content-Length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
-            let mut body = vec![0u8; length];
-            reader.read_exact(&mut body).unwrap();
-            let body = String::from_utf8_lossy(&body).to_string();
-            let header = |name: &str| request.header(name).unwrap_or("-").to_string();
-            if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/large") {
-                // Larger than a page may be, with its length or without.
-                seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
-                let body = "z".repeat(900 * 1024);
-                let length = if request.target.ends_with("open") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
-                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/x\r\n{length}\r\n{body}").as_bytes());
-            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/over") {
-                // The app had the request until its time was over, and its process starts anew.
-                seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
-                thread::sleep(Duration::from_millis(300));
-                let headers = [("Retry-After", "30".to_string()), (azrun::forward::REFUSAL_HEADER, azrun::stands::Stands::Starting.word().to_string())];
-                let _ = raw::write_answer(&mut stream, 504, &headers, b"the app did not answer within 60 seconds");
-            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/uploads/there-") {
-                // A file of a folder of the app, which the runner gives itself.
-                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "image/png".to_string()), (azrun::forward::FILE_HEADER, "folder".to_string())], b"png");
-            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
-                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
-            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
-                // A page that may be kept: no cookie, and a number that says how many requests reached the runner.
-                let count = {
-                    let mut seen = seen.lock().unwrap();
-                    seen.push(format!("{} {} cookie={}", request.method, request.target, header("Cookie")));
-                    seen.len()
-                };
-                let mut headers = vec![("Content-Type", "text/html".to_string())];
-                match from.load(std::sync::atomic::Ordering::SeqCst) {
-                    0 => {}
-                    number => headers.push(("X-Azrun-Version", number.to_string())),
+            let (seen, state, from) = (Arc::clone(&seen), Arc::clone(&state), Arc::clone(&from));
+            // One that waits for a body holds up no other.
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let Ok(request) = raw::read_request(&mut reader, 65536) else { return };
+                let length = request.header("Content-Length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+                let mut body = vec![0u8; length];
+                if reader.read_exact(&mut body).is_err() {
+                    return;
                 }
-                let _ = raw::write_answer(&mut stream, 200, &headers, if request.target.starts_with("/page/html") { format!("<html><body><p>page {count}</p></body></html>") } else { format!("page {count}") }.as_bytes());
-            } else if request.header("X-Azrun-Site").is_some() {
-                seen.lock().unwrap().push(format!(
-                    "{} {} site={} version={} proto={} for={} host={} body={body}",
-                    request.method,
-                    request.target,
-                    header("X-Azrun-Site"),
-                    header("X-Azrun-Version"),
-                    header("X-Forwarded-Proto"),
-                    header("X-Forwarded-For"),
-                    header("X-Forwarded-Host")
-                ));
-                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/plain".to_string()), ("Set-Cookie", "app=1".to_string())], b"app says hi");
-            } else if request.target.starts_with("/v1/state") {
-                seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
-                let (status, json) = state.lock().unwrap().clone();
-                let _ = raw::write_answer(&mut stream, status, &[("Content-Type", "application/json".to_string())], json.as_bytes());
-            } else {
-                seen.lock().unwrap().push(format!("{} {} {body}", request.method, request.target));
-                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "application/json".to_string())], b"{\"ok\":true}");
-            }
+                let body = String::from_utf8_lossy(&body).to_string();
+                let header = |name: &str| request.header(name).unwrap_or("-").to_string();
+                if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/large") {
+                    // Larger than a page may be, with its length or without.
+                    seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
+                    let body = "z".repeat(900 * 1024);
+                    let length = if request.target.ends_with("open") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+                    let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/x\r\n{length}\r\n{body}").as_bytes());
+                } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/over") {
+                    // The app had the request until its time was over, and its process starts anew.
+                    seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
+                    thread::sleep(Duration::from_millis(300));
+                    let headers = [("Retry-After", "30".to_string()), (azrun::forward::REFUSAL_HEADER, azrun::stands::Stands::Starting.word().to_string())];
+                    let _ = raw::write_answer(&mut stream, 504, &headers, b"the app did not answer within 60 seconds");
+                } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/uploads/there-") {
+                    // A file of a folder of the app, which the runner gives itself.
+                    let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "image/png".to_string()), (azrun::forward::FILE_HEADER, "folder".to_string())], b"png");
+                } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
+                    let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
+                } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
+                    // A page that may be kept: no cookie, and a number that says how many requests reached the runner.
+                    let count = {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push(format!("{} {} cookie={}", request.method, request.target, header("Cookie")));
+                        seen.len()
+                    };
+                    let mut headers = vec![("Content-Type", "text/html".to_string())];
+                    match from.load(std::sync::atomic::Ordering::SeqCst) {
+                        0 => {}
+                        number => headers.push(("X-Azrun-Version", number.to_string())),
+                    }
+                    let _ = raw::write_answer(&mut stream, 200, &headers, if request.target.starts_with("/page/html") { format!("<html><body><p>page {count}</p></body></html>") } else { format!("page {count}") }.as_bytes());
+                } else if request.header("X-Azrun-Site").is_some() {
+                    seen.lock().unwrap().push(format!(
+                        "{} {} site={} version={} proto={} for={} host={} body={body}",
+                        request.method,
+                        request.target,
+                        header("X-Azrun-Site"),
+                        header("X-Azrun-Version"),
+                        header("X-Forwarded-Proto"),
+                        header("X-Forwarded-For"),
+                        header("X-Forwarded-Host")
+                    ));
+                    let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/plain".to_string()), ("Set-Cookie", "app=1".to_string())], b"app says hi");
+                } else if request.target.starts_with("/v1/state") {
+                    seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
+                    let (status, json) = state.lock().unwrap().clone();
+                    let _ = raw::write_answer(&mut stream, status, &[("Content-Type", "application/json".to_string())], json.as_bytes());
+                } else {
+                    seen.lock().unwrap().push(format!("{} {} {body}", request.method, request.target));
+                    let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "application/json".to_string())], b"{\"ok\":true}");
+                }
+            });
         }
     });
     fake
@@ -1223,6 +1229,69 @@ fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> 
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
     ask(&|text| talk(addr, text), &fake);
+    stop.stop();
+    handle.join().unwrap();
+}
+
+/// One address begins forty uploads and sends a byte now and then. Before 2026-12-28 each byte bought ten more seconds, without an end, and there was
+/// no cap for an address: all threads waited, and nobody reached any app.
+#[test]
+fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
+    let dir = TempDir::new("app-slow");
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(version(&dir, 1)))));
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let limits = Limits { requests: 24, read_seconds: 1, ..Limits::default() };
+    // The addresses of the visitors come from a balancer, so that there are two of them on one computer.
+    let server = Server::bind("127.0.0.1", 0, sites, limits, clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let from = |ip: &str, text: &str| format!("PROXY TCP4 {ip} 127.0.0.1 1000 80\r\n{text}");
+    let head = |length: usize| format!("POST /form HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {length}\r\n\r\n");
+    let slow: Vec<_> = (0..40)
+        .map(|_| {
+            let begin = from("203.0.113.7", &head(1_000_000));
+            thread::spawn(move || {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                stream.write_all(begin.as_bytes()).unwrap();
+                stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+                let (began, mut out, mut buf) = (std::time::Instant::now(), Vec::new(), [0u8; 4096]);
+                while began.elapsed() < Duration::from_secs(8) {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(count) => out.extend_from_slice(&buf[..count]),
+                        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                        Err(_) => break,
+                    }
+                    let _ = stream.write_all(b"x");
+                }
+                (String::from_utf8_lossy(&out).to_string(), began.elapsed())
+            })
+        })
+        .collect();
+    // While they are at it, somebody else is answered, with a form of his own.
+    thread::sleep(Duration::from_millis(500));
+    for _ in 0..10 {
+        let answer = talk(addr, &from("203.0.113.8", &format!("{}hello", head(5))));
+        assert!(answer.ends_with("app says hi"), "{answer}");
+    }
+    // His upload is slow too, and longer on its way than any pause may be; it comes to its end.
+    let (mut honest, part) = (TcpStream::connect(addr).unwrap(), vec![b'a'; 6 * 1024]);
+    honest.write_all(from("203.0.113.8", &head(part.len() * 6)).as_bytes()).unwrap();
+    for _ in 0..6 {
+        thread::sleep(Duration::from_millis(400));
+        honest.write_all(&part).unwrap();
+    }
+    let mut out = String::new();
+    honest.read_to_string(&mut out).unwrap();
+    assert!(out.ends_with("app says hi"), "{out}");
+    let ends: Vec<(String, Duration)> = slow.into_iter().map(|one| one.join().unwrap()).collect();
+    assert!(ends.iter().all(|(answer, took)| *took < Duration::from_secs(5) && (answer.starts_with("HTTP/1.1 408") || answer.starts_with("HTTP/1.1 503"))), "{ends:?}");
+    let (late, many): (Vec<_>, Vec<_>) = ends.iter().partition(|(answer, _)| answer.starts_with("HTTP/1.1 408"));
+    assert!(!late.is_empty() && many.iter().any(|(answer, _)| answer.contains("bodies-each")), "{ends:?}");
+    assert_eq!(fake.seen().len(), 11, "none of the slow ones reached the app whole");
     stop.stop();
     handle.join().unwrap();
 }
