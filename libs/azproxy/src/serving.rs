@@ -73,14 +73,24 @@ impl Gives {
     }
 }
 
-/// Opens `path` and takes its lock. A process that asks whether the lock is held ([`is_held`]) has it for a moment, so it is tried again for a
-/// fifth of a second. `None` when the file cannot be opened or another server holds it.
-fn take_lock(path: &Path) -> Option<File> {
+/// The file whose lock says that the words of `path` hold. Windows lets nobody read a file that another process has locked, so there it is a
+/// file beside it.
+fn lock_of(path: &Path) -> PathBuf {
+    if cfg!(windows) { path.with_extension("lock") } else { path.to_path_buf() }
+}
+
+fn open_private(path: &Path) -> Option<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path).ok()?;
+    options.open(path).ok()
+}
+
+/// Opens `path` and takes its lock. A process that asks whether the lock is held ([`is_held`]) has it for a moment, so it is tried again for a
+/// fifth of a second. `None` when the file cannot be opened or another server holds it.
+fn take_lock(path: &Path) -> Option<File> {
+    let file = open_private(path)?;
     for _ in 0..40 {
         match file.try_lock() {
             Ok(()) => return Some(file),
@@ -125,6 +135,7 @@ pub fn runs(store: &Store) -> bool {
 #[derive(Debug)]
 pub struct Holder {
     file: File,
+    _lock: File,
     told: Option<Gives>,
 }
 
@@ -134,7 +145,9 @@ impl Holder {
     #[must_use]
     pub fn take(store: &Store) -> Option<Holder> {
         let _ = std::fs::create_dir_all(store.state_dir());
-        take_lock(&file_of(store)).map(|file| Holder { file, told: None })
+        let path = file_of(store);
+        let lock = take_lock(&lock_of(&path))?;
+        Some(Holder { file: open_private(&path)?, _lock: lock, told: None })
     }
 
     /// Writes what the server gives its visitors when that is not what was written last. The words of a server that ran before are gone with
@@ -204,7 +217,7 @@ pub fn held_back(store: &Store) -> Option<(u64, u64)> {
 /// Whether a server runs for the site and has opened it.
 #[must_use]
 pub fn held(store: &Store) -> bool {
-    is_held(&file_of(store))
+    is_held(&lock_of(&file_of(store)))
 }
 
 /// Waits until the running server answers with `version` (or a newer one), at most `wait`.
