@@ -570,10 +570,12 @@ pub fn style_declarations(style: &str, css_key_map: &CssKeyMap) -> Vec<CssProper
         .collect()
 }
 
-/// One CSS declaration, read as in a stylesheet; empty when the value is not valid.
+/// Parses one CSS declaration with the same parser as a stylesheet: the key `fill` with the value
+/// `red` gives the properties of `fill: red`. Returns an empty list if the value is invalid.
 ///
-/// Also the reader of an SVG presentation attribute (`fill`, `stroke`, ...), which holds one CSS
-/// value: a `;` in it ends nothing, it makes the value invalid.
+/// SVG presentation attributes are parsed with this function, too: `fill="red"` is the declaration
+/// `fill: red`. Such an attribute contains exactly one value, so `fill="red; stroke: blue"` is
+/// invalid as a whole and returns an empty list.
 pub fn declaration(key: &str, value: &str, css_key_map: &CssKeyMap) -> Vec<CssPropertyWithConditions> {
     let mut parsed = Vec::new();
     // Called for its side effect (writes the parsed declarations into
