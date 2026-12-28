@@ -256,11 +256,14 @@ pub fn load(home: &Home, owner: &VerifyKeys, target: &str) -> Result<Option<(Val
     if !valid_target(target) {
         return Err(format!("{target:?} is not a target"));
     }
-    let path = record_file(home, target);
+    open_record(&record_file(home, target), owner, target)
+}
+
+fn open_record(path: &Path, owner: &VerifyKeys, target: &str) -> Result<Option<(Value, Release)>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    let bytes = read_capped(&path, MAX_RELEASE_RECORD * 3)?;
+    let bytes = read_capped(path, MAX_RELEASE_RECORD * 3)?;
     let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let release = Release::open(&envelope, owner).map_err(|why| format!("{}: {why}", path.display()))?;
     if release.target != target {
@@ -301,11 +304,31 @@ fn trial_file(home: &Home, target: &str) -> PathBuf {
 /// ([`is_on_trial`]).
 pub fn keep_for_trial(home: &Home, envelope: &Value, release: &Release, file: &Path) -> Result<(), String> {
     fs::create_dir_all(home.releases_dir()).map_err(|e| format!("{}: {e}", home.releases_dir().display()))?;
-    // the mark stands before the record: a record without it would be handed on
-    if load(home, &keys::verify_keys_of(&envelope_owner_keys(envelope)?)?, &release.target).ok().flatten().is_none_or(|(_, held)| held.id != release.id) {
+    let held = load(home, &keys::verify_keys_of(&envelope_owner_keys(envelope)?)?, &release.target).ok().flatten();
+    if held.as_ref().is_none_or(|(_, held)| held.id != release.id) {
+        // a record of another version than the running one (it came from others, or its update went back) says nothing about the program here
+        if let Some((old, _)) = held.filter(|(_, held)| held.version == env!("CARGO_PKG_VERSION")) {
+            write_private(&before_file(home, &release.target), &serde_json::to_vec(&old).map_err(|e| e.to_string())?)?;
+        }
+        // the mark stands before the record: a record without it would be handed on
         write_private(&trial_file(home, &release.target), release.id.as_bytes())?;
     }
     keep(home, envelope, release, Some(file)).map(drop)
+}
+
+/// The record of the release that ran here before the last update. After a way back it says where the program comes from. It is never handed on, and what
+/// is newer is still judged by the record of [`load`].
+fn before_file(home: &Home, target: &str) -> PathBuf {
+    home.releases_dir().join(format!("{target}.before"))
+}
+
+/// What [`before_file`] says; `None` when there was no update, or no record before it. A record that does not check is an error.
+pub fn load_before(home: &Home, owner: &VerifyKeys, target: &str) -> Result<Option<Release>, String> {
+    if !valid_target(target) {
+        return Err(format!("{target:?} is not a target"));
+    }
+    let path = before_file(home, target);
+    open_record(&path, owner, target).map(|held| held.map(|(_, release)| release))
 }
 
 /// Whether the release came with an update of this machine and `running` is another version: the update is not over, or it went back.

@@ -247,6 +247,28 @@ fn a_release_that_an_update_brings_is_handed_on_only_when_this_machine_runs_it()
     assert_eq!(summary(&home, &owner.verify)[target]["version"], "99.0.0");
 }
 
+#[test]
+fn after_a_way_back_the_record_of_the_old_program_is_still_here_and_the_newer_one_still_counts() {
+    let (home, owner, file, _kept) = founded("release-before");
+    let (target, here) = ("x86_64-unknown-linux-musl", env!("CARGO_PKG_VERSION"));
+    assert_eq!(load_before(&home, &owner.verify, target), Ok(None));
+    let (_, running) = publish(&home, &owner, &file, here, target).unwrap();
+    let bring = |version: &str| {
+        let coming = release(version);
+        keep_for_trial(&home, &coming.sign(&owner).unwrap(), &coming, &file).unwrap();
+        // an update that was broken off is taken up again
+        keep_for_trial(&home, &coming.sign(&owner).unwrap(), &coming, &file).unwrap();
+    };
+    bring("98.0.0");
+    assert_eq!(load_before(&home, &owner.verify, target), Ok(Some(running.clone())));
+    // the update went back, and a second one comes: the first one never ran here
+    bring("99.0.0");
+    assert_eq!(load_before(&home, &owner.verify, target), Ok(Some(running)));
+    assert_eq!(load(&home, &owner.verify, target).unwrap().unwrap().1.version, "99.0.0", "an older release is still refused");
+    let stranger = Owner::generate().unwrap();
+    assert!(load_before(&home, &stranger.verify, target).is_err(), "it is checked like every record");
+}
+
 #[cfg(unix)]
 mod swap {
     use super::*;

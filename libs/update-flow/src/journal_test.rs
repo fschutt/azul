@@ -22,7 +22,7 @@ fn journal() -> Journal {
 #[test]
 fn it_comes_back_as_it_was_written() {
     let folder = Folder::new("journal");
-    let place = Place::new(&folder.path().join("deep"));
+    let place = Place::new(&folder.path().join("deep").join("deeper"));
     assert_eq!(place.read().unwrap(), None);
     place.write(&journal()).unwrap();
     assert_eq!(place.read().unwrap(), Some(journal()));

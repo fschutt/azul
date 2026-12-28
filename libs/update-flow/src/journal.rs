@@ -70,6 +70,22 @@ pub struct Journal {
     pub why: Option<String>,
 }
 
+/// Makes the folder, and forces each new one into the one above it: else a power cut takes the folder away with the file in it.
+fn make_folder(folder: &Path) -> io::Result<()> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    let above = folder.parent().filter(|above| !above.as_os_str().is_empty());
+    if let Some(above) = above {
+        make_folder(above)?;
+    }
+    match fs::create_dir(folder) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        Ok(()) | Err(_) => {}
+    }
+    sync_folder(above.unwrap_or(Path::new(".")))
+}
+
 /// The place of the file.
 #[derive(Clone, Debug)]
 pub struct Place {
@@ -138,7 +154,7 @@ impl Place {
         if text.len() as u64 > MOST_BYTES {
             return Err(format!("{}: longer than {MOST_BYTES} bytes", path.display()));
         }
-        fs::create_dir_all(&self.folder).map_err(|e| named(&self.folder, &e))?;
+        make_folder(&self.folder).map_err(|e| named(&self.folder, &e))?;
         let written = File::create(&part).and_then(|mut file| {
             file.write_all(&text)?;
             file.sync_all()
