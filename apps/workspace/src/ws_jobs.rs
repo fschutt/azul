@@ -100,8 +100,9 @@ pub(crate) enum WsJob {
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
     /// Look at the server: system, space, ports.
     HostCheck { server: String, target: Target, services: Services },
-    /// Put the mail program on the server: what is not there yet is done, what is there is left.
-    Install { server: String, target: Target, domain: String, install: Box<Install>, services: Services },
+    /// Put the mail program on the server: what is not there yet is done, what is there is left. The signed list of the approved version is
+    /// asked for first and kept in `lists`; a sample run has none and asks nobody.
+    Install { server: String, target: Target, domain: String, install: Box<Install>, lists: Option<PathBuf>, services: Services },
     /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
     /// (whether the mail ports answer). It changes nothing.
     Health { server: String, target: Target, domain: String, services: Services },
@@ -301,6 +302,8 @@ pub(crate) enum WsResult {
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
     Released { refresh: Box<Refresh>, list: Option<Box<Approved>> },
+    /// The signed list of the approved version, asked for before an installation.
+    MailList(Box<Approved>),
     /// What a server said about its versions and its system.
     Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },
     /// What the work of the Sync tab found.
@@ -493,6 +496,7 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
         target: target_of(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         install: Box::new(entry.install.clone()),
+        lists: ws.services.sample_dns.is_none().then(|| ws.dir.clone()),
         services: ws.services_for(server),
     })
 }
@@ -711,9 +715,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits);
             WsResult::HostChecked { server, result, at: now() }
         }
-        WsJob::Install { server, target, domain, mut install, services } => {
+        WsJob::Install { server, target, domain, mut install, lists, mut services } => {
             let result: Result<Box<(HostCheck, Resumed)>, Words> = (|| {
                 let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
+                let time = i64::try_from(now()).unwrap_or(i64::MAX);
+                if let Some(list) = lists.zip(services.azlin.as_deref()).and_then(|(dir, azlin)| crate::ws_mail_release::fetch(azlin, &dir, services.approved.serial, time)) {
+                    services.approved = Arc::new(Approved::default().with_list(Some(list.clone())));
+                    emit(WsResult::MailList(Box::new(list)));
+                }
                 // the version Azlin checked last, not the one a first try wrote down: its files may be gone. A server that has
                 // a version keeps it (the Download step)
                 let spec = Spec::approved(&domain, &services.approved, limits)?;
@@ -1100,6 +1109,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
             if let Some(test) = ws.mail_test.as_mut().filter(|test| test.address == address) {
                 test.check = Some(check);
             }
+            Next::nothing()
+        }
+        WsResult::MailList(list) => {
+            ws.services.approved = Arc::new(Approved::default().with_list(Some(*list)));
             Next::nothing()
         }
         WsResult::Released { refresh, list } => {
