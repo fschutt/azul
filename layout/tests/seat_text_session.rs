@@ -583,8 +583,10 @@ fn a_seat_that_goes_takes_its_composition_with_it() {
     let seat_b = seat_block(&lw, TEXT_B);
     lw.put_seat(SEAT, seat_b, Selection::Cursor(at(3)));
 
+    // (The text is shaped, and asked for, in the element whose text it is: the field, not the text node in it.)
+    let field_b = seat_b.element().expect("the text of a field is an element's");
     let shaped = |lw: &LayoutWindow| {
-        lw.spliced_text_with_preedits(DomId::ROOT_ID, NodeId::new(TEXT_B))
+        lw.spliced_text_with_preedits(DomId::ROOT_ID, field_b)
             .iter()
             .map(|c| match c {
                 azul_layout::text3::cache::InlineContent::Text(r) => r.text.to_string(),
