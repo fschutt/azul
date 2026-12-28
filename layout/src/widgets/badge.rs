@@ -6,7 +6,7 @@
 //!
 //! Key types: [`Badge`], [`BadgeKind`].
 
-use azul_core::dom::{Dom, IdOrClass, IdOrClass::Class};
+use azul_core::dom::{Dom, IdOrClass, IdOrClass::Class, IdOrClassVec};
 use azul_css::{
     dynamic_selector::{
         CssPropertyWithConditions, CssPropertyWithConditionsVec, OptionCssPropertyWithConditionsVec,
@@ -333,8 +333,20 @@ impl Badge {
     }
 }
 
+/// The pill of `text`, with the sign of its `kind` after it. Beside a sign the text has a box of its own: a bare text is no
+/// item of the pill's row.
+pub(crate) fn pill(text: AzString, kind: BadgeKind, classes: &'static [IdOrClass], style: CssPropertyWithConditionsVec) -> Dom {
+    let pill = match sign_of(kind) {
+        Some(sign) => crate::widgets::widget_p_chrome()
+            .with_child(Dom::create_span_with_text(text))
+            .with_child(sign),
+        None => crate::widgets::widget_p_with_text(text),
+    };
+    pill.with_ids_and_classes(IdOrClassVec::from_const_slice(classes)).with_css_props(style)
+}
+
 /// The sign of a pill whose colour says something (a success, a warning, a danger), after its text (`alert::kind_sign`).
-pub(crate) fn sign_of(kind: BadgeKind) -> Option<Dom> {
+fn sign_of(kind: BadgeKind) -> Option<Dom> {
     use crate::widgets::alert::AlertKind;
     let kind = match kind {
         BadgeKind::Success => AlertKind::Success,
@@ -528,15 +540,12 @@ mod autotest_generated {
     }
 
     /// The text carried by a text node, looking through the `<p>` block
-    /// wrapper the label convention mandates (`p > text`).
+    /// wrapper the label convention mandates (`p > text`), or the span beside a sign (`p > span > text`).
     fn text_of(node: &Dom) -> Option<&str> {
         match node.root.get_node_type() {
             NodeType::Text(s) => Some(s.as_ref().as_str()),
-            NodeType::P => match node.children.as_ref() {
-                [text] | [text, _] => match text.root.get_node_type() {
-                    NodeType::Text(s) => Some(s.as_ref().as_str()),
-                    _ => None,
-                },
+            NodeType::P | NodeType::Span => match node.children.as_ref() {
+                [text] | [text, _] => text_of(text),
                 _ => None,
             },
             _ => None,
