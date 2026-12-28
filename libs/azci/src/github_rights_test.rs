@@ -21,11 +21,11 @@ fn the_rights_of_a_job_are_its_own_or_those_of_the_file() {
 #[test]
 fn a_call_that_writes_needs_the_right_of_its_kind() {
     let rights = Rights::Writes(vec!["issues".to_string()]);
-    assert_eq!(rights.may_write(scopes(&["issues", "1", "comments"])), Some(true));
-    assert_eq!(rights.may_write(scopes(&["releases"])), Some(false));
-    assert_eq!(rights.may_write(scopes(&["actions", "workflows", "x", "dispatches"])), Some(false));
-    assert_eq!(Rights::All.may_write(scopes(&["what", "ever"])), Some(true));
-    assert_eq!(Rights::Unsaid.may_write(scopes(&["releases"])), None);
+    assert_eq!(rights.may_write(scopes(&["issues", "1", "comments"])), May::Yes);
+    assert_eq!(rights.may_write(scopes(&["releases"])), May::No);
+    assert_eq!(rights.may_write(scopes(&["actions", "workflows", "x", "dispatches"])), May::No);
+    assert_eq!(Rights::All.may_write(scopes(&["what", "ever"])), May::Yes);
+    assert_eq!(Rights::Unsaid.may_write(scopes(&["releases"])), May::Unsaid);
 }
 
 #[test]

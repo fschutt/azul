@@ -75,6 +75,8 @@ pub enum Stands {
     Pull,
     /// The files are not those of a commit.
     Files,
+    /// A job that is not on the main branch started the run and gave it its inputs.
+    StartedBelow,
     /// Nothing that was approved counts, so nobody knows which branches get secrets.
     Shut(Shut),
     NotKnown(Unseen),
@@ -85,7 +87,7 @@ impl Stands {
     pub fn gives_secrets(&self) -> bool {
         match self {
             Stands::Main | Stands::Named(_) => true,
-            Stands::Side(_) | Stands::Pull | Stands::Files | Stands::Shut(_) | Stands::NotKnown(_) => false,
+            Stands::Side(_) | Stands::Pull | Stands::Files | Stands::StartedBelow | Stands::Shut(_) | Stands::NotKnown(_) => false,
         }
     }
 }
@@ -98,6 +100,7 @@ impl fmt::Display for Stands {
             Stands::Side(names) => write!(f, "the commit is not on {}", names.join(" or ")),
             Stands::Pull => write!(f, "it is a pull request"),
             Stands::Files => write!(f, "the files are not those of a commit (--ref HEAD runs the commit itself)"),
+            Stands::StartedBelow => write!(f, "a job that is not on the main branch started it"),
             Stands::Shut(why) => write!(f, "{why}"),
             Stands::NotKnown(why) => write!(f, "{why}"),
         }
