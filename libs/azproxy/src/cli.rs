@@ -10,7 +10,6 @@ use std::{
 
 use azdrive_cli::{
     tools::exit::{self, Failure},
-    transport::UreqTransport,
 };
 
 use azlin_sdt::{
@@ -2662,7 +2661,7 @@ fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, e
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
     let published = crate::proxylist::publish_change(ssh, home, &members, caught, left, resolve, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
     let list = published.as_ref().map(|done| &done.list).filter(|list| !list.members.is_empty());
-    let transport = UreqTransport::new();
+    let transport = crate::transport::UreqTransport::new();
     let mut write = |name: &str, wanted: &[(std::net::IpAddr, String)]| -> Result<String, Failure> {
         let token = token.cloned().ok_or_else(|| Failure::usage("--token -: no token"))?;
         crate::steer::write_records(&transport, cloudflare_endpoints(env), token, name, wanted).map(|wrote| wrote.line())
