@@ -1110,6 +1110,10 @@ fn the_marker_says_it_before_the_new_server_starts_and_before_anybody_gets_in() 
     // the old server lets nobody in before its program and its data are back
     let back = Upgrade::script(ROLLBACK, &[("FROM", "'a'"), ("TO", "'b'"), ("RESTORE", "1"), ("ASKER", "app")]);
     assert!(back.find("ln -sfn \"$OLD\"").unwrap() < back.rfind("hold_off").unwrap());
+    // and the lines of the marker are on the disk before a server runs that can take mail
+    assert!(start.contains("\nsync\n") && start.rfind("\nsync\n").unwrap() < start.find("systemctl restart").unwrap());
+    assert!(open.rfind("hold_off").unwrap() < open.rfind("\nsync\n").unwrap() && open.rfind("\nsync\n").unwrap() < open.rfind("systemctl restart").unwrap());
+    assert!(back.rfind("hold_off").unwrap() < back.rfind("\nsync\n").unwrap() && back.rfind("\nsync\n").unwrap() < back.rfind("systemctl start").unwrap());
 }
 
 #[test]

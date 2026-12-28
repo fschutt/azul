@@ -826,6 +826,7 @@ const START: &str = r#"# azlin-upgrade:start
 else
   $SUDO systemctl daemon-reload
 fi
+sync
 # the new program that runs already (the computer was started again) is left alone, it may be changing its data; any other process of
 # the service is replaced
 PID=$($SUDO systemctl show -p MainPID --value stalwart.service 2>/dev/null || true)
@@ -901,8 +902,10 @@ if [ "$RESTORE" = 1 ]; then
 fi
 # the program: the old one again; the folder of the new one stays
 $SUDO ln -sfn "$OLD" /opt/stalwart/bin
-# only now, with the old program on the old data, may others come in again
+# only now, with the old program on the old data, may others come in again. The lines of the marker are on the disk before that: without
+# them a second run after a power cut would put the copy in place of the mail that came in since
 hold_off
+sync
 $SUDO systemctl start stalwart.service
 if [ "$RESTORE" = 1 ]; then
   # the data of the failed try is kept, never deleted: with the copies when that is a rename, else where it is
@@ -934,6 +937,7 @@ const OPEN: &str = r#"# azlin-upgrade:open
 @@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@if ! $SUDO grep -q '^OPENED=' "$STATE"; then printf 'OPENED=%s\n' "$(date +%s)" | $SUDO tee -a "$STATE" >/dev/null; fi
 $SUDO sed -i 's/^STAGE=.*/STAGE=opened/' "$STATE"
 hold_off
+sync
 # systemd gives a service that runs neither the rule nor its end: only a new start does (seen on systemd 257)
 $SUDO systemctl restart stalwart.service
 for _ in $(seq 1 60); do
