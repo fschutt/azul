@@ -1,7 +1,10 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
-use crate::takeaway::tests::{server, HOST};
+use crate::{
+    store::Store,
+    takeaway::tests::{server, HOST},
+};
 
 static NOW: u64 = 1_800_000_000;
 
