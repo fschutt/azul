@@ -17,3 +17,6 @@ mod unix;
 #[cfg(windows)]
 #[path = "net_windows.rs"]
 pub mod net;
+#[cfg(windows)]
+#[path = "service_windows.rs"]
+pub mod service;

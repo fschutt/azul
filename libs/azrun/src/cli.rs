@@ -360,6 +360,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     server.wait();
     // The accept loop ended: the thread that ended it stops the apps. This call waits for the same end, so the process ends after the apps do.
     runner.shutdown();
+    sys::say_ended();
     Ok(())
 }
 

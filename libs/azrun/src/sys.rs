@@ -111,11 +111,18 @@ pub fn wait_shutdown_signal() -> i32 {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows has no signals: the service manager or the console asks, and 15 stands for both.
+#[cfg(windows)]
 #[must_use]
 pub fn wait_shutdown_signal() -> i32 {
-    std::thread::park();
-    0
+    crate::os::service::wait_until_asked();
+    15
+}
+
+/// The last words of a program that was asked to end. Only the service manager of Windows wants to hear them.
+pub fn say_ended() {
+    #[cfg(windows)]
+    crate::os::service::ended();
 }
 
 /// Whether the process group that `pid` leads, or led, has a process.
