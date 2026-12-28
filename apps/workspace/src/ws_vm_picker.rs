@@ -879,7 +879,7 @@ fn done(ws: &mut Ws, out: &mut Vec<Effect>) {
         (Step::Address(_), None) if shows_windows(ws) => {
             ended(ws);
             out.push(Effect::Save);
-            ws.open_view(crate::ws_nav::View::Runners);
+            ws.open_view(crate::ws_nav::Section::Runners, crate::ws_nav::View::Runners);
             return;
         }
         // the server left the list meanwhile
