@@ -1986,6 +1986,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     // the workflow that makes the pages
     let mut uploads: Option<String> = None;
     let mut entries: Vec<Entry> = Vec::new();
+    // the members are asked once for each processor that this machine lacks
+    let mut who: BTreeMap<workflow::Arch, String> = BTreeMap::new();
     // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
     let mut step_lines: Vec<String> = Vec::new();
     let mut versions = tool_version::Told::default();
@@ -2018,6 +2020,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         if native.is_some() {
             for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs) {
                 entry.fate = own_lane::fate(&workflow, job, verdicts.jobs.iter().find(|v| v.job == job.key), &listing);
+                if let (Fate::Block(why), Some(_)) = (&mut entry.fate, own_lane::other_processor(job)) {
+                    let arch = job.platform.arch;
+                    let who = who.entry(arch).or_insert_with(|| crate::processor::who_has(store, arch));
+                    why.push_str(&format!(". {who}. Without --native its steps run in WASM, where the processor does not matter"));
+                }
                 // the programs are those of this machine
                 entry.tools.clear();
                 entry.stays = Some("a native job runs on the machine that starts the run".to_string());

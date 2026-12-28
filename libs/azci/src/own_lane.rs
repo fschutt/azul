@@ -41,7 +41,7 @@ use crate::{
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
-    own_limits, private, runner, system,
+    own_limits, private, processor, runner, system,
     tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -59,6 +59,8 @@ pub const PLACES: &str = "places";
 const FOLDER_FILE: &str = "own-folder";
 /// The file in the folder of a job that marks a workflow job of this lane.
 const PLACE_FILE: &str = "own-place";
+/// Says that a step of the job ran emulated, and by what.
+const EMULATED_FILE: &str = "emulated";
 /// The file in the folder of a job with the number of the process group that runs for it now.
 const GROUP_FILE: &str = "own-group";
 /// The mark of a folder that a build tool can make again.
@@ -1359,17 +1361,54 @@ pub struct Own {
     pub variables: Vec<(String, String)>,
     /// Folders in front of PATH: the programs that an action of the job asked for.
     pub programs: Vec<PathBuf>,
+    /// Whether the job asks for programs of other processors by an emulator.
+    pub emulation: processor::Emulation,
+}
+
+/// The emulation that a workflow job asks for: by an action of its steps, or in the azci.json of its files.
+pub fn emulation_of(plan: &job_run::Plan, files: &Path) -> Result<processor::Emulation, String> {
+    let actions = plan.steps.iter().filter_map(|step| match step.source.as_ref().map(|step| &step.what) {
+        Some(workflow::What::Uses { action, .. }) => Some(action.as_str()),
+        _ => None,
+    });
+    Ok(processor::Emulation::of(actions, &crate::azci_json::of(files)?.unwrap_or_default().emulate))
+}
+
+/// Says of a job that a step ran emulated: the list of the jobs shows it. `by`: the emulator or the processor.
+pub fn note_emulated(job: &Job, by: &str) {
+    if let Err(why) = private::write(&job.dir.join(EMULATED_FILE), by) {
+        crate::ci_log::line(job, &format!("a step ran emulated ({by}), and the list of the jobs does not say so: {why}"));
+    }
+}
+
+/// Whether a step of the job ran emulated, or its box had an emulator of the machine at hand.
+pub fn is_emulated(job: &Job) -> bool {
+    job.dir.join(EMULATED_FILE).is_file()
+}
+
+/// Notes a job whose box goes by the handlers of the machine, when it has one.
+fn note_handlers(job: &Job, emulation: &processor::Emulation) {
+    if emulation.box_is_closed() {
+        return;
+    }
+    match processor::handlers(Path::new(processor::HANDLERS)).iter().find(|handler| handler.is_for_programs()) {
+        Some(handler) => {
+            crate::ci_log::line(job, "programs of other processors run emulated in this job");
+            note_emulated(job, &handler.name);
+        }
+        None => crate::ci_log::line(job, "the job asks for emulation, and this machine has no emulator for programs of other processors"),
+    }
 }
 
 /// What the steps of a job need of their box, as far as the file says it before they run.
-fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_box::Needs, String> {
+fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan, emulation: processor::Emulation) -> Result<own_box::Needs, String> {
     let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
     // a job that is started by itself was not looked at before
     if let Some(why) = other_version(plan) {
         return Err(why);
     }
     let with_node = plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node")));
-    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()? })
+    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()?, emulation })
 }
 
 /// The size of the box, out of the rules of a run: the line `native` as far as it is approved, as the main branch still has it, and as the commit of the run
@@ -1411,11 +1450,13 @@ impl Own {
             let limits = own_limits::Limits::here(line)?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             place.note_box(&own_box::name_of(&job.dir))?;
-            let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
-            Ok((place, temporary, sealed))
+            let emulation = emulation_of(plan, &place.dir)?;
+            note_handlers(&job, &emulation);
+            let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan, emulation.clone())?, door, &mut |text| crate::ci_log::line(&job, text))?;
+            Ok((place, temporary, sealed, emulation))
         })();
         match entered {
-            Ok((place, temporary, sealed)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place }),
+            Ok((place, temporary, sealed, emulation)) => Ok(Own { emulation, variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place }),
             Err(why) => {
                 let why = why.to_string();
                 crate::ci_log::line(&job, &why);
@@ -1477,8 +1518,19 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
 
 /// Runs the command of the job in a box of its own, and says in its log what the door closed and what the compile cache did.
 pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &crate::door_guest::Keeper) -> Result<(BoxEnd, own_box::Sealed), NotStarted> {
+    let (command, machine) = (job.spec().command, processor::Machine::here());
+    let emulation = processor::Emulation::of(std::iter::empty(), &crate::azci_json::of(outside.files)?.unwrap_or_default().emulate);
+    match machine.check_script(&command, outside.files, outside.below, &emulation) {
+        Ok(processor::Runs::Itself) => {}
+        Ok(processor::Runs::Emulated(by)) => {
+            crate::ci_log::line(job, &format!("emulated: {by}"));
+            note_emulated(job, &by);
+        }
+        Err(foreign) => return Err(NotStarted::Processor { who: foreign.cpu.arch().map(|arch| processor::who_has(store, arch)).unwrap_or_default(), foreign }),
+    }
+    note_handlers(job, &emulation);
     keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
-    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
+    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(command.as_str())), node: None, emulation };
     let sealed = own_box::Sealed::start(outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
     let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
     let vars = crate::environment::variables();
@@ -1491,10 +1543,13 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     let mut more = cache_variables(&store.root, &log);
     let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
     more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
-    let mut step = sealed.step(&job.spec().command, &merged(kept, &more, &[]));
+    let mut step = sealed.step(&command, &merged(kept, &more, &[]));
     step.command.stdout(open()?).stderr(open()?);
     private::like_the_user(&mut step.command);
     let end = run_noted(job, &sealed, step, COMMAND_LIMIT);
+    if let (BoxEnd::Code(_), Some(foreign)) = (&end, machine.refused_in(&job_run::tail_of(&job.log_path()), outside.files, outside.below)) {
+        crate::ci_log::line(job, &foreign.with_member(store));
+    }
     if let Some((_, pass)) = &pass {
         keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
     }

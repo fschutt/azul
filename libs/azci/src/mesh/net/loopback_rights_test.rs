@@ -218,3 +218,60 @@ async fn settings_that_are_half_written_or_gone_stop_every_job_until_good_ones_c
     assert_eq!(net.started(), 0);
     assert!(net.send("echo x", None).await.is_ok());
 }
+
+/// The question of a native job, as a member sends it. Whatever it claims, the machine that is asked looks itself.
+fn native_question(change: impl FnOnce(&mut crate::native_sent::Ask)) -> String {
+    use crate::{azci_approve::{HasFile, Sent}, azci_json::Ask as Line, own_limits::Limits};
+    let asks = std::collections::BTreeSet::from([Line::Native(Limits::small())]);
+    let sent = Sent { repository: "github.com/acme/app".to_string(), commit: String::new(), file: None, known: HasFile::No, asks, by_person: std::collections::BTreeSet::new() };
+    let mut ask = crate::native_sent::Ask { arch: crate::plan::this_arch(), below: String::new(), command: "make".to_string(), sent };
+    change(&mut ask);
+    ask.to_command()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_job_of_another_machine_needs_the_switch_and_the_approval_and_no_secret() {
+    use crate::{azci_json::Ask as Line, own_limits::Limits, workflow::Arch};
+    let net = three("rights-native").await;
+    let id = net.box_.id.to_string();
+    let question = native_question(|_| ());
+    let switch = |on: bool| rights::commit(&net.pc.home, &net.owner, rights::Part::Machines, |record| { record.set_native(&id, on); Ok(()) }).unwrap();
+    let approve = |asks| rights::commit(&net.pc.home, &net.owner, rights::Part::Repositories, |record| {
+        record.repositories = vec![crate::approval::Approval { repository: "github.com/acme/app".to_string(), main: "main".to_string(), commit: "a".repeat(40), at: 1, file: None, asks, once: Default::default() }];
+        Ok(())
+    }).unwrap();
+    // nobody decided: off
+    assert!(net.send(&question, None).await.unwrap_err().contains("native"));
+    // approved, and still off
+    approve(std::collections::BTreeSet::from([Line::Native(Limits::small())]));
+    net.hand_over().await;
+    assert!(net.send(&question, None).await.unwrap_err().contains("native"));
+    // the switch that the sender sets on its own machine is no switch
+    // on, but the approval has no such line
+    switch(true);
+    approve(std::collections::BTreeSet::new());
+    net.hand_over().await;
+    let why = net.send(&question, None).await.unwrap_err();
+    assert!(why.contains("acme/app"), "{why}");
+    approve(std::collections::BTreeSet::from([Line::Native(Limits::small())]));
+    net.hand_over().await;
+    // all is well but for what it brings, its processor, its repository
+    let why = net.send(&question, Some(PACK)).await.unwrap_err();
+    assert!(why.contains("secret"), "{why}");
+    let other = if crate::plan::this_arch() == Arch::X64 { Arch::Arm64 } else { Arch::X64 };
+    let why = net.send(&native_question(|ask| ask.arch = other), None).await.unwrap_err();
+    assert!(why.contains(crate::plan::arch_name(other)), "{why}");
+    let why = net.send(&native_question(|ask| ask.sent.repository = "github.com/acme/else".to_string()), None).await.unwrap_err();
+    assert!(why.contains("acme/else"), "{why}");
+    assert_eq!((net.started(), net.fetched()), (0, Vec::<String>::new()), "nothing of a refused job came here");
+    // and then it is taken: the runner of this test only shows that the job reached it
+    assert!(net.send(&question, None).await.is_ok());
+    assert_eq!(net.started(), 1);
+    // saved again in the window without the switch, it stays; switched off, it is off
+    net.save(Rule { heavy: Some(true), ..Rule::default() });
+    net.hand_over().await;
+    assert!(net.send(&native_question(|ask| ask.command = "make again".to_string()), None).await.is_ok());
+    switch(false);
+    net.hand_over().await;
+    assert!(net.send(&native_question(|ask| ask.command = "make it".to_string()), None).await.unwrap_err().contains("native"));
+}

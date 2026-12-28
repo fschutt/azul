@@ -190,6 +190,7 @@ mod own_sources;
 mod pack;
 mod landlock;
 pub mod private;
+mod processor;
 mod profile;
 pub mod program_source;
 mod python_reads;
@@ -417,6 +418,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     if let Some(line) = removed_word(name, rest) {
         return Err(line);
     }
+    if matches!(name.as_str(), "run" | "job" | "mesh" | "__serve" | "__setup" | "__ci-job") {
+        processor::itself()?;
+    }
     match name.as_str() {
         "__setup" => {
             let wasmer = runner::announced(&store)?;
@@ -502,7 +506,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {folder}",
                 job.code,
                 job.state().describe(),
-                engine_label(&job),
+                if own_lane::is_emulated(&job) { "native, emulated" } else { engine_label(&job) },
                 job.spec().command
             ));
             if let Some(total) = follow::read_total(&job) {
@@ -790,7 +794,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
     }
     if node.is_none() && run.arch != plan::this_arch() {
-        return Err(format!("the command is for {}, and this machine is {} (--node any picks one of that processor)", plan::arch_name(run.arch), plan::arch_name(plan::this_arch())));
+        return Err(format!("the command is for {}, and this machine is {}. {}: --node any picks one", plan::arch_name(run.arch), plan::arch_name(plan::this_arch()), processor::who_has(store, run.arch)));
     }
     // a native step on this machine is judged before a job is made: the answer names the line to type
     if node.is_none() && native_linux::is_step(&run.spec.command) {
@@ -1162,7 +1166,8 @@ fn engine_label(job: &Job) -> &'static str {
 
 /// The column of the table that says what runs a job: the member of the mesh it runs on, or the engine.
 fn runs_with(job: &Job) -> String {
-    remote::node_of(job).map_or_else(|| engine_label(job).to_string(), |node| format!("on {node}"))
+    let emulated = if own_lane::is_emulated(job) { ", emulated" } else { "" };
+    remote::node_of(job).map_or_else(|| format!("{}{emulated}", engine_label(job)), |node| format!("on {node}{emulated}"))
 }
 
 fn exit_code(state: &State) -> u8 {
