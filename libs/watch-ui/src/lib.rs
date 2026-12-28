@@ -1,6 +1,6 @@
 //! The alerts of the watch as one list, for the windows of every program that has them: the servers with their state, then the alerts, each with
 //! "Copy prompt" and "Seen". The text of an alert may hold words of an attacker: [`azlin_watch::prompt::plain`] made it safe when the board was
-//! made, and it is drawn as text and as nothing else.
+//! made, and it is always drawn as plain text.
 
 use azlin_watch::{
     alert::Weight,
@@ -20,7 +20,7 @@ pub const SHOWN: usize = 100;
 /// What a button of the list asks for: the program does it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
-    /// The prompt of this alert on the clipboard. Nothing starts an agent.
+    /// Copies the prompt of this alert to the clipboard.
     CopyPrompt { alert: String },
     /// A person has looked at this alert.
     Seen { alert: String },

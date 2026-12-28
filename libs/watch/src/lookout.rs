@@ -121,7 +121,7 @@ pub enum Page {
     New { mark: Option<String>, text: String },
 }
 
-/// How a page is fetched: over HTTPS, with a cap, and with nothing about this server in the question.
+/// How a page is fetched: over HTTPS, with a size limit. The request contains only the address of the page and the names and versions that are asked about.
 pub trait Fetch: Send {
     /// # Errors
     ///
@@ -137,7 +137,7 @@ pub trait Fetch: Send {
     ///
     /// # Errors
     ///
-    /// Why there is none that can be trusted.
+    /// Why no trusted manifest is available, for example a bad signature.
     fn own(&self) -> Result<Vec<Own>, String>;
 }
 

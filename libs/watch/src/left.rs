@@ -1,7 +1,8 @@
-//! What an update leaves behind when it ends with a part that is closed or worse than before, and nobody is there to read its answer. The run writes one
-//! small file, and the watch of the server tells it to the others. It needs no program that runs, no key and no network, so it works right after a start.
+//! A note that an unattended update leaves when a part ends up closed or degraded, for example a mail server that starts in neither version. The update
+//! writes one small file, and the watch of the server reports it to the other servers. Writing it works right after a boot: it needs only the disk.
 //!
-//! The watch takes such a file as the word of a stranger: a plain file and no link, of the one account that may write there, small, and in the known form.
+//! The watch treats such a file as untrusted input. It accepts a regular file (symbolic and hard links are rejected) of the expected account, up to
+//! 4 KB, in exactly the format of [`Left`]. Any other file is counted and reported as unreadable.
 
 use std::{
     fs,
@@ -11,9 +12,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-/// The folder of the updates that run as root. Nobody else can write into it.
+/// The folder for updates that run as root; only root can write there.
 pub static OF_ROOT: &str = "/var/lib/azlin-left";
-/// The one of an account, below its home folder.
+/// The folder for updates of an ordinary account, below its home folder.
 pub static OF_ACCOUNT: &str = ".local/state/azlin-left";
 
 const MOST_FILES: usize = 32;
@@ -60,35 +61,35 @@ impl PartKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Condition {
-    /// It is off: neither the new version nor the old one could be opened, or going back could lose something.
+    /// It is switched off: the new and the old version both failed, or going back could lose data.
     Closed,
-    /// It is open and worse than before.
+    /// It runs, but worse than before the update, for example with a page that answers 500.
     NeedsLook,
 }
 
-/// One part that an update left.
+/// One part that an update left closed or degraded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Left {
     pub kind: PartKind,
-    /// Which one: the name of a site, of a service.
+    /// The name of the part, for example a site (`shop`) or a service (`stalwart`).
     pub part: String,
     pub condition: Condition,
-    /// The version before the update, and the one it was to bring.
+    /// The version before the update, and the version that the update should have installed.
     pub from: String,
     pub to: String,
-    /// One sentence for a person, without a secret: every server of the network gets it.
+    /// One sentence for a person. It is sent to every server of the network, so it must be free of secrets.
     pub why: String,
 }
 
 impl Left {
-    /// Whether it is about the same part.
+    /// Whether both are about the same part.
     #[must_use]
     pub fn is_part(&self, other: &Left) -> bool {
         self.kind == other.kind && self.part == other.part
     }
 
-    /// Whether whoever heard the other one knows this one. The sentence may differ: a time in it is no news.
+    /// Whether `other` already reported this. `why` is ignored, because it may contain a time of day.
     #[must_use]
     pub fn is_known_from(&self, other: &Left) -> bool {
         self.is_part(other) && self.condition == other.condition && self.from == other.from && self.to == other.to
@@ -119,8 +120,8 @@ fn file_of(folder: &Path, kind: PartKind, part: &str) -> PathBuf {
     folder.join(format!("{}-{}.json", kind.code(), &digest[..32]))
 }
 
-/// Leaves the word for the watch, in place of an older one about the same part. `folder` is [`OF_ROOT`] for a run as root, else [`OF_ACCOUNT`] below the
-/// home folder. Texts that are too long are cut. The word is on the disk when this returns; nobody is told when no watch runs here.
+/// Writes the note and replaces an earlier one about the same part. `folder` is [`OF_ROOT`] for an update that runs as root, else [`OF_ACCOUNT`] below
+/// the home folder. Long texts are shortened. The note is reported as soon as a watch runs on this server.
 ///
 /// # Errors
 ///
@@ -142,18 +143,18 @@ pub fn leave(folder: &Path, left: &Left) -> io::Result<()> {
     }
     let mut out = fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
     out.write_all(&serde_json::to_vec(&left.cut())?)?;
-    // the watch runs as another account
+    // the watch runs under another account and has to read the file
     set_mode(&new, 0o644)?;
     out.sync_all()?;
     drop(out);
     fs::rename(&new, &file)
 }
 
-/// The part is open and good again, or a person has decided: the watch tells that nothing is left.
+/// Deletes the note: the part works again, or a person has decided. The watch then reports the part as settled.
 ///
 /// # Errors
 ///
-/// Why the file could not be taken away. None when there is no such file.
+/// Why the file could not be deleted. A missing note counts as deleted.
 pub fn open_again(folder: &Path, kind: PartKind, part: &str) -> io::Result<()> {
     match fs::remove_file(file_of(folder, kind, part)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -185,15 +186,15 @@ pub fn places(home: Option<&Path>, account: u32) -> Vec<Place> {
     std::iter::once(of_root).chain(home.map(|home| Place { folder: home.join(OF_ACCOUNT), owner: account })).collect()
 }
 
-/// What a folder holds.
+/// The notes of all folders.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     pub left: Vec<Left>,
-    /// Files that are not in the known form, or more than the watch reads. Such a one may be about a part.
+    /// Files that could not be read, or that exceed the number the watch reads. Each may be a note about a part.
     pub not_read: u64,
 }
 
-/// Reads the places. A folder that is not there holds nothing.
+/// Reads all notes. A missing folder counts as empty.
 #[must_use]
 pub fn look(places: &[Place]) -> Found {
     let mut found = Found::default();
@@ -206,13 +207,13 @@ pub fn look(places: &[Place]) -> Found {
                 continue;
             }
         };
-        // a file that is just being written ends otherwise
+        // `leave` writes to a `.new` file first and renames it, so unfinished files are skipped
         let files = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|end| end == "json"));
         for (at, path) in files.take(MOST_FILES + 1).enumerate() {
             let left = if at < MOST_FILES { read(&path, place.owner) } else { None };
             match left.filter(|left| file_of(&place.folder, left.kind, &left.part) == path) {
                 Some(left) => found.left.push(left),
-                // taken away between the list and the reading: the part is open again
+                // deleted between the listing and the reading: the part is settled
                 None if fs::symlink_metadata(&path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) => {}
                 None => found.not_read += 1,
             }
@@ -221,14 +222,14 @@ pub fn look(places: &[Place]) -> Found {
     found
 }
 
-/// A word of the known form from a plain file of `owner`; anything else is `None`.
+/// Reads a note from a regular file of `owner`; `None` for any other file.
 #[cfg(target_os = "linux")]
 fn read(path: &Path, owner: u32) -> Option<Left> {
     use std::{io::Read, os::unix::fs::MetadataExt};
 
     use rustix::fs::{Mode, OFlags};
 
-    // NONBLOCK: a pipe in the place of a file would hold the watch
+    // without NONBLOCK, opening a named pipe would block the watch
     let file = fs::File::from(rustix::fs::open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?);
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1 || meta.len() > MOST_BYTES {

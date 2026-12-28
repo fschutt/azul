@@ -76,7 +76,7 @@ fn desk_of(home: &Home, own: &Id, network: Arc<Network>) -> Result<Desk, String>
     Ok(Desk::new(&home.dir.join("watch"), &view.id(), own, view.owner, Arc::new(members)))
 }
 
-/// What is known on this computer, for a window; `None` when it is in no network. It asks nobody and makes no key.
+/// What is known on this computer, for a window; `None` when it is in no network. It only reads local files.
 ///
 /// # Errors
 ///
@@ -245,7 +245,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
         key_files: Vec::new(),
         services: vec![
             Service { program: "azci", word: listener::HIDDEN_WORD, starts: &STARTS, depth: Depth::Children, connects: Connects::NotLimited },
-            // the watch itself asks the package manager, and nothing else
+            // the watch itself starts only the package manager
             Service { program: "azci", word: HIDDEN_WORD, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
         ],
         version: crate::update::build(),
@@ -260,7 +260,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
-/// The lists of advisories, over the client that every request of azci takes. A question says nothing about this machine but its address.
+/// The lists of advisories, over the client that every request of azci takes. The servers of the lists see the address of this machine and the versions it asks about.
 struct Lists {
     client: Client,
     store: PathBuf,
@@ -329,7 +329,7 @@ fn switch(store: &Store, desk: &Desk, to: Switch) -> Result<Vec<String>, String>
         let is_there = service::is_installed(manager, user_home, unit, &mut service::ask_for_real);
         match to {
             Switch::On => {
-                // drop: a word to stop that nobody took would end the new one
+                // drop: a leftover stop file would end the new watch right away
                 let _ = std::fs::remove_file(watch::stop_file(desk));
                 service::install(manager, user_home, unit, &mut service::run_for_real)?;
                 Ok(vec![format!("the watch runs ({} {})", manager.word(), unit.name)])

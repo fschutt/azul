@@ -1,5 +1,5 @@
-//! Whether the server itself is in order: the version of its kernel, updates that wait, a restart that is due, parts of the kernel that nobody needs
-//! and settings that keep an ordinary account small. It is read without root and changes nothing. What could not be read is said and is never good.
+//! Checks the server itself: its kernel version, pending updates, a due restart, unneeded kernel modules (for example `sctp`)
+//! and hardening settings. It reads as an ordinary account and changes the server in no way. A value that cannot be read is reported as unknown.
 
 use std::{fs, path::Path};
 
@@ -81,7 +81,7 @@ struct Floor {
 enum Line {
     /// This version and every later one.
     From([u64; 4]),
-    /// Nobody mends it any more.
+    /// This line of kernels gets no more fixes.
     Ended,
 }
 
@@ -108,7 +108,7 @@ pub enum Updates {
 }
 
 impl Updates {
-    /// Asks apt. It only counts: nothing is fetched and nothing changes. What it knows is as old as its last look at the lists.
+    /// Asks apt in simulation mode (`-s`) and counts the answers. The result is as old as the last `apt-get update`.
     pub fn here() -> Updates {
         let asked = std::process::Command::new("apt-get").args(["-s", "-q", "upgrade"]).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
         match asked {
@@ -229,7 +229,7 @@ fn restart(root: &Path, proc: &Path) -> Stands {
     }
 }
 
-/// The names that a file of modprobe.d turns into nothing. `blacklist` is not enough: it stops the search by device, not the load by name.
+/// The modules that modprobe.d disables with `install NAME /bin/false`. `blacklist NAME` does not count: `modprobe NAME` would still load the module.
 fn blocked(root: &Path) -> Vec<String> {
     let folders = ["etc/modprobe.d", "run/modprobe.d", "usr/lib/modprobe.d"].map(|folder| root.join(folder));
     let files = folders.iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|end| end == "conf"));

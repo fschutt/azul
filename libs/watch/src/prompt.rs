@@ -1,9 +1,9 @@
-//! An alert as a task for an agent. The person copies it, or a program of the person takes it (`--hook`); nothing here starts an agent.
+//! An alert as a task for an AI agent. A person copies it, or a program of that person receives it (`--hook`); starting the agent is up to them.
 //!
 //! **An attacker writes part of the evidence**: names of files, of processes, of accounts, the lines of a unit. All of it stands between two lines
 //! with a random number that he cannot know, every line of it begins with `| `, and every character that is not plain ASCII is written as a number.
-//! So nothing in it can end the block, look like a line of ours, or hide. What stands above the block comes from this program only.
-//! A model can be misled by text all the same: so the task lets the agent change a clean checkout and nothing else.
+//! So a line of the evidence cannot end the block or pass as a line of ours. The text above the block comes from this program only.
+//! Text can still mislead a model, so the task limits the agent to changing a clean checkout.
 
 use azul_crypto::{rng::OsRng, Rng};
 

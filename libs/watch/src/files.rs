@@ -100,7 +100,7 @@ fn about(_: &fs::Metadata) -> About {
 /// What changes with every change of a file or a folder: its number, the time of the kernel, its size.
 pub type Stamp = (u64, i64, u64);
 
-/// The stamp of what is there; `None`: nothing.
+/// The stamp of the file; `None` when it does not exist.
 #[must_use]
 pub fn stamp(path: &Path) -> Option<Stamp> {
     let meta = fs::metadata(path).ok()?;
@@ -135,7 +135,7 @@ fn digest_of(path: &Path, most: u64) -> Option<String> {
     }
 }
 
-/// How the file is now; `None` when nothing is there, or something that is no file.
+/// The current state of the file; `None` when it does not exist or is not a regular file.
 #[must_use]
 pub fn mark_of(path: &Path, kind: Kind) -> Option<Mark> {
     let meta = fs::symlink_metadata(path).ok()?;
@@ -241,7 +241,7 @@ fn groups(text: &str, out: &mut Items) {
     }
 }
 
-/// The items of one place as they are now. A place that is not there has none.
+/// The current items of one place; an empty list when the place does not exist.
 #[must_use]
 pub fn look(place: &Place) -> Items {
     let mut out = Items::default();

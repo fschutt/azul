@@ -151,7 +151,7 @@ impl Board {
     ///
     /// # Errors
     ///
-    /// That it is none, or one of another form.
+    /// The text is not a board, or has another version.
     pub fn parse(text: &str) -> Result<Board, String> {
         let board: Board = serde_json::from_str(text).map_err(|error| format!("the alerts cannot be read: {error}"))?;
         if board.v != FORM {

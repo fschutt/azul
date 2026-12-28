@@ -226,7 +226,7 @@ mod here {
         }
     }
 
-    /// Nobody else is there.
+    /// For a proxy without a network: there are no other servers to tell.
     struct Alone;
 
     impl Line for Alone {
@@ -292,7 +292,7 @@ mod here {
             services: vec![
                 Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
                 Service { program: "azproxy", word: super::SERVE, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
-                // an app of a site is an engine, and an engine starts nothing but itself; the runner asks its apps and the door of the database, here
+                // azrun starts one `wasmer` process for each app, and talks to its apps and to the database only on this server
                 Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::Here },
             ],
             version: concat!(env!("CARGO_PKG_VERSION")).to_string(),
@@ -447,7 +447,7 @@ mod from_afar {
         NoWatch,
         /// It knows so many programs.
         Told(usize),
-        /// It did not take the word, or the key of the owner is not here: its alert will say that nobody announced the change.
+        /// It did not take the word, or the key of the owner is not here: the watch will report the update as an unexplained change.
         NotTold,
     }
 
@@ -473,7 +473,7 @@ mod from_afar {
         format!("{}{} try-restart {service}\n", instance.privilege(), instance.systemctl())
     }
 
-    /// The network of the servers that are named; `None` for a server in none.
+    /// The network of the servers that are named; `None` for a server without a network.
     fn network_of(home: &Home, servers: &Servers) -> Option<String> {
         match servers {
             Servers::Network(name) => Some(name.clone()),

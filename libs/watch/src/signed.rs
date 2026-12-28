@@ -23,7 +23,7 @@ pub const MOST_BODY: usize = 900 << 10;
 /// How long the owner may announce a change ahead.
 pub const MOST_AHEAD_MS: u64 = 3_600_000;
 
-/// What a text is. The domain of its signature differs for each, so none passes as another.
+/// The kind of a text. Each kind has its own signature domain, so a signed heartbeat cannot be passed off as an alert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Text {
     Baseline,
@@ -61,7 +61,7 @@ pub struct Baseline {
     pub items: Items,
 }
 
-/// A change that the owner announces: these items get these digests, until then. It holds for one server and for nothing else.
+/// A change that the owner announces: these items get these digests until that time. It is valid for one server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expected {
     pub server: String,
@@ -80,14 +80,14 @@ pub struct Beat {
     pub boot: u64,
     pub number: u64,
     pub at_ms: u64,
-    /// The serial and the digest of the baseline it goes by; `None`: the owner signed none yet.
+    /// The serial and the digest of the approved state it uses; `None` before the first approval.
     pub baseline: Option<(u64, String)>,
     /// The number of its last alert since `boot`.
     pub alerts: u64,
     pub version: String,
 }
 
-/// The owner asks how a server is. The answer names every account and port of it, so nobody else gets it.
+/// The owner asks for the current state of a server. The answer lists all accounts and ports, so only the owner receives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub server: String,

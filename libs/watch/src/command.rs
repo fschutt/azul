@@ -53,7 +53,7 @@ pub trait Program {
     ///
     /// # Errors
     ///
-    /// That this computer has none, or that it cannot be opened.
+    /// This computer has no owner key, or the key cannot be opened.
     fn owner(&self) -> Result<Arc<SigningKeys>, String>;
 
     /// Asks another server of the network.
@@ -226,7 +226,7 @@ fn state_of(program: &dyn Program, server: &str, keys: &SigningKeys) -> Result<S
 ///
 /// # Errors
 ///
-/// Why the server does not take it: the update can go on, and the watch then tells it as a change that nobody announced.
+/// Why the server refused the announcement. The update can still go on; the watch then reports it as an unexplained change.
 pub fn expect_programs(program: &dyn Program, name: &str, files: &[(&str, &Path)]) -> Result<usize, String> {
     let server = server_of(program.desk(), name)?;
     let keys = program.owner()?;

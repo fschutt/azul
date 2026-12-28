@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 /// What came of a wait.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
-    /// Nothing changed.
+    /// The wait ended without an event.
     Nothing,
     /// The places with these numbers changed.
     Changed(Vec<usize>),

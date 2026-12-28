@@ -37,7 +37,7 @@ impl Packages for Dpkg {
     }
 }
 
-/// `NAME[:ARCH]: PATH`. A file of two packages, and one that was moved aside, belongs to none of them here.
+/// Parses `NAME[:ARCH]: PATH`. A file that several packages share, or that was diverted, counts as unowned.
 fn owner_in(text: &str, path: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let (package, named) = line.split_once(": ")?;

@@ -1,4 +1,4 @@
-//! Which server has said nothing for too long. A fault of the line of this server is told as one, and not as many servers that were broken into.
+//! Which server has stopped sending heartbeats. When all others are silent at once, this server reports one fault of its own connection instead of many silent servers.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ const STOOD_STILL_MS: u64 = 10_000;
 /// Whether a server is heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hearing {
-    /// It never gave a sign of life here: no watch runs there, or none that reaches this server.
+    /// It has never sent a heartbeat here: its watch is off, or it cannot reach this server.
     Never,
     Heard { ms_ago: u64 },
     Silent { since_ms: u64 },
@@ -55,7 +55,7 @@ impl Silence {
         }
         self.looked_ms = now_ms;
         let mut out = Vec::new();
-        // one that was taken out of the network is missed by nobody
+        // a server that was removed from the network is no longer expected
         self.told.retain(|server, _| servers.contains_key(server));
         let states: Vec<(&String, Hearing)> = servers.iter().map(|(server, last)| (server, self.hearing(*last, now_ms))).filter(|(_, hearing)| *hearing != Hearing::Never).collect();
         for (server, hearing) in &states {

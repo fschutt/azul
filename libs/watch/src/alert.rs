@@ -37,13 +37,13 @@ impl Weight {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case")]
 pub enum Cause {
-    /// Nobody said that it would come.
+    /// The change has no known origin: no signed release, no announcement, no package.
     NotSaid,
     /// A release that the owner signed.
     Release { version: String },
-    /// The owner signed that it would come: the number of that text.
+    /// The owner announced this change (`azci alert expect`); the number names the announcement.
     Expected { number: u64 },
-    /// An update that the owner signed went back to the program that was there before it.
+    /// A signed update was undone: the program from before the update is back.
     WentBack,
     /// The package manager says that the file is its own and unchanged. Root can forge that.
     Package { name: String },
@@ -59,13 +59,13 @@ pub enum Cause {
 pub enum Ending {
     /// It said that it was asked to end.
     Asked,
-    /// It said nothing: it was killed, or it crashed.
+    /// It ended without a word, for example by `kill -9` or a crash.
     Killed,
     #[serde(other)]
     NotKnown,
 }
 
-/// A wall around a program that is not trusted. It counts the calls to the kernel that it refused.
+/// A sandbox around a program that is not trusted. It counts the system calls that it refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Wall {
@@ -92,48 +92,48 @@ impl Wall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case")]
 pub enum What {
-    /// An item is there that was not meant to be.
+    /// The server has an item that is missing in its approved state, for example a new open port.
     Added { item: Item, is: Mark, cause: Cause },
     Changed { item: Item, was: Mark, is: Mark, cause: Cause },
     Removed { item: Item, was: Mark, cause: Cause },
-    /// An item that was told is as it is meant to be again.
+    /// An item that was reported is back in its approved state.
     Back { item: Item },
-    /// A service of ours started a program that it never starts.
+    /// A service of ours started an unexpected program, for example `azrun` a shell.
     Child { service: String, program: String, process: u32 },
-    /// A wall refused so many calls since the last look.
+    /// A sandbox refused this many system calls since the last look.
     Refused { wall: Wall, count: u64 },
-    /// Somebody opened a file that looks like a key and that nothing of ours opens ([`crate::canary`]).
+    /// Somebody opened a decoy key file ([`crate::canary`]).
     Touched { canary: String },
-    /// A service of ours that talks to nobody outside of the server has a connection to there.
+    /// A service that should only talk to this server is connected to another one, for example `azrun` to 203.0.113.5:443.
     Connected { service: String, address: String, port: u16 },
-    /// An advisory touches a program of others that is used here. Not `is_sure`: which versions it means cannot be read.
+    /// An advisory affects a third-party program that is used here. `is_sure` is false when its version range could not be read.
     Hole { program: String, version: String, id: String, is_sure: bool, mended: Option<String> },
-    /// A list of advisories has not answered since then: a new hole would not be known here.
+    /// A list of advisories has been unreachable since then, so new advisories would be missed.
     NotLooked { source: String, since_ms: u64 },
-    /// The server itself is not in order.
+    /// The server itself needs care, for example a kernel with known holes.
     Weak { finding: Finding },
-    /// An update left a part closed, or worse than before ([`crate::left`]).
+    /// An update left a part closed or degraded ([`crate::left`]).
     Left { left: Left },
-    /// What was left of a part is gone: it is open again, or a person decided.
+    /// A part that an update had left closed or degraded is fine again, or a person has decided about it.
     LeftNoMore { left: Left },
-    /// So many files in the folder of the updates are not in the known form.
+    /// The folder of the updates holds this many files that could not be read.
     LeftNotRead { files: u64 },
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
     SignIn { user: String, has_shell: bool },
-    /// The watch was started again although the server was not.
+    /// The watch was restarted while the server kept running.
     BeganAgain { ended: Ending, cause: Cause },
     /// The watch was asked to end.
     Ends,
-    /// So many alerts were left out, because nobody took them.
+    /// This many alerts were dropped because their receiver was unreachable for too long.
     LeftOut { count: u64 },
     /// Another server has given no sign of life since then.
     Silent { server: String, since_ms: u64 },
     HeardAgain { server: String },
-    /// This server hears none of the others: the fault may be its own line.
+    /// All other servers are silent at once: the connection of this server is the likely cause.
     HearsNobody { since_ms: u64 },
-    /// Another server goes by a list that the owner did not sign for it.
+    /// Another server uses an approved state that differs from the one the owner signed.
     OtherBaseline { server: String },
-    /// Alerts of another server never came: it says that it made more than are here.
+    /// Another server reports more alerts than have arrived here.
     AlertsMissing { server: String, count: u64 },
     #[serde(other)]
     NotKnown,

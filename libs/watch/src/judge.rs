@@ -91,7 +91,7 @@ impl Told {
         out
     }
 
-    /// The item is meant to be as it is now: nothing is left to tell about it.
+    /// The current state of the item is accepted, so pending reports about it are dropped.
     pub fn settle(&mut self, item: &Item) {
         self.0.remove(item);
     }

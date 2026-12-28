@@ -235,7 +235,7 @@ impl Desk {
     // ---------------------------------------------------------------------------------------------------------------
     // signs of life
 
-    /// A sign of life is taken from the server itself only: one that is handed on says nothing about now.
+    /// A heartbeat is accepted only from the server itself, over its own connection: a forwarded one could be old.
     fn take_beat(&self, from: &str, signed: &Signed, now_ms: u64) -> Result<(), NotTaken> {
         let (id, beat) = signed.by_server::<Beat>()?;
         let id = id.to_string();
@@ -425,7 +425,7 @@ impl Desk {
     pub fn missing(&self, server: &str, boot: u64, count: u64) -> u64 {
         let begin = format!("{}-{boot:x}-", crate::cut(server, 12));
         let here = names(&self.folder.join("alerts")).iter().filter(|name| name.starts_with(&begin)).count() as u64;
-        // more than are kept say nothing
+        // with more alerts than are kept, the count would always be too low
         if count > MOST_ALERTS as u64 / 2 { 0 } else { count.saturating_sub(here) }
     }
 }

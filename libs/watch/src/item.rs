@@ -1,4 +1,4 @@
-//! What a server consists of, as a list of names with marks. Two lists that are the same mean that nothing changed.
+//! What a server consists of, as a list of names with digests. Two equal lists mean that the server is unchanged.
 
 use std::collections::BTreeMap;
 

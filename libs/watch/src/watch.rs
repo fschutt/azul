@@ -60,13 +60,13 @@ const OTHER_STATE_MS: u64 = 60_000;
 const STATE_MS: u64 = 30_000;
 /// An update that does not work goes back in this time.
 const WAY_BACK_MS: u64 = 60 * 60_000;
-/// To read the tables of connections the kernel walks all its places for them, and a server with much memory has many. The tables are read so rarely
-/// that they cost no more than one part of so many, but at the latest after `TABLES_MS`.
+/// Reading /proc/net/tcp makes the kernel walk its whole connection table, which grows with the memory: 4 ms on a server with 16 GB. The tables are
+/// therefore read so rarely that they take at most 1/200 of the time, but at least every `TABLES_MS`.
 const TABLES_PART: u32 = 200;
 const TABLES_MS: u64 = 2_000;
-/// One opening of a marker file is told by the kernel more than once: opened, read. What comes in this time belongs to it.
+/// One open of a decoy file causes several kernel events (opened, read). Events within this time count as one open.
 const ONE_OPENING_MS: u64 = 2_000;
-/// The time between two looks at what updates left.
+/// How often the notes of the updates are read ([`crate::left`]).
 const LEFT_MS: u64 = 2_000;
 /// The time between two looks at the kernel and the restart.
 const MACHINE_MS: u64 = 3_600_000;
@@ -131,7 +131,7 @@ pub struct Setup {
     pub key_files: Vec<PathBuf>,
     /// The folders that have keys of ours: each gets a file that looks like one more ([`crate::canary`]).
     pub key_folders: Vec<PathBuf>,
-    /// Where updates leave a word about a part that is closed.
+    /// The folders where updates leave notes about closed parts.
     pub left: Vec<left::Place>,
     pub services: Vec<Service>,
     pub version: String,
@@ -163,14 +163,14 @@ struct Began {
     ended: Ending,
 }
 
-/// What updates left, as it was told.
+/// The notes of the updates that were already reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct LeftTold {
     left: Vec<Left>,
     not_read: u64,
 }
 
-/// What was there before a change that the owner signed: an update that does not work puts it back.
+/// The program before a signed update: a failed update puts it back.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Before {
     item: Item,
@@ -223,7 +223,7 @@ pub struct Watch {
     connections: BTreeSet<u64>,
     /// When the last opening of a marker file began.
     opened: BTreeMap<String, u64>,
-    /// What updates left, as it was told.
+    /// The notes of the updates that were already reported.
     left: LeftTold,
     slow: Slow,
     again_at: usize,
@@ -232,7 +232,7 @@ pub struct Watch {
     beats: u64,
     has_changed: bool,
     last: Last,
-    /// The shortest time that the tables of connections took: a longer one was a wait for the processor.
+    /// The shortest time that reading the connection tables took. Longer readings include waiting for the processor.
     tables_cost: Duration,
 }
 
@@ -534,7 +534,7 @@ impl Watch {
         }
         match step {
             Step::Going => {
-                // before the first round nobody knows which ones were there
+                // in the very first round, all files that are found are the starting point and no change
                 if self.first.is_whole || self.baseline.is_some() {
                     for (item, mark) in &self.walk.found().0 {
                         if self.setuid.0.get(item) != Some(mark) {
@@ -557,7 +557,7 @@ impl Watch {
                 self.last.state = 0;
             }
         }
-        // our programs: a change through a mapped file is told by nobody
+        // our programs: the kernel sends no event for a change through a memory-mapped file, so they are read again and again
         self.hash_a_piece();
         if now.saturating_sub(self.last.place) >= ONE_PLACE_MS {
             self.last.place = now;
@@ -689,13 +689,13 @@ impl Watch {
         now.iter().map(|(wall, count)| (*wall, more(wall, *count))).filter(|(_, more)| *more > 0).map(|(wall, count)| News { what: What::Refused { wall, count }, times: 1 }).collect()
     }
 
-    /// What updates left. A part is told again when its condition or its versions are others.
+    /// Compares the notes of the updates with the reported ones. A new condition or version of a part is reported again.
     fn look_at_left(&mut self) -> Vec<News> {
         let found = left::look(&self.setup.left);
         let mut told = LeftTold { left: found.left, not_read: found.not_read };
         let mut out: Vec<What> = told.left.iter().filter(|left| !self.left.left.iter().any(|known| left.is_known_from(known))).map(|left| What::Left { left: left.clone() }).collect();
         for known in self.left.left.iter().filter(|known| !told.left.iter().any(|left| left.is_part(known))).cloned().collect::<Vec<_>>() {
-            // a file that cannot be read may be the one about this part
+            // an unreadable file may be the note about this part, so the part still counts as closed
             if told.not_read == 0 {
                 out.push(What::LeftNoMore { left: known });
             } else {
@@ -712,7 +712,7 @@ impl Watch {
         out.into_iter().map(|what| News { what, times: 1 }).collect()
     }
 
-    /// Whether the alert is about something that updates left and that is still so: it is told again after a new start, however old it is.
+    /// Whether the alert is about a note that is still there. Such an alert is sent again after a restart, whatever its age.
     fn is_still_left(&self, what: &What) -> bool {
         matches!(what, What::Left { left } if self.left.left.iter().any(|known| left.is_known_from(known)))
     }
@@ -728,7 +728,7 @@ impl Watch {
         found.into_iter().filter(|finding| !told.contains(finding)).map(|finding| News { what: What::Weak { finding }, times: 1 }).collect()
     }
 
-    /// The connections of the services that have none. A connection that is gone before the next look is not seen.
+    /// Checks the services that should only talk to this server. A connection that closes between two looks is missed.
     fn look_at_connections(&mut self, now: u64) -> Vec<News> {
         let limited: Vec<(u32, &'static str)> = self.services.iter().filter_map(|(id, at)| self.setup.services.get(*at).filter(|service| service.connects == Connects::Here).map(|service| (*id, service.program))).collect();
         if limited.is_empty() {

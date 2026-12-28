@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-/// The most advisories that are taken from one answer, and the most lines of the words of one.
+/// The most advisories taken from one answer, and the most text lines of one advisory.
 const MOST: usize = 200;
 const MOST_LINES: usize = 60;
 
@@ -28,9 +28,9 @@ pub struct Hole {
     /// `GHSA-...`, `RUSTSEC-...`, `CVE-...`.
     pub id: String,
     pub touches: Touches,
-    /// The first version without it, as the advisory says it.
+    /// The first fixed version, as the advisory names it.
     pub mended: Option<String>,
-    /// Words of others.
+    /// Text of the advisory, written by others.
     pub words: Vec<String>,
 }
 
@@ -96,7 +96,7 @@ pub fn touches(range: &str, version: &str) -> Touches {
     match (limits.is_empty(), single.is_empty()) {
         (false, true) => all(limits.into_iter()),
         (true, false) => any(single.into_iter()),
-        // both at once, or nothing: it does not say how they belong together
+        // a list and limits in one range, such as `1.2.0, < 1.5`: how they combine is undefined, so the range counts as unreadable
         (false, false) | (true, true) => Touches::NotKnown,
     }
 }
@@ -307,7 +307,7 @@ struct Event {
 ///
 /// # Errors
 ///
-/// That the answer is none.
+/// The answer is not an advisory.
 pub fn of_entry(answer: &str) -> Result<Option<(Hole, Vec<String>)>, String> {
     let entry: Entry = serde_json::from_str(answer).map_err(|error| format!("the entry of the database cannot be read: {error}"))?;
     if entry.withdrawn.is_some() {

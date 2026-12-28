@@ -1,5 +1,5 @@
-//! Files that look like keys and are none. No program of ours opens them, so whoever does is searching for keys; the kernel tells it at the moment of
-//! the opening ([`crate::notice::Notice::listen_to_opening`]), but not who it was. A backup and a search through all files open them too.
+//! Decoy key files, for example `~/.ssh/id_ed25519_old`. Our programs never open them, so an open means that somebody searches for keys. The kernel reports the
+//! open at once ([`crate::notice::Notice::listen_to_opening`]), without saying which process it was. Backups and full-text searches trigger it too.
 
 use std::{
     fs,
@@ -20,7 +20,7 @@ static LIST: &str = "canaries.json";
 /// The most folders that get one.
 const MOST: usize = 32;
 
-/// A file that was made here, as it was then: only that one is taken away again.
+/// A decoy file as it was created. It is deleted again only while it is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Made {
     path: PathBuf,
@@ -45,7 +45,7 @@ fn name_in(folder: &Path) -> &'static str {
     }
 }
 
-/// Random bytes in the clothes of a key.
+/// Random bytes in the format of a private key.
 fn text() -> Option<String> {
     let mut bytes = [0u8; 192];
     OsRng.fill(&mut bytes).ok()?;
@@ -54,7 +54,7 @@ fn text() -> Option<String> {
     Some(format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", lines.join("\n")))
 }
 
-/// Makes the file; an error when there is one already: it is somebody's.
+/// Creates the file. An existing file is kept, and the call fails.
 fn make(path: &Path) -> std::io::Result<Made> {
     let text = text().ok_or(std::io::ErrorKind::Other)?;
     let mut options = fs::OpenOptions::new();
@@ -112,12 +112,12 @@ impl Canaries {
     pub fn take_away(&mut self) {
         for made in self.made.drain(..) {
             if stamp(&made.path) == Some(made.stamp) {
-                // drop: a file that stays harms nobody, and the next watch says that it is there
+                // drop: a decoy that could not be deleted is harmless, and the next watch reports it
                 let _ = fs::remove_file(&made.path);
             }
         }
         self.files.clear();
-        // drop: the list names no file that is not there
+        // drop: every file on the list was created here, so a stale list is harmless
         let _ = fs::remove_file(self.own.join(LIST));
     }
 }

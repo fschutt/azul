@@ -5,7 +5,7 @@
 //! - [`judge`]: what the difference between two such lists means, and how much it weighs.
 //! - [`alert`]: what is told.
 //! - [`signed`]: the texts that are signed: by the owner how a server is meant to be, by a server what it saw and that it is alive.
-//! - [`silence`]: which server has said nothing for too long.
+//! - [`silence`]: which server has stopped sending heartbeats.
 //! - [`holes`]: whether an advisory about a program of others touches the version that is used here.
 //! - [`board`]: all of it for a person: the one model behind the command line and the windows.
 //! - [`prompt`]: an alert as a task for an agent. What an attacker may have written stands in it as data.

@@ -1,9 +1,9 @@
-//! Whether a server still gets jobs and secrets after an alert. Nobody asks this yet: the watch tells, and a person decides.
+//! Whether a server still gets jobs and secrets after an alert. This is prepared and not connected yet: for now the watch reports, and a person decides.
 
 /// What follows from an alert by itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Follows {
-    /// Nothing but the alert.
+    /// Only the alert itself.
     #[default]
     Tell,
     /// The server gets no new jobs and no secrets until a person has looked.
@@ -19,7 +19,7 @@ pub enum Stand {
     HeldBack { alert: String },
 }
 
-/// How a server stands with these alerts, which nobody has looked at yet: the id, the server that it is about, and whether it is critical.
+/// The standing of a server, given its unseen alerts: the id, the server that it is about, and whether it is critical.
 pub fn stand<'a>(follows: Follows, server: &str, open: impl IntoIterator<Item = (&'a str, &'a str, bool)>) -> Stand {
     match follows {
         Follows::Tell => Stand::Trusted,
