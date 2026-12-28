@@ -119,6 +119,8 @@ pub struct Runner {
     /// The id of the member: the one of its [`crate::mesh::Machine`].
     pub id: String,
     pub name: String,
+    /// What another machine reaches it by, when the list of the network says it.
+    pub dial: Option<String>,
     /// It is this computer.
     pub this: bool,
     /// It holds the key of the owner, so its own runs are always taken.
@@ -134,6 +136,8 @@ pub struct Runner {
 /// The network with the settings of its machines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunnerList {
+    /// The name of the network.
+    pub network: String,
     /// The number of the newest settings.
     pub version: u64,
     /// This computer holds the key of the owner: it can change them.

@@ -24,7 +24,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 
 /// The pages that show what each machine of the network follows.
 fn on_show(ws: &Ws) -> bool {
-    matches!(ws.view(), View::Runners | View::Agents)
+    matches!(ws.view(), View::Runners | View::Agents) || crate::ws_vm_picker::shows_windows(ws)
 }
 
 /// The look that runs by itself, every quarter of a minute while the window runs. A sample run never looks by itself, nor
