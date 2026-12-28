@@ -27,6 +27,7 @@ use std::{
 
 use crate::{
     http::{self, Framing, ReadError, Request},
+    inside::{self, Held},
     mounts, quota,
     runner::{ApiError, Runner},
 };
@@ -149,19 +150,11 @@ pub fn list(folder: &Path) -> Result<String, String> {
 /// The file `path` of the folder, opened; `None` when there is no plain file of that name inside it.
 fn open(folder: &Path, path: &str) -> Option<File> {
     parts_of(path)?;
-    let real = fs::canonicalize(folder.join(path)).ok()?;
-    if !real.starts_with(fs::canonicalize(folder).ok()?) {
-        return None;
-    }
-    let looked_at = fs::symlink_metadata(&real).ok().filter(fs::Metadata::is_file)?;
-    let file = File::open(&real).ok()?;
-    let opened = file.metadata().ok()?;
-    // The file that was looked at is the one that is open: a link that is put in place between the two steps changes nothing.
-    (opened.is_file() && (opened.dev(), opened.ino()) == (looked_at.dev(), looked_at.ino())).then_some(file)
+    inside::open(folder, path).map(|(file, _)| file)
 }
 
-/// The place of a file that is written or taken away: its folders are made for the first, and none of them is a link.
-fn place(folder: &Path, path: &str, make: bool) -> Result<PathBuf, ApiError> {
+/// The place of a file that is written or taken away: its folders are made for the first, and none of them is a link, now or later.
+fn place(folder: &Path, path: &str, make: bool) -> Result<Held, ApiError> {
     let parts = parts_of(path).ok_or_else(|| ApiError::new(400, "the path is no plain path inside the folder"))?;
     let mut at = folder.to_path_buf();
     for part in &parts[..parts.len() - 1] {
@@ -173,8 +166,7 @@ fn place(folder: &Path, path: &str, make: bool) -> Result<PathBuf, ApiError> {
             Err(_) => return Err(ApiError::new(404, "there is no such file")),
         }
     }
-    at.push(parts[parts.len() - 1]);
-    Ok(at)
+    Held::new(folder, &parts[..parts.len() - 1].iter().collect::<PathBuf>(), parts[parts.len() - 1]).map_err(|error| ApiError::new(409, format!("the folder of the file cannot be opened: {error}")))
 }
 
 /// What the caller believes to be there.
@@ -354,8 +346,9 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
         return Err(ApiError::new(413, "the file is over the quota of the folder"));
     }
     mounts::make_private_dir(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
-    let target = place(&folder.path, path, true)?;
-    if !was.holds(&target)? {
+    let held = place(&folder.path, path, true)?;
+    let target = held.path();
+    if !was.holds(target)? {
         return Err(ApiError::new(409, CHANGED));
     }
     let before = if let Was::File(bytes, _) = was { bytes } else { 0 };
@@ -365,7 +358,6 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
     if !has_room(folder, length).map_err(|error| ApiError::new(500, error.to_string()))? {
         return Err(ApiError::new(507, format!("the disk of this server is nearly full: {} MiB have to stay free", folder.keep_free >> 20)));
     }
-    let inside = |path: &Path| fs::canonicalize(path).ok().zip(fs::canonicalize(&folder.path).ok()).is_some_and(|(real, root)| real.starts_with(root));
     let part = folder.path.join(format!("{PART}{}-{number}", std::process::id()));
     let failed = |error: io::Error| ApiError::new(500, format!("the file cannot be written: {error}"));
     let written = (|| {
@@ -377,17 +369,14 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
         file.set_modified(UNIX_EPOCH + Duration::from_nanos(date)).map_err(failed)?;
         file.sync_data().map_err(failed)?;
         drop(file);
-        if !target.parent().is_some_and(inside) {
-            return Err(ApiError::new(409, "the folder of the file leads out of the folder of the app"));
-        }
         // The app may have written it while the bytes came.
-        if !was.holds(&target)? {
+        if !was.holds(target)? {
             return Err(ApiError::new(409, CHANGED));
         }
         if was != Was::None {
-            put_away(folder, &target, path, quota_mb.saturating_mul(1024 * 1024)).map_err(failed)?;
+            put_away(folder, target, path, quota_mb.saturating_mul(1024 * 1024)).map_err(failed)?;
         }
-        fs::rename(&part, &target).map_err(failed)
+        fs::rename(&part, target).map_err(failed)
     })();
     // The name holds the number of the process, so a part that is here already is of this call or of nobody.
     if written.is_err() {
@@ -402,24 +391,25 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
 ///
 /// 400 for a path that is none, 409 for a folder or a link, or a file that is not the one the caller believes, 500 for a file that stays.
 pub fn remove(folder: &Folder, path: &str, was: Was, quota_mb: u64) -> Result<(), ApiError> {
-    let target = match place(&folder.path, path, false) {
-        Ok(target) => target,
+    let held = match place(&folder.path, path, false) {
+        Ok(held) => held,
         Err(error) if error.status == 404 => return Ok(()),
         Err(error) => return Err(error),
     };
-    if Was::None.holds(&target)? {
+    let target = held.path();
+    if Was::None.holds(target)? {
         return Ok(());
     }
-    if !was.holds(&target)? {
+    if !was.holds(target)? {
         return Err(ApiError::new(409, CHANGED));
     }
-    put_away(folder, &target, path, quota_mb.saturating_mul(1024 * 1024)).map_err(|error| ApiError::new(500, format!("the file stays: {error}")))?;
-    let mut at = target.parent();
-    while let Some(parent) = at.filter(|parent| *parent != folder.path && parent.starts_with(&folder.path)) {
-        if fs::remove_dir(parent).is_err() {
+    put_away(folder, target, path, quota_mb.saturating_mul(1024 * 1024)).map_err(|error| ApiError::new(500, format!("the file stays: {error}")))?;
+    let mut at = Path::new(path).parent();
+    while let Some((parent, name)) = at.and_then(|at| Some((at.parent()?, at.file_name()?.to_str()?))) {
+        if !Held::new(&folder.path, parent, name).is_ok_and(|empty| fs::remove_dir(empty.path()).is_ok()) {
             break;
         }
-        at = parent.parent();
+        at = Some(parent);
     }
     Ok(())
 }

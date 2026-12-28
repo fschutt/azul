@@ -1,8 +1,8 @@
 <?php
 // The router of php -S for this site. A file that is not PHP is served as it is, a PHP file runs at its own path, and every other
 // path runs index.php with the address of the request unchanged, as WordPress needs it for its permalinks.
-$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-$path = is_string($path) ? rawurldecode($path) : '/';
+// Not parse_url(): it reads `//config.inc` as the name of a host, and the server would send the file.
+$path = rawurldecode(substr($_SERVER['REQUEST_URI'], 0, strcspn($_SERVER['REQUEST_URI'], '?#')));
 $file = realpath('/app' . $path);
 if ($file !== false && strncmp($file, '/app', 4) === 0) {
     if (is_dir($file) && (is_file($file . '/index.php') || is_file($file . '/index.html'))) {
