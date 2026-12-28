@@ -132,8 +132,9 @@ impl Member {
     }
 }
 
-/// What azci calls the machine it runs on: a member with such a name would be taken for it (its jobs, its secrets).
-pub static OWN_WORDS: [&str; 2] = ["here", "local"];
+/// What azci calls the machine it runs on, and the word for the machine that the scheduler picks: a member with such a name would be taken for it (its
+/// jobs, its secrets).
+pub static OWN_WORDS: [&str; 3] = ["here", "local", crate::nodes::ANY];
 
 /// A name that is safe to print and to use in a file name: letters, digits, `-`, `_` and `.`, at most [`MACHINE_NAME_MAX`].
 pub fn clean_name(name: &str) -> String {

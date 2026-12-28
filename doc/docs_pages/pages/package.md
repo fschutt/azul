@@ -146,11 +146,13 @@ How `pages` is read. `match` is a page (`/imprint`), a path with names (`/shop/:
 With `"php": { "runs": "browser" }` the first page comes from the server. The browser then loads PHP and the code of the pages, and makes the next pages itself.
 
 - Every visitor can read the code that his browser runs. `azproxy package` and `azproxy deploy` stop with the names of all these files, and with the columns that the approved statements give. Read them, then repeat the command with `--public-code CODE`. The code is new when the list changes.
-- These stay on the server: data files, a script in which a password or a key is found, one with `config` or `settings` in its name, one that opens a database. A page that needs one is made there. `--secret-ok PATH` lets a script go out.
+- These stay on the server: data files, a script that may hold a password or a key, one with `config` or `settings` in its name, one that opens a database. A page that needs one is made there. `--secret-ok PATH` lets a script go out.
+- When a script of a page holds a password that the scan knows for sure, `azproxy package` stops and names the file and the line. Take the password out of the script, or put the code that needs it into a server function.
 - WordPress, Drupal, Joomla and phpBB run on the server, and so does a site with server functions.
 - No approved statement reads a table of settings or sessions, or names a column with a password. What everybody may see of such a table is read through a view with another name.
 - `env` in `php` names the variables of `run.env` that every visitor can read.
-- PHP in the browser needs its runtime: the folder `php-browser` in the folder of azproxy, or `--php-runtime DIR`. Without it the site runs on the server.
+- `azproxy package` and `azproxy deploy` fetch the PHP for browsers from the signed release and keep it. `--php-runtime DIR` takes it from a folder.
+- A deploy with a deploy key puts nothing into the browser: nobody is there to agree to the list of public files. The PHP then runs on the server, and the job says so.
 - `azproxy site client HOST off` ends it for every browser.
 - `azproxy site client HOST clean` has every browser delete what it kept and load the site again. Use it when somebody could run a script on a page of the site, after the hole is closed.
 

@@ -342,7 +342,7 @@ pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
 }
 
 /// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
-fn home_in_network() -> Result<Option<Home>, Refusal> {
+pub(super) fn home_in_network() -> Result<Option<Home>, Refusal> {
     let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(Fault::System)?;
     let home = Home::without_keyring(dir);
     if !there(&home.network_file())? && !has_rest(&home)? {

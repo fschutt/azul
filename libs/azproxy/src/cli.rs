@@ -628,7 +628,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
             if let Some(words) = parsed.value("optimize") {
                 packager::optimize(folder, words, &limits.sdt, err)?;
             }
-            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days, php: packager::PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } };
+            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days, php: packager::PhpRequest { runtime: packager::Runtime::of(parsed.value("php-runtime"), &home, env), public: &secret_ok, agreed: parsed.value("public-code") } };
             let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
             for note in &built.notes {
                 let _ = writeln!(err, "azproxy: {note}");
@@ -2043,7 +2043,7 @@ fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bo
 /// Where `install` and `update` fetch the program for a server that is not beside this program: the source of the install scripts
 /// (`AZLIN_INSTALL_SOURCE`, else the tools host), kept in the folder `programs` of azproxy.
 #[cfg(feature = "install")]
-fn server_source(home: &Home, env: &Env) -> crate::server_program::ServerSource {
+pub(crate) fn server_source(home: &Home, env: &Env) -> crate::server_program::ServerSource {
     crate::server_program::ServerSource {
         base: env.vars.get(crate::server_program::SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| crate::server_program::DEFAULT_SOURCE.to_string()),
         cache: home.programs_dir(),

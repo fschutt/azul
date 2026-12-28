@@ -249,7 +249,7 @@ pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     match crate::ci_run::fate_of(workflow, job, None, listing) {
-        Fate::Run => match (unmet(job).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| other_version(&plan))), verdict.map(|verdict| verdict.of_cell(&job.id))) {
+        Fate::Run => match (unmet(job).or_else(|| other_processor(job)).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| other_version(&plan))), verdict.map(|verdict| verdict.of_cell(&job.id))) {
             (Some(why), _) => Fate::Block(why),
             (None, Some(v)) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             (None, _) => Fate::Run,
@@ -264,6 +264,13 @@ pub fn own_version(program: Program) -> Option<Ours> {
         Program::Node => nodejs::pin_here(crate::runtime::MANIFEST).ok().map(|pin| Ours::Known(pin.version)),
         Program::Python | Program::Ruby | Program::Go => None,
     }
+}
+
+/// Why a job whose `runs-on` names another kind of processor than this machine has is not started here. One that names none runs on any.
+pub fn other_processor(job: &workflow::Job) -> Option<String> {
+    let (asked, here) = (job.platform.arch, crate::plan::this_arch());
+    let differs = asked != workflow::Arch::Unknown && asked != here;
+    differs.then(|| format!("it runs on {}, and this machine is {}", crate::plan::arch_name(asked), crate::plan::arch_name(here)))
 }
 
 /// Why a job that asks for another major version than the one of azci is not started.

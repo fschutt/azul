@@ -288,7 +288,16 @@ impl Running for FakeRun {
     }
 }
 
+/// A machine with nothing to do.
+fn bare(name: &str) -> plan::NodeReport {
+    plan::NodeReport::new(name, workflow::Os::Linux, workflow::Arch::X64, 4)
+}
+
 impl Launcher for Fake {
+    fn report(&self) -> plan::NodeReport {
+        bare(self.name)
+    }
+
     fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
         if entry.id == "nostart" {
             return Err("no wasmer".to_string());
@@ -373,6 +382,10 @@ impl Running for LeavesPages {
 }
 
 impl Launcher for Deploys {
+    fn report(&self) -> plan::NodeReport {
+        self.0.report()
+    }
+
     fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
         let started = self.0.start(entry, needed)?;
         let agreed = match entry.id.as_str() {
@@ -483,8 +496,8 @@ fn the_next_ready_job_goes_to_a_node_with_a_free_slot() {
     let (mut a, mut b) = (Fake { name: "a", log: log.clone(), ticks: 3, fail: vec![] }, Fake { name: "b", log: log.clone(), ticks: 3, fail: vec![] });
     let entries: Vec<Entry> = ["x", "y", "z"].iter().map(|id| entry(id, &[])).collect();
     let mut nodes = [Node { name: "a".to_string(), slots: 1, launcher: &mut a }, Node { name: "b".to_string(), slots: 1, launcher: &mut b }];
-    // the chooser takes the last of the nodes that are free
-    let done = drive(&entries, &mut nodes, &|_, free| free.len() - 1, &Memo::default(), true, &mut || {});
+    // b knows the jobs
+    let done = drive(&entries, &mut nodes, &|_, node| u8::from(node == "b"), &Memo::default(), true, &mut || {});
     let log = log.borrow();
     assert_eq!(log.node_of["x"], "b");
     assert_eq!(log.node_of["y"], "a");
@@ -1649,8 +1662,10 @@ impl Launcher for Machine {
         if self.open { Ok(()) } else { Err("it does not answer".to_string()) }
     }
 
-    fn load(&self) -> f64 {
-        self.load
+    fn report(&self) -> plan::NodeReport {
+        let mut report = bare(self.name);
+        report.press(self.load, 0, 1);
+        report
     }
 }
 

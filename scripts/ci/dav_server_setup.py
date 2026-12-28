@@ -52,9 +52,9 @@ WHEELS = [
 
 # The mail server's own release of the day the tests were written: the older ones have no Linux build any more (their files were taken
 # down on 21 December 2026). Younger than 14 days: owner 2026-12-21, for this test server only.
-STALWART = 'v1.3.2'
+STALWART = 'v1.4.0'
 STALWART_SHA256 = {
-    'stalwart-x86_64-unknown-linux-musl.tar.gz': '4013516dedf155dc5ca5d2e6e8c07fbd751211eea4d7ad0724417eacd5b04dd0',
+    'stalwart-x86_64-unknown-linux-musl.tar.gz': 'bd044583a66aedfeb5ca833841f3b814b0cec942f32d7351669ec65d5d3f5ba3',
     'stalwart-cli-x86_64-unknown-linux-musl.tar.xz': 'c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827',
 }
 

@@ -12,7 +12,7 @@ use std::{
 };
 
 const OLD: &str = "v1.2.4-v2.0.1";
-const NEW: &str = "v1.3.2-v2.0.1";
+const NEW: &str = "v1.4.0-v2.0.1";
 const STARTED: &str = "1700000000";
 
 struct Bed {
@@ -153,7 +153,7 @@ fn rollback(restore: &str) -> String {
 
 /// The guard, asked once.
 fn may_replace(bed: &Bed) -> bool {
-    bed.run(&format!("{PRELUDE}VER=v1.3.2\nCLI_VER=v2.0.1\n{}may_replace\n", Upgrade::script(MAY_REPLACE, &[]))).code == 0
+    bed.run(&format!("{PRELUDE}VER=v1.4.0\nCLI_VER=v2.0.1\n{}may_replace\n", Upgrade::script(MAY_REPLACE, &[]))).code == 0
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn the_guard_says_yes_only_while_the_copy_counts() {
     assert!(!may_replace(&bed), "no copy");
     bed.marker("backed-up", &bed.backup_line());
     assert!(may_replace(&bed));
-    fs::write(bed.at("backups/upgrade.state"), bed.marker_text().replace(&format!("TO={NEW}"), "TO=v1.4.0-v2.0.1")).unwrap();
+    fs::write(bed.at("backups/upgrade.state"), bed.marker_text().replace(&format!("TO={NEW}"), "TO=v1.5.0-v2.0.1")).unwrap();
     assert!(!may_replace(&bed), "another upgrade");
     fs::remove_file(bed.at("backups/upgrade.state")).unwrap();
     assert!(!may_replace(&bed), "no upgrade");

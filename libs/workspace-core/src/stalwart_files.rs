@@ -6,7 +6,7 @@
 
 use crate::stalwart_plan::{DEFAULT_CLI, DEFAULT_STALWART};
 
-/// The most bytes one file of a release may have (the server of 1.3.2 has 73 MB).
+/// The most bytes one file of a release may have (the server of 1.4.0 has 72 MB).
 pub const MAX_FILE_BYTES: u64 = 400 * 1024 * 1024;
 /// The most addresses one file may have.
 pub const MAX_ADDRESSES: usize = 4;
@@ -83,11 +83,11 @@ impl ReleaseFile {
 }
 
 /// The files of [`DEFAULT_STALWART`] and [`DEFAULT_CLI`]. When the version moves on, the old lines stay (with their versions written
-/// out): a server that still has that release can get the same files again. The hashes are the ones of the releases of the project on 2026-12-21; each
+/// out): a server that still has that release can get the same files again. The hashes are the ones of the releases of the project on 2026-12-28 (the tool: 2026-12-21); each
 /// file was downloaded, hashed, and its build attestation checked (`gh attestation verify`).
 static PINNED: [(Program, &str, &str, &str, u64); 4] = [
-    (Program::Server, DEFAULT_STALWART, "x86_64-unknown-linux-musl", "4013516dedf155dc5ca5d2e6e8c07fbd751211eea4d7ad0724417eacd5b04dd0", 72_787_782),
-    (Program::Server, DEFAULT_STALWART, "aarch64-unknown-linux-musl", "9f8ee51605dcea55e3bd881f462ef8a2d72bc67b74c7968bb8ef4eec288b127b", 65_916_305),
+    (Program::Server, DEFAULT_STALWART, "x86_64-unknown-linux-musl", "bd044583a66aedfeb5ca833841f3b814b0cec942f32d7351669ec65d5d3f5ba3", 72_014_531),
+    (Program::Server, DEFAULT_STALWART, "aarch64-unknown-linux-musl", "5ecca4e9198e5ff8c98e53d019fd5847da133f4db73c649b59dc2a78c62b6f41", 66_944_595),
     (Program::Tool, DEFAULT_CLI, "x86_64-unknown-linux-musl", "c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827", 3_383_924),
     (Program::Tool, DEFAULT_CLI, "aarch64-unknown-linux-musl", "50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7", 2_937_592),
 ];

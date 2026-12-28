@@ -237,3 +237,24 @@ fn the_ref_of_a_run_goes_along_in_full_and_an_unknown_one_is_not_guessed() {
     let read = Ask::parse(&ask.to_command()).unwrap();
     assert_eq!(crate::ci_ref::given(&|name| read.variables.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())), Some(pull));
 }
+
+#[test]
+fn a_member_reports_its_processor_its_load_and_why_it_takes_no_job() {
+    let member = Member::new("box");
+    assert_eq!(member.report(), None, "it has not answered");
+    let good = Facts {
+        seen: Some(Instant::now()),
+        protocol: ci_ask::PROTOCOL,
+        engine: ci_cache::engine_mark(),
+        slots: 4,
+        busy: 2,
+        load: 0.25,
+        report: Some(NodeReport::new("", Os::Linux, Arch::Arm64, 8)),
+        ..Facts::default()
+    };
+    member.set(good.clone());
+    let report = member.report().unwrap();
+    assert_eq!((report.name.as_str(), report.arch, report.jobs_at_once, report.pressure, report.state), ("box", Arch::Arm64, Some(4), 750, plan::State::Open));
+    member.set(Facts { closed: "its disk is low".to_string(), ..good });
+    assert_eq!(member.report().unwrap().state, plan::State::Refuses("its disk is low".to_string()));
+}
