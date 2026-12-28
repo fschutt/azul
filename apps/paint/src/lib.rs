@@ -1874,14 +1874,12 @@ extern "C" fn on_import(data: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-extern "C" fn on_import_picked(data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+extern "C" fn on_import_picked(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<PaintState>(&mut data, |s| s.notice = Some(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let _request = path.read_bytes(data, on_import_bytes);
+    let _request = FilePath::create(path.display().to_string().into()).read_bytes(data, on_import_bytes);
     Update::DoNothing
 }
 

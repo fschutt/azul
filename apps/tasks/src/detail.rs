@@ -21,7 +21,7 @@ use azul::{
         TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
         TimePickerOnChangeCallbackType, TokenInputOnEventCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::VirtualKeyCode,
     option::OptionFileTypeList,
     prelude::*,
@@ -1026,13 +1026,10 @@ extern "C" fn on_attach(data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_attach_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let source = match azul_appkit::picked::path(result).or_say(|why| with_task(&mut data, &mut info, |_, _, s, _, _| s.notice = why)) {
+        Ok(source) => source,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let source = PathBuf::from(path.as_string().as_str());
     with_task(&mut data, &mut info, |info, app, s, i, _| {
         let id = s.tasks[i].id.clone();
         attach(info, app, s, &id, source);

@@ -32,6 +32,8 @@ kit-open-too-big = Diese Datei ist { $size } MiB groß. Mehr als { $cap } MiB ö
 kit-copy-saved = Kopie als { $name } gespeichert.
 kit-copy-failed = Die Kopie ließ sich nicht speichern: { $why }
 kit-copy-no-answer = das System hat nicht geantwortet
+kit-dialog-failed = Der Dialog ist nicht erschienen: { $why }
+kit-place-without-path = Dieser Ort hat keinen Pfad auf diesem Computer.
 kit-share-failed = Die Datei wurde unter { $path } gespeichert, konnte aber nicht geteilt werden: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 

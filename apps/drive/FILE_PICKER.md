@@ -84,7 +84,7 @@ keyring AzDrive and AzMail use: `DrivesFile::load`, `Credentials::from_keyring_s
 2. the environment: `AZUL_FILE_PICKER=native` (tests, kiosks), `AZUL_FILE_PICKER=<path to a
    registration file>` (a provider under test);
 3. the registered provider (below) when its registration is valid and its executable exists;
-4. the platform dialog (tfd on the desktop, the registered `FilePickerBackend` on iOS / Android,
+4. the platform dialog (the system panel on the desktop, the registered `FilePickerBackend` on iOS / Android,
    the browser's picker on the web).
 
 The e2e mock store (`request::mock::take_file_open`) stays FIRST, before all of these: a test
@@ -276,7 +276,7 @@ everything else.
    and Cancel.
 2. **Engine: prefer the provider** (central session, RED first): in
    `layout/src/desktop/dialogs.rs`, the four `FileDialog` requests try the registered provider
-   (2 / 3) on a worker thread through `request::defer`, and fall back to tfd. RED tests: a fake
+   (2 / 3) on a worker thread through `request::defer`, and fall back to the platform dialog. RED tests: a fake
    provider (a 5-line script) answering `selected` resumes `FileOpenResult` with its path; one
    that exits 1 without an answer opens the native dialog (the mock store records it); a
    registration whose `exec` is group-writable, missing or of protocol 2 is ignored;

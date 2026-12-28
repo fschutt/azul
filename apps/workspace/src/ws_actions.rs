@@ -3,6 +3,8 @@
 //! a worker, a text on the clipboard, a page in the browser) as [`Effect`]s. The tests run it
 //! without a window; [`run`] is the thin part that carries the effects out.
 
+use std::path::PathBuf;
+
 use azul::prelude::*;
 use azworkspace_core::{
     admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
@@ -285,20 +287,35 @@ pub(crate) enum PathKind {
 
 /// The answer of the dialog of a path field: the path is typed into the field.
 extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
     let Some(mut m) = data.downcast_mut::<Manager>() else { return Update::DoNothing };
-    match (m.ws.browsing.take(), picked) {
+    let field = m.ws.browsing.take();
+    let path = match azul_appkit::picked::path(result).or_say(|why| no_dialog(&mut m.ws, why)) {
+        Ok(path) => path.display().to_string(),
+        Err(update) => return update,
+    };
+    match field {
         // the window locked behind the dialog: what it answers is typed by nobody
-        (Some(field), Some(_)) if m.ws.login.shown() && field != Field::RecoveryPath => Update::DoNothing,
-        (Some(field), Some(path)) => {
-            m.ws.keep_draft(&field, path.inner.as_str());
+        Some(field) if m.ws.login.shown() && field != Field::RecoveryPath => Update::DoNothing,
+        Some(field) => {
+            m.ws.keep_draft(&field, &path);
             if field == Field::Deploy(crate::ws_deploy::DeployField::Path) {
-                m.ws.deploy_ui.give(path.inner.as_str().to_string());
+                m.ws.deploy_ui.give(path);
             }
             Update::RefreshDom
         }
-        _ => Update::DoNothing,
+        None => Update::DoNothing,
     }
+}
+
+/// The notice for a dialog that failed; `why` is the sentence of the kit.
+fn no_dialog(ws: &mut Ws, why: String) -> Update {
+    ws.notice = Some(Words::new("azworkspace-pick-failed").arg("why", why));
+    Update::RefreshDom
+}
+
+/// The path that a file dialog came back with, or what its callback returns without one.
+pub(crate) fn picked(data: &mut RefAny, result: RefAny) -> Result<PathBuf, Update> {
+    azul_appkit::picked::path(result).or_say(|why| data.downcast_mut::<Manager>().map_or(Update::DoNothing, |mut m| no_dialog(&mut m.ws, why)))
 }
 
 /// What has to happen outside the state.

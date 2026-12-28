@@ -46,7 +46,7 @@ use std::{
 };
 
 use azul::{
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{DomId, NodeId, VirtualKeyCode},
     file::FileTypeList,
     image::ImageRef,
@@ -1278,13 +1278,11 @@ pub extern "C" fn on_open(data: RefAny, _info: CallbackInfo) -> Update {
 
 /// The file dialog answered.
 extern "C" fn on_open_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.error = Some(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = path.as_string().as_str().to_string();
+    let path = path.display().to_string();
     let handle = data.clone();
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;

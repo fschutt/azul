@@ -69,9 +69,9 @@ use azul::{
         UpdateImageType,
     },
     css::DarkLightMode,
-    dialog::{FileDialog, FileOpenMultiResult},
+    dialog::FileDialog,
     dom::{AccessibilityRole, NodeId, VirtualKeyCode},
-    file::{DiskSpace, FilePath, FileTypeList},
+    file::{DiskSpace, FileTypeList},
     image::{ImageRef, RawImage, RawImageFormat},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -3005,19 +3005,11 @@ extern "C" fn on_import(data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenMultiResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let paths = match azul_appkit::picked::paths(result).or_say(|why| azul_appkit::picked::tell::<VideoCut>(&mut data, |s| s.status = why)) {
+        Ok(paths) => paths,
+        Err(update) => return update,
     };
-    let paths: Vec<String> = picked
-        .paths
-        .as_slice()
-        .iter()
-        .map(|p: &FilePath| p.inner.as_str().to_string())
-        .filter(|p| !p.is_empty())
-        .collect();
-    if paths.is_empty() {
-        return Update::DoNothing;
-    }
+    let paths: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
     let app_ref = data.clone();
     let Some(mut app) = data.downcast_mut::<VideoCut>() else {
         return Update::DoNothing;

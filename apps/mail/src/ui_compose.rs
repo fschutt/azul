@@ -37,7 +37,7 @@ use azul::{
         TextInputOnTextInputCallbackType, TimerCallbackInfo, TimerCallbackReturn,
         TokenInputOnEventCallbackType, TokenInputOnValidateCallbackType,
     },
-    dialog::{FileDialog, FileOpenMultiResult},
+    dialog::FileDialog,
     dom::{DomId, FocusTarget, VirtualKeyCode},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -2063,14 +2063,14 @@ extern "C" fn on_files_picked(mut data: RefAny, _info: CallbackInfo, result: Ref
     let Some((mut app, id)) = target_of(&mut data) else {
         return Update::DoNothing;
     };
-    let Some(picked) = FileOpenMultiResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let paths = match azul_appkit::picked::paths(result).or_say(|why| {
+        with_compose(&mut app, id, |s, at, _| s.composes[at].status = ComposeStatus::Problem(why));
+        Update::RefreshDom
+    }) {
+        Ok(paths) => paths,
+        Err(update) => return update,
     };
-    let paths = picked.paths.as_ref().iter().map(|path| PathBuf::from(path.inner.as_str()));
-    let (files, unread) = attachable(paths);
-    if files.is_empty() && unread.is_empty() {
-        return Update::DoNothing;
-    }
+    let (files, unread) = attachable(paths.into_iter());
     with_compose(&mut app, id, |s, at, _| {
         let c = &mut s.composes[at];
         c.edited |= !files.is_empty();

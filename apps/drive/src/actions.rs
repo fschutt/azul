@@ -12,7 +12,7 @@ use std::{
 };
 
 use azul::{
-    dialog::{FileDialog, FileOpenMultiResult, FileOpenResult},
+    dialog::FileDialog,
     dom::{ClipboardContent, VirtualKeyCode},
     menu::{Menu, MenuItem, MenuItemIcon, MenuItemState, MenuPopupPosition, StringMenuItem},
     option::{OptionFileTypeList, OptionMenuItemIcon},
@@ -2914,18 +2914,10 @@ pub(crate) fn upload_paths(
 
 /// The OS's file dialog picked files to upload.
 extern "C" fn on_upload_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenMultiResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let paths = match azul_appkit::picked::paths(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut data, |s| s.error(why))) {
+        Ok(paths) => paths,
+        Err(update) => return update,
     };
-    let paths: Vec<PathBuf> = picked
-        .paths
-        .as_slice()
-        .iter()
-        .map(|p| PathBuf::from(p.inner.as_str()))
-        .collect();
-    if paths.is_empty() {
-        return Update::DoNothing; // cancelled
-    }
     with_state(&mut data, &mut info, |info, app, s| {
         upload_paths(info, app, s, paths)
     })
@@ -4280,13 +4272,10 @@ extern "C" fn on_local_drive_picked(
     mut info: CallbackInfo,
     result: RefAny,
 ) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let root = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut data, |s| s.error(why))) {
+        Ok(root) => root,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let root = PathBuf::from(path.inner.as_str());
     with_state(&mut data, &mut info, |info, app, s| {
         let name = root
             .file_name()
@@ -4341,13 +4330,10 @@ extern "C" fn on_destination_picked(
     else {
         return Update::DoNothing;
     };
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut app, |s| s.error(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = PathBuf::from(path.inner.as_str());
     with_state(&mut app, &mut info, |info, app, s| {
         match browse::place_of_path(&path, &local_roots(s)) {
             Some(place) => transfer_selection_to(info, app, s, kind, place),

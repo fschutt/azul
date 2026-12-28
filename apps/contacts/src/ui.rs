@@ -38,7 +38,7 @@ use azul::{
         NumberInputOnValueChangeCallbackType, SegmentedOnChangeCallbackType, SwitchOnToggleCallbackType,
         TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo, TimerCallbackReturn,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{AccessibilityInfo, AccessibilityRole, ClipboardContent},
     error::ResultRawImageDecodeImageError,
     image::{ImageRef, RawImage},
@@ -2687,13 +2687,10 @@ extern "C" fn on_photo_choose(mut data: RefAny, _info: CallbackInfo) -> Update {
 /// The picture is read as it is picked (the dialog's answer arrives in a
 /// callback, the file is small): the bytes become the card's data: URI.
 extern "C" fn on_photo_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<ContactsApp>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = PathBuf::from(path.as_string().as_str());
     with_app(&mut data, &mut info, |s, info, handle| {
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
             return;
@@ -2774,13 +2771,10 @@ extern "C" fn on_import_choose(mut data: RefAny, _info: CallbackInfo) -> Update 
 }
 
 extern "C" fn on_import_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<ContactsApp>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let path = PathBuf::from(path.as_string().as_str());
     with_app(&mut data, &mut info, |s, info, handle| open_import_file(s, info, handle, &path))
 }
 

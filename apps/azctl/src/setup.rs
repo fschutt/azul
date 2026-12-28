@@ -29,7 +29,7 @@ pub mod tables;
 
 use azul::{
     callbacks::{DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     option::OptionFileTypeList,
     prelude::*,
     str::String as AzString,
@@ -1178,17 +1178,15 @@ pub fn browse(app: &RefAny, key: &str) {
 
 /// The dialog's answer: the path picked goes into the field (a cancel changes nothing).
 extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let picked = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|r| r.path.into_option());
-    let Some(path) = picked else {
-        return Update::DoNothing;
-    };
     let Some((mut app, key)) = data.downcast_ref::<BrowseRef>().map(|r| (r.app.clone(), r.key.clone())) else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AzCtl>(&mut app, |s| s.say(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
     if let Some(mut s) = app.downcast_mut::<AzCtl>() {
-        s.setup.forms.set(&key, path.inner.as_str());
+        s.setup.forms.set(&key, &path.display().to_string());
     }
     Update::RefreshDom
 }

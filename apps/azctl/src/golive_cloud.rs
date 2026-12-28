@@ -6,7 +6,7 @@
 //! token and account are entered here too.
 
 use azctl::api::{Worker, WorkerState, WorkersDoc};
-use azul::{dialog::{FileDialog, FileOpenResult}, prelude::*};
+use azul::{dialog::FileDialog, prelude::*};
 
 use crate::golive::{self, field, secret_field, Call, GAct, GField, Plan, StepStatus};
 use crate::l10n::{t, t_args, tr, Arg};
@@ -100,18 +100,15 @@ pub struct BundleRef {
 
 /// The folder dialog's answer: the Worker's build is deployed from there.
 extern "C" fn on_bundle(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let picked = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|r| r.path.into_option())
-        .map(|p| p.inner.as_str().to_string());
-    let Some(path) = picked else {
-        return Update::DoNothing;
-    };
     let Some((mut app, worker)) = data.downcast_ref::<BundleRef>().map(|r| (r.app.clone(), r.worker)) else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AzCtl>(&mut app, |s| s.say(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
     if let Some(mut s) = app.downcast_mut::<AzCtl>() {
-        s.golive.bundles.insert(worker, path);
+        s.golive.bundles.insert(worker, path.display().to_string());
     }
     Update::RefreshDom
 }

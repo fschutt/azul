@@ -5,11 +5,9 @@
 //! sheet, the bar, the keyboard and the shortcuts page are views of ONE table of commands
 //! ([`Command`]), run by [`run`]. The ribbon is `ui_ribbon.rs`, the footer `ui_status.rs`.
 
-use std::path::PathBuf;
-
 use azul::{
     callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, ToDoBarOnEventCallbackType},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{DomNodeId, FocusTarget},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -380,13 +378,10 @@ fn import_pick(app: &RefAny) {
 /// The file the import dialog picked is read on a job thread (`jobs::Job::ReadImport`); a cancelled
 /// dialog does nothing.
 extern "C" fn on_import_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(path) = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|picked| picked.path.into_option())
-    else {
-        return Update::DoNothing; // cancelled
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Tasks>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let path = PathBuf::from(path.as_string().as_str());
     crate::with_tasks(&mut data, &mut info, |info, app, s| {
         s.import_path = path.display().to_string();
         s.import_arrived = true;

@@ -94,7 +94,7 @@ use azul::{
         StandardDialogOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{AccessibilityInfo, AccessibilityRole, AttributeType, ClipboardContent, LifecycleEvent, VirtualKeyCode},
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
     pdf::Pdf,
@@ -4761,13 +4761,10 @@ extern "C" fn on_browse(data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.message = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = PathBuf::from(path.as_string().as_str());
     with_app(&mut data, &mut info, |info, app, s| open_external(info, app, s, path, true))
 }
 

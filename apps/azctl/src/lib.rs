@@ -136,7 +136,7 @@ use std::{
 
 use azul::{
     callbacks::{CloseGuardDirtyCheckCallbackType, CloseGuardOnEventCallbackType, WriteBackCallbackType},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     option::OptionFileTypeList,
     dom::{ClipboardContent, VirtualKeyCode},
     prelude::*,
@@ -2131,20 +2131,18 @@ fn browse(app: &RefAny, field: Field, folder: bool) {
 
 /// The dialog's answer: the path picked goes into the field (a cancel changes nothing).
 extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let picked = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|r| r.path.into_option());
-    let Some(path) = picked else {
-        return Update::DoNothing;
-    };
     let Some((mut app, field)) = data
         .downcast_ref::<BrowseRef>()
         .map(|r| (r.app.clone(), r.field))
     else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AzCtl>(&mut app, |s| s.say(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
     if let Some(mut s) = app.downcast_mut::<AzCtl>() {
-        s.forms.set(field, path.inner.as_str());
+        s.forms.set(field, &path.display().to_string());
     }
     Update::RefreshDom
 }

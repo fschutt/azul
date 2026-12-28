@@ -538,10 +538,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 
 /// The answer of either dialog.
 pub(crate) extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
-    match picked {
-        Some(path) => crate::ws_actions::run(&mut data, &mut info, Act::Ci(CiAct::Open(PathBuf::from(path.inner.as_str())))),
-        None => Update::DoNothing,
+    match crate::ws_actions::picked(&mut data, result) {
+        Ok(path) => crate::ws_actions::run(&mut data, &mut info, Act::Ci(CiAct::Open(path))),
+        Err(update) => update,
     }
 }
 

@@ -10,7 +10,7 @@ use azul::{
         TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType,
         TokenInputOnEventCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::AccessibilityRole,
     option::OptionFileTypeList,
     prelude::*,
@@ -1549,13 +1549,10 @@ extern "C" fn on_import_choose(mut data: RefAny, _info: CallbackInfo) -> Update 
 }
 
 extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<KeysApp>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let path = std::path::PathBuf::from(path.as_string().as_str());
     with_app(&mut data, &mut info, |s, info, app| {
         crate::ui::read_import_file(s, info, app, &path)
     })

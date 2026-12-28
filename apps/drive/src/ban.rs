@@ -17,7 +17,7 @@ use std::{path::PathBuf, sync::Arc};
 use azcloud_kit::Ban;
 use azul::{
     callbacks::ButtonOnClickCallbackType,
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     prelude::*,
     str::String as AzString,
 };
@@ -252,13 +252,10 @@ extern "C" fn on_copy_folder(mut data: RefAny, mut info: CallbackInfo, result: R
     else {
         return Update::DoNothing;
     };
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let folder = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut app, |s| s.error(why))) {
+        Ok(folder) => folder,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let folder = PathBuf::from(path.inner.as_str());
     with_state(&mut app, &mut info, |info, app, s| {
         copy_everything(info, app, s, &drive_id, folder);
     })

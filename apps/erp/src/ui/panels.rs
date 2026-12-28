@@ -2,14 +2,12 @@
 //! them"): the asset's overview and depreciation schedule, the reports, the
 //! depreciation run wizard's steps, the CSV import.
 
-use std::path::PathBuf;
-
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, DataTableOnEventCallbackType,
         DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     option::OptionFileTypeList,
     prelude::*,
     str::String as AzString,
@@ -640,13 +638,10 @@ extern "C" fn on_import_choose(mut data: RefAny, _info: CallbackInfo) -> Update 
 /// The file picked: read on the file thread (a drive at its folder, outside
 /// the data tree); the preview comes with the answer.
 extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Erp>(&mut data, |s| s.state.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = PathBuf::from(path.as_string().as_str());
     // a file over the kit's cap is refused with the kit's sentence before a byte of it is read
     if let Some(refusal) = azul_appkit::share::open_refusal_at(&path, azul_appkit::docs::MAX_OPEN_BYTES) {
         if let Some(mut s) = data.downcast_mut::<Erp>() {

@@ -20,7 +20,7 @@ use std::{
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     css::ColorU,
-    dialog::{FileDialog, FileOpenResult, ShareItem, ShareRequest},
+    dialog::{FileDialog, ShareItem, ShareRequest},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
@@ -1005,14 +1005,12 @@ extern "C" fn on_import_folder(app: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-extern "C" fn on_picked(app: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+extern "C" fn on_picked(mut app: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<MapState>(&mut app, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    import_from(&app, &mut info, Some(PathBuf::from(path.inner.as_str())), None);
+    import_from(&app, &mut info, Some(path), None);
     Update::RefreshDom
 }
 

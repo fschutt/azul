@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use azul::{
     app::RendererOptions,
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::VirtualKeyCode,
     option::{OptionRendererOptions, OptionString},
     prelude::*,
@@ -1826,13 +1826,10 @@ extern "C" fn on_folder_chosen(mut data: RefAny, mut info: CallbackInfo, result:
     if let Some(mut s) = data.downcast_mut::<AppState>() {
         s.folder_dialog_closed();
     }
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let folder = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.problem = Some(why))) {
+        Ok(folder) => folder,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let folder = PathBuf::from(path.inner.as_str());
     // The file being left is kept first (its archive is built now), and so are what was seen and the board of the workspace.
     session_io::leave_file(&data, &mut info);
     progress_store::save(&data, &mut info);

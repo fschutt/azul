@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, Update},
-    dialog::{FileDialog, FileOpenResult, ShareRequest, ShareStatus},
+    dialog::{FileDialog, ShareRequest, ShareStatus},
     dom::{Dom, NodeId},
     file::FileTypeList,
     option::{OptionFileTypeList, OptionString},
@@ -350,13 +350,10 @@ fn book_filter() -> OptionFileTypeList {
 }
 
 extern "C" fn on_book_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let path = PathBuf::from(path.as_string().as_str());
     let handle = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;

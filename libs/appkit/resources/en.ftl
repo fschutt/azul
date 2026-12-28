@@ -32,6 +32,8 @@ kit-open-too-big = This file is { $size } MiB. The largest this app opens is { $
 kit-copy-saved = Saved a copy as { $name }.
 kit-copy-failed = The copy could not be saved: { $why }
 kit-copy-no-answer = the system did not answer
+kit-dialog-failed = The dialog did not come up: { $why }
+kit-place-without-path = This place has no path on this computer.
 kit-share-failed = The file is in { $path }, but it could not be shared: { $why }
 kit-open-failed = { $name } could not be opened: { $why }
 

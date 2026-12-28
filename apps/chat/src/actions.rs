@@ -3,7 +3,7 @@
 //! built again afterwards.
 
 use azul::{
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{DomId, DomNodeId},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -1391,9 +1391,9 @@ fn pick_mention(s: &mut ChatApp, i: usize) {
 
 /// A picture for the person was picked.
 extern "C" fn on_face_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let picked = FileOpenResult::downcast(result).into_option().and_then(|p| p.path.into_option());
-    let Some(path) = picked.map(|p| std::path::PathBuf::from(p.as_string().as_str())) else {
-        return Update::DoNothing; // cancelled
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<ChatApp>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
     ui::with_app(&mut data, &mut info, |s, _info, _| match crate::face::read(&path) {
         Some(face) => crate::face::set(s, Some(face)),
@@ -1412,13 +1412,10 @@ fn open_attach_dialog(s: &mut ChatApp, app: &RefAny) {
 }
 
 extern "C" fn on_attach_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<ChatApp>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let path = std::path::PathBuf::from(path.as_string().as_str());
     ui::with_app(&mut data, &mut info, |s, _info, _| attach_file(s, &path))
 }
 

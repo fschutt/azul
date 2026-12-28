@@ -7,7 +7,7 @@
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, Update},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::Dom,
     file::FileTypeList,
     option::{OptionFileTypeList, OptionString},
@@ -535,13 +535,10 @@ pub fn finish_import(
 /// The import dialog answered: the file becomes a new document of the data
 /// tree (saved at once).
 extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let path = std::path::PathBuf::from(path.as_string().as_str());
     let handle = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;

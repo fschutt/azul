@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path};
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{Callback, Dom, DomId, DomNodeId},
     image::ImageRef,
     option::{OptionFileTypeList, OptionString, OptionU32},
@@ -807,15 +807,15 @@ fn ask_for_picture(s: &mut AppState, app: &RefAny, instead_of: Option<u64>) -> U
 
 /// Insert > Pictures: the picked file goes into the deck's media folder.
 extern "C" fn on_picture_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let path = FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
-    let Some(path) = path else {
-        // no file was picked: the next picture is one of its own
-        if let Some(mut s) = data.downcast_mut::<AppState>() {
-            s.replace_object = None;
-        }
-        return Update::DoNothing;
+    let picked = azul_appkit::picked::path(result);
+    if let (Some(mut s), false) = (data.downcast_mut::<AppState>(), matches!(picked, azul_appkit::picked::Picked::Chosen(_))) {
+        // without a file the next picture is one of its own
+        s.replace_object = None;
+    }
+    let path = match picked.or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.message = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let path = std::path::PathBuf::from(path.as_string().as_str());
     let handle = data.clone();
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
@@ -870,10 +870,10 @@ fn template_filter() -> OptionFileTypeList {
 
 /// File > Template > Add a template: the picked file goes into the templates of the data folder.
 extern "C" fn on_template_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(path) = FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option()) else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.message = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let path = std::path::PathBuf::from(path.as_string().as_str());
     let handle = data.clone();
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
@@ -918,13 +918,10 @@ pub fn export_markdown(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) 
 
 /// File > Open > Open a file: the picked `.show` file becomes a deck of its own (`open_external`).
 extern "C" fn on_deck_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.message = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let path = std::path::PathBuf::from(path.as_string().as_str());
     let handle = data.clone();
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;

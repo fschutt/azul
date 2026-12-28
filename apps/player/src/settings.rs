@@ -11,10 +11,8 @@
 //! On stdout: `AZPLAYER_OPTION <key> <value>` (a draft's change, and every option at the
 //! start), `AZPLAYER_FOLDERS <library> <n>`, `AZPLAYER_SETTINGS <saved|cancel> <category>`.
 
-use std::path::PathBuf;
-
 use azul::{
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     option::OptionString,
     prelude::*,
 };
@@ -297,21 +295,17 @@ fn pick_folder(app: &RefAny, shelf: Shelf) {
 
 /// A folder was chosen: it is the draft's (save makes it the library's).
 extern "C" fn on_folder_picked(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some((app, shelf)) = data
+    let Some((mut app, shelf)) = data
         .downcast_ref::<FolderPick>()
         .map(|p| (p.app.clone(), p.shelf))
     else {
         return Update::DoNothing;
     };
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let folder = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Player>(&mut app, |s| s.notice(&why))) {
+        Ok(folder) => folder,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let folder = PathBuf::from(path.inner.as_str());
-    let mut app_ref = app.clone();
-    let Some(mut s) = app_ref.downcast_mut::<Player>() else {
+    let Some(mut s) = app.downcast_mut::<Player>() else {
         return Update::DoNothing;
     };
     let Some(draft) = s.draft.as_mut() else {

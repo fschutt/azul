@@ -36,7 +36,7 @@ use azul::{
         DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType,
         TileOnClickCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::WebViewEvent,
     misc::TransientAnchor,
     option::OptionFileTypeList,
@@ -1737,19 +1737,17 @@ extern "C" fn on_choose_path(mut data: RefAny, _info: CallbackInfo) -> Update {
 
 /// The system's dialog answered: the path goes into its field.
 extern "C" fn on_path_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
-    };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let text = path.inner.as_str().to_string();
     let Some((mut app, key)) = data
         .downcast_ref::<KeyRef>()
         .map(|r| (r.app.clone(), r.key))
     else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut app, |s| s.error(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
+    let text = path.display().to_string();
     everywhere(with_state(&mut app, &mut info, |_info, _app, s| {
         if let Some(Popup::AddDrive(d)) = s.popup.as_mut() {
             d.set_value(key, &text);

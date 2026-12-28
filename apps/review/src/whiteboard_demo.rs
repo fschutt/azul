@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use azul::{
     callbacks::{RenderImageCallbackInfo, WriteBackCallbackType},
-    dialog::{FileDialog, FileOpenResult, SaveTargetResult},
+    dialog::FileDialog,
     dom::{DomNodeId, RenderImageCallback},
     image::{ImageRef, RawImage, RawImageFormat},
     option::{OptionFileTypeList, OptionString},
@@ -659,13 +659,12 @@ fn ask_export_target(app: &RefAny, request: ExportRequest) {
 
 /// The save dialog's answer: the board is written there on a Thread (a cancel drops the export).
 extern "C" fn on_export_target(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let path = SaveTargetResult::downcast(result)
-        .into_option()
-        .and_then(|r| r.target.into_option())
-        .and_then(|target| target.as_path().into_option())
-        .map(|p| PathBuf::from(p.inner.as_str()));
     let request = data.downcast_mut::<Demo>().and_then(|mut d| d.exporting.take());
-    let (Some(path), Some(request)) = (path, request) else {
+    let path = match azul_appkit::picked::place(result).or_say(|why| azul_appkit::picked::tell::<Demo>(&mut data, |d| d.panel.tell(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
+    let Some(request) = request else {
         return Update::DoNothing;
     };
     whiteboard_archive::spawn_export(&mut info, &data, request, path, on_exported as WriteBackCallbackType);
@@ -717,14 +716,12 @@ fn ask_import_file(app: &RefAny) {
 }
 
 /// The open dialog's answer: the file is read and its pictures decoded on a Thread (a cancel changes nothing).
-extern "C" fn on_import_picked(data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Demo>(&mut data, |s| s.panel.tell(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    whiteboard_archive::spawn_import(&mut info, &data, PathBuf::from(path.inner.as_str()), crate::whiteboard::LIMITS, on_imported as WriteBackCallbackType);
+    whiteboard_archive::spawn_import(&mut info, &data, path, crate::whiteboard::LIMITS, on_imported as WriteBackCallbackType);
     Update::DoNothing
 }
 

@@ -15,7 +15,7 @@ use azul::{
         TextInputOnVirtualKeyDownCallbackType, Update,
     },
     css::{DarkLightMode, EventFilter},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{AttributeType, Dom, VirtualKeyCode},
     option::{OptionFileTypeList, OptionString},
     shells::{ShellThemeAccent, ShellThemeScope},
@@ -267,28 +267,14 @@ pub(crate) fn open_file_dialog(data: &RefAny) {
 /// The picker answered: a file arrives as a page; no file picked is a cancel (silent) or a refusal
 /// by the system, which the status line names.
 extern "C" fn on_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let why = picked.error.into_option().map(|e| e.as_str().to_string());
-    let path = picked
-        .path
-        .into_option()
-        .map(|p| PathBuf::from(p.as_string().as_str()));
-    with_state(&mut data, &mut info, |s, info, app| match path {
-        Some(path) => {
-            jobs::open_text_files(info, app, s, &[path]);
-            s.sidebar = azul_appkit::form::after_choice(s.sidebar, ui_frame::phone_now(s));
-            Update::RefreshDom
-        }
-        None => match why {
-            Some(why) => {
-                s.notice = t_args("aznotes-open-failed", &[("why", Arg::from(why))]);
-                Update::RefreshDom
-            }
-            // cancelled
-            None => Update::DoNothing,
-        },
+    with_state(&mut data, &mut info, |s, info, app| {
+        jobs::open_text_files(info, app, s, &[path]);
+        s.sidebar = azul_appkit::form::after_choice(s.sidebar, ui_frame::phone_now(s));
+        Update::RefreshDom
     })
 }
 

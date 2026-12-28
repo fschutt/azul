@@ -19,7 +19,7 @@ use std::path::Path;
 use azctl::api::{DrillStep, Failure as ApiFailure, Worker};
 use azul::{
     callbacks::{DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
-    dialog::{FileDialog, SaveTargetResult},
+    dialog::FileDialog,
     prelude::*,
     str::String as AzString,
     vec::StringVec,
@@ -1161,17 +1161,14 @@ pub(crate) fn save_dialog(app: &RefAny, what: SaveFor, name: &str) {
 
 /// The save dialog's answer: the call for the place picked (a cancel starts nothing).
 extern "C" fn on_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let path = SaveTargetResult::downcast(result)
-        .into_option()
-        .and_then(|r| r.target.into_option())
-        .and_then(|t| t.path.into_option())
-        .map(|p| p.inner.as_str().to_string());
-    let Some(path) = path else {
-        return Update::DoNothing;
-    };
     let Some((mut app, what)) = data.downcast_ref::<SaveRef>().map(|r| (r.app.clone(), r.what.clone())) else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::place(result).or_say(|why| azul_appkit::picked::tell::<AzCtl>(&mut app, |s| s.say(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
+    let path = path.display().to_string();
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<AzCtl>() else {
         return Update::DoNothing;

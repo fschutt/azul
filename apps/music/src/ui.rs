@@ -28,7 +28,7 @@ use azul::{
         TextInputOnVirtualKeyDownCallbackType,
     },
     css::{ApplicationEventFilter, DarkLightMode},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{TabIndex, VirtualKeyCode},
     menu::{Menu, MenuItem, StringMenuItem},
     option::OptionString,
@@ -2130,13 +2130,11 @@ extern "C" fn on_choose_folder(data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_folder_chosen(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Music>(&mut data, |s| s.status = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let folder = path.inner.as_str().to_string();
+    let folder = path.display().to_string();
     let Some(kit_ref) = data.downcast_ref::<Music>().map(|s| s.kit.clone()) else {
         return Update::DoNothing;
     };

@@ -27690,7 +27690,7 @@ fn serve_debug_event(
             }
         }
 
-        DebugEvent::OpenFile { file, line } => {
+        DebugEvent::OpenFile { file, line: _ } => {
             // The file opens in its default app, which is told no line number.
             let whole = std::path::absolute(file.as_str()).unwrap_or_else(|_| file.as_str().into());
             match azul_core::opener::open_file(&whole.to_string_lossy()) {

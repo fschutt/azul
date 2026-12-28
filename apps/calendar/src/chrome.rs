@@ -11,7 +11,7 @@ use azul::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, ResumeCallbackType,
         RibbonOnTabClickCallbackType, TextInputOnFocusLostCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::VirtualKeyCode,
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -999,14 +999,12 @@ extern "C" fn on_import_browse(data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_import_picked(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(path) = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|picked| picked.path.into_option())
-    else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<CalState>(&mut data, |s| s.notice = azul_appkit::l10n::Text::plain(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
     with_state(&mut data, |s| {
-        s.import_path = path.inner.as_str().to_string();
+        s.import_path = path.display().to_string();
         Update::RefreshDom
     })
 }

@@ -7,7 +7,7 @@
 use azul::{
     audio::AudioPlayerState,
     callbacks::SeekBarOnSeekCallbackType,
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::VirtualKeyCode,
     error::ResultUrlUrlParseError,
     file::FileTypeList,
@@ -677,14 +677,12 @@ pub extern "C" fn on_open(data: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-extern "C" fn on_picked(data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Player>(&mut data, |s| s.notice(&why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    open_video(&data, &mut info, path.inner.as_str());
+    open_video(&data, &mut info, &path.display().to_string());
     Update::RefreshDom
 }
 

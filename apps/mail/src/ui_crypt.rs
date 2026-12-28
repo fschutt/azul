@@ -1206,10 +1206,11 @@ fn save(
 
 /// A key file was picked.
 extern "C" fn on_key_file(mut app: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = azul::dialog::FileOpenMultiResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let paths = match azul_appkit::picked::paths(result).or_say(|why| azul_appkit::picked::tell::<MailApp>(&mut app, |s| s.crypt.page.notice = why)) {
+        Ok(paths) => paths,
+        Err(update) => return update,
     };
-    let Some(path) = picked.paths.as_ref().first().map(|path| std::path::PathBuf::from(path.inner.as_str())) else {
+    let Some(path) = paths.into_iter().next() else {
         return Update::DoNothing;
     };
     with_app(&mut app, |s, app| {

@@ -56,7 +56,7 @@ use azul::{
         SplitPaneOnResizeCallbackType, SwitchOnToggleCallbackType,
         TextInputOnTextInputCallbackType, TimerCallbackInfo, TimerCallbackReturn,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::ClipboardContent,
     image::ImageRef,
     option::{OptionFileTypeList, OptionString},
@@ -2846,13 +2846,10 @@ extern "C" fn on_import_file_picked(
     mut info: CallbackInfo,
     result: RefAny,
 ) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<NewsApp>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing;
-    };
-    let path = PathBuf::from(path.as_string().as_str());
     with_app(&mut data, &mut info, |s, info, handle| {
         read_import_file(s, info, handle, &path)
     })

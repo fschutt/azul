@@ -24,7 +24,7 @@ use azul::{
         ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType,
         TextInputOnTextInputCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::AttributeType,
     prelude::*,
     str::String as AzString,
@@ -846,12 +846,9 @@ extern "C" fn on_add(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_folder(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let picked = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|picked| picked.path.into_option())
-        .map(|path| PathBuf::from(path.inner.as_str()));
-    let Some(into) = picked else {
-        return Update::DoNothing; // cancelled
+    let into = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut data, |s| s.error(why))) {
+        Ok(into) => into,
+        Err(update) => return update,
     };
     with_state(&mut data, &mut info, |info, app, s| {
         start_add(info, app, s, into)

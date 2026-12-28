@@ -155,7 +155,6 @@ aznotes-pdf-failed = The PDF could not be created.
 aznotes-export-failed = The export could not be written: { $why }
 aznotes-open-file = Import file
 aznotes-open-dialog = Open Markdown or text file
-aznotes-open-failed = No file was opened: { $why }
 aznotes-opened = { $count ->
     [one] 1 page opened
    *[other] { $count } pages opened

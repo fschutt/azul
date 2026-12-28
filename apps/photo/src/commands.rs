@@ -6,15 +6,13 @@
 //! [`FieldRef`] and calls the `on_*` callback of its kind. So there is one
 //! function per kind of event, not one per button.
 
-use std::path::PathBuf;
-
 use azul_appkit::{
     args::{ModePref, Theme},
     ui as kit,
 };
 
 use azul::{
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     image::{RawImageData, TextRasterStyle},
     option::OptionFileTypeList,
     prelude::*,
@@ -715,15 +713,10 @@ fn export(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo) {
     });
 }
 
-fn picked_path(result: RefAny) -> Option<PathBuf> {
-    let picked = FileOpenResult::downcast(result).into_option()?;
-    let path = picked.path.into_option()?;
-    Some(PathBuf::from(path.inner.as_str()))
-}
-
 fn open_picked(mut data: RefAny, info: &mut CallbackInfo, result: RefAny, as_layer: bool) -> Update {
-    let Some(path) = picked_path(result) else {
-        return Update::DoNothing;
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<PhotoApp>(&mut data, |s| s.status(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
     let app_ref = data.clone();
     let Some(mut guard) = data.downcast_mut::<PhotoApp>() else {

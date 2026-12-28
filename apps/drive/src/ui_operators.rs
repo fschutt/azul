@@ -5,7 +5,7 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{AccessibilityInfo, AccessibilityRole},
     option::OptionFileTypeList,
     prelude::*,
@@ -224,16 +224,14 @@ extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// The system's dialog answered: the card in the file is shown.
 extern "C" fn on_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
-    };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let event = OperatorEvent::File(path.inner.as_str().into());
     let Some(mut app) = data.downcast_ref::<PickRef>().map(|r| r.app.clone()) else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut app, |s| s.error(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
+    let event = OperatorEvent::File(path);
     everywhere(with_state(&mut app, &mut info, |info, app, s| add_flow::operators(info, app, s, event)))
 }
 

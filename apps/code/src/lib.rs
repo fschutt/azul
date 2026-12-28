@@ -47,7 +47,7 @@
 //!
 //! On stdout, for scripts (`scripts/azcode_e2e.py`): `AZCODE_READY`,
 //! `AZCODE_FOLDER <dir>` (the folder dialog's answer) /
-//! `AZCODE_FOLDER_CANCELLED`, `AZCODE_WORKSPACE <dir>` (a workspace opened,
+//! `AZCODE_WORKSPACE <dir>` (a workspace opened,
 //! however), `AZCODE_LISTED <folder> <n>`, `AZCODE_BRANCH <name>`,
 //! `AZCODE_FILE <path>`, `AZCODE_OPENED <key> <lines>`, `AZCODE_DIRTY <key>
 //! 1|0`, `AZCODE_SAVED <key>`, `AZCODE_INDEXED <n>`, `AZCODE_SEARCHED

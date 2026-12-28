@@ -132,10 +132,9 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &FleetSheet) -> (&'static str,
 
 /// The answer of the folder dialog.
 pub(crate) extern "C" fn on_folder(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
-    match picked {
-        Some(path) => crate::ws_actions::run(&mut data, &mut info, crate::ws_actions::Act::Fleet(FleetAct::Import(path.inner.as_str().to_string()))),
-        None => Update::DoNothing,
+    match crate::ws_actions::picked(&mut data, result) {
+        Ok(path) => crate::ws_actions::run(&mut data, &mut info, crate::ws_actions::Act::Fleet(FleetAct::Import(path.display().to_string()))),
+        Err(update) => update,
     }
 }
 

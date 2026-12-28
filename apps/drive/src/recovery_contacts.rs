@@ -27,7 +27,7 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
@@ -609,19 +609,17 @@ extern "C" fn on_choose_key(mut data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_key_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
-    };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let text = path.inner.as_str().to_string();
     let Some((mut app, slot)) = data
         .downcast_ref::<PickRef>()
         .map(|r| (r.app.clone(), r.slot))
     else {
         return Update::DoNothing;
     };
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<DriveState>(&mut app, |s| s.error(why))) {
+        Ok(path) => path,
+        Err(update) => return update,
+    };
+    let text = path.display().to_string();
     with_state(&mut app, &mut info, |_info, _app, s| {
         if let Some(Popup::Encryption(Dialog::Contacts(Page::Add { people, error, .. }))) =
             s.popup.as_mut()

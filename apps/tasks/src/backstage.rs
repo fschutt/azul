@@ -15,7 +15,7 @@ use azul::{
         SwitchOnToggleCallbackType, TextInputOnTextInputCallbackType,
         TimePickerOnChangeCallbackType,
     },
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     shells::{ShellSettingsLayout, ShellSettingsSection},
@@ -527,13 +527,11 @@ extern "C" fn on_import_browse(data: RefAny, _info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(path) = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|picked| picked.path.into_option())
-    else {
-        return Update::DoNothing; // cancelled
+    let path = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<Tasks>(&mut data, |s| s.notice = why)) {
+        Ok(path) => path,
+        Err(update) => return update,
     };
-    let path = path.as_string().as_str().to_string();
+    let path = path.display().to_string();
     crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
         s.import_path = path;
         s.import_arrived = true;

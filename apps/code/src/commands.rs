@@ -14,7 +14,7 @@ use std::{
 
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::FileDialog,
     dom::{ClipboardContent, DomId, DomNodeId, FocusTarget, KeyModifiers, ScrollIntoViewOptions, VirtualKeyCode},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -234,14 +234,10 @@ pub fn ask_folder(app: &RefAny) {
 /// The folder dialog's answer: the folder becomes the workspace (a cancel
 /// changes nothing; stdout says which it was).
 extern "C" fn on_folder_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let picked = FileOpenResult::downcast(result)
-        .into_option()
-        .and_then(|picked| picked.path.into_option());
-    let Some(path) = picked else {
-        println!("AZCODE_FOLDER_CANCELLED");
-        return Update::DoNothing;
+    let folder = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.notice = why)) {
+        Ok(folder) => folder,
+        Err(update) => return update,
     };
-    let folder = PathBuf::from(path.inner.as_str());
     println!("AZCODE_FOLDER {}", folder.display());
     crate::ui::with_state(&mut data, &mut info, |st, info, app| {
         st.sample = false;
@@ -263,13 +259,10 @@ pub fn ask_file(app: &RefAny) {
 
 /// The file dialog's answer: the file opens (a cancel changes nothing).
 extern "C" fn on_file_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
+    let file = match azul_appkit::picked::path(result).or_say(|why| azul_appkit::picked::tell::<AppState>(&mut data, |s| s.notice = why)) {
+        Ok(file) => file,
+        Err(update) => return update,
     };
-    let Some(path) = picked.path.into_option() else {
-        return Update::DoNothing; // cancelled
-    };
-    let file = PathBuf::from(path.inner.as_str());
     println!("AZCODE_FILE {}", file.display());
     crate::ui::with_state(&mut data, &mut info, |st, info, app| open_path(st, info, app, &file))
 }

@@ -695,6 +695,7 @@ azworkspace-adv-copy-again = Copy again
 azworkspace-adv-save = Save as file
 azworkspace-adv-saved = Saved in { $path }
 azworkspace-save-failed = The file could not be written to { $path }.
+azworkspace-pick-failed = { $why }
 azworkspace-save-no-dialog = The dialog to save a file did not open: { $why }
 azworkspace-save-elsewhere = The file can only be saved on this computer. Choose another folder.
 azworkspace-adv-check = Check now
