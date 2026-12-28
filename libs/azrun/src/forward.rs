@@ -33,6 +33,7 @@ use azlin_sdt::rng::{OsRng, Rng};
 use crate::{
     gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
+    inside,
     instance::{Entered, Instance, Reached},
     logs,
     mounts,
