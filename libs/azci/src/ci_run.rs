@@ -516,10 +516,8 @@ pub trait Launcher {
     fn open(&mut self) -> Result<(), String> {
         Ok(())
     }
-    /// How busy the node is with work of others, from 0 (idle) on: the node with the least goes first.
-    fn load(&self) -> f64 {
-        0.0
-    }
+    /// What the node is, and as its pressure how busy it is with work of others: what the scheduler chooses by.
+    fn report(&self) -> plan::NodeReport;
 }
 
 /// A node of the run and how many jobs it takes at once.
@@ -587,18 +585,18 @@ impl Default for Limits {
     }
 }
 
-/// Runs the plan. `choose` picks the node for a job among the names of the nodes that have a free slot (an index into `free`).
+/// Runs the plan. The scheduler (`plan::best`) picks the node for a job among those that have a free slot; `knows` says how well a node knows the job.
 /// `memory` is asked first for a job with a print (when `use_memory`): one that passed unchanged is not started, and one that
 /// that passes is remembered. `pause` is called when no job has changed its state. The answers are in the order of `entries`.
 #[cfg(test)]
-pub fn drive(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&str]) -> usize, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut()) -> Vec<Done> {
-    drive_with(entries, nodes, choose, memory, use_memory, &mut |_| pause())
+pub fn drive(entries: &[Entry], nodes: &mut [Node], knows: &dyn Fn(&Entry, &str) -> u8, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut()) -> Vec<Done> {
+    drive_with(entries, nodes, knows, memory, use_memory, &mut |_| pause())
 }
 
 /// [`drive`] whose `pause` is told how many jobs run: the research scheduler sizes the host's pool by it (`[sched] on`).
 #[cfg(test)]
-pub fn drive_with(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry, &[&str]) -> usize, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut(usize)) -> Vec<Done> {
-    drive_patient(entries, nodes, choose, memory, use_memory, Limits::default(), pause)
+pub fn drive_with(entries: &[Entry], nodes: &mut [Node], knows: &dyn Fn(&Entry, &str) -> u8, memory: &dyn Memory, use_memory: bool, pause: &mut dyn FnMut(usize)) -> Vec<Done> {
+    drive_patient(entries, nodes, knows, memory, use_memory, Limits::default(), pause)
 }
 
 /// How many jobs wait in a chain behind each job: the job with the longest chain starts first, so that the end of the run does not
@@ -626,6 +624,17 @@ pub fn chains(entries: &[Entry]) -> Vec<usize> {
     behind
 }
 
+/// The node for the scheduler, with the `used` places that jobs of this run have there.
+fn report_of(node: &Node, used: usize, knows: u8) -> plan::NodeReport {
+    let mut report = node.launcher.report();
+    report.name.clone_from(&node.name);
+    report.press(0.0, used, node.slots);
+    report.knows = knows;
+    // whether it takes the job, and now, was asked before
+    report.state = plan::State::Open;
+    report
+}
+
 /// What happened to a job before the try that counts.
 #[derive(Default)]
 struct Tries {
@@ -645,7 +654,7 @@ struct Tries {
 pub fn drive_patient(
     entries: &[Entry],
     nodes: &mut [Node],
-    choose: &dyn Fn(&Entry, &[&str]) -> usize,
+    knows: &dyn Fn(&Entry, &str) -> u8,
     memory: &dyn Memory,
     use_memory: bool,
     Limits { patience, rest, at_once }: Limits,
@@ -780,11 +789,15 @@ pub fn drive_patient(
                 continue;
             }
             tries[at].closed_since = None;
-            // the node with the most room first; `choose` prefers the one that knows the job
-            let share = |k: &usize| used[*k] as f64 / nodes[*k].slots.max(1) as f64 + nodes[*k].launcher.load();
-            free.sort_by(|a, b| share(a).total_cmp(&share(b)));
-            let names: Vec<&str> = free.iter().map(|k| nodes[*k].name.as_str()).collect();
-            let node = free[choose(&entries[at], &names).min(free.len() - 1)];
+            let reports: Vec<plan::NodeReport> = free.iter().map(|k| report_of(&nodes[*k], used[*k], knows(&entries[at], &nodes[*k].name))).collect();
+            let node = match plan::best(&plan::PlanJob::plain(&entries[at].id), &reports) {
+                Ok((one, _)) => free[one],
+                Err(why) => {
+                    state[at] = State::Done(Done::without_running(Final::Blocked(format!("no machine takes it: {}", why.join("; ")))));
+                    moved = true;
+                    continue;
+                }
+            };
             let needed: Vec<String> = entries[at].needs.clone();
             match nodes[node].launcher.start(&entries[at], &needed) {
                 Ok(run) => {
@@ -1008,8 +1021,8 @@ pub fn dry_plan(entries: &[Entry], slots: usize, nodes: &[&str], memory: &dyn Me
                 .iter()
                 .enumerate()
                 .map(|(slot, e)| {
-                    let at = ci_cache::affinity(memory, e, nodes);
-                    let node = nodes.get(at).copied().unwrap_or("here");
+                    let best = nodes.iter().rev().max_by_key(|node| ci_cache::knows(memory, e, node));
+                    let node = best.copied().unwrap_or("here");
                     let cache = ci_cache::hits_word(&memory.dir_hits(node, e));
                     DryJob {
                         id: e.id.clone(),
@@ -1372,9 +1385,8 @@ impl Launcher for Spawner {
         }
     }
 
-    fn load(&self) -> f64 {
-        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        system::load_average().unwrap_or(0.0) / cores as f64
+    fn report(&self) -> plan::NodeReport {
+        plan::bare_report()
     }
 
     fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
@@ -2039,7 +2051,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut at_start = None;
     let mut about = about_event(event.as_ref(), at);
     if native.is_some() {
-        about.push_str(" native");
+        // what passed on one processor says nothing about another
+        about.push_str(&format!(" native {}", plan::arch_name(plan::this_arch())));
     }
     let tree = match &native {
         Some(sha) => ci_cache::Tree::of_commit(root, sha),
@@ -2100,7 +2113,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let use_memory = options.leaves_out_unchanged_jobs();
     let mesh = Mesh::ask(store, if native.is_some() { Some("here") } else { options.node.as_deref() })?;
     let alone = options.node.as_deref().is_some_and(|n| n != "here");
-    let choose = |entry: &Entry, free: &[&str]| ci_cache::affinity(&memory, entry, free);
+    let knows = |entry: &Entry, node: &str| ci_cache::knows(&memory, entry, node);
     let names: Vec<&str> = (!alone).then_some("here").into_iter().chain(mesh.members().iter().map(|m| m.name.as_str())).collect();
     let places = (if alone { 0 } else { slots } + mesh.members().iter().map(|m| places_of(m)).sum::<usize>()).min(options.parallel.unwrap_or(usize::MAX));
     if options.dry {
@@ -2259,7 +2272,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     }
     nodes.extend(away.iter_mut().map(|one| Node { name: one.member.name.clone(), slots: places_of(&one.member), launcher: one }));
     let limits = Limits { at_once: options.parallel.unwrap_or(usize::MAX), ..Limits::default() };
-    let mut done = drive_patient(&entries, &mut nodes, &choose, &memory, use_memory, limits, &mut |running| {
+    let mut done = drive_patient(&entries, &mut nodes, &knows, &memory, use_memory, limits, &mut |running| {
         if let Some(host) = host.as_mut() {
             host.tick(running, crate::clock::now_ms(), &sched);
         }

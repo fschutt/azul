@@ -1453,6 +1453,30 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(held, b"localai-runtime-macos-arm64.dylib")
         self.assertEqual((plist["LSMinimumSystemVersion"], plist["CFBundleVersion"]), ("11.0", "7"))
 
+    def test_the_app_of_azworkspace_holds_azci_and_it_is_the_command_line_build(self):
+        app = next(a for a in demo_apps.load()["app"] if a["package"] == "AzWorkspace")
+        self.assertEqual([c for c in ("linux", "macos-arm64", "macos-intel", "windows", "ios-device") if demo_apps.brings_azci(app, c)],
+                         ["linux", "macos-arm64", "macos-intel"])
+        cmd = demo_build.azci_command("x86_64-apple-darwin")
+        self.assertEqual(cmd[cmd.index("--features") + 1], "metrics-db,mesh")
+        self.assertIn("--no-default-features", cmd)
+        self.assertEqual(cmd[-2:], ["--target", "x86_64-apple-darwin"])
+        signed = []
+        def run(cmd, **_):
+            signed.append(cmd)
+            return subprocess.CompletedProcess([], 0, "", "")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app_bundle.shutil, "which", lambda name: "/bin/true"), \
+                mock.patch.object(app_bundle.subprocess, "run", side_effect=run):
+            folder = pathlib.Path(d)
+            for name in ("AzWorkspace-macos", "azci-macos-arm64"):
+                (folder / name).write_bytes(name.encode())
+            packed = folder / demo_apps.macos_app_name(app, "macos-arm64")
+            demo_build.stage_macos_app(app, folder / "AzWorkspace-macos", packed, None, "11.0", {"name": "0.2.0", "build": "7"}, azci=folder / "azci-macos-arm64")
+            with tarfile.open(packed) as t:
+                held = next(m for m in t.getmembers() if m.name.endswith("/Contents/MacOS/azci"))
+                self.assertEqual((t.extractfile(held).read(), held.mode), (b"azci-macos-arm64", 0o755))
+        self.assertTrue(any(str(word).endswith("/MacOS/azci") for cmd in signed for word in cmd), "it is signed with the app")
+
     def test_the_apps_with_on_device_ai_are_built_in_one_group_and_its_job_builds_their_library(self):
         plan = demo_apps.plan(demo_apps.load())
         for key in ("apps_linux", "apps_macos", "apps_windows"):
@@ -2810,6 +2834,19 @@ class PublishTest(unittest.TestCase):
                 self.assertIn("\nIcon=io.azlin.widgets\n", entry)
                 self.assertIn("share/icons/hicolor/256x256/apps/io.azlin.widgets.png", t.getnames())
                 self.assertIn("share/metainfo/io.azlin.widgets.metainfo.xml", t.getnames())
+
+    def test_the_linux_download_of_azworkspace_has_azci_and_none_is_published_without(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.run_dir(pathlib.Path(d), ["AzWorkspace-linux"])
+            with self.assertRaises(SystemExit):
+                demo_publish.assemble(root, pathlib.Path(d) / "none", "0.2.0", "abc")
+            azci = root / "demoapps-x" / "demos-out" / "azci-linux"
+            azci.write_bytes(b"azci")
+            out = pathlib.Path(d) / "release"
+            demo_publish.assemble(root, out, "0.2.0", "abc", consume=True)
+            with tarfile.open(out / "AzWorkspace-linux.tar.gz") as t:
+                self.assertEqual((t.extractfile("azci").read(), t.getmember("azci").mode), (b"azci", 0o755))
+            self.assertFalse(azci.exists())
 
     def test_a_macos_program_without_its_app_stops_the_publication(self):
         with tempfile.TemporaryDirectory() as d:

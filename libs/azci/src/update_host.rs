@@ -200,13 +200,17 @@ pub fn standing(here: &Here, newest: &Newest) -> Result<Standing, Trouble> {
     })
 }
 
+/// How long an update waits for its turn. A program that this process starts at the same moment holds the open file, and the lock with it, until its
+/// exec: without a wait, an update that nobody else makes is refused now and then. Another update takes longer than this.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Takes the turn of an update of this program; it lasts as long as the file is open.
 fn turn(here: &Here) -> Result<std::fs::File, Trouble> {
     let lock = here.program.with_file_name(".azci.serial.lock");
     if crate::private::options_for_lock(&lock).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)) {
         return Err(Trouble::NotYours(here.program.parent().unwrap_or(&here.program).to_path_buf()));
     }
-    fsio::lock_file(&lock).map_err(Trouble::Program)?.ok_or(Trouble::Busy(lock))
+    fsio::lock_file_for(&lock, TURN_WAIT).map_err(Trouble::Program)?.ok_or(Trouble::Busy(lock))
 }
 
 /// Writes the serial of the release beside the program. It is no secret: the next one who asks can be another user than root.
