@@ -56,7 +56,8 @@ if ($Undo) {
 function Start-Listener {
   Get-ScheduledTask -TaskName $Task | Stop-ScheduledTask
   foreach ($folder in @($Store, $Node)) {
-    if (Get-ChildItem -LiteralPath $folder -Force | Select-Object -First 1) { Invoke-Checked "icacls $folder" { icacls.exe "$folder\*" /reset /T /C /Q } }
+    # through cmd: PowerShell 5.1 takes a line on standard error for the end of the script, and a folder that only the service opens gives one
+    cmd.exe /d /c "icacls ""$folder\*"" /reset /T /C /Q >nul 2>nul"
   }
   $sign = Join-Path $Node 'listening'
   if (Test-Path -LiteralPath $sign) { Remove-Item -LiteralPath $sign -Force }
@@ -143,6 +144,8 @@ Set-Closed $Store @("*${serviceSid}:(OI)(CI)M")
 Set-Closed $Node @("*${serviceSid}:(OI)(CI)M")
 $program = Join-Path $Bin 'azci.exe'
 if ([IO.Path]::GetFullPath($Exe) -ne $program) { Copy-Item -LiteralPath $Exe -Destination $program -Force }
+# azci sees by this file that the folder is closed already, and does not close each new folder below to the account that made it
+foreach ($folder in @($Store, $Node)) { [IO.File]::WriteAllText((Join-Path $folder '.closed'), '') }
 [IO.File]::WriteAllText((Join-Path $Store 'exe-account'), "$Runner`n$runnerPassword`n")
 
 foreach ($name in $Variables.Keys) {
