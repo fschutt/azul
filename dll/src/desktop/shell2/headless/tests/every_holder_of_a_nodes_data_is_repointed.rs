@@ -76,12 +76,6 @@ const NOT_WALKED: &[(&str, &str, &str)] = &[
         "Win32Window",
         "a context menu's items while its modal loop runs, taken as it opened",
     ),
-    ("dll/src/desktop/shell2/linux/gnome_menu/actions_protocol.rs", "DbusAction", REFILLED),
-    (
-        "dll/src/desktop/shell2/linux/gnome_menu/actions_protocol.rs",
-        "PendingMenuCallback",
-        IN_FLIGHT,
-    ),
     (
         "dll/src/desktop/extra/sqlite/mod.rs",
         "Inner",
