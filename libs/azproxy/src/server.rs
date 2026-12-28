@@ -1393,6 +1393,7 @@ impl Lane {
             Ok(coming) => coming,
             Err(why) => {
                 // Nothing more is read of it, so that the thread is free at once.
+                // drop: a visitor who has gone hears no refusal
                 let _ = http::write_response(&mut wire, &crate::coming::refusal(why, limits, now), None);
                 wire.finish();
                 return None;
