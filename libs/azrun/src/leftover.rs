@@ -22,7 +22,7 @@ static NOTES: &str = "processes";
 /// The moment a process started, in ticks since the machine did; `None` when it is gone, or on a system without `/proc`.
 #[must_use]
 pub fn started_at(pid: u32) -> Option<u64> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let text = crate::room::text_of(format!("/proc/{pid}/stat")).ok()?;
     // The name of the program stands in parentheses and may hold anything; the fields are counted after the last one.
     let (_, rest) = text.rsplit_once(')')?;
     let mut fields = rest.split_whitespace();
