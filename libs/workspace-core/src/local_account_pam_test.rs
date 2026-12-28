@@ -85,7 +85,7 @@ fn what_cannot_be_a_password_is_not_asked_about() {
 /// PAM of this computer, by hand: it notes a wrong password, and a third one can lock the account. `AZ_LOCAL_PASSWORD`: the right one, where
 /// the rules in /etc/pam.d are the ones of a test.
 #[test]
-#[ignore = "asks PAM of this computer"]
+#[cfg_attr(not(feature = "real-pam-tests"), ignore = "asks PAM of this computer")]
 fn pam_of_this_computer_answers() {
     let service = service().expect("rules");
     println!("rules: {service:?}, account: {:?}, may look up: {}", who(), may_look_up());

@@ -1629,9 +1629,11 @@ fn render_node(
             x: PixelValue::const_px(200),
             y: PixelValue::const_px(100),
         })];
+    // The close button (22 px with its border) starts at the left padding edge of the node, 11 px
+    // from its left side. 218 px further, it covers 229 to 251: the right end of the 250 px wide node.
     const STYLE_TRANSFORM_14683950870521466298_ITEMS: &[StyleTransform] =
         &[StyleTransform::Translate(StyleTransformTranslate2D {
-            x: PixelValue::const_px(240),
+            x: PixelValue::const_px(218),
             y: PixelValue::const_px(-10),
         })];
     const STYLE_FONT_FAMILY_8122988506401935406_ITEMS: &[StyleFontFamily] =
@@ -2727,11 +2729,14 @@ fn render_node(
             }),
         )),
     ];
-    // ...and what it declares after it.
-    const NODE_BOX_WIDTH: CssPropertyWithConditions =
+    // ...and what it declares after it: a width of 250 px including padding and border. The wires start and end at the
+    // sides of this box (see `NODE_WIDTH`).
+    const NODE_BOX_WIDTH: [CssPropertyWithConditions; 2] = [
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
         CssPropertyWithConditions::simple(CssProperty::Width(LayoutWidthValue::Exact(
             LayoutWidth::Px(PixelValue::const_px(250)),
-        )));
+        ))),
+    ];
 
     // NODE RENDER FUNCTION BEGIN
 
@@ -2834,7 +2839,7 @@ fn render_node(
         .with_css_props({
            // .node_graph_node: the constants, this node's transform, the width -
            // in the order the box has always declared them in
-           let mut props = Vec::with_capacity(NODE_BOX_PROPERTIES.len() + 2);
+           let mut props = Vec::with_capacity(NODE_BOX_PROPERTIES.len() + 3);
            props.extend_from_slice(NODE_BOX_PROPERTIES);
            props.push(CssPropertyWithConditions::simple(CssProperty::Transform(StyleTransformVecValue::Exact(
                if scale_factor == 1.0 {
@@ -2849,7 +2854,7 @@ fn render_node(
                     ]
                }.into()
            ))));
-           props.push(NODE_BOX_WIDTH);
+           props.extend(NODE_BOX_WIDTH);
            props.into()
         })
         .with_ids_and_classes({
@@ -9222,6 +9227,7 @@ mod audit_a3_solver_tests {
                 T::PaddingLeft,
                 T::PaddingRight,
                 T::Transform,
+                T::BoxSizing,
                 T::Width,
             ],
             "the properties of a node's box, in the order of the cascade"
@@ -9471,9 +9477,15 @@ mod audit_a3_solver_tests {
         g
     }
 
-    /// The wire of [`three_nodes`] leaves node 1 at (270, 30 + 71 + 7) and meets node 2 at (320, 60 + 71 + 7): it is level at y = 108
-    /// and 138 and upright at x = 295, 2 px thick. A drag of node 2 by (15, 60) then writes on the boxes and pieces what the builder would
-    /// have declared there: the frame is the one of the graph built with node 2 at (335, 120).
+    /// The wire of [`three_nodes`] leaves node 1 at (270, 30 + 71 + 7) and meets node 2 at (320, 60 + 71 + 7). It is level at y = 108
+    /// and 138, upright at x = 295, and 2 px thick.
+    ///
+    /// The label of a port is a strip of 15 px that lies over the wire and fades out to the side. The strip of node 1 covers the
+    /// rows 111 to 125, the one of node 2 begins at row 141. How far they reach to the side depends on the font, so the upright
+    /// piece is looked at above, between and beside them: in the rows 109, 128 and 134.
+    ///
+    /// Then node 2 is dragged by (15, 60). The new positions are written as transforms, and the frame has to be the same as
+    /// the one of a graph that is built with node 2 at (335, 120).
     #[cfg(feature = "cpurender")]
     #[test]
     fn a_wire_is_seen_and_a_drag_paints_it_where_the_next_build_does() {
@@ -9484,10 +9496,10 @@ mod audit_a3_solver_tests {
             <[u8; 4]>::try_from(&frame.data()[at..at + 4]).expect("a pixel")
         };
         let at_rest = frame_of(&lw);
-        for (x, y) in [(290, 108), (294, 115), (295, 123), (300, 138)] {
+        for (x, y) in [(290, 108), (295, 109), (294, 128), (295, 134), (300, 138)] {
             assert_eq!(colour(&at_rest, x, y), [1, 2, 3, 255], "the wire at ({x}, {y})");
         }
-        for (x, y) in [(280, 104), (290, 123), (300, 123), (310, 142)] {
+        for (x, y) in [(280, 104), (290, 130), (300, 130), (310, 134)] {
             assert_ne!(colour(&at_rest, x, y), [1, 2, 3, 255], "beside the wire at ({x}, {y})");
         }
 

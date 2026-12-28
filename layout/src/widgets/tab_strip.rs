@@ -440,10 +440,19 @@ fn pills_in(room: f32, width: f32, gap: f32) -> usize {
     }
 }
 
-/// The pills of each lane when `count` stand in lanes whose rooms take at most `caps` of them: the
-/// even split (the first lanes get the odd one out), and what a lane cannot take goes to the lanes
-/// that can, the nearest first. `None` when the lanes cannot take `count` together.
-fn lane_shares(caps: &[usize], count: usize) -> Option<Vec<usize>> {
+/// How the pills of a strip are distributed over its lanes. Example: 6 pills in a lane for 2 and a lane for 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaneSplit {
+    /// The same number in each lane, and one more in the first lanes if there is a remainder. 3 and 3 do not fit in the
+    /// example, so the pills have to be narrower.
+    Even,
+    /// The same number in each lane, but pills that do not fit move to the nearest lane with room: 2 and 4.
+    AsTheyFit,
+}
+
+/// The number of pills in each lane, for `count` pills and lanes that have room for at most `caps` pills. Returns `None`
+/// if they do not fit with this `split`.
+fn lane_shares(caps: &[usize], count: usize, split: LaneSplit) -> Option<Vec<usize>> {
     if caps.is_empty() || caps.iter().sum::<usize>() < count {
         return None;
     }
@@ -451,6 +460,10 @@ fn lane_shares(caps: &[usize], count: usize) -> Option<Vec<usize>> {
     let mut shares: Vec<usize> = (0..lanes)
         .map(|l| count / lanes + usize::from(l < count % lanes))
         .collect();
+    match split {
+        LaneSplit::Even => return shares.iter().zip(caps).all(|(share, cap)| share <= cap).then_some(shares),
+        LaneSplit::AsTheyFit => {}
+    }
     // What does not fit where it was dealt moves to the nearest lane with room.
     for l in 0..lanes {
         while shares[l] > caps[l] {
@@ -519,15 +532,23 @@ pub fn icon_pill_layout(lanes: &[(f32, f32)], count: usize, gap: f32) -> IconPil
     let Some(first) = lanes.first() else {
         return row(LANE_INSET);
     };
-    // The largest whole number of px first, down to the smallest; then the same with the tight room.
+    // Try each width from the largest to the smallest, first with an even split, then with an uneven one, then both
+    // again with less space between the pills. The first that fits is used, so three pills on both sides of a camera
+    // are preferred to two and four pills that are 1 px wider.
     let steps = (ICON_PILL_MAX - ICON_PILL_MIN) as u32;
-    let rounds = [(gap, LANE_INSET), (gap.min(TIGHT_GAP), TIGHT_GAP)];
-    for ((gap, ends), step) in rounds.into_iter().flat_map(|round| (0..=steps).map(move |step| (round, step))) {
+    let tight = gap.min(TIGHT_GAP);
+    let rounds = [
+        (gap, LANE_INSET, LaneSplit::Even),
+        (gap, LANE_INSET, LaneSplit::AsTheyFit),
+        (tight, TIGHT_GAP, LaneSplit::Even),
+        (tight, TIGHT_GAP, LaneSplit::AsTheyFit),
+    ];
+    for ((gap, ends, split), step) in rounds.into_iter().flat_map(|round| (0..=steps).map(move |step| (round, step))) {
         let width = ICON_PILL_MAX - step as f32;
         // The room of each lane for pills: the lane less the inset at both ends.
         let rooms = lanes.iter().map(|&(left, right)| (right - left) - 2.0 * inset(left, right, ends));
         let caps: Vec<usize> = rooms.map(|room| pills_in(room, width, gap)).collect();
-        if let Some(shares) = lane_shares(&caps, count) {
+        if let Some(shares) = lane_shares(&caps, count, split) {
             let mut positions = Vec::with_capacity(count);
             for (&(left, right), &share) in lanes.iter().zip(&shares) {
                 if share == 0 {
