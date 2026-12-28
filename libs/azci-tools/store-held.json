@@ -4338,6 +4338,48 @@
   },
   {
    "build": {
+    "commit": "15f577eb1b296c0ebf64bf7dc5838fe1c59fe335",
+    "file_sha256": "8dd0a2eb0a31a0a6c99ed251f668b3690d45f03ca8de46d40dd21d318dc74778",
+    "host": "azbuild-new2",
+    "ingest_sha256": "cd13c23f310083f44802c555a8a96cf4867e0aab32d184499e06241fccb3060f",
+    "job": "ENGINE-p25"
+   },
+   "digest": "sha384:ed18b0e05295954714fa21bd57caeca5fcd2010d378f40d7b8fdbf0594bc9363a74d3ec44df6922945ceb23fe2cfe191",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p114",
+    "aarch64-unknown-linux-gnu"
+   ],
+   "label": "wasmer 7.6.0-p114",
+   "size": 135413896,
+   "stored": 28781271,
+   "target": "aarch64-unknown-linux-gnu"
+  },
+  {
+   "build": {
+    "commit": "15f577eb1b296c0ebf64bf7dc5838fe1c59fe335",
+    "file_sha256": "42dd613d73e4f93d4946bfc2f330e98f4089478e901198ff735b7c20d9b7b62f",
+    "host": "azbuild-new2",
+    "ingest_sha256": "cd13c23f310083f44802c555a8a96cf4867e0aab32d184499e06241fccb3060f",
+    "job": "ENGINE-p25"
+   },
+   "digest": "sha384:b4a4eef713bf396c2475b4aaf31937fa6ab84f012fe5fae1523a3568b6bff53bdac5511332b7ca8e0dde0c90fb235901",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p114",
+    "x86_64-unknown-linux-gnu"
+   ],
+   "label": "wasmer 7.6.0-p114",
+   "size": 135409776,
+   "stored": 30928647,
+   "target": "x86_64-unknown-linux-gnu"
+  },
+  {
+   "build": {
     "commit": "421d70cb6528a53b071af11374f55525d8caae14",
     "file_sha256": "8513584995e7d97e6b9d4a9b75f258f86a82920fbfbf2c9e656632f8974ba083",
     "host": "azbuild-vps3",
@@ -4547,7 +4589,7 @@
    "target": "wasm32-wasix"
   }
  ],
- "plain_bytes": 6169654742,
- "stored_bytes": 1454697654,
+ "plain_bytes": 6440478414,
+ "stored_bytes": 1514407572,
  "upload_run": "local:RSTOOLS3"
 }

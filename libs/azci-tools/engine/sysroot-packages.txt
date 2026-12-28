@@ -1,0 +1,28 @@
+# The packages of Ubuntu that sysroot.py unpacks: processor, package, version, SHA-256, file. Written by `sysroot.py pin`, which reads the lists that Ubuntu
+# signed; a build reads only this file. A security fix in a C library that is linked statically (libgcc, libstdc++) comes with a new list.
+x86_64 libc6 2.35-0ubuntu3.20 14ab238f55befd2808dad0a9b6ac1b2de5217fcd0ec9ea437b46c78de7bcf0c5 pool/main/g/glibc/libc6_2.35-0ubuntu3.20_amd64.deb
+x86_64 libc6-dev 2.35-0ubuntu3.20 b3fdfb80631e6b3b66aec793e56a473469854c9b3f52dff6970994bf378e5d5b pool/main/g/glibc/libc6-dev_2.35-0ubuntu3.20_amd64.deb
+x86_64 linux-libc-dev 5.15.0-217.227 7e5f2a1181c314052df5287b1dd52eb2615a5f6faf205d25e72c68c6ca4d1a5c pool/main/l/linux/linux-libc-dev_5.15.0-217.227_amd64.deb
+x86_64 libgcc-s1 12.3.0-1ubuntu1~22.04.5 16e4a9793366f7167d7ffcb48045a65e976b4107a6393900d5a9bcdee97509b6 pool/main/g/gcc-12/libgcc-s1_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 libgcc-12-dev 12.3.0-1ubuntu1~22.04.5 451cd037e29ba8c8c34542b63a3faac16e332968a1242a66153a3b87a332c938 pool/main/g/gcc-12/libgcc-12-dev_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 libstdc++-12-dev 12.3.0-1ubuntu1~22.04.5 78d0de2a1d16c85bd6943e0768881b4569787516fb5b5867c9b60867c43802ea pool/universe/g/gcc-12/libstdc++-12-dev_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 libstdc++6 12.3.0-1ubuntu1~22.04.5 56e588bb53564be62797ea22b8376abf69413bf736b6161f5fc69df291da8932 pool/main/g/gcc-12/libstdc++6_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 libcrypt1 1:4.4.27-1 3fa566e9f861a08736cbc5a97562d9d6e4f0c00450fbeafcb6d7583423b04a98 pool/main/libx/libxcrypt/libcrypt1_4.4.27-1_amd64.deb
+x86_64 libcrypt-dev 1:4.4.27-1 a79be2f6e45823dcc09e04d5e98c88ec88d07d5b8895d05b875a8ade8b345efa pool/main/libx/libxcrypt/libcrypt-dev_4.4.27-1_amd64.deb
+x86_64 libgomp1 12.3.0-1ubuntu1~22.04.5 8527ebbdda9ebc63102676f8de0c7de2ec02e9fec96f8f850919826718f412fa pool/main/g/gcc-12/libgomp1_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 libitm1 12.3.0-1ubuntu1~22.04.5 862427c9928eb3a0bb7d2771940019c55147620f2faa9e4a5faa39b1d4ebdde5 pool/main/g/gcc-12/libitm1_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 libatomic1 12.3.0-1ubuntu1~22.04.5 fc9bf713bea6a2bf6c7a5e9a1b7bdd3c40e2089eb88ad45cd3178a8ce8560272 pool/main/g/gcc-12/libatomic1_12.3.0-1ubuntu1~22.04.5_amd64.deb
+x86_64 qemu-user-static 1:8.2.2+ds-0ubuntu1.20 e94a0792dcb65442162635e5c59edde797de30e883e3b6f41927cb9fcdd1dcb2 pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.20_amd64.deb
+aarch64 libc6 2.35-0ubuntu3.20 dc2b7ffb8a7adce6b352157af192cdecf169ee48c24dce3b2bd1056f7ec133f5 pool/main/g/glibc/libc6_2.35-0ubuntu3.20_arm64.deb
+aarch64 libc6-dev 2.35-0ubuntu3.20 0708cf7c31fb4e98df8f4214be489b86011f422326d91628f70b7380f5bfaa93 pool/main/g/glibc/libc6-dev_2.35-0ubuntu3.20_arm64.deb
+aarch64 linux-libc-dev 5.15.0-217.227 8ed6a869ab518766f9f7d55c9c176b63b669135c92ecb7993aa754874420a971 pool/main/l/linux/linux-libc-dev_5.15.0-217.227_arm64.deb
+aarch64 libgcc-s1 12.3.0-1ubuntu1~22.04.5 9cdefb2e2bce06a41cc7a0daa3e61cef289d45218d8b0a95e4dded4a7f33a1cf pool/main/g/gcc-12/libgcc-s1_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 libgcc-12-dev 12.3.0-1ubuntu1~22.04.5 dccbe3209ea7725707b3381e1ab55fa3bdf782067d94476513a0d411ae4368de pool/main/g/gcc-12/libgcc-12-dev_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 libstdc++-12-dev 12.3.0-1ubuntu1~22.04.5 058bd995a957bee576acfe759840bb9addba6667eaf2f3ead8a2edf2837c4832 pool/universe/g/gcc-12/libstdc++-12-dev_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 libstdc++6 12.3.0-1ubuntu1~22.04.5 411d9c59eff02773197a03e17966e9db0f257339d4a459e1a6cab0838277a3f8 pool/main/g/gcc-12/libstdc++6_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 libcrypt1 1:4.4.27-1 fb5f8d59de95bbb118a635e83e2a92077e13c6d297980dae3119df057bf88111 pool/main/libx/libxcrypt/libcrypt1_4.4.27-1_arm64.deb
+aarch64 libcrypt-dev 1:4.4.27-1 17805b64d386655edca4aafbf01e6b89bd3b9a35cde7a31da964dd766ad9c5b6 pool/main/libx/libxcrypt/libcrypt-dev_4.4.27-1_arm64.deb
+aarch64 libgomp1 12.3.0-1ubuntu1~22.04.5 f478e16361540d0c2d9d964242cc4c162fcfb86562eb376c402d2110cd4df50e pool/main/g/gcc-12/libgomp1_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 libitm1 12.3.0-1ubuntu1~22.04.5 2e1a46bfa2ac5c7839fe3cb3b06e5b8445f4206a44267dcc30bcbb493bc21571 pool/main/g/gcc-12/libitm1_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 libatomic1 12.3.0-1ubuntu1~22.04.5 707c900132ba9907761486191f3a1b65a713865f1f55730a4c86f2e5da96dd77 pool/main/g/gcc-12/libatomic1_12.3.0-1ubuntu1~22.04.5_arm64.deb
+aarch64 qemu-user-static 1:8.2.2+ds-0ubuntu1.20 d48d16638d07e0224bd4649dcd61e24be646e835a7aa16e01b65529c9765be8c pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.20_arm64.deb
