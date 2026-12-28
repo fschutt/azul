@@ -47,7 +47,8 @@ WITHDRAWN = "withdrawn/"
 
 
 def off_the_list(name: str, target: str) -> bool:
-    """A row that holds a signed text of its own (is_signed_text in libs/azci/src/tools_list.rs)."""
+    """True for a text that is signed by itself, for example the manifest of a release (azci-install, manifest) or the tools list. Same rule as is_signed_text
+    in libs/azci/src/tools_list.rs."""
     if name == "azlin-tools-list":
         return target in ("list", "list.sig")
     return name.endswith("-install") and target in ("manifest", "manifest.sig")
@@ -186,7 +187,7 @@ def pinned_patch_sets() -> set[str]:
 
 
 def rows_by_key(index_data: dict[str, Any]) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """{(name, version, target): row} of the tools in either format, for release_files."""
+    """The rows of the tools by (name, version, target), from the index of the live store or from store-held.json."""
     if "objects" in index_data:
         found = [dict(zip(("name", "version", "target"), o["key"][1:4]), digest=o["digest"], size=o.get("size")) for o in index_data["objects"] if o["key"][0] == "tools"]
     else:
@@ -195,8 +196,10 @@ def rows_by_key(index_data: dict[str, Any]) -> dict[tuple[str, str, str], dict[s
 
 
 def settle_release_files(report: dict[str, Any], index_data: dict[str, Any], fault_of: Any) -> None:
-    """Takes the files of a signed release out of "uploaded_not_signed". `fault_of(row, rows)` is None for a row that a signed manifest names. One that
-    is none keeps its place there, with the reason."""
+    """Checks every row of "uploaded_not_signed" against the signed manifest of its release and sorts it.
+
+    Example: azproxy 2026122401 with a good manifest moves to "files_of_a_signed_release". A file whose release has no manifest stays in
+    "uploaded_not_signed" and gets the reason under "why". `fault_of(row, rows)` returns None for a good file, see release_files.fault_of()."""
     store, left, good = rows_by_key(index_data), [], []
     for row in report["uploaded_not_signed"]:
         fault = fault_of(store[(row["name"], row["version"], row["target"])], store)

@@ -42,5 +42,5 @@ Before the first list is signed (an app without these stays on the version it wa
 
 - The build of AzWorkspace needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it. Without it the app asks for no list.
 - The install of a first mail server should ask for the list first. Today the app asks once a day when it has a server, and on the Versions page.
-- `check_tools_list_signed.py` knows the form of an install manifest only (`release_files.py`): before our own build of the server goes into the store it has to
-  read this list too. A list with the project's own addresses only needs nothing.
+- `release_files.py` reads the manifests of azci and azproxy. Before our own build of the mail server goes into the store, teach it the format of this list
+  (`azlin-mail-server 1`). A list with download addresses of the Stalwart project can be sent today.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for release_files.py: only a signed manifest that names exactly these bytes counts."""
+"""Unit tests for release_files.py: a file passes when a signed manifest names its size and its SHA-256."""
 import hashlib
 import subprocess
 import unittest
@@ -9,7 +9,7 @@ import release_check
 import release_files as mod
 from release_files import Fault
 
-FILE = b"the program " * 200_000  # more than two parts
+FILE = b"the program " * 200_000  # 2.4 MB, so it is read in three parts
 TARGET = "server-x86_64-unknown-linux-musl"
 
 
@@ -67,6 +67,13 @@ class ReleaseFiles(unittest.TestCase):
         store = {1: {"digest": "sha384:a", "encoding": "identity", "stored_size": len(FILE)}, 2: {"digest": "sha384:a", "encoding": "zstd", "stored_size": len(packed)}}
         with mock.patch.object(mod, "from_store", side_effect=lambda digest, size: iter([packed[:size]])):
             self.assertEqual(b"".join(mod.reader(store)("sha384:a", len(FILE))), FILE)
+
+    def test_a_packed_file_that_grows_beyond_its_size_is_stopped(self):
+        size, taken = 3 * mod.PART, 0
+        packed = subprocess.run(["zstd", "-q", "-c"], input=bytes(64 * mod.PART), capture_output=True, check=True).stdout
+        for part in mod.unpacked([packed], size):
+            taken += len(part)
+        self.assertEqual(taken, size + mod.PART)
 
     def test_a_store_that_serves_other_bytes_is_not(self):
         self.assertIs(self.judge(served=FILE[:-1] + b"!"), Fault.BYTES)

@@ -81,7 +81,7 @@ class CheckToolsListSignedTest(unittest.TestCase):
             held = {"objects": [{"key": ["tools", r["name"], r["version"], r["target"]], "digest": r["digest"], "size": 1} for r in listed + rows] + [{"key": ["artifacts", *MODULE], "digest": "sha384:999"}]}
             for data in (index, held):
                 rep = mod.compare_store_and_list(data, SAMPLE_LIST)
-                self.assertFalse(rep["ok"], "the name alone proves nothing")
+                self.assertFalse(rep["ok"], "a file waits for the check of its manifest")
                 mod.settle_release_files(rep, data, fault_of)
                 self.assertEqual((rep["ok"], [r["version"] for r in rep["uploaded_not_signed"]], rep["files_of_a_signed_release"]), (ok, left, ["azproxy 1 server"]))
 

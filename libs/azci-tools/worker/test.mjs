@@ -323,7 +323,7 @@ async function checkInstallFiles() {
       assert.equal(lines[0], "azlin-mail-server 1", "stalwart/manifest: first line");
       const ours = lines.filter((l) => l.startsWith("file ")).flatMap((l) => l.split(" ").slice(5).filter((a) => a.startsWith("https://tools.azlin.io/")).map((address) => [new URL(address).pathname, l.split(" ")[3]]));
       for (const [path, sha256] of ours) assert.equal(digest(await whole(await get(path)), "sha256"), sha256, `${path}: sha256`);
-      // a list may name the project's own addresses only; with a build of ours goes its source (AGPL)
+      // the list can point to the downloads of the Stalwart project, to our own build, or to both; the licence (AGPL) asks for the source beside our own build
       if (ours.length > 0) assert.equal(await status("/install/stalwart/stalwart-source"), 200, "the source of our build is not there");
       continue;
     }
