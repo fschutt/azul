@@ -5,7 +5,7 @@
 //! such a program does not have: the dialog of the system (macOS, and Windows from a build with a window), or the password of the account (Linux).
 //! A computer that has neither takes a typed "yes". That is weaker, and the question says so ([`Weaker`]): then a known agent is not asked at all.
 //!
-//! Nothing is asked when a program starts, only here.
+//! The question comes at the moment of such a yes. azci starts, lists and runs jobs without one.
 
 use std::{fmt, io::Write, time::Duration};
 
@@ -92,7 +92,7 @@ pub enum Way {
 }
 
 impl Way {
-    /// Nothing that a program sets decides it: no variable, and no file of this user.
+    /// Only the system and the build of azci decide it. A variable or a file of this user, which a program could set, is left out on purpose.
     pub fn of_this_computer() -> Way {
         if dialog::is_on_this_system() {
             return Way::Dialog;

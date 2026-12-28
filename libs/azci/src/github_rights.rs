@@ -1,8 +1,8 @@
 //! What the token of a job may do, as the `permissions:` of its workflow say it (`github_api.rs`).
 //!
-//! GitHub refuses a call that the workflow did not ask the right for, and so does azci: a job that passes here and is refused there would be no
-//! news to anybody until it matters. A workflow that says nothing gets what the settings of the repository say at GitHub, and nobody knows them here.
-//! It may read then, which is what GitHub gives a new repository, and a refused write says which line is missing.
+//! GitHub refuses a call that the workflow did not ask the right for, and so does azci. Otherwise a job could pass here for weeks and fail at
+//! GitHub on the day of a release. For a workflow without `permissions:` GitHub asks the settings of the repository, which azci cannot see. Such a workflow
+//! may read here, as in a new repository at GitHub, and a refused write names the line that is missing, for example `contents: write`.
 
 use serde_yaml::Value as Yaml;
 
@@ -54,7 +54,7 @@ impl Rights {
 pub enum May {
     Yes,
     No,
-    /// The workflow has no `permissions:`: the call is refused, and at GitHub the settings of the repository decide.
+    /// The workflow lacks `permissions:`. The call is refused here; at GitHub the settings of the repository would decide.
     Unsaid,
     /// It is the token of a person: only GitHub knows what that one may.
     OfAPerson,

@@ -96,7 +96,7 @@ fn job_line(text: &str, key: &str) -> usize {
     text.lines().position(|l| l.starts_with(' ') && l.trim_start().starts_with(head.as_str())).map_or(0, |p| p + 1)
 }
 
-/// The ends of an event's fields that hold a number, a digest or a word of GitHub: nothing a stranger can write a command in.
+/// The ends of an event's fields that hold a number, a digest or a word that GitHub chose, as in `github.event.number` or `head.sha`: they are safe to paste into a script.
 static NOT_FREE_TEXT: [&str; 12] =
     ["number", "id", "sha", "before", "after", "action", "node_id", "created_at", "updated_at", "merged", "draft", "conclusion"];
 

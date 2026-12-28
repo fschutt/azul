@@ -88,7 +88,7 @@ fn the_first_contact_shows_the_fingerprint_and_a_yes_pins_it() {
     let (done, asked) = contact(&root, "", Some(true));
     assert_eq!((done, asked.len()), (Ok(()), 1));
     assert_eq!(fs::read_to_string(root.join("known_hosts")).unwrap(), "box ssh-ed25519 AAAAed25519\n");
-    // the second contact asks nothing
+    // the second contact goes through without a question
     let (done, asked) = contact(&root, "", None);
     assert_eq!((done, asked.len()), (Ok(()), 0));
     // a machine that the person's own ssh knows by this key is no first contact, and one that it knows by another key is said to be one

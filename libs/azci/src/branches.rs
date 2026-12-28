@@ -75,7 +75,7 @@ pub enum Stands {
     Pull,
     /// The files are not those of a commit.
     Files,
-    /// A job that is not on the main branch started the run and gave it its inputs.
+    /// A job of a side branch or of a pull request started the run and gave it its inputs.
     StartedBelow,
     /// Nothing that was approved counts, so nobody knows which branches get secrets.
     Shut(Shut),

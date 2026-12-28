@@ -2,8 +2,8 @@
 //! (`cache_step.rs`), the folders that the native jobs of a repository share (`own_lane.rs`) and the remembered passes (`ci_cache.rs`).
 //!
 //! The process that starts the run works it out from the commits that it has fetched itself ([`crate::branches::Stands`]) and hands it to the jobs. As
-//! on GitHub a run reads what it kept itself and what the main branch kept, and it writes only for itself. So nothing that a side branch or the
-//! pull request of a stranger left is in a job of the main branch, which has the secrets.
+//! on GitHub a run reads what it kept itself and what the main branch kept, and it writes only for itself. Example: a pull
+//! request saves a cache with a changed compiler in it. The next job of the main branch, which has the secrets, reads the cache of the main branch.
 
 use std::path::PathBuf;
 

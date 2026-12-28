@@ -1652,7 +1652,8 @@ fn starter(dir: &Path) -> Result<Option<KeptFor>, String> {
     serde_json::from_str(&crate::fsio::read_text_capped(&file, 1 << 16)?).map(Some).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// How a run stands that a job started. It stands no higher than that job: its inputs come from there, and what it keeps is kept for the same ref.
+/// How a run stands that a job started: at most as high as that job. A job of a side branch that starts a release workflow on main hands it its inputs, so the
+/// run gets the rights of the side branch, and what it keeps is kept for that branch.
 fn held_down(stands: Stands, kept_for: KeptFor, starter: Option<KeptFor>) -> (Stands, KeptFor) {
     match starter {
         Some(by) if !by.is_main() => (if stands.gives_secrets() { Stands::StartedBelow } else { stands }, by),
@@ -2092,7 +2093,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         // what passed on one processor says nothing about another
         about.push_str(&format!(" native {}", plan::arch_name(plan::this_arch())));
     }
-    // what passed in a pull request says nothing about the main branch, also when somebody gives both the same name
+    // a pass of a pull request counts for that pull request only: one whose branch is called `main` still leaves the main branch to be tested
     about.push_str(&format!(" kept for {}", opened.kept_for.folder().display()));
     let tree = match &native {
         Some(sha) => ci_cache::Tree::of_commit(root, sha),

@@ -234,7 +234,7 @@ fn a_call_that_the_workflow_asked_no_right_for_is_refused() {
     assert_eq!(bed.call("POST", "/issues/7/comments", &json!({"body": "x"})).status, 201);
     bed.local.rights = Rights::Writes(vec!["contents".to_string()]);
     assert_eq!((release(&bed, "v1").status, release(&bed, "v2").unknown), (201, None));
-    // a workflow that says nothing reads, writes nothing and starts nothing
+    // a workflow without `permissions:` may read; a write and the start of a run are refused
     bed.local.rights = Rights::Unsaid;
     assert_eq!(bed.call("GET", "/releases", &Value::Null).status, 200);
     for (path, body) in [("/releases", json!({"tag_name": "v3"})), ("/issues/7/comments", json!({"body": "x"})), ("/actions/workflows/ci.yml/dispatches", json!({"ref": "main"}))] {

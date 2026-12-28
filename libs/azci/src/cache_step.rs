@@ -383,7 +383,7 @@ pub struct StepRun {
     pub scope: Scope,
     /// The repository: `GITHUB_REPOSITORY`, else the digest of the origin address.
     pub repo: String,
-    /// Whose entries of scope `pr` the run uses, as the name of a folder ([`KeptFor::folder`]): one pull request does not read what another one saved.
+    /// Whose entries of scope `pr` the run uses, as the name of a folder ([`KeptFor::folder`]): two pull requests have two folders, and each reads its own.
     pub of_ref: String,
     /// `os-arch-cpu_class-guest` of this machine.
     pub platform: String,
@@ -441,7 +441,7 @@ impl StepRun {
         }
     }
 
-    /// For a run whose standing is known. What its variables say makes nothing an entry of the main branch.
+    /// For a run whose standing azci worked out itself. A job that sets `GITHUB_REF=refs/heads/main` still writes the entries of its own branch.
     pub fn kept_for(mut self, kept_for: &KeptFor) -> StepRun {
         if !kept_for.is_main() {
             self.scope = Scope::Pr;

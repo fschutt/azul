@@ -1,9 +1,9 @@
 //! Reads what stands in the folder of a job through open folders, so what was looked at is what is read.
 //!
 //! A program of the job that still runs can put a pipe or a link in the place of a file between a look at the name and its opening: the pipe
-//! holds azci for ever, the link gives it a file of this machine. Here each folder on the way is opened below the one before it and held, a link
-//! is never followed, an open never waits, and the kind, the size and the mode are those of the open file. No more bytes are read of a file than
-//! it had when it was opened. The folder of the job itself is no link either. The rest of azci sees `below`, `file`, `text_inside` and
+//! holds azci for ever, the link gives it a file of this machine. Here each folder on the way is opened below the one before it and held, a
+//! link is refused, an open returns at once also for a pipe, and the kind, the size and the mode are those of the open file. Of a file that grows azci
+//! reads the bytes that it had when it was opened. The folder of the job itself has to be a folder too, and no link to one. The rest of azci sees `below`, `file`, `text_inside` and
 //! `remove_below`; what opens and lists is in [`Folder`], once for each kind of system. The one for a system without `openat` looks at the names.
 
 use std::{
@@ -320,7 +320,7 @@ pub fn at(path: &Path) -> Result<Stands, String> {
     Folder::open(above)?.at(name)
 }
 
-/// The file at `rel` below `root`; `None` when nothing is there.
+/// The file at `rel` below `root`; `None` when the name is free.
 pub fn file_if_there(root: &Path, rel: &str) -> Result<Option<Open>, String> {
     match below(root, rel)? {
         Stands::File(open) => Ok(Some(open)),

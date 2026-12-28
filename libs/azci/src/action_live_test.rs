@@ -93,7 +93,7 @@ fn a_file_of_a_step_that_is_not_understood_fails_the_step() {
     }
 }
 
-/// A step prints a file of a stranger. A folder that it names there is not one where the next step finds its programs.
+/// A step prints a file that somebody else wrote, with the line `::add-path::/work/planted` in it. The next step still finds its programs in the old folders.
 #[test]
 fn a_printed_add_path_changes_no_later_step() {
     let mut bed = Bed::new("add-path");

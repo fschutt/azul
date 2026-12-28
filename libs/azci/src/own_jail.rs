@@ -28,8 +28,9 @@
 //!     (CVE-2019-5736). It looks at the walls from inside before it says that the box stands ([`crate::own_box`]).
 //!
 //! No program enters a box later. A step is started by the first process, which was born inside: it is asked over a socket that lies outside, and gets
-//! two pipes and nothing else ([`step`], [`serve`]). Each step is under Landlock on top, so it cannot look into the first process. Where the rules cannot
-//! be laid no box stands; where the kernel has none, one stands only when the owner of the machine said so ([`Without`]).
+//! the two pipes for what the step prints ([`step`], [`serve`]). Each step is under Landlock on top, which keeps it from looking into the first process. When
+//! the kernel has Landlock and refuses the rules, the job ends with that reason. On a kernel that lacks Landlock a box stands when the owner of the
+//! machine has set `AZCI_NATIVE_WITHOUT=landlock` ([`Without`]).
 
 use std::path::PathBuf;
 

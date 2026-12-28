@@ -17,7 +17,7 @@ pub(crate) fn pipe(at: &Path) {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", io::Error::last_os_error());
 }
 
-/// What the file of the person holds: nothing that azci keeps or hands on may have it.
+/// What the file of the person holds. A test is red when these words turn up in something that azci kept or handed on.
 pub(crate) static OF_THE_PERSON: &str = "the key of the person";
 
 /// Whether a file in a folder holds what is the person's.

@@ -521,7 +521,7 @@ type Running = Arc<Mutex<HashMap<libc::pid_t, std::sync::mpsc::Sender<i32>>>>;
 ///
 /// # Errors
 ///
-/// Landlock is not round the steps, and `without` does not say that the box may go without it. Then it takes none.
+/// Landlock is missing or was refused, and `without` asks for it. The box then ends before its first step.
 pub fn serve(without: Without) -> Result<Under, String> {
     // SAFETY: a flag of this process; no program of the job looks into it or takes one of its handles.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
@@ -687,7 +687,8 @@ fn made() -> Done<OwnedFd> {
     }
 }
 
-/// Lays the rules on a thread that does nothing else: they stay with the thread, and it ends.
+/// Lays the rules on a thread that was started for this and ends afterwards. Rules stay with the thread that took them, so this one shows whether the
+/// kernel accepts them while the first process stays free of them.
 fn laid(rules: &OwnedFd) -> Done {
     let rules = rules.as_raw_fd();
     // SAFETY: the handle lives until the thread has ended, which the scope waits for.

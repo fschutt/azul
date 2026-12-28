@@ -270,7 +270,7 @@ impl Node {
     }
 
     /// The `-o` words that say which host key ssh takes: with a pin in the store only that one, else one that the user's own file has.
-    /// Neither takes a new key by itself.
+    /// With both, ssh refuses a machine that shows another key.
     fn host_key_options(&self) -> Vec<String> {
         match &self.pins {
             Some(file) => vec![

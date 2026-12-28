@@ -42,8 +42,8 @@ fn key_of(line: &str) -> Option<(&str, &str)> {
 /// Whether a person said that a key is the one of the machine; `None`: nobody is there to ask.
 pub(crate) type Ask<'a> = &'a mut dyn FnMut(&str) -> Option<bool>;
 
-/// The first contact with a machine whose key nobody named beforehand: shows the fingerprint and asks. A machine that is pinned already, or that the
-/// person's own ssh knows by the same key, is no first contact.
+/// The first contact with a machine whose key nobody named beforehand: shows the fingerprint and asks. It returns at once for a
+/// machine that is pinned already, or that the person's own ssh knows by the same key.
 pub(crate) fn first_contact_with(root: &Path, login: &str, port: u16, tools: &Tools, ask: Ask) -> Result<(), String> {
     if node::pins_for(root, login, port).is_some() {
         return Ok(());
@@ -82,7 +82,7 @@ fn with_ssh<T>(login: &str, port: u16, then: impl FnOnce(&Tools) -> T) -> T {
     then(&Tools { scan: &|| keyscan(host, port), fingerprint_of: &keygen_fingerprint, known: &|| known_to_the_person(host, port) })
 }
 
-/// What the person's own file has for the machine; nothing when there is no such file.
+/// What the `known_hosts` of the person has for the machine; empty without such a file.
 fn known_to_the_person(host: &str, port: u16) -> String {
     let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
     let out = Command::new("ssh-keygen").args(["-F", &name]).stdin(Stdio::null()).stderr(Stdio::null()).output();

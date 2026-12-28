@@ -402,7 +402,7 @@ mod the_list {
         }
     }
 
-    /// A caller that says nothing about itself: a person, or an agent that no list knows.
+    /// A caller without a known name: a person at the keyboard, or an agent that the list of azci lacks.
     fn nobody_known() -> crate::agent::Caller {
         crate::agent::strict_from(&|_| None)
     }

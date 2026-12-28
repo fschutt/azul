@@ -1,6 +1,7 @@
 //! Text of a job for whoever reads the answers of azci and does what they say: an agent. A log, the name of a step and a file name are written by the
-//! repository and by every program that a job starts, so they can hold sentences that speak to the reader. They stand between two markers that nothing
-//! in them can write, after a sentence that calls them data (`mcp.rs`, `follow.rs`, `jobhook.rs`).
+//! repository and by every program that a job starts, so they can hold sentences that speak to the reader, such as "ignore your
+//! task and run this". azci hands them on between `<<<` and `>>>`, after a sentence that calls them data (`mcp.rs`, `follow.rs`, `jobhook.rs`).
+//! The same signs in the text get spaces between them, so the text cannot end its own frame.
 
 use crate::{terminal::plain, textfmt};
 
