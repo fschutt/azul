@@ -123,6 +123,10 @@ azlin-workspace-core = { path = "../workspace-core", optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The list of the system calls that a native job may make (src/own_jail_linux.rs). azrun has it too.
+[target.'cfg(target_os = "linux")'.dependencies]
+azlin-syscalls = { path = "../syscalls" }
+
 # macOS: the login keychain for the build without the window (src/login_keychain.rs). The version azul uses (Cargo.lock has it).
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
