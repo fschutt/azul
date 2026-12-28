@@ -1761,7 +1761,7 @@ azworkspace-move-wait-active = Das DNS liegt jetzt bei Cloudflare.
 
 # Follow-up lane: the upgrade of the mail server (WS-21)
 azworkspace-upgrade-step-preflight = Mailserver prüfen
-azworkspace-upgrade-step-hold = Update vorbereiten
+azworkspace-upgrade-step-hold = Upgrade vorbereiten
 azworkspace-upgrade-step-stop = Mailserver stoppen
 azworkspace-upgrade-step-backup = Mail und Einstellungen sichern
 azworkspace-upgrade-step-replace = Neue Version herunterladen
@@ -5813,7 +5813,7 @@ azworkspace-upgrade-cannot-hold = Dieser Server kann andere nicht fernhalten, so
 azworkspace-upgrade-not-closed = Andere konnten die neue Version während des Tests erreichen ({ $at }).
 azworkspace-upgrade-still-closed = Die neue Version läuft, ist aber nicht erreichbar.
 azworkspace-upgrade-service-not-known = Der Server sagt nicht, ob der Mailserver läuft.
-azworkspace-upgrade-too-much = Der Server hat zu viele Domains für dieses Update. Es wurde nichts geändert.
+azworkspace-upgrade-too-much = Der Server hat zu viele Domains für dieses Upgrade. Es wurde nichts geändert.
 azworkspace-upgrade-not-open = Die neue Version ist noch nicht in Betrieb.
 azworkspace-upgrade-not-tried = E-Mail wurde mit der alten Version nicht getestet.
 azworkspace-upgrade-open-well = Ihr Mailserver läuft mit { $release }. Sie können noch zurückgehen.
@@ -5821,7 +5821,7 @@ azworkspace-upgrade-open-fault = Ihr Mailserver läuft mit { $release }, aber de
 azworkspace-upgrade-mail-since = Wenn Sie zurückgehen, liegt E-Mail seit { $time } nicht mehr in den Postfächern, sondern nur noch in einem Ordner auf dem Server.
 azworkspace-upgrade-mail-kept = E-Mail seit { $time } liegt nur in { $kept }.
 azworkspace-upgrade-step-outside = E-Mail von außen testen
-azworkspace-mailcheck-update-runs = Ein Update dieses Servers ist nicht abgeschlossen. Testen Sie E-Mail danach.
+azworkspace-mailcheck-update-runs = Ein Upgrade dieses Servers ist nicht abgeschlossen. Testen Sie E-Mail danach.
 azworkspace-mailcheck-cert-ok = Das Zertifikat von { $host } ist gültig.
 azworkspace-mailcheck-cert-bad = Das Zertifikat von { $host } ist nicht gültig.
 azworkspace-mailcheck-cert-unknown = Zertifikat nicht getestet: { $host } war nicht erreichbar.
