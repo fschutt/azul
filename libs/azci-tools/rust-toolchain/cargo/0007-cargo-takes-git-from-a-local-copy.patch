@@ -1,0 +1,86 @@
+diff --git a/src/tools/cargo/src/bin/cargo/main.rs b/src/tools/cargo/src/bin/cargo/main.rs
+--- a/src/tools/cargo/src/bin/cargo/main.rs
++++ b/src/tools/cargo/src/bin/cargo/main.rs
+@@ -398,4 +398,17 @@ fn init_git() {
+         git2::opts::set_verify_owner_validation(false)
+             .expect("set_verify_owner_validation should never fail");
+     }
++
++    // WASI has no network for git: the host puts repositories on the disk, and a folder with a
++    // `gitconfig` that names them (`url.<file:///...>.insteadOf`). It is read here and not from the
++    // home folder, where the program `git` would find it too: `git clone` of the same address is to
++    // get the repository itself.
++    #[cfg(target_os = "wasi")]
++    if let Some(folder) = env::var_os("CARGO_GIT_COPIES") {
++        // SAFETY: nothing has used libgit2 yet, and there is one thread.
++        unsafe {
++            git2::opts::set_search_path(git2::ConfigLevel::System, folder)
++                .expect("the folder of CARGO_GIT_COPIES has a name");
++        }
++    }
+ }
+diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sources/git/utils.rs
+--- a/src/tools/cargo/src/sources/git/utils.rs
++++ b/src/tools/cargo/src/sources/git/utils.rs
+@@ -1022,12 +1022,7 @@ pub fn fetch(
+     remote_kind: RemoteKind,
+ ) -> CargoResult<()> {
+     #[cfg(target_os = "wasi")]
+-    anyhow::bail!(
+-        "cannot fetch git repository `{remote_url}`: git dependencies are not \
+-         supported on WASI (no git network transport); \
+-         vendor the dependency or use a path dependency"
+-    );
+-    #[allow(unreachable_code)]
++    only_a_local_copy(repo, remote_url, locked_reference)?;
+     if let Some(offline_flag) = gctx.offline_flag() {
+         anyhow::bail!(
+             "attempting to update a git repository, but {offline_flag} \
+@@ -1110,7 +1105,10 @@ pub fn fetch(
+     }
+ 
+     debug!("doing a fetch for {remote_url}");
+-    let result = if let Some(true) = gctx.net_config()?.git_fetch_with_cli {
++    // On WASI a copy on the disk is read by libgit2, and no other program is started for it.
++    let result = if cfg!(target_os = "wasi") {
++        fetch_with_libgit2(repo, remote_url, refspecs, tags, shallow, gctx)
++    } else if let Some(true) = gctx.net_config()?.git_fetch_with_cli {
+         fetch_with_cli(repo, remote_url, &refspecs, tags, shallow, gctx)
+     } else if gctx.cli_unstable().gitoxide.map_or(false, |git| git.fetch) {
+         fetch_with_gitoxide(repo, remote_url, refspecs, tags, shallow, gctx)
+@@ -1386,6 +1384,35 @@ https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli",
+     Ok(())
+ }
+ 
++/// WASI has no network for git. The host puts a repository on the disk, and names it in the `gitconfig` of the folder
++/// `CARGO_GIT_COPIES`:
++///
++/// ```text
++/// [url "file:///copies/a.git"]
++///     insteadOf = https://example.org/a
++/// ```
++///
++/// Only a full commit is taken from it, as `Cargo.lock` names it. The copy knows nothing of where a branch or a tag is now.
++#[cfg(target_os = "wasi")]
++fn only_a_local_copy(repo: &git2::Repository, remote_url: &str, reference: &GitReference) -> CargoResult<()> {
++    let full_commit = matches!(reference, GitReference::Rev(rev) if rev_to_oid(rev).is_some());
++    if !full_commit {
++        anyhow::bail!(
++            "cannot fetch git repository `{remote_url}`: on WASI only a commit that Cargo.lock names is \
++             fetched, and a branch, a tag or a short commit is not; commit Cargo.lock and use --locked"
++        );
++    }
++    // libgit2 has put the address of the config in the place of the one that was asked for
++    let remote = repo.remote_anonymous(remote_url)?;
++    if !remote.url().is_ok_and(|url| url.starts_with("file:///")) {
++        anyhow::bail!(
++            "cannot fetch git repository `{remote_url}`: WASI has no network for git, and the gitconfig \
++             of CARGO_GIT_COPIES names no copy on the disk for this address"
++        );
++    }
++    Ok(())
++}
++
+ #[cfg(target_os = "wasi")]
+ fn fetch_with_gitoxide(
+     _repo: &mut git2::Repository,
