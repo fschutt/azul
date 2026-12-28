@@ -954,7 +954,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--wait", "SECONDS", "with discover: how long to listen (3; at most 30)"),
             JSON,
             ("--ssh-port", "PORT", "with announce: the port of the sshd of this machine (22)"),
-            ("--host-key", "SHA256:HASH", "with add: the host key of its sshd: ssh takes exactly this key"),
+            ("--host-key", "SHA256:HASH", "with add: the host key of its sshd: ssh takes exactly this key. Without it azci shows the key and asks"),
         ],
         notes: &[
             "update replaces azci on a node: the signed record of the file is verified, the sha384 is checked on both sides, a smoke job runs, and the old program stays as ~/.local/bin/azci.prev.",
@@ -1154,7 +1154,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci config generate", "write azci.json out of what the workflows do"),
         ],
         sentence: "Shows and approves what the azci.json of a repository opens: hosts, redirects, secrets, native jobs.",
-        usages: &["azci config", "azci config show", "azci config show --secrets", "azci config approve", "azci config forget", "azci config check", "azci config generate", "azci config generate --check", "azci config generate --yes", "azci config schema"],
+        usages: &["azci config", "azci config show", "azci config show --secrets", "azci config approve", "azci config approve OWNER/NAME@TAG", "azci config forget", "azci config check", "azci config generate", "azci config generate --check", "azci config generate --yes", "azci config schema"],
         examples: &[("look at the new lines and approve them", "azci config approve"), ("let a run of your CI end red when a workflow needs a line more", "azci config generate --check"), ("write the schema for an editor", "azci config schema")],
         flags: &[
             ("--check", "", "with generate: print the lines that the file lacks, and end with 1 when there is one"),
@@ -1163,6 +1163,7 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         notes: &[
             "A job reaches a host, uses a secret or runs on the machine itself once you approve azci.json. You approve it at a terminal, with azci config approve, or in AzWorkspace.",
+            "azci config approve OWNER/NAME@TAG takes the commit that the tag of an action names now, after it named another one before.",
             "An approval covers the exact lines that you see, for this repository. A line that you add or widen on the main branch is asked again, and the",
             "approved lines go on meanwhile. A line that you take out closes at once.",
             "The approval is a signed record. In a network, approve on the machine that holds the owner key or in AzWorkspace: it counts on every machine of the",
