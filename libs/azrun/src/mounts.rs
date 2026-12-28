@@ -17,6 +17,7 @@ use std::{
 use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
 
 use crate::{
+    os::fs::{set_mode, DirBuilderExt},
     plan::{Mode, Plan},
     quota,
 };

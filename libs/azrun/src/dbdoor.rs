@@ -19,7 +19,10 @@ use std::{
 
 use azlin_contain::Wall;
 
-use crate::ports::{Lease, PortPool};
+use crate::{
+    os::net::UnixStream,
+    ports::{Lease, PortPool},
+};
 
 /// The most connections of one app through one door at once.
 const MOST: usize = 128;

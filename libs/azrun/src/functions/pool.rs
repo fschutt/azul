@@ -29,6 +29,7 @@ use super::{
 use crate::{
     gate::{Denied, Gate},
     logs::{redact, Logs, MIN_SECRET_BYTES},
+    os::net::UnixStream,
 };
 
 /// The versions of one site that have functions at the same moment: the live one, the one before it, and previews.

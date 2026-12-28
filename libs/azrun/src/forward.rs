@@ -35,6 +35,7 @@ use crate::{
     instance::{Entered, Instance, Reached},
     logs,
     mounts,
+    os::fs::{identity, identity_of, OpenOptionsExt},
     runner::{Entry, Runner},
     stands::Stands,
     words::runs_as_code,
