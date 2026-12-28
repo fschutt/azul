@@ -5,6 +5,8 @@
 
 use azul::prelude::AppConfig;
 use azul_appkit::l10n;
+#[cfg(test)]
+use azul::fluent::FluentLocalizerHandle;
 
 /// AzWorkspace's words in English.
 pub(crate) const EN: &str = include_str!("../resources/en.ftl");
@@ -33,4 +35,13 @@ pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
 #[must_use]
 pub(crate) fn in_english() -> l10n::FluentWordsGuard {
     l10n::keep(&sources())
+}
+
+/// A test that makes a window says its words in English from then on, as every callback and every layout pass of the window does: the
+/// thread of a test ends with it, so nothing takes the words back.
+#[cfg(test)]
+pub(crate) fn in_english_as_a_callback() {
+    if FluentLocalizerHandle::of_running_callback().into_option().is_none() {
+        std::mem::forget(in_english());
+    }
 }
