@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// What a Gemini CLI backend is set up with.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct GeminiConfig {
     pub program: PathBuf,
     /// Empty: the CLI's own routing.
@@ -49,7 +49,7 @@ pub struct GeminiConfig {
 }
 
 /// The Gemini CLI backend.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct GeminiCli {
     pub config: GeminiConfig,
 }
@@ -120,7 +120,7 @@ pub fn spec(config: &GeminiConfig, call: &Call<'_>) -> Result<Spec, AgentError> 
     }
     let mut env_set = Vec::new();
     if let Some(key) = &config.key {
-        env_set.push(("GEMINI_API_KEY".to_string(), key.expose().to_string()));
+        env_set.push(("GEMINI_API_KEY".to_string(), key.with(str::to_string)));
     }
     Ok(Spec {
         program: config.program.clone(),
@@ -347,10 +347,12 @@ impl Backend for GeminiCli {
         ctl: &mut Control<'_>,
     ) -> Result<Completion, AgentError> {
         let spec = spec(&self.config, call)?;
-        let secrets: Vec<&str> = self.config.key.iter().map(Secret::expose).collect();
         let out = agent_process::run(&spec, ctl)
             .map_err(|failure| failure.into_error("gemini", Vec::new(), spec.timeout_ms))?;
-        read_output(&out, &self.config, &secrets)
+        match &self.config.key {
+            Some(key) => key.with(|key| read_output(&out, &self.config, &[key])),
+            None => read_output(&out, &self.config, &[]),
+        }
     }
 }
 

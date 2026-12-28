@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// What a `claude -p` backend is set up with.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ClaudeConfig {
     /// The program, found already.
     pub program: PathBuf,
@@ -59,7 +59,7 @@ pub struct ClaudeConfig {
 }
 
 /// The `claude -p` backend.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ClaudePrint {
     pub config: ClaudeConfig,
 }
@@ -119,7 +119,7 @@ pub fn args(config: &ClaudeConfig, call: &Call<'_>) -> Vec<String> {
 pub fn spec(config: &ClaudeConfig, call: &Call<'_>) -> Spec {
     let mut env_set = vec![("DISABLE_AUTOUPDATER".to_string(), "1".to_string())];
     if let Some(key) = &config.key {
-        env_set.push(("ANTHROPIC_API_KEY".to_string(), key.expose().to_string()));
+        env_set.push(("ANTHROPIC_API_KEY".to_string(), key.with(str::to_string)));
     }
     Spec {
         program: config.program.clone(),
@@ -316,10 +316,12 @@ impl Backend for ClaudePrint {
         ctl: &mut Control<'_>,
     ) -> Result<Completion, AgentError> {
         let spec = spec(&self.config, call);
-        let secrets: Vec<&str> = self.config.key.iter().map(Secret::expose).collect();
         let out = agent_process::run(&spec, ctl)
             .map_err(|failure| failure.into_error("claude", Vec::new(), spec.timeout_ms))?;
-        read_envelope(&out, &self.config, &secrets)
+        match &self.config.key {
+            Some(key) => key.with(|key| read_envelope(&out, &self.config, &[key])),
+            None => read_envelope(&out, &self.config, &[]),
+        }
     }
 }
 

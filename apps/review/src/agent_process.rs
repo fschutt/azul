@@ -33,7 +33,7 @@ const TAIL: Duration = Duration::from_millis(1_500);
 const BACKLOG: usize = 64;
 
 /// What to run.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Spec {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -47,6 +47,14 @@ pub struct Spec {
     pub timeout_ms: u64,
     pub max_stdout: usize,
     pub max_stderr: usize,
+}
+
+/// With the names of what is set in the environment and without the values: one of them is the key.
+impl std::fmt::Debug for Spec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_set: Vec<&str> = self.env_set.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Spec").field("program", &self.program).field("args", &self.args).field("cwd", &self.cwd).field("env_set", &env_set).finish_non_exhaustive()
+    }
 }
 
 /// What a program that ran to its end left.

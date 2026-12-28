@@ -620,7 +620,7 @@ fn the_key_is_read_from_the_environment_the_app_took_at_its_start() {
     let key = keys
         .resolve(&KeyRef::Env("A_KEY".to_string()))
         .expect("set");
-    assert_eq!(key.expose(), "secret-value", "trimmed");
+    assert_eq!(key, Secret::new("secret-value"), "trimmed");
     assert_eq!(
         keys.resolve(&KeyRef::Env("NOPE".to_string()))
             .expect_err("missing"),
@@ -655,9 +655,8 @@ fn the_key_is_read_from_the_keychain_when_it_is_there_and_the_failures_are_told_
     assert_eq!(
         with(Ok(Some("k-123456".to_string())))
             .resolve(&item)
-            .expect("there")
-            .expose(),
-        "k-123456"
+            .expect("there"),
+        Secret::new("k-123456")
     );
     assert!(matches!(
         with(Ok(None)).resolve(&item),
@@ -682,7 +681,7 @@ fn the_key_is_read_from_the_keychain_when_it_is_there_and_the_failures_are_told_
 #[test]
 fn a_secret_never_shows_in_its_debug_text() {
     let secret = Secret::new("hunter2-hunter2");
-    assert_eq!(format!("{secret:?}"), "Secret(***)");
+    assert_eq!(format!("{secret:?}"), "SecretText(..)");
     let keys = Keys {
         env: Env::from_pairs([("K".to_string(), "hunter2-hunter2".to_string())]),
         keychain: None,

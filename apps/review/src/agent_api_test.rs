@@ -630,3 +630,17 @@ fn the_gemini_path_goes_the_same_way() {
     ));
     assert_eq!(transport.requests().len(), 1);
 }
+
+#[test]
+fn a_request_does_not_print_the_key_in_its_header() {
+    let request = HttpRequest {
+        url: "https://api.kestrel.test/v1".to_string(),
+        headers: vec![("x-api-key".to_string(), "test-key-0123456789".to_string())],
+        body: Vec::new(),
+        content_type: String::new(),
+        timeout_secs: 1,
+        max_response: 1,
+    };
+    let shown = format!("{request:?}");
+    assert!(shown.contains("x-api-key") && !shown.contains("0123456789"), "{shown}");
+}

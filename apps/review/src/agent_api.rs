@@ -36,7 +36,7 @@ const NO_TOOLS: &str = "\n\nIn this run you have no tools and cannot read files:
 // ==== The transport ====
 
 /// A request to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -46,6 +46,14 @@ pub struct HttpRequest {
     pub timeout_secs: u32,
     /// A bigger answer is refused.
     pub max_response: usize,
+}
+
+/// With the names of the headers and without their values: one of them is the key.
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("HttpRequest").field("url", &self.url).field("headers", &headers).field("timeout_secs", &self.timeout_secs).finish_non_exhaustive()
+    }
 }
 
 /// What came back.
@@ -122,7 +130,7 @@ fn said(message: &str, secrets: &[&str]) -> String {
 // ==== Anthropic ====
 
 /// What an Anthropic API backend is set up with.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct AnthropicConfig {
     pub model: String,
     /// Empty: `https://api.anthropic.com`.
@@ -162,7 +170,7 @@ pub fn anthropic_request(config: &AnthropicConfig, call: &Call<'_>) -> HttpReque
     HttpRequest {
         url: url(&config.base_url, "https://api.anthropic.com", "v1/messages"),
         headers: vec![
-            ("x-api-key".to_string(), config.key.expose().to_string()),
+            ("x-api-key".to_string(), config.key.with(str::to_string)),
             (
                 "anthropic-version".to_string(),
                 ANTHROPIC_VERSION.to_string(),
@@ -191,8 +199,6 @@ fn anthropic_input_tokens(usage: &Json) -> Option<u64> {
 
 /// The failure an error status says.
 fn anthropic_error(reply: &HttpReply, config: &AnthropicConfig) -> AgentError {
-    let secret = config.key.expose();
-    let secrets = [secret];
     let text = String::from_utf8_lossy(&reply.body);
     let body = agent_json::parse(&text, config.limits.max_http_response_bytes).ok();
     let error = body.as_ref().and_then(|b| agent_json::get(b, "error"));
@@ -203,7 +209,7 @@ fn anthropic_error(reply: &HttpReply, config: &AnthropicConfig) -> AgentError {
     let message = error
         .and_then(|e| agent_json::str_of(e, "message"))
         .map_or_else(|| text.trim().to_string(), str::to_string);
-    let detail = said(&message, &secrets);
+    let detail = config.key.with(|key| said(&message, &[key]));
     match reply.status {
         404 if kind == "not_found_error" || message.to_lowercase().contains("model") => {
             AgentError::Settings {
@@ -330,11 +336,10 @@ impl Backend for AnthropicApi {
         if ctl.cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let key = self.config.key.expose().to_string();
         let reply = self
             .transport
             .send(&anthropic_request(&self.config, call))
-            .map_err(|e| transport_error(e, self.config.timeout_secs, &[&key]))?;
+            .map_err(|e| self.config.key.with(|key| transport_error(e, self.config.timeout_secs, &[key])))?;
         // a blocking request cannot be interrupted: a call cancelled meanwhile drops its answer
         if ctl.cancelled() {
             return Err(AgentError::Cancelled);
@@ -346,7 +351,7 @@ impl Backend for AnthropicApi {
 // ==== Gemini ====
 
 /// What a Gemini API backend is set up with.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct GeminiApiConfig {
     pub model: String,
     /// Empty: `https://generativelanguage.googleapis.com`.
@@ -411,7 +416,7 @@ pub fn gemini_request(
         headers: vec![
             (
                 "x-goog-api-key".to_string(),
-                config.key.expose().to_string(),
+                config.key.with(str::to_string),
             ),
             ("accept".to_string(), "application/json".to_string()),
         ],
@@ -432,8 +437,6 @@ fn gemini_retry_after(error: &Json) -> Option<u32> {
 
 /// The failure an error status says.
 fn gemini_error(reply: &HttpReply, config: &GeminiApiConfig) -> AgentError {
-    let secret = config.key.expose();
-    let secrets = [secret];
     let text = String::from_utf8_lossy(&reply.body);
     let body = agent_json::parse(&text, config.limits.max_http_response_bytes).ok();
     let error = body.as_ref().and_then(|b| agent_json::get(b, "error"));
@@ -444,7 +447,7 @@ fn gemini_error(reply: &HttpReply, config: &GeminiApiConfig) -> AgentError {
     let message = error
         .and_then(|e| agent_json::str_of(e, "message"))
         .map_or_else(|| text.trim().to_string(), str::to_string);
-    let detail = said(&message, &secrets);
+    let detail = config.key.with(|key| said(&message, &[key]));
     match reply.status {
         404 => AgentError::Settings {
             why: format!(
@@ -571,11 +574,10 @@ impl Backend for GeminiApi {
             return Err(AgentError::Cancelled);
         }
         let request = gemini_request(&self.config, call)?;
-        let key = self.config.key.expose().to_string();
         let reply = self
             .transport
             .send(&request)
-            .map_err(|e| transport_error(e, self.config.timeout_secs, &[&key]))?;
+            .map_err(|e| self.config.key.with(|key| transport_error(e, self.config.timeout_secs, &[key])))?;
         if ctl.cancelled() {
             return Err(AgentError::Cancelled);
         }

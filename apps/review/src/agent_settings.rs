@@ -258,28 +258,8 @@ pub fn looks_like_secret(text: &str) -> bool {
         && !shaped_like_a_name
 }
 
-/// A key that is not echoed: its debug text hides it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The key, for the one place that sends it.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(***)")
-    }
-}
+/// A key: it prints as nothing and is wiped when it goes.
+pub use azul_crypto::SecretText as Secret;
 
 /// The process's environment, taken once at the start of the app and handed on (nothing below
 /// reads the live environment).
@@ -356,9 +336,9 @@ impl Keys {
                         why: "there is no keychain to read the key from".to_string(),
                     });
                 };
-                match keychain.read(item) {
-                    Ok(Some(value)) if !value.trim().is_empty() => Ok(Secret::new(value.trim())),
-                    Ok(_) => Err(missing()),
+                match keychain.read(item).map(|value| value.map(|value| Secret::new(value).trimmed())) {
+                    Ok(Some(value)) if !value.is_empty() => Ok(value),
+                    Ok(Some(_) | None) => Err(missing()),
                     Err(why) => Err(AgentError::KeyDenied {
                         reference: reference.text(),
                         why: crate::agent_backend::scrub(&why, &[]),
