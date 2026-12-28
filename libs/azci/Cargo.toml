@@ -42,6 +42,8 @@ embedded = ["dep:wasmer-cli"]
 install = ["dep:azlin-workspace-core"]
 
 [dependencies]
+# Runs another program: a time limit, both outputs read at the same time and capped, and the end of what it started.
+azlin-run-program = { path = "../../libs/run-program" }
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
 azlin-secrets = { path = "../../libs/azlin-secrets" }
 # The process above the listener and the watcher, which starts them again after a crash (nothing under systemd and launchd), and the names of the signals.

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
+    process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -544,6 +545,19 @@ fn git_here(dir: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn git_answers_while_it_still_reads_a_long_list_of_names() {
+    let dir = scratch("long-list");
+    git_here(&dir, &["init", "--quiet"]);
+    // 2 MB each way: git says something about each name before it reads the next ones, and a pipe holds 64 KB
+    let names: String = (0..20_000).map(|n| format!("{n:0>100}\0")).collect();
+    let repository = Repository::at(&dir).unwrap();
+    let said = run_git(repository.command().args(["check-attr", "-z", "--stdin", "filter"]), Some(names.as_bytes()), LOCAL_GIT, Asks::Never).unwrap();
+    assert_eq!(said.matches("unspecified").count(), 20_000);
+    let why = run_git(repository.command().args(["check-attr", "--no-such-word"]), None, LOCAL_GIT, Asks::Never).unwrap_err();
+    assert!(why.starts_with("git check-attr: "), "{why}");
 }
 
 #[test]

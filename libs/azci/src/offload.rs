@@ -16,10 +16,12 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    time::Duration,
 };
+
+use azlin_run_program::{Cap, End, Input, Output, Program, Run, Time, Zeroizing};
 
 use crate::{
     forge::{Forge, ForgeNode, Github, Handle, RealGh, Request, Target},
@@ -327,7 +329,7 @@ impl GitRepo {
 
     /// git with the copy of the index.
     fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
-        run_git(self.command()?.args(args), stdin)
+        run_git(self.command()?.args(args), stdin, LOCAL_GIT, Asks::Never)
     }
 
     fn command(&self) -> Result<Command, String> {
@@ -356,18 +358,45 @@ fn is_behind_a_link(top: &Path, name: &[u8]) -> bool {
     })
 }
 
-fn run_git(command: &mut Command, stdin: Option<&[u8]>) -> Result<String, String> {
-    command.stderr(Stdio::piped()).stdout(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
-    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(bytes).map_err(|e| format!("git: {e}"))?;
+/// How long git may work on the files of a checkout, for example hash an assumed file on a slow disk.
+const LOCAL_GIT: Duration = Duration::from_secs(10 * 60);
+/// How long the branch of a job may take to go up over a slow line.
+const PUSH: Duration = Duration::from_secs(60 * 60);
+/// The most that git may say, for example the names of all changed files.
+const MOST_SAID: usize = 64 << 20;
+
+/// Whether git can ask the person something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    Never,
+    /// A push over ssh can need the passphrase of the key.
+    AtTheTerminal,
+}
+
+/// Runs a git that `crate::git` has put together: what it printed.
+fn run_git(command: &Command, stdin: Option<&[u8]>, limit: Duration, asks: Asks) -> Result<String, String> {
+    let mut run = Run::new(Program::named(&command.get_program().to_string_lossy()), command.get_args(), Time::AtMost(limit)).out(Output::Kept(Cap::first(MOST_SAID).ends_over()));
+    if let Some(folder) = command.get_current_dir() {
+        run = run.folder(folder);
     }
-    let output = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
-    } else {
-        let said = String::from_utf8_lossy(&output.stderr);
-        Err(format!("git {}: {}", crate::git::word_of(command), said.lines().next().unwrap_or("failed")))
+    for (name, value) in command.get_envs() {
+        run = match value {
+            Some(value) => run.variable(name, value),
+            None => run.without(name),
+        };
+    }
+    if let Some(bytes) = stdin {
+        run = run.input(Input::Bytes(Zeroizing::new(bytes.to_vec())));
+    }
+    if asks == Asks::AtTheTerminal {
+        run = run.may_ask_at_the_terminal();
+    }
+    let ran = run.run().map_err(|why| why.to_string())?;
+    let word = crate::git::word_of(command);
+    match ran.end {
+        End::Code(0) => Ok(ran.out.text().trim_end().to_string()),
+        End::Code(_) => Err(format!("git {word}: {}", ran.err.text().lines().next().unwrap_or("failed"))),
+        end => Err(format!("git {word} {end}")),
     }
 }
 
@@ -408,11 +437,11 @@ impl Repo for GitRepo {
         // the new commit is in the folder of the repository that is open
         let reached = self.repository.reach_address(&self.remote)?;
         let args = ["push", "--quiet", "--no-verify", "--recurse-submodules=no", "--", &self.remote, &format!("{commit}:refs/heads/{branch}")];
-        run_git(reached.command().args(args), None).map(|_| ()).map_err(|why| why + &reached.note())
+        run_git(reached.command().args(args), None, PUSH, Asks::AtTheTerminal).map(|_| ()).map_err(|why| why + &reached.note())
     }
 
     fn changes(&self) -> Result<Vec<String>, String> {
-        let said = run_git(self.repository.command().args(["diff", "--name-only", "-z", crate::git::NOT_IN_SUBMODULES, "HEAD"]), None)?;
+        let said = run_git(self.repository.command().args(["diff", "--name-only", "-z", crate::git::NOT_IN_SUBMODULES, "HEAD"]), None, LOCAL_GIT, Asks::Never)?;
         Ok(said.split('\0').filter(|name| !name.is_empty()).map(str::to_string).collect())
     }
 }
