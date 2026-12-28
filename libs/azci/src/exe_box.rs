@@ -21,6 +21,7 @@ use std::{
 
 use crate::{
     clock::now_ms,
+    defender::Since,
     disk_guard,
     exe_ask::{Ask, FileSays, Kind, No},
     exe_list,
@@ -162,6 +163,7 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
     disk_guard::admit(store)?;
     crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
+    let began = Since::now();
     let made = (|| -> Result<(), String> {
         crate::private::write(&mark(&job, "exe"), sender).map_err(|e| format!("the job folder: {e}"))?;
         fill(&job.work())?;
@@ -179,7 +181,7 @@ pub fn start(store: &Store, spec: &Spec, secrets: &[u8], sender: &str, fill: &mu
             FileSays::Library | FileSays::Other | FileSays::NoProgram => Err(format!("{} is no program that this machine starts", ask.program)),
         }
     })();
-    made.and_then(|()| runner::spawn_process(store, &job, VERB, &[], &job.log_path())).map_err(|why| runner::failed(&job, why))?;
+    made.and_then(|()| runner::spawn_process(store, &job, VERB, &[], &job.log_path())).map_err(|why| runner::failed(&job, began.said(&job.dir).unwrap_or(why)))?;
     Ok(job)
 }
 
@@ -191,7 +193,17 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     job.write_state(&state).map_err(|e| e.to_string())?;
     let _heartbeat = runner::Heartbeat::start(job, Duration::from_millis(runner::BEAT_EVERY_MS));
     let printed_from = job.log_bytes();
+    let began = Since::now();
     let (mut ended, mut changed) = run(store, job).unwrap_or_else(|why| (Ended::NotStarted(why), Vec::new()));
+    if let Some(stopped) = began.said(&job.dir) {
+        eprintln!("AzCI: {stopped}");
+        // the error that Windows gave for it says less. A program that ended by itself keeps its code
+        ended = match ended {
+            Ended::NotStarted(_) => Ended::NotStarted(stopped),
+            Ended::Stopped(_) => Ended::Stopped(stopped),
+            Ended::Code(_) | Ended::Signal(_) | Ended::Cancelled => ended,
+        };
+    }
     // whoever reads the files of the job from here on reads those of azci, or none
     if let Err(why) = exe_back::exchange(&job.dir) {
         changed.clear();

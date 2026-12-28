@@ -15,7 +15,7 @@ const CLOSE: &str = include_str!("windows_close.ps1");
 const CLOSE_TIME: Duration = Duration::from_secs(120);
 const MOST_ANSWER: u64 = 64 * 1024;
 const SCRIPT: &str = include_str!("windows_setup.ps1");
-const USAGE: &str = "usage: azci native server --join NAME --at IP[:PORT] [--id SHORT] [--name MACHINE] [--allow-programs MACHINE], and later azci native server, azci native server --close rdp, or azci native server --undo";
+const USAGE: &str = "usage: azci native server --join NAME --at IP[:PORT] [--id SHORT] [--name MACHINE] [--allow-programs MACHINE] [--folder D:\\azci], and later azci native server, azci native server --close rdp, or azci native server --undo";
 
 /// What the person asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ enum Wanted {
     Again,
     /// One way in is closed in the firewall, after a yes.
     Close(Remote),
-    Join { network: String, at: String, id: Option<String>, name: Option<String>, programs: Option<String> },
+    Join { network: String, at: String, id: Option<String>, name: Option<String>, programs: Option<String>, folder: Option<String> },
 }
 
 /// A way in for remote work that azci does not need.
@@ -95,7 +95,7 @@ fn parse(args: &[&str]) -> Result<Wanted, String> {
         ["--close", word] => return Remote::of(word).map(Wanted::Close).ok_or_else(|| format!("{word:?}: azci closes rdp or winrm")),
         _ => {}
     }
-    let (mut network, mut at, mut id, mut name, mut programs) = (None, None, None, None, None);
+    let (mut network, mut at, mut id, mut name, mut programs, mut folder) = (None, None, None, None, None, None);
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         let value = args.next().filter(|value| !value.starts_with('-')).ok_or(USAGE)?.to_string();
@@ -105,12 +105,13 @@ fn parse(args: &[&str]) -> Result<Wanted, String> {
             "--id" => id = Some(value),
             "--name" => name = Some(value),
             "--allow-programs" => programs = Some(value),
+            "--folder" => folder = Some(value),
             _ => return Err(USAGE.to_string()),
         }
     }
     let at = at.ok_or(USAGE)?;
     address(&at)?;
-    Ok(Wanted::Join { network: network.ok_or(USAGE)?, at, id, name, programs })
+    Ok(Wanted::Join { network: network.ok_or(USAGE)?, at, id, name, programs, folder })
 }
 
 /// The address of `--at`: the firewall lets this one in beside the local network.
@@ -139,9 +140,16 @@ pub fn command(args: &[&str]) -> Result<(), String> {
         Wanted::Again | Wanted::Close(_) => {}
         Wanted::Join { at, .. } => more.extend(["-From".to_string(), address(at)?.ip().to_string(), "-Port".to_string(), crate::mesh::settings::LISTENER_PORT.to_string(), "-Later".to_string()]),
     }
-    let root = std::env::var_os("ProgramData").map(std::path::PathBuf::from).ok_or("the variable ProgramData is not set")?.join("Azlin");
+    let root = match &wanted {
+        Wanted::Join { folder: Some(folder), .. } => std::path::PathBuf::from(folder),
+        Wanted::Join { folder: None, .. } | Wanted::Undo | Wanted::Again | Wanted::Close(_) => std::env::var_os("ProgramData").map(std::path::PathBuf::from).ok_or("the variable ProgramData is not set")?.join("Azlin"),
+    };
+    if matches!(wanted, Wanted::Join { .. }) {
+        // the script refuses it when the service of this machine has another folder already
+        more.extend(["-Folder".to_string(), root.display().to_string()]);
+    }
     run_script(&me, &more)?;
-    let Wanted::Join { network, at, id, name, programs } = wanted else { return Ok(()) };
+    let Wanted::Join { network, at, id, name, programs, folder: _ } = wanted else { return Ok(()) };
     // from here on azci speaks of the service: the same folders, and no task of its own, since the script made one
     let program = root.join("bin").join("azci.exe");
     let azci = |words: &[&str]| -> Result<(), String> {

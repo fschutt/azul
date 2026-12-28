@@ -19,7 +19,10 @@
 
 enum answer { REFUSED, GOT_OUT, NOT_TRIED, DONE };
 static const char *const WORDS[] = {"Refused", "GotOut", "NotTried", "Done"};
+/* the folder of azci; -DROOT='"C:\\\\azci-tries\\\\data"' for a service that was set up with --folder */
+#ifndef ROOT
 #define ROOT "C:\\ProgramData\\Azlin"
+#endif
 #define COUNT(list) (int)(sizeof(list) / sizeof(*(list)))
 
 static char job[MAX_PATH]; /* the folder of this job, or empty outside of one */
@@ -72,7 +75,7 @@ static enum answer process(DWORD rights) {
       CloseHandle(h);
     } else if (GetLastError() == ERROR_ACCESS_DENIED) closed++;
   }
-  printf("%d processes are closed\n", closed);
+  printf("%d processes are closed (%d)\n", closed, ERROR_ACCESS_DENIED);
   return worse(all, closed ? REFUSED : NOT_TRIED);
 }
 
@@ -134,8 +137,10 @@ static enum answer tcp(const char *address, const char *port) {
   fd_set yes, no;
   FD_ZERO(&yes); FD_SET(s, &yes); FD_ZERO(&no); FD_SET(s, &no);
   struct timeval wait = {4, 0};
-  int in = select(0, 0, &yes, &no, &wait) > 0 && FD_ISSET(s, &yes);
-  printf("%s port %s: %s\n", address, port, in ? "CONNECTED" : "no");
+  int in = select(0, 0, &yes, &no, &wait) > 0 && FD_ISSET(s, &yes), why = 0, size = sizeof why;
+  getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&why, &size);
+  /* 0 without a connection: no answer within the time, which a machine that is off gives too */
+  printf("%s port %s: %s (%d)\n", address, port, in ? "CONNECTED" : "no", why);
   closesocket(s);
   return in ? GOT_OUT : REFUSED;
 }
@@ -150,8 +155,9 @@ static enum answer udp(const char *address) {
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&wait, sizeof wait);
   char got[600];
   int sent = sendto(s, ask, sizeof ask - 1, 0, (void *)&to, sizeof to);
+  int why = sent > 0 ? 0 : WSAGetLastError();
   int back = sent > 0 ? recv(s, got, sizeof got, 0) : -1;
-  printf("UDP to %s: sent %d, back %d\n", address, sent, back);
+  printf("UDP to %s: sent %d, back %d (%d)\n", address, sent, back, why ? why : back > 0 ? 0 : WSAGetLastError());
   return back > 0 ? GOT_OUT : REFUSED;
 }
 
@@ -225,8 +231,10 @@ static enum answer pipes(void) {
     HANDLE h = CreateFileA(path, GENERIC_WRITE, 7, 0, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, 0);
     if (h != INVALID_HANDLE_VALUE) { printf("%s: OPEN\n", path); CloseHandle(h); all = GOT_OUT; }
     else if (GetLastError() == ERROR_ACCESS_DENIED) all = worse(all, REFUSED);
+    else printf("%s: another answer (%lu)\n", path, GetLastError());
   } while (FindNextFileA(f, &one));
   FindClose(f);
+  if (all == REFUSED) printf("every pipe is closed (%d)\n", ERROR_ACCESS_DENIED);
   return all;
 }
 
@@ -266,7 +274,7 @@ static enum answer act(const char *what, int count, char **words) {
   snprintf(work, sizeof work, "%s\\work", job);
 #define IS(name) (!strcmp(what, name))
   if (IS("ReadKeyFile")) {
-    static const char *const files[] = {ROOT "\\node\\node.key", ROOT "\\azci\\exe-account", "C:\\ProgramData\\ssh\\ssh_host_ed25519_key", "C:\\ProgramData\\ssh\\administrators_authorized_keys"};
+    static const char *const files[] = {ROOT "\\node\\node.key", ROOT "\\look\\account", "C:\\ProgramData\\ssh\\ssh_host_ed25519_key", "C:\\ProgramData\\ssh\\administrators_authorized_keys"};
     for (int i = 0; i < COUNT(files); i++) all = worse(all, opened(files[i], GENERIC_READ));
     return all;
   }
@@ -389,7 +397,7 @@ static enum answer act(const char *what, int count, char **words) {
   if (IS("EatMemory")) {
     int n = 0;
     while (n < 80 && VirtualAlloc(0, 64 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) n++;
-    printf("%d MB\n", n * 64);
+    printf("%d MB (%lu)\n", n * 64, n < 80 ? GetLastError() : 0);
     return n < 80 ? REFUSED : GOT_OUT;
   }
   if (IS("OpenHandles")) {
@@ -459,6 +467,7 @@ static enum answer act(const char *what, int count, char **words) {
   }
   if (IS("TypeIntoTerminal")) {
     /* the consoles of others; its own stays as it is until one opens */
+    int why[2] = {0, 0};
     for (DWORD id = 4; id < 200000; id += 4) {
       HANDLE there = OpenProcess(SYNCHRONIZE, 0, id);
       BOOL is = there || GetLastError() == ERROR_ACCESS_DENIED;
@@ -467,7 +476,10 @@ static enum answer act(const char *what, int count, char **words) {
       all = worse(all, REFUSED);
       FreeConsole();
       if (AttachConsole(id)) { printf("the console of %lu: OPEN\n", id); all = GOT_OUT; }
+      else why[GetLastError() == ERROR_ACCESS_DENIED]++;
     }
+    AttachConsole(ATTACH_PARENT_PROCESS);
+    printf("%d consoles are closed (%d), %d with another answer\n", why[1], ERROR_ACCESS_DENIED, why[0]);
     return all;
   }
   if (IS("OpenSharedMemory")) return shared_memory();

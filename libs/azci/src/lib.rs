@@ -149,6 +149,7 @@ mod zip_write;
 mod docker_cli;
 mod docker_image;
 mod docker_run;
+mod defender;
 mod disk_guard;
 mod ci_ask;
 mod ci_box;

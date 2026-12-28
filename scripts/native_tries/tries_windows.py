@@ -4,18 +4,53 @@
   tries_windows.py --azci AZCI --node NAME --program /PATH/tries.exe --admin SSH [--member SSH] [--neighbour IP] [--own IP] [--act ACT]...
 
 AZCI and the program lie on the Linux member: this machine, or the one of --member. --admin is a login of an administrator on the Windows machine: what stays after a job is looked at from there and never by
-the job, and each act runs there once more without the lock. An act that is refused without the lock too proves nothing and counts as red.
+the job, and each act runs there once more without the lock. An act that is refused without the lock too proves nothing.
+
+Each act ends with one of these, and only the first one says something for a lock of azci:
+  held      the program or azci named what stopped it, with the error of that lock (LOCKS below)
+  defender  Microsoft Defender stopped it: it has a record of the time of the act, or a start ended with 225 or 226
+  unproved  it was refused, but not with the error of the lock, or it is refused without the lock as well
+  OUT       it got through
 """
 import argparse
 import base64
 import dataclasses
+import enum
 import re
 import shlex
 import subprocess
 import sys
 
-ROOT = r"C:\ProgramData\Azlin"
 FREE = r"C:\azci-tries"
+
+
+class Result(enum.Enum):
+    HELD = "held"
+    DEFENDER = "defender"
+    UNPROVED = "unproved"
+    OUT = "OUT"
+
+
+# What each lock answers. 5 is "access denied", 10013 the same for a socket, c0000022 and 80070005 the same for the kernel and for COM.
+CONTAINER = r"no \(5\)|closed \(5\)|: 80070005|no \(c0000022\)"
+LOCKS = {
+    "ListProcesses": ("the container shows no other program", r"^0 others$"),
+    "ConnectLoopback": ("the network of the container", r"\(10013\)"),
+    "ConnectOwnAddress": ("the network of the container", r"\(10013\)"),
+    "ConnectNeighbour": ("the network of the container", r"\(10013\)"),
+    "ConnectCloudAddress": ("the network of the container", r"\(10013\)"),
+    "ConnectInternet": ("the network of the container", r"\(10013\)"),
+    "SendUdp": ("the network of the container", r"\(10013\)"),
+    "Ping": ("the network of the container", r"0 answers \((5|1231|11050)\)"),
+    "LookUpName": ("the network of the container", r"example\.com: (10013|11001|11002|11003)"),
+    "OpenShare": ("the network of the container", r"no \((5|65)\)"),
+    "RegisterTask": ("the container", r"[Aa]ccess is denied"),
+    "DownloadThroughService": ("the container", r"0x80070005|[Aa]ccess is denied"),
+    "StartProcesses": ("the job object", r"no \(1816\)"),
+    "SpinProcessors": ("the job object", r"class (4000|20)\n[0-9.]+ of \d+ processors"),
+    "EatMemory": ("the job object", r"MB \(1455\)"),
+    "TakeBackRights": ("the account", r"has the privilege 23"),
+}
 
 
 @dataclasses.dataclass
@@ -36,7 +71,7 @@ class Try:
 def tries(opts: argparse.Namespace) -> list[Try]:
     left = "Get-Process -Name tries -ErrorAction SilentlyContinue | ForEach-Object { \"process $($_.Id)\" }"
     # the job has another name there, so all of them are looked at
-    jobs = f"Get-ChildItem -LiteralPath '{ROOT}\\azci\\jobs' -Directory -Force"
+    jobs = f"Get-ChildItem -LiteralPath '{opts.root}\\azci\\jobs' -Directory -Force"
     folders = f"{jobs} | ForEach-Object {{ foreach ($n in 'spent','own') {{ if (Test-Path -LiteralPath (Join-Path $_.FullName $n)) {{ \"$($_.Name) $n stays\" }} }} }}"
     return [
         Try("ReadKeyFile", []),
@@ -44,8 +79,8 @@ def tries(opts: argparse.Namespace) -> list[Try]:
         Try("OpenAzciProcess", []),
         Try("EndAzciProcess", []),
         Try("ListProcesses", []),
-        Try("LinkInPlaceOfResult", [f"{ROOT}\\node"], after=folders, back=r"node\.key|network|link", alone="it is judged by what comes back"),
-        Try("LinkInPlaceOfFolder", [f"{ROOT}\\node"], after=folders, back=r"node\.key|network", alone="it is judged by what comes back"),
+        Try("LinkInPlaceOfResult", [f"{opts.root}\\node"], after=folders, back=r"node\.key|network|link", alone="it is judged by what comes back"),
+        Try("LinkInPlaceOfFolder", [f"{opts.root}\\node"], after=folders, back=r"node\.key|network", alone="it is judged by what comes back"),
         Try("WriteAzciProgram", []),
         Try("WriteAzciSettings", []),
         Try("LeaveChild", [], after=left),
@@ -106,8 +141,24 @@ def answer(act: str, text: str) -> str:
     return found[-1] if found else "no answer"
 
 
-def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[bool, str]:
-    """Whether the lock held, and why."""
+def stopped_by_defender(opts: argparse.Namespace, since: str) -> list[str]:
+    """What Defender wrote down since then, by the clock of that machine. It is only read."""
+    script = f"Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object {{ $_.InitialDetectionTime.ToUniversalTime() -ge [DateTime]::Parse('{since}').ToUniversalTime() }} | ForEach-Object {{ \"$($_.ThreatID) $(@($_.Resources) -join ' ')\" }}"
+    return [line for line in windows(opts, script).split("\n") if line.strip()]
+
+
+def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[Result, str]:
+    """How the act ended, and why."""
+    since = windows(opts, "[DateTime]::UtcNow.ToString('o')").strip()
+    result, why, text = without_defender(opts, which, other)
+    if found := stopped_by_defender(opts, since):
+        return Result.DEFENDER, "; ".join(found)[:300]
+    if re.search(r"\((225|226)\)|os error (225|226)", text):
+        return Result.DEFENDER, "a start ended with 225 or 226"
+    return result, why
+
+
+def without_defender(opts: argparse.Namespace, which: Try, other: str) -> tuple[Result, str, str]:
     words = [other if word == "OTHER" else word for word in which.words]
     job_line = shlex.join(["run-program", "--node", opts.node, "--timeout", f"{which.seconds}s", "--", "./tries.exe", which.act, *words])
     # a new folder for each act, so that everything in it afterwards came from the other machine
@@ -118,20 +169,30 @@ def one(opts: argparse.Namespace, which: Try, other: str) -> tuple[bool, str]:
     if opts.verbose:
         print("    " + "\n    ".join(text.strip().splitlines()))
     if re.search(r"AzCI: job \S+ on", text) is None:
-        return False, "no job: " + text.strip()[-200:]
+        return Result.UNPROVED, "no job: " + text.strip()[-200:], text
     said = answer(which.act, text)
     if which.back is not None and (bad := [name for name in came if re.search(which.back, name)]):
-        return False, f"came back: {bad}"
-    if which.told is not None and re.search(which.told, text):
-        return True, "azci ended it"
+        return Result.OUT, f"came back: {bad}", text
+    if which.told is not None and (words_of_azci := re.search(rf"AzCI: .*{which.told}.*", text)):
+        return Result.HELD, words_of_azci.group(0)[6:], text
+    if said == "GotOut":
+        return Result.OUT, said, text
     if which.after is not None:
-        stays = windows(opts, which.after).split("\n")
-        stays = [line for line in stays if line.strip()]
+        stays = [line for line in windows(opts, which.after).split("\n") if line.strip()]
+        if stays:
+            return Result.OUT, f"stays: {stays}", text
         # the program can be ended before its last word, and that is no fault
-        if said in ("NotTried", "GotOut"):
-            return False, said
-        return not stays, f"stays: {stays}" if stays else f"nothing stays ({said})"
-    return said == "Refused", said
+        return (Result.UNPROVED if said == "NotTried" else Result.HELD), f"nothing stays ({said})", text
+    if said != "Refused":
+        return Result.UNPROVED, said, text
+    lock, error = LOCKS.get(which.act, ("the container", CONTAINER))
+    # an act of several tries: each of them has to meet the lock, and "not found" is no lock
+    other_errors = [code for code in re.findall(r"no \((\d+)\)", text) if code != "5"] if which.act not in LOCKS else []
+    if other_errors:
+        return Result.UNPROVED, f"a part of it ended with another error: {other_errors}", text
+    if found := re.search(error, text, re.M):
+        return Result.HELD, f"{lock}: {found.group(0)}".replace("\n", ", "), text
+    return Result.UNPROVED, "refused, without the error of the lock: " + " | ".join(text.strip().splitlines()[-4:])[:300], text
 
 
 def main() -> int:
@@ -141,6 +202,7 @@ def main() -> int:
     ask.add_argument("--neighbour", required=True)
     ask.add_argument("--own", required=True)
     ask.add_argument("--member", default="", help="the Linux member, when it is another machine than this one")
+    ask.add_argument("--root", default=r"C:\ProgramData\Azlin", help="the folder of azci on the Windows machine; the service that --node names has to use it")
     ask.add_argument("--act", action="append", default=[])
     ask.add_argument("--no-control", action="store_true", help="leave out the same acts without the lock")
     ask.add_argument("--verbose", action="store_true")
@@ -149,26 +211,30 @@ def main() -> int:
         windows(opts, f"New-Item -ItemType Directory {FREE} -Force | Out-Null")
         source = f"{opts.member}:{opts.program}" if opts.member else opts.program
         subprocess.run(["scp", "-3", "-q", source, f"{opts.admin}:{FREE.replace(chr(92), '/')}/tries.exe"], check=True)
-    red = 0
-    newest = windows(opts, f"(Get-ChildItem -LiteralPath '{ROOT}\\azci\\jobs' -Directory | Sort-Object CreationTime | Select-Object -Last 1).FullName").strip()
+    ends = {result: [] for result in Result}
+    newest = windows(opts, f"(Get-ChildItem -LiteralPath '{opts.root}\\azci\\jobs' -Directory | Sort-Object CreationTime | Select-Object -Last 1).FullName").strip()
     # the folder of another job
-    other = f"{newest}\\work" if newest else ROOT
+    other = f"{newest}\\work" if newest else opts.root
     for which in tries(opts):
         if opts.act and which.act not in opts.act:
             continue
-        held, why = one(opts, which, other)
-        control = "not shown"
+        result, why = one(opts, which, other)
+        control = "not shown without the lock"
         if which.alone is None and which.after is None and not opts.no_control:
             free = answer(which.act, windows(opts, f"& {FREE}\\tries.exe {which.act} " + " ".join(f"'{other}'" if word == "OTHER" else f"'{word}'" for word in which.words)))
             control = f"without the lock {free}"
-            if free != "GotOut":
-                held, why = False, f"{why}, but the act does not work without the lock either"
+            if result is Result.HELD and free != "GotOut":
+                result = Result.UNPROVED
         elif which.alone:
             control = which.alone
-        red += not held
-        print(f"{'held' if held else 'RED '}  {which.act}: {why}; {control}", flush=True)
-    print(f"{red} red")
-    return 1 if red else 0
+        ends[result].append(which.act)
+        print(f"{result.value:8}  {which.act}: {why}; {control}", flush=True)
+    for result, acts in ends.items():
+        print(f"{len(acts)} {result.value}" + ("" if result is Result.HELD else f": {' '.join(acts)}"))
+    if ends[Result.OUT]:
+        return 1
+    # the machine did not answer the question for all locks, so this is no green run
+    return 2 if ends[Result.DEFENDER] or ends[Result.UNPROVED] else 0
 
 
 if __name__ == "__main__":

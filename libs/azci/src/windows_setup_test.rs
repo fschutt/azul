@@ -7,8 +7,10 @@ fn the_line_needs_a_network_and_an_address() {
     let words = |text: &str| parse(&text.replace("AT", &at).split_whitespace().collect::<Vec<_>>());
     assert_eq!(words("--undo"), Ok(Wanted::Undo));
     assert_eq!(words(""), Ok(Wanted::Again));
-    let join = Wanted::Join { network: "home".to_string(), at: at.clone(), id: Some("a1b2c3".to_string()), name: Some("win".to_string()), programs: Some("box".to_string()) };
+    let join = Wanted::Join { network: "home".to_string(), at: at.clone(), id: Some("a1b2c3".to_string()), name: Some("win".to_string()), programs: Some("box".to_string()), folder: None };
     assert_eq!(words("--join home --at AT --id a1b2c3 --name win --allow-programs box"), Ok(join));
+    let Ok(Wanted::Join { folder: Some(folder), .. }) = words("--join home --at AT --folder D:\\azci") else { panic!("the folder is not taken") };
+    assert_eq!(folder, "D:\\azci");
     for bad in ["--join home", "--at AT", "--join --at AT", "--join home --at x@host:7477", "--join home --at AT --yes 1", "--undo --join home"] {
         assert!(words(bad).is_err(), "{bad:?}");
     }

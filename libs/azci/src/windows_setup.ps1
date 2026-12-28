@@ -2,7 +2,7 @@
 #
 # What it changes, each step said before it is made:
 #   1. a local account without rights, `azci`, which runs the service
-#   2. the folder %ProgramData%\Azlin with the program and the folders of the service, open to administrators, SYSTEM and `azci` only (the program: readable)
+#   2. the folder %ProgramData%\Azlin with the program and the folders of the service, open to administrators, SYSTEM and `azci` only (the program: readable). -Folder names another one
 #   3. the variables AZCI_HOME, AZCI_NODE_HOME, AZ_KEYRING and AZCI_SERVICE of the machine, so that azci typed by an administrator speaks of this service
 #      and makes no second one
 #   4. a rule of the firewall: UDP on the port of azci in, from the local network and the addresses in -From
@@ -11,6 +11,7 @@
 #      running, counts it, removes its account, and makes an account of its own for the next program, without a network
 #   7. on the first folder of the disk: programs in a strict container of Windows may see that it is there, and nothing in it. Without that `dir` does not work
 # An account or a folder with this name that this script did not make stops it, and nothing is changed.
+# -Folder takes another folder than %ProgramData%\Azlin, for example D:\azci on a disk for data. A later run finds it by the variable AZCI_HOME of the machine.
 # -Later leaves the task standing still, for a machine that joins first; -Start then starts it and waits until it listens.
 # The password is made here, and nobody sees it: it goes to the task.
 # A second run makes a new password and leaves the network, the keys, the jobs and the addresses of the firewall as they are. -Undo takes all but 2 back, and the folder stays.
@@ -18,6 +19,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [int]$Port = 0,
   [string[]]$From = @(),
+  [string]$Folder = '',
   [switch]$Later,
   [switch]$Start,
   [switch]$Undo
@@ -32,7 +34,19 @@ $AboutProgram = 'One program of another machine, for azci'
 $Task = 'azci-listener'
 $Look = 'azci-look'
 $RuleIn = 'azci-listener'
+# where the service of this machine has its folder: AZCI_HOME of the machine is `<folder>\azci` once this script has run
+$There = $null
+$had = [Environment]::GetEnvironmentVariable('AZCI_HOME', 'Machine')
+if ($had -and (Split-Path -Leaf $had) -eq 'azci' -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $had) 'bin\azci.exe'))) { $There = Split-Path -Parent $had }
 $Root = Join-Path $env:ProgramData 'Azlin'
+if ($Folder) {
+  if ($Folder -notmatch '^[A-Za-z]:\\[^\\]') { Write-Host "AzCI: $Folder is no folder on a disk of this machine, such as D:\azci."; exit 9 }
+  $Root = [IO.Path]::GetFullPath($Folder).TrimEnd('\')
+  if ($There -and $There -ne $Root) {
+    Write-Host "AzCI: the service of this machine has the folder $There. To take $Root, first: azci native server --undo. Nothing was changed."
+    exit 9
+  }
+} elseif ($There) { $Root = $There }
 $Bin = Join-Path $Root 'bin'
 $Disk = [IO.Path]::GetPathRoot($Root)
 # every program in a strict container, for Windows on all machines
@@ -242,6 +256,34 @@ function Assert-Folder([string]$Folder) {
   }
 }
 
+# Stops the set-up when somebody other than the administrators can rename or replace a folder above the one of azci: that person could put a program of their
+# own in the place of azci.exe. A new folder in C:\ is such a case, since every person with an account may change what is in it.
+function Assert-Above([string]$Folder) {
+  $trusted = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+  # to delete it or what is in it, to change its rights or its owner, and all rights at once
+  $changes = 0x10000 -bor 0x40 -bor 0x40000 -bor 0x80000 -bor 0x10000000
+  $disk = New-Object IO.DriveInfo([IO.Path]::GetPathRoot($Folder))
+  if ($disk.DriveType -ne 'Fixed' -or @('NTFS', 'ReFS') -notcontains $disk.DriveFormat) {
+    Write-Host "AzCI: $($disk.Name) is no disk of this machine that knows rights (NTFS or ReFS). Take another folder. Nothing was changed."
+    exit 9
+  }
+  for ($above = [IO.Path]::GetDirectoryName($Folder); $above -and $above -ne $disk.Name; $above = [IO.Path]::GetDirectoryName($above)) {
+    $item = Get-Item -LiteralPath $above -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { Write-Host "AzCI: $above is not there. Make it first, writable for administrators only, and start this line again."; exit 9 }
+    $acl = $item.GetAccessControl('Access, Owner')
+    $may = @($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value)
+    foreach ($entry in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+      if ($entry.AccessControlType -ne 'Allow' -or ($entry.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+      if ([int]$entry.FileSystemRights -band $changes) { $may += $entry.IdentityReference.Value }
+    }
+    $others = @($may | Where-Object { $trusted -notcontains $_ } | Select-Object -Unique)
+    if ($others.Count -gt 0 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      Write-Host "AzCI: others than the administrators can change $above ($($others -join ', ')). Take another folder or close this one. Nothing was changed."
+      exit 9
+    }
+  }
+}
+
 # Makes a folder that is closed from its first moment to everybody but administrators, SYSTEM and the accounts in $More, or closes one that is there.
 function Set-Closed([string]$Folder, [string]$More) {
   $acl = New-Object Security.AccessControl.DirectorySecurity
@@ -276,6 +318,7 @@ function Register-Look([string]$ServiceSid) {
 if ($Start) { Start-Listener; exit 0 }
 
 Assert-Account
+Assert-Above $Root
 foreach ($folder in @($Root, $Bin, $Store, $Node, $Seen)) { Assert-Folder $folder }
 
 Write-Host "AzCI: the account $Service"
