@@ -64,6 +64,8 @@ pub mod check;
 pub mod certs;
 pub mod cli;
 pub mod clock;
+#[cfg(feature = "server")]
+pub mod coming;
 pub mod commands;
 pub mod config;
 pub mod connect;
