@@ -15,9 +15,8 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -25,6 +24,7 @@ use std::{
 
 use azdrive_cli::transport::UreqTransport;
 use azlin_deliver::jmap::{HttpConnect, Jmap, JmapConnect, NewEmail, When};
+use azlin_run_program::{End, Input, Program, Run, Time, Zeroizing};
 use azmail_core::{mail_drive, mail_restore};
 use azul_storage::{
     crypto::{device, hybrid_drop, keys::RecoveryKdf},
@@ -61,17 +61,14 @@ impl SshTransport for Here {
         Err(Words::new("azworkspace-ssh-unreachable"))
     }
 
-    fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-        let script = script.replace(STORE, &self.endpoint);
-        let failed = |_| Words::new("azworkspace-ssh-unreachable");
-        let mut child = Command::new("sh").arg("-s").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
-        let mut input = child.stdin.take().ok_or_else(|| Words::new("azworkspace-ssh-unreachable"))?;
-        let writer = thread::spawn(move || {
-            let _ = input.write_all(script.as_bytes());
-        });
-        let out = child.wait_with_output().map_err(failed)?;
-        let _ = writer.join();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), ..Output::default() })
+    fn run(&self, _target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
+        let script = Zeroizing::new(script.replace(STORE, &self.endpoint).into_bytes());
+        let ran = Run::new(Program::on_path("sh"), ["-s"], Time::AtMost(timeout)).input(Input::Bytes(script)).run().map_err(|_| Words::new("azworkspace-ssh-unreachable"))?;
+        let code = match ran.end {
+            End::Code(code) => code,
+            _ => -1,
+        };
+        Ok(Output { code, stdout: ran.out.text().into_owned(), stderr: ran.err.text().into_owned(), ..Output::default() })
     }
 
     fn copy_file(&self, _target: &Target, local: &Path, remote: &str, _timeout: Duration) -> Outcome<()> {

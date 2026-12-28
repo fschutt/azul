@@ -8,11 +8,9 @@
 //! on no other name than the trial's, and stops before the first write when that name has a record. The addresses are the ones that
 //! are kept for documents (RFC 5737). The last line begins with `VERDICT`.
 
-use std::{
-    io::Write,
-    process::{Command, ExitCode, Stdio},
-};
+use std::{process::ExitCode, time::Duration};
 
+use azlin_run_program::{Cap, Input, Output, Program, Run, Time, Zeroizing};
 use azul_storage::transport::{CallLimits, HttpCall, HttpReply, Method, Transport};
 use azworkspace_core::{
     cf_access::{check_token, token_of, TokenCheck, ZoneSeen},
@@ -61,23 +59,23 @@ impl Transport for Curl {
             config.push_str(&format!("header = {}\n", quoted(&format!("Content-Type: {}", call.content_type))));
             config.push_str(&format!("data-raw = {}\n", quoted(std::str::from_utf8(&call.body).map_err(|_| "a body that is no text".to_string())?)));
         }
-        let mut child = Command::new("curl")
-            // the first argument: no settings of the person count
-            .args(["--disable", "--silent", "--show-error", "--proto", "=https", "--write-out", "\n%{http_code}"])
-            .args(["--max-time", &budget.overall.as_secs().max(1).to_string(), "--max-filesize", &budget.max_answer.to_string(), "--config", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("curl did not start: {error}"))?;
-        child.stdin.take().ok_or("curl has no input")?.write_all(config.as_bytes()).map_err(|error| error.to_string())?;
-        let ran = child.wait_with_output().map_err(|error| error.to_string())?;
-        if !ran.status.success() {
-            return Err(String::from_utf8_lossy(&ran.stderr).trim().to_string());
+        let (seconds, most) = (budget.overall.as_secs().max(1), usize::try_from(budget.max_answer).unwrap_or(usize::MAX));
+        // the first argument: no settings of the person count
+        let words = ["--disable", "--silent", "--show-error", "--proto", "=https", "--write-out", "\n%{http_code}"].map(String::from);
+        let limits = ["--max-time".to_string(), seconds.to_string(), "--max-filesize".to_string(), most.to_string(), "--config".to_string(), "-".to_string()];
+        let ran = Run::new(Program::on_path("curl"), words.into_iter().chain(limits), Time::AtMost(Duration::from_secs(seconds + 5)))
+            .input(Input::Bytes(Zeroizing::new(config.into_bytes())))
+            // the status is behind the answer
+            .out(Output::Kept(Cap::first(most.saturating_add(16))))
+            .run()
+            .map_err(|error| error.to_string())?;
+        if !ran.went_well() {
+            return Err(format!("curl {}: {}", ran.end, ran.err.text().trim()));
         }
-        let at = ran.stdout.iter().rposition(|byte| *byte == b'\n').ok_or("curl gave no status")?;
-        let status = std::str::from_utf8(&ran.stdout[at + 1..]).ok().and_then(|text| text.trim().parse().ok()).ok_or("curl gave no status")?;
-        Ok(HttpReply { status, headers: Vec::new(), body: ran.stdout[..at].to_vec() })
+        let said = ran.out.whole().map_err(|_| "the answer is too long")?;
+        let at = said.iter().rposition(|byte| *byte == b'\n').ok_or("curl gave no status")?;
+        let status = std::str::from_utf8(&said[at + 1..]).ok().and_then(|text| text.trim().parse().ok()).ok_or("curl gave no status")?;
+        Ok(HttpReply { status, headers: Vec::new(), body: said[..at].to_vec() })
     }
 }
 
