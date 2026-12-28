@@ -110,7 +110,7 @@ fn s(text: &str) -> AzString {
 }
 
 fn text(content: &str, css: &str) -> Dom {
-    Dom::create_div().with_css(css).with_child(Dom::create_text(s(content)))
+    Dom::create_div().with_css(css).with_child(Dom::create_span_with_text(s(content)))
 }
 
 fn column(css: &str, children: Vec<Dom>) -> Dom {
