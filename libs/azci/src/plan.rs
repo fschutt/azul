@@ -1686,7 +1686,7 @@ impl<'a> Scheduler<'a> {
         let own = job.seconds.saturating_sub(outside);
         let saved = self.costs.saved(&job.name).min(own);
         let (run_ref, native_ref) = self.run_seconds(job, node, own - saved);
-        let pressed = |seconds: u64| seconds.saturating_mul(1000 + u64::from(node.pressure)).div_ceil(1000);
+        let pressed = |seconds: u64| seconds.saturating_mul(10 + u64::from(pressed(node))).div_ceil(10);
         let run_s = pressed(scaled(run_ref, speed));
         let native_s = pressed(scaled(native_ref, speed));
         let setup_ref = if self.model.share_setup {
