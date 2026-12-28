@@ -145,8 +145,12 @@ fn php_gets_a_cache_that_grows_and_no_second_list_of_the_folders() {
     for narrow in ["open_basedir = /app:/data\n", "open_basedir = /app/lib:/data:/run\n", "open_basedir = /ap:/data:/run\n", "open_basedir = :\n"] {
         assert!(!words(narrow, true).contains("open_basedir"), "{narrow}");
     }
+    // The errors go to the log, whatever the file or the command says.
+    let mut loud = plan("display_errors = 1\n", 1024);
+    loud.run.command = ["php", "-d", "display_errors=1", "-c", "/app/azrun.ini", "-S", "127.0.0.1:1", "r.php"].map(str::to_string).to_vec();
+    assert!(tuned(loud.run.command.clone(), &loud, &run, true).join(" ").ends_with("-S 127.0.0.1:1 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 r.php"));
     let job = words("open_basedir = /app:/data:/run/secrets/\n", false);
-    assert!(job.starts_with("php -d open_basedir= -c "), "a job runs each file once: {job}");
+    assert!(job.starts_with("php -d open_basedir= -c ") && !job.contains("display_errors"), "a job runs each file once: {job}");
     assert_eq!(tuned(vec!["tool".to_string()], &plan("", 1024), &run, true), ["tool"]);
     // A size that the version says itself stays, and so does the one of an app that may hold no more. The strings lie inside the cache.
     let own = "opcache.memory_consumption = 16\n";
@@ -171,11 +175,12 @@ fn what_the_runner_cannot_read_stays_as_php_reads_it() {
     let plan = plan_in(scratch.path(), Processes::Several, wide);
     let with = |command: &[&str]| tuned(command.iter().map(|word| (*word).to_string()).collect(), &plan, &run, true).join(" ");
     let known = "php -d open_basedir= -d session.save_path=/run/sessions -d opcache.max_accelerated_files=20000 -c ";
-    assert_eq!(with(&["php", "-c", "/app/azrun.ini"]), format!("{known}/app/azrun.ini"));
-    assert_eq!(with(&["php", "-c", "azrun.ini"]), format!("{known}azrun.ini"), "a path from the working folder on");
-    assert_eq!(with(&["php", "-c/app/azrun.ini"]), format!("{}/app/azrun.ini", known.trim_end()));
+    let quiet = "-d display_errors=0 -d display_startup_errors=0 -d log_errors=1";
+    assert_eq!(with(&["php", "-c", "/app/azrun.ini"]), format!("{known}/app/azrun.ini {quiet}"));
+    assert_eq!(with(&["php", "-c", "azrun.ini"]), format!("{known}azrun.ini {quiet}"), "a path from the working folder on");
+    assert_eq!(with(&["php", "-c/app/azrun.ini"]), format!("{}/app/azrun.ini {quiet}", known.trim_end()));
     for unknown in [&["php", "-c", "/app", "x.php"][..], &["php", "-c", "/etc/php.ini"], &["php", "-c", "/app/../x.ini"], &["php", "-Z", "-c", "/app/azrun.ini"], &["php", "-c"]] {
-        assert_eq!(with(unknown), unknown.join(" "));
+        assert_eq!(with(unknown), format!("php {quiet} {}", unknown[1..].join(" ")), "only what no settings file may change");
     }
     fs::write(plan.tree.join("own.ini"), "session.save_path = /data/sessions\n").unwrap();
     assert!(!with(&["php", "-c", "/app/own.ini"]).contains("session."), "the version has a folder for its sessions");
