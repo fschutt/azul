@@ -18,6 +18,7 @@ use azlin_watch::{
     board::Board,
     command::{Program, Switch},
     desk::{rings, Desk, Kept, MOST_WORDS},
+    left,
     lookout::{self, Fetch, Own, Page},
     packages,
     prompt::prompt,
@@ -233,7 +234,9 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let network = Arc::new(Network::open(&home)?.ok_or_else(|| client::no_network(&home))?);
     let desk = desk_of(&home, &identity.id(), network.clone())?;
     let user_home = crate::nodehome::home_folder();
+    let account = account()?;
     let setup = Setup {
+        left: left::places(user_home.as_deref(), account),
         root: PathBuf::from("/"),
         proc: PathBuf::from("/proc"),
         key_folders: std::iter::once(home.dir.clone()).chain(user_home.as_ref().map(|user| user.join(".ssh"))).collect(),
@@ -246,7 +249,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             Service { program: "azci", word: HIDDEN_WORD, starts: &["dpkg", "dpkg-query"], depth: Depth::Children, connects: Connects::NotLimited },
         ],
         version: crate::update::build(),
-        account: account()?,
+        account,
         desk,
         keys: Arc::new(identity.signing),
         host: Box::new(Azci { home: home.clone(), store: store.root.clone(), network }),

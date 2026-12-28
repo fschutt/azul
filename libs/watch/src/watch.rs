@@ -27,6 +27,7 @@ use crate::{
     hex,
     item::{Item, Items, Kind, Mark},
     judge::{News, Quiet, Told},
+    left::{self, Left},
     notice::{Heard, Notice, Told as KernelTells},
     lookout::{self, Fetch, Memory, Programs, Said, MEMORY, PROGRAMS},
     machine::{self, Finding},
@@ -65,6 +66,8 @@ const TABLES_PART: u32 = 200;
 const TABLES_MS: u64 = 2_000;
 /// One opening of a marker file is told by the kernel more than once: opened, read. What comes in this time belongs to it.
 const ONE_OPENING_MS: u64 = 2_000;
+/// The time between two looks at what updates left.
+const LEFT_MS: u64 = 2_000;
 /// The time between two looks at the kernel and the restart.
 const MACHINE_MS: u64 = 3_600_000;
 /// The alerts of an earlier start that are told again.
@@ -73,6 +76,7 @@ const AGAIN_MS: u64 = 3_600_000;
 const MOST_COPIES: usize = 64;
 const MOST_COPY: u64 = 1 << 20;
 static BEFORE: &str = "before.json";
+static LEFT: &str = "left.json";
 
 /// How far below a service its programs are known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +131,8 @@ pub struct Setup {
     pub key_files: Vec<PathBuf>,
     /// The folders that have keys of ours: each gets a file that looks like one more ([`crate::canary`]).
     pub key_folders: Vec<PathBuf>,
+    /// Where updates leave a word about a part that is closed.
+    pub left: Vec<left::Place>,
     pub services: Vec<Service>,
     pub version: String,
     /// The account of the watch.
@@ -155,6 +161,13 @@ struct Began {
     /// The digest of the program that watched.
     program: Option<String>,
     ended: Ending,
+}
+
+/// What updates left, as it was told.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct LeftTold {
+    left: Vec<Left>,
+    not_read: u64,
 }
 
 /// What was there before a change that the owner signed: an update that does not work puts it back.
@@ -210,6 +223,8 @@ pub struct Watch {
     connections: BTreeSet<u64>,
     /// When the last opening of a marker file began.
     opened: BTreeMap<String, u64>,
+    /// What updates left, as it was told.
+    left: LeftTold,
     slow: Slow,
     again_at: usize,
     boot: u64,
@@ -229,6 +244,7 @@ struct Last {
     silence: u64,
     missing: u64,
     machine: u64,
+    left: u64,
     tables: u64,
 }
 
@@ -284,6 +300,7 @@ impl Watch {
             canaries: Canaries::set(&own, &setup.key_folders),
             connections: BTreeSet::new(),
             opened: BTreeMap::new(),
+            left: read_json(&own.join(LEFT)).unwrap_or_default(),
             slow: Slow::default(),
             again_at: 0,
             boot,
@@ -482,6 +499,10 @@ impl Watch {
             self.last.machine = now;
             news.extend(self.look_at_machine());
         }
+        if now.saturating_sub(self.last.left) >= LEFT_MS {
+            self.last.left = now;
+            news.extend(self.look_at_left());
+        }
         news.extend(self.quiet.over(now));
         let desk = &self.setup.desk;
         if fs::metadata(desk.baseline_file(desk.own())).and_then(|meta| meta.modified()).ok() != self.baseline_time {
@@ -666,6 +687,34 @@ impl Watch {
         // a wall that counts from the start again has a smaller number
         let more = |wall: &Wall, count: u64| count.checked_sub(before.get(wall).copied().unwrap_or(0)).unwrap_or(count);
         now.iter().map(|(wall, count)| (*wall, more(wall, *count))).filter(|(_, more)| *more > 0).map(|(wall, count)| News { what: What::Refused { wall, count }, times: 1 }).collect()
+    }
+
+    /// What updates left. A part is told again when its condition or its versions are others.
+    fn look_at_left(&mut self) -> Vec<News> {
+        let found = left::look(&self.setup.left);
+        let mut told = LeftTold { left: found.left, not_read: found.not_read };
+        let mut out: Vec<What> = told.left.iter().filter(|left| !self.left.left.iter().any(|known| left.is_known_from(known))).map(|left| What::Left { left: left.clone() }).collect();
+        for known in self.left.left.iter().filter(|known| !told.left.iter().any(|left| left.is_part(known))).cloned().collect::<Vec<_>>() {
+            // a file that cannot be read may be the one about this part
+            if told.not_read == 0 {
+                out.push(What::LeftNoMore { left: known });
+            } else {
+                told.left.push(known);
+            }
+        }
+        if told.not_read > self.left.not_read {
+            out.push(What::LeftNotRead { files: told.not_read });
+        }
+        if told != self.left {
+            self.keep(LEFT, &told);
+            self.left = told;
+        }
+        out.into_iter().map(|what| News { what, times: 1 }).collect()
+    }
+
+    /// Whether the alert is about something that updates left and that is still so: it is told again after a new start, however old it is.
+    fn is_still_left(&self, what: &What) -> bool {
+        matches!(what, What::Left { left } if self.left.left.iter().any(|known| left.is_known_from(known)))
     }
 
     /// What is not in order about the server itself. Each is told once, until it is mended and comes back.
@@ -958,7 +1007,7 @@ pub fn run(mut setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String
     watch.listen(&mut notice);
     watch.without_canary().iter().for_each(|folder| say(&format!("no file that looks like a key could be put into {}", folder.display())));
     let mut signed: BTreeMap<String, (u64, Signed)> = BTreeMap::new();
-    let mut resend: Vec<(String, u64, Signed)> = earlier.iter().filter(|kept| kept.alert.server == desk.own() && now_ms().saturating_sub(kept.came_ms) < AGAIN_MS && kept.alert.weight() > crate::alert::Weight::Note).filter_map(|kept| Some((kept.id.clone(), kept.alert.at_ms, desk.signed_alert(&kept.id)?))).collect();
+    let mut resend: Vec<(String, u64, Signed)> = earlier.iter().filter(|kept| kept.alert.server == desk.own() && (now_ms().saturating_sub(kept.came_ms) < AGAIN_MS || watch.is_still_left(&kept.alert.what)) && kept.alert.weight() > crate::alert::Weight::Note).filter_map(|kept| Some((kept.id.clone(), kept.alert.at_ms, desk.signed_alert(&kept.id)?))).collect();
     let (mut next_look, mut next_beat, mut next_members) = (Instant::now() + EVERY, Instant::now(), Instant::now());
     loop {
         if Instant::now() >= next_members {

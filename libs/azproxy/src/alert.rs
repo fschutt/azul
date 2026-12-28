@@ -282,6 +282,7 @@ mod here {
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
         let setup = Setup {
+            left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
             proc: PathBuf::from("/proc"),
             programs: std::iter::once(program).chain(runner.is_file().then_some(runner)).collect(),

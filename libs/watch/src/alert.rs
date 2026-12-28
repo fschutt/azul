@@ -112,6 +112,12 @@ pub enum What {
     NotLooked { source: String, since_ms: u64 },
     /// The server itself is not in order.
     Weak { finding: Finding },
+    /// An update left a part closed, or worse than before ([`crate::left`]).
+    Left { left: Left },
+    /// What was left of a part is gone: it is open again, or a person decided.
+    LeftNoMore { left: Left },
+    /// So many files in the folder of the updates are not in the known form.
+    LeftNotRead { files: u64 },
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
     SignIn { user: String, has_shell: bool },
     /// The watch was started again although the server was not.
@@ -143,8 +149,8 @@ impl What {
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
             What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
-            What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
-            What::SignIn { has_shell: true, .. } | What::Back { .. } | What::HeardAgain { .. } => Weight::Note,
+            What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
+            What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
         }
     }
 
@@ -161,6 +167,9 @@ impl What {
             What::Hole { .. } => "hole",
             What::NotLooked { .. } => "not-looked",
             What::Weak { .. } => "weak",
+            What::Left { .. } => "left",
+            What::LeftNoMore { .. } => "left-no-more",
+            What::LeftNotRead { .. } => "left-not-read",
             What::Touched { .. } => "touched",
             What::Connected { .. } => "connected",
             What::SignIn { .. } => "sign-in",
@@ -192,6 +201,9 @@ impl What {
             }
             What::NotLooked { source, .. } => format!("{source} does not answer: a new hole would not be known"),
             What::Weak { finding } => format!("the server is not in order: {}", finding.words()),
+            What::Left { left } => left.sentence(),
+            What::LeftNoMore { left } => format!("{} {} is open again, or a person decided", left.kind.word(), left.part),
+            What::LeftNotRead { files } => format!("an update left {files} files that cannot be read: a part may be closed"),
             What::Touched { canary } => format!("somebody opened a file that only looks like a key: {canary}"),
             What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
             What::SignIn { user, has_shell: true } => format!("sign-in: {user}"),
@@ -225,6 +237,9 @@ impl What {
             | What::Hole { .. }
             | What::NotLooked { .. }
             | What::Weak { .. }
+            | What::Left { .. }
+            | What::LeftNoMore { .. }
+            | What::LeftNotRead { .. }
             | What::Touched { .. }
             | What::Connected { .. }
             | What::SignIn { .. }

@@ -36,6 +36,7 @@ pub mod files;
 pub mod holes;
 pub mod item;
 pub mod judge;
+pub mod left;
 pub mod lookout;
 pub mod machine;
 pub mod notice;

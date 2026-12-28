@@ -151,6 +151,9 @@ fn show(kept: &Kept) -> Vec<String> {
         | What::Hole { .. }
         | What::NotLooked { .. }
         | What::Weak { .. }
+        | What::Left { .. }
+        | What::LeftNoMore { .. }
+        | What::LeftNotRead { .. }
         | What::Touched { .. }
         | What::Connected { .. }
         | What::SignIn { .. }

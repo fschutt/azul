@@ -66,6 +66,7 @@ impl Server {
             programs: vec![self.root.0.join("usr/bin/azci")],
             key_files: Vec::new(),
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
+            left: vec![left::Place { folder: self.root.0.join("left"), owner: std::os::unix::fs::MetadataExt::uid(&fs::metadata(&self.root.0).unwrap()) }],
             services: vec![Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here }],
             version: "0.2.0+gabc".to_string(),
             account: 0,
@@ -350,4 +351,29 @@ fn one_opening_of_a_marker_file_is_one_alert() {
     assert_eq!(opened(3_000), [("touched", 1)]);
     assert_eq!(opened(3_200), [], "the reading after the opening");
     assert_eq!(opened(68_000), [("touched", 1)], "a minute later it is told at once");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_part_that_an_update_left_closed_is_told_once_and_again_when_it_changes() {
+    use crate::left::{leave, open_again, Condition, Left, PartKind};
+
+    let server = Server::new();
+    let folder = server.root.0.join("left");
+    let of = |condition, why: &str| Left { kind: PartKind::Mail, part: "stalwart".to_string(), condition, from: "1.0".to_string(), to: "1.1".to_string(), why: why.to_string() };
+    leave(&folder, &of(Condition::Closed, "one")).unwrap();
+    let (mut watch, _) = server.begin(NOW);
+    assert_eq!(sentences(&looks(&mut watch, NOW, 5)), ["warning left"]);
+    leave(&folder, &of(Condition::Closed, "two")).unwrap();
+    let (mut watch, _) = server.begin(NOW + 10_000);
+    let again = looks(&mut watch, NOW + 10_000, 5);
+    assert!(again.iter().all(|alert| alert.what.code() != "left"), "the same after a new start: {again:?}");
+    assert!(watch.is_still_left(&What::Left { left: of(Condition::Closed, "one") }));
+    leave(&folder, &of(Condition::NeedsLook, "three")).unwrap();
+    assert_eq!(sentences(&looks(&mut watch, NOW + 20_000, 5)), ["warning left"]);
+    server.root.write("left/odd.json", "{}");
+    open_again(&folder, PartKind::Mail, "stalwart").unwrap();
+    assert_eq!(sentences(&looks(&mut watch, NOW + 30_000, 5)), ["warning left-not-read"], "the odd file may be about the part");
+    fs::remove_file(folder.join("odd.json")).unwrap();
+    assert_eq!(sentences(&looks(&mut watch, NOW + 40_000, 5)), ["note left-no-more"]);
 }

@@ -59,6 +59,7 @@ const fn task(what: &What) -> &'static str {
         What::Refused { .. } | What::Child { .. } | What::Connected { .. } => "Find the hole in our program through which this could happen, and mend it. Look first at what reaches that program from outside.",
         What::Hole { .. } => "Nobody broke in yet: a program of others that is used here has a hole. Find every place where we install that program or build it in, write the change to the version without the hole, and run our tests against it. Say whether the hole can be reached in the way we use the program.",
         What::NotLooked { .. } => "Nobody broke in: a list of advisories does not answer. Find out whether its address or its form changed, and mend our side.",
+        What::Left { .. } | What::LeftNoMore { .. } | What::LeftNotRead { .. } => "Nobody broke in: an update did not end well. Find out why neither way worked, mend our update, and write down for the owner how the part comes back.",
         What::Weak { .. } => "Nobody broke in: the server itself is not in order. Write down for the owner which update and which restart it needs, and what stops working meanwhile.",
         What::Added { .. }
         | What::Changed { .. }
@@ -103,6 +104,9 @@ pub(crate) fn text(kept: &Kept, others: &[Kept], mark: Option<&str>) -> String {
         | What::Hole { .. }
         | What::NotLooked { .. }
         | What::Weak { .. }
+        | What::Left { .. }
+        | What::LeftNoMore { .. }
+        | What::LeftNotRead { .. }
         | What::Touched { .. }
         | What::Connected { .. }
         | What::SignIn { .. }
