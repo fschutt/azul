@@ -18,7 +18,7 @@ use std::{
 
 use crate::{
     own_box, own_end::{Answer, Emptied, Left}, own_jail,
-    vm_files::{self, List, Most, Place, Side},
+    vm_files::{self, List, Most, Side},
     vm_image::OWNER,
     vm_wire::{self, Ask, Begin, Part, Said},
 };

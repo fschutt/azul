@@ -26,7 +26,7 @@ use serde_json::json;
 use crate::{
     fsio, own_box,
     own_end::{Answer, Emptied, Left, Lost, NoBox},
-    own_jail::{self, Plan, Request, What},
+    own_jail::{Plan, Request, What},
     own_limits::Limits,
     own_sources::{How, Mount},
     private, vm,
@@ -396,7 +396,7 @@ fn asked(socket: &Path, wait: Option<Duration>) -> Result<UnixStream, String> {
 }
 
 /// `azci __machine-step SOCKET FILE TOLD`: asks the machine for the step that is written in the file, passes on what it prints, and writes how it ended
-/// into the file TOLD, as [`own_jail::step`] does for a box of this machine.
+/// into the file TOLD, as [`crate::own_jail::step`] does for a box of this machine.
 pub fn step(args: &[String]) -> Result<u8, String> {
     let [socket, file, told] = args else { return Err(format!("{STEP} SOCKET FILE TOLD")) };
     let (socket, file, told) = (Path::new(socket), Path::new(file), Path::new(told));
@@ -420,17 +420,20 @@ pub fn step(args: &[String]) -> Result<u8, String> {
 /// Passes on what the step prints, at most `left` bytes, until its answer comes. A machine that is gone gives none.
 fn followed(from: &mut dyn Read, mut left: u64, out: &mut dyn Write, errors: &mut dyn Write) -> Answer {
     loop {
-        let (bytes, to) = match vm_wire::part(from) {
-            Ok(Part::Out(bytes)) => (bytes, &mut *out),
-            Ok(Part::Errors(bytes)) => (bytes, &mut *errors),
+        match vm_wire::part(from) {
+            Ok(Part::Out(bytes)) => passed(&bytes, &mut left, out),
+            Ok(Part::Errors(bytes)) => passed(&bytes, &mut left, errors),
             Ok(Part::End(answer)) => return answer,
             Err(_) => return Answer::BoxGone,
-        };
-        let most = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
-        left -= most as u64;
-        // drop: a log that cannot be written is told by whoever reads it, and the step goes on
-        let _ = to.write_all(&bytes[..most]).and_then(|()| to.flush());
+        }
     }
+}
+
+fn passed(bytes: &[u8], left: &mut u64, to: &mut dyn Write) {
+    let most = usize::try_from(*left).unwrap_or(usize::MAX).min(bytes.len());
+    *left -= most as u64;
+    // drop: a log that cannot be written is told by whoever reads it, and the step goes on
+    let _ = to.write_all(&bytes[..most]).and_then(|()| to.flush());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
