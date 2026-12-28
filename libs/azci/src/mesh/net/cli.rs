@@ -1093,7 +1093,7 @@ enum Took {
     Ran { report: Report, from: String },
 }
 
-/// The update that the owner ordered; none when no member holds a newer release.
+/// The update that the owner ordered; `None` when every member holds this release or an older one.
 pub fn take_release(store: &Store, turn: &Turn, files: &Files) -> Result<Option<Report>, String> {
     // nobody is there whom a keyring could ask
     let home = Home::open_quietly()?;

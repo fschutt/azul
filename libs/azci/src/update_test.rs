@@ -696,11 +696,11 @@ fn after_a_lost_connection_the_answer_of_the_node_counts() {
     assert_eq!(node.said().iter().filter(|said| *said == "answer").count(), 3);
     assert_eq!(node.said().iter().filter(|said| said.starts_with("bring")).count(), 1);
     assert!(matches!(update_node(&lost(&[Some(RUNS), Some(WENT_BACK)]), "box", &programs, false), Outcome::WentBack(_)));
-    // the answer of an earlier run is none of this one
+    // the node still holds the answer of an earlier run, which must be told apart by its word
     let other = r#"{"run":"earlier","end":"done"}"#;
     let Outcome::Failed(why) = update_node(&lost(&[Some(other)]), "box", &programs, false) else { panic!() };
     assert!(why.contains("before the update began"), "{why}");
-    // a node that stays away can have the new program: that is not called unchanged
+    // a node that stops answering may have the new program already, so its end is reported as unknown
     let Outcome::Open(why) = update_node(&lost(&[None]), "box", &programs, false) else { panic!() };
     assert!(why.contains("connection was lost"), "{why}");
 }

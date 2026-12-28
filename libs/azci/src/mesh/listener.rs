@@ -462,7 +462,7 @@ pub fn is_installed_here(store: &Store) -> bool {
     with_here(store, |env, unit| Ok(service::is_installed(env.manager, env.user_home, unit, &mut service::ask_for_real))).unwrap_or(false)
 }
 
-/// Whether the listener has nobody to serve: the machine is in no network yet.
+/// Whether the machine still has to join a network; until then the listener waits.
 pub fn waits_for_a_network(store: &Store) -> bool {
     with_here(store, |env, unit| Ok(state(env, unit, &mut service::ask_for_real, now_s()).waiting)).unwrap_or(false)
 }

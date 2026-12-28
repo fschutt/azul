@@ -64,7 +64,7 @@ impl std::fmt::Display for Where {
 pub enum Have {
     NotInstalled,
     Version(String),
-    /// It is there and did not say its version.
+    /// It is there and gave no version.
     NotKnown,
 }
 
@@ -82,7 +82,7 @@ pub enum Weight {
 pub struct Newer {
     pub version: String,
     pub weight: Weight,
-    /// What is new, in one line; empty when nobody said it.
+    /// What is new, in one line; empty when the maker wrote none.
     pub news: String,
     /// The bytes to fetch, when they are known.
     pub bytes: Option<u64>,
@@ -94,7 +94,7 @@ pub struct Newer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Offer {
-    /// Nobody looked yet.
+    /// Before the first look.
     NotLooked,
     /// It is the newest.
     None,
@@ -141,7 +141,7 @@ pub enum Shelf {
     /// A hole is open.
     Security,
     Newer,
-    /// It is not known how it stands.
+    /// The look failed, so its state is unknown.
     Unclear,
     UpToDate,
     /// It can be put on.

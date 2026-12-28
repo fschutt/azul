@@ -8,7 +8,7 @@ pub enum Turnout {
     Updated,
     /// It ran it already.
     Current,
-    /// Nothing was changed there, for a reason of its own: it does not answer, or it works. The others go on.
+    /// It was left as it is for a reason of its own, for example because it is offline or busy with a job. The others go on.
     NotTried(String),
     /// There is no new version for it.
     NoVersion(String),
@@ -16,7 +16,7 @@ pub enum Turnout {
     Old(String),
     /// It needs a person: why.
     Broken(String),
-    /// It is not known what it runs: why. It counts as changed.
+    /// It stopped answering during the update: why. It may have the new version, so it is taken back with the others.
     NotKnown(String),
 }
 
@@ -84,7 +84,7 @@ pub trait Machines {
     ///
     /// # Errors
     ///
-    /// It does not run the old version.
+    /// Going back failed.
     fn back(&mut self, name: &str) -> Result<(), String>;
 }
 

@@ -14,7 +14,7 @@ pub(crate) struct Made {
     pub jobs_run: bool,
     /// The program at each restart.
     pub started: Vec<String>,
-    /// The listener does not start with a new program.
+    /// The listener fails to start with a new program.
     pub no_start: bool,
     /// The power goes at this call.
     pub cut_at: Option<usize>,
@@ -185,7 +185,7 @@ fn a_process_that_runs_still_finds_its_own_file() {
     swap(&files).unwrap();
     assert!(text(&files.program).contains("0.2.0") && text(&files.prev).contains("0.1.0"));
     if cfg!(target_os = "linux") {
-        // not a copy: the file itself has the name now
+        // the file was renamed, so it has the same inode as before
         assert_eq!(std::os::unix::fs::MetadataExt::ino(&fs::metadata(&files.prev).unwrap()), was);
     }
 }
@@ -221,7 +221,7 @@ fn after_a_way_back_a_process_of_the_new_program_still_finds_its_own_file() {
 fn a_program_that_was_taken_back_stays_while_a_process_runs_from_it_and_leads_no_update() {
     let dir = folder("taken-back");
     let files = put(&dir, &says("0.2.0", "new"));
-    // a real program: a script is run by its shell and not from its own file
+    // a compiled program, because a process of a shell script runs from the file of the shell
     fs::copy("/bin/sh", &files.failed).unwrap();
     let mut runs = crate::system::when_free(|| Command::new(&files.failed).args(["-c", "read line"]).stdin(Stdio::piped()).spawn()).unwrap();
     if cfg!(target_os = "linux") {

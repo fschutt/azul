@@ -12,8 +12,8 @@
 //! - [`rollout`]: one machine first, then the others.
 //! - [`policy`]: by itself or with a press.
 //!
-//! Signatures and serials are checked by the program that fetches a new version, before a flow begins. The flow goes back only to the copy that it
-//! kept itself, never to a version that somebody offers.
+//! Signatures and serials are checked by the program that fetches a new version, before a flow begins. The way back uses only the
+//! copy that the flow made itself: an older version from the network, perhaps with a known hole, is refused by the serial check.
 
 #![forbid(unsafe_code)]
 

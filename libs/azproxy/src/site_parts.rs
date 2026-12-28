@@ -114,7 +114,8 @@ pub struct Fresh {
     replaces: Vec<String>,
 }
 
-/// Gets the new files of `wanted` and checks what can be checked. Nothing is written.
+/// Downloads the new files of `wanted` into memory. A part that this program knows is compared with its SHA-256. An addition, like a plugin, comes from
+/// the directory of its makers over HTTPS without a checksum; its size and its paths are limited.
 ///
 /// # Errors
 ///
@@ -199,7 +200,7 @@ impl Copy {
         self.dir.join("paths")
     }
 
-    /// Copies the `paths` of the folder `site`. The list is written last: a copy without it is none.
+    /// Copies the `paths` of the folder `site`. The list of paths is written last, so a copy without it was broken off and is thrown away.
     fn make(&self, site: &Path, paths: &[String]) -> Result<(), String> {
         take_away(&self.dir)?;
         fs::create_dir_all(self.dir.join("files")).map_err(|error| named(&self.dir, &error))?;
@@ -259,7 +260,7 @@ impl Fresh {
 
 /// What an update does on the servers of the site. The real one runs the commands of this program; the tests have one in memory.
 pub trait Servers {
-    /// Makes a version from the folder that nobody sees, and answers the word that shows it to one browser.
+    /// Uploads the folder as a preview. Visitors still get the old version; a browser with the returned word gets the new one.
     ///
     /// # Errors
     ///
@@ -371,7 +372,8 @@ impl SiteHands<'_> {
     }
 }
 
-/// The database is no part of the copy, and what is written stays in it on the way back. Whether the old version can read it asks [`Hands::back_alone`].
+/// The copy holds the files of the site. Orders and comments of visitors are in the database and stay there on the way back, so a site stays open during
+/// its update. [`Hands::back_alone`] checks whether the old version can read the database.
 fn stays_open() -> Closed {
     Closed::NotNeeded("the way back changes files and no data".into())
 }

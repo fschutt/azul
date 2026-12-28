@@ -30,7 +30,7 @@ pub struct Updates {
     pub open: bool,
     unfolded: bool,
     parts: Vec<(Part, Progress)>,
-    /// Why the versions could not be read.
+    /// Reading the versions failed: why.
     wrong: String,
     work: Option<(Asked, Receiver<Answer>)>,
 }
@@ -166,7 +166,7 @@ impl Updates {
         let asked = asked.clone();
         self.work = None;
         self.take(&asked, &answer);
-        // what each runs now is asked, not guessed
+        // asks each machine which version it runs now
         if matches!(asked, Asked::Change(_)) {
             self.look();
         }

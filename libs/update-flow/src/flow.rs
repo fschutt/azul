@@ -2,8 +2,10 @@
 //!
 //! known -> tested before -> closed to the outside -> copy kept -> put in -> tested inside -> opened -> tested from outside -> done.
 //!
-//! While the part is closed nothing comes in, so the copy loses nothing and the way back needs nobody's word. Once the new version was opened there is no way
-//! back by itself: what came in since is not in the copy. A part that stays open all the time ([`Closed::NotNeeded`]) leaves the opening out.
+//! Example: a mail server is closed, copied, and gets its new version. The tests inside fail, so the copy is put back and the server opened again. All
+//! mail is still there, because the server was closed since the copy. If the tests fail after the opening, a letter may have arrived that is missing in
+//! the copy: the update then asks [`Hands::back_alone`], and a person decides when the answer is `AskFirst`. A part that stays open during the update,
+//! like azci ([`Closed::NotNeeded`]), skips the closing and the opening.
 
 use std::{
     sync::mpsc,
@@ -23,7 +25,7 @@ pub const MOST_TIME: Duration = Duration::from_secs(12 * 3600);
 /// The exit code of a run that was ended because a stage took too long. Its service starts it again, and it takes the other way.
 pub const LATE_EXIT: i32 = 75;
 
-/// Which round of tests.
+/// The four rounds of tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     /// The old version runs and is open.
@@ -36,17 +38,17 @@ pub enum When {
     Back,
 }
 
-/// Whether somebody outside can reach the part, asked at the part itself and not read from a setting.
+/// Whether somebody outside can reach the part. The answer comes from a connection to the part, for example to port 25 of a mail server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Closed {
-    /// Nobody can.
+    /// The part refused the connection, or a firewall did.
     Shut(Said),
-    /// This kind stays open during an update: why that loses nothing.
+    /// This kind stays open during an update, with the reason why that is safe.
     NotNeeded(Said),
-    /// Somebody can.
+    /// The part accepted a connection from outside.
     Open(Said),
-    /// It could not be asked.
+    /// The question failed: why.
     NotKnown(Said),
 }
 
@@ -55,7 +57,7 @@ pub enum Closed {
 #[must_use]
 pub enum Opened {
     Answers,
-    /// It was closed the whole time, and that is proven: nothing can have come in.
+    /// It was closed the whole time, with proof: the copy is still complete.
     NeverAnswered(Said),
     /// It may have been open for a moment.
     NotKnown(Said),
@@ -65,31 +67,32 @@ pub enum Opened {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum BackAlone {
-    /// Nothing was written since the copy, or nothing that the copy does not hold.
+    /// The copy holds all data of now, for example because the database has the same last entry.
     Yes,
-    /// Going back loses something, or nobody knows: what.
+    /// Going back loses the data that these words name, or may lose it.
     AskFirst(Said),
 }
 
-/// What a kind of part does in each step. Every step can come twice, because an update that was broken off is taken up again, and none waits for a person or
-/// for a line to another computer. No step has a default: a kind that leaves one out says so in its own words.
+/// What a kind of part (azci, a site, a mail server) does in each step. Every step may be called twice: after a power cut the update goes on with the step
+/// that was under way. Each step works on this machine alone and returns within its limit. A kind that skips a step still writes the method, with the reason
+/// as its answer.
 pub trait Hands {
     /// The update begins, or is taken up again: its name and all that is written down about it.
     fn begins(&mut self, journal: &Journal);
     /// How long `stage` may take, at most [`MOST_TIME`].
     fn limit(&self, stage: Stage) -> Duration;
-    /// Tests the version that is in place. `before` is what the first round found, empty in the first round itself. Tests from outside are noted as such; in
-    /// [`When::After`] a closed part has none. [`When::Opened`] and [`When::Back`] make all tests of the first round.
+    /// Tests the version that is in place. `before` is what the first round found, empty in the first round itself. Tests from outside are noted as such, and are
+    /// left out in [`When::After`] when the part is closed. [`When::Opened`] and [`When::Back`] make all tests of the first round.
     fn test(&mut self, when: When, before: &Findings) -> Findings;
-    /// Closes the part to the outside, so that nothing comes in that the copy does not hold. It stays closed over a restart of the machine.
+    /// Closes the part to the outside, so that the copy made next stays complete. It stays closed over a restart of the machine.
     fn close(&mut self) -> Closed;
-    /// Asks once more, with the version that is in place now.
+    /// Asks whether the part is closed now, with the version that is in place.
     fn closed(&mut self) -> Closed;
     /// Keeps a copy of all that [`Hands::put_in`] changes. The answer names its place.
     ///
     /// # Errors
     ///
-    /// There is no whole copy: nothing is changed.
+    /// The copy failed: why. The update ends and the old version stays.
     fn keep(&mut self) -> Result<String, Said>;
     /// Puts the new version in and starts it, closed when [`Hands::close`] closed it.
     ///
@@ -97,27 +100,27 @@ pub trait Hands {
     ///
     /// Why. The new version may be in place in part: [`Hands::put_back`] comes next.
     fn put_in(&mut self) -> Result<(), Said>;
-    /// Ends the new version and puts the copy back. It starts nothing. It may find the old version in place already.
+    /// Stops the new version and puts the copy back; [`Hands::start_old`] starts it afterwards. The old version may be in place already.
     ///
     /// # Errors
     ///
-    /// The old version is not in its place.
+    /// The old version could not be put back: why.
     fn put_back(&mut self) -> Result<(), Said>;
     /// Starts the old version. It may run already.
     ///
     /// # Errors
     ///
-    /// It does not run.
+    /// It failed to start: why.
     fn start_old(&mut self) -> Result<(), Said>;
-    /// Opens the version that is in place, and asks from outside until it answers or the time is up. Never called on a part that stays open.
+    /// Opens the version that is in place, and asks from outside until it answers or the time is up. Called for parts that were closed.
     fn open(&mut self) -> Opened;
     /// Asked when the new version is not good and something may have come in since the copy.
     fn back_alone(&mut self) -> BackAlone;
     /// The one line that a person types on the machine to take this update up again.
     fn to_type(&self) -> String;
-    /// The update is still at work and does not get on: tells a person, once in an update.
+    /// Tells a person that the update keeps trying the same step, for example that the old version fails to start. Called once in an update.
     fn trouble(&mut self, trouble: &Trouble);
-    /// The run is over: what only it needed can go. The copy stays when the new version runs. An end that needs a person ([`End::is_over`] is false) is
+    /// The run is over: removes the files that only it needed, like the downloaded version. The copy stays when the new version runs. An end that needs a person ([`End::is_over`] is false) is
     /// handed on here, to whatever tells one.
     fn tidy(&mut self, end: &End);
 }
@@ -134,26 +137,26 @@ pub struct Trouble {
     pub to_type: String,
 }
 
-/// Why an update went back, or did not get further.
+/// Why an update went back or stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It is not sure that nobody outside reaches the part.
+    /// The part could still be reached from outside after it was closed, or the question about it failed.
     NotClosed(Said),
-    /// There is no whole copy.
+    /// The copy failed.
     NoCopy(Said),
-    /// The new version could not be put in.
+    /// Putting the new version in failed.
     NotPutIn(Said),
     /// These tests are worse than before.
     Worse(Vec<Worse>),
-    /// The new version was good inside, and did not answer after it was opened.
+    /// The new version passed the tests inside and gave no answer from outside after it was opened.
     NotOpened(Said),
     /// The update was broken off in this stage.
     BrokenOff(Stage),
     /// This stage took longer than it may, and there was another way.
     Late(Stage),
-    /// This stage was begun too often and never ended.
+    /// This stage was begun as often as [`Stage::most_starts`] allows and broke off every time.
     TooOften(Stage),
-    /// The disk did not take the next line of the record.
+    /// Writing the record failed, for example on a full disk.
     Disk(String),
     /// An earlier run had decided it, with these words.
     Decided(String),
@@ -188,7 +191,7 @@ impl std::fmt::Display for Why {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Door {
     Open,
-    /// Nobody outside is served.
+    /// The part is closed to the outside until a person decides.
     Closed,
     NotKnown,
 }
@@ -200,7 +203,7 @@ pub enum Loses {
     Said(Said),
     /// All that came in since the new version was opened.
     SinceOpened,
-    /// The same, and nobody knows whether something came in.
+    /// The same, where it is unknown whether something came in.
     PerhapsSinceOpened,
 }
 
@@ -218,15 +221,16 @@ impl std::fmt::Display for Loses {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum End {
-    /// The new version runs, and nothing is worse than before.
+    /// The new version runs and passed every test that the old one passed.
     Done { copy: String, tests: Comparison },
-    /// The old version runs, and was never replaced.
+    /// The update stopped before the old version was replaced, and the old version runs.
     StayedOld { why: Why },
     /// The old version runs again, as well as before.
     WentBack { why: Why, tests: Comparison },
     /// The new version is in place and something is wrong with it, and going back would lose `loses`. A person chooses.
     Undecided { why: Why, copy: String, loses: Loses, door: Door, to_type: String },
-    /// The old version could not be put back, or it is worse than it was. A person has to look. Without a `copy` the old version was never replaced.
+    /// The old version could not be put back, or it is worse than it was. A person has to look. `copy` is empty when the
+    /// update stopped before the copy was made.
     Broken { why: Why, back: String, copy: Option<String>, door: Door, to_type: String },
 }
 
@@ -258,7 +262,7 @@ impl End {
 #[must_use]
 pub enum Record {
     Kept,
-    /// The end stands, and the disk did not take it: why. [`resume`] looks at the update once more.
+    /// The update ended, and writing that down failed: why. The next [`resume`] looks at the update once more.
     NotWritten(String),
 }
 
@@ -283,13 +287,13 @@ pub struct Task {
     pub to: String,
 }
 
-/// Why no update was begun, or none was taken up.
+/// Why an update was refused at its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum NotBegun {
     /// One was broken off: it is taken up first ([`resume`]).
     Unfinished(Box<Journal>),
-    /// The record of an earlier one cannot be read, so nobody knows what is in place.
+    /// The record of an earlier update cannot be read, so it is unknown which version is in place.
     Unreadable(String),
 }
 
@@ -321,7 +325,7 @@ pub struct Bench<'a> {
     pub overtime: Overtime,
 }
 
-/// Ends the process when the stage is not over in time. Dropped, it is off: from then on nothing of it writes.
+/// Ends the process when the stage takes longer than its limit. Dropping it switches it off.
 struct Alarm {
     /// Closing it wakes the thread.
     off: Option<mpsc::Sender<()>>,
@@ -385,7 +389,8 @@ const fn door_of(closed: &Closed) -> Door {
 }
 
 impl Work<'_, '_> {
-    /// Writes the stage down, then says it. When the disk does not take the line the update stays in the stage that the disk has.
+    /// Writes the stage down, then says it. If writing fails, the update stays in the stage that is
+    /// on the disk.
     fn step(&mut self, stage: Stage) -> Result<(), String> {
         self.alarm = None;
         let was = (self.journal.stage, self.journal.starts);
@@ -523,7 +528,7 @@ impl Work<'_, '_> {
         self.judge(Since::ThisRun)
     }
 
-    /// Nothing was replaced. A part that was closed, or stopped for its copy, comes up as it was.
+    /// The update stops before the old version was replaced. A part that was closed, or stopped for its copy, is started and opened again.
     fn stay_old(self, why: Why) -> Report {
         match self.journal.gate {
             Gate::NotNeeded => self.end(End::StayedOld { why }),
@@ -558,10 +563,10 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The new version was not opened by this update and is not good.
+    /// The new version failed its tests before it was opened.
     fn not_good(mut self, why: Why, closed: &Closed, since: Since) -> Report {
         let alone = match (closed, since) {
-            // nothing came in
+            // the part was closed since the copy, so the copy is complete
             (Closed::Shut(_), _) | (Closed::NotNeeded(_), Since::ThisRun) => BackAlone::Yes,
             (Closed::NotNeeded(_), Since::Earlier) | (Closed::Open(_) | Closed::NotKnown(_), _) => self.hands.back_alone(),
         };
@@ -596,7 +601,7 @@ impl Work<'_, '_> {
         }
     }
 
-    /// Nobody knows whether something came in: it is closed and waits.
+    /// Data may have come in since the copy: the part is closed and waits for a person.
     fn not_opened(mut self, why: Why) -> Report {
         self.close_again();
         self.undecided(why, Loses::PerhapsSinceOpened)
@@ -719,7 +724,7 @@ impl Work<'_, '_> {
                 let why = decided(&self.journal);
                 self.start_old(why)
             }
-            // what lies in the place may be half of a version: nothing that passed its tests can be opened
+            // the files in place may be half old and half new, so the part stays closed until a person looks
             (Stage::GoingBack, Again::GiveUp(back)) => {
                 let why = decided(&self.journal);
                 self.broken(why, &back.to_string())
@@ -738,7 +743,7 @@ impl Work<'_, '_> {
 ///
 /// # Errors
 ///
-/// [`NotBegun`]: an earlier update is not over.
+/// [`NotBegun`]: an earlier update is still open and is taken up first.
 pub fn run(_turn: &Turn, task: &Task, hands: &mut dyn Hands, bench: &mut Bench<'_>) -> Result<Report, NotBegun> {
     match bench.place.read() {
         Ok(None) => {}
@@ -759,8 +764,9 @@ fn open_one<'a, 'b>(hands: &'a mut dyn Hands, bench: &'a mut Bench<'b>) -> Resul
 
 /// Takes up the update that was broken off; `None` when there is none.
 ///
-/// Before the new version was put in, nothing had changed and the update is thrown away. Broken off in the middle of it, the old version comes back. When
-/// it was in place it is tested now. Once it was being opened it only goes forward, and once the old version was back the copy is not touched any more.
+/// What it does depends on where the update broke off, for example by a power cut. Before the new version was put in: the old version stays. While it was
+/// being put in: the copy is put back. After that: the new version is tested. While the new version was being opened: the opening is finished. After the old
+/// version was put back: the old version is started and opened, with the data that came in to it since.
 ///
 /// # Errors
 ///
@@ -777,7 +783,7 @@ pub fn resume(_turn: &Turn, hands: &mut dyn Hands, bench: &mut Bench<'_>) -> Res
 pub fn back_by_hand(_turn: &Turn, hands: &mut dyn Hands, bench: &mut Bench<'_>) -> Result<Option<Report>, NotBegun> {
     let Some(mut work) = open_one(hands, bench)? else { return Ok(None) };
     Ok(Some(match work.journal.stage {
-        // nothing was replaced, or the old version is in its place: the copy has nothing to give
+        // in these stages the old version is in place already, so putting the copy back would only undo what was written since
         Stage::Known | Stage::Closing | Stage::Keeping | Stage::OldInPlace => work.take_up(),
         Stage::PuttingIn | Stage::PutIn | Stage::Opening | Stage::Opened | Stage::GoingBack => {
             work.journal.standing = Standing::Runs;

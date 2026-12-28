@@ -1,5 +1,5 @@
 //! Updates: everything that can be updated, a card each, with Check for updates and Update all over them (the Apps view;
-//! `ws_update_cards` gathers what is not an app of this computer, `azlin_update_list` draws), and the update settings (a page of Settings): auto-update and the channel for every app and per app, the install
+//! `ws_update_cards` gathers machines, proxies, servers and sites, `azlin_update_list` draws), and the update settings (a page of Settings): auto-update and the channel for every app and per app, the install
 //! folder, the update source, the signature check, the rollout group and the background window. What the buttons do
 //! is `apps` and `settings`; this file draws them in the frame's look.
 

@@ -33,7 +33,7 @@ impl std::fmt::Display for NoTurn {
     }
 }
 
-/// Takes the turn in `folder`, which is made when it is not there. It does not wait.
+/// Takes the turn in `folder` and makes the folder if it is missing. It returns [`NoTurn::Busy`] at once while another update runs.
 ///
 /// # Errors
 ///

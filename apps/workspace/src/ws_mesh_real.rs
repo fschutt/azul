@@ -437,7 +437,7 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with(['.', '-']) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// An update that ended and did not leave the new version there as it should be, in the words `key`.
+/// An update that ended without the new version in good order, for example with a way back. `key` names the words.
 fn ended(key: &'static str, id: &str, why: &str) -> Words {
     Words::new(key).arg("name", clean_text(id, NAME_CHARS)).arg("why", clean_text(why, WHY_CHARS))
 }

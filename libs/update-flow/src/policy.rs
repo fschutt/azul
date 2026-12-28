@@ -16,7 +16,7 @@ pub enum Policy {
 }
 
 impl Policy {
-    /// What holds when nobody chose.
+    /// The setting before a person chooses one.
     #[must_use]
     pub const fn default_for(kind: Kind) -> Policy {
         match kind {

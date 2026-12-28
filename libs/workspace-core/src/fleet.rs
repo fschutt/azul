@@ -342,7 +342,7 @@ pub trait FleetBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// The update could not begin: nothing was changed.
+    /// The update was refused at its start; the site is as it was.
     fn update_site(&self, host: &str, parts: &[String], on: &mut dyn FnMut(Stage)) -> Result<Option<Report>, FleetError>;
 
     /// Ends an update of a site that waits for a person, or takes the last one back. None when there is none.

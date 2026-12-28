@@ -199,7 +199,7 @@ pub(crate) struct UpdateEnd {
 }
 
 impl UpdateEnd {
-    /// None: a question came up before anything was sent, and nothing ended.
+    /// `None` when the machine first asks something, for example for a password: the action goes on after the answer.
     fn of(machine: &Named, result: &Result<(), MeshError>) -> Option<UpdateEnd> {
         let error = match result {
             Ok(()) => return Some(UpdateEnd { verdict: Verdict::Good, words: Words::new("azworkspace-mesh-done-updated").arg("name", &machine.name) }),
@@ -597,7 +597,7 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
     if let Some(found) = answer.found {
         st.found = Some(found);
     }
-    // no look runs beside an update: any answer says that it is over, also when its work never came to run
+    // looks wait while an update runs, so the first answer of a look means that the update is over
     st.updating = None;
     if let (What::Updated(machine), Some(end)) = (&answer.what, answer.update) {
         st.ended.insert(machine.id.clone(), end);

@@ -22,15 +22,15 @@ pub enum Said {
     Done { notes: Vec<String> },
     /// There is no newer program for it.
     Current,
-    /// The new program was not put in: why.
+    /// Putting the new program in failed: why.
     Stayed(String),
-    /// The new program was not good, and the old one runs again: why.
+    /// The new program failed its tests, and the old one runs again: why.
     WentBack(String),
     /// A person has to look: why.
     Open(String),
     /// The update still runs.
     Running,
-    /// It could not begin: why.
+    /// The update was refused at its start: why.
     NotBegun(String),
     /// No answer of this run.
     Nothing,
@@ -38,9 +38,9 @@ pub enum Said {
 
 /// The word of an update that still runs, in the answer. The others are the words of `End`.
 pub const RUNNING: &str = "running";
-/// The word of one that found nothing newer.
+/// The word of an update that found the newest version already there.
 pub const CURRENT: &str = "current";
-/// The word of one that could not begin.
+/// The word of an update that was refused at its start.
 pub const NOT_BEGUN: &str = "not-begun";
 
 /// Reads the answer of the update `run`. What stands before the first `{` is a greeting of the shell.
@@ -67,7 +67,7 @@ pub fn read(run: &str, text: &str) -> Said {
 /// How long the sender waits before it asks again, and how often it asks.
 pub const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
 const MOST_ASKS: usize = 180;
-/// A machine that answers and knows nothing of the run after so many asks never began.
+/// A machine that answers this often without a word about the run counts as one where the update did not start.
 const NEVER_BEGAN: usize = 3;
 
 /// The word of one update: the machine names it in its answer.
@@ -88,7 +88,7 @@ pub fn settle(run: &str, first: Said, ask: &mut dyn FnMut() -> Option<String>, p
         let said = read(run, &text);
         if said == Said::Nothing {
             unknown += 1;
-            // one that ran and is not known any more is no update that never began
+            // the run was seen before, so it did start: the end is unknown
             if unknown >= NEVER_BEGAN && last == Said::Nothing {
                 return Said::NotBegun("the connection was lost before the update began".to_string());
             }
@@ -99,7 +99,7 @@ pub fn settle(run: &str, first: Said, ask: &mut dyn FnMut() -> Option<String>, p
     last
 }
 
-/// The tests that say nothing for the new program: the ones that failed before too, and the ones that were not made.
+/// The tests without a comparison: the ones that failed before the update too, and the ones that were skipped.
 fn notes(answer: &Value) -> Vec<String> {
     let tests = answer.get("tests");
     let list = |key: &str| tests.and_then(|tests| tests.get(key)).and_then(Value::as_array).cloned().unwrap_or_default();

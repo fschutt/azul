@@ -1,5 +1,5 @@
-//! How far an update got: one small file, written and on the disk before the step that it names. After a power cut it says whether the new version may be
-//! in place. A file that cannot be read is an error and never "no update".
+//! How far an update got: one small file, written and on the disk before the step that it names. Example: after a power cut it says `PuttingIn`, so
+//! the files may be half old and half new and the copy is put back. A file that cannot be read is an error: a machine without an update has no such file.
 
 use std::{
     fs::{self, File},
@@ -25,7 +25,7 @@ pub enum Stage {
     Known,
     /// The part is being closed to the outside.
     Closing,
-    /// Nothing comes in any more. The copy is made.
+    /// The part is closed. The copy is being made.
     Keeping,
     /// The copy is whole. The new version is being put in: it may be there, or half of it.
     PuttingIn,
@@ -37,15 +37,15 @@ pub enum Stage {
     Opened,
     /// The copy is being put back.
     GoingBack,
-    /// The old version is whole in its place, and the copy is never put back again. It is being started, opened and tested.
+    /// The old version is whole in its place, and from here on the copy is only kept. It is being started, opened and tested.
     OldInPlace,
 }
 
 impl Stage {
     pub const FIRST: Stage = Stage::Known;
 
-    /// The next one in the order of the file: the way forward to its end, then the way back. `None` after the last. What has to hold for every stage goes
-    /// from [`Stage::FIRST`] to the end with it, so no new one is left out.
+    /// The next one in the order of the file: the way forward to its end, then the way back. `None` after the last. Tests walk through
+    /// all stages with it, beginning at [`Stage::FIRST`].
     #[must_use]
     pub const fn next(self) -> Option<Stage> {
         match self {
@@ -76,8 +76,8 @@ impl Stage {
         }
     }
 
-    /// How often a stage is begun before it counts as not possible. Where there is another way, the third start takes it. Where there is none, giving up
-    /// can leave the part closed, so it is tried longer, and a person hears of it from the third start on.
+    /// How often a stage is begun before the update gives it up. Example: putting the new version in broke off twice, so the third start puts the old
+    /// version back. Opening has no such other way, and giving up leaves the part closed, so it is tried 10 times and a person is told at the third.
     #[must_use]
     pub const fn most_starts(self) -> u32 {
         match self {
@@ -104,7 +104,7 @@ pub enum Gate {
 pub enum Standing {
     /// A run, or it was broken off.
     Runs,
-    /// The run is over and could not end the update: a person looks.
+    /// The run is over and the update waits for a person.
     Waits,
 }
 
@@ -131,11 +131,11 @@ pub struct Journal {
     pub began_ms: u64,
     /// When each stage began, in milliseconds since 1970: what took how long.
     pub times: Vec<(Stage, u64)>,
-    /// The first moment in which something may have come in to the new version. None: it was never opened.
+    /// The first moment in which something may have come in to the new version. None before it was opened.
     pub opened_ms: Option<u64>,
     /// What the tests before found.
     pub before: Findings,
-    /// Where the copy is, when it is whole. None: nothing was changed.
+    /// Where the copy is, when it is whole. None before the copy was made.
     pub copy: Option<String>,
     /// Why it goes back.
     pub why: Option<String>,
@@ -217,7 +217,7 @@ impl Place {
         self.folder.join(FILE)
     }
 
-    /// The update that was begun and not ended; `None` when there is none.
+    /// The update that is under way or was broken off; `None` without one.
     ///
     /// # Errors
     ///

@@ -1,4 +1,5 @@
-//! What a test found, and the comparison of two tests: only what worked before the update and does not work after it counts against the update.
+//! What a test found, and the comparison of two rounds of tests. A page that answered 200 before the update and 500 after it counts against the update. A
+//! page that answered 500 both times is reported and lets the update go on.
 
 use std::collections::BTreeMap;
 
@@ -20,9 +21,9 @@ pub enum Finding {
     Works,
     /// A page answered.
     Page { status: u16, bytes: u64 },
-    /// It does not work.
+    /// It failed: why.
     Bad(String),
-    /// Nobody looked: why.
+    /// The test was skipped: why.
     NotTested(String),
 }
 
@@ -31,7 +32,7 @@ pub enum Finding {
 enum Group {
     /// A page or a redirect.
     Shown,
-    /// An answer that is not for this visitor (401, 403, 404).
+    /// A refusal: 401, 403 or 404.
     Refused,
     /// An error of the server, or no HTTP status at all.
     Error,
@@ -73,7 +74,7 @@ pub enum Side {
 /// Which findings are compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sides {
-    /// The part is closed: nobody outside can be served, and that is no fault.
+    /// The part is closed for the update, so only the tests on the machine itself are compared.
     Inside,
     Both,
 }
@@ -112,8 +113,8 @@ impl Findings {
         }
     }
 
-    /// Keeps something that a later round needs, like a public key that a server of names gave before. It stands in a file: never a password or another
-    /// secret. False when it has no room; it is not kept in part.
+    /// Keeps something that a later round needs, like a public key that a server of names gave before. It is written to a file that is not secret, so
+    /// passwords and private keys stay out of it. False when it is too long or too many facts are there; it is then left out as a whole.
     #[must_use]
     pub fn keep_fact(&mut self, name: &str, value: &str) -> bool {
         let fits = value.chars().count() <= MOST_FACT && (self.facts.len() < MOST_FACTS || self.facts.contains_key(name));
@@ -154,15 +155,15 @@ impl Findings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum How {
-    /// It worked, and does not: why.
+    /// It worked before and fails now: why.
     Broke(String),
     /// The page had one status and has another one.
     Status { before: u16, after: u16 },
     /// The page lost more than a quarter of its length.
     Shorter { before: u64, after: u64 },
-    /// The test did not come back with an answer at all.
+    /// The test of before is missing in the second round.
     Gone,
-    /// It worked, and nobody could look now: why. What is not known is not good.
+    /// It worked before and was skipped now: why. That counts as worse, because the new version may have caused it.
     NotTested(String),
 }
 
@@ -190,11 +191,11 @@ impl std::fmt::Display for Worse {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[must_use]
 pub struct Comparison {
-    /// It worked before and does not now: these count against the update.
+    /// It worked before and fails now: these count against the update.
     pub worse: Vec<Worse>,
-    /// It did not work before either. The update is not to blame.
+    /// It failed before the update as well.
     pub bad_before: Vec<String>,
-    /// Nobody looked before, or the test is new, with the reason: not known, never good.
+    /// The first round skipped it or did not have it, so there is no comparison: with the reason.
     pub not_tested: Vec<(String, String)>,
     /// It works as before.
     pub good: usize,
@@ -216,11 +217,11 @@ fn compare_side(before: &BTreeMap<String, Finding>, after: &BTreeMap<String, Fin
         let worse = |how: How| Worse { name: name.to_string(), how };
         match (was, after.get(name)) {
             (Finding::Bad(_), None | Some(Finding::Bad(_) | Finding::NotTested(_))) => out.bad_before.push(name.to_string()),
-            // it did not work, and does now
+            // it failed before and works now
             (Finding::Bad(_), Some(Finding::Works | Finding::Page { .. })) => out.good += 1,
             (Finding::NotTested(why), None) | (Finding::NotTested(_), Some(Finding::NotTested(why))) => out.not_tested.push((name.to_string(), why.clone())),
             (Finding::Works | Finding::Page { .. }, Some(Finding::NotTested(why))) => out.worse.push(worse(How::NotTested(why.clone()))),
-            // nobody looked before, so nobody knows whose fault it is
+            // skipped before the update, so the fault may be older than the update
             (Finding::NotTested(why), Some(Finding::Bad(_))) => out.not_tested.push((name.to_string(), why.clone())),
             (Finding::NotTested(_), Some(Finding::Works | Finding::Page { .. })) => out.good += 1,
             (Finding::Works | Finding::Page { .. }, None) => out.worse.push(worse(How::Gone)),
@@ -236,7 +237,7 @@ fn compare_side(before: &BTreeMap<String, Finding>, after: &BTreeMap<String, Fin
             },
         }
     }
-    // a test that is there only now: nobody looked before
+    // tests that only the second round has
     for (name, now) in after.iter().filter(|(name, _)| !before.contains_key(*name)) {
         match now {
             Finding::Works | Finding::Page { .. } => out.good += 1,

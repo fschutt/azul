@@ -275,7 +275,7 @@ fn another_build_of_the_same_version_and_an_update_that_is_open_keep_a_release_b
     fs::write(&old_build, b"\x7fELF another build of 98.0.0").unwrap();
     keep_for_trial(&home, &coming.sign(&owner).unwrap(), &coming, &file).unwrap();
     assert!(is_on_trial(&home, &coming, &runs(&home, "98.0.0", &old_build)), "the version is the same and the program is not");
-    // the new program runs already and its tests are not over, or the update was broken off there
+    // the new program runs already and its tests still run, or the update was broken off there
     let running = runs(&home, "98.0.0", &file);
     let place = open_update(&running().unwrap().files);
     assert!(is_on_trial(&home, &coming, &running));

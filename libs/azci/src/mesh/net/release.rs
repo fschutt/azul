@@ -335,7 +335,7 @@ impl Running {
     }
 }
 
-/// Whether the release came with an update of this machine that is not over, or that went back. `running` is asked only when there is a mark.
+/// Whether the release came with an update of this machine that still runs or that went back. `running` is asked only when there is a mark.
 pub fn is_on_trial(home: &Home, release: &Release, running: &dyn Fn() -> Result<Running, String>) -> bool {
     let path = trial_file(home, &release.target);
     // a mark that cannot be read holds the release back

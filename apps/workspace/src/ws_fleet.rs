@@ -99,7 +99,7 @@ impl Run {
 pub(crate) struct SiteRun {
     pub(crate) host: String,
     pub(crate) parts: Vec<String>,
-    /// The step that it is at; none before the first one.
+    /// The step that it is at; `None` until the first one begins.
     pub(crate) stage: Option<Stage>,
 }
 
@@ -113,7 +113,7 @@ pub(crate) struct SiteEnded {
 /// What the screen holds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FleetUi {
-    /// The newest release, or why it could not be read (none: not looked yet).
+    /// The newest release, or why it could not be read (`None` until the first look).
     pub(crate) newest: Option<Result<Newest, Words>>,
     /// What each proxy said last, by its name.
     pub(crate) seen: BTreeMap<String, Result<ServerSeen, Words>>,
@@ -122,7 +122,7 @@ pub(crate) struct FleetUi {
     pub(crate) run: Option<Run>,
     /// The networks that follow the one that runs ("Update all").
     pub(crate) later: Vec<Id>,
-    /// The parts of the sites of this computer, or why they could not be read (none: not looked yet).
+    /// The parts of the sites of this computer, or why they could not be read (`None` until the first look).
     pub(crate) sites: Option<Result<Vec<SiteParts>, Words>>,
     pub(crate) site_run: Option<SiteRun>,
     /// How the last update of a site ended.
@@ -464,7 +464,7 @@ fn start_these(st: &mut FleetUi, f: &Facts<'_>, network: &str, mut proxies: Vec<
 /// The parts of the sites that have something newer, by their site.
 pub(crate) fn outdated_sites(st: &FleetUi) -> Vec<(String, Vec<String>)> {
     let late = |site: &SiteParts| site.parts.iter().filter(|part| part.newer().is_some()).map(|part| part.id.clone()).collect::<Vec<_>>();
-    // one that waits for a person takes nothing new before it is decided
+    // a site whose update waits for a person gets its next update after that decision
     let sites = st.sites.iter().flatten().flatten().filter(|site| site.open.is_none());
     sites.map(|site| (site.host.clone(), late(site))).filter(|(_, parts)| !parts.is_empty()).collect()
 }
@@ -663,7 +663,7 @@ fn failed(error: &FleetError, at: u64, cmds: &mut Vec<Cmd>) {
     cmds.push(Cmd::Notice(Some(error.words())));
 }
 
-/// Why an update of a site did not end well, as the program says it: for the activity list.
+/// Why an update of a site failed, in the words of the program: for the activity list.
 fn why_of(end: &End) -> Option<String> {
     match end {
         End::Done { .. } => None,

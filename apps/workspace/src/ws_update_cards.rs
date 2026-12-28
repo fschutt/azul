@@ -158,7 +158,7 @@ fn server_cards(ws: &Ws, server: &Server) -> Vec<Card> {
         }
         cards.push(card);
     }
-    // a server that has no apt says nothing of its packages: there is no card that knows nothing
+    // a server without apt, like one with Alpine, reports no packages and gets no card for them
     if let Some(updates) = facts.and_then(|facts| facts.updates.map(|count| (count, facts.security.unwrap_or(0)))) {
         let (count, holes) = updates;
         let packages = |count: u32| t_args("azworkspace-part-packages", &[("count", Arg::from(count))]);
@@ -183,7 +183,7 @@ fn server_cards(ws: &Ws, server: &Server) -> Vec<Card> {
             card.facts.push(t("azworkspace-part-restart"));
         }
         if count > 0 {
-            // where azci has root the machine can do it itself: that way (`Way::Machine`) is not built yet
+            // the person gets the command to type. Updates of system packages by azci itself (`Way::Machine`) come later
             card.part.way = Way::ByHand { command: ws_versions::OS_COMMAND.to_string() };
         }
         cards.push(card);
@@ -243,7 +243,7 @@ fn site_cards(ws: &Ws, app: &RefAny, site: &SiteParts) -> Vec<Card> {
 
 // ---- all of them ----
 
-/// The cards of everything that is not an app of this computer.
+/// The cards of machines, proxies, servers and sites. The apps of this computer have their own in `ws_updates`.
 pub(crate) fn elsewhere(ws: &Ws, app: &RefAny) -> Vec<Card> {
     let groups = ws_fleet::groups(&ws.workspace);
     let proxies = groups.iter().flat_map(|id| ws_fleet::proxies_of(&ws.workspace, id)).collect::<std::collections::BTreeSet<_>>();

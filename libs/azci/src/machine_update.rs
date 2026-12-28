@@ -1,7 +1,8 @@
 //! The update of azci on this machine, in the order of [`azlin_update_flow::flow`]: tested before, the old program kept, the new one put in, tested after,
 //! back by itself when something is worse.
 //!
-//! The program that runs this is the OLD one: it is in memory and goes on when its file is replaced, so a new program that does not start decides nothing.
+//! The program that runs this is the OLD one: it is in memory and goes on when its file is replaced. If the new program crashes at
+//! its start, the old one is still there to put its own file back.
 //! Only a program that was checked against a signed text gets here: `release::stage` put it beside the old one as `azci.next`.
 //!
 //! When the machine goes down in the middle, a small service (`azci-update`) starts the KEPT program at the next boot, and it takes the update up
@@ -49,7 +50,7 @@ pub struct Files {
     /// The serial of the release: of the one in place, and of the one that comes.
     pub serial: PathBuf,
     pub new_serial: PathBuf,
-    /// The folder of the record and of the lock. It is beside the program and not in the store: root and a person can update one program.
+    /// The folder of the record and of the lock. It is beside the program, so root and a person who update the same program share one lock.
     pub state: PathBuf,
 }
 
@@ -95,19 +96,19 @@ pub trait Machine {
     ///
     /// # Errors
     ///
-    /// Jobs still run: nothing is changed.
+    /// Jobs still run, so the update waits for them.
     fn wait_for_jobs(&mut self) -> Result<(), String>;
     /// Starts the services of azci again, with `program`.
     ///
     /// # Errors
     ///
-    /// Which one did not start.
+    /// The service that failed to start.
     fn restart(&mut self, program: &Path) -> Result<(), String>;
     /// Makes sure that `kept` takes the update up when the machine starts again.
     ///
     /// # Errors
     ///
-    /// The service could not be written.
+    /// Writing the file of the service failed.
     fn watch_over(&mut self, kept: &Path) -> Result<(), String>;
     /// The update is over.
     fn end_watch(&mut self);
@@ -184,13 +185,14 @@ fn exchange(_one: &Path, _other: &Path) -> bool {
     false
 }
 
-/// Whether a process of any user runs from this file: Linux lets nobody write to such a file. Elsewhere no file is kept as [`Files::failed`].
+/// Whether a process of any user runs from this file. Linux answers "text file busy" when such a file is opened for writing, and the question uses that.
 fn runs_from(file: &Path) -> bool {
     matches!(fs::OpenOptions::new().write(true).open(file), Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy)
 }
 
 impl Program<'_> {
-    /// Jobs and settings are files that the old and the new program read: an open azci loses nothing on the way back.
+    /// Jobs and settings are files that the old and the new program both read, so azci can stay open: a job that comes in during the update is there after
+    /// a way back too.
     fn stays_open() -> Closed {
         Closed::NotNeeded("the jobs and the settings stay where they are".into())
     }
@@ -249,7 +251,7 @@ impl Hands for Program<'_> {
         Ok(self.machine.restart(&self.files.program)?)
     }
 
-    /// The jobs and the settings are files that both programs read: nothing is lost with the old one.
+    /// Always yes: the jobs and the settings are files that both programs read.
     fn back_alone(&mut self) -> BackAlone {
         BackAlone::Yes
     }
@@ -288,7 +290,7 @@ impl Hands for Program<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum NoUpdate {
-    /// This process is the program that an update took back. It ends its jobs and changes nothing any more: the program to ask is the one named.
+    /// This process runs the program that an update took back. It only finishes its jobs; the named program is the one that updates.
     TakenBack(PathBuf),
     Turn(NoTurn),
     NotBegun(NotBegun),
@@ -441,7 +443,7 @@ fn runs_a_job(_program: &Path, _store: &Store) -> Finding {
     Finding::NotTested("the small job needs a Unix shell".to_string())
 }
 
-/// Whether the program makes the box of a native job. A machine that does not let it says so before and after.
+/// Tests whether the program can start the sandbox of a native job. On a machine that forbids it the test fails before and after the update alike.
 fn makes_a_box(program: &Path) -> Finding {
     let mut command = Command::new(program);
     command.arg(crate::own_box::TRY);
@@ -544,7 +546,7 @@ mod services {
             out.note("listener", serves(store, when, was));
         }
         for unit in others() {
-            // one that somebody stopped is not started by an update, and is no fault
+            // a service that a person had stopped stays stopped, and the test passes
             let state = systemctl(&["show", "-p", "ActiveState", "--value", &unit]);
             out.note(&unit, match state.as_deref().map(str::trim) {
                 Ok("active" | "activating") => Finding::Works,
@@ -581,7 +583,7 @@ mod services {
         Ok(())
     }
 
-    /// The service that takes the update up. It is written and switched on, not started: this process does the work now.
+    /// Writes and enables the service that goes on with the update after a restart of the machine. Until then this process does the work.
     fn unit(store: &Store, kept: &Path) -> Result<Unit, String> {
         Ok(Unit {
             name: UNIT_NAME.to_string(),
@@ -613,7 +615,7 @@ mod services {
         let (Some(manager), Some(home)) = (listener::manager_here(), crate::nodehome::home_folder()) else { return };
         let Some(file) = unit(store, Path::new("/")).ok().and_then(|unit| service::unit_path(manager, &home, &unit)).filter(|file| file.is_file()) else { return };
         if manager == Manager::Systemd {
-            // not --now: this process may be the service
+            // without --now, because this process may be that service itself
             let _ = systemctl(&["disable", UNIT_NAME]); // drop: a service that is left finds no update and ends
         }
         let _ = fs::remove_file(&file); // drop: a service that is left finds no update and ends
@@ -705,7 +707,7 @@ pub fn say_end(report: &Report, was_said: bool) -> u8 {
     u8::from(!matches!(report.end, End::Done { .. }))
 }
 
-/// A lost connection ends no update: the signal of a terminal that is gone is not heard from here on.
+/// Ignores the hang-up signal, so that an update goes on when the ssh connection of the person breaks.
 pub fn stay_without_a_terminal() {
     #[cfg(unix)]
     // SAFETY: SIG_IGN is no function of ours, and the call changes one entry of this process.
@@ -744,7 +746,7 @@ fn keep_answer(files: &Files, answer: &serde_json::Value) -> Result<(), String> 
     crate::fsio::write_private(&files.state.join(node_bring::ANSWER), format!("{answer}\n"))
 }
 
-/// The answer that the last ordered update left; none when there was none.
+/// The answer of the last ordered update; `None` before the first one.
 pub fn kept_answer(files: &Files) -> Option<String> {
     crate::fsio::read_capped(&files.state.join(node_bring::ANSWER), 64 << 10).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }

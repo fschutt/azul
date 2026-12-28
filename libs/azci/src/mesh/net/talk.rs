@@ -166,7 +166,7 @@ pub enum Said {
     RelayAccepted { hints: Value },
     Stats { first: String },
     UpdateBegun,
-    /// What the machine keeps of it, as text; empty for nothing.
+    /// The answer that the machine keeps of it, as text; empty before the first update.
     UpdateAnswer { text: String },
     SealKey { key: String, sig: String },
     /// The job is taken: its files are fetched now.

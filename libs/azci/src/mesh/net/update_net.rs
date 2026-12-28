@@ -64,7 +64,7 @@ impl Order {
         }
         let part = |key: &str, most: usize| envelope.get(key).and_then(Value::as_str).ok_or_else(|| format!("the order has no {key}")).and_then(|text| unhex(text, most));
         let (body, signature) = (part("body", MAX_BODY_BYTES)?, part("sig", MAX_SIG_BYTES)?);
-        // nothing of the body is read before this
+        // this check comes first and the body is read after it
         keys::verify(owner, DOMAIN_UPDATE, &body, &signature)?;
         let body: Value = serde_json::from_slice(&body).map_err(s)?;
         let word = |key: &str| body.get(key).and_then(Value::as_str).map(ToString::to_string).ok_or_else(|| format!("the order has no {key}"));

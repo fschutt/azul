@@ -617,11 +617,11 @@ pub enum Outcome {
     Current(String),
     /// A job runs there.
     Refused(String),
-    /// Nothing was changed there.
+    /// The node is as it was.
     Failed(String),
-    /// The new program was not good there, and the old one runs.
+    /// The new program failed its tests there, and the old one runs again.
     WentBack(String),
-    /// A person has to look, or it is not known what runs there.
+    /// A person has to look: both programs failed, or the node stopped answering.
     Open(String),
     /// `--dry-run`: what would happen.
     Planned(Vec<String>),
