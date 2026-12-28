@@ -69,6 +69,7 @@ impl Process {
     }
 
     /// Whether `other` counts from the same start of the machine. On Windows the moment is one of the clock, which goes on over a restart.
+    #[cfg(unix)]
     pub(crate) fn same_start(&self, other: &Process) -> bool {
         let start = |process: &Process| process.moment.split_once('-').map(|(_, start)| start.to_string());
         start(self) == start(other)
