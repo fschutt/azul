@@ -85,7 +85,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-ob-stop"
+        "selector": "#workspace-ob-back-overview"
       },
       {
         "op": "assert_exists",
