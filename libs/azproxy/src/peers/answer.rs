@@ -171,6 +171,11 @@ fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) ->
             let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return asker.say("none", b"", "") };
             super::files::send(hub, asker, app, folder, path)
         }
+        #[cfg(target_os = "linux")]
+        ["alert"] => {
+            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), asker.link.network(), hub.me().id(), asker.link.peer(), rest);
+            asker.say(first, &body, "")
+        }
         ["pass", app] => pass(hub, asker, app, rest, limits),
         ["numbers", words @ ..] => {
             let (first, body) = crate::numbers::sync::answer(hub, &asker.id, words);
