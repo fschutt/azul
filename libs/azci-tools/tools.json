@@ -1758,7 +1758,7 @@
           "src/tools/cargo/LICENSE-THIRD-PARTY": "cbc759b1f17a2ac38fe3eb9e9563b1a08ba0f900611c49faaf68b46907b6d898"
         }
       },
-      "needed_by": "Rust builds and gate commands inside Wasm: the cargo of Rust 1.100.1 built by libs/azci-tools/rust-toolchain/cargo.sh; cargo clippy and cargo fmt start the programs of the row rustc. Git dependencies are not fetched",
+      "needed_by": "Rust builds and gate commands inside Wasm: the cargo of Rust 1.100.1 built by libs/azci-tools/rust-toolchain/cargo.sh; cargo clippy and cargo fmt start the programs of the row rustc. Git dependencies come from a local copy that the config of git names",
       "get": "build",
       "needs_engine": "7.6.0-p83",
       "source": {
@@ -1851,6 +1851,12 @@
           "sha384": "b30bb2db6250eb832308e28b40c24b044422d541ed1630bbce17eb8986c8e5641c31dd929e13b47150d1bf43d6cf974f",
           "upstream": null,
           "why": "the helper thread of the job server is not joined at the end, since nothing can wake it"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0007-cargo-takes-git-from-a-local-copy.patch",
+          "sha384": "f71f23e22bd1cd4ccd99f2593b52a3095f40c6623e26e66d08cce43af801d1a5e8a2b458908dbc40afe6661b3f65eb70",
+          "upstream": null,
+          "why": "cargo takes a git package from a repository on the disk that git's config names (url.<file:///...>.insteadOf), and only by the full commit of Cargo.lock"
         }
       ],
       "build": [
