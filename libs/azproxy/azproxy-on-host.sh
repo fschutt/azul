@@ -90,6 +90,12 @@ case "$arch" in
   aarch64) machine=b700 ;;
   *) fail "no program is made for the processor $arch" ;;
 esac
+# azproxy wants to hear which host key was compared: the one that this computer's own ssh knows, since the line above signed in with it.
+host="${login#*@}"
+[ "$ssh_port" = 22 ] || host="[$host]:$ssh_port"
+print="$(ssh-keygen -l -F "$host" | grep -i ed25519 | grep -m 1 -o 'SHA256:[A-Za-z0-9+/]*' || true)"
+[ -n "$print" ] || fail "no ed25519 key of $host is in ~/.ssh/known_hosts"
+install_words+=(--host-key "$print")
 [ -z "$(there)" ] || fail "azproxy is there already, so this server is in use: $(there | tr '\n' ' ')"
 ok "$login is $arch, $(on_server '. /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r)"')"
 on_server 'if [ "$(systemd-detect-virt 2>/dev/null || true)" = qemu ]; then echo "note  this is a virtual machine: a processor that is emulated is no proof"; fi'
