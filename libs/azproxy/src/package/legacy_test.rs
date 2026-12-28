@@ -224,39 +224,45 @@ fn broken_and_large_files_end_without_a_panic() {
 
 #[test]
 fn deep_and_long_files_take_no_more_than_their_length() {
-    let deep = |open: &str, close: &str, count: usize| format!("<?php $x = {}1{};", open.repeat(count), close.repeat(count));
-    let long = |part: &str, count: usize| format!("<?php {}", part.repeat(count));
-    for text in [
-        deep("(", ")", 100_000),
-        deep("f(", ")", 100_000),
-        deep("$a{", "}", 20_000),
-        long("[", 200_000),
-        long(") ] }", 100_000),
-        long("{ ( ", 100_000),
-        long("function f() ", 50_000),
-        long("class A { function A() {} } ", 20_000),
-        long("$a[b] = count($a) + 1; ", 50_000),
-        long("$a + ", 200_000),
-        long("f(&$a, ", 50_000),
-        long("$a ? 1 : ", 20_000),
-        long("#[/*\n", 50_000),
-        long("#[a(\n", 50_000),
-        long("\"{$a{$a", 60_000),
-        long("class A { function f() { ", 6_000),
-        long("class A { function A($x) { A::A(); self::b(); } function b() {} } ", 5_000),
-        format!("<?php // {}", "x".repeat(10 * 1024 * 1024)),
-        format!("<?php $x = \"{}\";", "{$a} ".repeat(200_000)),
-    ] {
-        let started = azul_storage::testing::Worked::new();
+    type Made = Box<dyn Fn(usize) -> String>;
+    let deep = |open: &'static str, close: &'static str| -> Made { Box::new(move |count| format!("<?php $x = {}1{};", open.repeat(count), close.repeat(count))) };
+    let long = |part: &'static str| -> Made { Box::new(move |count| format!("<?php {}", part.repeat(count))) };
+    let work = |text: &str| {
+        let worked = azul_storage::testing::Worked::new();
         let mut facts = Facts::default();
         facts.add(text.as_bytes(), true);
         let mut review = crate::package::review::Review::default();
         review.file("x.php", text.as_bytes(), &facts, &facts.made_static(), false);
-        let out = &built(&[&text], true)[0];
+        let out = &built(&[text], true)[0];
         assert!(out.as_ref().map_or(0, String::len) < 16 * 1024 * 1024, "{}", &text[..40.min(text.len())]);
-        eprintln!("{:?} {}", started.elapsed(), &text[..30.min(text.len())]);
-        // The slowest one takes 8 seconds in a debug build, and longer beside other work. One that reads its text again for each word would take far longer.
-        assert!(started.elapsed().as_secs() < 60, "too slow at {}", &text[..40.min(text.len())]);
+        worked.elapsed()
+    };
+    for (made, count) in [
+        (deep("(", ")"), 100_000),
+        (deep("f(", ")"), 100_000),
+        (deep("$a{", "}"), 20_000),
+        (long("["), 200_000),
+        (long(") ] }"), 100_000),
+        (long("{ ( "), 100_000),
+        (long("function f() "), 50_000),
+        (long("class A { function A() {} } "), 20_000),
+        (long("$a[b] = count($a) + 1; "), 50_000),
+        (long("$a + "), 200_000),
+        (long("f(&$a, "), 50_000),
+        (long("$a ? 1 : "), 20_000),
+        (long("#[/*\n"), 50_000),
+        (long("#[a(\n"), 50_000),
+        (long("\"{$a{$a"), 60_000),
+        (long("class A { function f() { "), 6_000),
+        (long("class A { function A($x) { A::A(); self::b(); } function b() {} } "), 5_000),
+        (Box::new(|count| format!("<?php // {}", "x".repeat(count))), 10 * 1024 * 1024),
+        (Box::new(|count| format!("<?php $x = \"{}\";", "{$a} ".repeat(count))), 200_000),
+    ] {
+        let (part, text) = (made(count / 4), made(count));
+        let (little, much) = (work(&part), work(&text));
+        eprintln!("{little:?} {much:?} {}", &text[..30.min(text.len())]);
+        // Four times the length is four times the work. With its square it would be sixteen times.
+        assert!(much < little * 10 + std::time::Duration::from_millis(500), "{little:?} for a quarter and {much:?} for all of {}", &text[..40.min(text.len())]);
     }
 }
 
