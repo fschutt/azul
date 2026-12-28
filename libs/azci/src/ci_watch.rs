@@ -10,7 +10,9 @@
 //! Accounts are compared by the id that GitHub gives them: a login that is registered again after a rename or a transfer is another
 //! account with another id. The watcher asks `gh` once for the author of a head that is new, keeps the answer with the head, and asks
 //! at most [`MOST_AUTHOR_ASKS`] times in one look; a failed question is followed by a pause of 1, 2, 4 ... looks. The first
-//! look only notes what is there: the commits that exist when the watch starts stay unrun.
+//! look only notes what is there: the commits that exist when the watch starts stay unrun. A look is the first one only when there is no state
+//! file. One that cannot be read, or that is damaged, is kept under another name, and each branch and pull request that it does not show as seen
+//! runs. A tag that it does not show is named and not run: the run of an old tag could publish an old release again.
 //!
 //! `azci run ci:push --on-push` installs a user service for itself (a systemd unit, a launchd agent or a scheduled task) and says so in one line;
 //! the service runs the hidden `__ci-watch`. `--once` looks once and starts the runs that are due, and `--remove` takes the service
@@ -18,7 +20,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -36,10 +38,11 @@ use crate::{
     ci_ref::{self, RunRef},
     ci_run::{self, WentAway},
     forge_source::{number_of, Door, Gh, Host, Kind, Place, Pull, Rest, Trouble},
-    forge_status::{self, Around, Book, Open, Story},
+    forge_status::{self, Around, Book, LineRead, Open, Story},
     git::Repository,
     job::{Code, Store},
     own_end::Refused,
+    process_id::{self, Alive, Note},
     service::{self, Manager, Unit},
     textfmt::id8,
 };
@@ -60,6 +63,8 @@ const MOST_FILES: usize = 500;
 pub const MOST_ACCOUNTS: usize = 50;
 /// The longest pause after a failed question of `gh`, in looks.
 const MOST_ASK_PAUSE: u64 = 64;
+/// The most damaged state files of one moment that are kept.
+const MOST_DAMAGED: usize = 20;
 /// How long one call of `git` or `gh` may take, and how long it has to end after the first signal.
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 /// The name of the program in a message.
@@ -104,19 +109,98 @@ pub struct State {
     pub looks: u64,
     pub ask_from: u64,
     pub ask_pause: u64,
-    /// The tags of the remote were noted once: a state of an earlier azci knows branches only, and its first look at the tags starts no run.
-    pub tags: bool,
+    pub tags: Tags,
     /// How often the branches of a pull request were asked for without an answer. It is not kept over a restart.
     pub unsaid: BTreeMap<String, u32>,
     /// The commits whose run ended without a result and that ran once more for it.
     pub again: BTreeMap<String, String>,
     /// The commit of each ref that was last said to wait. It is not kept over a restart.
     pub told: BTreeMap<String, String>,
+    /// The runs of which it was said that nobody knows whether they go. It is not kept over a restart.
+    pub doubted: BTreeSet<Code>,
     /// What the server is still to be told of the commits.
     pub book: Book,
     /// Whether it is told of the runs that start now, and how; asked at each look and not kept.
     pub telling: Option<Telling>,
 }
+
+/// What the state knows of the tags of the remote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tags {
+    /// They were never looked at: the next look notes them and starts no run.
+    #[default]
+    NotNoted,
+    /// A tag that is not among the refs that were seen is new.
+    Noted,
+    /// The state file was damaged: a tag that it does not show may be new or old.
+    InDoubt,
+}
+
+/// What the state file says when the watcher starts.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Loaded {
+    /// There is no such file: the first look.
+    First,
+    Known(State),
+    /// Not all of the file can be believed. The state holds what it still shows, and what it does not show counts as not seen.
+    Damaged { state: State, why: Damage, kept: Kept },
+}
+
+/// What is wrong with a state file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Damage {
+    /// The system does not give its text, and why.
+    NotRead(String),
+    /// It does not begin as a state file of this azci.
+    NoHead,
+    /// Its last line is missing.
+    CutOff,
+    /// The first line that is not understood, counted from 1.
+    Line(usize),
+}
+
+impl Damage {
+    fn text(&self) -> String {
+        match self {
+            Damage::NotRead(why) => format!("it cannot be read ({why})"),
+            Damage::NoHead => "it does not begin as a state file of this azci".to_string(),
+            Damage::CutOff => "its end is missing".to_string(),
+            Damage::Line(number) => format!("line {number} is not understood"),
+        }
+    }
+}
+
+/// Whether the damaged file stays for a person to look at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    As(PathBuf),
+    /// It could not be kept, and why.
+    Not(String),
+}
+
+impl Loaded {
+    /// The state to go on with, and the line that says what was wrong.
+    pub fn state(self, file: &Path) -> (State, Option<String>) {
+        match self {
+            Loaded::First => (State::default(), None),
+            Loaded::Known(state) => (state, None),
+            Loaded::Damaged { state, why, kept } => {
+                let kept = match kept {
+                    Kept::As(path) => format!("it is kept as {}", path.display()),
+                    Kept::Not(why) => format!("it could not be kept ({why})"),
+                };
+                let shown = state.seen.as_ref().map_or(0, BTreeMap::len);
+                let line = format!("{}: {}; {kept}. It still shows {} as seen; every other branch and pull request runs now", file.display(), why.text(), counted(shown, "ref", "refs"));
+                (state, Some(line))
+            }
+        }
+    }
+}
+
+/// The first and the last line of a state file.
+const HEAD: &str = "azci-watch 2";
+const END: &str = "end";
 
 /// How a server is told of the runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,12 +222,14 @@ impl State {
     }
 
     pub fn to_text(&self) -> String {
-        let mut out = String::from("azci-watch 1\n");
+        let mut out = format!("{HEAD}\n");
         if let Some(seen) = &self.seen {
             out.push_str("looked\n");
-            if self.tags {
-                out.push_str("tags\n");
-            }
+            out.push_str(match self.tags {
+                Tags::NotNoted => "",
+                Tags::Noted => "tags\n",
+                Tags::InDoubt => "tags\tin doubt\n",
+            });
             for (name, sha) in seen {
                 out.push_str(&format!("seen\t{name}\t{sha}\n"));
             }
@@ -162,48 +248,104 @@ impl State {
         }
         out.push_str(&format!("asks\t{}\t{}\t{}\n", self.looks, self.ask_from, self.ask_pause));
         out.push_str(&self.book.to_lines());
+        out.push_str(END);
+        out.push('\n');
         out
     }
 
-    pub fn parse(text: &str) -> State {
+    /// The state that the text shows, and what is wrong with the text.
+    fn parse(text: &str) -> (State, Result<(), Damage>) {
         let mut state = State::default();
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
-            match parts.as_slice() {
-                ["looked"] => state.seen = Some(BTreeMap::new()),
-                ["tags"] => state.tags = true,
-                ["open", open] => state.book.read_line(open),
-                ["name", name] => state.book.read_name(name),
-                ["seen", name, sha] => {
-                    state.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
-                }
-                ["run", name, sha, run] => {
-                    if let Ok(run) = run.parse() {
-                        state.active.insert((*name).to_string(), Active { sha: (*sha).to_string(), run });
-                    }
-                }
-                ["author", name, sha, who_id, who_login, head_id, head_login] if state.authors.len() < MOST_REFS => {
-                    let account = |id: &&str, login: &&str| Account { id: (*id).to_string(), login: (*login).to_string() };
-                    let author = Author { who: account(who_id, who_login), head: account(head_id, head_login) };
-                    state.authors.insert((*name).to_string(), ((*sha).to_string(), author));
-                }
-                ["refused", name, sha] if state.refused.len() < MOST_REFS => {
-                    state.refused.insert((*name).to_string(), (*sha).to_string());
-                }
-                ["again", name, sha] if state.again.len() < MOST_REFS => {
-                    state.again.insert((*name).to_string(), (*sha).to_string());
-                }
-                ["asks", looks, from, pause] => {
-                    (state.looks, state.ask_from, state.ask_pause) = (looks.parse().unwrap_or(0), from.parse().unwrap_or(0), pause.parse().unwrap_or(0));
-                }
-                _ => {}
+        let mut wrong = None;
+        let lines: Vec<&str> = text.lines().collect();
+        let body = match lines.split_first() {
+            Some((&HEAD, body)) => body,
+            _ => return (state, Err(Damage::NoHead)),
+        };
+        // the `end` counts only with its line break: a file that was cut off inside of a longer last line does not have it
+        let (body, whole) = match body.split_last() {
+            Some((&END, body)) if text.ends_with('\n') => (body, true),
+            _ => (body, false),
+        };
+        for (at, line) in body.iter().enumerate() {
+            if state.take(line) == LineRead::NotUnderstood && wrong.is_none() {
+                // the head is line 1
+                wrong = Some(Damage::Line(at + 2));
             }
         }
-        state
+        if !whole {
+            wrong = Some(Damage::CutOff);
+        }
+        (state, wrong.map_or(Ok(()), Err))
     }
 
-    pub fn load(file: &Path) -> State {
-        State::parse(&fs::read_to_string(file).unwrap_or_default())
+    fn take(&mut self, line: &str) -> LineRead {
+        let fine = |name: &str, sha: &str| ref_name_is_fine(name) && sha_is_fine(sha);
+        let room = |held: usize| if held < MOST_REFS { LineRead::Taken } else { LineRead::NoRoom };
+        let parts: Vec<&str> = line.split('\t').collect();
+        match parts.as_slice() {
+            ["looked"] => self.seen = Some(BTreeMap::new()),
+            ["tags"] => self.tags = Tags::Noted,
+            ["tags", "in doubt"] => self.tags = Tags::InDoubt,
+            ["open", open] => return self.book.read_line(open),
+            ["name", name] => return self.book.read_name(name),
+            ["seen", name, sha] if fine(name, sha) => {
+                self.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
+            }
+            ["run", name, sha, run] if fine(name, sha) => {
+                let Some(run) = Code::parse(run) else { return LineRead::NotUnderstood };
+                self.active.insert((*name).to_string(), Active { sha: (*sha).to_string(), run });
+            }
+            ["author", name, sha, who_id, who_login, head_id, head_login] if fine(name, sha) => {
+                if room(self.authors.len()) == LineRead::NoRoom {
+                    return LineRead::NoRoom;
+                }
+                let account = |id: &&str, login: &&str| Account { id: (*id).to_string(), login: (*login).to_string() };
+                let author = Author { who: account(who_id, who_login), head: account(head_id, head_login) };
+                self.authors.insert((*name).to_string(), ((*sha).to_string(), author));
+            }
+            ["refused", name, sha] if fine(name, sha) => {
+                if room(self.refused.len()) == LineRead::NoRoom {
+                    return LineRead::NoRoom;
+                }
+                self.refused.insert((*name).to_string(), (*sha).to_string());
+            }
+            ["again", name, sha] if fine(name, sha) => {
+                if room(self.again.len()) == LineRead::NoRoom {
+                    return LineRead::NoRoom;
+                }
+                self.again.insert((*name).to_string(), (*sha).to_string());
+            }
+            ["asks", looks, from, pause] => {
+                let (Ok(looks), Ok(from), Ok(pause)) = (looks.parse(), from.parse(), pause.parse()) else { return LineRead::NotUnderstood };
+                (self.looks, self.ask_from, self.ask_pause) = (looks, from, pause);
+            }
+            _ => return LineRead::NotUnderstood,
+        }
+        LineRead::Taken
+    }
+
+    /// What a damaged file still proves. A branch that it shows with the commit that the remote has now was seen. The rest is asked anew: the
+    /// accounts, because they decide whose code runs, and the pull requests, because one that was refused is shown as seen too.
+    fn proved(mut self) -> State {
+        let mut seen = self.seen.take().unwrap_or_default();
+        seen.retain(|name, _| number_of(name).is_none());
+        State { seen: Some(seen), tags: Tags::InDoubt, active: self.active, again: self.again, book: self.book, ..State::default() }
+    }
+
+    /// Reads the state file. Only a file that is not there is a first look.
+    pub fn load(file: &Path) -> Loaded {
+        let bytes = match fs::read(file) {
+            Ok(bytes) => bytes,
+            // a link that leads nowhere is no missing file
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => return Loaded::First,
+            Err(e) => return Loaded::Damaged { state: State::default().proved(), why: Damage::NotRead(e.to_string()), kept: keep(file) },
+        };
+        // bytes that are no text become a character that no name and no commit has: their line is not understood
+        match State::parse(&String::from_utf8_lossy(&bytes)) {
+            (state, Ok(())) => Loaded::Known(state),
+            (state, Err(why)) => Loaded::Damaged { state: state.proved(), why, kept: keep(file) },
+        }
     }
 
     pub fn save(&self, file: &Path) -> Result<(), String> {
@@ -214,6 +356,34 @@ impl State {
     }
 }
 
+/// Gives a damaged state file a second name, made of the time of its last change: a watcher that starts again finds the same one. The file stays
+/// in its place until the next state is saved over it, so that a watcher that ends before that does not find a first look.
+fn keep(file: &Path) -> Kept {
+    let changed = fs::symlink_metadata(file).and_then(|m| m.modified()).ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+    for n in 0..MOST_DAMAGED {
+        let mut name = file.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".damaged-{changed}{}", if n == 0 { String::new() } else { format!("-{n}") }));
+        let kept = file.with_file_name(name);
+        // a second name needs no right to read the file; a disk without second names gets a copy
+        match fs::hard_link(file, &kept) {
+            Ok(()) => return Kept::As(kept),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match (fs::read(file), fs::read(&kept)) {
+                (Ok(now), Ok(then)) if now != then => {}
+                (Ok(_) | Err(_), Ok(_) | Err(_)) => return Kept::As(kept),
+            },
+            Err(_) => match fs::copy(file, &kept) {
+                Ok(_) => return Kept::As(kept),
+                Err(why) => return Kept::Not(why.to_string()),
+            },
+        }
+    }
+    Kept::Not(format!("{MOST_DAMAGED} others were kept already"))
+}
+
+fn sha_is_fine(sha: &str) -> bool {
+    (40..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// The refs and commits of the answer of `git ls-remote`, for the refs that match the patterns (`refs/heads/` and `refs/tags/`, or the pull
 /// requests `refs/pull/N/head`), and the number of refs that the caps of [`MOST_REFS`] and [`MOST_TAGS`] left out. A signed tag counts with the
 /// commit that it names.
@@ -222,7 +392,7 @@ pub fn parse_refs_counted(answer: &str, pull_requests: bool) -> (BTreeMap<String
     let (mut dropped, mut tags) = (0, 0);
     for line in answer.lines() {
         let Some((sha, name)) = line.split_once('\t') else { continue };
-        let fine_sha = (40..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit());
+        let fine_sha = sha_is_fine(sha);
         // `refs/tags/v1^{}` comes behind `refs/tags/v1` and has the commit
         if let Some(tag) = name.strip_suffix("^{}") {
             if let Some(there) = out.get_mut(tag).filter(|_| fine_sha) {
@@ -312,12 +482,33 @@ pub trait Runs {
     /// The payload of the event for the run that is started next.
     fn give_event(&self, _event: Option<Value>) {}
     /// Whether the run is still going.
-    fn going(&self, run: Code) -> bool;
+    fn going(&self, run: Code) -> Going;
     /// Stops the run and the jobs it started.
     fn stop(&self, run: Code);
     /// How the run ended, once it does not go any more.
     fn ending(&self, _run: Code) -> Ending {
         Ending::Told
+    }
+}
+
+/// Whether a run is still going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Going {
+    Yes,
+    No,
+    /// Nobody can say it, and why.
+    NotKnown(String),
+}
+
+impl Going {
+    /// Whether the run keeps its branch and its place among [`MOST_RUNS_GOING`]. One that may go keeps them: a second run beside it would be worse
+    /// than a commit that waits, and a line says that it does.
+    fn holds_its_place(&self) -> bool {
+        match self {
+            Going::Yes | Going::NotKnown(_) => true,
+            Going::No => false,
+        }
     }
 }
 
@@ -522,10 +713,25 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         lines.push(format!("{} of {} are followed: {} more are left out", current.len(), current.len() + dropped, dropped));
     }
     let tags = current.keys().filter(|name| name.starts_with("refs/tags/")).count();
-    if let Some(seen) = state.seen.as_mut().filter(|_| !pull_requests && !state.tags) {
-        seen.extend(current.iter().filter(|(name, _)| name.starts_with("refs/tags/")).map(|(name, sha)| (name.clone(), sha.clone())));
+    if let Some(seen) = state.seen.as_mut().filter(|_| !pull_requests) {
+        let open: Vec<(&String, &String)> = current.iter().filter(|(name, sha)| name.starts_with("refs/tags/") && seen.get(*name) != Some(*sha)).collect();
+        let notes = match state.tags {
+            Tags::NotNoted => true,
+            Tags::Noted => false,
+            Tags::InDoubt => {
+                if !open.is_empty() {
+                    let names: Vec<&str> = open.iter().map(|(name, _)| name.as_str()).collect();
+                    lines.push(format!("{} may be new and may be old, because the state file was damaged: {}. None is run by itself, it could publish an old release again; `azci run {} --ref TAG --as refs/tags/TAG` runs one", counted(open.len(), "tag", "tags"), named(&names), watch.word));
+                }
+                true
+            }
+        };
+        if notes {
+            let open: Vec<(String, String)> = open.into_iter().map(|(name, sha)| (name.clone(), sha.clone())).collect();
+            seen.extend(open);
+        }
     }
-    state.tags = !pull_requests;
+    state.tags = if pull_requests { Tags::NotNoted } else { Tags::Noted };
     if pull_requests && watch.accept.any {
         lines.push("pull requests of every account run here".to_string());
     }
@@ -536,7 +742,18 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         return Ok(lines);
     };
     // a run that ended frees its place, and so does a run that died on the way
-    let ended: Vec<(String, Active)> = state.active.iter().filter(|(_, active)| !watch.runs.going(active.run)).map(|(name, active)| (name.clone(), active.clone())).collect();
+    let mut ended: Vec<(String, Active)> = Vec::new();
+    for (name, active) in &state.active {
+        match watch.runs.going(active.run) {
+            Going::Yes => {}
+            Going::No => ended.push((name.clone(), active.clone())),
+            Going::NotKnown(why) => {
+                if state.doubted.insert(active.run) {
+                    lines.push(format!("{name}: whether run {} of {} still goes is not known ({why}): it keeps its place, and `azci cancel {}` frees it", active.run, id8(&active.sha), active.run));
+                }
+            }
+        }
+    }
     let mut before = before;
     for (reference, active) in ended {
         state.active.remove(&reference);
@@ -573,21 +790,21 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
         }
         // the ref stays unseen while its run goes: at the look after its end the commit is taken that the ref has then
-        if let Some(active) = state.active.get(reference).filter(|active| watch.let_finish && watch.runs.going(active.run)) {
+        if let Some(active) = state.active.get(reference).filter(|active| watch.let_finish && watch.runs.going(active.run).holds_its_place()) {
             if state.told.insert(reference.clone(), sha.clone()).as_ref() != Some(sha) {
                 lines.push(format!("{reference}: {} waits until run {} of {} has ended", id8(sha), active.run, id8(&active.sha)));
             }
             continue;
         }
         if let Some(active) = state.active.remove(reference) {
-            if watch.runs.going(active.run) {
+            if watch.runs.going(active.run).holds_its_place() {
                 watch.runs.stop(active.run);
                 state.book.stopped(active.run, &format!("stopped, {} is newer", id8(sha)));
                 lines.push(format!("{reference}: run {} of {} stopped, {} is newer", active.run, id8(&active.sha), id8(sha)));
             }
         }
         // the runs that go are counted at each ref: a run that ended frees its place
-        if state.active.values().filter(|active| watch.runs.going(active.run)).count() >= MOST_RUNS_GOING {
+        if state.active.values().filter(|active| watch.runs.going(active.run).holds_its_place()).count() >= MOST_RUNS_GOING {
             waiting.push(reference);
             continue;
         }
@@ -760,7 +977,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             lines.push(format!("{reference}: the ref of the watcher stays in the repository: {why}"));
         }
         if let Some(active) = state.active.remove(&reference) {
-            if watch.runs.going(active.run) {
+            if watch.runs.going(active.run).holds_its_place() {
                 watch.runs.stop(active.run);
                 state.book.stopped(active.run, "stopped, its ref is gone");
                 lines.push(format!("{reference}: gone from {}, run {} stopped", watch.remote, active.run));
@@ -1118,7 +1335,7 @@ impl RealRuns {
         }
         let before = state.book.clone();
         let around = Around {
-            seen: &|run| forge_status::seen_in(&self.folder(run), self.going(run)),
+            seen: &|run| forge_status::seen_in(&self.folder(run), self.going(run).holds_its_place()),
             ours: &|run| self.folder(run).is_dir(),
             link: &|run| forge_status::link_of(host.place.logs.as_deref(), run, &self.folder(run)),
             machine: crate::system::host_name().unwrap_or_else(|| "another machine".to_string()),
@@ -1164,20 +1381,6 @@ fn removal_line(manager_word: &str, unit_name: &str, was_there: bool) -> String 
     }
 }
 
-/// Whether a process with this id exists.
-#[cfg(unix)]
-fn process_is_alive(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else { return false };
-    // SAFETY: signal 0 only asks whether the process exists; every error except ESRCH means that it exists.
-    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
-}
-
-/// A process of another kind of system is taken as alive: the pid file of the run is the only word about it.
-#[cfg(not(unix))]
-fn process_is_alive(_pid: u32) -> bool {
-    true
-}
-
 impl Runs for RealRuns {
     fn give_event(&self, event: Option<Value>) {
         *self.event.borrow_mut() = event;
@@ -1221,19 +1424,29 @@ impl Runs for RealRuns {
         }
     }
 
-    fn going(&self, run: Code) -> bool {
+    fn going(&self, run: Code) -> Going {
         self.reap();
         if !ci_run::is_going(&self.store, run) {
-            return false;
+            return Going::No;
         }
         if self.children.borrow().contains_key(&run) {
-            return true;
+            return Going::Yes;
         }
-        // a run that another watcher process started: the pid of its pid file names its process; a run whose pid file is absent is young or dead
+        // a run that another watcher process started: its pid file names its process; a run whose pid file is absent is young or dead
         let folder = self.folder(run);
-        match fs::read_to_string(folder.join("run.pid")).ok().and_then(|text| text.trim().parse::<u32>().ok()) {
-            Some(pid) => process_is_alive(pid),
-            None => fs::metadata(&folder).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age.as_secs() < START_GRACE_S),
+        match process_id::note_in(&folder.join("run.pid")) {
+            Note::Named(process) => match process.now() {
+                Alive::Same => Going::Yes,
+                Alive::Gone => Going::No,
+                Alive::NotKnown(why) => Going::NotKnown(why),
+            },
+            Note::NotThere => match fs::metadata(&folder).and_then(|m| m.modified()) {
+                // a folder from the future is a clock that was set back: the run is young
+                Ok(at) if at.elapsed().map_or(0, |age| age.as_secs()) < START_GRACE_S => Going::Yes,
+                Ok(_) => Going::No,
+                Err(why) => Going::NotKnown(format!("{}: {why}", folder.display())),
+            },
+            Note::NotKnown(why) => Going::NotKnown(why),
         }
     }
 
@@ -1686,7 +1899,10 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
         crate::say(&line);
     }
     let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
-    let mut state = State::load(&file);
+    let (mut state, wrong) = State::load(&file).state(&file);
+    if let Some(line) = wrong {
+        eprintln!("AzCI: {line}");
+    }
     state.tells(server.as_ref().and_then(|server| telling(store, arguments.comment, repo, server, &mut String::new())));
     let mut done = round(&watch, &mut state, &file)?;
     if let Some(host) = &host {
@@ -1742,7 +1958,10 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
         crate::say(line);
     }
     let mut said = start;
-    let mut state = State::load(&file);
+    let (mut state, wrong) = State::load(&file).state(&file);
+    if let Some(line) = wrong {
+        eprintln!("AzCI: {line}");
+    }
     let mut told = String::new();
     let mut last_failure = String::new();
     let mut reask = Reask::default();
