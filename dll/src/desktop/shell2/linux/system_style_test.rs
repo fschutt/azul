@@ -136,11 +136,31 @@ fn the_cursor_comes_from_the_carried_xcursor_values_when_nothing_else_named_one(
 
 #[test]
 fn the_portal_needs_a_session_bus_address_with_a_unix_path() {
-    let none = query_xdg_portal_inner(&PlatformEnv::default()).unwrap_err();
+    let patience = Patience::of(std::time::Duration::from_secs(20));
+    let none = query_xdg_portal_inner(&PlatformEnv::default(), &patience).unwrap_err();
     assert!(none.contains("DBUS_SESSION_BUS_ADDRESS"), "{none}");
-    let tcp = query_xdg_portal_inner(&env_with(&[("DBUS_SESSION_BUS_ADDRESS", "tcp:host=h,port=1")]))
+    let tcp = query_xdg_portal_inner(&env_with(&[("DBUS_SESSION_BUS_ADDRESS", "tcp:host=h,port=1")]), &patience)
         .unwrap_err();
     assert!(tcp.contains("no unix:path="), "{tcp}");
+}
+
+/// A session bus that accepts and stays silent: the portal alone took 2 seconds for each question, and the window waited for it.
+#[test]
+fn a_session_bus_that_hangs_does_not_hold_up_the_first_window() {
+    let folder = std::env::temp_dir().join(format!("azul-silent-bus-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder for the test");
+    let path = folder.join("bus");
+    let _ = std::fs::remove_file(&path);
+    let _silent = std::os::unix::net::UnixListener::bind(&path).expect("a silent bus");
+    let address = format!("unix:path={}", path.display());
+    let env = env_with(&[("DBUS_SESSION_BUS_ADDRESS", address.as_str())]);
+
+    let began = std::time::Instant::now();
+    let (_, answer) = discover(&[], &env);
+    let took = began.elapsed();
+    assert_eq!(answer, DesktopAnswer::Late, "the window's watcher reads the rest");
+    assert!(took < std::time::Duration::from_secs(2), "half a second is the limit, it took {took:?}");
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 #[test]

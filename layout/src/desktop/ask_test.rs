@@ -1,6 +1,7 @@
 //! Who is asked for a file, and what the app gets.
 
 use super::*;
+#[cfg(unix)]
 use crate::desktop::file_picker::tests::{fake_provider, scratch};
 
 fn request(op: PickOp) -> PickRequest {
