@@ -195,7 +195,7 @@ for section in ("wasmer", "wasixcc"):
 print("tools.json: wasmer and wasixcc have a pin with a sha256 for linux_amd64, linux_aarch64 and darwin_arm64")
 # the archive of Node 22 (azci unpacks it into the folder node22 of a node): a nodejs.org address that ends in the file name, and a sha256
 node22 = tools["node22"]
-for key in ("linux_amd64",):
+for key in ("linux_amd64", "linux_aarch64"):
     file, url, sha = node22.get(key + "_file", ""), node22.get(key + "_url", ""), node22.get(key + "_sha256", "")
     if not file.endswith(".tar.xz") or "/" in file:
         fail(f"tools.json node22: {key}_file is a file name that ends in .tar.xz")
@@ -205,7 +205,7 @@ for key in ("linux_amd64",):
         fail(f"tools.json node22: {key}_sha256 needs 64 lower-case hex characters")
 if not isinstance(node22.get("floor"), int):
     fail("tools.json node22: floor is the lowest major version, a number")
-print("tools.json: node22 has an archive of nodejs.org with a sha256 for linux_amd64")
+print("tools.json: node22 has an archive of nodejs.org with a sha256 for linux_amd64 and linux_aarch64")
 wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
 for t in tools["tools"]:
     need = re.fullmatch(r"7\.6\.0-p(\d+)", str(t.get("needs_engine", "7.6.0-p0")))
