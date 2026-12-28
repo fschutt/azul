@@ -28,6 +28,9 @@ use alacritty_terminal::{
     vte::ansi::{Processor, StdSyncHandler},
 };
 
+#[cfg(unix)]
+use azlin_run_program::process::Process;
+
 use crate::{
     sample::{Stream, STREAM_LINES_PER_TICK},
     vt::GridSize,
@@ -165,32 +168,6 @@ enum Backend {
     },
 }
 
-/// The process group running in the foreground of a terminal, from its shell's `ps -o
-/// tpgid=,pgid=` line: `Some` when it is not the shell's own group, so a program the shell
-/// started holds the terminal (an editor, a build) and closing it would cut that off.
-#[must_use]
-pub fn foreground_group(ps_line: &str) -> Option<u32> {
-    let mut numbers = ps_line.split_whitespace().map(str::parse::<i64>);
-    let terminal = numbers.next()?.ok()?;
-    let shell = numbers.next()?.ok()?;
-    if terminal <= 0 || terminal == shell {
-        return None;
-    }
-    u32::try_from(terminal).ok()
-}
-
-/// One line of `ps` for `pid` with `columns` (`tpgid=,pgid=`, `comm=`); `None` when it could
-/// not be asked.
-fn ps_line(pid: u32, columns: &str) -> Option<String> {
-    let out = std::process::Command::new("ps")
-        .args(["-o", columns, "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// What a program on a PTY gets beyond the defaults ([`Session::spawn_with`]).
 #[derive(Debug, Clone, Default)]
 pub struct SpawnOptions {
@@ -210,9 +187,10 @@ pub struct Session {
     pub signals: Arc<Signals>,
     backend: Backend,
     size: GridSize,
-    /// The shell's process on its PTY (`None` for a recording, and on Windows, where no
-    /// process group holds the console): what [`Session::foreground_job`] asks `ps` about.
-    shell_pid: Option<u32>,
+    /// The terminal and the process of its shell, for [`Session::foreground_job`]. `None` for a
+    /// recording.
+    #[cfg(unix)]
+    shell: Option<(std::fs::File, u32)>,
 }
 
 /// The PTY's window size for `size`.
@@ -293,9 +271,7 @@ impl Session {
         }
         let pty = tty::new(&options, window_size(size), 0)?;
         #[cfg(unix)]
-        let shell_pid = Some(pty.child().id());
-        #[cfg(not(unix))]
-        let shell_pid = None;
+        let shell = Some((pty.file().try_clone()?, pty.child().id()));
         let event_loop = EventLoop::new(
             term.clone(),
             Listener(signals.clone()),
@@ -315,7 +291,8 @@ impl Session {
             signals,
             backend: Backend::Pty(Notifier(sender)),
             size,
-            shell_pid,
+            #[cfg(unix)]
+            shell,
         })
     }
 
@@ -335,19 +312,31 @@ impl Session {
                 stream: None,
             },
             size,
-            shell_pid: None,
+            #[cfg(unix)]
+            shell: None,
         }
     }
 
     /// The program in the foreground of this shell's terminal, by its name (`vim`): closing
-    /// the session would stop it. `None` while the shell itself waits for input, for a
-    /// recording, and where it cannot be told.
+    /// the session would stop it. `None` while the shell itself waits for input, after its end,
+    /// and for a recording.
+    #[cfg(unix)]
     #[must_use]
     pub fn foreground_job(&self) -> Option<String> {
-        let group = foreground_group(&ps_line(self.shell_pid?, "tpgid=,pgid=")?)?;
-        let name = ps_line(group, "comm=").unwrap_or_default();
-        let name = name.rsplit('/').next().unwrap_or("").trim().to_string();
+        let (terminal, shell) = self.shell.as_ref()?;
+        // SAFETY: the file is open. -1 says that the shell has ended and nobody holds the terminal.
+        let group = unsafe { libc::tcgetpgrp(std::os::fd::AsRawFd::as_raw_fd(terminal)) };
+        // the shell leads the group with its own number
+        let group = u32::try_from(group).ok().filter(|group| *group > 0 && group != shell)?;
+        let name = Process::of(group).and_then(|process| process.name()).unwrap_or_default();
         Some(if name.is_empty() { group.to_string() } else { name })
+    }
+
+    /// As on Unix. A console of Windows does not say which program reads from it, so this is `None`.
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn foreground_job(&self) -> Option<String> {
+        None
     }
 
     /// Whether the sample shell runs a command that is still writing.
@@ -479,16 +468,6 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_program_holds_the_terminal_when_its_group_is_not_the_shells() {
-        use super::foreground_group;
-        assert_eq!(foreground_group("  4321   4300\n"), Some(4321), "vim started by the shell");
-        assert_eq!(foreground_group("  4300   4300\n"), None, "the shell waits for input");
-        assert_eq!(foreground_group("    -1   4300"), None, "no terminal");
-        assert_eq!(foreground_group(""), None, "the shell is gone");
-        assert_eq!(foreground_group("tpgid pgid"), None);
-    }
-
     use super::*;
 
     fn text(session: &Session) -> Vec<String> {
@@ -506,6 +485,25 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_the_shell_started_holds_the_terminal() {
+        use std::time::{Duration, Instant};
+        // `set -m`: the shell gives each program a group of its own, as it does for a person
+        let script = "set -m; sleep 1; read line; exit 0".to_string();
+        let shell = Some(("/bin/sh".to_string(), vec!["-c".to_string(), script]));
+        let session = Session::spawn("test", shell, None, GridSize::new(20, 3), 10).unwrap();
+        let until = |wanted: Option<&str>| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while session.foreground_job().as_deref() != wanted {
+                assert!(Instant::now() < end, "{:?} and not {wanted:?}", session.foreground_job());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until(Some("sleep"));
+        until(None);
     }
 
     #[test]
