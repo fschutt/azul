@@ -89,6 +89,12 @@ impl UnixStream {
         Ok(UnixStream(TcpStream::from(socket)))
     }
 
+    /// The stream as the rest of the runner takes one. Its addresses say nothing.
+    #[must_use]
+    pub fn into_tcp(self) -> TcpStream {
+        self.0
+    }
+
     /// # Errors
     ///
     /// The one of the system.

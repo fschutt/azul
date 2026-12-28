@@ -1,5 +1,7 @@
 # The system calls that a program in the box of a native job may make: name, number on x86-64, number on ARM64. What is not here does not exist there (ENOSYS).
 # Taken from the list of podman 4.9.3 (Apache-2.0) without what the box has no use for: `closed` names some of that, so that a refusal has a name.
+# `lends` hands a page of a file to a pipe or a socket without a copy, the way that most holes of 2026 came in: it answers EINVAL, after which Go, Rust and
+# Node copy by themselves (after ENOSYS the copy of Go fails).
 [open]
 accept 43 202
 accept4 288 242
@@ -210,10 +212,6 @@ semctl 66 191
 semget 64 190
 semop 65 193
 semtimedop 220 192
-sendfile 40 71
-sendmmsg 307 269
-sendmsg 46 211
-sendto 44 206
 set_robust_list 273 99
 set_thread_area 205 -
 set_tid_address 218 96
@@ -222,7 +220,6 @@ setpgid 109 154
 setpriority 141 140
 setrlimit 160 164
 setsid 112 157
-setsockopt 54 208
 setxattr 188 5
 shmat 30 196
 shmctl 31 195
@@ -232,7 +229,6 @@ shutdown 48 210
 sigaltstack 131 132
 signalfd 282 -
 signalfd4 289 74
-splice 275 76
 stat 4 -
 statfs 137 43
 statx 332 291
@@ -242,7 +238,6 @@ sync 162 81
 sync_file_range 277 84
 syncfs 306 267
 sysinfo 99 179
-tee 276 77
 tgkill 234 131
 time 201 -
 timer_create 222 107
@@ -270,6 +265,10 @@ write 1 64
 writev 20 66
 # They look at their arguments: own_filter.rs.
 [asked]
+sendto 44 206
+sendmsg 46 211
+sendmmsg 307 269
+setsockopt 54 208
 prctl 157 167
 clone 56 220
 socket 41 198
@@ -278,6 +277,10 @@ fallocate 285 47
 personality 135 92
 ioctl 16 29
 # They say yes and do nothing: the box has one user.
+[lends]
+splice 275 76
+tee 276 77
+sendfile 40 71
 [nothing]
 chown 92 -
 fchown 93 55

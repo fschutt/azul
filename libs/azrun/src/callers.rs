@@ -10,13 +10,16 @@
 
 use std::{
     io,
+    path::Path,
     net::TcpStream,
     ops::RangeInclusive,
     sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
 
-use crate::os::net::{call_from, is_free};
+#[cfg(unix)]
+use crate::os::net::call_from;
+use crate::os::net::is_free;
 
 /// The ports of a row. An app has at most 256 requests at once, and a port calls every app at the same time.
 const WIDTH: u16 = 512;
@@ -30,6 +33,9 @@ pub struct Callers {
     first: u16,
     /// The one that is next; it counts on and on, and is taken modulo [`WIDTH`].
     next: AtomicU16,
+    /// Where the socket of each port lies ([`crate::inward`]). A port that is given out again takes the place of the one before, so it grows no further.
+    #[cfg(windows)]
+    folders: std::sync::Mutex<std::collections::HashMap<u16, std::path::PathBuf>>,
 }
 
 /// Where a process of an app listens, and the ports it takes connections from.
@@ -47,12 +53,21 @@ impl Callers {
             let mut row = *first..=*first + (WIDTH - 1);
             (row.end() < apps.start() || row.start() > apps.end()) && row.all(is_free)
         };
-        FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(has_room).map(|first| Callers { first, next: AtomicU16::new(0) })
+        FIRST.iter().cloned().flat_map(|firsts| firsts.step_by(usize::from(WIDTH))).find(has_room).map(|first| Callers {
+            first,
+            next: AtomicU16::new(0),
+            #[cfg(windows)]
+            folders: Default::default(),
+        })
     }
 
-    /// The process that listens on `port` for the calls from here.
+    /// The process that listens on `port` for the calls from here, of the version with the folder `run_dir`.
     #[must_use]
-    pub fn listens(&self, port: u16) -> Listens {
+    pub fn listens(&self, port: u16, run_dir: &Path) -> Listens {
+        #[cfg(windows)]
+        self.folders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(port, crate::inward::folder(run_dir));
+        #[cfg(unix)]
+        let _ = run_dir;
         Listens { port, from: self.first..=self.first + (WIDTH - 1) }
     }
 
@@ -61,6 +76,18 @@ impl Callers {
     /// # Errors
     ///
     /// The one of the system; [`io::ErrorKind::ConnectionRefused`] when nobody listens there, [`io::ErrorKind::TimedOut`] after `wait`.
+    #[cfg(windows)]
+    pub fn call(&self, port: u16, _wait: Duration) -> io::Result<TcpStream> {
+        let folder = self.folders.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&port).cloned().ok_or(io::ErrorKind::ConnectionRefused)?;
+        crate::inward::call(port, &folder)
+    }
+
+    /// Opens a connection to the app on `port`.
+    ///
+    /// # Errors
+    ///
+    /// The one of the system; [`io::ErrorKind::ConnectionRefused`] when nobody listens there, [`io::ErrorKind::TimedOut`] after `wait`.
+    #[cfg(unix)]
     pub fn call(&self, port: u16, wait: Duration) -> io::Result<TcpStream> {
         for _ in 0..WIDTH {
             let from = self.first + self.next.fetch_add(1, Ordering::Relaxed) % WIDTH;

@@ -20,6 +20,7 @@ fn run(filter: &[Step], way: u32, number: u32, arguments: [u64; 6]) -> u32 {
             EQUAL => at += jump(held == step.k),
             ABOVE => at += jump(held >= step.k),
             ANY_BIT => at += jump(held & step.k != 0),
+            AND => held &= step.k,
             ANSWER => return step.k,
             other => panic!("{other}"),
         }
@@ -41,10 +42,11 @@ fn what_the_list_names_is_open_and_everything_else_is_not_there() {
         assert!(filter.len() < 4096, "{}", filter.len());
         let open: Vec<u32> = calls("open", machine).iter().map(|(_, number)| *number).collect();
         let nothing: Vec<u32> = calls("nothing", machine).iter().map(|(_, number)| *number).collect();
+        let lends: Vec<u32> = calls("lends", machine).iter().map(|(_, number)| *number).collect();
         let asked: Vec<u32> = calls("asked", machine).iter().map(|(_, number)| *number).collect();
         assert!(open.len() > 200, "{}", open.len());
         for number in (0..700).filter(|number| !asked.contains(number)) {
-            let right = if open.contains(&number) { OPEN } else if nothing.contains(&number) { NOTHING } else { NOT_THERE };
+            let right = if open.contains(&number) { OPEN } else if nothing.contains(&number) { NOTHING } else if lends.contains(&number) { NOT_THESE } else { NOT_THERE };
             assert_eq!(run(&filter, machine.way(), number, [0; 6]), right, "{machine:?} {number}");
             assert_eq!(run(&filter, machine.way(), number, [u64::MAX; 6]), right, "{machine:?} {number}");
         }
@@ -79,9 +81,9 @@ fn a_process_a_socket_and_a_terminal_are_looked_at() {
         for family in 0..60 {
             let open = [1, 2, 10].contains(&family);
             assert_eq!(ask("socket", [family, 1, 0]) == OPEN, open || family == 16, "{family}");
-            assert_eq!(ask("socket", [family, 1, 9]), if open { OPEN } else { NO_SUCH_SOCKET }, "{family}");
+            assert_eq!(ask("socket", [family, 1, 6]), if open { OPEN } else { NO_SUCH_SOCKET }, "{family}");
             // the kernel reads 32 bit of the family: what stands above them changes nothing
-            assert_eq!(ask("socket", [family | 1 << 32, 1, 9]) == OPEN, open, "{family}");
+            assert_eq!(ask("socket", [family | 1 << 32, 1, 6]) == OPEN, open, "{family}");
         }
         // the kernel makes pairs of two families, and only those of this machine are open
         assert_eq!((ask("socketpair", [1, 1, 0]), ask("socketpair", [30, 1, 0]), ask("socketpair", [1 << 32 | 30, 1, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
@@ -150,7 +152,8 @@ fn the_list_of_the_engine_is_a_part_of_the_other_one_and_every_name_of_it_is_kno
         }
     }
     for machine in [Machine::X86_64, Machine::Arm64] {
-        let (open, wide) = (list("open", Who::Engine, machine), calls("open", machine));
+        let open = list("open", Who::Engine, machine);
+        let wide: Vec<_> = calls("open", machine).into_iter().chain(calls("asked", machine)).collect();
         assert!(open.len() > 60 && open.len() * 3 < wide.len() * 2, "{} of {}", open.len(), wide.len());
         assert!(open.iter().all(|one| wide.contains(one)));
         for who in [Who::Engine, Who::Host] {
@@ -179,6 +182,9 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
+            // TCP_ULP and SO_ATTACH_FILTER; SO_REUSEPORT and TCP_NODELAY are what the engine sets
+            assert_eq!((engine(machine, who, "setsockopt", [3, 6, 31]), engine(machine, who, "setsockopt", [3, 1, 26])), ((TELL, NO_SUCH_OPTION), (TELL, NO_SUCH_OPTION)));
+            assert_eq!((engine(machine, who, "setsockopt", [3, 1, 15]), engine(machine, who, "setsockopt", [3, 6, 1])), ((OPEN, OPEN), (OPEN, OPEN)));
             assert_eq!(engine(machine, who, "clone3", [0; 3]), (NOT_THERE, NOT_THERE), "asked for by every C library, and not counted");
         }
         // Each of the two has the sockets that it needs, and not those of the other.
@@ -210,7 +216,118 @@ fn a_refused_call_is_read_as_what_it_was() {
     assert_eq!(of("ptrace", [0; 3]), Refused::Call(117));
     assert_eq!((of("ioctl", [0, 0x5412, 0]), of("prlimit64", [9, 0, 0])), (Refused::Request(0x5412), Refused::LimitsOfAnother));
     // the same errors with and without the watch
-    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING)] {
+    for (refused, word) in [(Refused::Call(1), NOT_THERE), (Refused::Socket(38), NO_SUCH_SOCKET), (Refused::Namespace, REFUSED), (Refused::Request(1), NO_SUCH_REQUEST), (Refused::Setting(35), NO_SUCH_SETTING), (Refused::Option(31), NO_SUCH_OPTION)] {
         assert_eq!(refused.error(), (word & 0xFFFF) as i32);
+    }
+}
+
+#[test]
+fn the_engine_of_a_step_makes_no_process_and_asks_before_it_connects() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let of = |local, internet| Who::CiEngine(Sockets { local, internet });
+        let closed = of(Local::Closed, Internet::Tcp);
+        let ask = |who, name: &str, arguments: [u64; 4]| run(&compiled(machine, who, Told::Nobody), machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], arguments[3], 0, 0]);
+        // a thread, and a process
+        assert_eq!((ask(closed, "clone", [0x3D_0F00, 0, 0, 0]), ask(closed, "clone", [17, 0, 0, 0]), ask(closed, "clone", [0x3D_0F00 | 1 << 28, 0, 0, 0])), (OPEN, REFUSED, REFUSED));
+        // with a listener or without: nobody but the watch answers these
+        assert_eq!((ask(closed, "connect", [3, 0, 16, 0]), ask(closed, "bind", [3, 0, 16, 0])), (TELL, TELL));
+        // the flags of a type do not change it
+        let stream = 1 | 0o2000 | 0o2000000;
+        assert_eq!((ask(closed, "socket", [2, stream, 0, 0]), ask(closed, "socket", [2, 2, 0, 0]), ask(closed, "socket", [2, 3, 0, 0]), ask(closed, "socket", [1, stream, 0, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
+        let open = of(Local::Open, Internet::TcpAndUdp);
+        assert_eq!((ask(open, "socket", [10, 2, 0, 0]), ask(open, "socket", [1, stream, 0, 0]), ask(open, "socket", [1, 2, 0, 0]), ask(open, "socket", [38, 5, 0, 0])), (OPEN, OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
+        // out of band, and a send that connects
+        assert_eq!((ask(open, "sendto", [3, 0, 1, 0x4000]), ask(open, "sendto", [3, 0, 1, 1]), ask(open, "sendto", [3, 0, 1, 0x2000_0000]), ask(open, "sendmsg", [3, 0, 1, 0])), (OPEN, REFUSED, REFUSED, REFUSED));
+        for name in ["kill", "unshare", "ptrace", "bpf", "keyctl", "pidfd_getfd", "splice", "vmsplice", "memfd_create"] {
+            assert_ne!(ask(closed, name, [0; 4]), OPEN, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_native_job_has_tcp_udp_and_ping_and_no_page_of_a_file_goes_into_a_socket() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let filter = job(machine, false);
+        let ask = |name: &str, arguments: [u64; 4]| run(&filter, machine.way(), number(machine, name), [arguments[0], arguments[1], arguments[2], arguments[3], 0, 0]);
+        for name in ["splice", "tee", "sendfile"] {
+            assert_eq!(ask(name, [0; 4]), NOT_THESE, "{name}");
+        }
+        assert_eq!(ask("vmsplice", [0; 4]), NOT_THERE);
+        assert_eq!(ask("copy_file_range", [0; 4]), OPEN);
+        // the flags of a type do not change it
+        for flags in [0, 0o4000 | 0o2000000] {
+            for family in [2, 10] {
+                for protocol in 0..300 {
+                    assert_eq!(ask("socket", [family, 1 | flags, protocol, 0]) == OPEN, [0, 6].contains(&protocol), "stream {protocol}");
+                    assert_eq!(ask("socket", [family, 2 | flags, protocol, 0]) == OPEN, [0, 17, 1, 58].contains(&protocol), "datagram {protocol}");
+                }
+                assert_eq!(ask("socket", [family, 3 | flags, 1, 0]), REFUSED);
+                // SOCK_SEQPACKET (SCTP), SOCK_DCCP, SOCK_RDM
+                assert_eq!([5, 6, 4].map(|kind| ask("socket", [family, kind | flags, 0, 0])), [NO_SUCH_SOCKET; 3]);
+            }
+            assert_eq!([1, 2, 5].map(|kind| ask("socket", [1, kind | flags, 0, 0])), [OPEN; 3]);
+        }
+        // TCP_ULP, and the programs for a socket; beside them TCP_NODELAY, SO_REUSEADDR and SO_REUSEPORT
+        assert_eq!(ask("setsockopt", [3, 6, 31, 0]), NO_SUCH_OPTION);
+        assert_eq!([26, 50, 51, 52].map(|name| ask("setsockopt", [3, 1, name, 0])), [NO_SUCH_OPTION; 4]);
+        assert_eq!((ask("setsockopt", [3, 6, 1, 0]), ask("setsockopt", [3, 1, 2, 0]), ask("setsockopt", [3, 1, 15, 0]), ask("setsockopt", [3, 41, 26, 0])), (OPEN, OPEN, OPEN, OPEN));
+        // MSG_OOB; MSG_FASTOPEN and MSG_NOSIGNAL stay
+        assert_eq!((ask("sendto", [3, 0, 1, 1]), ask("sendmsg", [3, 0, 0x4001, 0]), ask("sendmmsg", [3, 0, 1, 1])), (NOT_ON_THIS_DISK, NOT_ON_THIS_DISK, NOT_ON_THIS_DISK));
+        assert_eq!((ask("sendto", [3, 0, 1, 0x2000_4000]), ask("sendmsg", [3, 0, 0x4000, 1])), (OPEN, OPEN));
+    }
+}
+
+#[test]
+fn the_engine_of_an_app_has_tcp_alone_and_no_send_connects() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for flags in [0, 0o4000 | 0o2000000] {
+            for family in [2, 10] {
+                for protocol in 0..300 {
+                    let right = if [0, 6].contains(&protocol) { (OPEN, OPEN) } else { (TELL, NO_SUCH_SOCKET) };
+                    assert_eq!(engine(machine, Who::Engine, "socket", [family, 1 | flags, protocol]), right, "stream {protocol}");
+                    // the C library asks for the first one when it sorts the addresses of a name, and goes on without: no alarm
+                    let told = if protocol == 0 { NO_SUCH_SOCKET } else { TELL };
+                    assert_eq!(engine(machine, Who::Engine, "socket", [family, 2 | flags, protocol]), (told, NO_SUCH_SOCKET), "datagram {protocol}");
+                }
+                assert_eq!([3, 4, 5, 6].map(|kind| engine(machine, Who::Engine, "socket", [family, kind | flags, 0])), [(TELL, NO_SUCH_SOCKET); 4]);
+            }
+        }
+        for who in [Who::Engine, Who::Host] {
+            let send = |name: &str, flags: u64| {
+                let arguments = if name == "sendmsg" { [3, 0, flags, 0, 0, 0] } else { [3, 0, 1, flags, 0, 0] };
+                run(&compiled(machine, who, Told::Nobody), machine.way(), number(machine, name), arguments)
+            };
+            for name in ["sendto", "sendmsg", "sendmmsg"] {
+                // MSG_NOSIGNAL with MSG_DONTWAIT; MSG_FASTOPEN alone and among them; MSG_OOB
+                assert_eq!([0x4040, 0x2000_0000, 0x2000_4040, 1].map(|flags| send(name, flags)), [OPEN, REFUSED, REFUSED, REFUSED], "{who:?} {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_engine_of_a_step_has_no_other_protocol_over_the_internet() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for (internet, tcp, udp) in [(Internet::Closed, false, false), (Internet::Tcp, true, false), (Internet::TcpAndUdp, true, true)] {
+            let who = Who::CiEngine(Sockets { local: Local::Open, internet });
+            for family in [2, 10] {
+                for protocol in 0..300 {
+                    assert_eq!(engine(machine, who, "socket", [family, 1, protocol]).1 == OPEN, tcp && [0, 6].contains(&protocol), "{internet:?} stream {protocol}");
+                    assert_eq!(engine(machine, who, "socket", [family, 2, protocol]).1 == OPEN, udp && [0, 17].contains(&protocol), "{internet:?} datagram {protocol}");
+                }
+            }
+            assert_eq!(engine(machine, who, "socket", [1, 1, 0]).1, OPEN, "the network inside of the job");
+        }
+    }
+}
+
+/// The first answer of a filter counts, and `open` comes first: a name in both parts would be open without a look.
+#[test]
+fn what_is_looked_at_does_not_stand_among_the_open_ones() {
+    for asked in part_of(ENGINE, "asked") {
+        assert!(!["open", "host", "ci"].iter().any(|open| part_of(ENGINE, open).any(|name| name == asked)), "{asked}");
+    }
+    for name in ["setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
+        assert!(part_of(ENGINE, "asked").any(|asked| asked == name), "{name}");
     }
 }

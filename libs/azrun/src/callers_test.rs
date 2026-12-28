@@ -14,7 +14,7 @@ fn callers() -> Callers {
 #[test]
 fn an_app_is_called_from_the_ports_that_it_is_told() {
     let (callers, app) = (callers(), TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
-    let listens = callers.listens(app.local_addr().unwrap().port());
+    let listens = callers.listens(app.local_addr().unwrap().port(), Path::new(""));
     // All of them stay open: each has a port of its own.
     let open: Vec<(TcpStream, u16)> = (0..20)
         .map(|_| {

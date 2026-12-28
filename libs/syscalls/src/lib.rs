@@ -16,6 +16,8 @@
 pub mod kernel;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod ways;
 
 /// One instruction: `struct sock_filter`.
 #[repr(C)]
@@ -37,6 +39,33 @@ pub enum Who {
     /// The process that has the engine of the server functions and splits off a process for each sandbox. It speaks to the runner and to the
     /// doors of the proxy through unix sockets, and has no others.
     Host,
+    /// The engine that runs one step of a job of azci in WebAssembly, and `node` with it, whose JavaScript runs in V8 beside that sandbox. It makes no
+    /// other process, and it connects nowhere by itself: azci does it, after a look at the address ([`ways`]). So it needs the watch.
+    CiEngine(Sockets),
+}
+
+/// The sockets that the engine of a step may open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sockets {
+    /// Of this machine, as streams: the network inside of a job is made of them.
+    pub local: Local,
+    pub internet: Internet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Local {
+    Open,
+    Closed,
+}
+
+/// The sockets for the internet. Where they lead is looked at when they connect ([`ways`]); UDP needs no connection, so nobody looks at that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Internet {
+    /// None at all.
+    Closed,
+    Tcp,
+    /// And UDP, for an engine that asks the DNS by itself.
+    TcpAndUdp,
 }
 
 /// Who hears of a call that an engine may not make.
@@ -80,15 +109,22 @@ const LOAD: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
 const EQUAL: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
 const ABOVE: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
 const ANY_BIT: u16 = 0x45; // BPF_JMP | BPF_JSET | BPF_K
+const AND: u16 = 0x54; // BPF_ALU | BPF_AND | BPF_K
 const ANSWER: u16 = 0x06; // BPF_RET | BPF_K
 pub const OPEN: u32 = 0x7FFF_0000;
 pub const END: u32 = 0x8000_0000;
 /// `SECCOMP_RET_USER_NOTIF`: another process answers.
 pub const TELL: u32 = 0x7FC0_0000;
 const ERROR: u32 = 0x0005_0000;
+/// `EINVAL`: not with these two files. A program copies the bytes by itself after it.
+pub const NOT_THESE: u32 = ERROR | 22;
+/// `ENOPROTOOPT`: this socket has no such setting.
+pub const NO_SUCH_OPTION: u32 = ERROR | 92;
 pub const NOTHING: u32 = ERROR;
 pub const NOT_THERE: u32 = ERROR | 38;
 pub const REFUSED: u32 = ERROR | 1;
+/// `EACCES`: what Landlock says of an address too.
+pub const NOT_ALLOWED: u32 = ERROR | 13;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
 /// kernel's audit socket that way, and with it every package that brings a group.
 pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
@@ -104,13 +140,29 @@ const X32: u32 = 0x4000_0000;
 const NAMESPACES: u32 = 0x7E02_0000;
 /// `AF_UNIX`: sockets of this machine.
 const LOCAL: u32 = 1;
+/// The bits of the second argument of `socket` that are its type, and two of them.
+const TYPE: u32 = 0xF;
+const STREAM: u32 = 1;
+const DATAGRAM: u32 = 2;
+/// The flag of `clone` for a thread: without it a process is made.
+const THREAD: u32 = 0x1_0000;
+/// `MSG_OOB`, and `MSG_FASTOPEN`: a send that connects.
+const RAW: u32 = 3;
+/// The protocols of a stream (any, TCP) and of a datagram (any, UDP, the ping of IPv4 and of IPv6). SCTP, MPTCP and UDP-Lite are not among them.
+static OF_STREAMS: [u32; 2] = [0, 6];
+static OF_DATAGRAMS: [u32; 4] = [0, 17, 1, 58];
+/// Settings of a socket that put a program or another protocol of the kernel into it: the level, and the names. `SO_ATTACH_FILTER`, `SO_ATTACH_BPF`,
+/// `SO_ATTACH_REUSEPORT_CBPF`, `SO_ATTACH_REUSEPORT_EBPF`; `TCP_ULP` (TLS in the kernel, and others).
+static SETTINGS: [(u32, &[u32]); 2] = [(1, &[26, 50, 51, 52]), (6, &[31])];
+const OUT_OF_BAND: u32 = 1;
+const ODD_SENDS: u32 = 0x2000_0001;
 /// The families that a socket may have: of this machine, IPv4 and IPv6. The others reach parts of the kernel that nobody here needs.
 fn families(who: Who) -> &'static [u32] {
     match who {
-        Who::Job { .. } => &[LOCAL, 2, 10],
+        // the internet by type and protocol, in `asked`
+        Who::Job { .. } | Who::Host => &[LOCAL],
         // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as
-        Who::Engine => &[2, 10],
-        Who::Host => &[LOCAL],
+        Who::Engine | Who::CiEngine(_) => &[],
     }
 }
 /// `AF_NETLINK` with protocol 0: how a program asks for the list of the interfaces.
@@ -154,7 +206,7 @@ fn read(line: &'static str, machine: Machine) -> Option<(&'static str, u32)> {
     Some((name, number?.parse().ok()?))
 }
 
-static PARTS: [&str; 4] = ["open", "asked", "nothing", "closed"];
+static PARTS: [&str; 5] = ["open", "asked", "lends", "nothing", "closed"];
 
 /// The number of a call; `None` for one that this machine does not have.
 #[must_use]
@@ -170,9 +222,22 @@ pub fn name_of(number: u32, machine: Machine) -> Option<&'static str> {
 
 /// The numbers of the calls of one part of the list for `who`.
 pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> {
+    // read once: a look at the whole file for each name costs more than the start of the process
+    let all: Vec<(&'static str, u32)> = PARTS.iter().flat_map(|part| calls(part, machine)).collect();
+    let numbered = |name: &'static str| all.iter().find(|(there, _)| *there == name).copied();
     match who {
         Who::Job { bound } => calls(part, machine).into_iter().filter(|(name, _)| !(bound && *name == "sched_setaffinity")).collect(),
-        Who::Engine | Who::Host => part_of(ENGINE, part).filter_map(|name| Some((name, number_of(name, machine)?))).collect(),
+        Who::CiEngine(_) => {
+            let named = |part: &'static str| part_of(ENGINE, part).filter_map(numbered);
+            let theirs = |(name, _): &(&str, u32)| !part_of(ENGINE, "ci-asked").any(|asked| asked == *name);
+            match part {
+                "open" => named("open").filter(theirs).chain(named("ci")).collect(),
+                "asked" => named("asked").chain(named("ci-asked")).collect(),
+                "quiet" => named("quiet").collect(),
+                _ => Vec::new(),
+            }
+        }
+        Who::Engine | Who::Host => part_of(ENGINE, part).filter_map(numbered).collect(),
     }
 }
 
@@ -191,12 +256,36 @@ fn argument(number: u32) -> Step {
     Step { code: LOAD, yes: 0, no: 0, k: 16 + 8 * number }
 }
 
+/// The sockets of an engine for the internet. The rules of Landlock for ports look at plain TCP only, so
+/// any other type or protocol would reach every port of the machine.
+fn internet(open: Internet, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
+    let by_protocol = |protocols: &[u32], word: u32| {
+        let mut out = vec![argument(2)];
+        protocols.iter().for_each(|protocol| out.extend(when(*protocol, &[answer(word)])));
+        out.push(answer(refused(NO_SUCH_SOCKET)));
+        out
+    };
+    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+    then.extend(when(STREAM, &by_protocol(match open { Internet::Closed => &[], Internet::Tcp | Internet::TcpAndUdp => &OF_STREAMS }, OPEN)));
+    then.extend(when(DATAGRAM, &match open {
+        Internet::TcpAndUdp => by_protocol(&[0, 17], OPEN),
+        // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
+        Internet::Closed | Internet::Tcp => by_protocol(&[0], NO_SUCH_SOCKET),
+    }));
+    then.push(answer(refused(NO_SUCH_SOCKET)));
+    [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
+}
+
 /// The rest of the filter for one of the calls that look at their arguments. `refused` is what a call meets that nobody makes by accident.
 fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
     let mut out = Vec::new();
     match name {
         "clone" => {
             out.push(argument(0));
+            if let Who::CiEngine(_) = who {
+                out.push(Step { code: ANY_BIT, yes: 1, no: 0, k: THREAD });
+                out.push(answer(refused(REFUSED)));
+            }
             out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: NAMESPACES });
             out.extend([answer(refused(REFUSED)), answer(OPEN)]);
         }
@@ -204,14 +293,43 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             out.push(argument(0));
             families(who).iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
             match who {
-                Who::Job { .. } => out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)])),
+                Who::Job { .. } => {
+                    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+                    for (kind, protocols) in [(STREAM, OF_STREAMS.as_slice()), (DATAGRAM, OF_DATAGRAMS.as_slice())] {
+                        let mut by_protocol = vec![argument(2)];
+                        protocols.iter().for_each(|protocol| by_protocol.extend(when(*protocol, &[answer(OPEN)])));
+                        by_protocol.push(answer(NO_SUCH_SOCKET));
+                        then.extend(when(kind, &by_protocol));
+                    }
+                    // `ping` tries this one first, and goes on without it after a refusal
+                    then.extend(when(RAW, &[answer(REFUSED)]));
+                    then.push(answer(NO_SUCH_SOCKET));
+                    [2, 10].iter().for_each(|family| out.extend(when(*family, &then)));
+                    out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)]));
+                }
                 // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
                 // That is refused like the others and not told: each app that looks up a name does it.
                 Who::Engine => {
+                    out.extend(internet(Internet::Tcp, &refused));
                     out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)]));
                     out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
                 }
                 Who::Host => {}
+                Who::CiEngine(sockets) => {
+                    out.extend(internet(sockets.internet, &refused));
+                    match sockets.local {
+                        Local::Open => {
+                            let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+                            then.extend(when(STREAM, &[answer(OPEN)]));
+                            then.push(answer(refused(NO_SUCH_SOCKET)));
+                            out.extend(when(LOCAL, &then));
+                        }
+                        // the C library looks for a name service on this machine that way
+                        Local::Closed => out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)])),
+                    }
+                    // and for the addresses that the machine has
+                    out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
+                }
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
@@ -221,13 +339,40 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
             kernel::settings(who).into_iter().for_each(|setting| out.extend(when(setting, &[answer(OPEN)])));
             out.push(answer(match who {
                 Who::Job { .. } => NO_SUCH_SETTING,
-                Who::Engine | Who::Host => refused(NO_SUCH_SETTING),
+                Who::Engine | Who::Host | Who::CiEngine(_) => refused(NO_SUCH_SETTING),
             }));
         }
         "socketpair" => {
             out.push(argument(0));
             out.extend(when(LOCAL, &[answer(OPEN)]));
             out.push(answer(refused(NO_SUCH_SOCKET)));
+        }
+        // azci looks at the address and does it: always the watch, whoever hears of the refusals
+        "connect" | "bind" => out.push(answer(TELL)),
+        // The flags of the call: those in a message behind its pointer are not seen here, and the kernel puts the ones of the call in their place.
+        "sendto" | "sendmmsg" | "sendmsg" => {
+            out.push(argument(if name == "sendmsg" { 2 } else { 3 }));
+            let (odd, word) = match who {
+                // the C library of a program knows this answer, and nothing but old terminals sends so
+                Who::Job { .. } => (OUT_OF_BAND, NOT_ON_THIS_DISK),
+                Who::Engine | Who::Host | Who::CiEngine(_) => (ODD_SENDS, refused(REFUSED)),
+            };
+            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: odd });
+            out.extend([answer(word), answer(OPEN)]);
+        }
+        "setsockopt" => {
+            let word = match who {
+                Who::Job { .. } => NO_SUCH_OPTION,
+                Who::Engine | Who::Host | Who::CiEngine(_) => refused(NO_SUCH_OPTION),
+            };
+            for (level, names) in SETTINGS {
+                let mut then = vec![argument(2)];
+                names.iter().for_each(|name| then.extend(when(*name, &[answer(word)])));
+                then.push(answer(OPEN));
+                out.push(argument(1));
+                out.extend(when(level, &then));
+            }
+            out.push(answer(OPEN));
         }
         "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
         "personality" => {
@@ -249,7 +394,7 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
                     RESERVING.iter().for_each(|kind| out.extend(when(*kind, &[answer(NOT_ON_THIS_DISK)])));
                     out.push(answer(OPEN));
                 }
-                Who::Engine | Who::Host => {
+                Who::Engine | Who::Host | Who::CiEngine(_) => {
                     REQUESTS.iter().for_each(|kind| out.extend(when(*kind, &[answer(OPEN)])));
                     out.push(answer(refused(NO_SUCH_REQUEST)));
                 }
@@ -284,6 +429,9 @@ pub fn compiled(machine: Machine, who: Who, told: Told) -> Vec<Step> {
     let open_too = if who == Who::Host { list("host", who, machine) } else { Vec::new() };
     for (_, number) in list("open", who, machine).into_iter().chain(open_too.iter().copied()) {
         out.extend(when(number, &[answer(OPEN)]));
+    }
+    for (_, number) in list("lends", who, machine) {
+        out.extend(when(number, &[answer(NOT_THESE)]));
     }
     for (_, number) in list("nothing", who, machine) {
         out.extend(when(number, &[answer(NOTHING)]));
@@ -327,8 +475,14 @@ pub enum Refused {
     LimitsOfAnother,
     /// A request to a driver (`ioctl`).
     Request(u32),
+    /// An address that is not one of the job, for `connect` or `bind`.
+    Address,
+    /// A way of sending that nobody needs (`MSG_OOB`, `MSG_FASTOPEN`).
+    Sending,
     /// An operation of `prctl`.
     Setting(u32),
+    /// A setting of a socket, by its name (`setsockopt`): a program for it, or another protocol inside of it.
+    Option(u32),
 }
 
 impl Refused {
@@ -341,7 +495,10 @@ impl Refused {
             Some("clone") => Refused::Namespace,
             Some("prlimit64") => Refused::LimitsOfAnother,
             Some("ioctl") => Refused::Request(word(1)),
+            Some("connect" | "bind") => Refused::Address,
+            Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
             Some("prctl") => Refused::Setting(word(0)),
+            Some("setsockopt") => Refused::Option(word(2)),
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -352,9 +509,11 @@ impl Refused {
         let word = match self {
             Refused::Call(_) => NOT_THERE,
             Refused::Socket(_) => NO_SUCH_SOCKET,
-            Refused::Namespace | Refused::LimitsOfAnother => REFUSED,
+            Refused::Namespace | Refused::LimitsOfAnother | Refused::Sending => REFUSED,
+            Refused::Address => NOT_ALLOWED,
             Refused::Request(_) => NO_SUCH_REQUEST,
             Refused::Setting(_) => NO_SUCH_SETTING,
+            Refused::Option(_) => NO_SUCH_OPTION,
         };
         i32::try_from(word & 0xFFFF).unwrap_or(1)
     }
@@ -368,7 +527,10 @@ impl Refused {
             Refused::Namespace => "namespace",
             Refused::LimitsOfAnother => "limits",
             Refused::Request(_) => "request",
+            Refused::Address => "address",
+            Refused::Sending => "sending",
             Refused::Setting(_) => "setting",
+            Refused::Option(_) => "option",
         }
     }
 
@@ -376,8 +538,8 @@ impl Refused {
     #[must_use]
     pub fn number(self) -> Option<u32> {
         match self {
-            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) => Some(number),
-            Refused::Namespace | Refused::LimitsOfAnother => None,
+            Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) => Some(number),
+            Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending => None,
         }
     }
 }
@@ -390,10 +552,13 @@ impl std::fmt::Display for Refused {
                 None => write!(f, "the system call {number}"),
             },
             Refused::Socket(family) => write!(f, "a socket of the family {family}"),
-            Refused::Namespace => f.write_str("a namespace"),
+            Refused::Namespace => f.write_str("a namespace, or another process"),
             Refused::LimitsOfAnother => f.write_str("the limits of another process"),
+            Refused::Address => f.write_str("an address outside of the job"),
+            Refused::Sending => f.write_str("a way of sending that is closed"),
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
+            Refused::Option(option) => write!(f, "the setting {option} of a socket"),
         }
     }
 }

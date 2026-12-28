@@ -12,7 +12,7 @@ static KNOWN: &str = include_str!("kernel.txt");
 pub(crate) fn settings(who: Who) -> Vec<u32> {
     let open = |word: &str| match who {
         Who::Job { .. } => matches!(word, "engine" | "job"),
-        Who::Engine | Who::Host => word == "engine",
+        Who::Engine | Who::Host | Who::CiEngine(_) => word == "engine",
     };
     let read = |line: &str| {
         let mut words = line.split(' ').skip(1);

@@ -5,13 +5,18 @@ use std::{
     cell::RefCell,
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Child, ExitStatus, Stdio},
+    process::{ExitStatus, Stdio},
     sync::Arc,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use azlin_contain::Wall;
+
+#[cfg(unix)]
+use std::process::Child;
+#[cfg(windows)]
+use crate::walls_windows::Child;
 
 use crate::{
     cap::{Caps, Group, Place},
@@ -95,7 +100,14 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
 pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps, talk: Option<&Talk>) -> io::Result<Spawned> {
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let heard: RefCell<Option<sys::Ear>> = RefCell::new(None);
+    #[cfg(windows)]
+    let cap_mib = place.cap_mib();
     let start = |group: Option<&Group>| -> io::Result<Child> {
+        #[cfg(windows)]
+        if let Some(walls) = &line.walls {
+            let stdin = if talk.is_some() { azlin_walls::Io::Pipe } else { azlin_walls::Io::Nothing };
+            return crate::walls_windows::begin(line, walls, cap_mib, stdin).map(Child::from);
+        }
         let mut command = crate::walls::command(program, args, line.walls.as_ref())?;
         let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
         command.env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -109,7 +121,10 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         }
         let (rules, ear) = line.walls.as_ref().map(|walls| sys::rules(walls, azlin_syscalls::Who::Engine)).transpose()?.unzip();
         sys::own_group(&mut command, rules);
+        #[cfg(unix)]
         let child = command.spawn()?;
+        #[cfg(windows)]
+        let child = Child::plain(&mut command)?;
         *heard.borrow_mut() = ear;
         Ok(child)
     };
@@ -175,12 +190,18 @@ impl Spawned {
 
     /// TERM to the whole group.
     pub fn terminate(&self) {
+        #[cfg(unix)]
         sys::signal_group(self.pid(), false);
+        #[cfg(windows)]
+        self.child.end();
     }
 
     /// KILL to the whole group.
     pub fn kill(&self) {
+        #[cfg(unix)]
         sys::signal_group(self.pid(), true);
+        #[cfg(windows)]
+        self.child.end();
     }
 
     /// Ends the group: TERM, then KILL after `grace`, then waits for the process. Returns how it ended.
@@ -266,7 +287,15 @@ impl Drop for Spawned {
     }
 }
 
+/// What a process holds in KiB; `None` for one that is gone.
+#[cfg(windows)]
+#[must_use]
+pub fn rss_kib(pid: u32) -> Option<u64> {
+    crate::sys_windows::holds(pid).map(|bytes| bytes / 1024)
+}
+
 /// The resident memory of a process in KiB, read from `/proc/PID/status`.
+#[cfg(not(windows))]
 #[must_use]
 pub fn rss_kib(pid: u32) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -280,6 +309,8 @@ pub fn describe(status: Option<ExitStatus>) -> String {
     match status {
         None => "the end of the process is not known".to_string(),
         Some(status) => match status.code() {
+            // Windows names the ways to end by a fault with such numbers
+            Some(code) if cfg!(windows) && code < 0 => format!("exit code {code:#x}"),
             Some(code) => format!("exit code {code}"),
             None => match crate::sys::ended_by(status) {
                 Some(signal) => format!("ended by signal {}", azlin_service_parent::signal_text(signal)),

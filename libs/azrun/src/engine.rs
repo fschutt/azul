@@ -56,7 +56,7 @@ impl Walled {
     pub(crate) const fn of(kept: Kept) -> Walled {
         match kept {
             Kept::EngineAgreed => Walled::GoWithout,
-            Kept::NotAsked | Kept::EngineOnly | Kept::Files | Kept::FilesAndPorts | Kept::Profile => Walled::Needed,
+            Kept::NotAsked | Kept::EngineOnly | Kept::Files | Kept::FilesAndPorts | Kept::Profile | Kept::Container => Walled::Needed,
         }
     }
 }
@@ -107,6 +107,7 @@ pub(crate) fn kept_here(asked: Walled, home: &Path) -> (Kept, Option<String>) {
 pub(crate) enum System {
     Linux,
     Mac,
+    Windows,
     Other,
 }
 
@@ -115,6 +116,8 @@ impl System {
         System::Linux
     } else if cfg!(target_os = "macos") {
         System::Mac
+    } else if cfg!(windows) {
+        System::Windows
     } else {
         System::Other
     };
@@ -135,6 +138,13 @@ impl System {
             },
             #[cfg(not(target_os = "macos"))]
             System::Mac => (Kept::EngineOnly, Some(self.needs().to_string())),
+            #[cfg(windows)]
+            System::Windows => match crate::walls_windows::prove(home) {
+                Ok(()) => (Kept::Container, None),
+                Err(why) => (Kept::EngineOnly, Some(why)),
+            },
+            #[cfg(not(windows))]
+            System::Windows => (Kept::EngineOnly, Some(self.needs().to_string())),
             System::Other => {
                 let _ = home;
                 (Kept::EngineOnly, Some(self.needs().to_string()))
@@ -143,10 +153,10 @@ impl System {
     }
 
     /// Whether a variable without a secret may stand on the line of an engine, where a person who looks at the server finds it. On a Mac the apps of the other
-    /// websites could read it there ([`crate::walls_mac`]); Linux closes the lines of the others to an app with its files.
+    /// websites could read it there ([`crate::walls_mac`]); Linux and the containers of Windows close the lines of the others to an app with its files.
     const fn on_the_line(self) -> bool {
         match self {
-            System::Linux => true,
+            System::Linux | System::Windows => true,
             System::Mac | System::Other => false,
         }
     }
@@ -156,6 +166,7 @@ impl System {
         match self {
             System::Linux => "it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
             System::Mac => "the sandbox of macOS, which keeps a website out of the files of the others, did not hold when azrun tried it at its start, and the log of azrun says how",
+            System::Windows => "the container of Windows, which keeps a website out of the files of the others, did not hold when azrun tried it at its start, and the log of azrun says how",
             System::Other => "azrun has no walls yet for this system, which would keep a website out of the files of the others",
         }
     }
@@ -170,8 +181,8 @@ impl System {
 /// the same.
 fn begun_behind(kept: Kept, walls: Walls) -> Option<Walls> {
     match kept {
-        Kept::EngineAgreed if System::HERE == System::Mac => None,
-        Kept::NotAsked | Kept::EngineOnly | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts | Kept::Profile => Some(walls),
+        Kept::EngineAgreed if matches!(System::HERE, System::Mac | System::Windows) => None,
+        Kept::NotAsked | Kept::EngineOnly | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts | Kept::Profile | Kept::Container => Some(walls),
     }
 }
 
@@ -191,7 +202,7 @@ pub(crate) fn kept(engine: &Engine) -> Kept {
 /// What the server needs.
 pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
-        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts | Kept::Profile => Ok(()),
+        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts | Kept::Profile | Kept::Container => Ok(()),
         Kept::EngineOnly => Err(System::HERE.refusal().into()),
     }
 }
@@ -220,8 +231,9 @@ pub(crate) fn clear_code(run_dir: &Path) -> io::Result<()> {
 }
 
 /// The first words of a line: the engine, how it compiles, its rules for connections, and what the program needs of it.
-fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Result<Vec<String>, NoLine> {
-    let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string(), format!("--net={rules}")];
+fn first_words(program: &Path, compiler: &str, connections: Option<String>, needs: Needs) -> Result<Vec<String>, NoLine> {
+    let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string()];
+    argv.extend(connections);
     match needs {
         Needs::Nothing => {}
         Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
@@ -236,7 +248,7 @@ pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBu
     let (Engine::Wasmer { program, tools, compiler, cache, kept }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
     let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
     let (store, package) = (compiled::store(cache), package_file(tools, sha256));
-    let mut argv = first_words(program, compiler, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
+    let mut argv = first_words(program, compiler, ways::none(), plan.run.program.needs()).ok()?;
     argv.extend([package.display().to_string(), "--entrypoint".to_string(), name.clone(), "--".to_string(), "--version".to_string()]);
     let mut env = base_env(&store);
     env.push(("WASMER_CACHE_DIR".to_string(), store.display().to_string()));
@@ -344,7 +356,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
         Engine::Wasmer { program, tools, compiler, cache, kept } => {
-            let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
+            let mut argv = first_words(program, compiler, Some(ways::word(listens, &ways::doors(plan), run_dir)), plan.run.program.needs())?;
             for mount in mounts {
                 argv.push("--volume".to_string());
                 argv.push(format!("{}:{}", mount.host.display(), mount.guest));
@@ -398,6 +410,8 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             let tag = new_tag()?;
             env.push((TAG_ENV.to_string(), tag.clone()));
             let mut walls = walls::of(program, tools, plan, mounts, run_dir, port);
+            #[cfg(windows)]
+            walls.write.push(crate::inward::folder(run_dir));
             match &plan.run.program {
                 Program::Package { .. } => walls.read.push(compiled::store(cache)),
                 Program::Module(_) => {}

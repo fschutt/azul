@@ -201,6 +201,8 @@ impl LastRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
     InForce,
+    /// Windows: each process has a job object with its cap. What all apps hold together has no cap.
+    EachProcess,
     /// In force, and there is so little left now that a process that takes too much would meet the limit of all apps, or the end of the memory of the
     /// server, before its own cap.
     LittleRoom,
@@ -219,13 +221,14 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub const ALL: [Standing; 8] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
+    pub const ALL: [Standing; 9] = [Standing::InForce, Standing::EachProcess, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
 
     /// The word in the state of the runner.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
             Standing::InForce => "in-force",
+            Standing::EachProcess => "each-process",
             Standing::LittleRoom => "little-room",
             Standing::NotMeasured => "not-measured",
             Standing::SomeWithout => "some-without",
@@ -246,6 +249,7 @@ impl Standing {
     pub const fn sentence(self) -> &'static str {
         match self {
             Standing::InForce => "in force: an app that takes too much ends alone",
+            Standing::EachProcess => "in force for each process: one that takes too much gets no more, and most programs end then. All apps together have no cap",
             Standing::LittleRoom => "in force, with little room: there is so little memory left that an app that takes too much can slow or end another one, too",
             Standing::NotMeasured => "in force: whether there is memory enough for an app that takes too much to end alone cannot be read",
             Standing::SomeWithout => "NOT in force for some processes: the system refused them a control group, and the log of their site says why",
@@ -274,10 +278,12 @@ pub enum Kept {
     FilesAndPorts,
     /// The same, by the sandbox of a Mac.
     Profile,
+    /// The same, by a container of Windows.
+    Container,
 }
 
 impl Kept {
-    pub const ALL: [Kept; 6] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAndPorts, Kept::Profile];
+    pub const ALL: [Kept; 7] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAndPorts, Kept::Profile, Kept::Container];
 
     /// What a kernel with this version of Landlock keeps; 0 is a kernel without it.
     pub const fn of_landlock(version: u32) -> Kept {
@@ -298,6 +304,7 @@ impl Kept {
             Kept::Files => "files",
             Kept::FilesAndPorts => "files and ports",
             Kept::Profile => "sandbox of macOS",
+            Kept::Container => "container of Windows",
         }
     }
 
@@ -313,10 +320,11 @@ impl Kept {
         match self {
             Kept::NotAsked => "none: the apps run without an engine",
             Kept::EngineAgreed => "none: this server has no walls that hold, and azrun was told to go without them (--without-walls). A website that gets out of its engine reads the files of the others",
-            Kept::EngineOnly => "none: nothing on this server keeps a website out of the files of the others. Linux needs version 5.13 or newer with Landlock switched on, a Mac a sandbox that holds",
+            Kept::EngineOnly => "none: nothing on this server keeps a website out of the files of the others. Linux needs version 5.13 or newer with Landlock switched on, a Mac a sandbox that holds, Windows a container",
             Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
             Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",
             Kept::Profile => "the engine keeps each app to its own connections, the sandbox of macOS to its own files, ports and program. A Mac has no list of system calls and no memory cap for it, and shows the command lines of the programs of one user to each other: no app gets a secret there",
+            Kept::Container => "a container of Windows keeps each app to its own files, connections and program, and a job object to its memory. Windows has no list of system calls for it",
         }
     }
 }

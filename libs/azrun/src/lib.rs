@@ -62,6 +62,8 @@ pub mod http;
 #[cfg(feature = "runner")]
 pub mod instance;
 #[cfg(feature = "runner")]
+pub mod inward;
+#[cfg(feature = "runner")]
 pub mod jobs;
 #[cfg(feature = "runner")]
 pub mod leftover;
@@ -110,6 +112,8 @@ pub mod stands;
 pub mod walls;
 #[cfg(all(feature = "runner", any(test, target_os = "macos")))]
 mod walls_mac;
+#[cfg(all(feature = "runner", windows))]
+mod walls_windows;
 #[cfg(feature = "runner")]
 pub mod watchdog;
 #[cfg(feature = "runner")]

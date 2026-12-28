@@ -26,7 +26,7 @@ fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_long> {
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
-fn here() -> io::Result<Machine> {
+pub(crate) fn here() -> io::Result<Machine> {
     Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
@@ -38,7 +38,7 @@ fn here() -> io::Result<Machine> {
 pub fn install(who: Who) -> io::Result<()> {
     let flags = match who {
         Who::Job { .. } => 0,
-        Who::Engine | Who::Host => KEEP_SPEED,
+        Who::Engine | Who::Host | Who::CiEngine(_) => KEEP_SPEED,
     };
     put(&compiled(here()?, who, Told::Nobody), flags).map(|_| ())
 }
@@ -159,37 +159,37 @@ impl Ear {
 /// `struct seccomp_notif`.
 #[repr(C)]
 #[derive(Default)]
-struct Asked {
-    id: u64,
-    pid: u32,
+pub(crate) struct Asked {
+    pub id: u64,
+    pub pid: u32,
     flags: u32,
-    number: i32,
+    pub number: i32,
     way: u32,
     at: u64,
-    arguments: [u64; 6],
+    pub arguments: [u64; 6],
 }
 
 /// `struct seccomp_notif_resp`.
 #[repr(C)]
-struct Answered {
-    id: u64,
-    value: i64,
-    error: i32,
-    flags: u32,
+pub(crate) struct Answered {
+    pub id: u64,
+    pub value: i64,
+    pub error: i32,
+    pub flags: u32,
 }
 
-const RECEIVE: libc::c_ulong = 0xC050_2100;
-const ANSWER: libc::c_ulong = 0xC018_2101;
+pub(crate) const RECEIVE: libc::c_ulong = 0xC050_2100;
+pub(crate) const ANSWER: libc::c_ulong = 0xC018_2101;
 /// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop costs the server nothing.
 pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
-const STACK: usize = 128 * 1024;
+pub(crate) const STACK: usize = 128 * 1024;
 
 /// The watch over one process. It ends with this value, or with the last process that has the filter.
 #[derive(Debug)]
 pub struct Watching {
-    stop: Option<UnixStream>,
-    thread: Option<JoinHandle<()>>,
+    pub(crate) stop: Option<UnixStream>,
+    pub(crate) thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Watching {
@@ -225,6 +225,20 @@ pub fn watch(listener: OwnedFd, mut heard: impl FnMut(Refused) + Send + 'static)
 
 /// Waits for the next refused call. `None`: the watch is over.
 fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut impl FnMut(Refused)) -> Option<(u64, Refused)> {
+    let asked = receive(listener, stopped)?;
+    let refused = asked.refused(machine);
+    heard(refused);
+    Some((asked.id, refused))
+}
+
+impl Asked {
+    pub(crate) fn refused(&self, machine: Machine) -> Refused {
+        Refused::of(u32::try_from(self.number).unwrap_or(u32::MAX), &self.arguments, machine)
+    }
+}
+
+/// Waits for the next call that the kernel gives to the watch. `None`: the watch is over.
+pub(crate) fn receive(listener: &OwnedFd, stopped: &UnixStream) -> Option<Asked> {
     loop {
         let mut list = [listener.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         // SAFETY: poll(2) reads and writes the two entries of `list`.
@@ -246,9 +260,7 @@ fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut 
                 _ => return None,
             }
         }
-        let refused = Refused::of(u32::try_from(asked.number).unwrap_or(u32::MAX), &asked.arguments, machine);
-        heard(refused);
-        return Some((asked.id, refused));
+        return Some(asked);
     }
 }
 
