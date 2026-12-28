@@ -38,6 +38,37 @@ fn a_lock_file_names_its_git_repositories_without_a_login() {
 }
 
 #[test]
+fn a_fetch_gets_every_commit_with_the_address_as_it_stands() {
+    let (old, new) = ("0a".repeat(20), "0b".repeat(20));
+    let package = |name: &str, source: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nsource = \"{source}\"\n\n");
+    let office = "git+https://someone:word@example.org/team/office";
+    let lock = [
+        package("slides", &format!("{office}?branch=main#{new}")),
+        package("sheets", &format!("{office}?rev=0B0B#{}", new.to_uppercase())),
+        package("letters", &format!("{office}#{old}")),
+        package("itoa", "registry+https://github.com/rust-lang/crates.io-index"),
+    ];
+    let address = "https://someone:word@example.org/team/office".to_string();
+    let source = |commit: &str, package: &str| Source { address: address.clone(), commit: commit.to_string(), package: package.to_string() };
+    assert_eq!(sources(&lock.concat()), Ok(vec![source(&old, "letters"), source(&new, "sheets")]));
+    // a sentence stops after a few repositories, a fetch does not
+    let many: String = (0..30).map(|at| package(&format!("p{at}"), &format!("git+https://example.org/r{at}#{old}"))).collect();
+    assert_eq!((sources(&many).unwrap().len(), of_lock(&many).len()), (30, MOST_REPOSITORIES));
+}
+
+#[test]
+fn a_lock_file_that_does_not_name_its_commits_is_an_error() {
+    assert_eq!(sources("version = 4\n"), Ok(vec![]));
+    assert!(matches!(sources("not a lock file ["), Err(NoLock::NotToml(_))));
+    // LOCK has a short id, and here the id is missing, or is no id
+    assert_eq!(sources(LOCK), Err(NoLock::NoCommit { package: "slides".to_string() }));
+    for end in [String::new(), "#".to_string(), format!("#{}", "zz".repeat(20))] {
+        let lock = format!("[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"git+https://example.org/b?branch=main{end}\"\n");
+        assert_eq!(sources(&lock), Err(NoLock::NoCommit { package: "b".to_string() }), "{end}");
+    }
+}
+
+#[test]
 fn a_command_needs_the_repositories_of_the_lock_file_above_its_package() {
     let root = crate::scratch::Scratch::new(std::env::temp_dir().join(format!("azci-cargo-git-{}", std::process::id())));
     std::fs::create_dir_all(root.join("tools/one")).unwrap();

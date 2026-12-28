@@ -7,6 +7,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     path::{Component, Path, PathBuf},
 };
 
@@ -22,6 +23,35 @@ static READS_PACKAGES: [&str; 24] = [
     "build", "b", "check", "c", "clippy", "doc", "d", "run", "r", "test", "t", "bench", "fix", "rustc", "rustdoc", "fetch", "metadata", "tree",
     "vendor", "package", "publish", "update", "generate-lockfile", "pkgid",
 ];
+
+/// A commit of a git repository that a `Cargo.lock` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The address as it stands in the file, without `?rev=...` and the commit. A login in it is still there: a caller that shows it takes it out.
+    pub address: String,
+    /// The whole id of the commit, in small letters.
+    pub commit: String,
+    /// The first of the packages that need it, by name.
+    pub package: String,
+}
+
+/// Why the git repositories of a `Cargo.lock` are not known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoLock {
+    /// The file is not TOML, with the reason of the reader.
+    NotToml(String),
+    /// A package from git without the whole id of its commit.
+    NoCommit { package: String },
+}
+
+impl fmt::Display for NoLock {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoLock::NotToml(why) => write!(to, "it cannot be read: {why}"),
+            NoLock::NoCommit { package } => write!(to, "the package {package} comes from git, and the whole id of its commit is missing"),
+        }
+    }
+}
 
 /// A git repository that packages of a `Cargo.lock` come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,8 +109,16 @@ pub fn needed(root: &Path, folder: &Folder, command: &Command, sub: &str) -> Vec
         None => folder.clone(),
     };
     let Folder::At(folder) = folder else { return Vec::new() };
-    let lock = folder.ancestors().find_map(|at| crate::fsio::read_inside(root, at.join("Cargo.lock").to_str()?, MOST_LOCK).ok().flatten());
-    lock.map(|text| of_lock(&text)).unwrap_or_default()
+    lock_above(root, &folder).map(|(_, text)| of_lock(&text)).unwrap_or_default()
+}
+
+/// The `Cargo.lock` that counts for a package in `folder` of the checkout `root`, and its text: the one in this folder, else the next one above it.
+pub fn lock_above(root: &Path, folder: &Path) -> Option<(PathBuf, String)> {
+    folder.ancestors().find_map(|at| {
+        let file = at.join("Cargo.lock");
+        let text = crate::fsio::read_inside(root, file.to_str()?, MOST_LOCK).ok().flatten()?;
+        Some((file, text))
+    })
 }
 
 fn manifest_path(command: &Command) -> Option<&str> {
@@ -96,22 +134,41 @@ fn manifest_path(command: &Command) -> Option<&str> {
     None
 }
 
-/// The git repositories of a `Cargo.lock`, in the order of their addresses.
+/// Every git commit that a `Cargo.lock` names, once for each address and commit, in their order.
+pub fn sources(text: &str) -> Result<Vec<Source>, NoLock> {
+    let table = text.parse::<toml::Table>().map_err(|why| NoLock::NotToml(why.message().to_string()))?;
+    let mut found: BTreeMap<(&str, String), &str> = BTreeMap::new();
+    for (package, address, commit) in from_git(&table) {
+        let whole = |id: &&str| matches!(id.len(), 40 | 64) && id.bytes().all(|sign| sign.is_ascii_hexdigit());
+        let commit = commit.filter(whole).ok_or_else(|| NoLock::NoCommit { package: package.to_string() })?;
+        let first = found.entry((address, commit.to_ascii_lowercase())).or_insert(package);
+        *first = package.min(*first);
+    }
+    Ok(found.into_iter().map(|((address, commit), package)| Source { address: address.to_string(), commit, package: package.to_string() }).collect())
+}
+
+/// The git repositories of a `Cargo.lock`, in the order of their addresses, for a sentence: without logins, and not more than fit into one.
 pub fn of_lock(text: &str) -> Vec<Repository> {
     let table: toml::Table = text.parse().unwrap_or_default();
     let mut found: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for package in table.get("package").and_then(toml::Value::as_array).into_iter().flatten() {
-        let word = |key: &str| package.get(key).and_then(toml::Value::as_str);
-        let (Some(name), Some(source)) = (word("name"), word("source")) else { continue };
-        let Some(address) = source.strip_prefix("git+") else { continue };
-        let address = address.split(['?', '#']).next().unwrap_or(address);
-        found.entry(crate::ci_watch::without_login(address)).or_default().push(name);
+    for (package, address, _) in from_git(&table) {
+        found.entry(crate::ci_watch::without_login(address)).or_default().push(package);
     }
     let of = |(address, mut names): (String, Vec<&str>)| {
         names.sort_unstable();
         names.first().map(|first| Repository { address, package: (*first).to_string(), packages: names.len() })
     };
     found.into_iter().filter_map(of).take(MOST_REPOSITORIES).collect()
+}
+
+/// The packages from git: the name, the address and what stands as the commit.
+fn from_git(table: &toml::Table) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+    table.get("package").and_then(toml::Value::as_array).into_iter().flatten().filter_map(|package| {
+        let word = |key: &str| package.get(key).and_then(toml::Value::as_str);
+        let source = word("source")?.strip_prefix("git+")?;
+        let (source, commit) = source.split_once('#').map_or((source, None), |(source, commit)| (source, Some(commit)));
+        Some((word("name")?, source.split('?').next().unwrap_or(source), commit))
+    })
 }
 
 #[cfg(test)]
