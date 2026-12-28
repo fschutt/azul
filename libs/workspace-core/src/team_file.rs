@@ -34,11 +34,10 @@ pub enum Place {
 }
 
 /// How the person here stands to the shared workspace.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
     /// The signed list says who the person is.
-    #[default]
     In,
     /// The space is closed for the person, or the account is locked down. That can end again, so what was read is kept, and nobody sees it.
     Closed,
@@ -58,7 +57,7 @@ pub struct TeamFile {
     pub state: Team,
     /// When it was read last, in seconds since 1970.
     pub read_at: u64,
-    #[serde(default)]
+    /// A file that does not say it cannot be read: nobody is in by default.
     pub standing: Standing,
     /// What the person here has to know of the changes of the others, and was not told yet: nobody was signed in when they came.
     #[serde(default)]
