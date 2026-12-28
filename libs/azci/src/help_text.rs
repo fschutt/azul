@@ -155,7 +155,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--comment", "", "with --on-push and ci:pr: a red run leaves a comment under the pull request, beside the results that commit_status in azci.json asks for"),
             ("--once", "", "with --on-push: look once and run what is new"),
             ("--native", "", "the jobs run on this machine itself, with its compilers, once you approved the native line of azci.json (azci config approve)"),
-            ("--arch", "ARCH", "the processor of a native command, x64 or arm64; without it the one of this machine"),
+            ("--arch", "ARCH", "the processor of a native command, x64 or arm64; azci takes the one of this machine when you name none"),
             ("--only", "BRANCHES", "with --on-push and ci:push: a comma list of the branches that start a run, such as main,release/*; other branches and the tags start none"),
             ("--file", "NAME", "with ci:EVENT: only this one of the files that the event starts, once for each; two watchers can run a file each, one often and one seldom"),
             ("--let-finish", "", "with --on-push: a run goes on to its end when its branch gets a new commit, and the newest commit is next"),

@@ -409,7 +409,7 @@ fn a_file_of_an_account_besides_root_and_the_user_is_refused() {
 fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_name_is_refused() {
     let base = folder("hand-edit");
     let root = sub(&base, "store");
-    let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
+    let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let line = Entry { name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1 };
     write(&root, &List { macos: None, linux: vec![line] }).unwrap();
     let why = place.admit(&Step::parse("@linux sh -c x").unwrap()).unwrap_err();
@@ -419,7 +419,7 @@ fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_na
 #[test]
 fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
     let base = folder("not-listed");
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let why = place.admit(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap()).unwrap_err();
     assert!(why.contains("qemu-system-x86_64 is not on the list of native programs of this node"), "{why}");
     assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64"), "{why}");
@@ -433,7 +433,7 @@ fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
 #[test]
 fn a_node_that_runs_as_root_refuses_a_native_step() {
     let base = folder("root");
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0, cgroup: None };
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0, cgroup: None, machine: crate::processor::Machine::here() };
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
     let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap()).unwrap_err();
     assert!(why.contains("does not start as root"), "{why}");
@@ -463,7 +463,7 @@ struct Scene {
 #[cfg(target_os = "linux")]
 fn scene(name: &str) -> Scene {
     let base = folder(name);
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid(), cgroup: None };
+    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let (work, home, log) = (sub(&base, "work"), sub(&base, "home"), base.join("log"));
     fs::write(&log, "").unwrap();
     Scene { place, work, home, log, _base: base }
@@ -655,7 +655,7 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     let base = folder("changed");
     let bin = sub(&base, "bin");
     copy_of("true", &bin.join("true"));
-    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid(), cgroup: None };
+    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let found = resolve("true", &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
     let log = base.join("log");
@@ -862,7 +862,7 @@ fn starts_that_audit_together_leave_one_whole_line_each() {
         .map(|t| {
             let root = root.clone();
             thread::spawn(move || {
-                let place = Place { root, folders: Vec::new(), me: current_uid(), cgroup: None };
+                let place = Place { root, folders: Vec::new(), me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
                 for i in 0..100 {
                     place.audit(&format!("line-{t}-{i}"), &mut Vec::new()).unwrap();
                 }
@@ -882,7 +882,7 @@ fn starts_that_audit_together_leave_one_whole_line_each() {
 #[test]
 fn a_rotation_that_another_start_did_first_counts_as_done() {
     let keep2 = folder("audit-moved");
-    let place = Place { root: sub(&keep2, "store"), folders: Vec::new(), me: current_uid(), cgroup: None };
+    let place = Place { root: sub(&keep2, "store"), folders: Vec::new(), me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let mut said = Vec::new();
     assert_eq!(place.rotate_audit(&mut said), Ok(()));
     assert!(said.is_empty(), "{said:?}");
@@ -922,7 +922,7 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
     // a file that the kernel refuses to execute
     fs::write(bin.join("broken"), [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
     set_mode(&bin.join("broken"), 0o755);
-    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None };
+    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let found = resolve("broken", &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found] }).unwrap();
     let log = base.join("log");
@@ -932,6 +932,34 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
     let (work, home) = (sub(&base, "work"), sub(&base, "home"));
     let why = place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
     assert!(why.starts_with("broken: "), "{why}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_of_another_processor_is_refused_although_the_node_would_emulate_it() {
+    use crate::{plan::this_arch, processor::Machine, workflow::{Arch, Os}};
+    let base = folder("foreign");
+    let (bin, handlers) = (sub(&base, "bin"), sub(&base, "handlers"));
+    // this very program, by the header one of the other processor, and a handler that says it takes it
+    let mut bytes = fs::read("/bin/true").unwrap();
+    let (kind, magic) = if this_arch() == Arch::X64 { (183u16, "b700") } else { (62u16, "3e00") };
+    bytes[18..20].copy_from_slice(&kind.to_le_bytes());
+    fs::write(bin.join("other"), bytes).unwrap();
+    set_mode(&bin.join("other"), 0o755);
+    fs::write(handlers.join("qemu"), format!("enabled\ninterpreter /bin/true\nflags: F\noffset 0\nmagic 7f454c460201010000000000000000000300{magic}\n")).unwrap();
+    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None, machine: Machine { system: Os::Linux, arch: this_arch(), handlers } };
+    let found = resolve("other", &place.folders, place.me).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![found.clone()] }).unwrap();
+    let step = Step::parse("@linux other").unwrap();
+    // before the job is made, and again when it starts
+    let why = place.admit(&step).unwrap_err();
+    assert!(why.contains("other is a program for") && why.contains("this machine is"), "{why}");
+    let log = base.join("log");
+    fs::write(&log, "").unwrap();
+    let (work, home) = (sub(&base, "work"), sub(&base, "home"));
+    let why = place.run(&step, &found, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
+    assert!(why.contains("other is a program for"), "{why}");
+    assert!(!place.root.join(AUDIT).exists(), "nothing was started, so no line says that something was");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1112,7 +1140,7 @@ fn the_node_of_the_folder_node22_is_the_one_node_that_a_list_holds_and_only_with
     let store = sub(&base, "store");
     let pin = crate::nodejs::pin_of(crate::runtime::MANIFEST, "linux_amd64").unwrap();
     let program = own_tree(&store, &pin);
-    let place = Place { root: store.clone(), folders: Vec::new(), me: current_uid(), cgroup: None };
+    let place = Place { root: store.clone(), folders: Vec::new(), me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let step = Step::parse("@linux node test.mjs").unwrap();
     // the entry of the allow command: the name node and the resolved path of the program of the folder
     let own = resolve_own_node(&store, &pin, current_uid()).unwrap();
@@ -1140,7 +1168,7 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
     let store = sub(&base, "store");
     let pin = crate::nodejs::pin_of(crate::runtime::MANIFEST, "linux_amd64").unwrap();
     let program = own_tree(&store, &pin);
-    let place = Place { root: store.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
+    let place = Place { root: store.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
     let other = sub(&base, "other");
     fs::write(other.join("node"), "#!/bin/sh\n").unwrap();
     set_mode(&other.join("node"), 0o700);

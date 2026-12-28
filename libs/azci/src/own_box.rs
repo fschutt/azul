@@ -122,6 +122,8 @@ pub struct Needs {
     pub packages: Vec<String>,
     /// The folder of the pinned Node, when an action of the job sets Node up.
     pub node: Option<PathBuf>,
+    /// Whether its steps run programs of other processors by an emulator of the machine.
+    pub emulation: crate::processor::Emulation,
 }
 
 /// The folders of a job outside.
@@ -209,7 +211,7 @@ impl Step {
 
 impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
-    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
+    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, handlers: own_jail::Handlers, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
         let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
         let upper = made(own.join("box"))?;
         for part in ["up", "work", "root", "up/etc"] {
@@ -243,7 +245,7 @@ impl Raised {
             pass_on(&socket.join(SOCKET), door)?;
             first.extend([format!("{SEEN}/{SOCKET}"), port]);
         }
-        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, socket: socket.clone(), first };
+        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, handlers, socket: socket.clone(), first };
         let file = own.join("plan.json");
         private::write(&file, serde_json::to_string(&plan).map_err(|e| e.to_string())?).map_err(|e| fsio::io_error(&file, &e))?;
         let mut command = Command::new("systemd-run");
@@ -462,7 +464,7 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
             let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
             let own = canonical(&own)?;
             let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
-            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
+            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, own_jail::Handlers::Empty, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
             let log = own.join("made.txt");
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
@@ -900,7 +902,7 @@ impl Sealed {
             let file = own.join(own_limits::WRITER);
             private::write(&file, writes.name()).map_err(|e| fsio::io_error(&file, &e))?;
         }
-        let raised = Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?;
+        let raised = Raised::up(&name, &own, image, mounts, limits, if needs.emulation.box_is_closed() { own_jail::Handlers::Empty } else { own_jail::Handlers::OfTheMachine }, door.map(|door| (seen.as_path(), door)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
