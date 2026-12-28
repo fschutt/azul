@@ -138,9 +138,9 @@ fn what_an_engine_never_needs_is_refused_counted_and_said() {
 #[test]
 fn an_app_folder_that_is_not_there_is_an_error_and_starts_nothing() {
     if sys::landlock_version() == 0 {
-        assert!(sys::rules(&Walls::default()).is_ok(), "the filter of the calls stands without Landlock too");
+        assert!(sys::rules(&Walls::default(), azlin_syscalls::Who::Engine).is_ok(), "the filter of the calls stands without Landlock too");
         return;
     }
-    let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }).unwrap_err().to_string();
+    let why = sys::rules(&Walls { read: vec!["/nonexistent/tree".into()], ..Walls::default() }, azlin_syscalls::Who::Engine).unwrap_err().to_string();
     assert!(why.contains("/nonexistent/tree") && why.contains("the walls of the app"), "{why}");
 }

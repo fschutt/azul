@@ -20,7 +20,7 @@ serde_json = { version = "1", optional = true }
 # version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
 libc = { version = "0.2", optional = true }
 # How much of the disk is free (statvfs), and connections from a port that is chosen, without unsafe code. The same version as libs/azproxy.
-rustix = { version = "1", default-features = false, features = ["std", "fs", "net"], optional = true }
+rustix = { version = "1", default-features = false, features = ["std", "fs", "net", "process"], optional = true }
 # The process above `azrun serve`, which starts it again after a crash, and the names of the signals.
 azlin-service-parent = { path = "../service-parent", optional = true }
 # A panic in the work for one visitor or one site is an error of that work and not the end of the runner.

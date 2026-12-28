@@ -17,7 +17,7 @@ use crate::{
     callers::Callers,
     cap::Caps,
     client,
-    engine::Engine,
+    engine::{Engine, Landlock},
     instance::Context,
     leftover,
     limits::Limits,
@@ -29,7 +29,7 @@ use crate::{
 };
 
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
-const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files"];
+const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-landlock"];
 
 /// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
 /// crash; in that process this returns the exit code when the runner has ended for good. In the runner itself, and in the host of the
@@ -131,6 +131,8 @@ flags
                         function-queue-seconds
   --exit-when-stdin-closes  ends the runner when its standard input closes, for a proxy that starts it as a child
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
+  --without-landlock    starts apps also on a kernel that cannot keep a website out of the files of the others (it has no
+                        Landlock): only for a machine whose websites are all your own. The state says so
   --author-files        reads the azproxy.json of a folder that is not packaged
 ",
         "state" => "Prints the state of the runner as JSON: the sites, their live version, every version with its state, port, restarts and memory.
@@ -279,6 +281,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
             compiler,
+            landlock: if flags.switch("--without-landlock") { Landlock::GoWithout } else { Landlock::Needed },
             cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }
     };
@@ -302,7 +305,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let callers = Callers::find(&(limits.port_first..=limits.port_last)).ok_or("azrun serve: no row of free ports to call the apps from: other programs listen between 10000 and 32767")?;
     let context = Arc::new(Context { home: home.clone(), engine, limits, ports, callers, compiled: Default::default(), crews: Default::default(), caps: Arc::new(caps) });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
-    let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
+    let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::began(&|name| std::env::var(name).ok())));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
         let socket = socket.clone();
         // It ends with the process: systemd asks no more once the service stops.
