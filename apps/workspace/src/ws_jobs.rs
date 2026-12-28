@@ -176,6 +176,8 @@ pub(crate) enum WsJob {
     Access(Box<crate::ws_access::Job>),
     /// What the jobs of the runners cost.
     Times(Box<crate::ws_times::Job>),
+    /// A word about an alert of the watch, for the server that has it.
+    Watch(Box<crate::ws_watch::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
     Account(Box<crate::ws_accounts::Job>),
     /// The check of the password of the local account. The question it was typed for has the answer.
@@ -241,6 +243,7 @@ impl WsJob {
             WsJob::Site(_) => "site",
             WsJob::Access(_) => "access",
             WsJob::Times(_) => "times",
+            WsJob::Watch(_) => "watch",
             WsJob::Recovery(_) => "recovery",
             WsJob::Account(_) => "account",
             WsJob::Password(_) => "password",
@@ -350,6 +353,7 @@ pub(crate) enum WsResult {
     Site(Box<crate::ws_site::Answer>),
     Access(Box<crate::ws_access::Answer>),
     Times(Box<crate::ws_times::Answer>),
+    Watch(Box<crate::ws_watch::Answer>),
     Recovery(crate::ws_recovery::Answer),
     Account(Box<crate::ws_accounts::Answer>),
     /// The question has its answer: the window is drawn anew.
@@ -792,6 +796,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Zone(job) => WsResult::Zone { flow: job.flow, answer: Box::new(crate::ws_zone::run(*job)) },
         WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
+        WsJob::Watch(job) => WsResult::Watch(Box::new(crate::ws_watch::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
         WsJob::Password(job) => {
@@ -1153,6 +1158,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Zone { flow, answer } => crate::ws_host_zone::apply(ws, flow, *answer),
         WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
+        WsResult::Watch(answer) => crate::ws_watch::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
         WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
         WsResult::PasswordChecked => Next::nothing(),

@@ -331,8 +331,9 @@ fn places_of(ws: &Ws, subject: Subject, metric: &str) -> Vec<(String, String)> {
         Subject::Mail => workspace.servers.iter().filter(|server| server.roles.contains(&ServerRole::Mail)).map(|server| (server.id.clone(), server.name.clone())).collect(),
         Subject::Domain => workspace.domains.iter().map(|domain| twice(&domain.name)).collect(),
         Subject::Website => workspace.pages.list.iter().map(|page| (page.address.clone(), page.name.clone())).collect(),
-        Subject::Runner => {
-            let names: BTreeSet<String> = ws.monitor.engine.store().matching(metric, &[]).iter().filter_map(|(key, _)| key.label("runner").map(str::to_string)).collect();
+        Subject::Runner | Subject::Watched => {
+            let label = subject.label().unwrap_or_default();
+            let names: BTreeSet<String> = ws.monitor.engine.store().matching(metric, &[]).iter().filter_map(|(key, _)| key.label(label).map(str::to_string)).collect();
             names.iter().map(twice).collect()
         }
         Subject::Storage | Subject::Workspace => Vec::new(),

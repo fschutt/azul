@@ -60,6 +60,9 @@ azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }
 # `install`, the part that reaches a server over ssh: not `server`, which no desktop needs and Windows cannot build, and not `keyring`,
 # which links libazul a second way.
 azlin-azproxy = { path = "../../libs/azproxy", default-features = false, features = ["install"] }
+# What the watch of the servers found: the one model that azci and azproxy print too.
+azlin-watch = { path = "../../libs/watch" }
+azlin-watch-ui = { path = "../../libs/watch-ui" }
 # Installing azci over ssh, listing the machines, updating SSH nodes, and removing machines in this process (`ws_install_real`,
 # `ws_mesh_real`). Default features off so libazul is never linked statically (`gui` pulls `link-static`).
 azlin-azci = { path = "../../libs/azci", default-features = false, features = ["mesh", "install"] }

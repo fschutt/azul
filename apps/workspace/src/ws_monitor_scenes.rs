@@ -189,6 +189,10 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
         out.put(&limits, "pages.response.ms", one, Kind::Gauge, 28.0 + 9.0 * noise(index, 90 + salt as u64));
         out.put(&limits, "pages.requests.minute", one, Kind::Gauge, busy * (40.0 + 12.0 * noise(index, 93 + salt as u64)) / (1 + salt) as f64);
     }
+    for member in ["build-1", "web-1"] {
+        out.put(&limits, "watch.alert", &[("member", member)], Kind::State, 0.0);
+        out.put(&limits, "watch.silent", &[("member", member)], Kind::State, 0.0);
+    }
     let one = &[("runner", "build-1")];
     out.put(&limits, "runner.offline", one, Kind::State, 0.0);
     out.put(&limits, "runner.queue.length", one, Kind::Gauge, (3.0 * noise(index, 96)).floor());

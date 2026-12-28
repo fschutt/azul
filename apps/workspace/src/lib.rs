@@ -255,6 +255,7 @@ mod ws_vm_delete;
 mod ws_vm_jobs;
 mod ws_vm_measured;
 mod ws_vm_page;
+mod ws_watch;
 mod ws_vm_picker;
 mod ws_vm_sheets;
 

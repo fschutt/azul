@@ -21,13 +21,15 @@ pub enum Part {
     Domains,
     Pages,
     Runners,
+    /// What the watch of the servers found.
+    Watch,
     Storage,
     Workspace,
 }
 
 impl Part {
     /// Every part, in the order the pages list them.
-    pub const ALL: [Part; 8] = [Part::Servers, Part::Mail, Part::Drive, Part::Domains, Part::Pages, Part::Runners, Part::Storage, Part::Workspace];
+    pub const ALL: [Part; 9] = [Part::Servers, Part::Mail, Part::Drive, Part::Domains, Part::Pages, Part::Runners, Part::Watch, Part::Storage, Part::Workspace];
 
     /// A short stable name.
     #[must_use]
@@ -39,6 +41,7 @@ impl Part {
             Part::Domains => "domains",
             Part::Pages => "pages",
             Part::Runners => "runners",
+            Part::Watch => "watch",
             Part::Storage => "storage",
             Part::Workspace => "workspace",
         }

@@ -43,6 +43,7 @@ fn a_metric_is_about_the_thing_whose_label_it_carries() {
         ("mail.dns.drift", Subject::Domain),
         ("pages.down", Subject::Website),
         ("runner.offline", Subject::Runner),
+        ("watch.alert", Subject::Watched),
         ("storage.used.pct", Subject::Storage),
         ("workspace.members.count", Subject::Workspace),
     ] {
