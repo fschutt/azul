@@ -26,6 +26,7 @@ use crate::{
     bundled::Bundled,
     encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
+    release_files,
     tools::{self, Database, Tool},
     tools_list::{self, Guard},
 };
@@ -134,6 +135,12 @@ impl Stored {
     fn key(&self, digest: &str) -> String {
         self.encoding.chunk_key(digest)
     }
+}
+
+/// Writes the plain bytes of the file `digest` to `out`. A packed file is unpacked on the way.
+pub(crate) fn write_plain(store: &dyn ToolSource, digest: &str, stored: &Stored, out: impl Write) -> Result<(), String> {
+    let get = |number| bytes(&store.chunk(digest, stored, number)?);
+    encoding::decode_into(stored.encoding, Chunks::new(stored.chunks, &get), out).map(drop)
 }
 
 /// The chunks of a blob, one after the other, as a stream of bytes.
@@ -1630,7 +1637,12 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
     let source = place(from.as_deref().unwrap_or("master"), "AZCI_FROM_TOKEN")?;
     let setup = Setup::from_env()?;
     let store = open(&source, &Bundled, setup.scratch.join("from"));
-    let mut list = tools_list::build(&store.tools()?, &artifact_rows(store.as_ref())?, serial, issued)?;
+    let rows = store.tools()?;
+    let released = release_files::signed_by_their_release(store.as_ref(), &rows, &crate::cache_trust::release_key()?)?;
+    for (name, version, target) in &released {
+        crate::say(&format!("signed by the manifest of its release, so it gets no line: {name} {version} ({target})"));
+    }
+    let mut list = tools_list::build(&rows, &artifact_rows(store.as_ref())?, &released, serial, issued)?;
     if let Some(file) = withdrawn {
         let gone = withdraw(&mut list, &crate::fsio::read_text_capped(Path::new(&file), MOST_WITHDRAWN_BYTES)?)?;
         crate::say(&format!("withdrawn: {gone} tools, each with its reason"));
