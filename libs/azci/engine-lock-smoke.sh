@@ -89,10 +89,10 @@ int main(int n, char **args) {
 }
 C
 gcc -O1 -w -o "$W/hostile" "$W/hostile.c" -DW="\"$W\"" -DOTHER="\"$OTHER\"" -DPERSON="\"$HOME\"" -DSERVICE="\"$SERVER\"" -DPORT="$(cat "$W/port")"
-hostile() { AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" run --attach -- 'true' > "$W/hostile.txt" 2>&1 || true; }
+hostile() { AZCI_WASMER=$W/hostile AZCI_ENGINE=binary timeout 120 "$AZCI" run --attach -- 'true' > "$W/hostile.txt" 2>&1 || echo "note   the job of the hostile engine ended with $?"; }
 hostile
 grep -E '^(shut|WRONG) ' "$W/hostile.txt" || { tail -20 "$W/hostile.txt"; bad=1; }
-tries=$(grep -cE '^(shut|WRONG) ' "$W/hostile.txt") || true
+tries=$(sed -nE '/^(shut|WRONG) /p' "$W/hostile.txt" | wc -l)
 [ "$tries" = 20 ] || { echo "WRONG  $tries tries were seen, not 20"; bad=1; }
 if grep -q '^WRONG ' "$W/hostile.txt"; then bad=1; fi
 # without the lock the same program gets out, or the lines above would prove nothing
