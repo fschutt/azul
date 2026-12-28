@@ -11,7 +11,7 @@ use crate::{
     stalwart_plan::{
         config_plan, domain_id, domains_script, health_checks, health_script, host_checks, install_scripts, keys_of, mailbox_plan,
         mailbox_script, parse_health, parse_probe, parse_secret, parse_state, ports_in_the_way, reveal_script, script_for, sh_quote, triple_for, undo_script,
-        valid_version, values, CertificateState, Release, Secret, Spec, StepId, StepState, MAIL_PORTS, PASSWORD_PLACEHOLDER,
+        valid_version, values, CertificateState, Release, Secret, Spec, StepId, StepState, ADMIN_LINE, MAIL_PORTS, PASSWORD_PLACEHOLDER, WALLS,
     },
 };
 

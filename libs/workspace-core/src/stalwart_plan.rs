@@ -363,7 +363,7 @@ pub const CLI_FUNCTION: &str = r#"cli() {
 
 /// The walls of the mail server, which reads letters from everyone: each line stands in its unit, and the short run in recovery mode has the same
 /// ones. A system call that is missing answers as in a kernel that has none.
-const WALLS: [&str; 32] = [
+pub(crate) const WALLS: [&str; 32] = [
     "AmbientCapabilities=CAP_NET_BIND_SERVICE",
     "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
     "NoNewPrivileges=true",
