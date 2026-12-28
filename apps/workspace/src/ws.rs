@@ -997,6 +997,8 @@ pub(crate) struct Ws {
     /// The services of the session whose person left while his work ran: what follows from that work has them. `None`: no work goes on
     /// behind the page that signs in.
     pub(crate) at_work: Option<Box<Services>>,
+    /// The language of the system (a BCP 47 tag; empty: not known): its own dialogs are in it, whatever language the window has.
+    pub(crate) system_language: String,
     /// The picture of the art panel of the login screen, decoded the first time the screen is laid out.
     pub(crate) login_art: Option<azul::image::ImageRef>,
     /// The picture was decoded once (or could not be): it is not tried again.
@@ -1155,6 +1157,7 @@ impl Ws {
         let mut next = Ws::in_folder(self.home.clone(), login, self.services.clone());
         next.turn = self.turn.wrapping_add(1);
         (next.phone, next.seen_phone, next.width, next.form) = (self.phone, self.seen_phone, self.width, self.form);
+        next.system_language = std::mem::take(&mut self.system_language);
         (next.login_art, next.login_art_tried) = (self.login_art.take(), self.login_art_tried);
         (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
         // what still runs of the workspace before ends by itself; a window that closes now waits for it
@@ -1329,6 +1332,7 @@ impl Ws {
             requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
+            system_language: String::new(),
             login_art: None,
             login_art_tried: false,
             opened: None,
