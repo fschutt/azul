@@ -25,11 +25,13 @@ rustix = { version = "1", default-features = false, features = ["std", "fs", "ne
 azlin-service-parent = { path = "../service-parent", optional = true }
 # A panic in the work for one visitor or one site is an error of that work and not the end of the runner.
 azlin-contain = { path = "../contain", optional = true }
+# The list of the system calls that an engine may make, and the watch over what it is refused. azci has it for its native jobs.
+azlin-syscalls = { path = "../syscalls", optional = true }
 
 [features]
 default = ["runner"]
 # The runner itself, for a server (Unix only). Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
-runner = ["dep:libc", "dep:rustix", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain"]
+runner = ["dep:libc", "dep:rustix", "dep:serde_json", "dep:azlin-service-parent", "dep:azlin-contain", "dep:azlin-syscalls"]
 # The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
 real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.
