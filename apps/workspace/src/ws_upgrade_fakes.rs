@@ -19,7 +19,7 @@ use azworkspace_core::{
 pub(crate) const OLD: &str = "v1.2.4-v2.0.1";
 
 /// The folder name of the release the upgrade goes to: the one this app has checked files for.
-pub(crate) const NEW: &str = "v1.3.2-v2.0.1";
+pub(crate) const NEW: &str = "v1.4.0-v2.0.1";
 
 /// The version that runs, as the sample server prints it.
 const OLD_VERSION: &str = "1.2.4";

@@ -62,7 +62,7 @@ fn the_setup_of_the_test_server_takes_the_same_files() {
     // scripts/ci/stalwart_setup.py starts the server of the mail tests: it must be the version people get
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/ci/stalwart_setup.py");
     let text = std::fs::read_to_string(path).unwrap();
-    for file in pinned().iter().filter(|f| f.triple == X86) {
+    for file in &pinned() {
         assert!(text.contains(&format!("'{}'", file.version)), "{} is not in {path}", file.version);
         assert!(text.contains(&format!("'{}'", file.sha256)), "the hash of {} is not in {path}", file.addresses[0]);
     }

@@ -31,6 +31,7 @@ const FILES = {
   "app/public/order.php": "<?php require __DIR__ . '/../lib/page.php'; require __DIR__ . '/../lib/mail.php'; page('Order', 'sent');",
   "app/public/css/a.css": "p { color: black }",
   "app/lib/page.php": "<?php function page($title, $text) { echo \"<!DOCTYPE html><html><head><title>$title</title></head><body><p>$text</p></body></html>\"; }",
+  // The scan knows this password for sure. A page loads the script, so nothing is packed until the person takes it out.
   "app/lib/mail.php": `<?php $smtp['server']['password'] = '${PLANTED}';`,
   "app/lib/old.php": `<?php // $dbpass = '${PLANTED}';`,
   "app/config/db.php": `<?php return ['host' => 'db', 'password' => '${PLANTED}'];`,
@@ -50,13 +51,21 @@ const check = (what, good, more) => {
   if (!good) bad += 1;
   console.log(JSON.stringify({ browser: kind, right: Boolean(good), what, ...more }));
 };
+const refusal = () => {
+  try {
+    deploy();
+    return "";
+  } catch (error) {
+    return String(error.message);
+  }
+};
+const sure = refusal();
+check("a password in a script of a page stops the deploy", /lib\/mail\.php:1/.test(sure) && !/--public-code [0-9a-f]{8}/.test(sure) && !sure.includes(PLANTED), { refused: sure.slice(0, 900) });
+// The same password where the scan can only suspect one: the file stays on the server, and so does the page that needs it.
+fs.writeFileSync(path.join(folder, "site", "app/lib/mail.php"), `<?php function smtp() { return connect_mail('mail.site.test', 'shop', '${PLANTED}'); }`);
+fs.writeFileSync(path.join(folder, "site", "app/public/order.php"), "<?php require __DIR__ . '/../lib/page.php'; require __DIR__ . '/../lib/mail.php'; if (isset($_POST['order'])) { smtp(); } page('Order', 'sent');");
 // Nothing goes out before the person has read what does.
-let refused = "";
-try {
-  deploy();
-} catch (error) {
-  refused = String(error.message);
-}
+const refused = refusal();
 const code = /--public-code ([0-9a-f]{8})/.exec(refused)?.[1];
 check("the first deploy stops with the list", code && /public\/about\.php/.test(refused) && !refused.includes(PLANTED), { refused: refused.slice(0, 900) });
 const packed = deploy("--public-code", code);
@@ -111,7 +120,7 @@ try {
   }
   check("the password is in no file that a stranger can fetch", !found.length && names.length > 4, { found, fetched: names.length + guessed.length + 4 });
   const code_of_pages = (await get(archive)).text;
-  check("the archive has the pages and not the scripts with the password", code_of_pages.includes("Two and two") && !/smtp|dbpass/.test(code_of_pages));
+  check("the archive has the pages and not the scripts with the password", code_of_pages.includes("Two and two") && !/connect_mail|smtp\(\) \{|dbpass/.test(code_of_pages));
 } catch (error) {
   bad += 1;
   console.log(JSON.stringify({ browser: kind, error: String(error?.stack || error).slice(0, 1500) }));
