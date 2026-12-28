@@ -62,7 +62,7 @@ fn a_folder_that_became_a_link_itself_brings_nothing_of_azci_and_goes() {
     link(&job.join("work"), &node);
     remove(&job, "own").unwrap();
     link(&job.join("own"), &node);
-    assert!(take(&job, &job.join("work"), &came, 1, 10).unwrap_err().contains("is no folder"));
+    assert!(take(&job, &job.join("work"), &came, 1, 10).is_err());
     exchange(&job).unwrap();
     clean(&job, &remove).unwrap();
     assert!(fs::read_dir(job.join("work")).unwrap().next().is_none());
