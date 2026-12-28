@@ -16,9 +16,10 @@ pub fn lock() -> Result<Lock, Refusal> {
     if Path::new(PROGRAM).is_file() { Ok(Lock::Mac) } else { Err(Refusal::NoSandboxExec) }
 }
 
-/// What every program of a Mac needs before its first line stands in a profile of Apple: the libraries, the numbers of the machine, a few devices. It
-/// opens more than an engine needs, and the last rule that fits counts: that is closed below it, as azrun does it for the engine of an app.
-/// Of Homebrew the libraries: an engine that somebody built for himself is linked to them, and ends before its first line without.
+/// The first part of the profile. `system.sb` is a profile of Apple with what every program of a Mac needs to start: the system libraries, facts about the
+/// machine, a few devices. It also opens things that an engine has no use for, for example the socket of the system log. In a profile the last rule that
+/// fits counts, so the lines after the import close those again.
+/// The libraries of Homebrew are open because an engine that a developer built on this Mac may be linked to them.
 static START: &str = r#"(version 1)
 (deny default)
 (import "system.sb")

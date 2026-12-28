@@ -18,7 +18,7 @@ use crate::{
 
 /// What AzCI needs of the engine.
 pub trait Runtime {
-    /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). An error says why it does not run.
+    /// What `--version` prints, for example `wasmer 7.6.0`. An error says why the engine does not run.
     fn version(&self) -> Result<String, String>;
     /// Whether the engine knows a feature of its command line, by the name of the feature (`napi`, `volume-ro`). An error says why not.
     fn has(&self, feature: &str) -> Result<bool, String>;
@@ -79,7 +79,8 @@ impl Runtime for WasmerChild {
     }
 }
 
-/// A question to the engine itself: no guest runs, and it gets nothing of the machine. Where no lock can be had the question is asked without one.
+/// Asks the engine about itself, for example `wasmer --version`. No WebAssembly program runs, so on a machine without a lock the question is asked all the
+/// same: the state of the machine names the engine, and says that its jobs are refused.
 fn ask(engine: &dyn Runtime, args: &[&str]) -> Result<std::process::Output, String> {
     // the engines of the tests are shell scripts, which start other programs
     let lock = if cfg!(test) { Lock::Off } else { Lock::with(Setting::On).unwrap_or(Lock::Off) };

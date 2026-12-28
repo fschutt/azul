@@ -76,7 +76,7 @@ pub fn has_reference(dir: &Path) -> bool {
 }
 
 /// Whether the key of an owner may be made in the session `get` is the environment of. It says who is a member, so it belongs on the computer of a
-/// person: a server that somebody breaks into would let anybody in.
+/// person. On a server, somebody who breaks in could use it to add machines of their own to the network.
 pub fn owner_key_belongs_here(get: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     if get("SSH_CONNECTION").is_some_and(|value| !value.is_empty()) {
         return Err(format!(

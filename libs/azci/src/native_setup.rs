@@ -93,8 +93,9 @@ WantedBy=multi-user.target"
     )
 }
 
-/// The unit of the listener. It leaves `/proc` as it is: the box of a native job makes one of its own, which the kernel refuses below a covered one.
-/// The engine writes the code it runs, so its memory stays executable.
+/// The unit of the service that takes jobs. Three settings that a strict unit usually has are left out:
+/// `ProtectProc` and `ProcSubset`, because the box of a native job mounts a `/proc` of its own and the kernel allows that only while the one of the
+/// service is complete; and `MemoryDenyWriteExecute`, because the engine compiles WebAssembly to machine code in memory and runs it.
 fn node_unit(user: &str) -> String {
     format!(
         "[Unit]
