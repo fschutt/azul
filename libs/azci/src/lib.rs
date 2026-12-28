@@ -157,6 +157,12 @@ pub mod refusal;
 pub mod rights;
 pub mod mesh;
 mod job_memory;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_box;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_profile;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_user;
 mod metrics;
 mod metrics_cmd;
 mod metrics_flow;
@@ -395,6 +401,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
+        Some(mac_box::GUARD) => return mac_box::guard(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {
@@ -1265,6 +1272,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     let files = runner::checkout_files(&checkout)?;
+    let repo = native_policy::repo_of_remote(&checkout);
     // what the steps write comes into the work folder of one job here
     let place = if names.is_empty() {
         "this machine".to_string()
@@ -1389,7 +1397,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
             let log = result.dir.join(format!("native-{native_ran}.log"));
             let ran = if built {
                 let command = profile::parse(step).command;
-                native::run(store, &command, &results, &log, || say("waiting for step to run"))
+                native::run(store, &command, repo.as_deref(), &results, &log, &mut |line| say(line), || say("waiting for step to run"))
             } else {
                 Err("not run: an earlier step failed".to_string())
             };

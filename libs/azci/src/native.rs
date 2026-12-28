@@ -2,6 +2,8 @@
 //! runs on this machine and not in WASM. It runs a program that the earlier steps (or the
 //! checkout) put into the job's folder.
 //!
+//! It runs in a box (`mac_box.rs`), and only for the repositories of the owner of this Mac.
+//!
 //! Off by default: this machine runs such a step only after its user typed `azci native
 //! allow macos` here. It waits until the machine has CPU and memory to spare.
 //!
@@ -12,14 +14,18 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
 
 use crate::{
     job::Store,
-    native_linux, native_setup,
+    mac_box::{self, Sender, Wanted},
+    mac_profile::Net,
+    native_linux, native_policy, native_setup,
+    own_end::BoxEnd,
+    own_limits::Limits,
     split::Outcome,
 };
 
@@ -168,9 +174,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             list.macos = Some(allowed);
             native_linux::write(&store.root, &list)?;
             crate::say(
-                "this machine now runs @macos steps. Such a step is a program that a job \
-                 built: it can do whatever you can do here.",
+                "this machine now runs @macos steps of your repositories. Such a step is a program that a job \
+                 built. It runs in a sandbox, with a folder of its own and without a network.",
             );
+            lines_of_lane().iter().for_each(|line| crate::say(line));
         }
         ["forbid", MACOS] => {
             let (mut list, _) = native_linux::read(&store.root);
@@ -219,13 +226,15 @@ pub fn program_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(program)
 }
 
-/// Runs a native step in the job's `folder`, its output going to `log`. `waiting` is
-/// called once if the step has to wait for the machine.
+/// Runs a native step in the job's `folder` in the box of `mac_box.rs`, its output going to `log`. `repo` is the repository of the checkout that the step
+/// comes from. `waiting` is called once if the step has to wait for the machine.
 pub fn run(
     store: &Store,
     step: &str,
+    repo: Option<&str>,
     folder: &Path,
     log: &Path,
+    say: &mut dyn FnMut(&str),
     waiting: impl FnOnce(),
 ) -> Result<Outcome, String> {
     let (kind, command) = parse_step(step).ok_or("not a native step")?;
@@ -237,9 +246,10 @@ pub fn run(
             "no machine here runs @macos steps: on a Mac, `azci native allow macos`".to_string(),
         );
     };
-    if !cfg!(target_os = "macos") {
-        return Err("this is not a Mac".to_string());
-    }
+    // what cannot run here is said before anything is waited for
+    mac_box::gaps_here().map_err(|why| why.to_string())?;
+    // the lane asks itself whose code it is, whoever called it
+    native_policy::check_here(&store.root, repo)?;
     let mut words = command.split_whitespace();
     let name = words.next().ok_or("a native step names a program")?;
     let program = program_in(folder, name)?;
@@ -257,35 +267,41 @@ pub fn run(
             thread::sleep(Duration::from_secs(5));
         }
     }
-    let output = fs::File::create(log).map_err(|e| crate::fsio::io_error(log, &e))?;
-    let errors = output.try_clone().map_err(|e| crate::fsio::io_error(log, &e))?;
-    let scratch = folder.join(".azci-native");
-    fs::create_dir_all(&scratch).map_err(|e| crate::fsio::io_error(&scratch, &e))?;
+    let folder = folder.canonicalize().map_err(|e| crate::fsio::io_error(folder, &e))?;
+    let below = program.strip_prefix(&folder).map_err(|_| format!("{name:?} is not in the job's folder"))?;
+    let args: Vec<&str> = words.collect();
     let began = Instant::now();
-    // nothing of this user's environment goes along
-    let mut command = Command::new(&program);
-    command
-        .args(words)
-        .current_dir(folder)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("HOME", &scratch)
-        .env("TMPDIR", &scratch)
-        .stdin(Stdio::null())
-        .stdout(output)
-        .stderr(errors);
-    crate::private::like_the_user(&mut command);
-    let status = command.status().map_err(|e| format!("{name}: {e}"))?;
-    Ok(Outcome {
-        job: None,
-        passed: status.success(),
-        millis: began.elapsed().as_millis() as u64,
-        ending: match status.code() {
-            Some(0) => "passed".to_string(),
-            Some(code) => format!("failed (exit {code})"),
-            None => "killed".to_string(),
-        },
-    })
+    let wanted = Wanted {
+        store: &store.root,
+        files: &folder,
+        program: below,
+        args: &args,
+        net: Net::Closed,
+        limits: Limits::here(Limits::small())?,
+        sender: Sender::Own,
+        log,
+        stop: &|| false,
+    };
+    let ran = mac_box::run(&wanted, say);
+    ran.told.iter().for_each(|line| say(line));
+    Ok(Outcome { job: None, passed: ran.end == BoxEnd::Passed, millis: began.elapsed().as_millis() as u64, ending: ending(&ran.end) })
+}
+
+/// How the step ended, for the list of the steps.
+fn ending(end: &BoxEnd) -> String {
+    match end {
+        BoxEnd::Passed => "passed".to_string(),
+        BoxEnd::Code(code) => format!("failed (exit {code})"),
+        BoxEnd::Signal(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NotStarted(_) | BoxEnd::NoAnswer(_) => format!("failed: {}", end.stopped().unwrap_or_default()),
+    }
+}
+
+/// What `azci native list` says of the Mac lane below the line that it is on: the locks that a job does not have here.
+pub fn lines_of_lane() -> Vec<String> {
+    match mac_box::gaps_here() {
+        Ok(gaps) => gaps.iter().map(|gap| format!("  weaker than on Linux: {gap}")).collect(),
+        Err(why) => vec![format!("  runs none: {why}")],
+    }
 }
 
 #[cfg(test)]

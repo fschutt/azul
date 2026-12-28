@@ -88,6 +88,12 @@ pub enum NoBox {
     Cgroups,
     /// The limits of all jobs together could not be set.
     Limits(String),
+    /// A Mac with a processor of Intel.
+    IntelMac,
+    /// The sandbox profile of a Mac does not hold.
+    Profile(crate::mac_box::NoProfile),
+    /// A job of somebody else needs a user of its own on a Mac.
+    NoUser(crate::mac_user::Lack),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
     /// The free megabytes of the disk, and what is needed.
@@ -340,6 +346,9 @@ impl fmt::Display for NoBox {
         const CLOSED: &str = "a native job runs in a closed box, and";
         match self {
             NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 only"),
+            NoBox::IntelMac => f.write_str("native jobs need a Mac with Apple silicon"),
+            NoBox::Profile(why) => write!(f, "{CLOSED} {why}"),
+            NoBox::NoUser(lack) => write!(f, "a native job of somebody else runs as a user of its own, and {lack}"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),

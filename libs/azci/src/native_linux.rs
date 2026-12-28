@@ -960,6 +960,9 @@ pub fn list_text(list: &List, why: Option<&str>) -> String {
         lines.push(format!("the list of this node counts as empty: {why}"));
     }
     lines.push(format!("@macos steps: {}", if list.macos.is_some() { "on" } else { "off (azci native allow macos, on a Mac)" }));
+    if list.macos.is_some() && cfg!(target_os = "macos") {
+        lines.extend(crate::native::lines_of_lane());
+    }
     lines.push(format!("@linux programs on the list: {} ({})", list.linux.len(), allow_line("PROGRAM")));
     for entry in &list.linux {
         lines.push(format!("{} is {} ({} bytes)", entry.name, entry.path.display(), entry.size));

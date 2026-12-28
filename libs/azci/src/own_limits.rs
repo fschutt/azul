@@ -96,6 +96,9 @@ impl Limits {
 
 /// The memory of this machine in MB.
 pub fn memory_mb() -> Option<u64> {
+    if cfg!(target_os = "macos") {
+        return crate::system::memory_bytes().map(|bytes| bytes >> 20);
+    }
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.split_whitespace().next()?.parse::<u64>().ok().map(|kilobytes| kilobytes / 1024)
 }
