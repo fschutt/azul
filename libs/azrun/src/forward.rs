@@ -609,7 +609,15 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
         return false;
     }
-    let inflight = match instance.admit() {
+    // The process may have ended since the look above: who waits for a start waits for this one too.
+    let until = started + patience;
+    let admitted = loop {
+        match instance.admit() {
+            Err(refusal) if refusal.app == Stands::Starting && Instant::now() < until && instance.wait_ready(until.saturating_duration_since(Instant::now())).is_ok() => {}
+            settled => break settled,
+        }
+    };
+    let inflight = match admitted {
         Ok(inflight) => inflight,
         Err(refusal) => {
             refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);

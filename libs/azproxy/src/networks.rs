@@ -18,7 +18,7 @@ use azlin_sdt::network::{Network, MAX_MEMBERS};
 use crate::{
     args::Parsed,
     home::{proxy_failure, Home},
-    outcome::{self, Answer, Answers},
+    outcome::{Answer, Answers},
 };
 
 fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
