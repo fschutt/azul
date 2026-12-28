@@ -2918,6 +2918,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-drop",
  "azlin-mail-core",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-workspace-core",
  "azlin-workspace-signer",
