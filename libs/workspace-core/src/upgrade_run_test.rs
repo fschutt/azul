@@ -69,8 +69,21 @@ struct State {
     /// What does not work for mail programs with the old release and with the new one.
     old_sick: Sick,
     new_sick: Sick,
-    /// The test mailboxes are on the server.
-    testers: bool,
+    /// The test mailboxes that are on the server.
+    testers: Vec<String>,
+    /// Only this many looks at the new release find it sick (0: every one).
+    sick_looks: u32,
+    looks: u32,
+    /// This script always says no.
+    always_fail: Option<(&'static str, i32)>,
+    /// Only the computer itself reaches the server.
+    held: bool,
+    /// Mail programs and other servers hand in a mail whenever they reach the new release.
+    people: bool,
+    /// How many mails the new release said yes to.
+    accepted: u32,
+    /// So many more domains.
+    domains: usize,
 }
 
 struct Server {
@@ -136,6 +149,14 @@ impl State {
         }
     }
 
+    /// Whoever reaches the new release hands in a mail, and it says yes.
+    fn time_goes_by(&mut self) {
+        if self.people && self.running && !self.held && self.link == NEW {
+            self.mails += 1;
+            self.accepted += 1;
+        }
+    }
+
     fn version(&self) -> String {
         self.link.split_once('-').map(|(v, _)| v.trim_start_matches('v').to_string()).unwrap_or_default()
     }
@@ -158,6 +179,9 @@ impl State {
             return text;
         }
         text.push_str("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n");
+        for n in 0..self.domains {
+            text.push_str(&format!("DOMAIN={{\"name\":\"a-long-name-of-a-domain-{n}.example\",\"id\":\"d{n}\"}}\n"));
+        }
         text.push_str(&format!("DKIM={RSA_LINE}\n"));
         if !(self.new_loses_key && self.link == NEW || self.old_lost_key && self.link == OLD) {
             text.push_str(&format!("DKIM={ED_LINE}\n"));
@@ -166,6 +190,10 @@ impl State {
     }
 
     fn answer(&mut self, tag: &str, script: &str) -> Outcome<Output> {
+        self.time_goes_by();
+        if script.contains("IPAddressDeny=any") && matches!(tag, "stop" | "start") {
+            self.held = true;
+        }
         match tag {
             "show" => ok(&format!("{}AZ-STATE=unchanged\n", self.marker_lines())),
             "preflight" => ok(&format!(
@@ -245,7 +273,7 @@ impl State {
                 if let Some(file) = &mut self.marker {
                     file.rollback = true;
                 }
-                self.running = false;
+                (self.running, self.held) = (false, false);
                 let restore = script.lines().any(|l| l == "RESTORE=1") || (self.link == NEW && self.backup.is_some());
                 let (backup_link, backup_format, backup_mails) = self.backup.clone().unwrap_or_else(|| (OLD.to_string(), OLD.to_string(), self.mails));
                 self.link = backup_link;
@@ -263,6 +291,7 @@ impl State {
             }
             "open" => {
                 self.port25_open = true;
+                self.held = false;
                 self.marker = None;
                 ok("AZ-STATE=changed\n")
             }
@@ -272,10 +301,24 @@ impl State {
                 if !self.running {
                     return failed(7, "no server\n");
                 }
-                if tag != "mail-ask" {
-                    self.testers = tag == "mail-begin";
+                if tag == "mail-begin" {
+                    self.testers.extend(script.split("\"name\":\"").skip(1).filter_map(|rest| rest.split('"').next()).map(str::to_string));
+                } else if tag == "mail-end" {
+                    self.testers.retain(|name| !script.contains(name.as_str()) && !script.contains("azlin-check-[ab]"));
                 }
-                ok(&mail_answer(script, if self.link == OLD { self.old_sick } else { self.new_sick }).unwrap())
+                let mut sick = if self.link == OLD { self.old_sick } else { self.new_sick };
+                if tag == "mail-ask" && self.link == NEW {
+                    self.looks += 1;
+                    if self.sick_looks > 0 && self.looks > self.sick_looks {
+                        sick = Sick::Nothing;
+                    }
+                }
+                // a test mailbox that somebody else took away cannot sign in
+                let asked = script.lines().filter_map(|line| line.split("user = \"azlin-check-").nth(1)).filter_map(|rest| rest.split('@').next());
+                if tag == "mail-ask" && asked.map(|name| format!("azlin-check-{name}")).any(|name| !self.testers.contains(&name)) {
+                    sick = Sick::SignIn;
+                }
+                ok(&mail_answer(script, sick).unwrap())
             }
             _ => failed(99, "a script this stand-in does not know\n"),
         }
@@ -305,6 +348,9 @@ impl SshTransport for Server {
         if let Some((_, code, error)) = state.fail_at.filter(|(name, ..)| *name == tag) {
             state.fail_at = None;
             return failed(code, error);
+        }
+        if let Some((_, code)) = state.always_fail.filter(|(name, _)| *name == tag) {
+            return failed(code, "it says no\n");
         }
         let answer = state.answer(&tag, script);
         if state.lose_after == Some(tag.as_str()) {
@@ -1084,7 +1130,7 @@ fn mail_is_tried_before_the_first_change_and_before_port_25_opens() {
     );
     let mail = finish.mail().unwrap();
     assert!(mail.before.as_ref().unwrap().works() && mail.after.as_ref().unwrap().works() && mail.silent.is_some() && mail.left.is_none());
-    assert!(server.read(|s| !s.testers && s.port25_open), "no test mailbox stays");
+    assert!(server.read(|s| s.testers.is_empty() && s.port25_open), "no test mailbox stays");
     assert_eq!(server.count("mail-begin"), 1, "the mailboxes of before sign in after it");
 }
 
@@ -1102,7 +1148,7 @@ fn mail_that_worked_and_does_not_any_more_brings_the_old_version_back() {
         let Finish::RolledBack { why, kept, .. } = &finish else { panic!("{sick:?} {finish:?}") };
         assert_eq!((why.key.as_str(), kept.is_empty()), (key, false));
         assert!(events.iter().any(|(s, e)| *s == UpStep::MailAfter && matches!(e, Event::Failed(_))));
-        assert!(server.read(|s| s.link == OLD && s.running && s.port25_open && s.mails == 42 && !s.testers && s.marker.is_none()), "{sick:?}");
+        assert!(server.read(|s| s.link == OLD && s.running && s.port25_open && s.mails == 42 && s.testers.is_empty() && s.marker.is_none()), "{sick:?}");
     }
 }
 
@@ -1122,7 +1168,7 @@ fn what_worked_is_kept_on_the_server_for_a_press_that_goes_on_later() {
     let finish = with_mail(&server, |up, on| up.resume(&to_spec(), on)).0.unwrap();
     let Finish::RolledBack { mail, .. } = &finish else { panic!("{finish:?}") };
     assert!(mail.before.is_none(), "this press did not ask before");
-    assert!(server.read(|s| s.link == OLD && !s.testers));
+    assert!(server.read(|s| s.link == OLD && s.testers.is_empty()));
 }
 
 #[test]
@@ -1133,3 +1179,6 @@ fn a_new_server_that_people_used_already_is_not_taken_back_for_its_mail() {
     let Finish::Upgraded { differences, .. } = &finish else { panic!("{finish:?}") };
     assert!(differences.iter().any(|w| w.key == "azworkspace-mailcheck-sign-certificate"), "{differences:?}");
 }
+
+#[path = "mail_hold_test.rs"]
+mod mail_hold_test;

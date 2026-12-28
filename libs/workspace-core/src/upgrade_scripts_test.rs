@@ -502,3 +502,15 @@ fn a_way_back_that_an_older_app_had_finished_is_not_done_again() {
         assert_eq!((bed.linked(), bed.mail()), (OLD.to_string(), "a=old b=old c=old d=later".to_string()), "press {press}");
     }
 }
+
+#[test]
+fn the_new_server_starts_for_this_computer_only() {
+    let bed = Bed::copied();
+    bed.link(NEW);
+    // the stand-in writes down whether the unit keeps everybody else out at the moment of the start
+    let systemctl = fs::read_to_string(bed.at("bin/systemctl")).unwrap();
+    let noted = format!("start|restart) grep -rhs IPAddress '{}' >> '{}';", bed.at("unit").display(), bed.at("held").display());
+    program(&bed.at("bin/systemctl"), &systemctl.replace("start|restart)", &noted));
+    bed.ok(&Upgrade::script(START, &[]));
+    assert_eq!(fs::read_to_string(bed.at("held")).unwrap(), "IPAddressDeny=any\nIPAddressAllow=localhost\n");
+}

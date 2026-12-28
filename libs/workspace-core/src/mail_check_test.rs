@@ -133,3 +133,38 @@ fn every_smtp_connection_waits_a_moment_first() {
     assert!(asks.len() >= 4, "{asks:?}");
     assert!(asks.iter().all(|line| line.contains("smtp -K") || line.contains("smtp -o") || line.contains("smtp \"smtp://")), "{asks:?}");
 }
+
+/// Runs a part of the check in a real `sh`; `cli` is what the tool of the server does.
+#[cfg(unix)]
+fn in_sh(cli: &str, script: &str) -> String {
+    let out = std::process::Command::new("sh").arg("-c").arg(format!("set -eu\n{cli}\n{script}")).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_that_does_not_answer_does_not_say_that_the_test_mailboxes_are_gone() {
+    let said = in_sh("cli() { return 7; }", END);
+    assert!(!said.contains("AZ-LEFT=0"), "{said}");
+    let said = in_sh("cli() { case \"$1\" in query) : ;; esac; }", END);
+    assert!(said.contains("AZ-LEFT=0"), "{said}");
+}
+
+#[test]
+fn a_mailbox_of_a_person_gets_no_test_mail() {
+    let server = Server::new(Sick::Nothing);
+    let anna = Account { address: "anna@example.org".into(), password: Secret::new("x") };
+    let _checked = checked(&server, &ALL, &[anna], 1);
+    let scripts = server.scripts.lock().unwrap();
+    let sent: Vec<&str> = scripts.iter().flat_map(|script| script.lines()).filter(|line| line.starts_with("hand_in ")).collect();
+    assert!(!sent.is_empty() && sent.iter().all(|line| !line.contains("anna@example.org")), "{sent:?}");
+}
+
+#[test]
+fn the_password_of_a_test_mailbox_is_in_no_argument() {
+    let server = Server::new(Sick::Nothing);
+    let _checked = checked(&server, &ALL, &[], 0);
+    let scripts = server.scripts.lock().unwrap();
+    let begin = scripts.iter().find(|script| script.starts_with("# azlin-mail-check:begin")).unwrap();
+    assert!(!begin.lines().any(|line| line.starts_with("sed ") && line.contains("$PASSWORD")), "{begin}");
+}

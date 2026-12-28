@@ -526,3 +526,42 @@ fn the_log_says_which_key_the_server_let_in() {
     assert_eq!((let_in(&accepts(&new)), let_in(signed_in), let_in("")), (LetIn::NotSaid, LetIn::NotSaid, LetIn::NotSaid));
     assert!(LetIn::OnlyKey.is_of(&new.public_line) && !LetIn::NotSaid.is_of(&new.public_line));
 }
+
+#[test]
+fn a_new_key_is_added_and_nothing_else_in_the_file_changes() {
+    let dir = TempDir::new("ssh-pin-own-file");
+    let known = dir.path().join("known_hosts");
+    // the person's own file: a comment that is no UTF-8, and no line end at the end
+    let own = b"# caf\xe9\ngithub.com ssh-ed25519 AAAA".to_vec();
+    fs::write(&known, &own).unwrap();
+    let key = host_key("mail.example.org");
+    pin(&known, &key).unwrap();
+    let now = fs::read(&known).unwrap();
+    assert_eq!(now, [own.as_slice(), b"\n", key.line.trim().as_bytes(), b"\n"].concat());
+    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 22), vec![key.fingerprint]);
+    // a link (a folder of settings under version control) stays one
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&known, &link).unwrap();
+        pin(&link, &host_key("other.example.org")).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+    // and a file that cannot be read is an error, not an empty one
+    assert!(pin(dir.path(), &host_key("mail.example.org")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_hides_its_names_still_knows_a_server_whose_key_changed() {
+    let dir = TempDir::new("ssh-hashed");
+    let known = dir.path().join("known_hosts");
+    let first = host_key("mail.example.org");
+    pin(&known, &first).unwrap();
+    // Debian and Ubuntu write the names like this
+    assert!(std::process::Command::new("ssh-keygen").arg("-H").arg("-f").arg(&known).output().unwrap().status.success());
+    assert!(!fs::read_to_string(&known).unwrap().contains("mail.example.org"));
+    let seen = |key: &HostKey| check_host_key(&Shows(Mutex::new(Some(key.clone()))), &known, "mail.example.org", 22).unwrap();
+    assert!(matches!(seen(&first), HostTrust::Pinned { .. }));
+    assert!(matches!(seen(&host_key("mail.example.org")), HostTrust::Changed { .. }));
+}

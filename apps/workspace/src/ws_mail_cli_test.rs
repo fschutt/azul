@@ -88,3 +88,12 @@ fn a_server_nobody_confirmed_is_not_signed_in_to() {
     assert!(said.iter().any(|line| line.starts_with("--fingerprint SHA256:")), "{said:#?}");
     assert_eq!(server.count("preflight"), 0);
 }
+
+#[test]
+fn a_connection_that_breaks_with_the_server_stopped_is_not_called_not_tried() {
+    let (end, said, server) = on(Trouble::LoseAfterBackup, "mail-update root@mail.example.org");
+    assert!(!server.running(), "{said:#?}");
+    assert_ne!(end, End::NotTried, "{said:#?}");
+    let line = said.iter().find(|line| line.contains("--continue")).expect("how it goes on");
+    assert!(line.contains("mail-update root@mail.example.org --domain example.org --key k") && line.contains("--back"), "{line}");
+}
