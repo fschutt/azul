@@ -171,7 +171,7 @@ fn a_line_counts_only_when_an_approved_one_covers_it() {
 fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    assert_eq!(keys(&schema), ["$schema", "commit_status", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
+    assert_eq!(keys(&schema), ["$schema", "commit_status", "environments", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
     assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
     let network = &schema["properties"]["network"]["properties"];
     assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
@@ -353,11 +353,26 @@ fn what_a_change_closed_does_not_come_back_with_the_next_one() {
 #[test]
 fn a_line_comes_back_out_of_the_record_as_the_same_value() {
     let mut all = read(WHOLE).unwrap().asks;
-    all.extend(asks(r#""commit_status": true, "native": {"cpus": 6}, "network": {"default": "allow", "github": "github"}, "secrets": {"branches": ["release/*"]}, "pass_without": [{"step": "Sign"}]"#));
+    all.extend(asks(r#""commit_status": true, "environments": ["production"], "native": {"cpus": 6}, "network": {"default": "allow", "github": "github"}, "secrets": {"branches": ["release/*"]}, "pass_without": [{"step": "Sign"}]"#));
     let text = serde_json::to_string(&all).unwrap();
     assert_eq!(serde_json::from_str::<BTreeSet<Ask>>(&text).unwrap(), all);
     for bad in [r#"[{"ask":"everything"}]"#, r#"[{"ask":"allow","of":{"host":"a.example","classical":false,"until":1}}]"#, r#"[{"ask":"allow","of":{"host":"a.example"}}]"#] {
         assert!(serde_json::from_str::<BTreeSet<Ask>>(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_job_with_an_environment_runs_only_with_an_approved_line() {
+    let file = read(r#"{"version": 1, "environments": ["production"]}"#).unwrap();
+    let named = |name: &str| Environment::Named(name.to_string());
+    let open = rules(&file, Some(&file));
+    assert_eq!((open.may_enter(&Environment::None), open.may_enter(&named("production")), open.may_enter(&named("Production"))), (Ok(()), Ok(()), Ok(())));
+    assert!(open.may_enter(&named("staging")).unwrap_err().contains("staging can have reviewers"));
+    assert!(open.may_enter(&Environment::Open("${{ inputs.to }}".to_string())).is_err());
+    let waits = rules(&File::default(), Some(&file));
+    assert!(waits.may_enter(&named("production")).unwrap_err().contains(r#""environments": ["production"]"#), "whoever commits can only ask");
+    for bad in [r#""production""#, r#"[""]"#, r#"["${{ inputs.to }}"]"#, "[1]"] {
+        assert!(read(&format!(r#"{{"version": 1, "environments": {bad}}}"#)).is_err(), "{bad}");
     }
 }
 

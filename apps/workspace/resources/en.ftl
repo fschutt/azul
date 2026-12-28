@@ -5465,6 +5465,7 @@ azworkspace-ci-ask-pages-ask = Publish drafts to { $site }, signed with { $name 
 azworkspace-ci-ask-pages-live = Publish live to { $site }, signed with { $name }
 azworkspace-ci-ask-branch = Give secrets to the branch { $name } too
 azworkspace-ci-ask-native = Run jobs on the computer itself, each with { $cpus } processors, { $memory } GB memory, { $disk } GB disk, { $minutes } minutes
+azworkspace-ci-ask-environment = Run the jobs of the environment { $name } without its reviewers
 azworkspace-ci-ask-results = Show results beside the commits on the server
 azworkspace-ci-ask-without = Pass without the step { $step }
 azworkspace-ci-ask-freed = No longer hold back the secret { $name }

@@ -2051,6 +2051,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
+        for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
+            if let Err(why) = opened.rules.may_enter(&job.environment) {
+                entry.fate = Fate::Block(why);
+            }
+        }
         let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };
         for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
             // a plan that cannot be made has blocked the job already

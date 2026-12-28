@@ -381,6 +381,10 @@ pub fn give(loaded: &mut Loaded, stands: &Stands, named: &[String], by_person: b
         }
     }
     loaded.rules.with_secrets_only(&given);
+    // an environment is opened for the commits that the approval speaks of, and for no pull request
+    if !stands.gives_secrets() {
+        loaded.rules.asks.retain(|ask| !matches!(ask, Ask::Environment(_)));
+    }
     given
 }
 
