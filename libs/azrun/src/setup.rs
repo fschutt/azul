@@ -369,7 +369,13 @@ impl Instance {
         self.desk().say(Stage::Runs, &id, "");
         let (this, setup) = (Arc::clone(self), setup.clone());
         let begun = std::thread::Builder::new().name(format!("azrun-order-v{}", self.plan.version)).spawn(move || {
-            let ended = this.carry_out(&setup, &order, true);
+            let ended = match azlin_contain::on_this_thread(|| this.carry_out(&setup, &order, true)) {
+                Ok(ended) => ended,
+                Err(fault) => {
+                    crate::fault::say("azrun", &"one order for the setup of a site", &fault);
+                    return this.desk().say_the_end(Stage::Waits(For::Look), &order.id, &format!("azrun has a fault at {}", crate::fault::place(&fault)));
+                }
+            };
             let stage = this.stage_beside(order.what, ended.answer);
             if let Stage::Waits(_) = stage {
                 // It is given again as soon as it is said.

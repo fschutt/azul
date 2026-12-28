@@ -814,7 +814,7 @@ fn ask_for_mail(visitor: &Arc<Visitor>, site: &Arc<Site>, ask: &Ask<'_>, fields:
         let to = own_path(fields.values.get("to").and_then(Value::as_str));
         let bound = azlin_sdt::text::hex(&blake3_256(secret.as_bytes()));
         let (own, own_site, origin, words, host) = (Arc::clone(visitor), Arc::clone(site), ask.origin.clone(), ask.words, ask.host.to_string());
-        let spawned = std::thread::Builder::new().name("azl-mail".to_string()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("azl-mail".to_string()).spawn(move || crate::fault::hold(&azlin_contain::Wall::new(), "one mail with a sign-in link", || {
             let Some(_place) = Place::wait(&own.mailing, MOST_MAILING, MAILING_WAIT) else {
                 own.note("access: a mail with a sign-in link was not sent: too many are on their way".to_string());
                 return;
@@ -822,7 +822,7 @@ fn ask_for_mail(visitor: &Arc<Visitor>, site: &Arc<Site>, ask: &Ask<'_>, fields:
             if let Err(why) = send_link(&own, &own_site, &email, &to, &bound, &origin, &host, &words, now) {
                 own.note(format!("access: the mail with a sign-in link: {why}"));
             }
-        });
+        }));
         if spawned.is_err() {
             visitor.note("access: no thread for a mail".to_string());
         }

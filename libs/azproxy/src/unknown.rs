@@ -112,7 +112,7 @@ impl HostCheck {
         let (send, receive) = mpsc::channel();
         let (lookup, name, in_flight) = (Arc::clone(&self.lookup), host.to_string(), Arc::clone(&self.in_flight));
         let started = thread::Builder::new().name("azproxy-host-check".to_string()).spawn(move || {
-            let _ = send.send(lookup(&name));
+            crate::fault::hold(&azlin_contain::Wall::new(), "one question for a name", || drop(send.send(lookup(&name))));
             in_flight.fetch_sub(1, Ordering::SeqCst);
         });
         if started.is_err() {
