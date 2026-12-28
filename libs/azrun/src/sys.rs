@@ -318,22 +318,6 @@ impl Ear {
     }
 }
 
-/// Only the filter of the calls, for the process with the engine of the server functions: each of its sandboxes gets the walls for files when it is
-/// split off ([`split::confine`]).
-///
-/// # Errors
-///
-/// The error of the system.
-pub fn calls_of_the_host() -> std::io::Result<(Rules, Ear)> {
-    #[cfg(target_os = "linux")]
-    {
-        let (calls, ear) = azlin_syscalls::linux::ready(azlin_syscalls::Who::Host)?;
-        Ok((Rules { fd: None, calls }, Ear { ear }))
-    }
-    #[cfg(not(target_os = "linux"))]
-    Ok((Rules {}, Ear {}))
-}
-
 /// Writes the walls down for the kernel; on another system than Linux there are none. A folder of the system that is not there is passed over; one of the app
 /// that is not there is an error.
 ///
@@ -341,9 +325,9 @@ pub fn calls_of_the_host() -> std::io::Result<(Rules, Ear)> {
 ///
 /// The error of the system, with the path it is about.
 #[cfg(target_os = "linux")]
-pub fn rules(walls: &crate::walls::Walls) -> std::io::Result<(Rules, Ear)> {
+pub fn rules(walls: &crate::walls::Walls, who: azlin_syscalls::Who) -> std::io::Result<(Rules, Ear)> {
     use std::io;
-    let (calls, ear) = azlin_syscalls::linux::ready(azlin_syscalls::Who::Engine)?;
+    let (calls, ear) = azlin_syscalls::linux::ready(who)?;
     let version = landlock::version();
     if version == 0 {
         return Ok((Rules { fd: None, calls }, Ear { ear }));
@@ -375,7 +359,7 @@ pub fn rules(walls: &crate::walls::Walls) -> std::io::Result<(Rules, Ear)> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn rules(_walls: &crate::walls::Walls) -> std::io::Result<(Rules, Ear)> {
+pub fn rules(_walls: &crate::walls::Walls, _who: azlin_syscalls::Who) -> std::io::Result<(Rules, Ear)> {
     Ok((Rules {}, Ear {}))
 }
 

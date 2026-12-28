@@ -266,6 +266,8 @@ pub enum Kept {
     NotAsked,
     /// The kernel gives no Landlock: an app would have the walls of its engine only, so none starts there.
     EngineOnly,
+    /// The same, and the owner of the machine said that apps start all the same.
+    EngineAgreed,
     /// Its own files (Landlock 1 to 3).
     Files,
     /// Its own files and its own ports (from Landlock 4 on).
@@ -273,7 +275,7 @@ pub enum Kept {
 }
 
 impl Kept {
-    pub const ALL: [Kept; 4] = [Kept::NotAsked, Kept::EngineOnly, Kept::Files, Kept::FilesAndPorts];
+    pub const ALL: [Kept; 5] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAndPorts];
 
     /// What a kernel with this version of Landlock keeps; 0 is a kernel without it.
     pub const fn of_landlock(version: u32) -> Kept {
@@ -290,6 +292,7 @@ impl Kept {
         match self {
             Kept::NotAsked => "not asked",
             Kept::EngineOnly => "engine only",
+            Kept::EngineAgreed => "engine only, agreed",
             Kept::Files => "files",
             Kept::FilesAndPorts => "files and ports",
         }
@@ -306,6 +309,7 @@ impl Kept {
     pub const fn sentence(self) -> &'static str {
         match self {
             Kept::NotAsked => "none: the apps run without an engine",
+            Kept::EngineAgreed => "none: this server has no Landlock, and azrun was told to go without it (--without-landlock). A website that gets out of its engine reads the files of the others",
             Kept::EngineOnly => "none: this server has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
             Kept::Files => "the engine keeps each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
             Kept::FilesAndPorts => "the engine keeps each app to its own connections, the kernel to its own files and ports",

@@ -192,6 +192,7 @@ fn a_sandbox_loses_what_only_its_host_needed() {
             assert_eq!(run(&filter, machine.way(), number(machine, name), [0; 6]), NOT_THERE, "{name}");
         }
         assert_eq!(run(&filter, machine.way(), number(machine, "read"), [0; 6]), OPEN);
+        assert_eq!(run(&filter, machine.way(), number(machine, "socket"), [1, 1, 0, 0, 0, 0]), NO_SUCH_SOCKET);
         assert_eq!(run(&filter, 0, 0, [0; 6]), END);
     }
 }
