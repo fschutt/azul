@@ -957,6 +957,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     if job_memory::used_mb(child.id()) > limit {
                         // drop: a process that is gone by now needs no kill, and the wait after it takes its end
                         let _ = child.kill();
+                        // drop: it is ended because of its memory, which is what the job says
                         let _ = child.wait();
                         full = Some(Full::Memory(limit));
                         break (Status::Failed, None);
