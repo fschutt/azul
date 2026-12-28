@@ -61,13 +61,13 @@ if ! can_switch; then echo 'AZ-KEY=no-switch'; exit 6; fi
 # if sshd -T fails, use the default paths and print AZ-SETTINGS=not-known
 SETTINGS=not-known
 PATTERNS=''
-if CONF=$($SUDO sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' 2>/dev/null </dev/null); then
+if CONF=$(limited sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T'); then
   PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
   if [ -n "$PATTERNS" ]; then SETTINGS=known; fi
 fi
 [ -n "$PATTERNS" ] || PATTERNS='.ssh/authorized_keys .ssh/authorized_keys2'
 # without the list of users the look would show a server without keys
-if [ "$ALL" = 1 ]; then USERS=$(getent passwd 2>/dev/null) && [ -n "$USERS" ] || { echo 'getent passwd failed' >&2; exit 7; }; fi
+if [ "$ALL" = 1 ]; then USERS=$(limited getent passwd) && [ -n "$USERS" ] || { echo 'the list of users could not be read' >&2; exit 7; }; fi
 people() {
   if [ "$ALL" = 1 ]; then printf '%s\n' "$USERS" | awk -F: '{ print $1 "\t" $3 "\t" $6 }'; else printf '%s\t%s\t%s\n' "$(id -un)" "$(id -u)" "$HOME"; fi
 }
@@ -93,7 +93,7 @@ fn look_script() -> String {
 echo "AZ-SETTINGS=$SETTINGS"
 printf '%s\n' "$CONF" | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" {{ if ($2 == "yes") print "AZ-PASSWORDS=yes" }}'
 printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trustedusercakeys" || $1 == "authorizedprincipalscommand") && $2 != "none" {{ print "AZ-WAY=" $0 }}'
-$SUDO grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | sed 's/^/AZ-WAY=Match: /' || true
+limited grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d | sed 's/^/AZ-WAY=Match: /' || true
 keyfiles > "$TMP/files"
 ME=$(id -u)
 people > "$TMP/people"
@@ -139,9 +139,9 @@ const ACCOUNTS: &str = r#"
 # or is missing, because another program can start services there
 services() {
   # an enabled service can be missing in the list of loaded units, so the enabled ones are asked for by name
-  LISTED=$($SUDO systemctl list-unit-files '*.service' --state=enabled,enabled-runtime --no-legend </dev/null 2>/dev/null) || return 1
+  LISTED=$(limited systemctl list-unit-files '*.service' --state=enabled,enabled-runtime --no-legend) || return 1
   LISTED=$(printf '%s\n' "$LISTED" | awk '$1 != "" && $1 !~ /@\./ { print $1 }')
-  UNITS=$($SUDO systemctl show --all '*.service' $LISTED -p Id -p User -p TriggeredBy </dev/null 2>/dev/null) || return 1
+  UNITS=$(limited systemctl show --all '*.service' $LISTED -p Id -p User -p TriggeredBy) || return 1
   printf '%s\n\n' "$UNITS" | awk -v u="$1" -v n="$2" '
     /^Id=/ { id = substr($0, 4) }
     /^User=/ { user = substr($0, 6) }
@@ -159,7 +159,7 @@ services() {
 own_services() {
   LIST=$(table) || return 1
   printf '%s\n' "$LIST" | awk -v who="$1" '$3 == who && $6 == "azproxy" { found = 1 } END { if (found) print "azproxy" }'
-  $SUDO sh -c 'grep -H "" /proc/[0-9]*/cgroup 2>/dev/null' </dev/null | awk -v who="$1" -v me="/$$/cgroup:" '
+  limited sh -c 'grep -H "" /proc/[0-9]*/cgroup' | awk -v who="$1" -v me="/$$/cgroup:" '
     index($0, me) { seen = 1 }
     match($0, "/user@" who "[.]service/.*") {
       count = split(substr($0, RSTART, RLENGTH), part, "/")
@@ -172,13 +172,13 @@ own_services() {
 }
 # jobs USER UID: prints the crontab and the at files of the user. Fails when a folder cannot be read
 jobs() {
-  $SUDO sh -c 'for F in "/var/spool/cron/crontabs/$1" "/var/spool/cron/tabs/$1" "/var/spool/cron/$1"; do if [ -f "$F" ]; then echo "$F"; fi; done
-for D in /var/spool/cron/atjobs /var/spool/at /var/spool/atjobs; do if [ -d "$D" ]; then find "$D" -maxdepth 1 -type f -user "$2" || exit 1; fi; done' sh "$1" "$2" </dev/null 2>/dev/null
+  limited sh -c 'for F in "/var/spool/cron/crontabs/$1" "/var/spool/cron/tabs/$1" "/var/spool/cron/$1"; do if [ -f "$F" ]; then echo "$F"; fi; done
+for D in /var/spool/cron/atjobs /var/spool/at /var/spool/atjobs; do if [ -d "$D" ]; then find "$D" -maxdepth 1 -type f -user "$2" || exit 1; fi; done' sh "$1" "$2"
 }
 # root_jobs USER: prints the cron files of root that start programs as the user, for example /etc/cron.d/site. Fails when they cannot be read
 root_jobs() {
   # grep ends with 1 when no line matches, and with more when it failed
-  LINES=$($SUDO sh -c 'for F in /etc/crontab /etc/cron.d; do if [ -e "$F" ]; then grep -rHE "^[^#]" "$F" || [ $? = 1 ] || exit 2; fi; done' </dev/null 2>/dev/null) || return 1
+  LINES=$(limited sh -c 'for F in /etc/crontab /etc/cron.d; do if [ -e "$F" ]; then grep -rHE "^[^#]" "$F" || [ $? = 1 ] || exit 2; fi; done') || return 1
   printf '%s\n' "$LINES" | awk -v u="$1" '
     { file = $0; sub(/:.*/, "", file); sub(/^[^:]*:[ \t]*/, ""); who = ($1 ~ /^@/) ? $2 : $6 }
     who == u && !(file in said) { said[file] = 1; print file }'
@@ -260,6 +260,12 @@ jobs_aside() {
     $SUDO mv -- "$JOB" "$TO" </dev/null 2>/dev/null || return 1
   done
 }
+# unit_state UNIT: sets STARTS (enabled, disabled, static, transient) and ACTIVE (active, inactive, failed). Fails when systemctl gives no answer
+unit_state() {
+  STARTS=$(limited systemctl is-enabled "$1" || true)
+  ACTIVE=$(limited systemctl is-active "$1" || true)
+  [ -n "$ACTIVE" ]
+}
 # end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
 # remaining programs. Fails when one of these steps fails. When the services cannot be listed the programs are ended all the same, and remains
 # says afterwards that the services are not known
@@ -267,8 +273,7 @@ end_everything() {
   RUNS=$(services "$1" "$2") || RUNS=''
   for UNIT in $RUNS; do
     plain "$UNIT" || continue
-    STARTS=$($SUDO systemctl is-enabled "$UNIT" </dev/null 2>/dev/null || true)
-    ACTIVE=$($SUDO systemctl is-active "$UNIT" </dev/null 2>/dev/null || true)
+    unit_state "$UNIT" || return 1
     case "$STARTS $ACTIVE" in
       "transient "*) note "$1" " # $UNIT was started by hand and has no file" || return 1 ;;
       "enabled active" | "enabled activating") note "$1" "systemctl enable --now '$UNIT'" || return 1 ;;
@@ -276,14 +281,14 @@ end_everything() {
       *" active" | *" activating") note "$1" "systemctl start '$UNIT'" || return 1 ;;
       *) ;;
     esac
-    case "$STARTS" in enabled*) $SUDO systemctl disable "$UNIT" </dev/null >/dev/null 2>&1 || true ;; esac
+    case "$STARTS" in enabled*) limited systemctl disable "$UNIT" >/dev/null || true ;; esac
   done
   if lingers "$1"; then
     note "$1" "loginctl enable-linger '$1'" || return 1
-    $SUDO loginctl disable-linger "$1" </dev/null >/dev/null 2>&1 || true
+    limited loginctl disable-linger "$1" >/dev/null || true
   fi
   jobs_aside "$1" "$2" || return 1
-  $SUDO systemctl stop $RUNS "user@$2.service" </dev/null >/dev/null 2>&1 || true
+  limited systemctl stop $RUNS "user@$2.service" >/dev/null || true
   end_programs "$1" "$2" || return 1
   # once more, because a program could write a crontab until it ended
   jobs_aside "$1" "$2"
@@ -293,7 +298,8 @@ end_everything() {
 remains() {
   if RUNS=$(services "$1" "$2") && JOBS=$(jobs "$1" "$2") && OF_ROOT=$(root_jobs "$1") && LOOSE=$(loose "$2"); then
     for UNIT in $RUNS; do
-      case "$($SUDO systemctl is-enabled "$UNIT" </dev/null 2>/dev/null || true) $($SUDO systemctl is-active "$UNIT" </dev/null 2>/dev/null || true)" in
+      if ! unit_state "$UNIT"; then echo "AZ-REMAINS-UNREAD=$1"; continue; fi
+      case "$STARTS $ACTIVE" in
         enabled* | *" active" | *" activating" | *" reloading") printf 'AZ-REMAINS=%s: %s\n' "$1" "$UNIT" ;;
         *) ;;
       esac
@@ -317,7 +323,7 @@ mine() {
   printf '%s\n' "$LIST" | awk -v me="$$" '{ up[$1] = $2 } END { for (p = me; p + 0 > 1 && (p in up); p = up[p]) print p }'
 }
 logs() {
-  { $SUDO journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session 2>/dev/null || true
+  { limited journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session || true
     for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
 }
 # TRUST: 1 when the log contains the session of this script, which shows that the log is complete enough to use
@@ -333,7 +339,7 @@ read_log() {
 processes() {
   LIST=$(table) || return 1
   printf '%s\n' "$LIST" | awk '$6 ~ /^sshd/ && $5 !~ /^Z/ { print $1, $2 }' | while read -r P UP; do
-    TITLE=$($SUDO sh -c 'tr "\0" " " < "/proc/$1/cmdline"' sh "$P" </dev/null 2>/dev/null) || TITLE=''
+    TITLE=$(limited sh -c 'tr "\0" " " < "/proc/$1/cmdline"' sh "$P") || TITLE=''
     # an empty command line is fine for a process that has ended in the meantime
     if [ -n "$TITLE" ]; then echo "$P $UP $TITLE"; elif [ -e "/proc/$P" ]; then echo "$P $UP unread"; fi
   done | awk '
