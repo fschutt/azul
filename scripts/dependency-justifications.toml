@@ -328,13 +328,6 @@ symphonia-format-riff = "symphonia's WAV / AIFF demuxer."
 extended = "80-bit extended float parsing for AIFF sample rates (symphonia-format-riff)."
 num-complex = "Complex numbers for symphonia-core's FFT (the AAC / Vorbis MDCT)."
 
-# === Camera (nokhwa) ===
-nokhwa = "Cross-platform camera capture — camera widget."
-nokhwa-core = "Shared types/traits for nokhwa."
-nokhwa-bindings-linux = "Linux (V4L2) camera backend for nokhwa."
-nokhwa-bindings-macos = "macOS (AVFoundation) camera backend for nokhwa."
-nokhwa-bindings-windows = "Windows (Media Foundation) camera backend for nokhwa."
-
 # === Gamepad / sensors (gilrs) ===
 gilrs = "Cross-platform gamepad/controller input."
 gilrs-azul = "azul fork of gilrs (gamepad input) — depends on gilrs-core-azul so the libudev dlopen redirect flows through for cross-compilation; otherwise identical to upstream gilrs."

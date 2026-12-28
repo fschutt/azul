@@ -8116,30 +8116,6 @@ impl Dom {
         label
     }
 
-    /// Parse XML/XHTML string into a DOM
-    ///
-    /// This is a simple wrapper that parses XML and converts it to a DOM.
-    /// For now, it just creates a text node with the content since full XML parsing
-    /// requires the xml feature and more complex parsing logic.
-    #[cfg(feature = "xml")]
-    pub fn from_xml<S: AsRef<str>>(xml_str: S) -> Self {
-        // TODO: Implement full XML parsing
-        // For now, just create a text node showing that XML was loaded
-        Self::create_text_do_not_use_without_block_level_wrapper(format!(
-            "XML content loaded ({} bytes)",
-            xml_str.as_ref().len()
-        ))
-    }
-
-    /// Parse XML/XHTML string into a DOM (fallback without xml feature)
-    #[cfg(not(feature = "xml"))]
-    pub fn from_xml<S: AsRef<str>>(xml_str: S) -> Self {
-        Self::create_text_do_not_use_without_block_level_wrapper(format!(
-            "XML parsing requires 'xml' feature ({} bytes)",
-            xml_str.as_ref().len()
-        ))
-    }
-
     /// Replaces `self` in-place with an empty `<div>` node and returns the previous `Dom` tree.
     ///
     /// # Returns

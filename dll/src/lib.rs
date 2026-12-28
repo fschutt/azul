@@ -58,7 +58,6 @@
     non_snake_case,                        // Win32 API naming (DwmSetWindowAttribute etc.)
     unused_doc_comments,                   // doc on macro invocations
     mismatched_lifetime_syntaxes,
-    unexpected_cfgs,
     static_mut_refs,                       // TODO: migrate to OnceLock for Rust 2024
     deprecated,                            // objc2 NSOpenGL*, msg_send_id, PanicInfo
 )]

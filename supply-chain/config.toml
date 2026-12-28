@@ -3216,26 +3216,6 @@ criteria = "safe-to-deploy"
 version = "0.9.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.nokhwa]]
-version = "0.10.11"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-bindings-linux]]
-version = "0.1.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-bindings-macos]]
-version = "0.2.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-bindings-windows]]
-version = "0.4.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.nokhwa-core]]
-version = "0.1.9"
-criteria = "safe-to-deploy"
-
 [[exemptions.nom]]
 version = "5.1.3"
 criteria = "safe-to-deploy"
