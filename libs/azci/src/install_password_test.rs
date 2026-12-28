@@ -73,7 +73,7 @@ impl SshTransport for Machine {
         if self.who == "key" && !self.key_works {
             return Err(Words::new("azworkspace-ssh-auth-failed").arg("host", &target.host).arg("user", &target.user));
         }
-        let let_in = LetIn::Key { fingerprint: ssh_keys::fingerprint_of_line(&self.public_line)? };
+        let let_in = LetIn::Key(ssh_keys::fingerprint_of_line(&self.public_line)?);
         Ok(Output { code: 0, stdout: "AZ-SIGNED-IN=1\nAZ-KEY=added\nAZ-PW=off\n".to_string(), stderr: String::new(), truncated: false, kex: None, let_in })
     }
 }
