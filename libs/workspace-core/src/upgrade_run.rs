@@ -41,6 +41,11 @@
 //! ([`Upgrade::marker`]) and offers "Continue" ([`Upgrade::resume`]) or "Go back"
 //! ([`Upgrade::go_back`]). Every script can run again.
 //!
+//! The update leaves the permissions of the server's roles as they are. Version 1.4.0 can add its new ones to the default roles
+//! (`STALWART_UPDATE_ROLE_PERMISSIONS=true` for one start), and they are for calendar links only: every account could then publish a
+//! calendar at an address that asks for no password. The app offers no such links, and an update gives nobody more rights than before.
+//! Whoever wants the links adds the permissions in the server's administration.
+//!
 //! No secret is in any script: the administrator's secret stays in its file on the server.
 
 use std::{collections::BTreeSet, time::Duration};
