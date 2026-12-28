@@ -71,11 +71,11 @@ fn parts_of(answer: &Value) -> Vec<Part> {
     let of = |machine: &Value| {
         let text = |key: &str| machine.get(key).and_then(Value::as_str).map(|text| text.chars().take(200).collect::<String>());
         let is_here = machine.get("this_machine").and_then(Value::as_bool) == Some(true);
-        let name = text("name").unwrap_or_default();
+        let name = text("name").unwrap_or_else(|| "?".to_string());
         let offer = match (text("state").as_deref(), text("latest")) {
             (Some("behind"), Some(version)) => Offer::Newer(Newer { version, weight: Weight::Ordinary, news: String::new(), bytes: None, away_seconds: None }),
             (Some("current" | "ahead"), _) => Offer::None,
-            (_, _) => Offer::NoAnswer(text("why").unwrap_or_default()),
+            (_, _) => Offer::NoAnswer(text("why").unwrap_or_else(|| "azci did not say why".to_string())),
         };
         Part {
             id: if is_here { "azci@".to_string() } else { format!("azci@{name}") },

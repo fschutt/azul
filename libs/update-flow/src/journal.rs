@@ -175,9 +175,11 @@ fn make_folder(folder: &Path) -> io::Result<()> {
     if let Some(above) = above {
         make_folder(above)?;
     }
-    match fs::create_dir(folder) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-        Ok(()) | Err(_) => {}
+    if let Err(e) = fs::create_dir(folder) {
+        // somebody else made it in this moment
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
     }
     sync_folder(above.unwrap_or(Path::new(".")))
 }

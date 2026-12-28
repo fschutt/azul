@@ -378,7 +378,7 @@ fn ends_well(mut command: Command, time: Duration) -> Result<String, String> {
             Ok(None) | Err(_) => {
                 end_group(child.id());
                 let _ = child.kill(); // drop: it ended in this moment
-                let _ = child.wait(); // drop: the same
+                let _ = child.wait(); // drop: it was ended above, and this only takes its entry away
                 return Err(format!("no end after {} s", time.as_secs()));
             }
         }
@@ -616,7 +616,7 @@ mod services {
             // not --now: this process may be the service
             let _ = systemctl(&["disable", UNIT_NAME]); // drop: a service that is left finds no update and ends
         }
-        let _ = fs::remove_file(&file); // drop: the same
+        let _ = fs::remove_file(&file); // drop: a service that is left finds no update and ends
         if manager == Manager::Systemd {
             let _ = systemctl(&["daemon-reload"]); // drop: the file is gone, systemd hears it at the next reload
         }

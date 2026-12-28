@@ -21,7 +21,7 @@ use azlin_sdt::{
     updates::{self, AddonKind, Addons, Knowledge},
 };
 use azlin_update_flow::{
-    check::{compare, Finding, Findings, Sides},
+    check::{compare, Finding, Findings, Sides, MOST_WHY},
     flow::{self, BackAlone, Bench, Closed, End, Hands, Opened, Overtime, Report, Task, Trouble, When},
     journal::{Journal, Place, Stage},
     lock,
@@ -355,18 +355,14 @@ impl SiteHands<'_> {
         let mut pages = self.knowledge.pages.clone();
         if let Ok((200, page)) = self.servers.page("/", None) {
             for link in links(&self.host, &page) {
-                if !pages.contains(&link) {
+                // the name of a finding is as long as this at most, and the page is asked by it later
+                if link.chars().count() <= MOST_WHY && !pages.contains(&link) {
                     pages.push(link);
                 }
             }
         }
         pages.truncate(MOST_PAGES);
         self.pages = pages;
-    }
-
-    /// The file that says which pages are asked: an update that is taken up again asks the same ones.
-    fn pages_file(&self) -> PathBuf {
-        self.copy.dir.with_extension("pages")
     }
 
     /// The live site gives the new version, or did for a moment: this file is there.
@@ -402,14 +398,12 @@ impl Hands for SiteHands<'_> {
         Opened::Answers
     }
 
-    fn test(&mut self, when: When, _before: &Findings) -> Findings {
+    fn test(&mut self, when: When, before: &Findings) -> Findings {
         match when {
             When::Before => self.choose_pages(),
             When::After | When::Opened | When::Back if self.pages.is_empty() => {
-                self.pages = fs::read_to_string(self.pages_file()).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default();
-                if self.pages.is_empty() {
-                    self.pages = self.knowledge.pages.clone();
-                }
+                // an update that is taken up again asks the pages of its first round
+                self.pages = before.iter().map(|(page, _)| page.to_string()).collect();
             }
             When::After | When::Opened | When::Back => {}
         }
@@ -419,7 +413,6 @@ impl Hands for SiteHands<'_> {
     fn keep(&mut self) -> Result<String, Said> {
         self.copy.make(&self.folder, &self.fresh.paths())?;
         take_away(&self.live_file())?;
-        fs::write(self.pages_file(), self.pages.join("\n")).map_err(|error| named(&self.pages_file(), &error))?;
         Ok(self.copy.dir.display().to_string())
     }
 
@@ -472,9 +465,7 @@ impl Hands for SiteHands<'_> {
             // the copy stays for a way back by hand
             End::Done { .. } | End::Undecided { .. } | End::Broken { .. } => {}
             End::StayedOld { .. } | End::WentBack { .. } => {
-                for left in [self.copy.dir.clone(), self.pages_file()] {
-                    let _ = take_away(&left); // drop: the next update writes over it
-                }
+                let _ = take_away(&self.copy.dir); // drop: the next update writes over it
             }
         }
     }

@@ -588,8 +588,7 @@ impl Work<'_, '_> {
     fn open_new(mut self) -> Report {
         match self.hands.open() {
             Opened::Answers => {
-                // a disk that does not take the line: the next start opens it once more, and that changes nothing
-                let _ = self.step(Stage::Opened); // drop: said above
+                let _ = self.step(Stage::Opened); // drop: without the line the next start opens it once more, and that changes nothing
                 self.judge_open()
             }
             Opened::NeverAnswered(why) => self.go_back(Why::NotOpened(why)),
