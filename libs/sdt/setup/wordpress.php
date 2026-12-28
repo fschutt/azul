@@ -179,10 +179,16 @@ final class AzlWordPress implements AzlApp
         if (is_blog_installed()) {
             throw new AzlEnd('a WordPress is in this database already');
         }
+        // Also the tables of the plugins, which make and fill them in one go.
+        $tables = new AzlTables($seen(...));
+        add_filter('query', static function ($sql) use ($tables) {
+            $tables->before((string) $sql);
+            return $sql;
+        }, PHP_INT_MAX);
         // The tables are there and empty: from here on the site carries the mark.
-        add_action('populate_options', function () use ($seen): void {
+        add_action('populate_options', function () use ($tables): void {
+            $tables->write();
             $this->mark();
-            $seen();
         }, 0);
         defined('WP_SITEURL') || define('WP_SITEURL', defined('WP_HOME') ? WP_HOME : 'https://' . $values['site']);
         $made = wp_install($values['title'], $values['admin'], $values['email'], ($values['public'] ?? '1') !== '0', '', $secrets['password'], $values['language'] === 'en_US' ? '' : $values['language']);
