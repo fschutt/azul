@@ -21,3 +21,9 @@ fn a_mac_gives_the_words_of_a_program_to_its_own_user_only() {
     // The first process of the machine belongs to root.
     assert!(rustix::process::getuid().is_root() || words_of(1).is_none());
 }
+
+/// The tests are signed by the linker, without the flag.
+#[test]
+fn a_program_that_is_signed_without_the_flag_says_so() {
+    assert_eq!(restricted(), Some(false));
+}

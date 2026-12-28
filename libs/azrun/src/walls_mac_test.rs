@@ -39,7 +39,10 @@ fn a_mac_keeps_a_program_behind_the_walls() {
 fn a_look_that_says_nothing_is_no_good_news() {
     assert_eq!([SEEN, NOT_SEEN, "test x ... it was seen\nit was seen", ""].map(Peek::heard), [Peek::Open, Peek::Closed, Peek::Open, Peek::NotTried("the program that looks said nothing".to_string())]);
     for open in [Peek::Open, Peek::NotTried("why".to_string())] {
-        assert!(open.sentence().contains("no secret in either"), "{}", open.sentence());
+        for (flag, named) in [(Some(true), false), (Some(false), true), (None, true)] {
+            let line = open.sentence(flag);
+            assert!(line.contains("no secret in either") && line.contains("`restrict`") == named, "{line}");
+        }
     }
     assert_ne!((TRY_WORD, TRY_ENV, WAITS, PLANTED.0), ("", "", "", ""));
 }
@@ -52,7 +55,7 @@ fn the_program_of_the_look() {
     let _ = tried(&mut std::io::stdout());
 }
 
-/// When this fails with `Closed`, macOS has mended it, and the words of [`Peek`] may go.
+/// The tests are not signed with the flag that closes it. When this fails with `Closed`, macOS has mended it for every program.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_shows_the_environment_of_a_program_to_one_behind_the_walls() {
