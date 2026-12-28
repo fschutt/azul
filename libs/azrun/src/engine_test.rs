@@ -46,7 +46,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     std::fs::write(tools.join(hex), b"webc").unwrap();
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{hex}") };
     plan.run.env.extend([("MAIL_ENCRYPTION", ""), ("TITLE", " Kestrel ")].map(|(name, value)| (name.to_string(), value.to_string())));
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string(), "-t".to_string(), "/app".to_string()];
     let secrets_dir = scratch.path().join("secrets");
     let line = line(&engine, &plan, &mounts(&plan), &secrets_dir, &scratch.path().join("run"), Some(&at(20007)), &command).unwrap();
@@ -106,7 +106,7 @@ fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line()
     let hex = "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
     std::fs::write(tools.join(hex), b"webc").unwrap();
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{hex}") };
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let make = || line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["php".to_string()]).unwrap();
     let (one, two) = (make(), make());
     for made in [&one, &two] {
@@ -126,7 +126,7 @@ fn a_package_that_is_not_in_the_tools_folder_is_named() {
     let scratch = Scratch::new("engine3");
     let mut plan = plan_in(scratch.path(), "");
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(1)), &["php".to_string()]).unwrap_err().to_string();
     assert!(error.contains("not in the tools folder") && error.contains(&"ab".repeat(32)), "{error}");
 }
@@ -170,7 +170,7 @@ fn an_app_and_its_jobs_connect_to_the_doors_that_the_proxy_has_for_them() {
     let door = |port: u16| crate::outside::DoorLink { socket: format!("/var/lib/azproxy/relay/{port}.sock").into(), user: "v1".to_string(), password: "pw".to_string(), port: Some(port) };
     plan.relay = Some(crate::plan::RelayLink { socket: "/var/lib/azproxy/relay/1.sock".into(), user: "azl".to_string(), password: "pw".to_string(), database: "db".to_string(), port: Some(18_001), client: None });
     plan.outside = Some(crate::outside::Outside { mail: door(18_002), hosts: Some(crate::outside::Hosts { door: door(18_003), names: vec!["api.example.net".to_string()] }) });
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     for listens in [Some(at(18_000)), None] {
         let made = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), listens.as_ref(), &["php".to_string()]).unwrap();
         let rules: Vec<&String> = made.argv.iter().filter(|word| word.starts_with("--net")).collect();
@@ -237,7 +237,7 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
     let plan = plan_in(scratch.path(), "");
     let blocked = scratch.path().join("blocked");
     std::fs::write(&blocked, "").unwrap();
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let error = line(&engine, &plan, &[], &scratch.path().join("s"), &blocked, Some(&at(1)), &["php".to_string()]).unwrap_err();
     assert!(matches!(error, NoLine::Unwritten(_)), "{error:?}");
 }
@@ -247,8 +247,12 @@ fn an_app_needs_the_walls_of_the_kernel() {
     for kept in Kept::ALL {
         assert_eq!(may_start(kept).is_err(), kept == Kept::EngineOnly, "{kept:?}");
     }
-    let why = may_start(Kept::EngineOnly).unwrap_err().to_string();
-    assert!(why.contains("Linux 5.13") && why.contains("--without-landlock"), "{why}");
+    // Each system names what it lacks, and no other one.
+    for (system, names) in [(System::Linux, "Linux 5.13"), (System::Mac, "the sandbox of macOS"), (System::Other, "no walls yet")] {
+        let why = system.refusal();
+        assert!(why.contains(names) && why.contains("--without-walls") && why.contains("Linux") == (system == System::Linux), "{why}");
+    }
+    assert_eq!(may_start(Kept::EngineOnly).unwrap_err().to_string(), System::HERE.refusal());
 }
 
 /// The engine believes a package what hash its program has: only a process without anything of a site writes where all sites read.
@@ -256,7 +260,7 @@ fn an_app_needs_the_walls_of_the_kernel() {
 fn a_runtime_is_compiled_for_all_sites_by_a_process_that_has_nothing_of_one() {
     let scratch = Scratch::new("engine-compile");
     let mut plan = plan_in(scratch.path(), "");
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: PathBuf::from("/tools"), compiler: "cranelift".to_string(), cache: PathBuf::from("/cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: PathBuf::from("/tools"), compiler: "cranelift".to_string(), cache: PathBuf::from("/cache"), kept: crate::words::Kept::FilesAndPorts };
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     plan.run.command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string()];
     let (made, store) = compile_line(&engine, &plan).unwrap();
@@ -281,7 +285,7 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
     std::fs::create_dir_all(&tools).unwrap();
     let hex = "7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351";
     std::fs::write(tools.join(hex), b"webc").unwrap();
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let mut made = |tool: &str| {
         plan.run.program = Program::Package { tool: tool.to_string(), version: "0.2.5".to_string(), sha256: format!("sha256-{hex}") };
         line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(20007)), &["node".to_string(), "/app/server.mjs".to_string()])
