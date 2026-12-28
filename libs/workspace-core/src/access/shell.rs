@@ -58,8 +58,10 @@ if ! can_switch; then echo 'AZ-KEY=no-switch'; exit 6; fi
 CONF=$($SUDO sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' 2>/dev/null || true)
 PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
 [ -n "$PATTERNS" ] || PATTERNS='.ssh/authorized_keys .ssh/authorized_keys2'
+# without the list of users the look would show a server without keys
+if [ "$ALL" = 1 ]; then USERS=$(getent passwd 2>/dev/null) && [ -n "$USERS" ] || { echo 'getent passwd failed' >&2; exit 7; }; fi
 people() {
-  if [ "$ALL" = 1 ]; then getent passwd | awk -F: '{ print $1 "\t" $3 "\t" $6 }'; else printf '%s\t%s\t%s\n' "$(id -un)" "$(id -u)" "$HOME"; fi
+  if [ "$ALL" = 1 ]; then printf '%s\n' "$USERS" | awk -F: '{ print $1 "\t" $3 "\t" $6 }'; else printf '%s\t%s\t%s\n' "$(id -un)" "$(id -u)" "$HOME"; fi
 }
 T=$(printf '\t')
 keyfiles() {
@@ -108,10 +110,9 @@ while IFS="$T" read -r U N F; do
   esac
 done < "$TMP/files"
 : > "$TMP/prints"
-read_log
-if [ "$TRUST" = 1 ] && programs_of 0 >/dev/null; then
+if read_log && [ "$TRUST" = 1 ] && list_sessions > "$TMP/found"; then
   echo 'AZ-LOG=known'
-  list_sessions | awk '{{ print "AZ-OPEN=" $4 }}'
+  awk '{{ print "AZ-OPEN=" $4 }}' "$TMP/found"
 fi
 echo 'AZ-END=1'
 "#
@@ -126,8 +127,8 @@ echo 'AZ-END=1'
 const ACCOUNTS: &str = r#"
 # services USER UID: prints the systemd services with User= set to this user, and the timers and sockets that start them, for example
 # site.service and site.timer. Leaves out user@UID.service, which systemd starts for each login. Fails when systemctl fails
+# or is missing, because another program can start services there
 services() {
-  if ! command -v systemctl >/dev/null 2>&1; then return 0; fi
   # an enabled service can be missing in the list of loaded units, so the enabled ones are asked for by name
   LISTED=$($SUDO systemctl list-unit-files '*.service' --state=enabled,enabled-runtime --no-legend </dev/null 2>/dev/null) || return 1
   LISTED=$(printf '%s\n' "$LISTED" | awk '$1 != "" && $1 !~ /@\./ { print $1 }')
@@ -145,12 +146,13 @@ services() {
     }'
 }
 # own_services UID: prints the running services that the user started without root (systemctl --user), and "azproxy" when the user runs azproxy.
-# The names come from the control groups of the processes. Fails when ps fails
+# The names come from the control groups of the processes. Fails when the processes cannot be read
 own_services() {
-  $SUDO ps -eo pid=,uid=,comm=,cgroup= </dev/null | awk -v who="$1" -v me="$$" '
-    $1 == me { seen = 1 }
-    $2 == who && $3 == "azproxy" && !("azproxy" in said) { said["azproxy"] = 1; print "azproxy" }
-    $2 == who && match($0, "/user@" who "[.]service/.*") {
+  LIST=$(table) || return 1
+  printf '%s\n' "$LIST" | awk -v who="$1" '$3 == who && $6 == "azproxy" { found = 1 } END { if (found) print "azproxy" }'
+  $SUDO sh -c 'grep -H "" /proc/[0-9]*/cgroup 2>/dev/null' </dev/null | awk -v who="$1" -v me="/$$/cgroup:" '
+    index($0, me) { seen = 1 }
+    match($0, "/user@" who "[.]service/.*") {
       count = split(substr($0, RSTART, RLENGTH), part, "/")
       for (i = 3; i <= count; i++) {
         sub(/;.*/, "", part[i])
@@ -164,23 +166,25 @@ jobs() {
   $SUDO sh -c 'for F in "/var/spool/cron/crontabs/$1" "/var/spool/cron/tabs/$1" "/var/spool/cron/$1"; do if [ -f "$F" ]; then echo "$F"; fi; done
 for D in /var/spool/cron/atjobs /var/spool/at /var/spool/atjobs; do if [ -d "$D" ]; then find "$D" -maxdepth 1 -type f -user "$2" || exit 1; fi; done' sh "$1" "$2" </dev/null 2>/dev/null
 }
-# root_jobs USER: prints the cron files of root that start programs as the user, for example /etc/cron.d/site
+# root_jobs USER: prints the cron files of root that start programs as the user, for example /etc/cron.d/site. Fails when they cannot be read
 root_jobs() {
-  $SUDO grep -rHsE '^[^#]' /etc/crontab /etc/cron.d </dev/null | awk -v u="$1" '
+  # grep ends with 1 when no line matches, and with more when it failed
+  LINES=$($SUDO sh -c 'for F in /etc/crontab /etc/cron.d; do if [ -e "$F" ]; then grep -rHE "^[^#]" "$F" || [ $? = 1 ] || exit 2; fi; done' </dev/null 2>/dev/null) || return 1
+  printf '%s\n' "$LINES" | awk -v u="$1" '
     { file = $0; sub(/:.*/, "", file); sub(/^[^:]*:[ \t]*/, ""); who = ($1 ~ /^@/) ? $2 : $6 }
     who == u && !(file in said) { said[file] = 1; print file }'
 }
 lingers() { $SUDO sh -c '[ -e "/var/lib/systemd/linger/$1" ]' sh "$1" </dev/null; }
-# loose UID: prints the programs of the user that were started outside of an ssh session, for example "node (4711)". Fails when ps fails
+# loose UID: prints the programs of the user that were started outside of an ssh session, for example "node (4711)". Fails when table fails
 loose() {
-  $SUDO ps -eo pid=,ppid=,uid=,ruid=,stat=,comm= </dev/null | awk -v who="$1" -v me="$$" '
-    { up[$1] = $2; name[$1] = $6; if (($3 == who || $4 == who) && $5 !~ /^Z/) its[$1] = 1 }
+  LIST=$(table) || return 1
+  printf '%s\n' "$LIST" | awk -v who="$1" '
+    { up[$1] = $2; uid[$1] = $3; name[$1] = $6; if (($3 == who || $4 == who) && $5 !~ /^Z/) its[$1] = 1 }
     END {
-      if (!(me in up)) exit 1
       for (p in its) {
         if (name[p] == "systemd" || name[p] == "(sd-pam)") continue
         held = 0
-        for (q = p; q + 0 > 1 && (q in up); q = up[q]) if (name[q] ~ /^sshd/) { held = 1; break }
+        for (q = p; q + 0 > 1 && (q in up); q = up[q]) if (name[q] ~ /^sshd/ && uid[q] == 0) { held = 1; break }
         if (!held) print name[p] " (" p ")"
       }
     }'
@@ -191,7 +195,8 @@ apart() {
   RUNS=$(services "$1" "$2") || return 0
   JOBS=$(jobs "$1" "$2") || return 0
   LOOSE=$(loose "$2") || return 0
-  if [ -n "$RUNS$JOBS$LOOSE$(root_jobs "$1")" ]; then return 0; fi
+  OF_ROOT=$(root_jobs "$1") || return 0
+  if [ -n "$RUNS$JOBS$LOOSE$OF_ROOT" ]; then return 0; fi
   lingers "$1"
 }
 # stops USER UID HOME: prints what end_everything stops. Each list is followed by a line such as AZ-STOPS=services. That line is missing when the
@@ -202,9 +207,9 @@ stops() {
     printf '%s\n' "$RUNS" "$OWN" | awk '$0 != "" && $0 != "azproxy" { print "AZ-SERVICE=" $0 }'
     echo 'AZ-STOPS=services'
   fi
-  if JOBS=$(jobs "$1" "$2"); then
+  if JOBS=$(jobs "$1" "$2") && OF_ROOT=$(root_jobs "$1"); then
     printf '%s\n' "$JOBS" | sed -n 's/^./AZ-JOB=&/p'
-    root_jobs "$1" | sed 's/^/AZ-ROOT-JOB=/'
+    printf '%s\n' "$OF_ROOT" | sed -n 's/^./AZ-ROOT-JOB=&/p'
     echo 'AZ-STOPS=jobs'
   fi
   # azproxy keeps one folder per website, for example /var/lib/azproxy/sites/example.org. The folders belong to the account it runs as
@@ -244,9 +249,10 @@ jobs_aside() {
   done
 }
 # end_everything USER UID: stops and disables the services of the user, turns lingering off, moves its cron and at files away and then ends all
-# remaining programs. Fails when one of these steps fails
+# remaining programs. Fails when one of these steps fails. When the services cannot be listed the programs are ended all the same, and remains
+# says afterwards that the services are not known
 end_everything() {
-  RUNS=$(services "$1" "$2") || return 1
+  RUNS=$(services "$1" "$2") || RUNS=''
   for UNIT in $RUNS; do
     plain "$UNIT" || continue
     STARTS=$($SUDO systemctl is-enabled "$UNIT" </dev/null 2>/dev/null || true)
@@ -273,7 +279,7 @@ end_everything() {
 # remains USER UID: prints what still runs or can still start, for example AZ-REMAINS=clara: /etc/cron.d/site. Prints AZ-REMAINS-UNREAD=clara when
 # one of the questions fails
 remains() {
-  if RUNS=$(services "$1" "$2") && JOBS=$(jobs "$1" "$2") && LOOSE=$(loose "$2"); then
+  if RUNS=$(services "$1" "$2") && JOBS=$(jobs "$1" "$2") && OF_ROOT=$(root_jobs "$1") && LOOSE=$(loose "$2"); then
     for UNIT in $RUNS; do
       case "$($SUDO systemctl is-enabled "$UNIT" </dev/null 2>/dev/null || true) $($SUDO systemctl is-active "$UNIT" </dev/null 2>/dev/null || true)" in
         enabled* | *" active" | *" activating" | *" reloading") printf 'AZ-REMAINS=%s: %s\n' "$1" "$UNIT" ;;
@@ -281,7 +287,7 @@ remains() {
       esac
     done
     if lingers "$1"; then echo "AZ-REMAINS=$1: linger"; fi
-    printf '%s\n' "$JOBS" "$(root_jobs "$1")" "$LOOSE" | awk -v u="$1" '$0 != "" { print "AZ-REMAINS=" u ": " $0 }'
+    printf '%s\n' "$JOBS" "$OF_ROOT" "$LOOSE" | awk -v u="$1" '$0 != "" { print "AZ-REMAINS=" u ": " $0 }'
   else
     echo "AZ-REMAINS-UNREAD=$1"
   fi
@@ -290,9 +296,14 @@ remains() {
 
 /// Shell functions that match ssh sessions to keys with the log of sshd. `list_sessions` prints one line `KIND PID USER KEY` per session:
 /// `end` for a key in `$TMP/prints`, `named` for another key or a password, `unknown` when the log has no entry. Example:
-/// `end 4711 deploy@pts/0 SHA256:...`. The session of this script is left out.
+/// `end 4711 deploy@pts/0 SHA256:...`. The session of this script is left out. It fails when the processes cannot be read, and the sessions then count
+/// as not known.
 const SESSIONS: &str = r#"
-mine() { P=$$; while [ "${P:-0}" -gt 1 ]; do echo "$P"; P=$(ps -o ppid= -p "$P" | tr -d ' '); done; }
+# mine: prints the process ids of this script and of everything above it, so of our own ssh session
+mine() {
+  LIST=$(table) || return 1
+  printf '%s\n' "$LIST" | awk -v me="$$" '{ up[$1] = $2 } END { for (p = me; p + 0 > 1 && (p in up); p = up[p]) print p }'
+}
 logs() {
   { $SUDO journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session 2>/dev/null || true
     for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
@@ -300,18 +311,31 @@ logs() {
 # TRUST: 1 when the log contains the session of this script, which shows that the log is complete enough to use
 TRUST=0
 read_log() {
-  mine > "$TMP/mine"
+  mine > "$TMP/mine" || return 1
   # one line per login: "4711 SHA256:..." for a key, "4711 by-password" for a password
   logs | sed -n -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey .* \(SHA256:[A-Za-z0-9+\/]*\).*/\1 \2/p' -e 't' -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted \([a-z-]*\)[ \/].*/\1 by-\2/p' > "$TMP/opened"
   while read -r P; do if grep -q "^$P " "$TMP/opened"; then TRUST=1; fi; done < "$TMP/mine"
+  return 0
 }
-processes() { ps -eo pid=,ppid=,args= | awk '$3 ~ /^sshd(-session)?:$/ && $0 !~ /\[(listener|accepted|net|preauth)\]/ && $0 !~ /listener/ { print $1, $2, $4 }'; }
+# processes: prints "PID PPID USER@TERMINAL" for each sshd process of a session. sshd writes that into its command line: "sshd: deploy@pts/0"
+processes() {
+  LIST=$(table) || return 1
+  printf '%s\n' "$LIST" | awk '$6 ~ /^sshd/ && $5 !~ /^Z/ { print $1, $2 }' | while read -r P UP; do
+    TITLE=$($SUDO sh -c 'tr "\0" " " < "/proc/$1/cmdline"' sh "$P" </dev/null 2>/dev/null) || TITLE=''
+    # an empty command line is fine for a process that has ended in the meantime
+    if [ -n "$TITLE" ]; then echo "$P $UP $TITLE"; elif [ -e "/proc/$P" ]; then echo "$P $UP unread"; fi
+  done | awk '
+    $3 == "unread" { bad = 1 }
+    $3 ~ /^sshd(-session)?:$/ && $0 !~ /\[(listener|accepted|net|preauth)\]/ && $0 !~ /listener/ { print $1, $2, $4 }
+    END { exit bad }'
+}
 list_sessions() {
-  processes | awk -v all="$ALL" -v me="$(id -un)" '
+  OPEN=$(processes) || return 1
+  printf '%s\n' "$OPEN" | awk -v all="$ALL" -v me="$(id -un)" '
     FILENAME == ARGV[1] { mine[$1] = 1; next }
     FILENAME == ARGV[2] { bad[$1] = 1; next }
     FILENAME == ARGV[3] { key[$1] = $2; next }
-    { up[$1] = $2; who[$1] = $3; pids[++n] = $1 }
+    $1 != "" { up[$1] = $2; who[$1] = $3; pids[++n] = $1 }
     END {
       for (i = 1; i <= n; i++) {
         p = pids[i]
@@ -331,25 +355,26 @@ list_sessions() {
 "#;
 
 /// Ends the sessions of the keys in `$TMP/prints`. Prints how many of them are still open (`AZ-SESSIONS=0`), and one line for each session
-/// without an entry in the log (`AZ-UNKNOWN=deploy@pts/0 (4711)`).
+/// without an entry in the log (`AZ-UNKNOWN=deploy@pts/0 (4711)`). When the processes cannot be read it prints neither, and the caller keeps the step
+/// open.
 const END_SESSIONS: &str = r#"
-read_log
-# check that ps works: its list has to contain this script. Otherwise AZ-SESSIONS is not printed, and the caller keeps the step open
-if programs_of 0 >/dev/null; then
-  LEFT=0
+if read_log; then
   for ROUND in TERM TERM KILL last; do
-    list_sessions > "$TMP/found"
+    LEFT=''
+    if ! list_sessions > "$TMP/found"; then break; fi
     LEFT=$(grep -c '^end' "$TMP/found" || true)
     if [ "$LEFT" = 0 ] || [ "$ROUND" = last ]; then break; fi
     while read -r WHAT P REST; do
       if [ "$WHAT" != end ]; then continue; fi
       BELOW=$(processes | awk -v up="$P" '$2 == up { print $1 }')
-      $SUDO kill -"$ROUND" $BELOW "$P" </dev/null 2>/dev/null || true
+      $SUDO sh -c "$SEND" sh "$ROUND" $BELOW "$P" </dev/null 2>/dev/null || true
     done < "$TMP/found"
     sleep 1
   done
-  awk '$1 == "unknown" { print "AZ-UNKNOWN=" $3 " (" $2 ")" }' "$TMP/found"
-  echo "AZ-SESSIONS=$LEFT"
+  if [ -n "$LEFT" ]; then
+    awk '$1 == "unknown" { print "AZ-UNKNOWN=" $3 " (" $2 ")" }' "$TMP/found"
+    echo "AZ-SESSIONS=$LEFT"
+  fi
 fi
 "#;
 

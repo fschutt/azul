@@ -12,17 +12,27 @@ const BEN: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICA
 /// Runs the script in the `sh` of this computer with a home of its own.
 struct LocalSh {
     home: PathBuf,
-    /// What `ps` lists, as `pid ppid args` lines. Never what runs on this computer.
+    /// The sshd processes in `/proc`, as `pid ppid command line` lines. Never what runs on this computer.
     processes: String,
     /// As root: `getent` names two users with homes of the test, `journalctl` says `log`, and `kill` only writes
     /// down whom it was to end.
     root: Option<String>,
-    /// As root: the process ids that `ps` lists for the user `deploy`.
+    /// As root: the process ids of the user `deploy`.
     programs: Vec<u32>,
+    list: ProcessList,
     /// Whether those programs exit when they get a signal.
     ending: Ending,
     /// What a program of `deploy` does to the key file while the script runs.
     meddles: Meddles,
+}
+
+/// What the script finds in `/proc`.
+enum ProcessList {
+    Whole,
+    /// The folder is empty, as in a container without `/proc`.
+    Missing,
+    /// The processes are listed, but the command line of sshd cannot be read.
+    NoCommandLines,
 }
 
 enum Ending {
@@ -51,8 +61,6 @@ impl LocalSh {
     fn root_programs(&self, log: &str) {
         let (home, bin) = (self.home.display(), self.home.join("bin"));
         std::fs::create_dir_all(self.home.join("root.closed/.ssh")).unwrap();
-        let numbers: String = self.programs.iter().map(|pid| format!("{pid} 1 2 2 S\n")).collect();
-        std::fs::write(self.home.join("programs"), numbers).unwrap();
         program(&bin.join("as-root"), &format!("if [ -d '{home}/root.closed' ]; then mv '{home}/root.closed' '{home}/root'; \"$@\"; C=$?; mv '{home}/root' '{home}/root.closed'; exit $C; fi\nexec \"$@\""));
         program(
             &bin.join("setpriv"),
@@ -66,17 +74,17 @@ impl LocalSh {
         // the log contains the session of the script, which is this shell
         program(&bin.join("journalctl"), &format!("cat <<LOG\n{log}\n1700000000.1 h sshd[$(cat '{home}/shell')]: Accepted publickey for u from 10.0.0.1 port 1 ssh2: ED25519 SHA256:mine\nLOG"));
         let gone = match self.ending {
-            Ending::Ends => format!(": > '{home}/programs'"),
+            Ending::Ends => "/bin/rm -r \"$D\"".to_string(),
             Ending::Stays => String::new(),
         };
         program(
             &bin.join("kill"),
-            &format!("shift\nfor P; do\n  echo \"$P\" >> '{home}/ended'\n  if grep -q \"^$P \" '{home}/programs'; then cp '{home}/deploy/.ssh/authorized_keys' '{home}/when-ended'; {gone}\n  fi\ndone"),
+            &format!("shift\nfor P; do\n  echo \"$P\" >> '{home}/ended'; D='{home}/proc/'$P\n  if grep -q '^Uid:.2' \"$D/status\" 2>/dev/null; then cp '{home}/deploy/.ssh/authorized_keys' '{home}/when-ended'; {gone}\n  fi\ndone"),
         );
         program(
             &bin.join("systemctl"),
             &format!(
-                "case \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
+                "if [ -e '{home}/no-systemctl' ]; then exit 127; fi\ncase \"$1\" in\nshow) printf 'User=\\nId=ssh.service\\n\\nUser=2\\nId=user@2.service\\n\\n'; cat '{home}/services' 2>/dev/null ;;\n\
                  is-enabled) if grep -qx \"$2\" '{home}/enabled' 2>/dev/null; then echo enabled; else echo disabled; fi ;;\n\
                  is-active) if grep -qx \"$2\" '{home}/active' 2>/dev/null; then echo active; else echo inactive; fi ;;\n\
                  disable) grep -vx \"$2\" '{home}/enabled' > '{home}/enabled.new'; cat '{home}/enabled.new' > '{home}/enabled' ;;\n\
@@ -88,12 +96,42 @@ impl LocalSh {
         program(&bin.join("stat"), &format!("case \"$*\" in *'{home}/deploy'* | *'{home}/.ssh'* | *'{home}/root'*) exec /usr/bin/stat \"$@\" ;; *'%u %A'*) echo '0 drwxr-xr-x' ;; *) exec /usr/bin/stat \"$@\" ;; esac"));
         if let Meddles::WritesBack = self.meddles {
             std::fs::copy(self.home.join("deploy/.ssh/authorized_keys"), self.home.join("as-it-was")).unwrap();
-            program(&bin.join("sleep"), &format!("if [ \"$1\" = 5 ] && [ -s '{home}/programs' ]; then cp '{home}/as-it-was' '{home}/deploy/.ssh/authorized_keys'; fi"));
+            program(&bin.join("sleep"), &format!("if [ \"$1\" = 5 ] && [ -d '{home}/proc/900021' ]; then cp '{home}/as-it-was' '{home}/deploy/.ssh/authorized_keys'; fi"));
         }
         if let Meddles::PutsLinks = self.meddles {
             let link = format!("ln -sf '{home}/root/.ssh/authorized_keys'");
             program(&bin.join("rm"), &format!("/bin/rm \"$@\"; C=$?\nfor F; do case \"$F\" in '{home}/deploy/'*.azlin-*) {link} \"$F\" ;; esac; done\nexit $C"));
             program(&bin.join("mktemp"), &format!("N=$(/usr/bin/mktemp \"$@\") || exit 1\ncase \"$N\" in '{home}/deploy/'*) {link} \"$N\" ;; esac\necho \"$N\""));
+        }
+    }
+}
+
+impl LocalSh {
+    /// Writes the folder that stands for `/proc`. The script adds itself to it when the file `listed` is there.
+    fn fill_proc(&self) {
+        let proc = self.home.join("proc");
+        let _ = std::fs::remove_dir_all(&proc);
+        std::fs::create_dir_all(&proc).unwrap();
+        if let ProcessList::Missing = self.list {
+            return;
+        }
+        std::fs::write(proc.join("listed"), "").unwrap();
+        let add = |pid: &str, up: &str, uid: u32, name: &str, line: &str, group: &str| {
+            let dir = proc.join(pid);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("status"), format!("Name:\t{name}\nState:\tS (sleeping)\nPid:\t{pid}\nPPid:\t{up}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")).unwrap();
+            if !matches!(self.list, ProcessList::NoCommandLines) {
+                std::fs::write(dir.join("cmdline"), format!("{line}\0\0")).unwrap();
+            }
+            std::fs::write(dir.join("cgroup"), format!("0::{group}\n")).unwrap();
+        };
+        for line in self.processes.lines() {
+            let mut words = line.splitn(3, ' ');
+            let (Some(pid), Some(up), Some(line)) = (words.next(), words.next(), words.next()) else { panic!("{line}") };
+            add(pid, up, 0, "sshd", line, "/system.slice/ssh.service");
+        }
+        for pid in &self.programs {
+            add(&pid.to_string(), "1", 2, "azproxy", "azproxy", "/user.slice/user-2.slice/user@2.service/app.slice/azproxy.service");
         }
     }
 }
@@ -108,7 +146,9 @@ impl SshTransport for LocalSh {
         let bin = self.home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let home = self.home.display();
-        program(&bin.join("ps"), &format!("case \"$2\" in *cgroup=*) echo \"$(cat '{home}/shell') 1000 sh 0::/\"; cat '{home}/groups' 2>/dev/null ;; *stat=*) echo \"$(cat '{home}/shell') 1 1000 1000 S\"; cat '{home}/programs' ;; *) if [ \"$1\" = -eo ]; then cat <<'LIST'\n{}\nLIST\nfi ;; esac", self.processes));
+        // the scripts read /proc, and never ps
+        program(&bin.join("ps"), "exit 127");
+        self.fill_proc();
         program(&bin.join("sleep"), "exit 0");
         // macOS has no `timeout`
         program(&bin.join("timeout"), "if [ \"$1\" = -k ]; then shift 2; fi\nshift\nexec \"$@\"");
@@ -123,11 +163,13 @@ impl SshTransport for LocalSh {
         let script = script.replace("SUDO='sudo -n'", &sudo).replace("[ \"$(id -u)\" = 0 ]", "false");
         // the folders of the system that the script changes are folders of the test
         let script = script
+            .replace("/proc/", &format!("{home}/proc/"))
+            .replace("; kill -\"$S\"", &format!("; '{home}/bin/kill' -\"$S\""))
             .replace("/var/spool/", &format!("{home}/spool/"))
             .replace("/var/lib/systemd/linger/", &format!("{home}/linger/"))
             .replace("/var/lib/azlin-ended", &format!("{home}/azlin-ended"))
-            .replace("/etc/crontab /etc/cron.d", &format!("{home}/cron.d"));
-        let script = format!("echo $$ > \"$HOME/shell\"\n{script}");
+            .replace("/etc/crontab /etc/cron.d", &format!("{home}/crontab {home}/cron.d"));
+        let script = format!("echo $$ > \"$HOME/shell\"\nmkdir -p \"$HOME/proc\"\nif [ -e \"$HOME/proc/listed\" ]; then\n  mkdir \"$HOME/proc/$$\"\n  printf 'Name:\\tsh\\nState:\\tS (sleeping)\\nPid:\\t%s\\nPPid:\\t1\\nUid:\\t1000\\t1000\\t1000\\t1000\\n' $$ > \"$HOME/proc/$$/status\"\n  echo '0::/' > \"$HOME/proc/$$/cgroup\"\nfi\n{script}");
         let mut child = Command::new("sh").arg("-s").env("HOME", &self.home).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
@@ -148,7 +190,7 @@ impl Bed {
         std::fs::create_dir_all(dir.path().join(".ssh")).unwrap();
         std::fs::write(dir.path().join(".ssh/authorized_keys"), lines).unwrap();
         let target = Target { host: "h".into(), port: 22, user: "u".into(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
-        Bed { ssh: LocalSh { home: dir.path().into(), processes: String::new(), root: None, programs: Vec::new(), ending: Ending::Ends, meddles: Meddles::Never }, dir, target, limits: Limits::default() }
+        Bed { ssh: LocalSh { home: dir.path().into(), processes: String::new(), root: None, programs: Vec::new(), ending: Ending::Ends, list: ProcessList::Whole, meddles: Meddles::Never }, dir, target, limits: Limits::default() }
     }
 
     fn access(&self) -> ShellAccess<'_> {
@@ -445,6 +487,61 @@ fn a_key_that_is_written_back_is_no_success_until_everything_ends() {
     assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), "");
 }
 
+#[test]
+#[cfg(unix)]
+fn a_server_without_ps_is_read_all_the_same() {
+    // the stand-in for ps fails in every test. This one also looks at the text, for the programs that come with ps
+    for script in [look_script(), take_script(&[], &[], &[], "k")] {
+        let text: String = script.lines().filter(|line| !line.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+        for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '.'))) {
+            assert!(!["ps", "pkill", "pgrep", "killall", "pidof"].contains(&word), "{word}");
+        }
+    }
+    let mut bed = Bed::as_root("shell-no-ps", &format!("ssh-ed25519 {CLARA} clara\n"));
+    bed.ssh.programs = vec![900_021];
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.left, taken.open), (vec![key(CLARA), everything()], vec![], None));
+    assert_eq!(bed.noted("ended"), "900021\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn sessions_that_cannot_be_read_are_not_ended_sessions() {
+    for list in [ProcessList::Missing, ProcessList::NoCommandLines] {
+        let mut bed = Bed::as_root("shell-no-list", &format!("ssh-ed25519 {CLARA} clara\n"));
+        bed.ssh.list = list;
+        bed.ssh.root = Some(format!("1700000000.0 h sshd[900001]: Accepted publickey for deploy from 10.0.0.2 port 2 ssh2: ED25519 {}", print_of(CLARA)));
+        bed.ssh.processes = "900001 1 sshd: deploy [priv]\n900011 900001 sshd: deploy@pts/0".into();
+        assert_eq!(bed.access().look().unwrap().sessions, Sessions::NotKnown);
+        let taken = bed.access().take(&[key(CLARA)]).unwrap();
+        assert_eq!((taken.gone, taken.left), (vec![], vec![key(CLARA)]), "the login may still be open");
+        assert_eq!(taken.open.unwrap().key, "azworkspace-access-open-sessions-unread");
+        assert_eq!(std::fs::read_to_string(bed.deploy()).unwrap(), "", "the key is out of the file");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn an_account_whose_programs_cannot_be_read_does_not_count_as_ended() {
+    let mut bed = Bed::as_root("shell-no-programs", &format!("ssh-ed25519 {CLARA} clara\n"));
+    bed.ssh.list = ProcessList::Missing;
+    let refused = bed.access().take(&[key(CLARA), everything()]).unwrap_err();
+    assert_eq!((refused.why.key.as_str(), refused.why.get("names"), refused.again), ("azworkspace-access-shell-programs", Some("deploy"), true));
+}
+
+#[test]
+#[cfg(unix)]
+fn services_that_cannot_be_listed_keep_the_step_open() {
+    let mut bed = Bed::as_root("shell-no-systemctl", &format!("ssh-ed25519 {CLARA} clara\n"));
+    bed.ssh.programs = vec![900_021];
+    put(&bed, "no-systemctl", "");
+    let stops = bed.access().look().unwrap().accounts.into_iter().find(|a| a.name == "deploy").unwrap().stops;
+    assert_eq!(stops.services, Names::NotKnown);
+    let taken = bed.access().take(&[key(CLARA), everything()]).unwrap();
+    assert_eq!((taken.gone, taken.open.unwrap().key.as_str()), (vec![key(CLARA)], "azworkspace-access-open-remains-unread"));
+    assert_eq!(bed.noted("ended"), "900021\n", "what can be ended is ended");
+}
+
 fn put(bed: &Bed, name: &str, text: &str) -> PathBuf {
     let path = bed.dir.path().join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -462,7 +559,6 @@ fn with_everything(name: &str) -> Bed {
     put(&bed, "active", "site.timer\nsite.service\n");
     put(&bed, "linger/deploy", "");
     put(&bed, "spool/cron/crontabs/deploy", "* * * * * true\n");
-    put(&bed, "groups", "900021 2 azproxy 0::/user.slice/user-2.slice/user@2.service/app.slice/azproxy.service\n");
     put(&bed, "deploy/.local/share/azproxy/sites/example.org/x", "");
     bed
 }
@@ -555,7 +651,7 @@ fn root_and_our_own_login_are_refused_before_anything_changes() {
 /// `crate::as_user` instead.
 #[test]
 fn root_itself_touches_no_file_of_a_user() {
-    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "kill -\"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "ps ", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "grep -rHsE '^[^#]' /etc/crontab /etc/cron.d ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
+    let known = ["true ", "sh -c 'PATH=", "grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/", "journalctl ", "cat \"$L\" ", "sh -c \"$SEND\" sh \"$ROUND\" $BELOW \"$P\" ", "systemctl show ", "systemctl stop ", "systemctl list-unit-files ", "systemctl is-enabled ", "systemctl is-active ", "systemctl disable ", "loginctl disable-linger ", "sh -c 'grep -H \"\" /proc/[0-9]*/cgroup 2>/dev/null'", "sh -c 'tr \"\\0\" \" \" < \"/proc/$1/cmdline\"'", "sh -c '[ -e \"/var/lib/systemd/linger/$1\" ]", "sh -c 'for F in \"/var/spool/cron/", "sh -c 'for F in /etc/crontab /etc/cron.d; ", "sh -c 'set -eu\numask 077\nmkdir -p -- \"$1\"", "mv -- \"$JOB\" \"$TO\" ", "test -e \"$ENDED/$U/back.sh\" "];
     for script in [look_script(), take_script(&[], &[], &[], "k")] {
         let own = script.replacen(PRELUDE, "", 1).replacen(AS_USER, "", 1);
         assert!(own.len() + PRELUDE.len() + AS_USER.len() == script.len());

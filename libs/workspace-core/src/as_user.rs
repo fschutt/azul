@@ -16,7 +16,7 @@
 /// | `as_user USER PROGRAM...` | runs the program as that user, for at most 30 seconds. It reads the standard input of the caller |
 /// | `user_reads USER UID FILE COPY` | writes the file into COPY and sets `ANSWER`: `known`, `not-there` (the file does not exist) or `not-known` (reading failed) |
 /// | `user_writes USER UID FILE TEXT` | replaces FILE with the content of TEXT in one step and keeps its mode |
-/// | `end_programs USER UID` | ends all programs of that user. Fails when some keep running, or when `ps` fails |
+/// | `end_programs USER UID` | ends all programs of that user. Fails when some keep running, or when the list of processes cannot be read |
 pub(crate) const AS_USER: &str = r#"PATH="$PATH:/usr/sbin:/sbin"; export PATH
 LC_ALL=C; export LC_ALL
 SWITCH=none
@@ -108,20 +108,31 @@ cp -p -- "$F" "$N"
 if [ -w "$N" ]; then cat > "$N"; else chmod u+w -- "$N"; cat > "$N"; chmod u-w -- "$N"; fi
 mv -f -- "$N" "$F"' sh "$AT" < "$4" >/dev/null 2>&1
 }
-# programs_of UID: prints the process ids of the user. Fails when the list of ps does not contain this script, so ps did not work
-programs_of() {
-  $SUDO ps -eo pid=,ppid=,uid=,ruid=,stat= </dev/null | awk -v who="$1" -v me="$$" '
-    $1 == me { seen = 1 }
-    ($3 == who || $4 == who) && $5 !~ /^Z/ { print $1 }
+# table: prints one line "PID PPID UID REAL-UID STATE NAME" for each process, for example "4711 1 1001 1001 S node". It reads /proc itself, because
+# a small server can lack ps. Fails when the list does not contain this script, so the list could not be read
+table() {
+  $SUDO sh -c 'cat /proc/[0-9]*/status 2>/dev/null' </dev/null | awk -v me="$$" '
+    /^Name:/ { name = $2; state = "?"; pid = ""; up = 0 }
+    /^State:/ { state = $2 }
+    /^Pid:/ { pid = $2; if (pid == me) seen = 1 }
+    /^PPid:/ { up = $2 }
+    /^Uid:/ && pid != "" { print pid, up, $3, $2, state, name }
     END { exit !seen }'
 }
+# programs_of UID: prints the process ids of the user. Fails when table fails
+programs_of() {
+  LIST=$(table) || return 1
+  printf '%s\n' "$LIST" | awk -v who="$1" '($3 == who || $4 == who) && $5 !~ /^Z/ { print $1 }'
+}
+# the kill of the shell itself: "sh -c "$SEND" sh TERM 4711". The program kill is part of a package that can be missing
+SEND='S=$1; shift; kill -"$S" "$@"'
 end_programs() {
   for ROUND in TERM KILL KILL KILL KILL last; do
     NUMBERS=$(programs_of "$2") || return 1
     if [ -z "$NUMBERS" ]; then return 0; fi
     if [ "$ROUND" = last ]; then return 1; fi
     # sent as the user: if a process id was reused by another user in the meantime, the system refuses the signal
-    as_user "$1" kill -"$ROUND" $NUMBERS </dev/null >/dev/null 2>&1 || true
+    as_user "$1" sh -c "$SEND" sh "$ROUND" $NUMBERS </dev/null >/dev/null 2>&1 || true
     sleep 1
   done
 }
