@@ -10,6 +10,8 @@
 # Everything happens in a network and in mounts of its own (`unshare -rmn`): /etc is a copy, and /opt, /var and /run begin empty; they are
 # folders of NEW-FOLDER. The ports are the real ones and nobody outside sees them. What a user without root cannot have is a stand-in in NEW-FOLDER/bin: systemctl
 # (starts and stops the real server), systemd-run, useradd, chown, install, tar, openssl for that certificate, and curl for the addresses of the archives alone.
+# The rule IPAddressDeny= of systemd is a stand-in too: a packet filter of this network, put on and taken off when the service starts, because the real
+# one also takes effect only then (seen on systemd 257). That the real rule keeps others out is not proved here.
 set -euo pipefail
 if [ "${1:-}" != --inside ]; then
   [ $# = 3 ] || { sed -n '3,5p' "$0"; exit 2; }
@@ -37,6 +39,14 @@ for name in "$HOST" other.example; do
 done
 
 stand_in() { cat > "$W/bin/$1"; chmod 0755 "$W/bin/$1"; }
+stand_in closed-to-others <<'STUB'
+#!/bin/bash
+# closed-to-others on|off NAME: whether only 127.0.0.1 reaches what listens here
+PATH=$PATH:/usr/sbin:/sbin
+if nft list table inet "$2" > /dev/null 2>&1; then nft delete table inet "$2" || exit 1; fi
+[ "$1" = on ] || exit 0
+nft "add table inet $2; add chain inet $2 in { type filter hook input priority 0; }; add rule inet $2 in ip daddr 192.0.2.1 meta l4proto tcp drop"
+STUB
 stand_in systemctl <<'STUB'
 #!/bin/bash
 # the unit stalwart.service: the program of ExecStart with the EnvironmentFile, as a process of this bed
@@ -50,6 +60,7 @@ stops() {
 }
 starts() {
   runs && return 0
+  if grep -qs '^IPAddressDeny=any' /etc/systemd/system/stalwart.service.d/*.conf; then closed-to-others on hold || exit 1; else closed-to-others off hold || exit 1; fi
   # like systemd, it hands on none of the caller's files: the lock of an update is one of them
   ( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; set +a; cd /; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
   echo $! > $P
@@ -66,6 +77,14 @@ exit 0
 STUB
 stand_in systemd-run <<'STUB'
 #!/bin/bash
+if [[ " $* " == *" IPAddressDeny=any "* ]]; then
+  # a program with the rule: closed as long as it runs
+  while [ $# -gt 0 ]; do case "$1" in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done
+  closed-to-others on try || exit 1
+  "$@"; code=$?
+  closed-to-others off try || exit 1
+  exit $code
+fi
 ( exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; set -a; [ -f /etc/stalwart/stalwart.env ] && . /etc/stalwart/stalwart.env; STALWART_RECOVERY_MODE=1; STALWART_RECOVERY_MODE_PORT=8080; set +a; exec setsid /opt/stalwart/bin/stalwart --config=/etc/stalwart/config.json >> /var/log/stalwart/log 2>&1 < /dev/null ) &
 echo $! > /run/recovery.pid
 STUB

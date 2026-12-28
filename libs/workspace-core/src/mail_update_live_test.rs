@@ -5,7 +5,10 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -107,6 +110,66 @@ impl Txt for Zone {
     }
 }
 
+/// Another mail server, which brings a mail every second as long as `on`, and counts those the server said yes to.
+#[derive(Default)]
+struct Postman {
+    on: AtomicBool,
+    /// It is in the middle of one.
+    busy: AtomicBool,
+    accepted: AtomicUsize,
+    refused: AtomicUsize,
+}
+
+impl Postman {
+    /// The subject of every mail of it.
+    const SUBJECT: &'static str = "Azlin drill post";
+
+    fn walk(self: Arc<Self>) {
+        std::thread::spawn(move || loop {
+            self.busy.store(true, Ordering::SeqCst);
+            if self.on.load(Ordering::SeqCst) {
+                let mail = format!("From: ben@elsewhere.example\r\nTo: anna@example.org\r\nSubject: {}\r\n\r\nin between\r\n", Self::SUBJECT);
+                let mut child = Command::new("curl")
+                    .args(["-s", "--connect-timeout", "1", "--max-time", "20", "smtp://192.0.2.1:25/elsewhere.example", "--mail-from", "ben@elsewhere.example", "--mail-rcpt", "anna@example.org", "-T", "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                // drop: a curl that got no connection has ended and reads nothing; its exit code below is what counts
+                let _ = child.stdin.take().unwrap().write_all(mail.as_bytes());
+                let count = if child.wait().unwrap().success() { &self.accepted } else { &self.refused };
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            self.busy.store(false, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+        });
+    }
+
+    fn rest(&self) {
+        self.on.store(false, Ordering::SeqCst);
+        while self.busy.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Every mail the server said yes to is in the mailbox, in whichever folder it sorted it.
+    fn nothing_lost(&self, bed: &Bed, password: &Secret, when: &str) {
+        self.rest();
+        let accepted = self.accepted.load(Ordering::SeqCst);
+        let mut there = 0;
+        for _ in 0..60 {
+            there = ["INBOX", "Junk%20Mail"].iter().map(|folder| mails_in(bed, password, folder, Self::SUBJECT)).sum();
+            if there >= accepted {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        println!("    {when}: {accepted} mails accepted so far, {} not taken, {there} in the mailbox", self.refused.load(Ordering::SeqCst));
+        assert!(accepted > 0, "{when}: the other server never got through, so this says nothing");
+        assert_eq!(there, accepted, "{when}: a mail the server said yes to is lost, or there twice");
+    }
+}
+
 /// The two versions: the files of 1.3.2 as the app before knew them.
 fn old_files() -> Vec<ReleaseFile> {
     let mut files = pinned();
@@ -117,7 +180,11 @@ fn old_files() -> Vec<ReleaseFile> {
 
 /// How many mails `subject` finds in the mailbox of anna.
 fn mails(bed: &Bed, password: &Secret, subject: &str) -> usize {
-    let out = bed.sh(&format!("curl -s --max-time 20 --resolve mail.example.org:993:127.0.0.1 -u 'anna@example.org:{}' 'imaps://mail.example.org/INBOX' -X 'UID SEARCH SUBJECT \"{subject}\"'\n", password.expose()));
+    mails_in(bed, password, "INBOX", subject)
+}
+
+fn mails_in(bed: &Bed, password: &Secret, folder: &str, subject: &str) -> usize {
+    let out = bed.sh(&format!("curl -s --max-time 20 --resolve mail.example.org:993:127.0.0.1 -u 'anna@example.org:{}' 'imaps://mail.example.org/{folder}' -X 'UID SEARCH SUBJECT \"{subject}\"'\n", password.expose()));
     out.stdout.split_whitespace().skip(2).count()
 }
 
@@ -179,8 +246,11 @@ fn mail_update_live() {
     let accounts = [Account { address: "anna@example.org".into(), password: anna.clone() }];
     let to = Spec::approved("example.org", &new, &limits).unwrap();
     let check = MailCheck { ssh: &bed, target: &target, reach: &reach, names: &names, domain: "example.org", mail_host: "mail.example.org", accounts: &accounts, mailboxes: 2, between: BETWEEN_LOOKS, limits: &limits };
+    let postman = Arc::new(Postman::default());
+    Arc::clone(&postman).walk();
     let press = |plant: Plant| {
         bed.plant(plant);
+        postman.on.store(true, Ordering::SeqCst);
         let began = Instant::now();
         let mut at: Vec<(UpStep, Instant)> = Vec::new();
         let finish = Upgrade::new(&bed, &target, &reach, &limits)
@@ -191,9 +261,11 @@ fn mail_update_live() {
                 Event::Done(_) => {}
             })
             .unwrap();
+        let took = began.elapsed().as_secs_f32();
         let mut steps: Vec<String> = at.windows(2).map(|pair| format!("{} {:.1}", pair[0].0.name(), (pair[1].1 - pair[0].1).as_secs_f32())).collect();
         steps.extend(at.last().map(|(step, since)| format!("{} {:.1}", step.name(), since.elapsed().as_secs_f32())));
-        say(&format!("{plant:?}: {:.1} s in all, no mail taken for {:?}; {}", began.elapsed().as_secs_f32(), finish.mail().and_then(|m| m.silent), steps.join(", ")));
+        postman.nothing_lost(&bed, &anna, &format!("{plant:?}"));
+        say(&format!("{plant:?}: {:.1} s in all, no mail taken for {:?}; {}", took, finish.mail().and_then(|m| m.silent), steps.join(", ")));
         finish
     };
     let version = || bed.ok("/opt/stalwart/bin/stalwart --version");
