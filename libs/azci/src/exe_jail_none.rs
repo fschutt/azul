@@ -28,6 +28,10 @@ pub fn end_of(_: &Path) -> Left {
     Left::Nothing
 }
 
+pub fn remove(job: &Path, name: &str) -> Result<(), String> {
+    crate::own_lane::remove_tree(&job.join(name))
+}
+
 impl Raised {
     pub fn look(&mut self) -> Result<First, String> {
         match *self {}

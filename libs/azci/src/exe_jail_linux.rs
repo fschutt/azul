@@ -146,6 +146,11 @@ pub fn end_of(job: &Path) -> Left {
     own_box::gone_from(&own_box::name_of(job))
 }
 
+/// Removes a folder of a job, also one whose folders the program closed.
+pub fn remove(job: &Path, name: &str) -> Result<(), String> {
+    crate::own_lane::remove_tree(&job.join(name))
+}
+
 impl Raised {
     pub fn look(&mut self) -> Result<First, String> {
         let Some(status) = self.first.try_wait().map_err(|e| format!("waiting for the program: {e}"))? else { return Ok(First::Runs) };

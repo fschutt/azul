@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `azci __exe-job CODE` watches the program: it ends it when the sender says so, when its time is over and when it takes more than it gets, ends
-//! everything that it left running, looks which files changed, and writes how it went. When that process is killed itself, the job reads as lost.
+//! everything that it left running, takes the files that changed (`exe_back`), removes what the program had, and writes how it went. When that process is killed itself, the job reads as lost.
 //!
 //! The walls are those of the system: `exe_jail_linux.rs`, `exe_jail_windows.rs`. Other systems take no program.
 
@@ -27,7 +27,7 @@ use crate::{
     fsio::{io_error, write_whole},
     job::{Job, Printed, Spec, State, Status, Store},
     own_end::Left,
-    own_limits, runner, speculate,
+    exe_back, own_limits, runner,
 };
 
 #[cfg(target_os = "linux")]
@@ -189,7 +189,13 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     job.write_state(&state).map_err(|e| e.to_string())?;
     let _heartbeat = runner::Heartbeat::start(job, Duration::from_millis(runner::BEAT_EVERY_MS));
     let printed_from = job.log_bytes();
-    let (ended, changed) = run(store, job).unwrap_or_else(|why| (Ended::NotStarted(why), Vec::new()));
+    let (mut ended, mut changed) = run(store, job).unwrap_or_else(|why| (Ended::NotStarted(why), Vec::new()));
+    // whoever reads the files of the job from here on reads those of azci, or none
+    if let Err(why) = exe_back::exchange(&job.dir) {
+        changed.clear();
+        ended = Ended::Stopped(format!("its folder could not be taken from it: {why}"));
+    }
+    clean(job);
     let printed_to = job.log_bytes();
     let said = match &ended {
         Ended::Code(code) => crash(*code),
@@ -247,6 +253,13 @@ fn settle(state: &mut State, ended: &Ended) {
     };
 }
 
+/// Removes what the program had. A folder that stays takes room and nothing else, so it is said and the end of the job stands.
+fn clean(job: &Job) {
+    if let Err(why) = exe_back::clean(&job.dir, &jail::remove) {
+        eprintln!("AzCI: what the program of job {} had is not all gone: {why}", job.code);
+    }
+}
+
 /// Runs the program, ends all that it left, and says how it ended and which files it wrote.
 fn run(store: &Store, job: &Job) -> Result<(Ended, Vec<String>), String> {
     let ask = Ask::parse(&job.spec().command)?;
@@ -264,7 +277,7 @@ fn run(store: &Store, job: &Job) -> Result<(Ended, Vec<String>), String> {
     let most = jail::most()?;
     let own = [work.clone(), mark(job, "own")];
     own_limits::disk_has_room(&store.root, own_limits::Limits { disk: most.disk, ..own_limits::Limits::small() }, &job.dir).map_err(|why| why.to_string())?;
-    let before = speculate::scan(&work);
+    let came = exe_back::came(&work)?;
     let plan = Plan { job: &job.dir, program, words: &ask.words, variables: &ask.variables, work: work.clone(), home, tmp, log: job.log_path(), most, seconds: ask.seconds };
     if job.cancel_requested() {
         return Ok((Ended::Cancelled, Vec::new()));
@@ -276,17 +289,15 @@ fn run(store: &Store, job: &Job) -> Result<(Ended, Vec<String>), String> {
         return Ok((Ended::Stopped("processes that it left behind could not be ended".to_string()), Vec::new()));
     }
     let ended = ended?;
-    // nothing runs any more, so nothing changes between the look and the copy
-    let changed: Vec<String> = speculate::changes(&before, &speculate::scan(&work))
-        .into_iter()
-        .filter(|(_, change)| !matches!(change, speculate::Change::Removed))
-        .map(|(name, _)| if cfg!(windows) { name.replace('\\', "/") } else { name })
-        .filter(|name| fs::symlink_metadata(work.join(name)).is_ok_and(|meta| meta.is_file()))
-        .collect();
-    if changed.len() > MOST_BACK {
-        return Ok((Ended::Stopped(format!("it wrote {} files, and at most {MOST_BACK} go back", changed.len())), Vec::new()));
+    match exe_back::take(&job.dir, &job.work(), &came, most.disk, MOST_BACK) {
+        Ok(back) => {
+            if let Some(said) = back.sentence() {
+                eprintln!("AzCI: {said}");
+            }
+            Ok((ended, back.files))
+        }
+        Err(why) => Ok((Ended::Stopped(format!("its files do not go back: {why}")), Vec::new())),
     }
-    Ok((ended, changed))
 }
 
 fn watch(store: &Store, job: &Job, ask: &Ask, most: Most, own: &[PathBuf], raised: &mut jail::Raised) -> Result<Ended, String> {
@@ -332,6 +343,11 @@ fn watch(store: &Store, job: &Job, ask: &Ask, most: Most, own: &[PathBuf], raise
 pub fn reap(job: &Job) {
     let done = mark(job, "reaped");
     if is_one(job) && !done.exists() && jail::end_of(&job.dir) == Left::Nothing {
+        // its list of files is not there, so none of them goes back
+        if let Err(why) = exe_back::exchange(&job.dir) {
+            eprintln!("AzCI: the folder of job {}: {why}", job.code);
+        }
+        clean(job);
         // drop: without the mark the next look ends nothing once more
         let _ = crate::private::write(&done, "");
     }

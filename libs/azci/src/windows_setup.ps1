@@ -8,9 +8,11 @@
 #   4. two rules of the firewall: UDP on the port of azci in, from the local network and the addresses in -From; nothing out for `azci-job`.
 #      And four filters below the firewall, which close this machine itself to `azci-job` too
 #   5. the task `azci-listener`, which starts with the machine, without a login, and again after a crash. What it says is in azci\service.log
+#   6. the task `azci-look`, which runs as SYSTEM when the service asks: it ends what a program of another machine left running, and counts it
+# An account or a folder with one of these names that this script did not make stops it, and nothing is changed.
 # -Later leaves the task standing still, for a machine that joins first; -Start then starts it and waits until it listens.
 # The passwords are made here, and nobody sees them: that of `azci` goes to the task, that of `azci-job` into a file for the service.
-# A second run makes new passwords and leaves the network, the keys, the jobs and the addresses of the firewall as they are. -Undo takes 1, 3, 4 and 5 back, and the folder stays.
+# A second run makes new passwords and leaves the network, the keys, the jobs and the addresses of the firewall as they are. -Undo takes 1, 3, 4, 5 and 6 back, and the folder stays.
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [int]$Port = 0,
@@ -24,12 +26,16 @@ Set-StrictMode -Version 2
 
 $Service = 'azci'
 $Runner = 'azci-job'
+# what the accounts say about themselves is also how this script knows its own again
+$About = @{ $Service = 'Runs the service of azci'; $Runner = 'Runs the programs of other machines for azci' }
 $Task = 'azci-listener'
+$Look = 'azci-look'
 $RuleIn = 'azci-listener'
 $RuleOut = 'azci-job no network'
 $Root = Join-Path $env:ProgramData 'Azlin'
 $Bin = Join-Path $Root 'bin'
 $Store = Join-Path $Root 'azci'
+$Seen = Join-Path $Root 'look'
 $Node = Join-Path $Root 'node'
 $Variables = @{ AZCI_HOME = $Store; AZCI_NODE_HOME = $Node; AZ_KEYRING = 'file'; AZCI_SERVICE = 'off' }
 
@@ -59,26 +65,105 @@ function Stop-Azci {
 
 function Remove-AzciRules { Get-NetFirewallRule -DisplayName $RuleIn, $RuleOut -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
 
+# Whether an account is there, and is one that this script made.
+function Test-Ours([string]$Name) {
+  $user = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
+  return ($null -ne $user -and $user.Description -ceq $About[$Name])
+}
+
+# Gives an account the right to run tasks without a login, beside the accounts that have it, or takes it back.
+function Set-BatchLogon([string]$Sid, [bool]$Has) {
+  $folder = Join-Path $env:TEMP ('azci-rights-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $folder | Out-Null
+  try {
+    $inf = Join-Path $folder 'rights.inf'
+    $db = Join-Path $folder 'rights.sdb'
+    Invoke-Checked 'secedit /export' { secedit.exe /export /cfg $inf /areas USER_RIGHTS /quiet }
+    $line = Get-Content $inf | Where-Object { $_ -match '^SeBatchLogonRight\s*=' } | Select-Object -First 1
+    $held = @()
+    if ($line) { $held = @(($line -split '=', 2)[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    if (($held -contains "*$Sid") -eq $Has) { return }
+    $all = @($held | Where-Object { $_ -ne "*$Sid" })
+    if ($Has) { $all += "*$Sid" }
+    $text = "[Unicode]`r`nUnicode=yes`r`n[Version]`r`nsignature=`"`$CHICAGO`$`"`r`nRevision=1`r`n[Privilege Rights]`r`nSeBatchLogonRight = $($all -join ',')`r`n"
+    Set-Content -LiteralPath $inf -Value $text -Encoding Unicode
+    Invoke-Checked 'secedit /configure' { secedit.exe /configure /db $db /cfg $inf /areas USER_RIGHTS /quiet }
+  } finally {
+    Remove-Item -LiteralPath $folder -Recurse -Force
+  }
+}
+
+function Invoke-Checked([string]$What, [scriptblock]$Do) {
+  & $Do | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "$What ended with $LASTEXITCODE" }
+}
+
+# Ends every process of an account and throws when one is left.
+function Stop-ProcessesOf([string]$Sid) {
+  for ($i = 0; $i -lt 50; $i++) {
+    $left = @(Get-CimInstance Win32_Process | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $Sid })
+    if ($left.Count -eq 0) { return }
+    $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 100
+  }
+  throw "$($left.Count) of its processes do not end"
+}
+
 if ($Undo) {
   Stop-Azci
-  Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
-  Remove-AzciRules
-  & $Exe __exe-network as-before
-  if ($LASTEXITCODE -ne 0) { exit 7 }
-  foreach ($name in $Variables.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Machine') }
-  foreach ($name in @($Service, $Runner)) { if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { Remove-LocalUser -Name $name } }
+  $failed = @()
+  # each step by itself: one that fails leaves the others to be done. The network stays closed to an account whose programs still run
+  $steps = [ordered]@{
+    "the service $Task" = { if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $Task -Confirm:$false } }
+    "the task $Look" = { if (Get-ScheduledTask -TaskName $Look -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $Look -Confirm:$false } }
+    'the variables of the machine' = { foreach ($name in $Variables.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Machine') } }
+    "the account $Service" = {
+      if (Test-Ours $Service) {
+        Set-BatchLogon (Get-LocalUser -Name $Service).SID.Value $false
+        Remove-LocalUser -Name $Service
+      } elseif (Get-LocalUser -Name $Service -ErrorAction SilentlyContinue) { Write-Host "AzCI: the account $Service stays: azci did not make it" }
+    }
+    "the account $Runner and the filters of the network" = {
+      if (Test-Ours $Runner) {
+        Disable-LocalUser -Name $Runner
+        Stop-ProcessesOf (Get-LocalUser -Name $Runner).SID.Value
+        Remove-LocalUser -Name $Runner
+      } elseif (Get-LocalUser -Name $Runner -ErrorAction SilentlyContinue) { Write-Host "AzCI: the account $Runner stays: azci did not make it" }
+      Remove-AzciRules
+      Invoke-Checked 'azci __exe-network' { & $Exe __exe-network as-before }
+    }
+  }
+  foreach ($step in $steps.GetEnumerator()) {
+    try { & $step.Value } catch { $failed += "$($step.Key): $($_.Exception.Message)" }
+  }
+  if ($failed.Count -gt 0) {
+    Write-Host 'AzCI: not everything is gone:'
+    $failed | ForEach-Object { Write-Host "  $_" }
+    exit 7
+  }
   Write-Host "AzCI: the service, its accounts and its rules are gone. $Root stays: it holds the keys and the jobs."
   exit 0
 }
 
-# A key that an administrator made here belongs to that administrator alone, and the service could not read it. Everything below the two closed folders gets
+# A key that an administrator made here belongs to that administrator alone, and the service could not read it. Every file and folder with rights of its own gets
 # the rights of the folder. Then the service starts, and it says with the file `listening` that it takes calls.
+# Never through a link, and never below `jobs`: what lies there was written by programs of other machines, and a link of theirs would open another folder.
+function Reset-Rights([string]$Folder) {
+  foreach ($item in @(Get-ChildItem -LiteralPath $Folder -Force)) {
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+    if ($item.FullName -eq (Join-Path $Store 'jobs')) { continue }
+    $acl = $null
+    try { $acl = $item.GetAccessControl('Access') } catch { Write-Host "AzCI: the rights of $($item.FullName) are not known: $($_.Exception.Message)" }
+    if ($null -eq $acl -or $acl.AreAccessRulesProtected -or $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]).Count -gt 0) {
+      Invoke-Checked "icacls $($item.FullName)" { icacls.exe $item.FullName /reset /Q }
+    }
+    if ($item.PSIsContainer) { Reset-Rights $item.FullName }
+  }
+}
+
 function Start-Listener {
   Get-ScheduledTask -TaskName $Task | Stop-ScheduledTask
-  foreach ($folder in @($Store, $Node)) {
-    # through cmd: PowerShell 5.1 takes a line on standard error for the end of the script, and a folder that only the service opens gives one
-    cmd.exe /d /c "icacls ""$folder\*"" /reset /T /C /Q >nul 2>nul"
-  }
+  foreach ($folder in @($Store, $Node)) { Reset-Rights $folder }
   $sign = Join-Path $Node 'listening'
   if (Test-Path -LiteralPath $sign) { Remove-Item -LiteralPath $sign -Force }
   Start-ScheduledTask -TaskName $Task
@@ -92,11 +177,6 @@ function Start-Listener {
   exit 6
 }
 
-function Invoke-Checked([string]$What, [scriptblock]$Do) {
-  & $Do | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "$What ended with $LASTEXITCODE" }
-}
-
 # A password that nobody has to type: 32 random bytes, and the kinds of signs that a rule for passwords asks for.
 function New-Password {
   $bytes = New-Object byte[] 32
@@ -106,13 +186,30 @@ function New-Password {
   return ([Convert]::ToBase64String($bytes) + 'aZ1!')
 }
 
-function Set-Account([string]$Name, [string]$Password, [string]$About) {
+# Stops the set-up when an account with this name is there that this script did not make, or one that got more rights since.
+function Assert-Account([string]$Name) {
+  $user = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
+  if ($null -eq $user) { return }
+  if (-not (Test-Ours $Name)) {
+    Write-Host "AzCI: this machine has an account $Name that azci did not make. Rename or remove it, and start this line again. Nothing was changed."
+    exit 9
+  }
+  foreach ($group in @(([ADSI]"WinNT://$env:COMPUTERNAME/$Name,user").Invoke('Groups'))) {
+    $called = $group.GetType().InvokeMember('Name', 'GetProperty', $null, $group, $null)
+    if ((Get-LocalGroup -Name $called).SID.Value -ne 'S-1-5-32-545') {
+      Write-Host "AzCI: the account $Name is in the group $called and has too many rights for azci. Take it out, and start this line again. Nothing was changed."
+      exit 9
+    }
+  }
+}
+
+function Set-Account([string]$Name, [string]$Password) {
   $secret = ConvertTo-SecureString $Password -AsPlainText -Force
   if (Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) {
     Set-LocalUser -Name $Name -Password $secret -PasswordNeverExpires $true
     Enable-LocalUser -Name $Name
   } else {
-    New-LocalUser -Name $Name -Password $secret -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -Description $About | Out-Null
+    New-LocalUser -Name $Name -Password $secret -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -Description $About[$Name] | Out-Null
   }
   # by its number: the group has another name on a Windows in another language
   $users = Get-LocalGroup -SID 'S-1-5-32-545'
@@ -120,50 +217,85 @@ function Set-Account([string]$Name, [string]$Password, [string]$About) {
   return (Get-LocalUser -Name $Name).SID.Value
 }
 
-# Gives an account the right to run tasks without a login, beside the accounts that have it.
-function Grant-BatchLogon([string]$Sid) {
-  $folder = Join-Path $env:TEMP ('azci-rights-' + [Guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Path $folder | Out-Null
-  try {
-    $inf = Join-Path $folder 'rights.inf'
-    $db = Join-Path $folder 'rights.sdb'
-    Invoke-Checked 'secedit /export' { secedit.exe /export /cfg $inf /areas USER_RIGHTS /quiet }
-    $line = Get-Content $inf | Where-Object { $_ -match '^SeBatchLogonRight\s*=' } | Select-Object -First 1
-    $held = @()
-    if ($line) { $held = @(($line -split '=', 2)[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-    if ($held -contains "*$Sid") { return }
-    $all = (@($held) + "*$Sid") -join ','
-    $text = "[Unicode]`r`nUnicode=yes`r`n[Version]`r`nsignature=`"`$CHICAGO`$`"`r`nRevision=1`r`n[Privilege Rights]`r`nSeBatchLogonRight = $all`r`n"
-    Set-Content -LiteralPath $inf -Value $text -Encoding Unicode
-    Invoke-Checked 'secedit /configure' { secedit.exe /configure /db $db /cfg $inf /areas USER_RIGHTS /quiet }
-  } finally {
-    Remove-Item -LiteralPath $folder -Recurse -Force
+# Stops the set-up when something stands there that is no plain folder, or that belongs to somebody else: its owner could always change its rights.
+function Assert-Folder([string]$Folder) {
+  $item = Get-Item -LiteralPath $Folder -Force -ErrorAction SilentlyContinue
+  if ($null -eq $item) { return }
+  $why = $null
+  if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $why = 'is no plain folder' }
+  else {
+    $owner = $item.GetAccessControl('Owner').GetOwner([Security.Principal.SecurityIdentifier])
+    if (@('S-1-5-32-544', 'S-1-5-18') -notcontains $owner.Value) {
+      $name = $owner.Value
+      try { $name = $owner.Translate([Security.Principal.NTAccount]).Value } catch { $name = $owner.Value }
+      $why = "belongs to $name and not to the administrators"
+    }
+  }
+  if ($why) {
+    Write-Host "AzCI: $Folder $why. Look at what it is, move it away, and start this line again."
+    exit 9
   }
 }
 
-# Closes a folder to everybody but administrators, SYSTEM and the accounts that are named with their rights.
-function Set-Closed([string]$Folder, [string[]]$More) {
-  New-Item -ItemType Directory -Path $Folder -Force | Out-Null
-  $grants = @('*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F') + $More
-  Invoke-Checked "icacls $Folder" { icacls.exe $Folder /inheritance:r /grant:r $grants /Q }
+# Makes a folder that is closed from its first moment to everybody but administrators, SYSTEM and the accounts in $More, or closes one that is there.
+function Set-Closed([string]$Folder, [string]$More) {
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)$More")
+  Assert-Folder $Folder
+  if (-not (Test-Path -LiteralPath $Folder)) { [IO.Directory]::CreateDirectory($Folder, $acl) | Out-Null }
+  # somebody can have been faster
+  Assert-Folder $Folder
+  $there = (Get-Item -LiteralPath $Folder -Force).GetAccessControl('Access').GetSecurityDescriptorSddlForm('Access') -replace '^D:PAI', 'D:P'
+  if ($there -ne ($acl.GetSecurityDescriptorSddlForm('Access') -replace '^D:PAI', 'D:P')) { [IO.Directory]::SetAccessControl($Folder, $acl) }
+}
+
+# The task that looks for what a program left. The service may read and start it (GRGX) and not change it.
+function Register-Look([string]$ServiceSid, [string]$RunnerSid) {
+  $service = New-Object -ComObject Schedule.Service
+  $service.Connect()
+  $made = $service.NewTask(0)
+  $made.RegistrationInfo.Description = 'Ends and counts what a program of another machine left running, for azci'
+  $made.Settings.ExecutionTimeLimit = 'PT1M'
+  $made.Settings.DisallowStartIfOnBatteries = $false
+  $made.Settings.StopIfGoingOnBatteries = $false
+  # one after the other, and not behind the programs that it ends
+  $made.Settings.MultipleInstances = 1
+  $made.Settings.Priority = 4
+  $action = $made.Actions.Create(0)
+  $action.Path = $program
+  $action.Arguments = "__exe-look $RunnerSid"
+  $action.WorkingDirectory = $Bin
+  $service.GetFolder('\').RegisterTaskDefinition($Look, $made, 6, 'S-1-5-18', $null, 5, "D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;$ServiceSid)") | Out-Null
 }
 
 if ($Start) { Start-Listener; exit 0 }
 
+foreach ($name in @($Service, $Runner)) { Assert-Account $name }
+foreach ($folder in @($Root, $Bin, $Store, $Node, $Seen)) { Assert-Folder $folder }
+
 Write-Host "AzCI: the accounts $Service and $Runner"
 $servicePassword = New-Password
 $runnerPassword = New-Password
-$serviceSid = Set-Account $Service $servicePassword 'Runs the service of azci'
-$runnerSid = Set-Account $Runner $runnerPassword 'Runs the programs of other machines for azci'
-Grant-BatchLogon $serviceSid
+$serviceSid = Set-Account $Service $servicePassword
+$runnerSid = Set-Account $Runner $runnerPassword
+Set-BatchLogon $serviceSid $true
 
 Write-Host "AzCI: the folder $Root"
 Stop-Azci
-Set-Closed $Bin @('*S-1-5-32-545:(OI)(CI)RX')
-Set-Closed $Store @("*${serviceSid}:(OI)(CI)M")
-Set-Closed $Node @("*${serviceSid}:(OI)(CI)M")
+# the outer one first: after it nobody else puts anything into it
+Set-Closed $Root '(A;OICI;0x1200a9;;;BU)'
+Set-Closed $Bin '(A;OICI;0x1200a9;;;BU)'
+Set-Closed $Store "(A;OICI;0x1301bf;;;$serviceSid)"
+Set-Closed $Node "(A;OICI;0x1301bf;;;$serviceSid)"
+Set-Closed $Seen "(A;OICI;0x1200a9;;;$serviceSid)"
 $program = Join-Path $Bin 'azci.exe'
-if ([IO.Path]::GetFullPath($Exe) -ne $program) { Copy-Item -LiteralPath $Exe -Destination $program -Force }
+$again = [IO.Path]::GetFullPath($Exe) -eq $program
+# a program loads libraries from its own folder, so nothing else stays there
+foreach ($item in @(Get-ChildItem -LiteralPath $Bin -Force)) {
+  if ($again -and $item.FullName -eq $program) { continue }
+  Remove-Item -LiteralPath $item.FullName -Recurse -Force
+}
+if (-not $again) { Copy-Item -LiteralPath $Exe -Destination $program }
 # azci sees by this file that the folder is closed already, and does not close each new folder below to the account that made it
 foreach ($folder in @($Store, $Node)) { [IO.File]::WriteAllText((Join-Path $folder '.closed'), '') }
 [IO.File]::WriteAllText((Join-Path $Store 'exe-account'), "$Runner`n$runnerPassword`n")
@@ -184,6 +316,8 @@ New-NetFirewallRule -DisplayName $RuleOut -Direction Outbound -Action Block -Loc
 # the firewall does not look at connections of the machine to itself: this does
 & $program __exe-network off $runnerSid
 if ($LASTEXITCODE -ne 0) { exit 7 }
+
+Register-Look $serviceSid $runnerSid
 
 Write-Host "AzCI: the service $Task, which starts with the machine"
 $sets = ($Variables.Keys | ForEach-Object { 'set "{0}={1}"' -f $_, $Variables[$_] }) -join '&& '

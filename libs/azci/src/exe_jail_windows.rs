@@ -1,17 +1,18 @@
 //! The walls of a program of another machine on Windows.
 //!
-//! - an account of its own (`azci-job`) without rights, made when azci was set up: the files of azci, its keys and the folders of the people are closed to it,
-//!   and it has no connection to anywhere, this machine included (`exe_net_windows`);
-//! - a job object: memory, the number of processes, no way out of it, no clipboard and no switch-off. It ends with the last handle, so also when azci is
-//!   killed. The program is put in while it still stands still, so nothing of it ever runs outside;
-//! - after it, everything that still runs under that account is ended: a program can ask a service of Windows to start another one, which stands in no job
-//!   object. So there is one program at a time.
+//! - an account of its own (`azci-job`) without rights, made when azci was set up: the files of azci, its keys and the folders of the people are closed to it;
+//! - a container of its own (`exe_container_windows`): it writes in the folders of its job only and has no network. The filters of `exe_net_windows` close the
+//!   network to the account once more;
+//! - a job object: memory, processors, the number of processes, no way out of it, no clipboard and no switch-off. It ends with the last handle, so also when azci is
+//!   killed. The first process is put in while it still stands still, so nothing of it ever runs outside;
+//! - a desktop of its own, so it has no window in common with azci;
+//! - after it, the system itself ends everything that still runs under that account and counts it (`exe_look_windows`). So there is one program at a time.
 //!
 //! A program under this account has the sign-in of azci as well, and Windows would let it read and end the processes of azci: `own_process_windows` closes
 //! them.
 //!
-//! The service has a window station of its own, and a program that loads `user32.dll`, as most do, ends at once when its account may not use it. So the
-//! account gets the rights to use the station and its desktop, and none to change who else may. No window of azci is there.
+//! The service has a window station of its own, and a program that loads `user32.dll`, as most do, ends at once when it may not use it. So the account and the
+//! containers get the rights to use the station, and none to change who else may. No window of azci is there.
 
 use std::{
     ffi::OsStr,
@@ -20,30 +21,30 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{CloseHandle, LocalFree, SetHandleInformation, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::{
-        Authorization::{GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_WINDOW_OBJECT, TRUSTEE_IS_NAME},
-        ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_WINDOW_OBJECT, TRUSTEE_IS_NAME, TRUSTEE_IS_SID},
+        ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     },
     System::{
-        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
-            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectBasicUIRestrictions, JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject, SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+            JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+            JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+            JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
         },
-        StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop},
+        StationsAndDesktops::{CloseDesktop, CreateDesktopW, GetProcessWindowStation, GetUserObjectInformationW, HDESK, UOI_NAME},
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
         Threading::{
-            CreateProcessWithLogonW, GetCurrentThreadId, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-            PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOW,
+            CreateProcessWithLogonW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
         },
-        WindowsProgramming::GetUserNameW,
     },
 };
 
@@ -51,25 +52,24 @@ use azlin_secrets::Zeroizing;
 
 use crate::{
     exe_box::{First, Most, Plan},
-    exe_words,
+    exe_container_windows::{self, Container},
+    exe_look_windows, exe_words,
     fsio::{self, io_error},
     own_end::Left,
 };
 
-pub const HOW: &str = "under the account azci-job, in the folder of the job, without network connections (name lookups and pings still leave) and without the folders of anybody else";
-/// The hidden verb that ends everything that runs under the account of the programs. It runs under that account itself.
-pub const SWEEP: &str = "__exe-sweep";
+pub const HOW: &str = "under the account azci-job, in the folder of the job, in a container without a network and without the folders of anybody else";
 /// The name and the password of the account, one on each line, beside the folder of azci. Only azci and the administrators read it.
 const ACCOUNT_FILE: &str = "exe-account";
 /// What a program needs of the window station and the desktop it starts in, found by trying on Windows Server 2025: with fewer rights `user32.dll` does not
-/// start. Not among them: to change the list of rights, to take the object over, to read the screen.
+/// start. Not among them: to change the list of rights and to take the object over.
 const ON_THE_STATION: u32 = 0x0002_036f;
 const ON_THE_DESKTOP: u32 = 0x0002_01ff;
 /// What the program is told with when azci ends it.
-const ENDED: u32 = 0x4000_0001;
+pub const ENDED: u32 = 0x4000_0001;
 
 /// A handle that is closed when it goes.
-struct Held(HANDLE);
+pub struct Held(pub HANDLE);
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -80,16 +80,16 @@ impl Drop for Held {
 
 impl Held {
     /// A handle that a call of Windows returned; null and `INVALID_HANDLE_VALUE` stand for an error.
-    fn of(handle: HANDLE, what: &str) -> Result<Held, String> {
+    pub fn of(handle: HANDLE, what: &str) -> Result<Held, String> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE { Err(failed(what)) } else { Ok(Held(handle)) }
     }
 }
 
-fn failed(what: &str) -> String {
+pub fn failed(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
 
-fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
@@ -135,16 +135,28 @@ pub fn most() -> Result<Most, String> {
 /// A program in its job object.
 pub struct Raised {
     object: Held,
+    /// The first process: it ends with the exit code of the program.
     program: Held,
+    _desktop: Desktop,
     /// One program at a time: what is left of it is found by its account.
     _alone: fs::File,
+}
+
+/// How much of all processors together the program gets, in hundredths of a percent: all but one of them, and half of a single one.
+fn rate(processors: u64) -> u32 {
+    match u32::try_from(processors).unwrap_or(u32::MAX) {
+        0 | 1 => 5000,
+        all => (u64::from(all - 1) * 10_000 / u64::from(all)) as u32,
+    }
 }
 
 fn object(most: Most) -> Result<Held, String> {
     // SAFETY: both pointers may be null.
     let object = Held::of(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) }, "CreateJobObject")?;
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+    // below the service, which has to stop it on time
+    limits.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
     limits.BasicLimitInformation.ActiveProcessLimit = u32::try_from(most.processes).unwrap_or(512);
     limits.JobMemoryLimit = usize::try_from(most.memory << 20).unwrap_or(usize::MAX);
     let screen = JOBOBJECT_BASIC_UI_RESTRICTIONS {
@@ -157,16 +169,19 @@ fn object(most: Most) -> Result<Held, String> {
             | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
             | JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     };
+    let mut processors = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION { ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, ..Default::default() };
+    processors.Anonymous.CpuRate = rate(most.cpus);
     // SAFETY: each struct is the one of its class, with its own size, and lives until the call returns.
     let set = unsafe {
         SetInformationJobObject(object.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) != 0
             && SetInformationJobObject(object.0, JobObjectBasicUIRestrictions, (&raw const screen).cast(), size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32) != 0
+            && SetInformationJobObject(object.0, JobObjectCpuRateControlInformation, (&raw const processors).cast(), size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32) != 0
     };
     if set { Ok(object) } else { Err(failed("the limits of the job object")) }
 }
 
 /// Memory of Windows that is given back when it goes.
-struct Local(*mut core::ffi::c_void);
+pub struct Local(pub *mut core::ffi::c_void);
 
 impl Drop for Local {
     fn drop(&mut self) {
@@ -175,22 +190,44 @@ impl Drop for Local {
     }
 }
 
+/// The number of an account, as it is written: `S-1-5-21-...`.
+pub fn text_of(number: PSID) -> Result<String, String> {
+    let mut text = ptr::null_mut();
+    // SAFETY: the number is a whole one, and the pointer is to a local value.
+    if unsafe { ConvertSidToStringSidW(number, &raw mut text) } == 0 {
+        return Err(failed("the number of an account"));
+    }
+    let _text = Local(text.cast());
+    // SAFETY: the text ends with a zero and lives until `_text` goes.
+    let length = (0..).take_while(|at| unsafe { *text.add(*at) } != 0).count();
+    // SAFETY: as above.
+    Ok(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) }))
+}
+
 /// Lets the account use a window station or a desktop, beside those that may already.
-fn let_use(object: HANDLE, account: &Account, rights: u32, what: &str) -> Result<(), String> {
+fn let_use(object: HANDLE, who: &Who<'_>, rights: u32, what: &str) -> Result<(), String> {
     let told = |code: u32, step: &str| if code == 0 { Ok(()) } else { Err(format!("{what}, {step}: {}", std::io::Error::from_raw_os_error(code.cast_signed()))) };
     if object.is_null() {
         return Err(failed(what));
     }
-    let mut name = wide(&account.name);
+    let mut name = match who {
+        Who::Account(account) => wide(&account.name),
+        Who::AnyContainer => Vec::new(),
+    };
+    // `S-1-15-2-1`, every program in a container: its version, how many numbers follow, whose number it is (15), and the numbers. The station is the one of this
+    // service, and nobody else has a container there
+    let mut any: [u32; 4] = [u32::from_ne_bytes([1, 2, 0, 0]), u32::from_ne_bytes([0, 0, 0, 15]), 2, 1];
     let (mut before, mut about, mut after): (*mut ACL, PSECURITY_DESCRIPTOR, *mut ACL) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: the handle belongs to this process, and the pointers are to local values. `before` points into `about`.
     let code = unsafe { GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), &raw mut before, ptr::null_mut(), &raw mut about) };
     let _about = Local(about);
     told(code, "its rights")?;
     let mut entry = EXPLICIT_ACCESS_W { grfAccessPermissions: rights, grfAccessMode: GRANT_ACCESS, ..Default::default() };
-    entry.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
-    entry.Trustee.ptstrName = name.as_mut_ptr();
-    // SAFETY: one entry, whose name ends with a zero and lives until the call returns.
+    match who {
+        Who::Account(_) => (entry.Trustee.TrusteeForm, entry.Trustee.ptstrName) = (TRUSTEE_IS_NAME, name.as_mut_ptr()),
+        Who::AnyContainer => (entry.Trustee.TrusteeForm, entry.Trustee.ptstrName) = (TRUSTEE_IS_SID, any.as_mut_ptr().cast()),
+    }
+    // SAFETY: one entry, whose name or number is whole and lives until the call returns.
     let code = unsafe { SetEntriesInAclW(1, &raw const entry, before, &raw mut after) };
     let _after = Local(after.cast());
     told(code, "the new rights")?;
@@ -198,19 +235,56 @@ fn let_use(object: HANDLE, account: &Account, rights: u32, what: &str) -> Result
     told(unsafe { SetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, ptr::null_mut(), ptr::null_mut(), after, ptr::null()) }, "setting them")
 }
 
-fn let_on_the_station(account: &Account) -> Result<(), String> {
-    // SAFETY: neither handle is closed by the caller.
-    let (station, desktop) = unsafe { (GetProcessWindowStation(), GetThreadDesktop(GetCurrentThreadId())) };
-    let_use(station.cast(), account, ON_THE_STATION, "the window station")?;
-    let_use(desktop.cast(), account, ON_THE_DESKTOP, "the desktop")
+/// Who gets to use the station or a desktop.
+enum Who<'a> {
+    Account(&'a Account),
+    AnyContainer,
+}
+
+/// The desktop of one program, which goes with it.
+struct Desktop {
+    handle: HDESK,
+    name: String,
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: `make` opened it, and nothing else closes it.
+        unsafe { CloseDesktop(self.handle) };
+    }
+}
+
+impl Desktop {
+    fn make(account: &Account, name: &str) -> Result<Desktop, String> {
+        // SAFETY: the handle needs no closing.
+        let station = unsafe { GetProcessWindowStation() };
+        let called = wide(name);
+        // SAFETY: the name ends with a zero, and null stands for the usual.
+        let handle = unsafe { CreateDesktopW(called.as_ptr(), ptr::null(), ptr::null(), 0, GENERIC_ALL, ptr::null()) };
+        if handle.is_null() {
+            return Err(failed("a desktop for the program"));
+        }
+        let (mut room, mut length) = ([0u16; 128], 0);
+        // SAFETY: the room is as large as it is said to be. One place stays empty, so the text ends with a zero.
+        let told = unsafe { GetUserObjectInformationW(station.cast(), UOI_NAME, room.as_mut_ptr().cast(), 254, &raw mut length) };
+        let desktop = Desktop { handle, name: format!("{}\\{name}", String::from_utf16_lossy(room.split(|unit| *unit == 0).next().unwrap_or(&[]))) };
+        if told == 0 {
+            return Err(failed("the name of the window station"));
+        }
+        for who in [Who::Account(account), Who::AnyContainer] {
+            let_use(station.cast(), &who, ON_THE_STATION, "the window station")?;
+            let_use(desktop.handle.cast(), &who, ON_THE_DESKTOP, "the desktop")?;
+        }
+        Ok(desktop)
+    }
 }
 
 /// Starts a program under the account, still, and puts it into `object` before it runs.
-fn start(account: &Account, object: &Held, program: &Path, line: &str, variables: &[(String, String)], folder: &Path, log: &fs::File) -> Result<Held, String> {
+fn start(account: &Account, object: &Held, desktop: &Desktop, program: &Path, line: &str, variables: &[(String, String)], folder: &Path, log: &fs::File) -> Result<Held, String> {
     let (name, password) = (wide(&account.name), Zeroizing::new(wide(account.password.as_str())));
     let (here, program, folder, mut line, block) = (wide("."), wide(program), wide(folder), wide(line), exe_words::block(variables));
     crate::own_process_windows::close_sign_in()?;
-    let_on_the_station(account)?;
+    let mut desktop = wide(&desktop.name);
     let nothing = fs::File::open("NUL").map_err(|e| format!("NUL: {e}"))?;
     for file in [log, &nothing] {
         // SAFETY: the handle is open while `file` lives.
@@ -220,6 +294,7 @@ fn start(account: &Account, object: &Held, program: &Path, line: &str, variables
     }
     let about = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: desktop.as_mut_ptr(),
         dwFlags: STARTF_USESTDHANDLES,
         hStdInput: nothing.as_raw_handle(),
         hStdOutput: log.as_raw_handle(),
@@ -288,10 +363,10 @@ fn variables(plan: &Plan<'_>, account: &Account) -> Vec<(String, String)> {
     out
 }
 
-/// Gives the account the folders that it writes, and nothing above them.
-fn hand_over(account: &Account, folders: [&Path; 3]) -> Result<(), String> {
+/// Gives the account and the container the folders that the program writes, and nothing above them. The program needs both.
+fn hand_over(account: &Account, container: &str, folders: [&Path; 3]) -> Result<(), String> {
     for folder in folders {
-        let done = Command::new("icacls").arg(folder).args(["/grant", &format!("{}:(OI)(CI)M", account.name), "/T", "/C", "/Q"]).stdin(Stdio::null()).output().map_err(|e| format!("icacls: {e}"))?;
+        let done = Command::new("icacls").arg(folder).args(["/grant", &format!("{}:(OI)(CI)M", account.name), &format!("*{container}:(OI)(CI)M"), "/T", "/C", "/Q"]).stdin(Stdio::null()).output().map_err(|e| format!("icacls: {e}"))?;
         if !done.status.success() {
             return Err(format!("icacls {}: {}", folder.display(), String::from_utf8_lossy(&done.stderr).trim()));
         }
@@ -308,23 +383,28 @@ pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
     let account = account()?;
     let alone = fsio::lock_file_for(&account_lock()?, FOR_A_LOOK)?.ok_or("another program of another machine runs here, and there is one at a time")?;
     // what an azci left that was killed
-    if sweep(&account) == Left::Programs {
-        return Err("a program of an earlier job still runs here and could not be ended".to_string());
+    if exe_look_windows::left() == Left::Programs {
+        return Err("whether a program of an earlier job still runs here is not known, or it could not be ended".to_string());
     }
+    let name = exe_container_windows::name_of(plan.job)?;
     let (program, work) = (plain(&plan.program), plain(&plan.work));
-    hand_over(&account, [&work, &plan.home, &plan.tmp])?;
-    let object = object(plan.most)?;
+    hand_over(&account, &Container::of(&name)?.text()?, [&work, &plain(&plan.home), &plain(&plan.tmp)])?;
+    let (object, desktop) = (object(plan.most)?, Desktop::make(&account, &name)?);
     let log = crate::private::append(&plan.log).map_err(|e| io_error(&plan.log, &e))?;
-    let line = exe_words::line(&program.display().to_string(), plan.words)?;
-    let program = start(&account, &object, &program, &line, &variables(plan, &account), &work, &log)?;
-    Ok(Raised { object, program, _alone: alone })
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut words = vec![exe_container_windows::FIRST.to_string(), name, desktop.name.clone(), work.display().to_string(), program.display().to_string()];
+    words.extend(plan.words.iter().cloned());
+    let line = exe_words::line(&me.display().to_string(), &words)?;
+    // the first process starts in a folder that is open to it: that of the system
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let program = start(&account, &object, &desktop, &me, &line, &variables(plan, &account), Path::new(&system), &log)?;
+    Ok(Raised { object, program, _desktop: desktop, _alone: alone })
 }
 
 /// The job object of a killed azci is gone with it. What stands in none is ended by the next program and by this.
 pub fn end_of(_: &Path) -> Left {
-    let Ok(account) = account() else { return Left::Nothing };
     match account_lock().and_then(|lock| fsio::lock_file(&lock)) {
-        Ok(Some(_alone)) => sweep(&account),
+        Ok(Some(_alone)) => exe_look_windows::left(),
         // the program of another job runs: before it started, everything else under the account was ended
         Ok(None) => Left::Nothing,
         Err(why) => {
@@ -334,41 +414,17 @@ pub fn end_of(_: &Path) -> Left {
     }
 }
 
+/// Removes a folder of a job, also what the program closed to azci.
+pub fn remove(job: &Path, name: &str) -> Result<(), String> {
+    exe_look_windows::remove(job, name)
+}
+
 /// How long the next program waits for the end of the look after the last one.
 const FOR_A_LOOK: Duration = Duration::from_secs(70);
 
 /// Held by the one that uses the account, for a program or for a sweep.
 fn account_lock() -> Result<PathBuf, String> {
     Ok(account_file()?.with_extension("lock"))
-}
-
-/// Starts this azci under the account of the programs, which ends all others of that account.
-fn sweep(account: &Account) -> Left {
-    let swept = (|| -> Result<u32, String> {
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
-        let line = exe_words::line(&me.display().to_string(), &[SWEEP.to_string(), account.name.clone()])?;
-        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-        let object = object(Most { cpus: 1, memory: 256, processes: 4, open: 0, disk: 0, files: 0, log: 0 })?;
-        let nothing = fs::OpenOptions::new().write(true).open("NUL").map_err(|e| format!("NUL: {e}"))?;
-        let process = start(account, &object, &me, &line, &[("SystemRoot".to_string(), system.clone())], Path::new(&system), &nothing)?;
-        // SAFETY: the handle is open.
-        if unsafe { WaitForSingleObject(process.0, 60_000) } != WAIT_OBJECT_0 {
-            return Err("it takes too long".to_string());
-        }
-        code(&process)
-    })();
-    match swept {
-        Ok(0) => Left::Nothing,
-        Ok(1) => Left::Programs,
-        Ok(code) => {
-            eprintln!("AzCI: whether the program left something running is not known: the look for it ended with {code:#x}");
-            Left::Programs
-        }
-        Err(why) => {
-            eprintln!("AzCI: whether the program left something running is not known: {why}");
-            Left::Programs
-        }
-    }
 }
 
 fn code(process: &Held) -> Result<u32, String> {
@@ -383,77 +439,24 @@ impl Raised {
         match unsafe { WaitForSingleObject(self.program.0, 0) } {
             WAIT_TIMEOUT => Ok(First::Runs),
             // the 32 bits as they are: a crash is a large number (0xC0000005), and 0 is 0 only
-            WAIT_OBJECT_0 => code(&self.program).map(|code| First::Code(code.cast_signed())),
+            WAIT_OBJECT_0 => code(&self.program).map(|code| if code == exe_container_windows::NOT_STARTED { First::NotStarted("the lines above say why".to_string()) } else { First::Code(code.cast_signed()) }),
             _ => Err(failed("waiting for the program")),
         }
     }
 
+    /// Ends the job object, and has the system look for what stands in none.
     pub fn end(self) -> Left {
         // SAFETY: the handle is open.
         let ended = unsafe { TerminateJobObject(self.object.0, ENDED) } != 0;
-        let swept = account().map_or(Left::Programs, |account| sweep(&account));
-        if ended { swept } else { Left::Programs }
+        let left = exe_look_windows::left();
+        if ended && self.stands_empty() { left } else { Left::Programs }
     }
-}
 
-/// The account that this process runs under.
-fn my_account() -> Result<String, String> {
-    let mut name = [0u16; 257];
-    let mut length = name.len() as u32;
-    // SAFETY: the length is the one of the array, and both live until the call returns.
-    if unsafe { GetUserNameW(name.as_mut_ptr(), &raw mut length) } == 0 {
-        return Err(failed("the name of this account"));
+    /// Whether Windows counts no process in the job object any more.
+    fn stands_empty(&self) -> bool {
+        let mut count = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the struct is the one of its class, with its size, and lives until the call returns.
+        let asked = unsafe { QueryInformationJobObject(self.object.0, JobObjectBasicAccountingInformation, (&raw mut count).cast(), size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, ptr::null_mut()) };
+        asked != 0 && count.ActiveProcesses == 0
     }
-    let end = name.iter().position(|letter| *letter == 0).unwrap_or(name.len());
-    Ok(String::from_utf16_lossy(&name[..end]))
-}
-
-/// `azci __exe-sweep ACCOUNT`: ends every other process that this account may end, until a look finds none. The account has no rights, so those are its
-/// own. Under another account than the one that is named it ends nothing: an administrator may end nearly everything.
-pub fn sweep_here(args: &[String]) -> Result<u8, String> {
-    let me = my_account()?;
-    if args != [me.clone()] {
-        return Err(format!("azci starts this by itself, under the account of the programs; this is {me}"));
-    }
-    let until = Instant::now() + Duration::from_secs(30);
-    loop {
-        if others()? == 0 {
-            return Ok(0);
-        }
-        if Instant::now() > until {
-            return Ok(1);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// Ends what it can and says how many there were.
-fn others() -> Result<usize, String> {
-    // SAFETY: the call takes two numbers.
-    let list = Held::of(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }, "the list of the processes")?;
-    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-    let (me, mut found) = (std::process::id(), 0);
-    // SAFETY: the struct says its own size and lives as long as the loop.
-    let mut more = unsafe { Process32FirstW(list.0, &raw mut entry) } != 0;
-    while more {
-        let pid = entry.th32ProcessID;
-        if pid != 0 && pid != me {
-            // SAFETY: the call takes three numbers; null is an answer.
-            let process = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
-            if !process.is_null() {
-                let process = Held(process);
-                // SAFETY: the handle is open.
-                unsafe {
-                    // one that has ended already and is still named by somebody's handle does not count
-                    if WaitForSingleObject(process.0, 0) == WAIT_TIMEOUT {
-                        found += 1;
-                        TerminateProcess(process.0, ENDED);
-                    }
-                }
-            }
-        }
-        // SAFETY: as above.
-        more = unsafe { Process32NextW(list.0, &raw mut entry) } != 0;
-    }
-    Ok(found)
 }

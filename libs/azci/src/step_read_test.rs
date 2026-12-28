@@ -144,3 +144,46 @@ fn a_file_that_grows_is_copied_as_long_as_it_was_and_takes_that_room() {
     assert!(file(&work, "log").unwrap().copy_to(&work.join("two"), &mut room).unwrap_err().contains("too big"));
     assert!(!work.join("two").exists());
 }
+
+/// A junction needs no right that a job does not have.
+#[cfg(windows)]
+pub(crate) fn junction(at: &Path, to: &Path) {
+    let plain = |path: &Path| path.display().to_string().trim_start_matches(r"\\?\").to_string();
+    let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J", &plain(at), &plain(to)]).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_is_a_link_and_leads_nowhere() {
+    let (work, outside) = (scratch("junction"), scratch("junction-outside"));
+    fs::write(outside.join("node.key"), OF_THE_PERSON).unwrap();
+    fs::create_dir_all(work.join("job/in")).unwrap();
+    fs::write(work.join("job/in/file"), "mine").unwrap();
+    junction(&work.join("job/way"), &outside);
+    let job = work.join("job");
+    assert!(matches!(below(&job, "way").unwrap(), Stands::Link(to) if to.ends_with(outside.file_name().unwrap())));
+    assert!(file(&job, "way/node.key").unwrap_err().contains("is a link"));
+    assert_eq!(file(&job, "in/file").unwrap().text(100).unwrap(), "mine");
+    // another stream of a file, and a way up
+    assert!(file(&job, "in/file:other").is_err() && file(&job, "../job/in/file").is_err() && file(&job, "in\\file").is_err());
+    // the folder of the job itself
+    junction(&work.join("moved"), &outside);
+    assert!(below(&work.join("moved"), "node.key").err().unwrap().contains("is a link"));
+    // what a removal takes: the junction, and nothing behind it
+    remove_below(&work, "job").unwrap();
+    assert!(!work.join("job").exists() && outside.join("node.key").is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn all_names_of_a_large_folder_are_listed() {
+    let work = scratch("names");
+    let mut want: Vec<OsString> = (0..3000).map(|n| OsString::from(format!("{n:04}-a-name-of-some-length"))).collect();
+    for name in &want {
+        fs::write(work.join(name), "").unwrap();
+    }
+    want.sort_unstable();
+    let Stands::Folder(folder) = below(&work, "").unwrap() else { panic!("no folder") };
+    assert_eq!(folder.names().unwrap(), want);
+}

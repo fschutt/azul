@@ -65,6 +65,7 @@ pub mod engine_embedded;
 mod event;
 mod expr;
 mod exe_ask;
+mod exe_back;
 mod exe_box;
 #[cfg(target_os = "linux")]
 mod exe_filter;
@@ -74,6 +75,10 @@ mod exe_jail_linux;
 mod exe_jail_none;
 #[cfg(windows)]
 mod exe_jail_windows;
+#[cfg(windows)]
+mod exe_container_windows;
+#[cfg(windows)]
+mod exe_look_windows;
 #[cfg(windows)]
 mod exe_net_windows;
 mod exe_list;
@@ -418,7 +423,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         #[cfg(target_os = "linux")]
         Some(exe_jail_linux::FIRST) => return exe_jail_linux::first(&args[1..]),
         #[cfg(windows)]
-        Some(exe_jail_windows::SWEEP) => return exe_jail_windows::sweep_here(&args[1..]),
+        Some(exe_container_windows::FIRST) => exe_container_windows::first(&args[1..]),
+        #[cfg(windows)]
+        Some(exe_look_windows::VERB) => return exe_look_windows::command(&args[1..]),
         #[cfg(windows)]
         Some(exe_net_windows::VERB) => return exe_net_windows::command(&args[1..]).map(|()| 0),
         _ => {}
