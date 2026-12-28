@@ -4,7 +4,7 @@ mod leave_out;
 use leave_out::{leave_out, Needs};
 use super::*;
 
-use std::path::PathBuf;
+use azul_testroom::Room;
 
 use crate::cli::ProcessSpawner;
 use crate::fold::fold;
@@ -683,14 +683,6 @@ fn a_missing_git_and_a_slow_git_are_said_plainly() {
 
 // ---------------------------------------------------------------- the real git
 
-/// A directory of this test's own under the system's temporary directory, empty.
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("azforge-gitrepo-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temporary directory");
-    dir
-}
-
 fn real() -> Arc<dyn Spawner> {
     Arc::new(ProcessSpawner::default())
 }
@@ -715,8 +707,8 @@ fn git(dir: &std::path::Path, args: &[&str]) -> Option<CliOutput> {
     done.ok()
 }
 
-fn bare(name: &str) -> Option<(PathBuf, GitRepo)> {
-    let dir = scratch(name);
+fn bare(name: &str) -> Option<(Room, GitRepo)> {
+    let dir = Room::new(name);
     let init = git(&dir, &["init", "--quiet", "--bare"])?;
     assert_eq!(
         init.code,
@@ -906,7 +898,7 @@ fn comment_texts(store: &ShardStore<GitRepo>, entity: &Sealed) -> Vec<String> {
 
 #[test]
 fn real_git_two_clones_meet_in_a_bare_remote_and_a_race_ends_in_a_merge() {
-    let remote = scratch("remote");
+    let remote = Room::new("remote");
     if git(&remote, &["init", "--quiet", "--bare"]).is_none() {
         return;
     }
