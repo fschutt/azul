@@ -2404,6 +2404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-sdt"
 version = "0.1.0"
 dependencies = [

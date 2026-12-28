@@ -1,0 +1,37 @@
+[package]
+name = "azlin-run-program"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Runs another program: with a time limit, both outputs read at once and capped, its input closed or given on purpose, and the end
+    of everything that it started. Finds programs, and says which process is which.
+"""
+publish = false
+
+[lib]
+name = "azlin_run_program"
+path = "src/lib.rs"
+
+# The program that the tests start: it floods, waits, or leaves a child behind, as its arguments say.
+[[bin]]
+name = "run-program-child"
+path = "tests/child/main.rs"
+test = false
+doc = false
+
+[dependencies]
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

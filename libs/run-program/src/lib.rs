@@ -1,0 +1,512 @@
+//! Runs another program and says how that went.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use azlin_run_program::{End, Program, Run, Time};
+//!
+//! let ran = Run::new(Program::OnPath("git"), ["status", "--porcelain"], Time::AtMost(Duration::from_secs(10))).folder("/home/ada/letters").run();
+//! match ran {
+//!     Ok(ran) if ran.end == End::Code(0) => println!("{}", ran.out.text()),
+//!     Ok(ran) => println!("git: {}, {}", ran.end, ran.err.text()),
+//!     Err(why) => println!("{why}"), // "git is not on this machine"
+//! }
+//! ```
+//!
+//! What each run has, without being asked for it:
+//!
+//! - A time limit. Whoever wants none writes down why ([`Time::NoLimit`]).
+//! - Both outputs are read while the program runs, and each is capped. A program that prints more keeps running, and [`Printed::rest`] says how many
+//!   bytes were dropped. Its input is written at the same time, so neither side waits for the other.
+//! - The input is closed. Input, or the terminal of the person, is given with [`Run::input`].
+//! - It ends with everything that it started. `sh -c "server & exit 0"` ends the server too. On Unix the program gets a session of its own: SIGTERM goes
+//!   to its group, and SIGKILL after [`Limits::grace`]. A child that makes a new session for itself leaves this group and lives on; its open pipe holds
+//!   nobody up for longer than [`Limits::drain`] ([`Rest::StillOpen`]). On Windows it is a job object, which no child can leave, and there is no soft end.
+//! - With a session of its own it has no terminal, so `ssh` and `git` cannot stop to ask for a password there: they fail with a sentence.
+//! - On Windows no console window opens.
+//! - A program that cannot be started is an answer of its own ([`Why`]).
+//!
+//! A program that runs beside this one is started with [`Run::start`]. One that belongs to the person and lives on, for example the browser, is
+//! started with [`Run::leave`].
+
+mod find;
+#[cfg(windows)]
+pub mod job;
+mod pipes;
+pub mod process;
+mod running;
+#[cfg(not(any(unix, windows)))]
+#[path = "sys_none.rs"]
+mod sys;
+#[cfg(unix)]
+#[path = "sys_unix.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "sys_windows.rs"]
+mod sys;
+mod sys_process;
+pub mod window_thread;
+
+use std::{
+    ffi::{OsStr, OsString},
+    fmt,
+    fs::File,
+    io,
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
+
+pub use find::{find, find_in, NotFound, Places};
+pub use running::Running;
+pub use zeroize::Zeroizing;
+
+/// Which program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// This file. The path has to be absolute.
+    File(PathBuf),
+    /// The first one with this name in the folders of `PATH`. Folders of `PATH` that are empty or relative are left out: they would mean the folder
+    /// that the program is started in, and that may hold files of a stranger.
+    OnPath(&'static str),
+    /// As [`Program::OnPath`], then the folders where programs usually are ([`Places::PathAndUsual`]). For an app: one that is started from the Finder
+    /// has a `PATH` without Homebrew.
+    Usual(&'static str),
+}
+
+impl Program {
+    fn name(&self) -> String {
+        match self {
+            Program::File(path) => path.display().to_string(),
+            Program::OnPath(name) | Program::Usual(name) => (*name).to_string(),
+        }
+    }
+}
+
+/// How long a program may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Time {
+    AtMost(Duration),
+    /// As long as it wants, and the reason why that is right here.
+    NoLimit { because: &'static str },
+}
+
+/// What the program reads.
+#[derive(Debug, Default)]
+pub enum Input {
+    /// The end of the input, at once.
+    #[default]
+    Closed,
+    /// These bytes, then the end. They are wiped from the memory afterwards.
+    Bytes(Zeroizing<Vec<u8>>),
+    File(File),
+    /// What the caller writes into [`Running::input`]. Only with [`Run::start`].
+    Written,
+    /// The terminal of the person who started us, for example for an editor. The program then stays in our session, and at its end only it is ended.
+    Terminal,
+}
+
+/// Where an output goes.
+#[derive(Debug)]
+pub enum Output {
+    /// Into [`Ran`], up to a cap.
+    Kept(Cap),
+    Dropped,
+    /// To the same place as our own output.
+    Ours,
+    File(File),
+}
+
+/// How much of an output is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cap {
+    pub bytes: usize,
+    pub keep: Keep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    First,
+    /// For a long log, whose end says what went wrong.
+    Last,
+}
+
+impl Cap {
+    #[must_use]
+    pub fn first(bytes: usize) -> Cap {
+        Cap { bytes, keep: Keep::First }
+    }
+
+    #[must_use]
+    pub fn last(bytes: usize) -> Cap {
+        Cap { bytes, keep: Keep::Last }
+    }
+}
+
+/// Which of the two outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Out,
+    Err,
+}
+
+/// Whether a run goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    GoOn,
+    Now,
+}
+
+/// The limits of a run besides the caps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub time: Time,
+    /// It is ended when it has printed nothing for this long.
+    pub quiet: Option<Duration>,
+    /// How long it has between the word to end (SIGTERM) and the end by force. git uses it to remove its lock files.
+    pub grace: Duration,
+    /// How long its outputs are read after it has ended.
+    pub drain: Duration,
+}
+
+/// 4 MiB of each output is kept unless the caller says otherwise.
+pub const KEPT_BYTES: usize = 4 << 20;
+
+type Heard = Arc<dyn Fn(Stream, &[u8]) + Send + Sync>;
+
+/// A program that is about to run.
+pub struct Run {
+    program: Program,
+    words: Vec<OsString>,
+    folder: Option<PathBuf>,
+    clear: bool,
+    variables: Vec<(OsString, Option<OsString>)>,
+    input: Input,
+    out: Output,
+    err: Output,
+    heard: Option<Heard>,
+    limits: Limits,
+}
+
+impl Run {
+    pub fn new(program: Program, words: impl IntoIterator<Item = impl AsRef<OsStr>>, time: Time) -> Run {
+        Run {
+            program,
+            words: words.into_iter().map(|word| word.as_ref().to_os_string()).collect(),
+            folder: None,
+            clear: false,
+            variables: Vec::new(),
+            input: Input::Closed,
+            out: Output::Kept(Cap::first(KEPT_BYTES)),
+            err: Output::Kept(Cap::first(KEPT_BYTES)),
+            heard: None,
+            limits: Limits { time, quiet: None, grace: Duration::from_secs(3), drain: Duration::from_secs(2) },
+        }
+    }
+
+    /// The folder that it runs in. Without this it is ours.
+    #[must_use]
+    pub fn folder(mut self, folder: impl Into<PathBuf>) -> Run {
+        self.folder = Some(folder.into());
+        self
+    }
+
+    #[must_use]
+    pub fn variable(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Run {
+        self.variables.push((name.as_ref().to_os_string(), Some(value.as_ref().to_os_string())));
+        self
+    }
+
+    /// It does not get this variable of ours.
+    #[must_use]
+    pub fn without(mut self, name: impl AsRef<OsStr>) -> Run {
+        self.variables.push((name.as_ref().to_os_string(), None));
+        self
+    }
+
+    /// It gets no variable of ours, only those that [`Run::variable`] names after this. For a program that shall not see a token in our environment.
+    #[must_use]
+    pub fn only_named_variables(mut self) -> Run {
+        self.clear = true;
+        self.variables.clear();
+        self
+    }
+
+    /// Its messages are in English and its numbers have a point, whatever language the machine has. For output that a program reads.
+    #[must_use]
+    pub fn plain_words(self) -> Run {
+        self.variable("LC_ALL", "C").without("LANGUAGE")
+    }
+
+    #[must_use]
+    pub fn input(mut self, input: Input) -> Run {
+        self.input = input;
+        self
+    }
+
+    /// Where its standard output goes.
+    #[must_use]
+    pub fn out(mut self, output: Output) -> Run {
+        self.out = output;
+        self
+    }
+
+    /// Where its error output goes.
+    #[must_use]
+    pub fn err(mut self, output: Output) -> Run {
+        self.err = output;
+        self
+    }
+
+    /// `heard` gets each piece of a kept output as it arrives, also what is past the cap. It runs on the thread that reads that output: while it does not
+    /// return, the program can stop at a full pipe, until its time is over.
+    #[must_use]
+    pub fn heard(mut self, heard: impl Fn(Stream, &[u8]) + Send + Sync + 'static) -> Run {
+        self.heard = Some(Arc::new(heard));
+        self
+    }
+
+    /// It is ended when it has printed nothing for this long. For a download or a build whose whole time nobody can name.
+    #[must_use]
+    pub fn quiet(mut self, limit: Duration) -> Run {
+        self.limits.quiet = Some(limit);
+        self
+    }
+
+    #[must_use]
+    pub fn grace(mut self, grace: Duration) -> Run {
+        self.limits.grace = grace;
+        self
+    }
+
+    #[must_use]
+    pub fn drain(mut self, drain: Duration) -> Run {
+        self.limits.drain = drain;
+        self
+    }
+
+    /// Runs it to its end.
+    ///
+    /// # Errors
+    ///
+    /// It did not start.
+    pub fn run(self) -> Result<Ran, NotStarted> {
+        self.run_until(&|| Stop::GoOn)
+    }
+
+    /// As [`Run::run`], and ends it as soon as `stop` says so, for example when the person presses Cancel. `stop` is asked about 50 times a second.
+    ///
+    /// # Errors
+    ///
+    /// It did not start.
+    pub fn run_until(mut self, stop: &dyn Fn() -> Stop) -> Result<Ran, NotStarted> {
+        if window_thread::is_here() {
+            return Err(NotStarted { program: self.program.name(), why: Why::OnTheWindowThread });
+        }
+        if matches!(self.input, Input::Written) {
+            self.input = Input::Closed;
+        }
+        Ok(running::start(self, sys::Life::OfThisThread)?.wait_until(stop))
+    }
+
+    /// Starts it and returns while it runs. It ends when the [`Running`] is dropped.
+    ///
+    /// # Errors
+    ///
+    /// It did not start.
+    pub fn start(self) -> Result<Running, NotStarted> {
+        running::start(self, sys::Life::OfTheValue)
+    }
+
+    /// Starts a program that lives on without us, for example the browser with a page. It gets no input, its outputs are dropped, and no limit counts.
+    /// `ended` is called on a thread of its own when this program ends, also when what it opened goes on: `xdg-open` ends with the code 3 when there is
+    /// no browser.
+    ///
+    /// # Errors
+    ///
+    /// It did not start.
+    pub fn leave(self, ended: impl FnOnce(End) + Send + 'static) -> Result<(), NotStarted> {
+        running::leave(self, ended)
+    }
+
+    /// The command, and the name for messages.
+    fn command(&self) -> Result<(Command, String), NotStarted> {
+        let name = self.program.name();
+        let not = |why| NotStarted { program: name.clone(), why };
+        let path = || self.variables.iter().rev().find(|(variable, _)| variable == "PATH").map_or_else(|| if self.clear { None } else { std::env::var_os("PATH") }, |(_, value)| value.clone());
+        let missing = |found: Result<PathBuf, NotFound>| {
+            found.map_err(|e| not(match e {
+                NotFound::Nowhere => Why::NoSuchProgram,
+                NotFound::NeedsDeveloperTools => Why::NeedsDeveloperTools,
+            }))
+        };
+        let file = match &self.program {
+            Program::File(path) if path.is_absolute() => path.clone(),
+            Program::File(_) => return Err(not(Why::NotAbsolute)),
+            Program::OnPath(name) => missing(find_in(name, path().as_deref(), Places::Path))?,
+            Program::Usual(name) => missing(find_in(name, path().as_deref(), Places::PathAndUsual))?,
+        };
+        let mut command = Command::new(file);
+        command.args(&self.words);
+        if self.clear {
+            command.env_clear();
+        }
+        for (variable, value) in &self.variables {
+            match value {
+                Some(value) => command.env(variable, value),
+                None => command.env_remove(variable),
+            };
+        }
+        if let Some(folder) = &self.folder {
+            command.current_dir(folder);
+        }
+        Ok((command, name))
+    }
+}
+
+/// What came of a run.
+#[derive(Debug)]
+pub struct Ran {
+    pub end: End,
+    pub out: Printed,
+    pub err: Printed,
+}
+
+impl Ran {
+    /// Whether it ended by itself with the code 0.
+    #[must_use]
+    pub fn went_well(&self) -> bool {
+        self.end == End::Code(0)
+    }
+}
+
+/// How it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Code(i32),
+    /// Another process, or the system, ended it with this signal (Unix).
+    Signal(i32),
+    /// We ended it: it ran longer than this.
+    OverTime(Duration),
+    /// We ended it: it printed nothing for this long.
+    Quiet(Duration),
+    /// We ended it, because the caller said so.
+    Stopped,
+    /// The system does not say.
+    NotKnown(io::ErrorKind),
+}
+
+impl End {
+    fn of(status: std::process::ExitStatus) -> End {
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+            return End::Signal(signal);
+        }
+        status.code().map_or(End::NotKnown(io::ErrorKind::Other), End::Code)
+    }
+}
+
+impl fmt::Display for End {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            End::Code(code) => write!(f, "ended with the code {code}"),
+            End::Signal(signal) => write!(f, "was ended by the signal {signal}"),
+            End::OverTime(limit) => write!(f, "did not end within {limit:?} and was stopped"),
+            End::Quiet(limit) => write!(f, "printed nothing for {limit:?} and was stopped"),
+            End::Stopped => f.write_str("was stopped"),
+            End::NotKnown(error) => write!(f, "ended, and the system does not say how ({error})"),
+        }
+    }
+}
+
+/// What it printed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Printed {
+    pub bytes: Vec<u8>,
+    pub rest: Rest,
+}
+
+/// What [`Printed::bytes`] does not hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rest {
+    /// It is all there.
+    #[default]
+    Complete,
+    /// So many bytes were over the cap.
+    Dropped(u64),
+    /// A process that it left behind still has the output open; more may come that nobody reads. So many bytes were over the cap.
+    StillOpen { dropped: u64 },
+    /// The output could not be read to its end.
+    Broken(io::ErrorKind),
+}
+
+impl Printed {
+    /// As text. Bytes that are no UTF-8 become `U+FFFD`.
+    #[must_use]
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.bytes)
+    }
+
+    /// The bytes, when all of them are there. For output that is only right as a whole, for example JSON.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not whole.
+    pub fn whole(&self) -> Result<&[u8], Rest> {
+        match self.rest {
+            Rest::Complete => Ok(&self.bytes),
+            rest => Err(rest),
+        }
+    }
+}
+
+/// It did not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotStarted {
+    pub program: String,
+    pub why: Why,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    NoSuchProgram,
+    /// macOS has only the placeholder of this program, which opens a window that asks to install Apple's command line tools.
+    NeedsDeveloperTools,
+    /// The program is there. Its first line (`#!`) names another one that is missing, or the loader that it needs is.
+    NoInterpreter,
+    /// The folder that it shall run in is missing.
+    NoFolder,
+    NotAllowed,
+    /// It is built for another processor or another system.
+    OtherMachine,
+    /// Its file is still being written, for longer than a second.
+    Busy,
+    /// [`Program::File`] with a path that is not absolute.
+    NotAbsolute,
+    /// This thread draws the window, which would stand still until the program ends.
+    OnTheWindowThread,
+    /// The system could not put it into a group or job of its own, so its children could not be ended.
+    NoGroup(io::ErrorKind),
+    Other(io::ErrorKind),
+}
+
+impl fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let NotStarted { program, why } = self;
+        match why {
+            Why::NoSuchProgram => write!(f, "{program} is not on this machine"),
+            Why::NeedsDeveloperTools => write!(f, "{program} comes with Apple's command line tools, and they are not installed"),
+            Why::NoInterpreter => write!(f, "{program} is there, and the program that has to run it is not"),
+            Why::NoFolder => write!(f, "{program} did not start: the folder for it does not exist"),
+            Why::NotAllowed => write!(f, "{program} did not start: this user may not run it"),
+            Why::OtherMachine => write!(f, "{program} is made for another processor or system"),
+            Why::Busy => write!(f, "{program} did not start: its file is still being written"),
+            Why::NotAbsolute => write!(f, "{program} is not a full path"),
+            Why::OnTheWindowThread => write!(f, "{program} was not started: the window would stand still"),
+            Why::NoGroup(error) => write!(f, "{program} did not start: the system gives it no group of its own ({error})"),
+            Why::Other(error) => write!(f, "{program} did not start: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NotStarted {}
