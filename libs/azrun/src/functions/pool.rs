@@ -323,7 +323,7 @@ impl Pools {
     pub fn start(limits: PoolLimits, starter: Arc<dyn Start>) -> Arc<Pools> {
         let pools = Arc::new(Pools { limits, starter, state: Mutex::new(State::default()), changed: Condvar::new() });
         let keeper = Arc::clone(&pools);
-        let _ = thread::Builder::new().name("azrun-sandboxes".to_string()).spawn(move || crate::fault::again("azrun", "the keeper of the sandboxes", &|| keeper.lock().stopped, &mut || keeper.keep()));
+        crate::fault::begun("azrun", "the keeper of the sandboxes", thread::Builder::new().name("azrun-sandboxes".to_string()).spawn(move || crate::fault::again("azrun", "the keeper of the sandboxes", &|| keeper.lock().stopped, &mut || keeper.keep())));
         pools
     }
 

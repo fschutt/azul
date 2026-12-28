@@ -55,6 +55,14 @@ pub fn again(name: &str, lost: impl Display, is_over: &dyn Fn() -> bool, work: &
     }
 }
 
+/// Says it when the system gave no thread for `lost`: who starts one and goes on without it leaves a trace of what does not happen now.
+pub fn begun(name: &str, lost: impl Display, spawned: std::io::Result<thread::JoinHandle<()>>) {
+    if let Err(error) = spawned {
+        // drop: not `eprintln!`, which panics when nobody reads the standard error any more
+        let _ = writeln!(std::io::stderr(), "{name}: the system gave no thread for {lost}, which does not happen now: {error}");
+    }
+}
+
 /// The line for the log. Of a fault that comes again and again only the first ones are said, and later how many there were ([`Limit`]).
 pub fn say(name: &str, lost: &dyn Display, fault: &Fault) {
     // One log for the whole program, as there is one standard error.

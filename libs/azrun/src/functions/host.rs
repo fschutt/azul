@@ -245,7 +245,7 @@ fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
             continue;
         };
         let table = Arc::clone(table);
-        let _ = thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the arrival of one sandbox", || {
+        crate::fault::begun("azrun", "the arrival of one sandbox", thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the arrival of one sandbox", || {
             let mut head = [0u8; ID_DIGITS + 1];
             if stream.set_read_timeout(Some(ARRIVE_WAIT)).is_err() || stream.read_exact(&mut head).is_err() || stream.set_read_timeout(None).is_err() {
                 return;
@@ -255,7 +255,7 @@ fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
             if let Some(to) = to {
                 let _ = to.send((head[ID_DIGITS], stream));
             }
-        }));
+        })));
     }
 }
 
