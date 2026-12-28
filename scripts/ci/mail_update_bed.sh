@@ -20,8 +20,8 @@ fi
 TESTS=$2; FILES=$3; W=$4; HOST=mail.example.org
 mount -t proc proc /proc
 mkdir "$W/bin" "$W/ca" "$W/etc" "$W/var" "$W/opt"
-# /etc is a copy (what only root may read stays out of it), the others begin empty
-cp -r /etc/. "$W/etc/" 2>/dev/null || true
+# /etc is a copy, the others begin empty
+cp -r /etc/. "$W/etc/" 2>/dev/null || true # drop: what only the machine's root may read stays out, and the bed needs none of it
 mount --bind "$W/etc" /etc
 mount --bind "$W/var" /var; mkdir -p /var/backups /var/lib /var/log /var/tmp
 mount --bind "$W/opt" /opt; mount -t tmpfs tmpfs /run; mkdir -p /run/systemd/system /var/log/stalwart
