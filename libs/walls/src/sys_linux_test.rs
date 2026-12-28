@@ -21,6 +21,8 @@ use crate::{
 
 /// A handle that the test leaves open.
 const LEFT_OPEN: RawFd = 77;
+/// The one of another test, which runs beside it.
+const ALSO_LEFT_OPEN: RawFd = 78;
 
 struct Bed {
     folder: PathBuf,
@@ -164,18 +166,18 @@ fn the_program_inside() {
     print!("\n{out}");
 }
 
-fn leave_a_handle_open() -> OwnedFd {
+fn leave_a_handle_open(number: RawFd) -> OwnedFd {
     let null = File::open("/dev/null").unwrap();
-    // SAFETY: a number that nothing in this test program uses; without the flag a program that is started gets it.
+    // SAFETY: a number that only one test uses and nothing else in this test program; without the flag a program that is started gets it.
     unsafe {
-        assert_eq!(libc::dup2(null.as_raw_fd(), LEFT_OPEN), LEFT_OPEN);
-        OwnedFd::from_raw_fd(LEFT_OPEN)
+        assert_eq!(libc::dup2(null.as_raw_fd(), number), number);
+        OwnedFd::from_raw_fd(number)
     }
 }
 
 #[test]
 fn a_hostile_program_does_nothing_but_its_work_and_without_the_locks_it_does_everything() {
-    let _open = leave_a_handle_open();
+    let _open = leave_a_handle_open(LEFT_OPEN);
     let bed = Bed::new("hostile");
     let words = bed.words();
     let free = Command::new(&words.program).args(&words.words).envs(bed.variables()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -266,10 +268,8 @@ fn a_step_that_fails_is_told_by_its_name_and_nothing_runs() {
     let group = fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open("/dev/null").unwrap();
     let faults = refused(start(Words { group: Some(group), ..bed.words() }, &bed.may(), Offers::ask(), accept_none));
     assert_eq!(faults, [(Which::Limits, Fault::Step { step: Step::Group, error: libc::EBADF })]);
-    // what this system cannot do yet, and memory that nobody holds after all
+    // memory that nobody holds after all
     assert_eq!(refused(start(Words { group: None, ..bed.words() }, &bed.may(), Offers::ask(), accept_none)), [(Which::Limits, Fault::NotForThisSystem(Field::Memory))]);
-    let handles = vec![fs::File::open("/dev/null").unwrap().into()];
-    assert_eq!(refused(start(Words { handles, ..bed.words() }, &bed.may(), Offers::ask(), accept_none)), [(Which::Handles, Fault::NotForThisSystem(Field::Handles))]);
     assert!(!bed.folder.join("own/new").exists());
 }
 
@@ -279,6 +279,23 @@ fn a_program_that_is_not_one_is_told_as_that() {
     let program = bed.folder.join("read/text");
     let answer = start(Words { program, ..bed.words() }, &bed.may(), Offers::ask(), accept_none);
     assert!(matches!(&answer, Err(NotStarted::Program(error)) if error.kind() == io::ErrorKind::PermissionDenied), "{answer:?}");
+}
+
+/// A handle that is named goes along, and one that lies open beside it does not.
+#[test]
+fn only_the_handles_that_are_named_go_along() {
+    let bed = Bed::new("handles");
+    let _open = leave_a_handle_open(ALSO_LEFT_OPEN);
+    let mut may = bed.may();
+    may.files.system = System::Programs;
+    let accept: Policy = |_| Answer::Accept;
+    let secret = bed.folder.join("outside/handed-over");
+    fs::write(&secret, "from outside").unwrap();
+    let handed = fs::File::open(&secret).unwrap();
+    let script = format!("cat <&{}; cat {} || echo ' no path'; cat <&{ALSO_LEFT_OPEN} && echo 'left open'; echo end", handed.as_raw_fd(), secret.display());
+    let words = Words { program: "/bin/bash".into(), words: vec!["-c".into(), script.into()], handles: vec![handed.into()], ..bed.words() };
+    let output = start(words, &may, Offers::ask(), accept).unwrap().child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from outside no path\nend\n", "{output:?}");
 }
 
 /// A program that ends at once is looked at too: what the kernel says of it is there until somebody waits for it.

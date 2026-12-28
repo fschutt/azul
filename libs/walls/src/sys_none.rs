@@ -3,7 +3,7 @@
 pub use std::process::Child;
 
 use crate::{
-    lock::{Fault, Locks, NotStarted, Policy, Which},
+    lock::{Fault, Lock, Locks, NotStarted, Policy, Which},
     may::{May, Words},
     offers::{Filter, Landlock, Offers},
     process::Process,
@@ -23,6 +23,25 @@ pub struct Started {
     pub child: Child,
     pub process: Process,
     pub locks: Locks,
+}
+
+/// Each lock says that it is not built.
+pub fn locks(_may: &May, _offers: Offers) -> Locks {
+    let none = || Lock::Refused(Fault::NotBuilt);
+    Locks {
+        files: none(),
+        ports: none(),
+        datagrams: none(),
+        streams: none(),
+        services: none(),
+        calls: none(),
+        processes: none(),
+        words_of_others: none(),
+        rights: none(),
+        handles: none(),
+        user: none(),
+        limits: none(),
+    }
 }
 
 /// Starts nothing on this system.
