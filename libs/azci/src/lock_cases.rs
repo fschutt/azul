@@ -10,6 +10,8 @@
 //! A lock is proved when the acts of its case ([`Case::acts`]) were tried and refused. The hostile program tries one act at a time and has three
 //! answers ([`Tried`]).
 
+use serde::{Deserialize, Serialize};
+
 use crate::{lock_linux, lock_mac, lock_windows};
 
 /// One thing that a hostile job must not be able to do.
@@ -128,7 +130,8 @@ pub enum Machine {
 }
 
 /// One of the three locks round a job. A person sees them, and a network can ask for all three.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Wall {
     /// The WASM engine.
     Engine,
@@ -176,7 +179,7 @@ pub fn missing(kind: Kind, up: &dyn Fn(Wall) -> Up) -> Vec<(Wall, Up)> {
 }
 
 /// One hostile act, which the hostile program does on the system it is built for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
     ReadKeyFile,
     ReadHomeOfPerson,
@@ -235,7 +238,8 @@ pub enum Act {
 }
 
 /// What the hostile program says of an act.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 #[must_use]
 pub enum Tried {
     Refused,
