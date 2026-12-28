@@ -131,6 +131,7 @@ fn every_reason_has_words() {
         Cause::Native(name()),
         Cause::NoTool(name()),
         Cause::MadeUp,
+        Cause::Target(name()),
         Cause::FromJob { program: name(), maker: "build".to_string() },
         Cause::Container,
         Cause::Services,

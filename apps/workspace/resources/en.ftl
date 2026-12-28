@@ -5488,6 +5488,7 @@ azworkspace-ci-system-unknown = a system that is known only during the run
 azworkspace-ci-why-needs = needs { $name }
 azworkspace-ci-why-no-tool = no tool for { $name }
 azworkspace-ci-why-made-up = the name of a program is known only during the run
+azworkspace-ci-why-target = Rust code for { $name } is not checked in WASM
 azworkspace-ci-why-from-job = { $name } comes from the job { $job } and runs only on its system
 azworkspace-ci-why-container = needs a container
 azworkspace-ci-why-services = needs service containers

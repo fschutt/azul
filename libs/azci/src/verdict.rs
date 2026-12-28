@@ -12,8 +12,9 @@ use crate::{
     apt::{self, Class, PackageUse},
     apt_index::{DeepSummary, Looked, Role},
     catalogue::Catalogue,
-    check::{Finding, Need, Report, Verdict},
+    check::{Apart, Finding, Need, Report, Verdict},
     ready::Ask,
+    rust_target::Checked,
     workflow::{Os, What, Workflow},
 };
 
@@ -68,6 +69,8 @@ pub enum Cause {
     MadeUp,
     /// This program is made by another job, for the system that the job ran on.
     FromJob { program: String, maker: String },
+    /// A command checks Rust code for this target, and the store has no standard library for it.
+    Target(String),
     Container,
     Services,
     /// A script, an action or a called workflow that was not read.
@@ -107,6 +110,8 @@ pub struct JobVerdict {
     pub more: usize,
     /// The jobs it takes artifacts or outputs from.
     pub after: Vec<String>,
+    /// The targets of its cargo commands, and what the WASM lane makes of each.
+    pub targets: Vec<Checked>,
     /// What holds for each cell of its matrix, by the id of the cell; empty for a job without one.
     pub cells: BTreeMap<String, JobVerdict>,
 }
@@ -116,7 +121,7 @@ impl JobVerdict {
         let lane = blockers.iter().map(|b| b.lane).max().unwrap_or(Lane::Wasm);
         let more = blockers.len().saturating_sub(MOST_BLOCKERS);
         blockers.truncate(MOST_BLOCKERS);
-        JobVerdict { job: job.to_string(), lane, blockers, more, after, cells: BTreeMap::new() }
+        JobVerdict { job: job.to_string(), lane, blockers, more, after, targets: Vec::new(), cells: BTreeMap::new() }
     }
 
     /// What holds for one cell of the matrix: another one may ask for a program that is not here.
@@ -210,6 +215,11 @@ fn command_text(workflow: &Workflow, cell: &str, step: Option<usize>, program: &
 
 fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
     let what = || f.what.clone();
+    match &f.apart {
+        Some(Apart::FromJob(maker)) => return Cause::FromJob { program: what(), maker: maker.clone() },
+        Some(Apart::Target(target)) => return Cause::Target(target.clone()),
+        None => {}
+    }
     match f.kind {
         Need::Runner => match (workflow.jobs.iter().find(|job| job.id == f.cell), f.what.as_str()) {
             (_, "container") => Cause::Container,
@@ -219,7 +229,6 @@ fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
             (None, _) => Cause::System(Os::Unknown),
         },
         Need::Script => Cause::NotRead(what()),
-        Need::Program if f.maker.is_some() => Cause::FromJob { program: what(), maker: f.maker.clone().unwrap_or_default() },
         Need::Program | Need::Action => match (f.verdict, &f.linux) {
             (_, Some(program)) => Cause::Native(program.clone()),
             (Verdict::Native, None) => Cause::Native(what()),
@@ -239,8 +248,11 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         Some(reason) => format!("{why} [reason: {}]", reason.name()),
         None => why.to_string(),
     };
-    let (lane, fix) = match (f.verdict, f.kind) {
-        _ if f.maker.is_some() => (Lane::Native, format!("run the job on the native node that runs {}", f.maker.as_deref().unwrap_or_default())),
+    let apart = f.apart.as_ref().map(|apart| match apart {
+        Apart::FromJob(maker) => (Lane::Native, format!("run the job on the native node that runs {maker}")),
+        Apart::Target(_) => (Lane::Native, format!("run the job on a native node, or give the command --target {} to read the code for WebAssembly", crate::rust_target::STANDARD[0])),
+    });
+    let (lane, fix) = apart.unwrap_or_else(|| match (f.verdict, f.kind) {
         (Verdict::Native, _) if f.linux.is_some() => {
             let program = f.linux.as_deref().unwrap_or_default();
             let node = if f.kvm { "a Linux node with /dev/kvm (azci kvm test)" } else { "a Linux node" };
@@ -252,7 +264,7 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         (Verdict::Missing, Need::Action) => (Lane::Tool, format!("the store has no WASM build for `{}`: add one, or replace the action with run lines that use store tools", f.what)),
         (Verdict::Missing, _) => (Lane::Tool, format!("add a WASM build of `{}` to the store, or replace the step", f.what)),
         _ => (Lane::Tool, "write the program's name in the script: a name made up when the script runs cannot be checked".to_string()),
-    };
+    });
     Blocker { lane, cause: cause_of(workflow, f), step: f.step, what, why: named(&f.note), fix }
 }
 
@@ -467,7 +479,8 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
         let ids: Vec<&String> = workflow.jobs.iter().filter(|job| &job.key == key).map(|job| &job.id).collect();
         let of_cell = |id: &String| JobVerdict::of(key, each.iter().filter(|(_, about)| about.has(id)).map(|(blocker, _)| blocker.clone()).collect(), after.clone());
         let cells = if ids.len() > 1 { ids.into_iter().map(|id| (id.clone(), of_cell(id))).collect() } else { BTreeMap::new() };
-        jobs.push(JobVerdict { cells, ..JobVerdict::of(key, each.into_iter().map(|(blocker, _)| blocker).collect(), after) });
+        let targets = report.targets.get(key).map(|found| found.iter().cloned().collect()).unwrap_or_default();
+        jobs.push(JobVerdict { cells, targets, ..JobVerdict::of(key, each.into_iter().map(|(blocker, _)| blocker).collect(), after) });
     }
     Verdicts { jobs, skipped: report.skipped.clone(), native_packages }
 }
@@ -542,6 +555,7 @@ impl Verdicts {
                 "verdict": j.lane.name(),
                 "says": j.lane.phrase(),
                 "after": j.after,
+                "rust_targets": j.targets.iter().map(Checked::json).collect::<Vec<_>>(),
                 "blockers": j.blockers.iter().map(|b| json!({
                     "lane": b.lane.name(), "step": b.step.map(|s| s + 1), "what": b.what, "why": b.why, "fix": b.fix,
                 })).collect::<Vec<_>>(),

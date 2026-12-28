@@ -36,9 +36,10 @@ use crate::{
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
+    rust_target::{self, Checked, Work},
     tool_version::{self, Fit, Ours, Program},
     verdict,
-    workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
+    workflow::{self, ActionKind, Job, Os, Platform, Step, What, Workflow},
 };
 
 /// The groups of `ready_groups`, in the order they are shown.
@@ -149,8 +150,17 @@ pub struct Finding {
     pub kvm: bool,
     /// The step is `@linux PROGRAM ...`: only a node that put PROGRAM on its list can take the job.
     pub linux: Option<String>,
-    /// The program comes from this job, as an artifact.
-    pub maker: Option<String>,
+    /// Why a program that is known does not do here.
+    pub apart: Option<Apart>,
+}
+
+/// Why a program that is known does not do in the WASM lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Apart {
+    /// This job makes it, for its own system.
+    FromJob(String),
+    /// It checks the code for this target, and the store has no standard library for it.
+    Target(String),
 }
 
 /// Whether a step can run in WASM, from what was found in it.
@@ -276,6 +286,8 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         artifacts: false,
         made: Vec::new(),
         before: BTreeSet::new(),
+        target: TargetOf::default(),
+        targets: BTreeMap::new(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
@@ -332,6 +344,8 @@ pub struct Report {
     pub is_cut: bool,
     /// The jobs of this machine have a network: a door that decides about each host.
     pub has_door: bool,
+    /// By the key of the job: the targets of its cargo commands.
+    pub targets: BTreeMap<String, BTreeSet<Checked>>,
 }
 
 /// Whether the check knows what stands in for an action, or why nothing does.
@@ -458,6 +472,19 @@ static CARGO_OWN: [&str; 40] = [
 /// The programs the subcommands of cargo need besides cargo.
 static CARGO_NEEDS: [(&str, &str); 2] = [("fmt", "rustfmt"), ("clippy", "clippy-driver")];
 
+/// The most targets of one job that are kept.
+const MOST_TARGETS: usize = 32;
+
+/// What says the target of a cargo command that does not name one.
+#[derive(Default)]
+struct TargetOf {
+    platform: Option<Platform>,
+    /// `CARGO_BUILD_TARGET` of the step or its job.
+    env: Option<String>,
+    /// `build.target` of the checkout.
+    config: Option<String>,
+}
+
 struct Site {
     job: String,
     cell: String,
@@ -500,6 +527,10 @@ struct Checker<'a> {
     /// The artifacts of all jobs, and the keys of the jobs that the job being read waits for.
     made: Vec<ready::Made>,
     before: BTreeSet<String>,
+    /// What says the target of a cargo command that does not name one.
+    target: TargetOf,
+    /// By the key of the job.
+    targets: BTreeMap<String, BTreeSet<Checked>>,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
     commands: Vec<Ran>,
@@ -715,7 +746,7 @@ impl Checker<'_> {
             reason: reason_of(verdict, what, &note),
             kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
             linux,
-            maker: None,
+            apart: None,
             note: line,
             via: site.via.clone(),
         });
@@ -785,10 +816,33 @@ impl Checker<'_> {
         let name = program_base(name);
         let maker = if verdict == Verdict::Missing { self.maker_of(site, name) } else { None };
         let Some(maker) = maker else { return self.add(site, Need::Program, name, verdict, note) };
-        let kept = self.findings.len();
-        self.add(site, Need::Program, name, Verdict::Native, format!("the job {maker} builds it for its own system and hands it on as an artifact"));
-        if let Some(finding) = self.findings.get_mut(kept) {
-            finding.maker = Some(maker);
+        let note = format!("the job {maker} builds it for its own system and hands it on as an artifact");
+        self.add_apart(site, name, note, Apart::FromJob(maker));
+    }
+
+    /// A program for a native node, and why.
+    fn add_apart(&mut self, site: &Site, name: &str, note: String, apart: Apart) {
+        let at = self.findings.len();
+        self.add(site, Need::Program, name, Verdict::Native, note);
+        if let Some(finding) = self.findings.get_mut(at) {
+            finding.apart = Some(apart);
+        }
+    }
+
+    /// The targets that a command of cargo is about.
+    fn rust_targets(&mut self, site: &Site, command: &Command, work: Work) {
+        // a job of another system does not run here at all
+        let Some(platform) = self.target.platform.as_ref().filter(|platform| platform.os == Os::Linux) else { return };
+        let asked = rust_target::asked(command, self.target.env.as_deref(), self.target.config.as_deref(), platform);
+        for checked in asked.into_iter().map(|asked| rust_target::checked(work, asked)) {
+            if let Checked::NotHere { asked } = &checked {
+                let note = format!("it reads the code for {asked}, and the Rust of the store has the standard library of {} only", rust_target::STANDARD.join(" and "));
+                self.add_apart(site, "cargo", note, Apart::Target(crate::textfmt::cut(asked, LONGEST_WHAT)));
+            }
+            let kept = self.targets.entry(site.job.clone()).or_default();
+            if kept.len() < MOST_TARGETS {
+                kept.insert(checked);
+            }
         }
     }
 
@@ -801,6 +855,9 @@ impl Checker<'_> {
     fn cargo(&mut self, site: &Site, command: &Command) {
         self.program(site, "cargo");
         let Some(sub) = crate::inventory::cargo_subcommand(command) else { return };
+        if let Some(work) = Work::of(sub) {
+            self.rust_targets(site, command, work);
+        }
         if sub == "install" {
             // `cargo install -p x` has no crate name; the words that are not options are
             let crates: Vec<&str> = command
@@ -1467,6 +1524,7 @@ impl Checker<'_> {
             );
         }
         let windows = job.platform.os == Os::Windows;
+        self.target.platform = Some(job.platform.clone());
         for (index, step) in job.steps.iter().enumerate() {
             if step.condition == Tri::False {
                 continue;
@@ -1478,6 +1536,8 @@ impl Checker<'_> {
                 via: None,
             };
             self.step_needs(&site, step);
+            let env = |of: &BTreeMap<String, String>| of.get("CARGO_BUILD_TARGET").cloned();
+            self.target.env = env(&step.env).or_else(|| env(&step.env_open)).or_else(|| env(&job.env)).or_else(|| env(&job.env_open));
             self.what(&site, workflow, &step.what, step.condition, windows);
         }
     }
@@ -1532,6 +1592,8 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         artifacts: false,
         made: ready::made(workflow),
         before: BTreeSet::new(),
+        target: TargetOf { config: root.and_then(rust_target::of_config), ..TargetOf::default() },
+        targets: BTreeMap::new(),
         demands: Vec::new(),
         commands: Vec::new(),
         kept: 0,
@@ -1598,6 +1660,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         commands: checker.commands,
         is_cut,
         has_door,
+        targets: checker.targets,
     }
 }
 

@@ -47,6 +47,7 @@ use crate::{
     refusal::Refusal,
     runner, system,
     plan,
+    rust_target::Checked,
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -128,6 +129,8 @@ pub struct Entry {
     pub stays: Option<String>,
     /// It deploys the pages of the workflow (`ci_pages.rs`).
     pub pages: Option<ci_pages::Deploy>,
+    /// The targets of its cargo commands, and what the WASM lane makes of each.
+    pub targets: Vec<Checked>,
 }
 
 /// One `actions/cache` step of a job, as planned.
@@ -374,6 +377,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 print: None,
                 secrets: ci_secrets::read_by(job).into_iter().collect(),
                 pages: ci_pages::deploy_of(workflow, job),
+                targets: verdict.map(|verdict| verdict.targets.clone()).unwrap_or_default(),
             }
         })
         .collect()
@@ -864,11 +868,12 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
         let node = if done.node.is_empty() { String::new() } else { format!(" on {}", done.node) };
         let cache = if done.cache.is_empty() { String::new() } else { format!("[{}]", done.cache) };
         let log = done.job.map_or(String::new(), |n| format!("(azci logs {n})"));
+        let targets = entry.targets.iter().filter_map(Checked::text).collect::<Vec<_>>().join("; ");
         let without = if done.without.is_empty() { String::new() } else { format!("passed without: {}", end::told(&done.without)) };
         let parts = match &done.end {
-            Final::Passed => vec![format!("{}{node}", done.job.map_or(String::new(), |n| format!("job {n}"))), done.basis.text(), without, done.note.clone(), cache],
-            Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text()],
-            Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), done.note.clone(), cache],
+            Final::Passed => vec![format!("{}{node}", done.job.map_or(String::new(), |n| format!("job {n}"))), done.basis.text(), without, targets, done.note.clone(), cache],
+            Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text(), targets],
+            Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), targets, done.note.clone(), cache],
             Final::Failed(why) | Final::TimedOut(why) | Final::Lost(why) | Final::Blocked(why) => vec![why.clone(), log, done.note.clone(), cache],
             Final::StoppedAnswering(_) => vec![done.end.reason(), log, done.note.clone(), cache],
             Final::Cancelled => vec![log],
@@ -899,6 +904,7 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], ve
             let mut row = json!({
                 "id": e.id, "key": e.key, "file": e.file.display().to_string(),
                 "seconds": d.seconds, "job": d.job.map(|c| c.to_string()), "node": d.node, "note": d.note, "cache": d.cache,
+                "rust_targets": e.targets.iter().map(Checked::json).collect::<Vec<_>>(),
             });
             d.end.put_into(&mut row, &d.without);
             d.basis.put_into(&mut row);
@@ -2033,6 +2039,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.fate = own_lane::fate(&workflow, job, verdicts.jobs.iter().find(|v| v.job == job.key), &listing);
                 // the programs are those of this machine
                 entry.tools.clear();
+                entry.targets.clear();
                 entry.stays = Some("a native job runs on the machine that starts the run".to_string());
                 // its place has every file of the commit, whatever its checkout step names, or without one
                 entry.reads = ci_cache::Reads::Whole;

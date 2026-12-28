@@ -83,6 +83,7 @@ fn cause_words(cause: &Cause) -> Words {
         Cause::Native(program) => needs(program),
         Cause::NoTool(program) => Words::new("azworkspace-ci-why-no-tool").arg("name", program),
         Cause::MadeUp => Words::new("azworkspace-ci-why-made-up"),
+        Cause::Target(name) => Words::new("azworkspace-ci-why-target").arg("name", name),
         Cause::FromJob { program, maker } => Words::new("azworkspace-ci-why-from-job").arg("name", program).arg("job", maker),
         Cause::Container => Words::new("azworkspace-ci-why-container"),
         Cause::Services => Words::new("azworkspace-ci-why-services"),

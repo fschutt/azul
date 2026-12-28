@@ -323,3 +323,33 @@ fn a_program_of_an_earlier_job_is_named_with_the_job_that_makes_it() {
     assert!(found.iter().any(|(cause, ..)| *cause == Cause::NoTool("other-tool".to_string())), "{found:?}");
     assert!(of("").iter().any(|(cause, ..)| *cause == Cause::NoTool("doc-tool".to_string())));
 }
+
+#[test]
+fn a_check_of_linux_code_goes_to_a_native_node_and_a_test_says_what_it_ran_as() {
+    let text = "jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo clippy --all-targets
+  wasm:
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_BUILD_TARGET: wasm32-wasip1
+    steps:
+      - run: cargo check
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo test
+";
+    let verdicts = judged(text);
+    let linux = "x86_64-unknown-linux-gnu".to_string();
+    let check = job(&verdicts, "check");
+    assert!(check.lane == Lane::Native && check.blockers.iter().any(|one| one.cause == Cause::Target(linux.clone())), "{check:?}");
+    assert_eq!(job(&verdicts, "wasm").targets, [Checked::AsAsked("wasm32-wasip1".to_string())]);
+    assert!(job(&verdicts, "wasm").blockers.iter().all(|one| !matches!(one.cause, Cause::Target(_))));
+    assert_eq!(job(&verdicts, "test").targets, [Checked::Instead { asked: linux, got: "wasm32-wasip1" }]);
+    let jobs = &verdicts.json()["jobs"];
+    let row = jobs.as_array().unwrap().iter().find(|row| row["job"] == "test").unwrap();
+    assert_eq!(row["rust_targets"], serde_json::json!([{"asked": "x86_64-unknown-linux-gnu", "checked": "wasm32-wasip1"}]));
+}

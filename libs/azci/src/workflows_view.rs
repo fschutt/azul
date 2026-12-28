@@ -690,6 +690,7 @@ fn shown(cause: &Cause) -> Cause {
         Cause::Native(name) => Cause::Native(short(name)),
         Cause::NoTool(name) => Cause::NoTool(short(name)),
         Cause::MadeUp => Cause::MadeUp,
+        Cause::Target(name) => Cause::Target(short(name)),
         Cause::FromJob { program, maker } => Cause::FromJob { program: short(program), maker: short(maker) },
         Cause::Container => Cause::Container,
         Cause::Services => Cause::Services,

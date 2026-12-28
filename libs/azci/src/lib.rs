@@ -206,6 +206,7 @@ pub mod runs_view;
 pub mod runs_answer;
 pub mod rustc_cache;
 mod rustc_flags;
+mod rust_target;
 mod rustc_measure;
 mod rustc_toolchain;
 mod secrets;
