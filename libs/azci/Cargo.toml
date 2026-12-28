@@ -26,7 +26,7 @@ test-hooks = ["azul?/test-hooks"]
 # node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
 # source of azlin-crypto.
-mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "dep:azlin-mesh", "azlin-tls/quic", "azlin-crypto/os-rng"]
+mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:noq", "dep:rustls", "dep:n0-future", "dep:tokio", "dep:azlin-mesh", "azlin-tls/quic", "azlin-crypto/os-rng"]
 # For tests: the tests that reach the internet (tools.azlin.io, archive.ubuntu.com) run instead of being ignored. Off by default.
 real-network-tests = []
 # For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
@@ -108,6 +108,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 azlin-mesh = { path = "../../libs/mesh", features = ["tokio"], optional = true }
 # The iroh transport of the feature `mesh`: the version, the features and the crypto provider of the dll's `iroh` feature (same lock entries).
 iroh = { version = "1.2", default-features = false, features = ["tls-ring"], optional = true }
+# The QUIC and the TLS of iroh itself (same lock entries), for one handshake: which machine answers at an address (src/mesh/net/dial_ask.rs).
+noq = { version = "1.5", default-features = false, features = ["runtime-tokio", "rustls"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
 n0-future = { version = "0.3", optional = true }
 

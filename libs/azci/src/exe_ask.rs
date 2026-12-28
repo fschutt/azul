@@ -66,6 +66,14 @@ pub enum FileSays {
 }
 
 impl Os {
+    pub fn name(self) -> &'static str {
+        match self {
+            Os::Linux => "Linux",
+            Os::Windows => "Windows",
+            Os::MacOs => "macOS",
+        }
+    }
+
     fn tag(self) -> &'static str {
         match self {
             Os::Linux => "linux",
@@ -76,6 +84,22 @@ impl Os {
 }
 
 impl Cpu {
+    pub fn name(self) -> &'static str {
+        match self {
+            Cpu::X86_64 => "x86-64",
+            Cpu::Arm64 => "ARM64",
+        }
+    }
+
+    /// By the word that `uname -m` and Rust have for it.
+    pub fn named(word: &str) -> Option<Cpu> {
+        match word {
+            "x86_64" | "amd64" => Some(Cpu::X86_64),
+            "aarch64" | "arm64" => Some(Cpu::Arm64),
+            _ => None,
+        }
+    }
+
     fn tag(self) -> &'static str {
         match self {
             Cpu::X86_64 => "x86_64",
@@ -86,16 +110,7 @@ impl Cpu {
 
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let os = match self.os {
-            Os::Linux => "Linux",
-            Os::Windows => "Windows",
-            Os::MacOs => "macOS",
-        };
-        let cpu = match self.cpu {
-            Cpu::X86_64 => "x86-64",
-            Cpu::Arm64 => "ARM64",
-        };
-        write!(f, "{os} on {cpu}")
+        write!(f, "{} on {}", self.os.name(), self.cpu.name())
     }
 }
 

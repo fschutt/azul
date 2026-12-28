@@ -76,6 +76,7 @@ mod exe_list;
 mod exe_send;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exe_words;
+pub mod machine_check;
 mod windows_setup;
 mod export;
 mod follow;
@@ -464,6 +465,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "advise" => return advise::command(rest),
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
+        "check" if rest.iter().any(|arg| arg == "--machine") => return machine_check::command(rest),
         "check" => return check::command(rest),
         "__runs" => return runs_answer::command(&store, rest),
         "__ci-watch" => return ci_watch::serve(&store, rest),

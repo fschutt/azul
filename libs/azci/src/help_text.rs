@@ -441,6 +441,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci check", "which jobs of the CI files of a push can run here"),
             ("azci check FILE.yml", "which jobs of one workflow file can run here"),
             ("azci check ci:pr", "which jobs of the CI files of a pull request can run here"),
+            ("azci check --machine", "what this machine can take, and what is worth a look on it"),
         ],
         sentence: "Tells for each job of CI files whether it can run here, with one verdict each.",
         usages: &[
@@ -452,6 +453,8 @@ pub static COMMANDS: &[Cmd] = &[
             "azci check FILE.yml --json",
             "azci check FILE.yml --plan",
             "azci check FILE.yml --event workflow_dispatch --input run_mode=deploy",
+            "azci check --machine",
+            "azci check --machine --node NAME --needs git,rust --json",
         ],
         examples: &[
             ("the files that a push to this branch starts", "azci check"),
@@ -459,6 +462,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("the files that a pull request starts", "azci check ci:pr"),
             ("one file, for a manual run with an input", "azci check .github/workflows/ci.yml --event workflow_dispatch --input run_mode=deploy"),
             ("the check, then the plan", "azci check .github/workflows/ci.yml --plan"),
+            ("this machine, and the programs that your jobs need", "azci check --machine --needs git,rust"),
         ],
         flags: &[
             JSON,
@@ -470,6 +474,9 @@ pub static COMMANDS: &[Cmd] = &[
             ("--write-lock", "FILE", "with --observed: write the tool lock of that run"),
             ("--no-called", "", "leave out the workflows that a job calls"),
             ("--bust-cache", "NAMES", "show the step caches NAMES (comma list, or all) as misses"),
+            ("--machine", "", "check a machine: processor, memory, disk and the ways in that are open; it only reads"),
+            ("--node", "NAME", "with --machine: a Linux machine that was installed over ssh"),
+            ("--needs", "NAMES", "with --machine: name the programs of this list that are missing (git, rust, node, python, msvc, cc, docker)"),
         ],
         notes: &[
             "A check with an empty argument list is ci:push: every file of .github/workflows that a push to this branch starts (its on: and its branch",
@@ -1431,6 +1438,7 @@ pub static COMMANDS: &[Cmd] = &[
             "azci native forbid programs NAME",
             "azci native server --join NAME --at ID@IP:PORT --name MACHINE --allow-programs MACHINE",
             "azci native server",
+            "azci native server --close rdp",
             "azci native server --undo",
             "sudo azci native box",
             "sudo azci native box --undo",
@@ -1448,6 +1456,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("a job that runs it", "azci run -- '@linux --until-line AZCI-KVM-OK --timeout 120 qemu-system-x86_64 -accel kvm -m 64 -nographic -drive format=raw,file=boot.img'"),
             ("allow the Mac", "azci native allow macos"),
             ("a newer azci for the service of this Windows machine", "azci native server"),
+            ("Remote Desktop closed in the firewall of this Windows machine, after a yes", "azci native server --close rdp"),
             ("run the programs that the machine laptop sends", "azci native allow programs laptop"),
         ],
         flags: &[

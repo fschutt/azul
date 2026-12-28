@@ -287,7 +287,7 @@ pub fn hostname() -> String {
 // joining
 
 /// Where to find a member without the local network's search.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Direct {
     pub id: EndpointId,
     pub addr: SocketAddr,
