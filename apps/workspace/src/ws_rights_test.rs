@@ -286,8 +286,9 @@ fn an_owner_says_which_one_he_is() {
     assert_eq!(ws.workspace.owners(), ["anna@example.org", "ben@example.org"].map(|address| ws.workspace.key_of(address)));
     ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), ..made_now() });
     assert!(reduce(&mut ws, Act::Own(None)).is_empty() && ws.is_unowned());
-    reduce(&mut ws, Act::Own(Some("ben@example.org".to_string())));
-    assert_eq!((acts(&ws), ws.actor_role()), ("ben@example.org".to_string(), Some(Role::Owner)));
+    let ben = ws.workspace.key_of("ben@example.org");
+    reduce(&mut ws, Act::Own(Some(ben.clone())));
+    assert_eq!((ws.actor(), ws.actor_role()), (ben, Some(Role::Owner)));
 }
 
 /// Whoever has just made a workspace is its owner, also before there is anybody in it, and whoever they add is a member: also the first one. Their own
@@ -345,9 +346,9 @@ fn the_first_person_who_is_added_changes_no_servers_and_no_people() {
     workspace.people[0].account = Some(lena);
     save(&dir, &workspace);
     let mut ws = start(&dir);
-    assert_eq!((ws.actor().as_str(), ws.actor_role()), ("lena@example.org", Some(Role::Member)));
+    assert_eq!((acts(&ws), ws.actor_role()), ("lena@example.org".to_string(), Some(Role::Member)));
     let before = ws.workspace.clone();
-    let herself = || "lena@example.org".to_string();
+    let herself = || before.key_of("lena@example.org");
     for (act, why) in [(Act::AddServerSheet, ANY), (Act::SubmitServer, ANY), (Act::RemoveDomain("example.org".to_string()), ANY), (Act::AddPerson, GROUPS)] {
         assert_eq!(key_of(refused(&ws, &act)).as_deref(), Some(why), "{act:?}");
     }

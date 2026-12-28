@@ -212,7 +212,7 @@ fn as_root(ssh: &dyn SshTransport, root: &Target, script: &str) -> Result<(), St
 /// the processor of the server changes nothing.
 pub(crate) fn install_args(plan: &InstallPlan, key: PathBuf, source: Option<ServerSource>) -> InstallArgs {
     let ssh = if plan.ssh_port == 22 { plan.login.clone() } else { format!("{}:{}", plan.login, plan.ssh_port) };
-    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), https_bind: Some(EVERY_ADDRESS.to_string()), runner: source.is_some() && !plan.update, server_source: source, ..InstallArgs::default() }
+    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), https_bind: Some(EVERY_ADDRESS.to_string()), runner: source.as_ref().is_some_and(|source| source.release.is_some()) && !plan.update, server_source: source, ..InstallArgs::default() }
 }
 
 /// The arguments of `azci install --ssh` for the plan.

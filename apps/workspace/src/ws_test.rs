@@ -60,7 +60,7 @@ fn the_overview_goes_on_with_the_setup_of_the_email_until_it_is_finished() {
     // Mid-way workspace: card offers Continue and Start again.
     let mut mid = Workspace::default();
     mid.onboarding.page = azworkspace_core::admin_model::Page::WebAddress;
-    mid.onboarding.furthest = azworkspace_core::admin_model::Page::WebAddress;
+    mid.onboarding.furthest = azworkspace_core::admin_model::Page::Server;
     mid.onboarding.stopped = true;
     m.ws = window_on(mid);
     let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());

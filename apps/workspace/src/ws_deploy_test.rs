@@ -376,7 +376,7 @@ fn a_removal_that_no_machine_heard_of_is_not_shown_as_done() {
     everybody(Health::Down);
     let (gone, cmds) = take_out(&mut model);
     assert_eq!((said(&cmds), model.network(&main).expect("main").sent), (Some("azworkspace-networks-unsent-silent"), Sent::NotYet(NotYet::Silent)));
-    assert!(shown(&model).contains(&gone) && !shape(&cmds).contains(&"log"));
+    assert!(shown(&model).contains(&gone) && !shape(&cmds).contains(&"log"), "{gone} {:?} {:?}", shown(&model), shape(&cmds));
     let line = |model: &Workspace| crate::ws_lines::lines(model, 0).into_iter().find(|line| line.id == format!("network:{main}:unsent"));
     let found = line(&model).expect("a line to look at");
     assert_eq!((found.source.as_str(), found.fix, found.place), ("main", Some(azworkspace_core::checks::Fix::SendAgain), crate::ws_lines::Place::Network(main.clone())));
