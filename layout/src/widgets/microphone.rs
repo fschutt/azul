@@ -269,14 +269,24 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
 /// headless run's stand-in - `capture_common::mic_backend`), in a build without
 /// one the 440 Hz test tone, in chunks until the widget unmounts. What does not open and what is gone is opened again: the
 /// chosen microphone when it is back, the system's own meanwhile.
-extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadReceiver) {
+extern "C" fn mic_worker(init: RefAny, sender: ThreadSender, recv: ThreadReceiver) {
+    hear_with(mic_backend, init, sender, recv);
+}
+
+/// [`mic_worker`] with the backend that `backend` names at each look for a microphone.
+fn hear_with(
+    backend: fn() -> Option<AudioCaptureVTable>,
+    mut init: RefAny,
+    mut sender: ThreadSender,
+    mut recv: ThreadReceiver,
+) {
     let (rate, channels, device) = init
         .downcast_ref::<MicThreadInit>()
         .map_or((48_000, 1, AzString::from_const_str("")), |i| (i.sample_rate, i.channels, i.device.clone()));
 
     let mut told = None;
     loop {
-        match open_mic(mic_backend(), rate, channels, device.as_str()) {
+        match open_mic(backend(), rate, channels, device.as_str()) {
             Ok((source, handle)) => {
                 told = None;
                 let end = capture(&source, handle, rate, channels, &mut sender, &mut recv);
@@ -669,15 +679,11 @@ mod autotest_generated {
         (tx, receiver)
     }
 
-    /// Runs `mic_worker` with `init` against a sender that rejects the first frame.
+    /// Runs the worker with `init` against a sender that rejects the first frame, and returns the frames it managed to send.
     ///
-    /// Returns `(frames the worker managed to send, took_the_test_tone_path)`. The
-    /// flag is read *after* the run on purpose: `MIC_BACKEND` is a `OnceLock`, so
-    /// "still unregistered afterwards" proves it was unregistered *during* the run
-    /// — and another test in this binary (`capture_common`) may register one at any
-    /// time. Assertions about the 440 Hz tone are gated on it; the path-independent
-    /// invariants are always checked.
-    fn run_worker(init: RefAny) -> (Vec<SentFrame>, bool) {
+    /// It runs without a backend, so it sends the test tone: another test of this binary (`capture_common`) registers one for the
+    /// whole process, and a worker that waits for a microphone of that one never ends.
+    fn run_worker(init: RefAny) -> Vec<SentFrame> {
         let _gate = WORKER_GATE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -688,13 +694,13 @@ mod autotest_generated {
 
         let (_rx, sender) = stopped_sender();
         let (_tx, receiver) = silent_receiver();
-        mic_worker(init, sender, receiver);
+        hear_with(|| None, init, sender, receiver);
 
         let sent = WORKER_LOG
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        (sent, mic_backend().is_none())
+        sent
     }
 
     /// The tone worker's chunk length: ~20 ms of interleaved samples, never empty
@@ -1045,7 +1051,7 @@ mod autotest_generated {
 
     #[test]
     fn worker_stops_after_the_first_rejected_send_and_tags_frames_with_its_init() {
-        let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
+        let sent = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 8_000,
             channels: 2,
             device: AzString::from_const_str(""),
@@ -1062,9 +1068,6 @@ mod autotest_generated {
             assert_eq!(f.writeback, mic_writeback as WriteBackCallbackType as usize);
         }
 
-        if !tone_path {
-            return; // a platform backend is registered: not the test tone
-        }
         assert_eq!(sent.len(), 1);
         let samples = &sent[0].samples;
         assert_eq!(
@@ -1127,7 +1130,7 @@ mod autotest_generated {
 
     #[test]
     fn worker_with_a_foreign_init_falls_back_to_48khz_mono() {
-        let (sent, tone_path) = run_worker(RefAny::new(0_u64));
+        let sent = run_worker(RefAny::new(0_u64));
 
         for f in &sent {
             assert_eq!(
@@ -1135,9 +1138,6 @@ mod autotest_generated {
                 (48_000, 1),
                 "a bad init must not panic - it defaults"
             );
-        }
-        if !tone_path {
-            return;
         }
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].samples.len(), expected_chunk_len(48_000, 1));
@@ -1148,7 +1148,7 @@ mod autotest_generated {
         // rate 0 makes the phase step `2*PI*440/0.0` = +inf. The chunk length still
         // has to clamp to >= 1 frame, the emitted samples still have to be finite,
         // and the worker still has to terminate.
-        let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
+        let sent = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 0,
             channels: 1,
             device: AzString::from_const_str(""),
@@ -1159,19 +1159,6 @@ mod autotest_generated {
         for f in &sent {
             assert_eq!((f.sample_rate, f.channels), (0, 1));
         }
-        if !tone_path {
-            return;
-        }
-        // Tone-path only, like every sibling worker test. `capture_common`'s
-        // `register_mic_backend_is_first_wins_and_passes_f32_samples_through`
-        // installs a process-wide `OnceLock` backend whose `read` deliberately
-        // yields `[NaN, inf, -inf, -0.0]` to prove the vtable passes samples
-        // through untouched. Once that test has run, `mic_worker` takes the
-        // backend branch and never evaluates a phase step at all — so asserting
-        // finiteness ABOVE the gate made this test fail depending on which other
-        // test happened to run first in the same process. (It passed under
-        // `cargo nextest`, which forks per test, and failed under `cargo test`,
-        // which does not.)
         assert!(
             sent.iter().all(|f| f.samples.iter().all(|s| s.is_finite())),
             "an infinite phase step must not leak NaN/inf into the samples"
@@ -1182,7 +1169,7 @@ mod autotest_generated {
 
     #[test]
     fn worker_with_zero_channels_emits_an_empty_chunk_and_stops() {
-        let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
+        let sent = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 48_000,
             channels: 0,
             device: AzString::from_const_str(""),
@@ -1190,9 +1177,6 @@ mod autotest_generated {
 
         for f in &sent {
             assert_eq!(f.channels, 0);
-        }
-        if !tone_path {
-            return;
         }
         assert_eq!(sent.len(), 1);
         assert!(
@@ -1215,14 +1199,11 @@ mod autotest_generated {
             (100, 2, 4),
             (100, 3, 6),
         ] {
-            let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
+            let sent = run_worker(RefAny::new(MicThreadInit {
                 sample_rate: rate,
                 channels,
                 device: AzString::from_const_str(""),
             }));
-            if !tone_path {
-                return;
-            }
             assert_eq!(sent.len(), 1, "rate {rate} must emit exactly one chunk");
             assert_eq!(
                 sent[0].samples.len(),
