@@ -9,7 +9,10 @@ use std::{
     thread::JoinHandle,
 };
 
-use crate::{compiled, last, name_of, Machine, Refused, Step, Told, Who};
+use crate::{
+    attributes::{self, Places},
+    compiled, last, name_of, Machine, Refused, Step, Told, Who,
+};
 
 const SET_FILTER: libc::c_ulong = 1;
 /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP gets slower.
@@ -180,7 +183,8 @@ struct Answered {
 
 const RECEIVE: libc::c_ulong = 0xC050_2100;
 const ANSWER: libc::c_ulong = 0xC018_2101;
-/// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop costs the server nothing.
+/// After so many refusals of one process nobody listens any longer, and the kernel refuses by itself. A call that was made for it, and one that the system said
+/// no to, does not count.
 pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
 pub(crate) const STACK: usize = 128 * 1024;
@@ -207,22 +211,49 @@ impl Drop for Watching {
 const STILL_WAITS: libc::c_ulong = 0x4008_2102;
 
 /// Fails when nobody waits for the answer any more: the number of a thread can be somebody else's by then.
-fn still_waits(listener: &OwnedFd, id: u64) -> io::Result<()> {
+pub(crate) fn still_waits(listener: &OwnedFd, id: u64) -> io::Result<()> {
     // SAFETY: the kernel reads one number.
     if unsafe { libc::syscall(libc::SYS_ioctl, listener.as_raw_fd(), STILL_WAITS, &raw const id) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// A copy of the socket that is the first argument of the call. What was read of the process before this counts only when this comes back well.
+/// The low half of an argument.
+pub(crate) fn word(asked: &Asked, at: usize) -> u32 {
+    u32::try_from(asked.arguments[at] & 0xFFFF_FFFF).unwrap_or(u32::MAX)
+}
+
+pub(crate) fn done(answer: libc::c_int) -> io::Result<()> {
+    if answer < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Copies memory of the process, from the address `from` on. How much there was; the end of what is there can come earlier than that of `into`.
+pub(crate) fn read_of(asked: &Asked, from: u64, into: &mut [u8]) -> io::Result<usize> {
+    let to = libc::iovec { iov_base: into.as_mut_ptr().cast(), iov_len: into.len() };
+    let from = libc::iovec { iov_base: from as *mut libc::c_void, iov_len: into.len() };
+    let pid = i32::try_from(asked.pid).map_err(|_| io::Error::from_raw_os_error(libc::ESRCH))?;
+    // SAFETY: the kernel writes at most the length of `into` there; the other address is one of the other process.
+    let read = unsafe { libc::process_vm_readv(pid, &raw const to, 1, &raw const from, 1, 0) };
+    usize::try_from(read).map_err(|_| io::Error::last_os_error())
+}
+
+/// A copy of what the process that asks has open under this number. What was read of it before this counts only when this comes back well.
+pub(crate) fn handle_of(asked: &Asked, listener: &OwnedFd, number: RawFd) -> io::Result<OwnedFd> {
+    copy_of(asked, listener, &handle(process_of(asked.pid)?)?, number)
+}
+
+/// A copy of the socket that is the first argument of the call, as [`handle_of`].
 pub(crate) fn socket_of(asked: &Asked, listener: &OwnedFd, process: &OwnedFd) -> io::Result<OwnedFd> {
-    let socket = i32::try_from(asked.arguments[0] & 0xFFFF_FFFF).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
+    copy_of(asked, listener, process, RawFd::from_ne_bytes(word(asked, 0).to_ne_bytes()))
+}
+
+fn copy_of(asked: &Asked, listener: &OwnedFd, process: &OwnedFd, number: RawFd) -> io::Result<OwnedFd> {
     // SAFETY: plain numbers.
-    let socket = new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), socket, 0u32) })?;
+    let copy = new(unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), number, 0u32) })?;
     still_waits(listener, asked.id)?;
-    Ok(socket)
+    Ok(copy)
 }
 
 /// The descriptor that a call has just made.
-fn new(made: libc::c_long) -> io::Result<OwnedFd> {
+pub(crate) fn new(made: libc::c_long) -> io::Result<OwnedFd> {
     if made < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -295,13 +326,17 @@ fn process_of(thread: u32) -> io::Result<u32> {
     status.lines().find_map(|line| line.strip_prefix("Tgid:")?.trim().parse().ok()).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-/// What the watch of an engine says to a call: `listen` is made here when the socket has a port, and everything else is refused.
-fn judged(asked: &Asked, listener: &OwnedFd, machine: Machine) -> Result<(), Said> {
-    if u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine)) != Some("listen") {
+/// What the watch of an engine says to a call: `listen` is made here when the socket has a port, a change of rights and times when the program may write the
+/// file, and everything else is refused.
+fn judged(asked: &Asked, listener: &OwnedFd, places: &Places, machine: Machine) -> Result<(), Said> {
+    let name = u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine)).unwrap_or_default();
+    if let Some(call) = attributes::Call::of(name) {
+        return attributes::changed(call, asked, listener, places);
+    }
+    if name != "listen" {
         return Err(Said::Refused(asked.refused(machine)));
     }
-    let process = handle(process_of(asked.pid)?)?;
-    let socket = socket_of(asked, listener, &process)?;
+    let socket = handle_of(asked, listener, RawFd::from_ne_bytes(word(asked, 0).to_ne_bytes()))?;
     match listened(&socket, asked.arguments[1], Listens::OnItsPort)? {
         Listened::Done => Ok(()),
         Listened::Refused => Err(Said::Refused(Refused::Address)),
@@ -321,20 +356,20 @@ impl From<io::Error> for Said {
     }
 }
 
-/// Answers the calls of the process with this listener. A `listen` on a socket that has a port is made for it. Everything else is refused and said to
-/// `heard` before the process goes on.
+/// Answers the calls of the process with this listener. A `listen` on a socket that has a port is made for it, and so are changes of the rights and times of
+/// files in `places`. Everything else is refused and said to `heard` before the process goes on.
 ///
 /// # Errors
 ///
 /// The error of the system when there is no thread for it. The process is refused all the same: nobody has its listener then.
-pub fn watch(listener: OwnedFd, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
+pub fn watch(listener: OwnedFd, places: Places, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
     let machine = here()?;
     let (stop, stopped) = UnixStream::pair()?;
     let thread = std::thread::Builder::new().name("refused-calls".to_string()).stack_size(STACK).spawn(move || {
         let mut refusals = 0;
         while refusals < MOST {
             let Some(asked) = receive(&listener, &stopped) else { return };
-            answer(&listener, asked.id, judged(&asked, &listener, machine), &mut |refused| {
+            answer(&listener, asked.id, judged(&asked, &listener, &places, machine), &mut |refused| {
                 refusals += 1;
                 heard(refused);
             });

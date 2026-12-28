@@ -147,7 +147,7 @@ fn engine(machine: Machine, who: Who, name: &str, arguments: [u64; 3]) -> (u32, 
 #[test]
 fn the_list_of_the_engine_is_a_part_of_the_other_one_and_every_name_of_it_is_known() {
     for part in ["open", "asked", "quiet", "host", "last"] {
-        for name in part_of(ENGINE, part) {
+        for name in named(part) {
             assert!(PARTS.iter().any(|part| part_of(CALLS, part).any(|line| line.split(' ').next() == Some(name))), "{name}");
         }
     }
@@ -181,13 +181,30 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
             for (name, arguments) in [("clone", [0x3D_0F00, 0, 0]), ("prlimit64", [0; 3]), ("ioctl", [0, 0x5421, 0]), ("mmap", [0; 3]), ("futex", [0; 3]), ("socketpair", [1, 1, 0])] {
                 assert_eq!(engine(machine, who, name, arguments), (OPEN, OPEN), "{name}");
             }
-            // a pair of datagrams sends to every socket of this machine by its path
-            let pair = if who == Who::Engine { TELL } else { OPEN };
-            assert_eq!((engine(machine, who, "socketpair", [1, 2, 0]).0, engine(machine, who, "socketpair", [1, 5, 0]).0), (pair, pair));
+            // a socket of a pair of datagrams can send to every socket of this machine by its path, so an engine gets no such pair
+            let closed = (TELL, NO_SUCH_SOCKET);
+            assert_eq!([2, 5, 2 | 0o2000000, 15, 1 | 1 << 20].map(|kind| engine(machine, who, "socketpair", [1, kind, 0])), [closed; 5]);
+            assert_eq!((engine(machine, who, "socketpair", [1, 1, 6]), engine(machine, who, "socketpair", [1, 0o2004001, 0]).0), (closed, OPEN));
+            // each flag of clone that nobody has named: a handle of the process (CLONE_PIDFD), a tracer, a child of the parent, and what comes later
+            for bit in (8..32).filter(|bit| PLAIN_CLONE & 1 << bit == 0) {
+                assert_eq!(engine(machine, who, "clone", [0x3D_0F00 | 1 << bit, 0, 0]), (TELL, REFUSED), "{bit}");
+            }
+            // a process of the C library, and one of Rust
+            assert_eq!([0x0120_0011, 0x4111, 0x7D_0F00].map(|flags| engine(machine, who, "clone", [flags, 0, 0]).0), [OPEN; 3]);
+            // the watch looks where the file is, with a listener or without
+            for name in ["fchmod", "fchmodat", "utimensat"] {
+                assert_eq!(engine(machine, who, name, [3, 0, 0]), (TELL, TELL), "{name}");
+            }
+            // O_CREAT, O_TMPFILE and O_DIRECTORY with the right to run as the owner: it counts only when a file is made
+            let filter = compiled(machine, who, Told::Nobody);
+            let makes = |flags: u64, rights: u64| run(&filter, machine.way(), number(machine, "openat"), [0, 0, flags, rights, 0, 0]);
+            assert_eq!([0o100, 0o20_200_000].map(|flags| [0o644, 0o4755, 0o2755, 0o1777].map(|rights| makes(flags, rights))), [[OPEN, REFUSED, REFUSED, REFUSED]; 2]);
+            assert_eq!([0, 0o200_000, 0o2_000_000].map(|flags| makes(flags, 0o4755)), [OPEN; 3]);
+            assert_eq!(engine(machine, who, "openat2", [0; 3]), (NOT_THERE, NOT_THERE));
             // with a listener or without: nobody but the watch looks whether the socket has a port
             let listen = if who == Who::Engine { TELL } else { OPEN };
             assert_eq!(engine(machine, who, "listen", [3, 1, 0]), (listen, listen));
-            assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, pair);
+            assert_eq!(engine(machine, who, "prctl", [1, 0, 0]).0, listen);
             assert_eq!([15, 4, 22, 35, 82].map(|setting| engine(machine, who, "prctl", [setting, 0, 0]).0), [OPEN, TELL, TELL, TELL, TELL]);
             // TCP_ULP and SO_ATTACH_FILTER; SO_REUSEPORT and TCP_NODELAY are what the engine sets
             assert_eq!((engine(machine, who, "setsockopt", [3, 6, 31]), engine(machine, who, "setsockopt", [3, 1, 26])), ((TELL, NO_SUCH_OPTION), (TELL, NO_SUCH_OPTION)));
@@ -198,6 +215,23 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
         let socket = |who, family| engine(machine, who, "socket", [family, 1, 0]).0;
         assert_eq!([1, 2, 10].map(|family| socket(Who::Engine, family)), [NO_SUCH_SOCKET, OPEN, OPEN]);
         assert_eq!([1, 2, 10].map(|family| socket(Who::Host, family)), [OPEN, TELL, TELL]);
+        for (who, families, open) in [(Who::Engine, [2, 10].as_slice(), [(1, 0), (1, 6)].as_slice()), (Who::Host, &[1], &[(1, 0)])] {
+            // compiled once: that reads both lists
+            let filter = compiled(machine, who, Told::ToTheWatch);
+            let ask = |family: u64, kind: u64, protocol: u64| run(&filter, machine.way(), number(machine, "socket"), [family, kind, protocol, 7, 7, 7]);
+            for family in families {
+                for (kind, protocol) in (0..32).flat_map(|kind| (0..300).map(move |protocol| (kind, protocol))) {
+                    let right = match (who, kind, protocol) {
+                        _ if open.contains(&(kind, protocol)) => OPEN,
+                        // asked for by each look-up of a name, and not counted
+                        (Who::Engine, 2, 0) => NO_SUCH_SOCKET,
+                        _ => TELL,
+                    };
+                    assert_eq!(ask(*family, kind, protocol), right, "{family} {kind} {protocol}");
+                }
+                assert_eq!([0o2000001, 0o4001, 0o2004001, 1 << 16 | 1].map(|kind| ask(*family, kind, 0)), [OPEN, OPEN, OPEN, TELL]);
+            }
+        }
         assert_eq!((engine(machine, Who::Engine, "landlock_restrict_self", [0; 3]).0, engine(machine, Who::Host, "landlock_restrict_self", [0; 3]).0), (TELL, OPEN));
     }
 }
@@ -331,10 +365,18 @@ fn the_engine_of_a_step_has_no_other_protocol_over_the_internet() {
 /// The first answer of a filter counts, and `open` comes first: a name in both parts would be open without a look.
 #[test]
 fn what_is_looked_at_does_not_stand_among_the_open_ones() {
-    for asked in part_of(ENGINE, "asked") {
-        assert!(!["open", "host", "ci"].iter().any(|open| part_of(ENGINE, open).any(|name| name == asked)), "{asked}");
+    for asked in named("asked") {
+        assert!(!["open", "host", "ci"].iter().any(|open| named(open).any(|name| name == asked)), "{asked}");
     }
-    for name in ["listen", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl"] {
-        assert!(part_of(ENGINE, "asked").any(|asked| asked == name), "{name}");
+    for name in ["listen", "socketpair", "setsockopt", "socket", "sendto", "sendmsg", "sendmmsg", "clone", "ioctl", "prctl", "open", "openat", "chmod", "fchmod", "fchmodat", "utimensat"] {
+        assert!(named("asked").any(|asked| asked == name), "{name}");
     }
+}
+
+#[test]
+fn a_call_that_is_open_with_every_kind_is_counted() {
+    let open = without_kinds();
+    // It may only fall. A call with a new star is a decision: write down what it opens.
+    assert_eq!(open.len(), 32, "{open:?}");
+    assert!(!["socket", "socketpair", "prctl", "ioctl", "clone", "prlimit64"].iter().any(|name| open.contains(name)));
 }

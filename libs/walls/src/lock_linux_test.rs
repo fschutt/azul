@@ -37,13 +37,9 @@ fn accept_all(_: Lack) -> Answer {
 #[test]
 fn an_engine_of_a_step_needs_nothing_newer_than_linux_6_12() {
     let locks = locks(&may(step(), by_the_watch()), on(6), ME);
-    // the engine sets the rights and times of files for its guests by their paths, and no kernel holds that
-    let Err(NotStarted::NotAccepted(lacks)) = locks.judged(accept_none) else { panic!("{locks:?}") };
-    assert_eq!(lacks, [(Which::Attributes, Lack::AttributesOfFiles)]);
-    let mut boxed = may(step(), by_the_watch());
-    boxed.around = Around::ABox;
-    assert!(super::locks(&boxed, on(6), ME).judged(accept_none).is_ok());
-    assert_eq!(locks.ports, Lock::Held(By::Watch));
+    assert!(locks.judged(accept_none).is_ok(), "{locks:?}");
+    // the engine sets the rights and times of files for its guests, and the watch makes these calls after a look at the file
+    assert_eq!((locks.ports, locks.attributes), (Lock::Held(By::Watch), Lock::Held(By::Watch)));
 }
 
 #[test]
@@ -129,6 +125,16 @@ fn memory_is_held_by_somebody_or_a_lack() {
     assert_eq!(with(Memory::HeldByTheCaller), Lock::Held(By::System));
     assert_eq!(with(Memory::Open), Lock::NotOffered(Lack::MemoryOfTheMachine));
     assert_eq!(with(Memory::Most(1 << 30)), Lock::Refused(Fault::NotForThisSystem(Field::Memory)));
+}
+
+#[test]
+fn a_program_of_a_job_changes_the_attributes_of_files_unless_it_has_a_box() {
+    let job = may(Who::Job { bound: false }, some_ports());
+    assert_eq!(locks(&job, on(12), ME).attributes, Lock::NotOffered(Lack::AttributesOfFiles));
+    assert_eq!(locks(&May { around: Around::ABox, ..job }, on(12), ME).attributes, Lock::Held(By::Box));
+    for engine in [Who::Engine, Who::Host] {
+        assert_eq!(locks(&may(engine, Net::Closed), on(12), ME).attributes, Lock::Held(By::Watch));
+    }
 }
 
 #[test]

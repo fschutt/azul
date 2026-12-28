@@ -3,15 +3,17 @@
 # `quiet` is closed too, and not counted: programs ask for these and go on without them.
 # `host` is open besides, for the process that has the engine for the server functions: it splits off a process for each sandbox and builds its walls.
 # `last` is closed for good in such a sandbox, once its walls stand.
+# A `*` says that the call has kinds (commands, options, flags) that this list does not name: all of them are open, also one that a newer kernel brings.
+# Example: every command of `fcntl`. Some calls of `asked` have one too: of `setsockopt` a few settings are refused, and every other one is open.
+# A test counts the stars, so that a new one is a decision.
 # `ci` is open besides, for the engine of a step in azci ([`Who::CiEngine`]). `ci-asked` looks at the arguments there, whatever `open` says.
 [open]
 accept
-accept4
+accept4 *
 access
-arch_prctl
+arch_prctl *
 bind
 brk
-chmod
 clock_getres
 clock_gettime
 clock_nanosleep
@@ -23,27 +25,25 @@ dup2
 dup3
 epoll_create
 epoll_create1
-epoll_ctl
+epoll_ctl *
 epoll_pwait
 epoll_wait
 eventfd
-eventfd2
+eventfd2 *
 execve
 exit
 exit_group
 faccessat
-faccessat2
-fadvise64
-fchmod
-fchmodat
-fcntl
+faccessat2 *
+fadvise64 *
+fcntl *
 fdatasync
 flock
 fstat
 fstatfs
 fsync
 ftruncate
-futex
+futex *
 getcpu
 getcwd
 getdents64
@@ -57,30 +57,27 @@ getrandom
 getrlimit
 getrusage
 getsockname
-getsockopt
+getsockopt *
 gettid
 gettimeofday
 getuid
 link
-linkat
-lseek
+linkat *
+lseek *
 lstat
-madvise
-membarrier
+madvise *
+membarrier *
 mkdir
 mkdirat
-mmap
-mprotect
-mremap
+mmap *
+mprotect *
+mremap *
 msync
 munmap
 nanosleep
 newfstatat
-open
-openat
-openat2
 pipe
-pipe2
+pipe2 *
 poll
 ppoll
 pread64
@@ -92,11 +89,11 @@ read
 readlink
 readlinkat
 readv
-recvfrom
-recvmsg
+recvfrom *
+recvmsg *
 rename
 renameat
-renameat2
+renameat2 *
 restart_syscall
 rmdir
 rseq
@@ -117,7 +114,7 @@ shutdown
 sigaltstack
 stat
 statfs
-statx
+statx *
 symlink
 symlinkat
 sysinfo
@@ -128,17 +125,16 @@ truncate
 umask
 uname
 unlink
-unlinkat
-utimensat
+unlinkat *
 wait4
-waitid
+waitid *
 write
 writev
 [asked]
-sendmmsg
-sendmsg
-sendto
-setsockopt
+sendmmsg *
+sendmsg *
+sendto *
+setsockopt *
 prctl
 prlimit64
 clone
@@ -147,6 +143,12 @@ socket
 socketpair
 fallocate
 listen
+open *
+openat *
+chmod
+fchmod
+fchmodat
+utimensat
 [quiet]
 clone3
 copy_file_range
@@ -155,6 +157,7 @@ io_uring_setup
 mbind
 mlock
 mlock2
+openat2
 pidfd_open
 pkey_alloc
 pkey_free
@@ -169,9 +172,9 @@ splice
 fork
 kill
 landlock_add_rule
-landlock_create_ruleset
-landlock_restrict_self
-seccomp
+landlock_create_ruleset *
+landlock_restrict_self *
+seccomp *
 setpgid
 setpriority
 setrlimit

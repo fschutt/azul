@@ -14,6 +14,8 @@
 //! What an engine is refused can be told to another process ([`Told::ToTheWatch`]): the kernel gives that one the call, and it answers and counts
 //! ([`linux::watch`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
+#[cfg(target_os = "linux")]
+pub mod attributes;
 pub mod kernel;
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -145,6 +147,15 @@ const LOCAL: u32 = 1;
 const TYPE: u32 = 0xF;
 const STREAM: u32 = 1;
 const DATAGRAM: u32 = 2;
+/// `O_CREAT`, and the bit that only `O_TMPFILE` has.
+const MAKES_A_FILE: u32 = 0o100 | 0o20_000_000;
+/// setuid, setgid and the sticky bit.
+const FOREIGN_RIGHTS: u32 = 0o7000;
+/// `SOCK_CLOEXEC` and `SOCK_NONBLOCK`.
+const FLAGS_OF_A_TYPE: u32 = 0o200_0000 | 0o4000;
+/// What an engine asks `clone` for: a thread as the C libraries make it (`CLONE_VM`, `FS`, `FILES`, `SIGHAND`, `THREAD`, `SYSVSEM`, `SETTLS`, `PARENT_SETTID`,
+/// `CHILD_CLEARTID`, `DETACHED`), a process (`VFORK`, `CHILD_SETTID`), and the signal at its end in the low byte.
+const PLAIN_CLONE: u32 = 0x017D_4FFF;
 /// The flag of `clone` for a thread: without it a process is made.
 const THREAD: u32 = 0x1_0000;
 /// `MSG_OOB`, and `MSG_FASTOPEN`: a send that connects.
@@ -157,15 +168,6 @@ static OF_DATAGRAMS: [u32; 4] = [0, 17, 1, 58];
 static SETTINGS: [(u32, &[u32]); 2] = [(1, &[26, 50, 51, 52]), (6, &[31])];
 const OUT_OF_BAND: u32 = 1;
 const ODD_SENDS: u32 = 0x2000_0001;
-/// The families that a socket may have: of this machine, IPv4 and IPv6. The others reach parts of the kernel that nobody here needs.
-fn families(who: Who) -> &'static [u32] {
-    match who {
-        // the internet by type and protocol, in `asked`
-        Who::Job { .. } | Who::Host => &[LOCAL],
-        // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as
-        Who::Engine | Who::CiEngine(_) => &[],
-    }
-}
 /// `AF_NETLINK` with protocol 0: how a program asks for the list of the interfaces.
 const INTERFACES: u32 = 16;
 /// The usual one, and those that programs ask with or for: 32 bit addresses in `uname`, and "what is it".
@@ -190,6 +192,17 @@ fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str
         }
         inside && !line.is_empty()
     })
+}
+
+/// The names in one part of `engine.txt`.
+fn named(part: &str) -> impl Iterator<Item = &'static str> + use<'_> {
+    part_of(ENGINE, part).filter_map(|line| line.split(' ').next())
+}
+
+/// The calls of an engine that are open with kinds that nobody has named (`*` in engine.txt), such as each command of `fcntl`.
+#[must_use]
+pub fn without_kinds() -> Vec<&'static str> {
+    ["open", "asked", "host", "ci", "ci-asked"].into_iter().flat_map(|part| part_of(ENGINE, part)).filter_map(|line| line.strip_suffix(" *")).collect()
 }
 
 /// The numbers of the calls of one part of `calls.txt`.
@@ -229,8 +242,8 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
     match who {
         Who::Job { bound } => calls(part, machine).into_iter().filter(|(name, _)| !(bound && *name == "sched_setaffinity")).collect(),
         Who::CiEngine(_) => {
-            let named = |part: &'static str| part_of(ENGINE, part).filter_map(numbered);
-            let theirs = |(name, _): &(&str, u32)| !part_of(ENGINE, "ci-asked").any(|asked| asked == *name);
+            let named = |part: &'static str| named(part).filter_map(numbered);
+            let theirs = |(name, _): &(&str, u32)| !crate::named("ci-asked").any(|asked| asked == *name);
             match part {
                 "open" => named("open").filter(theirs).chain(named("ci")).collect(),
                 "asked" => named("asked").chain(named("ci-asked")).collect(),
@@ -238,7 +251,7 @@ pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> 
                 _ => Vec::new(),
             }
         }
-        Who::Engine | Who::Host => part_of(ENGINE, part).filter_map(numbered).collect(),
+        Who::Engine | Who::Host => named(part).filter_map(numbered).collect(),
     }
 }
 
@@ -259,22 +272,34 @@ fn argument(number: u32) -> Step {
 
 /// The sockets of an engine for the internet. The rules of Landlock for ports look at plain TCP only, so
 /// any other type or protocol would reach every port of the machine.
-fn internet(open: Internet, refused: &impl Fn(u32) -> u32) -> Vec<Step> {
-    let by_protocol = |protocols: &[u32], word: u32| {
-        let mut out = vec![argument(2)];
-        protocols.iter().for_each(|protocol| out.extend(when(*protocol, &[answer(word)])));
-        out.push(answer(refused(NO_SUCH_SOCKET)));
-        out
-    };
-    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-    then.extend(when(STREAM, &by_protocol(match open { Internet::Closed => &[], Internet::Tcp | Internet::TcpAndUdp => &OF_STREAMS }, OPEN)));
-    then.extend(when(DATAGRAM, &match open {
-        Internet::TcpAndUdp => by_protocol(&[0, 17], OPEN),
+fn internet(open: Internet, refused: u32) -> Vec<Step> {
+    let streams = (STREAM, match open { Internet::Closed => [].as_slice(), Internet::Tcp | Internet::TcpAndUdp => &OF_STREAMS }, OPEN);
+    let datagrams = match open {
+        Internet::TcpAndUdp => (DATAGRAM, [0, 17].as_slice(), OPEN),
         // the C library sorts the addresses of a name with such a socket and goes on without: refused, and not told
-        Internet::Closed | Internet::Tcp => by_protocol(&[0], NO_SUCH_SOCKET),
-    }));
-    then.push(answer(refused(NO_SUCH_SOCKET)));
+        Internet::Closed | Internet::Tcp => (DATAGRAM, [0].as_slice(), NO_SUCH_SOCKET),
+    };
+    let then = kinds(&[streams, datagrams], refused);
     [2, 10].iter().flat_map(|family| when(*family, &then)).collect()
+}
+
+/// The types and protocols of a socket, after its family was looked at: each with its answer. Every other one, and every flag of the type but the two that
+/// exist, meets `refused`.
+fn kinds(named: &[(u32, &[u32], u32)], refused: u32) -> Vec<Step> {
+    let mut out = vec![argument(1), Step { code: ANY_BIT, yes: 0, no: 1, k: !(TYPE | FLAGS_OF_A_TYPE) }, answer(refused), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+    for (kind, protocols, word) in named {
+        let mut then = vec![argument(2)];
+        protocols.iter().for_each(|protocol| then.extend(when(*protocol, &[answer(*word)])));
+        then.push(answer(refused));
+        out.extend(when(*kind, &then));
+    }
+    out.push(answer(refused));
+    out
+}
+
+/// Sockets of this machine for an engine: streams, and no other type.
+fn local_streams(refused: u32) -> Vec<Step> {
+    when(LOCAL, &kinds(&[(STREAM, &[0], OPEN)], refused))
 }
 
 /// The rest of the filter for one of the calls that look at their arguments. `refused` is what a call meets that nobody makes by accident.
@@ -287,14 +312,18 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
                 out.push(Step { code: ANY_BIT, yes: 1, no: 0, k: THREAD });
                 out.push(answer(refused(REFUSED)));
             }
-            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: NAMESPACES });
+            let closed = match who {
+                Who::Job { .. } => NAMESPACES,
+                Who::Engine | Who::Host | Who::CiEngine(_) => !PLAIN_CLONE,
+            };
+            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: closed });
             out.extend([answer(refused(REFUSED)), answer(OPEN)]);
         }
         "socket" => {
             out.push(argument(0));
-            families(who).iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
             match who {
                 Who::Job { .. } => {
+                    out.extend(when(LOCAL, &[answer(OPEN)]));
                     let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
                     for (kind, protocols) in [(STREAM, OF_STREAMS.as_slice()), (DATAGRAM, OF_DATAGRAMS.as_slice())] {
                         let mut by_protocol = vec![argument(2)];
@@ -311,20 +340,16 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
                 // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
                 // That is refused like the others and not told: each app that looks up a name does it.
                 Who::Engine => {
-                    out.extend(internet(Internet::Tcp, &refused));
+                    out.extend(internet(Internet::Tcp, refused(NO_SUCH_SOCKET)));
                     out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)]));
                     out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
                 }
-                Who::Host => {}
+                // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as: so only the host has these
+                Who::Host => out.extend(local_streams(refused(NO_SUCH_SOCKET))),
                 Who::CiEngine(sockets) => {
-                    out.extend(internet(sockets.internet, &refused));
+                    out.extend(internet(sockets.internet, refused(NO_SUCH_SOCKET)));
                     match sockets.local {
-                        Local::Open => {
-                            let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-                            then.extend(when(STREAM, &[answer(OPEN)]));
-                            then.push(answer(refused(NO_SUCH_SOCKET)));
-                            out.extend(when(LOCAL, &then));
-                        }
+                        Local::Open => out.extend(local_streams(refused(NO_SUCH_SOCKET))),
                         // the C library looks for a name service on this machine that way
                         Local::Closed => out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)])),
                     }
@@ -346,16 +371,20 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         "socketpair" => {
             out.push(argument(0));
             match who {
-                Who::Job { .. } | Who::Host => out.extend(when(LOCAL, &[answer(OPEN)])),
-                Who::Engine | Who::CiEngine(_) => {
-                    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-                    then.extend(when(STREAM, &[answer(OPEN)]));
-                    then.push(answer(refused(NO_SUCH_SOCKET)));
-                    out.extend(when(LOCAL, &then));
-                }
+                Who::Job { .. } => out.extend(when(LOCAL, &[answer(OPEN)])),
+                Who::Engine | Who::Host | Who::CiEngine(_) => out.extend(local_streams(refused(NO_SUCH_SOCKET))),
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
+        // The rights of a new file, which count only when one is made: a program with the bit setuid runs with the rights of the user of the engine,
+        // whoever starts it. `openat2` has them behind a pointer, so it is not there, and programs go on with `openat`.
+        "open" | "openat" => {
+            let flags = if name == "open" { 1 } else { 2 };
+            out.extend([argument(flags), Step { code: ANY_BIT, yes: 1, no: 0, k: MAKES_A_FILE }, answer(OPEN)]);
+            out.extend([argument(flags + 1), Step { code: ANY_BIT, yes: 0, no: 1, k: FOREIGN_RIGHTS }, answer(refused(REFUSED)), answer(OPEN)]);
+        }
+        // always the watch, whoever hears of the refusals: it looks where the file is ([`attributes`])
+        "chmod" | "fchmod" | "fchmodat" | "utimensat" => out.push(answer(TELL)),
         // azci looks at the address and does it: always the watch, whoever hears of the refusals
         "connect" | "bind" => out.push(answer(TELL)),
         // Without a `bind` before it, it takes a port of the system's choice on every address, and no rule for ports sees that. So the watch looks whether
@@ -495,6 +524,8 @@ pub enum Refused {
     Setting(u32),
     /// A setting of a socket, by its name (`setsockopt`): a program for it, or another protocol inside of it.
     Option(u32),
+    /// A file with setuid, setgid or the sticky bit: whoever starts it runs as the user that it belongs to.
+    Rights,
 }
 
 impl Refused {
@@ -511,6 +542,7 @@ impl Refused {
             Some("sendto" | "sendmsg" | "sendmmsg") => Refused::Sending,
             Some("prctl") => Refused::Setting(word(0)),
             Some("setsockopt") => Refused::Option(word(2)),
+            Some("open" | "openat" | "chmod" | "fchmod" | "fchmodat") => Refused::Rights,
             Some(_) | None => Refused::Call(number),
         }
     }
@@ -521,7 +553,7 @@ impl Refused {
         let word = match self {
             Refused::Call(_) => NOT_THERE,
             Refused::Socket(_) => NO_SUCH_SOCKET,
-            Refused::Namespace | Refused::LimitsOfAnother | Refused::Sending => REFUSED,
+            Refused::Namespace | Refused::LimitsOfAnother | Refused::Sending | Refused::Rights => REFUSED,
             Refused::Address => NOT_ALLOWED,
             Refused::Request(_) => NO_SUCH_REQUEST,
             Refused::Setting(_) => NO_SUCH_SETTING,
@@ -543,6 +575,7 @@ impl Refused {
             Refused::Sending => "sending",
             Refused::Setting(_) => "setting",
             Refused::Option(_) => "option",
+            Refused::Rights => "rights",
         }
     }
 
@@ -551,7 +584,7 @@ impl Refused {
     pub fn number(self) -> Option<u32> {
         match self {
             Refused::Call(number) | Refused::Socket(number) | Refused::Request(number) | Refused::Setting(number) | Refused::Option(number) => Some(number),
-            Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending => None,
+            Refused::Namespace | Refused::LimitsOfAnother | Refused::Address | Refused::Sending | Refused::Rights => None,
         }
     }
 }
@@ -571,6 +604,7 @@ impl std::fmt::Display for Refused {
             Refused::Request(request) => write!(f, "the request {request:#x} to a driver"),
             Refused::Setting(setting) => write!(f, "the operation {setting} of prctl"),
             Refused::Option(option) => write!(f, "the setting {option} of a socket"),
+            Refused::Rights => f.write_str("a file that runs as its owner"),
         }
     }
 }

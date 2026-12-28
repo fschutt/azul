@@ -15,10 +15,13 @@ const UDP: u64 = 2;
 const PACKETS: u64 = 5;
 /// The ping of IPv4 and of IPv6.
 static PING: [u64; 2] = [1, 58];
-/// They change a file by its path. No version of Landlock looks at them.
-static ATTRIBUTES: [&str; 14] = [
-    "chmod", "fchmodat", "fchmodat2", "utime", "utimes", "futimesat", "utimensat", "setxattr", "lsetxattr", "setxattrat", "removexattr", "lremovexattr", "removexattrat", "file_setattr",
+/// They change the rights, the owner, the times and the attributes of a file. No version of Landlock looks at them.
+static ATTRIBUTES: [&str; 21] = [
+    "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "utime", "utimes", "futimesat", "utimensat", "setxattr", "lsetxattr", "fsetxattr", "setxattrat", "removexattr",
+    "lremovexattr", "fremovexattr", "removexattrat", "file_setattr",
 ];
+/// The same by `ioctl`: `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR`.
+static ATTRIBUTES_BY_REQUEST: [u64; 2] = [0x4008_6602, 0x401C_5820];
 /// IPv4 and IPv6.
 static INTERNET: [u64; 2] = [2, 10];
 /// SCTP, SMC and MPTCP.
@@ -103,7 +106,15 @@ pub fn locks(may: &May, offers: Offers, me: u32) -> Locks {
         files: landlock(from(3, Lack::CutsFiles)),
         attributes: match in_a_box {
             true => Lock::Held(By::Box),
-            false => by_filter(&|asks| if ATTRIBUTES.iter().all(|call| asks.call(call, [0; 6]) == Meets::Refusal) { Lock::Held(By::Filter) } else { Lock::NotOffered(Lack::AttributesOfFiles) }),
+            false => by_filter(&|asks| {
+                let requests = ATTRIBUTES_BY_REQUEST.iter().map(|request| asks.call("ioctl", [0, *request, 0, 0, 0, 0]));
+                let all: Vec<Meets> = ATTRIBUTES.iter().map(|call| asks.call(call, [0; 6])).chain(requests).collect();
+                match (all.contains(&Meets::Open), all.contains(&Meets::TheWatch)) {
+                    (true, _) => Lock::NotOffered(Lack::AttributesOfFiles),
+                    (false, true) => Lock::Held(By::Watch),
+                    (false, false) => Lock::Held(By::Filter),
+                }
+            }),
         },
         ports: landlock(ports),
         datagrams: landlock(datagrams),

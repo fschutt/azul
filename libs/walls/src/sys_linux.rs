@@ -15,6 +15,7 @@ use std::{
 };
 
 use azlin_syscalls::{
+    attributes::Places,
     linux::{watch, Ear, Ready, Watching},
     ways::{self, Ways},
     Machine,
@@ -230,6 +231,7 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
         // the watch connects to every socket in it
         opened(folder, &hidden).map_err(|fault| NotStarted::Refused(vec![(Which::Services, fault)]))?;
     }
+    let places = may.files.write.iter().map(|path| opened(path, &hidden).map(OwnedFd::from)).collect::<Result<_, _>>().map(Places::of).map_err(files)?;
     if words.group.as_ref().is_some_and(|group| group.as_raw_fd() < 3) {
         // a stream of the program would stand in its place
         return Err(NotStarted::Refused(vec![(Which::Limits, Fault::Step { step: Step::Group, error: libc::EBADF })]));
@@ -275,7 +277,7 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
     })?;
     let checked = look(child.id(), above).and_then(|()| {
         let process = Process::of(child.id()).map_err(|error| (Which::Processes, Seen::Status(error.kind())))?;
-        Ok((process, watched(ear, child.id(), &may.net, heard)?))
+        Ok((process, watched(ear, child.id(), may, places, heard)?))
     });
     match checked {
         Ok((process, watching)) => Ok(Started { child, locks, process, watching }),
@@ -288,17 +290,18 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
 
 /// Begins to answer the calls of the program that it has to ask for. When nobody shall hear of them, the ear is closed here: a call that waits in an ear
 /// that nobody reads would wait for ever.
-fn watched(ear: Ear, child: u32, net: &Net, heard: Option<Heard>) -> Result<Option<Watching>, (Which, Seen)> {
+fn watched(ear: Ear, child: u32, may: &May, places: Places, heard: Option<Heard>) -> Result<Option<Watching>, (Which, Seen)> {
     let failed = |error: io::Error| (Which::Calls, Seen::Status(error.kind()));
-    let Net::ByTheWatch { to, local } = net else {
-        let heard = match (heard, net) {
-            (Some(heard), _) => heard,
-            // the watch looks at each `listen`: without it the program listens nowhere
-            (None, Net::Only { listen, .. }) if !listen.is_empty() => Box::new(|_| {}),
-            (None, _) => return Ok(None),
+    let Net::ByTheWatch { to, local } = &may.net else {
+        // the watch makes each `listen` and each `chmod`: without it the program gets an error for them
+        let listens = matches!(&may.net, Net::Only { listen, .. } if !listen.is_empty());
+        let heard = match heard {
+            Some(heard) => heard,
+            None if listens || !may.files.write.is_empty() => Box::new(|_| {}),
+            None => return Ok(None),
         };
         // without one the calls are refused all the same, and nobody counts
-        return ear.listener().map_err(failed)?.map(|listener| watch(listener, heard)).transpose().map_err(failed);
+        return ear.listener().map_err(failed)?.map(|listener| watch(listener, places, heard)).transpose().map_err(failed);
     };
     let listener = ear.listener().map_err(failed)?.ok_or((Which::Calls, Seen::Watch))?;
     let internet = match to {
@@ -307,7 +310,7 @@ fn watched(ear: Ear, child: u32, net: &Net, heard: Option<Heard>) -> Result<Opti
         To::Ports(ports) => ways::Internet::Ports(ports.clone()),
     };
     let ways = Ways { internet, local: local.clone() };
-    ways::serve(listener, child, ways, heard.unwrap_or_else(|| Box::new(|_| {}))).map(Some).map_err(failed)
+    ways::serve(listener, child, ways, places, heard.unwrap_or_else(|| Box::new(|_| {}))).map(Some).map_err(failed)
 }
 
 fn files(fault: Fault) -> NotStarted {

@@ -20,7 +20,8 @@ use std::{
 };
 
 use crate::{
-    linux::{answer, handle, here, listened, receive, socket_of, Asked, Listened, Listens, Said, Watching, STACK},
+    attributes::{self, Places},
+    linux::{answer, done, handle, here, listened, read_of, receive, socket_of, Asked, Listened, Listens, Said, Watching, STACK},
     name_of, Machine, Refused,
 };
 
@@ -55,23 +56,20 @@ fn error(number: i32) -> io::Error {
     io::Error::from_raw_os_error(number)
 }
 
-fn done(result: libc::c_int) -> io::Result<()> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-}
-
-/// Answers the calls of the process `child`, which was started with this listener and which nobody has waited for yet. `heard` gets what was refused.
+/// Answers the calls of the process `child`, which was started with this listener and which nobody has waited for yet. `places`: the files whose rights and
+/// times it may change. `heard` gets what was refused.
 ///
 /// # Errors
 ///
 /// The error of the system: no handle on the process, or no thread. Every call that needs an answer fails in the process then.
-pub fn serve(listener: OwnedFd, child: u32, ways: Ways, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
+pub fn serve(listener: OwnedFd, child: u32, ways: Ways, places: Places, mut heard: impl FnMut(Refused) + Send + 'static) -> io::Result<Watching> {
     let machine = here()?;
     let ways = Ways { local: ways.local.map(|folder| folder.canonicalize()).transpose()?, ..ways };
     let process = handle(child)?;
     let (stop, stopped) = UnixStream::pair()?;
     let thread = std::thread::Builder::new().name("ways-of-a-step".to_string()).stack_size(STACK).spawn(move || {
         while let Some(asked) = receive(&listener, &stopped) {
-            answer(&listener, asked.id, judged(&asked, &listener, &process, &ways, machine), &mut heard);
+            answer(&listener, asked.id, judged(&asked, &listener, &process, &ways, &places, machine), &mut heard);
         }
     })?;
     Ok(Watching { stop: Some(stop), thread: Some(thread) })
@@ -84,11 +82,15 @@ enum Call {
     Bind,
 }
 
-fn judged(asked: &Asked, listener: &OwnedFd, process: &OwnedFd, ways: &Ways, machine: Machine) -> Result<(), Said> {
-    let call = match u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine)) {
-        Some("connect") => Call::Connect,
-        Some("bind") => Call::Bind,
-        Some("listen") => {
+fn judged(asked: &Asked, listener: &OwnedFd, process: &OwnedFd, ways: &Ways, places: &Places, machine: Machine) -> Result<(), Said> {
+    let name = u32::try_from(asked.number).ok().and_then(|number| name_of(number, machine)).unwrap_or_default();
+    if let Some(call) = attributes::Call::of(name) {
+        return attributes::changed(call, asked, listener, places);
+    }
+    let call = match name {
+        "connect" => Call::Connect,
+        "bind" => Call::Bind,
+        "listen" => {
             let socket = socket_of(asked, listener, process)?;
             return match listened(&socket, asked.arguments[1], Listens::Nowhere)? {
                 Listened::Done => Ok(()),
@@ -134,16 +136,7 @@ fn copied(asked: &Asked) -> io::Result<Address> {
         return Err(error(libc::EINVAL));
     }
     let mut address = Address { bytes: [0; LONGEST], length };
-    let to = libc::iovec { iov_base: address.bytes.as_mut_ptr().cast(), iov_len: length };
-    let from = libc::iovec { iov_base: asked.arguments[1] as *mut libc::c_void, iov_len: length };
-    let pid = i32::try_from(asked.pid).map_err(|_| error(libc::ESRCH))?;
-    // SAFETY: the kernel writes at most `length` bytes into `bytes`, which is as long; the other address is one of the other process.
-    let read = unsafe { libc::process_vm_readv(pid, &raw const to, 1, &raw const from, 1, 0) };
-    match usize::try_from(read) {
-        Ok(read) if read == length => Ok(address),
-        Ok(_) => Err(error(libc::EFAULT)),
-        Err(_) => Err(io::Error::last_os_error()),
-    }
+    if read_of(asked, asked.arguments[1], &mut address.bytes[..length])? == length { Ok(address) } else { Err(error(libc::EFAULT)) }
 }
 
 fn internet(address: &Address) -> Option<SocketAddr> {
