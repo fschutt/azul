@@ -1,5 +1,5 @@
 use azlin_metrics::tally::{count, view::{Ask, View}};
-use azul_crypto::rng::{Rng, RngError};
+use azul_crypto::{rng::Rng, RngError};
 
 use super::{key::Seed, *};
 
