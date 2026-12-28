@@ -634,6 +634,40 @@ fn extend_piece(places: &mut BTreeMap<usize, core::ops::Range<usize>>, index: us
     follows
 }
 
+/// Whether the walk emits nothing for the box at `index` but the runs of the box itself: no clip, no frame, no view and
+/// no stroke around or behind them. Such a run is painted alone where it lies.
+fn is_its_runs_alone<T: ParsedFontTrait + Sync + 'static>(
+    generator: &DisplayListGenerator<'_, '_, T>,
+    index: usize,
+) -> bool {
+    let tree = generator.positioned_tree.tree;
+    let Some(hot) = tree.get(LayoutNodeId::new(index)) else {
+        return false;
+    };
+    if generator.establishes_stacking_context(index)
+        || generator.paints_as_positioned_box(index)
+        || generator.is_being_dragged(index)
+    {
+        return false;
+    }
+    let mut beside = DisplayListBuilder::with_debug(false);
+    if generator.push_node_clips(&mut beside, index, hot) || generator.push_image_mask_clip(&mut beside, index) {
+        return false;
+    }
+    generator.paint_svg_stroke(&mut beside, index);
+    if let Some(node) = hot.dom_node_id {
+        let size = hot.used_size.unwrap_or_default();
+        let in_a_frame = generator.gpu_value_cache.is_some_and(|cache| {
+            cache.reference_frame_at(generator.ctx.styled_dom, node, (size.width, size.height)).is_some()
+        });
+        if in_a_frame || generator.is_virtual_view_node(node) {
+            return false;
+        }
+        generator.maybe_push_webview(&mut beside, node, index);
+    }
+    beside.items.is_empty()
+}
+
 /// What `list` has to change when the texts of the boxes `edited` were laid out anew and no box
 /// moved, or when only the carets and the selection moved (`edited` is empty). `None`: the
 /// change does not stay in these pieces (or it cannot be proven), and the caller builds the
@@ -721,18 +755,26 @@ pub(crate) fn plan_texts<T: ParsedFontTrait + Sync + 'static>(
             return None;
         }
     }
+    // The text of a box on an edited line (a badge, a mention) is a run of its own, behind the run of the line. It is
+    // painted again with the line, where nothing but runs lies between the two.
+    let mut on_the_lines: BTreeSet<usize> = BTreeSet::new();
     for index in edited {
-        let mut open: Vec<usize> = tree.children(*index).to_vec();
-        while let Some(at) = open.pop() {
+        let mut open: Vec<(usize, bool)> = tree.children(*index).iter().map(|at| (*at, true)).collect();
+        while let Some((at, runs_alone_around)) = open.pop() {
             if inside.len() > MAX_SUBTREE {
                 return None;
             }
             if inside.insert(at) {
-                open.extend_from_slice(tree.children(at));
+                let runs_alone = runs_alone_around && is_its_runs_alone(&generator, at);
+                if runs_alone {
+                    on_the_lines.insert(at);
+                }
+                open.extend(tree.children(at).iter().map(|below| (*below, runs_alone)));
             }
         }
     }
     with_bars.extend(&around);
+    texts.extend(&on_the_lines);
 
     // The scroll frames of the boxes around the edited texts, as a build pushes them now.
     // (And no prompt of an editor that is empty now.)

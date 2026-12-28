@@ -240,3 +240,26 @@ fn what_is_painted_anew_is_bound_as_a_build_binds_it() {
     }
     assert!(lw.frame_report.dl_node_patches > before, "premise: the steps patched the list");
 }
+
+/// A box on the line that cuts what is in it has a clip around its letters, which no piece of the list holds: such a
+/// line is built with its list, and the list is right (the window compares it with a whole build).
+#[test]
+fn a_box_that_cuts_its_letters_is_built_with_its_list() {
+    let line = boxed("line", vec![text("some words "), boxed("mark", vec![text("a long word")]), text(" and more")]);
+    let mut dom = Dom::create_body().with_child(boxed("edit", vec![line]).with_contenteditable(true));
+    let css = format!("{CSS} .mark {{ display: inline-block; width: 20px; height: 12px; overflow: hidden; }}");
+    let (css, _) = azul_css::parser2::new_from_str(&css);
+    let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a window");
+    lw.current_window_state = state();
+    lw.set_system_animations(false);
+    lw.settings.window.patch_verify = true;
+    lay_out(&mut lw, StyledDom::create(&mut dom, css));
+    let (edit, line) = (nodes(&lw, "edit")[0], nodes(&lw, "line")[0]);
+    place_the_caret(&mut lw, edit, line);
+    for letter in ["x", "W", " "] {
+        let built = lw.frame_report.dl_rebuilds;
+        types(&mut lw, letter);
+        assert!(lw.frame_report.dl_rebuilds > built, "{letter:?}: the clip moves with the line");
+        let _ = lay_out_if_owed(&mut lw);
+    }
+}
