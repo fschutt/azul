@@ -35,13 +35,9 @@ PHP 8.3.38 for browsers, one file for every processor: `php.wasm` (as it is and 
 
 ## `machine-firecracker-x86_64-linux` and `machine-firecracker-aarch64-linux`
 
-Firecracker 1.19.0, the program that makes a virtual machine of its own for a job (`azci run --native --secure`). It is the file of its publisher, unchanged.
+Firecracker 1.19.0, the program that makes a virtual machine of its own for a job (`azci run --native --secure`). We build it, because its publisher signs neither the tag nor the files. The rows with the SHA-256 come when two builds in two folders gave the same bytes; until then no manifest can list these names.
 
-```
-machine-firecracker-x86_64-linux 2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a
-machine-firecracker-aarch64-linux ac5ea76a9751955a0c181c0fb4574426ff948c10d332eca6fc8a2e01539aa574
-```
-
-- From <https://github.com/firecracker-microvm/firecracker/releases/tag/v1.19.0>, commit `2877ca690fcb45557ec9322bd5cca36a5883d941`. `../machine/firecracker.sh` fetches it and checks the archive and each file.
-- The publisher signs neither the tag nor the files, and there is no attestation of them on GitHub.
-- Licence: Apache-2.0. `LICENSE`, `NOTICE` and `THIRD-PARTY` of the release go beside the program.
+- Sources, unchanged: <https://github.com/firecracker-microvm/firecracker>, tag v1.19.0, commit `2877ca690fcb45557ec9322bd5cca36a5883d941`, tree `ae2908c27423ea7bbec307bd7a37b7d78e916842`, its `Cargo.lock` `93e8957320dc18a2322bcbf53cfa0cbe254146f5d3526be2c0fa8af7799f160a` (`--locked`), no features.
+- Made by `../machine/firecracker.sh`, with Rust 1.100.1 for musl. The filter of system calls comes from `resources/seccomp` of the same tree, turned into its final form by libseccomp 2.6.2. The headers are those of musl 1.2.6. `made-with.txt` of the build names the compilers.
+- `../machine/firecracker-publisher.sh` fetches the publisher's own file, for a comparison only.
+- Licence: Apache-2.0. `LICENSE`, `NOTICE` and `THIRD-PARTY` of the tree and `CRATES`, the licence texts of the crates in it, go beside the program.
