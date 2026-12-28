@@ -216,7 +216,7 @@ fn the_lines_that_people_write_most_are_answered() {
 }
 
 #[test]
-#[ignore = "needs a gh and a list of lines"]
+#[cfg_attr(not(feature = "real-gh-tests"), ignore = "needs a gh and a list of lines")]
 fn run_the_lines() {
     let of = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")));
     let gh = of("AZCI_TEST_GH");
