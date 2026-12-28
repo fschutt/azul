@@ -176,6 +176,7 @@ pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
 pub mod mail_back;
+pub mod mail_move;
 pub mod mail_relay;
 pub mod mail_relay_apply;
 pub mod mail_relay_probe;
