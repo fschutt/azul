@@ -7,5 +7,11 @@ case "$*" in
     exec "$WASI_SDK_PATH/bin/clang" -I"$here" -include "$here/wasi_compat.h" \
       -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS \
       -Wno-error=incompatible-pointer-types "$@" ;;
+  *src/zlib/*)
+    # The crate libz-sys builds zlib for every wasm32 target as if there were
+    # no malloc (Z_SOLO). inflateInit then fails for a caller that brings no
+    # allocator of its own, as libgit2 does: it could read no git object.
+    # WASI has malloc, so zlib is built as for any other system.
+    exec "$WASI_SDK_PATH/bin/clang" "$@" -UZ_SOLO ;;
   *) exec "$WASI_SDK_PATH/bin/clang" "$@" ;;
 esac
