@@ -618,6 +618,8 @@ enum BaseFrom {
 /// What `run` was asked for.
 struct Run {
     spec: Spec,
+    /// `--arch`: the processor that a native command is for.
+    arch: workflow::Arch,
     /// `--tool NAME`
     tools: Vec<String>,
     wanted: secrets::Wanted,
@@ -651,7 +653,7 @@ struct Run {
 
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
-    const USAGE: &str = "usage: azci run [--native] [--use PKG] [--tool NAME] [--engine E] \
+    const USAGE: &str = "usage: azci run [--native] [--arch x64|arm64] [--use PKG] [--tool NAME] [--engine E] \
                          [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T] | --attach] [--out DIR] \
                          [--on-finish A] [--on-fail A] [--on-any A] [--on-check A] [--then-resume] [--job-timeout T] \
                          [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] [--resume-run NAME] -- '<command>'";
@@ -662,7 +664,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut var_bytes = 0;
     let mut base = BaseFrom::Sender;
     let (mut json, mut and_wait, mut attach, mut timeout, mut out) = (false, false, false, None, None);
-    let mut native = false;
+    let (mut native, mut arch) = (false, None);
     let mut flags = jobhook::Flags::default();
     let mut args = args.iter();
     loop {
@@ -683,6 +685,10 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             Some("--json") => json = true,
             Some("--and-wait") => and_wait = true,
             Some("--native") => native = true,
+            Some("--arch") => {
+                let word = args.next().ok_or(USAGE)?;
+                arch = Some(plan::arch_of(word).ok_or_else(|| format!("--arch takes x64 or arm64, not {word:?}"))?);
+            }
             Some("--attach") => attach = true,
             Some("--out") => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some("--timeout") => {
@@ -717,10 +723,13 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
+    if arch.is_some() && !native && !native_linux::is_step(&spec.command) {
+        return Err("--arch names the processor of a command that runs natively (--native, @linux): a job in WASM is the same on every processor".to_string());
+    }
     if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
         return Err(sentence);
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, base, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native })
+    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, base, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native, arch: arch.unwrap_or_else(plan::this_arch) })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -778,6 +787,9 @@ fn run(store: &Store, args: &[String], node: Option<&str>, given: &secrets::Give
     }
     if run.out.is_some() && node.is_none() {
         return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
+    }
+    if node.is_none() && run.arch != plan::this_arch() {
+        return Err(format!("the command is for {}, and this machine is {} (--node any picks one of that processor)", plan::arch_name(run.arch), plan::arch_name(plan::this_arch())));
     }
     // a native step on this machine is judged before a job is made: the answer names the line to type
     if node.is_none() && native_linux::is_step(&run.spec.command) {
@@ -963,6 +975,12 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
     let [name] = names else {
         return Err("only split takes several --node".to_string());
     };
+    if name == nodes::ANY && args.first().is_some_and(|a| a == "run") {
+        return match via {
+            Some(_) => Err("--node any asks the members of the network: --via is for one node with a name".to_string()),
+            None => run_anywhere(store, &args[1..], given).map(Some),
+        };
+    }
     let picked = nodes::pick(name, nodes::resolve(store, name)?, via)?;
     if args.first().is_some_and(|a| a == "run") && args.get(1).is_some_and(|a| is_ci_form(a)) {
         // the jobs of a run go to that machine only; without --node they go to every member of the network
@@ -980,6 +998,50 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
         nodes::Resolved::Ssh(node) => on_node(store, &node, args, given).map(Some),
         other => nodes::on_other(store, &other, args, given),
     }
+}
+
+/// `azci run --node any`: the scheduler picks this machine or a member of the network, and the job starts there.
+fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Result<u8, String> {
+    // the jobs of a workflow run go to every machine of the network without --node too
+    if args.first().is_some_and(|a| is_ci_form(a)) {
+        return run_form(store, args, given);
+    }
+    let mut run = parse_run(args)?;
+    if run.native {
+        eprintln!("AzCI: on here: a native command runs on the machine that starts it");
+        return crate::run(store, args, None, given);
+    }
+    run.wanted.given = given.clone();
+    // the tools add the secrets that they read
+    tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?;
+    let command = &run.spec.command;
+    let mut here = plan::local_report();
+    if run.out.is_some() {
+        here.state = plan::State::Refuses("--out copies the files of a job on another machine".to_string());
+    } else if let Err(why) = rights::admit(rights::Asked::By(rights::Origin::Here), command) {
+        here.state = plan::State::Refuses(why.to_string());
+    }
+    let mut nodes = vec![here];
+    for (name, report) in plan::members_of(store) {
+        let Some(mut report) = report else {
+            eprintln!("AzCI: {} does not answer", terminal::plain(&name));
+            continue;
+        };
+        if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
+            report.state = plan::State::Refuses(why.to_string());
+        }
+        nodes.push(report);
+    }
+    let (at, why) = plan::best(&plan::PlanJob::in_wasm(command, run.arch), &nodes).map_err(|why| format!("no machine takes the job:\n  {}", terminal::plain(&why.join("\n  "))))?;
+    eprintln!("AzCI: on {}: {}", terminal::plain(&nodes[at].name), terminal::plain(&why));
+    crate::run(store, args, (at > 0).then_some(nodes[at].name.as_str()), given)
+}
+
+/// Whether a member takes the command with its secrets, as far as this machine knows: the member decides again.
+fn member_takes(name: &str, report: &plan::NodeReport, run: &Run) -> Result<(), refusal::Refusal> {
+    report.takes.takes(&rights::kinds_of(&run.spec.command))?;
+    let denied = rights::of_machine(name)?.denied(run.wanted.names.iter().map(String::as_str));
+    denied.into_iter().next().map_or(Ok(()), |(_, why)| Err(why))
 }
 
 fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::Given) -> Result<u8, String> {

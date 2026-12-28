@@ -32,6 +32,7 @@ use crate::{
     job::Store,
     lanes::{LaneModel, OverCap},
     node,
+    rights::Takes,
     workflow::{self, Arch, Os, What, Workflow},
 };
 
@@ -104,15 +105,17 @@ pub enum Lane {
     Native,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Open,
     Draining,
     Closed,
+    /// It takes no job of this machine now, and this is why.
+    Refuses(String),
 }
 
 /// What one node says about itself, the way compute-api.md 2.1 lists it (the part a plan uses).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeReport {
     pub name: String,
     pub tier: Tier,
@@ -155,6 +158,14 @@ pub struct NodeReport {
     pub queue_delay_s: u64,
     /// It runs only jobs of its own system and architecture: a hosted runner has those of its label.
     pub same_os: bool,
+    /// How many jobs it takes at a time, when it said so. `None`: its cores decide.
+    pub jobs_at_once: Option<u32>,
+    /// What it has to do already, in thousandths: 1000 is one busy program for each core, or all its places taken. A job there takes that much longer.
+    pub pressure: u32,
+    /// How well it knows the job that is placed (`ci_cache::knows`): a directory cache for it, or the last run of it. 0 for nothing.
+    pub knows: u8,
+    /// What its settings take from this machine.
+    pub takes: Takes,
 }
 
 impl NodeReport {
@@ -184,12 +195,22 @@ impl NodeReport {
             start_delay_s: 0,
             queue_delay_s: 0,
             same_os: false,
+            jobs_at_once: None,
+            pressure: 0,
+            knows: 0,
+            takes: Takes::NotAsked,
         }
     }
 
     /// How many jobs of `job_cores` it runs at a time. A node runs one at least.
     pub fn slots(&self, job_cores: u32) -> u32 {
-        (self.cores / job_cores.max(1)).max(1)
+        self.jobs_at_once.unwrap_or(self.cores / job_cores.max(1)).max(1)
+    }
+
+    /// Adds the load of the processors, 1.0 for one busy program on each core, and the `busy` of its `places`.
+    pub fn press(&mut self, load: f64, busy: usize, places: usize) {
+        let milli = (load.max(0.0) + busy as f64 / places.max(1) as f64) * 1000.0;
+        self.pressure = self.pressure.saturating_add(milli.min(1e6) as u32);
     }
 
     /// What the node says about `/dev/kvm`, as one phrase for a line that names the node: `kvm yes: ...` or `kvm no: ...`.
@@ -388,7 +409,7 @@ impl FakeNetwork {
                 let cores = number_of(entry, "cores").unwrap_or(4).clamp(1, 4096) as u32;
                 let mut node = NodeReport::new(&full, os, arch, cores);
                 node.tier = tier;
-                node.state = state;
+                node.state = state.clone();
                 node.memory_mb = number_of(entry, "memory_gb").map_or(node.memory_mb, |gb| gb.min(1 << 20) << 10);
                 node.speed = speed.min(100_000) as u32;
                 node.link_mbps = number_of(entry, "link_mbps").unwrap_or(1000).clamp(1, 1_000_000) as u32;
@@ -472,7 +493,7 @@ impl FakeNetwork {
     }
 }
 
-/// This machine and the nodes of `node add`, as they answer now.
+/// This machine, the members of its network and the nodes of `node add`, as they answer now.
 pub struct RealNetwork {
     reports: Vec<NodeReport>,
     /// Nodes that did not answer.
@@ -482,11 +503,19 @@ pub struct RealNetwork {
 impl RealNetwork {
     pub fn probe(store: &Store) -> RealNetwork {
         let mut out = RealNetwork { reports: Vec::new(), silent: Vec::new() };
-        let names = node::names(store);
-        if names.is_empty() {
+        let members = members_of(store);
+        // a machine that is a member and an ssh node is one machine: the member says more
+        let names: Vec<String> = node::names(store).into_iter().filter(|name| !members.iter().any(|(member, _)| member == name)).collect();
+        if names.is_empty() && members.is_empty() {
             return out;
         }
         out.reports.push(local_report());
+        for (name, report) in members {
+            match report {
+                Some(report) => out.reports.push(report),
+                None => out.silent.push(name),
+            }
+        }
         let mut read: Vec<(String, String)> = Vec::new();
         for name in names.iter().take(MOST_NODES) {
             let text = node::Node::load(store, name).ok().and_then(|n| node::facts(&n));
@@ -503,6 +532,20 @@ impl RealNetwork {
         crate::update::record(store, &read, crate::clock::now_ms());
         out
     }
+}
+
+/// The other members of the network, asked now: the report of each that answered.
+pub(crate) fn members_of(store: &Store) -> Vec<(String, Option<NodeReport>)> {
+    #[cfg(feature = "mesh")]
+    match crate::mesh::net::ci_net::Fleet::look(store) {
+        Ok(fleet) => {
+            return fleet.members.iter().map(|member| (member.name.clone(), member.report())).collect();
+        }
+        Err(why) => eprintln!("AzCI: the members of the network were not asked: {}", crate::terminal::plain(&why)),
+    }
+    #[cfg(not(feature = "mesh"))]
+    let _ = store;
+    Vec::new()
 }
 
 impl Network for RealNetwork {
@@ -548,7 +591,7 @@ pub(crate) fn memory_mb() -> u64 {
 }
 
 /// The tools of the local tool cache.
-fn local_tools() -> BTreeSet<String> {
+pub(crate) fn local_tools() -> BTreeSet<String> {
     let Ok(setup) = crate::replicate::Setup::from_env() else { return BTreeSet::new() };
     if !setup.cache.is_file() {
         return BTreeSet::new();
@@ -591,11 +634,18 @@ pub fn kvm_lines(reports: &[NodeReport], silent: &[String]) -> Vec<String> {
     lines
 }
 
-/// This machine as a node.
-pub fn local_report() -> NodeReport {
+/// This machine with its system, its size and its load, and nothing that takes long to find out.
+pub fn bare_report() -> NodeReport {
     let cores = thread::available_parallelism().map_or(1, usize::from) as u32;
     let mut report = NodeReport::new("here", this_os(), this_arch(), cores);
     report.memory_mb = memory_mb();
+    report.press(crate::system::load_average().unwrap_or(0.0) / f64::from(cores), 0, 1);
+    report
+}
+
+/// This machine as a node.
+pub fn local_report() -> NodeReport {
+    let mut report = bare_report();
     report.tools = local_tools();
     let probe = crate::kvm::probe();
     report.kvm = probe.usable;
@@ -856,6 +906,10 @@ impl Costs {
 
 // ---------------------------------------------------------------------------------------
 // the jobs
+
+/// The seconds that are assumed for a job nobody has timed, when a machine is chosen for it: with none, a loaded machine would be as good as an
+/// idle one. An assumption, not a measurement.
+const NOT_TIMED_S: u64 = 120;
 
 /// One job of the plan: a cell of a matrix is one job.
 #[derive(Clone, Debug)]
@@ -1203,8 +1257,80 @@ pub fn longest_chain(jobs: &[PlanJob]) -> Vec<usize> {
     chain
 }
 
+impl PlanJob {
+    /// A job that any machine can run: what it asks for is set by the caller.
+    pub fn plain(name: &str) -> PlanJob {
+        PlanJob {
+            id: "command".to_string(),
+            key: "command".to_string(),
+            name: name.to_string(),
+            needs: Vec::new(),
+            level: 1,
+            rank: 0,
+            os: Os::Unknown,
+            arch: Arch::Unknown,
+            native: false,
+            kvm: false,
+            linux: BTreeSet::new(),
+            blocked: Vec::new(),
+            max_parallel: None,
+            tools: BTreeSet::new(),
+            artifacts: Vec::new(),
+            cost: None,
+            seconds: 0,
+            compile_steps: 0,
+            over_cap: Vec::new(),
+            peak_mb: 0,
+            compile_s: None,
+            steps: Vec::new(),
+        }
+    }
+
+    /// A command that runs in WASM, as every machine can: its `@linux` steps and `/dev/kvm` alone bind it to machines, those of the processor `arch`.
+    pub fn in_wasm(command: &str, arch: Arch) -> PlanJob {
+        let asks = PlanJob::of_command(command, &Catalogue::default());
+        PlanJob { kvm: asks.kvm, linux: asks.linux, arch, ..PlanJob::plain(command) }
+    }
+
+    /// What the programs of a command ask for, on a machine of this system.
+    pub fn of_command(command: &str, catalogue: &Catalogue) -> PlanJob {
+        let commands = crate::shell::commands(command, crate::shell::Shell::Bash);
+        let mut job = PlanJob { os: this_os(), arch: this_arch(), compile_steps: usize::from(commands.iter().any(compiles)), ..PlanJob::plain(command) };
+        for item in commands.iter().filter(|item| item.kind == crate::shell::Kind::Program) {
+            let wants = crate::kvm::needs(item);
+            job.kvm |= wants.iter().any(|w| w.want == crate::kvm::Want::Kvm);
+            if item.program == crate::native_linux::MARK {
+                job.linux.extend(crate::native_linux::program_in(&item.args));
+                continue;
+            }
+            let name = crate::shell::program_base(&item.program);
+            job.blocked.extend(wants.iter().filter(|w| w.want == crate::kvm::Want::Kernel).map(|want| format!("{}: {}", want.program, want.note)));
+            if wants.iter().any(|w| w.replaces && w.program == name) {
+                continue;
+            }
+            let (verdict, note) = check::program_check(catalogue, &item.program);
+            match verdict {
+                Verdict::Missing => job.blocked.push(format!("{}: {note}", item.program)),
+                Verdict::Native => job.native = true,
+                Verdict::Ok | Verdict::Patched => job.tools.extend(catalogue.tool_of(&item.program).map(|entry| entry.name.clone())),
+                Verdict::Unsure => {}
+            }
+        }
+        job
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // the plan
+
+/// Which of two nodes that are equally good gets a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tie {
+    /// The name of the job decides, so that the jobs of a plan spread.
+    ByName,
+    /// The one that stands first: a job that starts now stays here when nothing is gained elsewhere.
+    First,
+}
 
 /// The switches of the cost model.
 #[derive(Clone, Debug)]
@@ -1224,11 +1350,12 @@ pub struct Model {
     /// Jobs that are ready at the same time start in the order of the workflow (the queue of a hosted runner), not the one
     /// with the longest chain behind it first.
     pub fifo: bool,
+    pub tie: Tie,
 }
 
 impl Default for Model {
     fn default() -> Model {
-        Model { job_cores: JOB_CORES, share_setup: false, prefetch: false, skip_unrunnable: false, busy: BTreeMap::new(), lanes: None, fifo: false }
+        Model { job_cores: JOB_CORES, share_setup: false, prefetch: false, skip_unrunnable: false, busy: BTreeMap::new(), lanes: None, fifo: false, tie: Tie::ByName }
     }
 }
 
@@ -1428,17 +1555,42 @@ fn kvm_asked(nodes: &[NodeReport]) -> String {
     lines.join("; ")
 }
 
+/// What a node has to do in tenths: two nodes that are nearly as busy as each other are equally good.
+fn pressed(node: &NodeReport) -> u32 {
+    node.pressure / 100
+}
+
 /// Whether the architecture of a node is the one the job runs on. A job that names none runs on any.
 fn arch_fits(job: &PlanJob, node: &NodeReport) -> bool {
     job.arch == Arch::Unknown || job.arch == node.arch
 }
 
-impl Scheduler<'_> {
+impl<'a> Scheduler<'a> {
+    /// The nodes as they are now, with nothing placed yet.
+    fn new(nodes: &'a [NodeReport], model: &'a Model, costs: &'a Costs) -> Scheduler<'a> {
+        let state = nodes
+            .iter()
+            .map(|node| {
+                let slots = node.slots(model.job_cores) as usize;
+                let busy = (node.busy_cores.div_ceil(model.job_cores.max(1)) as usize).min(slots);
+                NodeState {
+                    slots: (0..slots).map(|i| if i < busy { node.free_in_s } else { 0 }).collect(),
+                    tools: node.tools.clone(),
+                    setup_paid: BTreeMap::new(),
+                    fetched: BTreeSet::new(),
+                    memory: Vec::new(),
+                }
+            })
+            .collect();
+        Scheduler { nodes, model, costs, state, pools: BTreeMap::new(), groups: BTreeMap::new() }
+    }
+
     fn why_not(&self, job: &PlanJob, node: &NodeReport) -> Option<String> {
-        match node.state {
+        match &node.state {
             State::Open => {}
             State::Draining => return Some("it takes no new jobs (draining)".to_string()),
             State::Closed => return Some("it is closed".to_string()),
+            State::Refuses(why) => return Some(why.clone()),
         }
         if node.same_os && job.os != Os::Unknown && job.os != node.os {
             return Some(format!("it runs only {} jobs", os_name(node.os)));
@@ -1455,7 +1607,7 @@ impl Scheduler<'_> {
         if job.native && !(node.native && node.os == job.os) {
             return Some(format!("a step runs natively: only a {} node that allows it can take the job", os_name(job.os)));
         }
-        if job.native && !arch_fits(job, node) {
+        if (job.native || job.kvm || !job.linux.is_empty()) && !arch_fits(job, node) {
             return Some(format!("a step runs natively: the job runs on {} and this node is {}", arch_name(job.arch), arch_name(node.arch)));
         }
         if let Some(lanes) = &self.model.lanes {
@@ -1534,8 +1686,9 @@ impl Scheduler<'_> {
         let own = job.seconds.saturating_sub(outside);
         let saved = self.costs.saved(&job.name).min(own);
         let (run_ref, native_ref) = self.run_seconds(job, node, own - saved);
-        let run_s = scaled(run_ref, speed);
-        let native_s = scaled(native_ref, speed);
+        let pressed = |seconds: u64| seconds.saturating_mul(10 + u64::from(pressed(node))).div_ceil(10);
+        let run_s = pressed(scaled(run_ref, speed));
+        let native_s = pressed(scaled(native_ref, speed));
         let setup_ref = if self.model.share_setup {
             parts.setup.saturating_sub(state.setup_paid.get(&job.os).copied().unwrap_or(0))
         } else {
@@ -1641,8 +1794,8 @@ impl Scheduler<'_> {
         }
     }
 
-    /// The candidates of a job in the order of the planner: tier, then the bucket of the cost,
-    /// then a tie that is the same every time.
+    /// The candidates of a job in the order of the planner: tier, then the one that knows the job, then the bucket of the cost, then the one with
+    /// less to do, then a tie that is the same every time.
     fn candidates(&self, job: &PlanJob, ready_s: u64) -> Vec<Terms> {
         let mut all: Vec<Terms> = (0..self.nodes.len())
             .filter(|&k| self.why_not(job, &self.nodes[k]).is_none())
@@ -1651,8 +1804,13 @@ impl Scheduler<'_> {
         all.sort_by_key(|t| {
             (
                 self.nodes[t.node].tier.rank(),
+                Reverse(self.nodes[t.node].knows),
                 bucket(t.eta),
-                tie(&job.name, &self.nodes[t.node].name),
+                pressed(&self.nodes[t.node]),
+                match self.model.tie {
+                    Tie::ByName => tie(&job.name, &self.nodes[t.node].name),
+                    Tie::First => 0,
+                },
                 t.node,
             )
         });
@@ -1661,7 +1819,7 @@ impl Scheduler<'_> {
 }
 
 /// Picks among the candidates: the cloud only as overflow (compute-api.md 5.4).
-fn choose(nodes: &[NodeReport], candidates: &[Terms]) -> Option<(usize, String)> {
+fn choose(nodes: &[NodeReport], candidates: &[Terms], broken_by: Tie) -> Option<(usize, String)> {
     let first = candidates.first()?;
     let best_own = candidates.iter().filter(|t| nodes[t.node].tier.rank() == 0).map(|t| t.eta).min();
     let best_cloud = candidates.iter().filter(|t| nodes[t.node].tier.rank() == 1).map(|t| t.eta).min();
@@ -1680,7 +1838,14 @@ fn choose(nodes: &[NodeReport], candidates: &[Terms]) -> Option<(usize, String)>
         format!("overflow to the cloud: the best own node would take {}", duration(own))
     } else if let Some(next) = pool.get(1) {
         let gap = next.eta.saturating_sub(pick.eta);
-        if bucket(next.eta) == bucket(pick.eta) {
+        let (one, other) = (&nodes[pick.node], &nodes[next.node]);
+        if one.knows > other.knows {
+            "it ran the job last or has its cache".to_string()
+        } else if bucket(next.eta) == bucket(pick.eta) && pressed(one) < pressed(other) {
+            format!("it has less to do than {}", other.name)
+        } else if bucket(next.eta) == bucket(pick.eta) && broken_by == Tie::First {
+            format!("{} would not be faster", other.name)
+        } else if bucket(next.eta) == bucket(pick.eta) {
             format!("ties with {} within 5 percent; the name of the job decides", nodes[next.node].name)
         } else {
             format!(
@@ -1696,6 +1861,16 @@ fn choose(nodes: &[NodeReport], candidates: &[Terms]) -> Option<(usize, String)>
     Some((pick.node, why))
 }
 
+/// The machine for one job that starts now, and why: the one choice of `azci run --node any` and of the jobs of a workflow run. The error has the reason
+/// of each machine that does not take it.
+pub fn best(job: &PlanJob, nodes: &[NodeReport]) -> Result<(usize, String), Vec<String>> {
+    let (model, costs) = (Model { tie: Tie::First, ..Model::default() }, Costs::default());
+    let scheduler = Scheduler::new(nodes, &model, &costs);
+    let timed = if job.seconds == 0 { Some(PlanJob { seconds: NOT_TIMED_S, ..job.clone() }) } else { None };
+    let job = timed.as_ref().unwrap_or(job);
+    choose(nodes, &scheduler.candidates(job, 0), model.tie).ok_or_else(|| nodes.iter().filter_map(|node| scheduler.why_not(job, node).map(|why| format!("{}: {why}", node.name))).collect())
+}
+
 /// Puts the jobs on the nodes. `pools`: slots shared by the nodes of a pool.
 pub fn schedule(
     jobs: Vec<PlanJob>,
@@ -1706,23 +1881,6 @@ pub fn schedule(
 ) -> Plan {
     let n = jobs.len();
     let mut scheduler = Scheduler {
-        nodes: &nodes,
-        model,
-        costs,
-        state: nodes
-            .iter()
-            .map(|node| {
-                let slots = node.slots(model.job_cores) as usize;
-                let busy = (node.busy_cores.div_ceil(model.job_cores.max(1)) as usize).min(slots);
-                NodeState {
-                    slots: (0..slots).map(|i| if i < busy { node.free_in_s } else { 0 }).collect(),
-                    tools: node.tools.clone(),
-                    setup_paid: BTreeMap::new(),
-                    fetched: BTreeSet::new(),
-                    memory: Vec::new(),
-                }
-            })
-            .collect(),
         pools: pools
             .iter()
             .map(|(name, slots)| {
@@ -1734,6 +1892,7 @@ pub fn schedule(
             .iter()
             .filter_map(|job| Some((job.key.clone(), PoolState { limit: job.max_parallel? as usize, spans: Vec::new() })))
             .collect(),
+        ..Scheduler::new(&nodes, model, costs)
     };
     let mut status = vec![Status::Pending; n];
     let mut unrunnable: Vec<(usize, Vec<String>)> = Vec::new();
@@ -1811,7 +1970,7 @@ pub fn schedule(
             break;
         };
         let candidates = scheduler.candidates(&jobs[i], ready);
-        let Some((node, why)) = choose(&nodes, &candidates) else {
+        let Some((node, why)) = choose(&nodes, &candidates, model.tie) else {
             status[i] = Status::Cannot;
             unrunnable.push((i, vec!["no node passes the filters".to_string()]));
             continue;
@@ -2634,6 +2793,7 @@ fn plan_workflow(
         busy: network.busy(),
         lanes,
         fifo: options.fifo,
+        tie: Tie::ByName,
     };
     let connected = network.connected();
     let nodes = if connected { network.reports() } else { vec![local_report()] };
@@ -2652,39 +2812,6 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
     let nodes = if connected { network.reports() } else { vec![local_report()] };
     let commands = crate::shell::commands(command, crate::shell::Shell::Bash);
     let lanes = lanes_of(options)?;
-    let mut tools = BTreeSet::new();
-    let (mut blocked, mut native, mut kvm) = (Vec::new(), false, false);
-    let mut linux = BTreeSet::new();
-    for item in &commands {
-        if item.kind != crate::shell::Kind::Program {
-            continue;
-        }
-        if item.program == crate::native_linux::MARK {
-            linux.extend(crate::native_linux::program_in(&item.args));
-            kvm |= crate::kvm::needs(item).iter().any(|w| w.want == crate::kvm::Want::Kvm);
-            continue;
-        }
-        let wants = crate::kvm::needs(item);
-        let name = crate::shell::program_base(&item.program);
-        kvm |= wants.iter().any(|w| w.want == crate::kvm::Want::Kvm);
-        for want in wants.iter().filter(|w| w.want == crate::kvm::Want::Kernel) {
-            blocked.push(format!("{}: {}", want.program, want.note));
-        }
-        if wants.iter().any(|w| w.replaces && w.program == name) {
-            continue;
-        }
-        let (verdict, note) = check::program_check(catalogue, &item.program);
-        match verdict {
-            Verdict::Missing => blocked.push(format!("{}: {note}", item.program)),
-            Verdict::Native => native = true,
-            Verdict::Ok | Verdict::Patched => {
-                if let Some(entry) = catalogue.tool_of(&item.program) {
-                    tools.insert(entry.name.clone());
-                }
-            }
-            Verdict::Unsure => {}
-        }
-    }
     let hit = match &options.like {
         Some(name) => costs.find(name).into_iter().next().ok_or_else(|| format!("the cost model has no job {name:?}"))?,
         None => Hit {
@@ -2697,49 +2824,17 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
     };
     let known = options.like.is_some() || options.seconds.is_some();
     let job = PlanJob {
-        id: "command".to_string(),
-        key: "command".to_string(),
         name: hit.name.clone(),
-        needs: Vec::new(),
-        level: 1,
         rank: hit.seconds,
-        os: this_os(),
-        arch: this_arch(),
-        native,
-        kvm,
-        linux,
-        blocked: blocked.clone(),
-        max_parallel: None,
-        tools,
-        artifacts: Vec::new(),
         seconds: hit.seconds,
         cost: Some(hit),
-        compile_steps: usize::from(commands.iter().any(compiles)),
         over_cap: lanes.as_ref().map(|l| l.over_cap(&commands)).unwrap_or_default(),
         peak_mb: lanes.as_ref().map_or(0, |l| l.largest_mb(&commands)),
-        compile_s: None,
-        steps: Vec::new(),
+        ..PlanJob::of_command(command, catalogue)
     };
+    let blocked = &job.blocked;
     let model = Model { job_cores: options.job_cores.unwrap_or(JOB_CORES), lanes, ..Model::default() };
-    let scheduler = Scheduler {
-        nodes: &nodes,
-        model: &model,
-        costs,
-        state: nodes
-            .iter()
-            .map(|node| NodeState {
-                slots: (0..node.slots(model.job_cores) as usize)
-                    .map(|i| if i < node.busy_cores.div_ceil(model.job_cores.max(1)) as usize { node.free_in_s } else { 0 })
-                    .collect(),
-                tools: node.tools.clone(),
-                setup_paid: BTreeMap::new(),
-                fetched: BTreeSet::new(),
-                memory: Vec::new(),
-            })
-            .collect(),
-        pools: BTreeMap::new(),
-        groups: BTreeMap::new(),
-    };
+    let scheduler = Scheduler::new(&nodes, &model, costs);
     let view = View::of(&nodes, costs);
     let mut out = String::new();
     let runnable = blocked.is_empty() && nodes.iter().any(|n| scheduler.why_not(&job, n).is_none());
@@ -2757,7 +2852,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
     );
     if !runnable {
         let _ = writeln!(out, "\nnot runnable here, because:");
-        for line in &blocked {
+        for line in blocked {
             let _ = writeln!(out, "  {line}");
         }
         for node in &nodes {
@@ -2791,7 +2886,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
     if candidates.len() > shown {
         let _ = writeln!(out, "... and {} more nodes (--all lists them)", candidates.len() - shown);
     }
-    if let Some((node, why)) = choose(&nodes, &candidates) {
+    if let Some((node, why)) = choose(&nodes, &candidates, model.tie) {
         let _ = writeln!(out, "\n{} wins: {why}.", nodes[node].name);
         if nodes[node].owner_active {
             let _ = writeln!(out, "the owner is at the keyboard, so {} will ask first.", nodes[node].name);

@@ -1768,3 +1768,47 @@ fn a_command_with_a_linux_step_is_planned_on_a_node_that_listed_its_program_only
     assert_eq!(plan_command(&options, command, &catalogue(), &costs, &without).unwrap(), 3);
     assert_eq!(plan_command(&options, "@linux qemu-nbd -c x", &catalogue(), &costs, &with).unwrap(), 3);
 }
+
+/// A network of an x86-64 machine and an ARM one, both with `/dev/kvm` and the same list.
+fn mixed() -> Vec<NodeReport> {
+    [("intel", Arch::X64), ("arm", Arch::Arm64)]
+        .into_iter()
+        .map(|(name, arch)| NodeReport { kvm: true, native: true, native_linux: BTreeSet::from(["qemu-img".to_string()]), ..NodeReport::new(name, Os::Linux, arch, 8) })
+        .collect()
+}
+
+#[test]
+fn a_native_step_goes_to_the_processor_it_asks_for_and_a_wasm_job_to_any() {
+    let nodes = mixed();
+    let on = |job: &PlanJob| best(job, &nodes).map(|(at, _)| nodes[at].name.clone());
+    for (arch, name) in [(Arch::X64, "intel"), (Arch::Arm64, "arm")] {
+        assert_eq!(on(&PlanJob::in_wasm("@linux qemu-img info disk.img", arch)), Ok(name.to_string()));
+        assert_eq!(on(&PlanJob { native: true, os: Os::Linux, arch, ..PlanJob::plain("make") }), Ok(name.to_string()));
+    }
+    // a command in WASM goes where there is the least to do, whatever the processor
+    let mut busy = mixed();
+    busy[0].press(2.0, 0, 8);
+    let (at, why) = best(&PlanJob::in_wasm("cargo test", Arch::X64), &busy).unwrap();
+    assert_eq!(busy[at].name, "arm", "{why}");
+    // nobody has the processor: each machine says so
+    let why = best(&PlanJob { native: true, os: Os::Linux, arch: Arch::Arm64, ..PlanJob::plain("make") }, &busy[..1]).unwrap_err();
+    assert!(why.len() == 1 && why[0].starts_with("intel: ") && why[0].contains("arm64"), "{why:?}");
+}
+
+#[test]
+fn the_best_machine_is_the_one_that_knows_the_job_then_the_idle_one_then_the_first() {
+    let mut nodes = mixed();
+    let job = PlanJob::plain("cargo test");
+    let on = |nodes: &[NodeReport]| best(&job, nodes).map(|(at, _)| at);
+    assert_eq!(on(&nodes), Ok(0), "a job stays when nothing is gained elsewhere");
+    nodes[0].press(0.05, 0, 8);
+    assert_eq!(on(&nodes), Ok(0), "a little load is no reason to go");
+    nodes[0].press(0.0, 4, 8);
+    assert_eq!(on(&nodes), Ok(1), "half of the places are taken");
+    nodes[0].knows = 1;
+    assert_eq!(on(&nodes), Ok(0));
+    nodes[0].state = State::Refuses("its disk is low".to_string());
+    assert_eq!(on(&nodes), Ok(1));
+    nodes[1].state = State::Closed;
+    assert_eq!(best(&job, &nodes), Err(vec!["intel: its disk is low".to_string(), "arm: it is closed".to_string()]));
+}

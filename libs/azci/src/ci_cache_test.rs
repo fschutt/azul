@@ -392,21 +392,19 @@ impl Memory for Fake {
 }
 
 #[test]
-fn a_job_goes_to_the_node_with_its_cache_then_to_the_one_that_ran_it_last_then_to_the_first() {
+fn a_node_with_the_cache_of_a_job_knows_it_better_than_the_one_that_ran_it_last() {
     let build = entry("build", &[]);
-    let free = ["a", "b", "c"];
     let mut memory = Fake::default();
-    assert_eq!(affinity(&memory, &build, &free), 0, "no knowledge: the first free node");
+    let known = |memory: &Fake| ["a", "b", "c"].map(|node| knows(memory, &build, node));
+    assert_eq!(known(&memory), [0, 0, 0]);
     memory.last = Some("c".to_string());
-    assert_eq!(affinity(&memory, &build, &free), 2, "the node that ran it last");
+    assert_eq!(known(&memory), [0, 0, 1], "the node that ran it last");
     memory.hits.insert("b".to_string(), vec![("k".to_string(), Hit::Prefix("k0".to_string()))]);
-    assert_eq!(affinity(&memory, &build, &free), 1, "a restore key beats the last run");
+    assert_eq!(known(&memory), [0, 2, 1], "a restore key beats the last run");
     memory.hits.insert("a".to_string(), vec![("k".to_string(), Hit::Exact)]);
-    assert_eq!(affinity(&memory, &build, &free), 0, "an exact key beats a restore key");
+    assert_eq!(known(&memory), [4, 2, 1], "an exact key beats a restore key");
     memory.hits.insert("a".to_string(), vec![("k".to_string(), Hit::Miss)]);
-    assert_eq!(affinity(&memory, &build, &free), 1, "a miss is no cache");
-    // the node that is not free is not an answer
-    assert_eq!(affinity(&memory, &build, &["c"]), 0);
+    assert_eq!(known(&memory), [0, 2, 1], "a miss is no cache");
 }
 
 #[test]

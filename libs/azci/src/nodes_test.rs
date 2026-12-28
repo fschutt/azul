@@ -197,3 +197,10 @@ fn a_node_name_has_letters_digits_and_three_marks() {
         assert!(!is_node_name(name), "{name}");
     }
 }
+
+#[test]
+fn any_is_the_word_for_the_choice_and_no_node() {
+    let store = store("any");
+    let why = resolve_in(&store, ANY, Some("laptop"), &members(&["any"])).unwrap_err();
+    assert!(why.starts_with("--node any is for azci run"), "{why}");
+}

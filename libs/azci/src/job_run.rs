@@ -2918,7 +2918,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let secrets = crate::offload::secrets_named(&workflow, job);
         return crate::offload::command(store, node, offer, &secrets, &senders_of(&plan), job.reusable.is_some());
     }
-    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job)) {
+    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job).or_else(|| own_lane::other_processor(job))) {
         return Err(format!("the job {}: {why}", job.id));
     }
     if !native {
