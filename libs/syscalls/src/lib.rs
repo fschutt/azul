@@ -112,15 +112,12 @@ const LOCAL: u32 = 1;
 /// The bits of the second argument of `socket` and `socketpair` that are its type, and one of them. The others are flags.
 const TYPE: u32 = 0xF;
 const STREAM: u32 = 1;
-/// The families that a socket may have: of this machine, IPv4 and IPv6. The others reach parts of the kernel that nobody here needs.
-fn families(who: Who) -> &'static [u32] {
-    match who {
-        Who::Job { .. } => &[LOCAL, 2, 10],
-        // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as
-        Who::Engine => &[2, 10],
-        Who::Host => &[LOCAL],
-    }
-}
+const DATAGRAM: u32 = 2;
+/// `SOCK_CLOEXEC` and `SOCK_NONBLOCK`.
+const FLAGS_OF_A_TYPE: u32 = 0o200_0000 | 0o4000;
+/// What an engine asks `clone` for: a thread as the C libraries make it (`CLONE_VM`, `FS`, `FILES`, `SIGHAND`, `THREAD`, `SYSVSEM`, `SETTLS`, `PARENT_SETTID`,
+/// `CHILD_CLEARTID`, `DETACHED`), a process (`VFORK`, `CHILD_SETTID`), and the signal at its end in the low byte.
+const PLAIN_CLONE: u32 = 0x017D_4FFF;
 /// `AF_NETLINK` with protocol 0: how a program asks for the list of the interfaces.
 const INTERFACES: u32 = 16;
 /// The usual one, and those that programs ask with or for: 32 bit addresses in `uname`, and "what is it".
@@ -145,6 +142,17 @@ fn part_of<'a, 'b>(list: &'a str, part: &'b str) -> impl Iterator<Item = &'a str
         }
         inside && !line.is_empty()
     })
+}
+
+/// The names in one part of `engine.txt`.
+fn named(part: &str) -> impl Iterator<Item = &'static str> + use<'_> {
+    part_of(ENGINE, part).filter_map(|line| line.split(' ').next())
+}
+
+/// The calls of an engine that are open with every kind that a kernel has (`*` in engine.txt), such as each command of `fcntl`.
+#[must_use]
+pub fn without_kinds() -> Vec<&'static str> {
+    ["open", "asked", "host"].into_iter().flat_map(|part| part_of(ENGINE, part)).filter_map(|line| line.strip_suffix(" *")).collect()
 }
 
 /// The numbers of the calls of one part of `calls.txt`.
@@ -180,7 +188,7 @@ pub fn name_of(number: u32, machine: Machine) -> Option<&'static str> {
 pub fn list(part: &str, who: Who, machine: Machine) -> Vec<(&'static str, u32)> {
     match who {
         Who::Job { bound } => calls(part, machine).into_iter().filter(|(name, _)| !(bound && *name == "sched_setaffinity")).collect(),
-        Who::Engine | Who::Host => part_of(ENGINE, part).filter_map(|name| Some((name, number_of(name, machine)?))).collect(),
+        Who::Engine | Who::Host => named(part).filter_map(|name| Some((name, number_of(name, machine)?))).collect(),
     }
 }
 
@@ -199,27 +207,50 @@ fn argument(number: u32) -> Step {
     Step { code: LOAD, yes: 0, no: 0, k: 16 + 8 * number }
 }
 
+/// The types and protocols of a socket, after its family was looked at: each with its answer. Every other one, and every flag of the type but the two that
+/// exist, meets `refused`.
+fn kinds(named: &[(u32, &[u32], u32)], refused: u32) -> Vec<Step> {
+    let mut out = vec![argument(1), Step { code: ANY_BIT, yes: 0, no: 1, k: !(TYPE | FLAGS_OF_A_TYPE) }, answer(refused), Step { code: AND, yes: 0, no: 0, k: TYPE }];
+    for (kind, protocols, word) in named {
+        let mut then = vec![argument(2)];
+        protocols.iter().for_each(|protocol| then.extend(when(*protocol, &[answer(*word)])));
+        then.push(answer(refused));
+        out.extend(when(*kind, &then));
+    }
+    out.push(answer(refused));
+    out
+}
+
 /// The rest of the filter for one of the calls that look at their arguments. `refused` is what a call meets that nobody makes by accident.
 fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
     let mut out = Vec::new();
     match name {
         "clone" => {
             out.push(argument(0));
-            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: NAMESPACES });
+            let closed = match who {
+                Who::Job { .. } => NAMESPACES,
+                Who::Engine | Who::Host => !PLAIN_CLONE,
+            };
+            out.push(Step { code: ANY_BIT, yes: 0, no: 1, k: closed });
             out.extend([answer(refused(REFUSED)), answer(OPEN)]);
         }
         "socket" => {
             out.push(argument(0));
-            families(who).iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
             match who {
-                Who::Job { .. } => out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)])),
-                // The C library looks for a name service on this machine and for the addresses that the machine has, and asks the DNS after it.
-                // That is refused like the others and not told: each app that looks up a name does it.
+                Who::Job { .. } => {
+                    [LOCAL, 2, 10].iter().for_each(|family| out.extend(when(*family, &[answer(OPEN)])));
+                    out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)]));
+                }
+                // The C library looks for a name service on this machine and for the addresses that the machine has, and tries the addresses of a name with
+                // a datagram socket. That is refused like the others and not told: each app that looks up a name does it.
                 Who::Engine => {
+                    let tcp = kinds(&[(STREAM, &[0, 6], OPEN), (DATAGRAM, &[0], NO_SUCH_SOCKET)], refused(NO_SUCH_SOCKET));
+                    [2, 10].iter().for_each(|family| out.extend(when(*family, &tcp)));
                     out.extend(when(LOCAL, &[answer(NO_SUCH_SOCKET)]));
                     out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(NO_SUCH_SOCKET)]));
                 }
-                Who::Host => {}
+                // the socket of the runner, with the files of every site behind it, belongs to the user that the apps run as: so only the host has these
+                Who::Host => out.extend(when(LOCAL, &kinds(&[(STREAM, &[0], OPEN)], refused(NO_SUCH_SOCKET)))),
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
@@ -235,13 +266,8 @@ fn asked(name: &str, who: Who, refused: impl Fn(u32) -> u32) -> Vec<Step> {
         "socketpair" => {
             out.push(argument(0));
             match who {
-                Who::Job { .. } | Who::Host => out.extend(when(LOCAL, &[answer(OPEN)])),
-                Who::Engine => {
-                    let mut then = vec![argument(1), Step { code: AND, yes: 0, no: 0, k: TYPE }];
-                    then.extend(when(STREAM, &[answer(OPEN)]));
-                    then.push(answer(refused(NO_SUCH_SOCKET)));
-                    out.extend(when(LOCAL, &then));
-                }
+                Who::Job { .. } => out.extend(when(LOCAL, &[answer(OPEN)])),
+                Who::Engine | Who::Host => out.extend(when(LOCAL, &kinds(&[(STREAM, &[0], OPEN)], refused(NO_SUCH_SOCKET)))),
             }
             out.push(answer(refused(NO_SUCH_SOCKET)));
         }
