@@ -796,8 +796,13 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
             (of_whom, remove_computer(service, device))
         }
         Call::TakeOut { member } if file.state.person_of(member).is_none() => {
-            let of_whom = service.members().ok().and_then(|all| all.into_iter().find(|one| one.id == *member)).map(|one| one.name);
-            (of_whom, remove_person(service, member))
+            let there = match service.members() {
+                Ok(all) => all.into_iter().find(|one| one.id == *member),
+                Err(why) => return TakenOut::Failed(why),
+            };
+            // Out already: by somebody else, or by this very look, which comes here once for the closed space and once for the list without a key.
+            let Some(stranger) = there else { return taken };
+            (Some(stranger.name), remove_person(service, member))
         }
         Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } | Call::ForgetTried { .. } => return taken,
     };
