@@ -45,6 +45,10 @@
 //!   a rounded highlight (macOS Mail's), an optional check mark (a calendar's coloured boxes).
 //!   Rows with an icon are the rail's NAVIGATION buttons, top-anchored; a row opts out with
 //!   `with_in_rail(false)`.
+//! - STACKED sections ([`SidebarSectionLayout::Stacked`]): each section is a sidebar of its own, one above the other in the same
+//!   column. Its title stays in place and its rows scroll by themselves; open ones share the height, a closed one is its title alone.
+//!   In a phone's drawer the titles fold the same way and the drawer scrolls as one.
+//!   A closed section with the selected row in it says at its title which one that is.
 //! - TOOLS ([`SidebarQuickAction`]): the app's own buttons (`AzWriter`: font colour, bold,
 //!   highlight, size, undo). They are the BOTTOM-ALIGNED half of the sidebar. The structure of the
 //!   document (sections and rows) is the top-aligned half. The tools stay at hand on every tab.
@@ -169,6 +173,12 @@ pub const SIDEBAR_TOOL_BUTTON_CLASS: &str = "__azul-native-sidebar-tool-button";
 pub const SIDEBAR_SLOP_CLASS: &str = "__azul-native-sidebar-slop";
 /// A section's title row.
 pub const SIDEBAR_SECTION_CLASS: &str = "__azul-native-sidebar-section";
+/// Added to the title of a closed section with the selected row in it.
+pub const SIDEBAR_SECTION_CURRENT_CLASS: &str = "__azul-native-sidebar-section-current";
+/// The column of stacked sections ([`SidebarSectionLayout::Stacked`]).
+pub const SIDEBAR_STACK_CLASS: &str = "__azul-native-sidebar-stack";
+/// One section of the stack: its title and, while it is open, its own scrolling list ([`SIDEBAR_LIST_CLASS`]).
+pub const SIDEBAR_PANE_CLASS: &str = "__azul-native-sidebar-pane";
 /// A row of the expanded sidebar.
 pub const SIDEBAR_ROW_CLASS: &str = "__azul-native-sidebar-row";
 /// Added to the selected row (and to the selected button of the rail).
@@ -220,6 +230,15 @@ pub const SIDEBAR_BAR_CLASS: &str = "__azul-native-sidebar-bar";
 pub const SIDEBAR_BAR_WORD_CLASS: &str = "__azul-native-sidebar-bar-word";
 /// The dot at the bar's "Menu" button: a status of the sidebar needs attention.
 pub const SIDEBAR_BAR_DOT_CLASS: &str = "__azul-native-sidebar-bar-dot";
+
+/// The room above a stacked section's title, px.
+const PANE_TITLE_GAP_PX: f32 = 8.0;
+/// The height of a stacked section's title with its margins, px, at the default text size: 24, the room above it and 2 below.
+const PANE_TITLE_PX: f32 = 26.0 + PANE_TITLE_GAP_PX;
+/// The room above and below the rows of a list, px.
+const PANE_LIST_PAD_PX: f32 = 12.0;
+/// How many rows an open section of a stack keeps in a short window.
+const PANE_MIN_ROWS: usize = 3;
 
 /// The dot at the corner of a row's icon (a document's save state, a person's presence), px: on a desktop and on a phone. It is
 /// large enough to carry a small mark of its own ([`dot_glyph`]), so the state does not rest on the colour alone.
@@ -705,6 +724,12 @@ pub struct SidebarSection {
     pub title: AzString,
     /// The rows.
     pub rows: SidebarRowVec,
+    /// The DOM id of a stacked section's title (`#id`); empty for none.
+    pub dom_id: AzString,
+    /// A glyph at the title's end that says how a stacked section stands (something in it needs a look; a Material name); empty for none.
+    pub status_icon: AzString,
+    /// What the status glyph says: its accessible name.
+    pub status_tip: AzString,
     /// Whether the title hides and shows the rows (macOS Mail's "Hide").
     pub collapsible: bool,
     /// Whether a collapsible section shows its rows.
@@ -740,6 +765,9 @@ impl SidebarSection {
         Self {
             title,
             rows: SidebarRowVec::from_const_slice(&[]),
+            dom_id: AzString::from_const_str(""),
+            status_icon: AzString::from_const_str(""),
+            status_tip: AzString::from_const_str(""),
             collapsible: false,
             open: true,
         }
@@ -783,6 +811,57 @@ impl SidebarSection {
         self.set_collapsible(open);
         self
     }
+
+    /// The DOM id of the title's node.
+    pub fn set_dom_id(&mut self, dom_id: AzString) {
+        self.dom_id = dom_id;
+    }
+
+    /// [`Self::set_dom_id`] for the builder chain.
+    #[must_use]
+    pub fn with_dom_id(mut self, dom_id: AzString) -> Self {
+        self.set_dom_id(dom_id);
+        self
+    }
+
+    /// A glyph at the title's end and what it says.
+    pub fn set_status(&mut self, icon: AzString, tip: AzString) {
+        self.status_icon = icon;
+        self.status_tip = tip;
+    }
+
+    /// [`Self::set_status`] for the builder chain.
+    #[must_use]
+    pub fn with_status(mut self, icon: AzString, tip: AzString) -> Self {
+        self.set_status(icon, tip);
+        self
+    }
+
+    /// Whether the rows show: a section that never folds always shows them.
+    #[must_use]
+    pub const fn shows_rows(&self) -> bool {
+        !self.collapsible || self.open
+    }
+
+    /// The selected row, while the section is closed over it.
+    fn hidden_selected(&self) -> Option<&SidebarRow> {
+        if self.shows_rows() {
+            return None;
+        }
+        self.rows.as_ref().iter().find(|row| row.selected)
+    }
+}
+
+/// How the expanded sidebar places its sections.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(C)]
+pub enum SidebarSectionLayout {
+    /// All in one list that scrolls as a whole.
+    #[default]
+    List,
+    /// Each is a sidebar of its own, stacked in the column: the title stays, the rows scroll by themselves, and the open ones share the
+    /// height. A phone's drawer scrolls as one.
+    Stacked,
 }
 
 /// What a status indicator looks like.
@@ -1353,6 +1432,8 @@ pub struct Sidebar {
     pub state: SidebarState,
     /// What the sidebar is painted with.
     pub surface: SidebarSurface,
+    /// One list of sections, or a stack of them.
+    pub section_layout: SidebarSectionLayout,
     /// Desktop or phone: `Auto` asks the window.
     pub form: FormFactor,
     /// The expanded width on a desktop, px; 0 is the default (a phone's drawer is a share of the
@@ -1396,6 +1477,7 @@ impl Sidebar {
             theme: OptionUiTheme::None,
             state: SidebarState::Rail,
             surface: SidebarSurface::Theme,
+            section_layout: SidebarSectionLayout::List,
             form: FormFactor::Auto,
             expanded_width: 0.0,
             controls_left: 0.0,
@@ -1492,6 +1574,18 @@ impl Sidebar {
     #[must_use]
     pub const fn with_state(mut self, state: SidebarState) -> Self {
         self.set_state(state);
+        self
+    }
+
+    /// One list of sections, or a stack of them.
+    pub const fn set_section_layout(&mut self, section_layout: SidebarSectionLayout) {
+        self.section_layout = section_layout;
+    }
+
+    /// [`Self::set_section_layout`] for the builder chain.
+    #[must_use]
+    pub const fn with_section_layout(mut self, section_layout: SidebarSectionLayout) -> Self {
+        self.set_section_layout(section_layout);
         self
     }
 
@@ -2028,11 +2122,17 @@ struct Ctx {
     on_event: OptionSidebarOnEvent,
     /// Where the closed sidebar stands: a strip at the edge or a phone's bar at the foot.
     closed: ClosedSidebar,
-    /// The row the keyboard stop is on: the selected one, else the first.
-    stop: usize,
+    /// The rows the keyboard stops are on: one for the list, one for each open section of a stack.
+    stops: Vec<usize>,
 }
 
 impl Ctx {
+    /// The tab index of row `index`: one row of each list is a stop of the keyboard.
+    fn tab_index(&self, index: usize) -> TabIndex {
+        let stop = if self.stops.contains(&index) { index } else { usize::MAX };
+        roving::item_tab_index(index, stop)
+    }
+
     const fn row_h(&self) -> f32 {
         if self.touch {
             ROW_HEIGHT_PHONE
@@ -2396,7 +2496,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize, triangle_room: bool) -> Do
             AccessibilityRole::PushButton,
         ))
         // the row that holds the list's Tab stop offers its button to the keyboard (Enter and Space are the engine's synthetic click)
-        .with_tab_index(roving::item_tab_index(index, ctx.stop));
+        .with_tab_index(ctx.tab_index(index));
         children.push(on(
             cell,
             EventFilter::Hover(HoverEventFilter::Click),
@@ -2493,7 +2593,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize, triangle_room: bool) -> Do
             states: AccessibilityStateVec::from_vec(states),
             ..Default::default()
         })
-        .with_tab_index(roving::item_tab_index(index, ctx.stop));
+        .with_tab_index(ctx.tab_index(index));
     let node = with_dom_id(node, &row.dom_id);
     let mut list = alloc::vec![
         callback(EventFilter::Hover(HoverEventFilter::Click), click, on_part_click),
@@ -2596,6 +2696,187 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
         node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css);
     }
     Some(node.with_ids_and_classes(classes(SIDEBAR_SECTION_CLASS, &[])))
+}
+
+/// The title of a stacked section: a button of the keyboard when it folds. Closed, it says which selected row is behind it.
+fn pane_title(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom> {
+    if section.title.as_str().is_empty() {
+        return None;
+    }
+    // a phone's drawer has 270 px and more for a title in capitals: a long one goes on in a second line there, a desktop's is cut
+    let title_css = if ctx.phone {
+        "flex-grow: 1; min-width: 0px; overflow: hidden; margin: 0px;"
+    } else {
+        "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
+    };
+    let mut css = format!(
+        "display: flex; flex-direction: row; align-items: center; gap: 6px; box-sizing: border-box; flex-shrink: 0; \
+         min-height: {}px; margin: {}px {m}px 2px {m}px; padding: 0px {}px; font-size: {}px; font-weight: 700; \
+         border-radius: 6px; color: {}; @theme(flora) {{ text-transform: uppercase; letter-spacing: 0.08em; }}",
+        if ctx.phone { 30.0 } else { 24.0 },
+        PANE_TITLE_GAP_PX,
+        ctx.row_pad(),
+        if ctx.phone { 14.0 } else { 11.0 },
+        ctx.look.quiet,
+        m = ctx.row_margin()
+    );
+    let mut children: Vec<Dom> = alloc::vec![styled(widget_p_with_text(section.title.clone()), title_css)];
+    // closed over the row the main view shows: the title wears the row's fill and says its name
+    let current = section.hidden_selected();
+    if let Some(row) = current {
+        let _ = write!(css, " background: {};", ctx.look.selected);
+        children.push(styled(
+            widget_p_with_text(row.label.clone()),
+            "flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px; \
+             font-weight: 600; text-transform: none; letter-spacing: 0px;",
+        ));
+    }
+    if !section.status_icon.as_str().is_empty() {
+        children.push(
+            icon(section.status_icon.as_str(), ctx.u(15.0), "")
+                .with_ids_and_classes(classes(SIDEBAR_STATUS_ICON_CLASS, &[]))
+                .with_accessibility_info(AccessibilityInfo::named(section.status_tip.clone(), AccessibilityRole::Graphic)),
+        );
+    }
+    let title_classes = classes(SIDEBAR_SECTION_CLASS, &[(current.is_some(), SIDEBAR_SECTION_CURRENT_CLASS)]);
+    if !section.collapsible {
+        let node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css);
+        return Some(with_dom_id(node.with_ids_and_classes(title_classes), &section.dom_id));
+    }
+    let _ = write!(
+        css,
+        " cursor: pointer; :hover {{ background: {}; }} :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
+        if current.is_some() { ctx.look.selected } else { ctx.look.hover }
+    );
+    children.push(icon(if section.open { "expand_more" } else { "chevron_right" }, ctx.u(16.0), ""));
+    // what the title shows beside its name: the page that is in the closed section, and how the section stands
+    let said: Vec<&str> =
+        current.map(|row| row.label.as_str()).into_iter().chain(Some(section.status_tip.as_str()).filter(|tip| !tip.is_empty())).collect();
+    let description =
+        if said.is_empty() { azul_css::OptionString::None } else { azul_css::OptionString::Some(AzString::from(said.join(", "))) };
+    let node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css)
+        .with_ids_and_classes(title_classes)
+        .with_accessibility_info(AccessibilityInfo {
+            role: AccessibilityRole::PushButton,
+            accessibility_name: azul_css::OptionString::Some(section.title.clone()),
+            description,
+            states: AccessibilityStateVec::from_vec(alloc::vec![if section.open {
+                AccessibilityState::Expanded
+            } else {
+                AccessibilityState::Collapsed
+            }]),
+            ..Default::default()
+        })
+        .with_tab_index(TabIndex::Auto);
+    let node = on(
+        with_dom_id(node, &section.dom_id),
+        EventFilter::Hover(HoverEventFilter::Click),
+        ctx.part(SidebarEvent {
+            kind: SidebarEventKind::SectionToggled,
+            index,
+            tag: 0,
+            expand: !section.open,
+            state: ctx.state,
+        }),
+        on_part_click,
+    );
+    Some(node)
+}
+
+/// The rows the keyboard stops are on in a stack, by their places across all sections: in each open section the selected row, else the first.
+fn stops_of_stack(sections: &[SidebarSection]) -> Vec<usize> {
+    let mut stops = Vec::new();
+    let mut first = 0usize;
+    for section in sections {
+        let rows = section.rows.as_ref();
+        if section.shows_rows() && !rows.is_empty() {
+            stops.push(first + rows.iter().position(|row| row.selected).unwrap_or(0));
+        }
+        first += rows.len();
+    }
+    stops
+}
+
+/// The rows of a section that shows them; `first` is the place of its first row across all sections.
+fn section_rows(ctx: &Ctx, section: &SidebarSection, first: usize) -> Vec<Dom> {
+    if !section.shows_rows() {
+        return Vec::new();
+    }
+    let rooms = levels_with_a_triangle(section.rows.as_ref());
+    section.rows.as_ref().iter().zip(rooms).enumerate().map(|(at, (row, room))| row_dom(ctx, row, first + at, room)).collect()
+}
+
+/// All sections in one list that scrolls as a whole.
+fn list_dom(ctx: &Ctx, sections: &[SidebarSection], label: AzString) -> Dom {
+    let mut list: Vec<Dom> = Vec::new();
+    let mut first = 0usize;
+    for (number, section) in sections.iter().enumerate() {
+        list.extend(section_dom(ctx, section, number));
+        list.extend(section_rows(ctx, section, first));
+        first += section.rows.as_ref().len();
+    }
+    styled(
+        Dom::create_div().with_children(DomVec::from_vec(list)),
+        "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; width: 100%; overflow-y: auto; \
+         scrollbar-width: none; padding: 4px 0px 8px 0px;",
+    )
+    .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
+    .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Outline))
+}
+
+/// The sections as sidebars of their own, one above the other. The open ones share the height: each gets the same share, and what one
+/// does not need goes to the others (a flex item that is held at the height of its rows). In a window too short for a title and
+/// [`PANE_MIN_ROWS`] rows of each, the stack scrolls. In a phone's drawer nothing scrolls inside: the stack does, as one.
+fn stack_dom(ctx: &Ctx, sections: &[SidebarSection], label: AzString) -> Dom {
+    let mut panes: Vec<Dom> = Vec::new();
+    let mut first = 0usize;
+    for (number, section) in sections.iter().enumerate() {
+        let rows = section_rows(ctx, section, first);
+        first += section.rows.as_ref().len();
+        let title = pane_title(ctx, section, number);
+        if title.is_none() && rows.is_empty() {
+            continue;
+        }
+        let head_h = if title.is_some() { PANE_TITLE_PX } else { 0.0 };
+        #[allow(clippy::cast_precision_loss)] // held to `MAX_ROWS`
+        let height = |count: usize| head_h + PANE_LIST_PAD_PX + count as f32 * (ctx.row_h() + 2.0);
+        let mut css = String::from("display: flex; flex-direction: column; box-sizing: border-box; width: 100%;");
+        if !panes.is_empty() {
+            css.push_str(" border-top: 1px solid system:separator;");
+        }
+        if section.shows_rows() && !ctx.phone {
+            // in rem: the rows grow with the system's text size, and so does what holds the pane
+            let _ = write!(
+                css,
+                " flex: 1 1 0px; min-height: {}px; max-height: {}rem;",
+                height(rows.len().min(PANE_MIN_ROWS)),
+                (height(rows.len()) + 1.0) / 16.0
+            );
+        } else {
+            css.push_str(" flex-shrink: 0;");
+        }
+        let name = if section.title.as_str().is_empty() { label.clone() } else { section.title.clone() };
+        let scroll =
+            if ctx.phone { "flex-shrink: 0;" } else { "flex: 1 1 0px; min-height: 0px; overflow-y: auto; scrollbar-width: none;" };
+        let list = section.shows_rows().then(|| {
+            styled(
+                Dom::create_div().with_children(DomVec::from_vec(rows)),
+                &format!("display: flex; flex-direction: column; width: 100%; padding: 4px 0px 8px 0px; {scroll}"),
+            )
+            .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
+            .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::Outline))
+        });
+        panes.push(
+            styled(Dom::create_div().with_children(DomVec::from_vec(title.into_iter().chain(list).collect())), &css)
+                .with_ids_and_classes(classes(SIDEBAR_PANE_CLASS, &[])),
+        );
+    }
+    styled(
+        Dom::create_div().with_children(DomVec::from_vec(panes)),
+        "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; width: 100%; overflow-y: auto; scrollbar-width: none;",
+    )
+    .with_ids_and_classes(classes(SIDEBAR_STACK_CLASS, &[]))
+    .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Grouping))
 }
 
 /// The slop of one button of the rail: a transparent child of the button's face, the rail's width +
@@ -2703,7 +2984,7 @@ fn page_button(ctx: &Ctx, row: &SidebarRow, index: usize, face: Vec<Dom>, css: &
         states: roving::selection_states(row.selected),
         ..Default::default()
     })
-    .with_tab_index(roving::item_tab_index(index, ctx.stop));
+    .with_tab_index(ctx.tab_index(index));
     let node = with_dom_id(node, &row.dom_id);
     let click = ctx.part(SidebarEvent {
         kind: SidebarEventKind::RowClicked,
@@ -3583,6 +3864,7 @@ fn build(sb: Sidebar) -> Dom {
         theme,
         state,
         surface,
+        section_layout,
         form,
         expanded_width,
         controls_left,
@@ -3621,11 +3903,14 @@ fn build(sb: Sidebar) -> Dom {
         .filter(|(_, &(si, ri))| sections[si].rows.as_ref()[ri].is_rail_button())
         .map(|(i, _)| i)
         .collect();
-    let stop = match state {
+    let stops = match state {
         SidebarState::Rail | SidebarState::Handle => {
-            selected.filter(|s| rail_rows.contains(s)).or_else(|| rail_rows.first().copied()).unwrap_or(0)
+            alloc::vec![selected.filter(|s| rail_rows.contains(s)).or_else(|| rail_rows.first().copied()).unwrap_or(0)]
         }
-        SidebarState::Expanded => selected.unwrap_or(0),
+        SidebarState::Expanded => match section_layout {
+            SidebarSectionLayout::List => alloc::vec![selected.unwrap_or(0)],
+            SidebarSectionLayout::Stacked => stops_of_stack(&sections),
+        },
     };
     let edge = sidebar_edge(BUILT_FOR);
     let closed = ClosedSidebar::of(form);
@@ -3637,7 +3922,7 @@ fn build(sb: Sidebar) -> Dom {
         look,
         on_event,
         closed,
-        stop,
+        stops,
     };
     // what a phone's bar has room for; the drawer shows the tools that are not in it
     let shares = bar_split(rail_rows.len(), rail_tools(&tools).len());
@@ -3859,30 +4144,10 @@ fn build(sb: Sidebar) -> Dom {
     if let Some(h) = header.into_option() {
         kids.push(h);
     }
-    let mut list: Vec<Dom> = Vec::new();
-    let mut index = 0usize;
-    for (si, section) in sections.iter().enumerate() {
-        if let Some(title) = section_dom(&ctx, section, si) {
-            list.push(title);
-        }
-        let shows = !section.collapsible || section.open;
-        let rooms = levels_with_a_triangle(section.rows.as_ref());
-        for (row, room) in section.rows.as_ref().iter().zip(rooms) {
-            if shows {
-                list.push(row_dom(&ctx, row, index, room));
-            }
-            index += 1;
-        }
-    }
-    kids.push(
-        styled(
-            Dom::create_div().with_children(DomVec::from_vec(list)),
-            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; width: 100%; overflow-y: auto; \
-             scrollbar-width: none; padding: 4px 0px 8px 0px;",
-        )
-        .with_ids_and_classes(classes(SIDEBAR_LIST_CLASS, &[]))
-        .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::Outline)),
-    );
+    kids.push(match section_layout {
+        SidebarSectionLayout::List => list_dom(&ctx, &sections, label),
+        SidebarSectionLayout::Stacked => stack_dom(&ctx, &sections, label),
+    });
 
     // ---- the tools zone: the bottom-aligned half, the app's buttons in groups ----
     let zone = if closed.is_bar() { drawer_tools(&tools, shares) } else { zone_tools(&tools) };
@@ -3956,3 +4221,7 @@ mod sidebar_handlers_test;
 #[cfg(test)]
 #[path = "sidebar_user_test.rs"]
 mod sidebar_user_test;
+
+#[cfg(test)]
+#[path = "sidebar_stack_test.rs"]
+mod sidebar_stack_test;

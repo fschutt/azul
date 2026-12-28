@@ -81,6 +81,8 @@ api_functions=(
   Sidebar.with_state
   Sidebar.set_surface
   Sidebar.with_surface
+  Sidebar.set_section_layout
+  Sidebar.with_section_layout
   Sidebar.set_form
   Sidebar.with_form
   Sidebar.set_label
@@ -113,6 +115,10 @@ api_functions=(
   SidebarSection.with_rows
   SidebarSection.set_collapsible
   SidebarSection.with_collapsible
+  SidebarSection.set_dom_id
+  SidebarSection.with_dom_id
+  SidebarSection.set_status
+  SidebarSection.with_status
   SidebarRow.create
   SidebarRow.set_icon
   SidebarRow.with_icon

@@ -122,19 +122,23 @@ pub struct Section {
     pub rows: Vec<Row>,
     /// `Some(open)`: the title folds the section, and it is open or not. `None`: the section never folds.
     pub open: Option<bool>,
+    /// The DOM id of the title in a stack (azul's `SidebarSectionLayout::Stacked`); empty for none.
+    pub dom_id: String,
+    /// A glyph at the title's end in a stack: how the section stands.
+    pub glyph: Option<Glyph>,
 }
 
 impl Section {
     /// A section that never folds.
     #[must_use]
     pub fn fixed(title: impl Into<String>, rows: Vec<Row>) -> Self {
-        Self { title: title.into(), rows, open: None }
+        Self { title: title.into(), rows, ..Self::default() }
     }
 
     /// A section its title folds, `open` now.
     #[must_use]
     pub fn folding(title: impl Into<String>, rows: Vec<Row>, open: bool) -> Self {
-        Self { title: title.into(), rows, open: Some(open) }
+        Self { title: title.into(), rows, open: Some(open), ..Self::default() }
     }
 }
 

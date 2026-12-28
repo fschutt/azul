@@ -19,8 +19,8 @@
 //! - Only a top-level row with an icon is a button of the rail; sub pages and deeper tree rows are not in it.
 //! - On a desktop the sidebar is the full height of the window, on the left. On a phone the rail stays and the drawer
 //!   pushes the page aside; the account is in the drawer, not on the rail.
-//! - The document apps have the shared tab ribbon beside it. AzWorkspace has no tabs: its sidebar lists every section
-//!   with all its views under it, none folded, and a section's row opens its first view.
+//! - The document apps have the shared tab ribbon beside it. AzWorkspace has no tabs: it has two sidebars, one above the other
+//!   (it adds azul's `SidebarSectionLayout::Stacked` to what [`build`] returns), the areas and the pages of the open area.
 //! - An app writes no colour of its own for the chrome: `system:` keywords and [`SidebarSurface`].
 
 use azul::{
@@ -104,7 +104,13 @@ pub fn rows(plan: &[Row]) -> Vec<SidebarRow> {
 /// A section of the plan as a section of the sidebar.
 #[must_use]
 pub fn section(plan: &Section) -> SidebarSection {
-    let built = SidebarSection::create(plan.title.as_str()).with_rows(rows(&plan.rows));
+    let mut built = SidebarSection::create(plan.title.as_str()).with_rows(rows(&plan.rows));
+    if !plan.dom_id.is_empty() {
+        built = built.with_dom_id(plan.dom_id.as_str());
+    }
+    if let Some(glyph) = &plan.glyph {
+        built = built.with_status(glyph.icon, glyph.tip.as_str());
+    }
     match plan.open {
         Some(open) => built.with_collapsible(open),
         None => built,

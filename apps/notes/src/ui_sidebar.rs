@@ -184,7 +184,7 @@ fn writes_on_a_phone(s: &AppState) -> bool {
 fn section(plan: &nav::NavSection, closed: bool) -> Section {
     let rows = plan.rows.iter().map(|plan| Row { in_rail: plan.in_rail && closed, ..row(plan) }).collect();
     // a title row opens and closes its section; the library has none (`open` is `None`)
-    Section { title: plan.title.clone(), rows, open: plan.open }
+    Section { title: plan.title.clone(), rows, open: plan.open, ..Section::default() }
 }
 
 /// A row of the app's plan as a row of the sidebar's.

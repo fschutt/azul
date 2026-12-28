@@ -171,3 +171,12 @@ fn folding_a_section_or_a_folder_leaves_the_state_alone() {
         assert_eq!(after_report(SidebarState::Expanded, &report, true), SidebarState::Expanded, "{kind:?}");
     }
 }
+
+#[test]
+fn the_heading_of_a_section_reaches_the_widget() {
+    let plan = Section { dom_id: "bar".to_string(), glyph: Some(Glyph { icon: "warning", tip: "Look".to_string() }), ..Section::folding("Mail", Vec::new(), false) };
+    let built = section(&plan);
+    assert_eq!((built.dom_id.as_str(), built.status_icon.as_str(), built.status_tip.as_str()), ("bar", "warning", "Look"));
+    assert!(built.collapsible && !built.open);
+    assert_eq!(section(&Section::fixed("Mail", Vec::new())), SidebarSection::create("Mail"));
+}
