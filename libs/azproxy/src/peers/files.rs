@@ -510,7 +510,7 @@ impl Files {
         let held = || crate::fault::hold(&azlin_contain::Wall::new(), "a part of the copies of files", fetch_some);
         thread::scope(|scope| {
             for _ in 1..FETCHES.min(work.len()) {
-                // A system that gives no thread makes it slower, not impossible: this one works in any case.
+                // drop: a system that gives no thread makes it slower, not impossible: this one works in any case.
                 let _ = thread::Builder::new().name("azproxy-files".to_string()).spawn_scoped(scope, held);
             }
             held();

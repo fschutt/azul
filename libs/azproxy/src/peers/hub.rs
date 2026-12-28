@@ -1553,9 +1553,14 @@ impl Hub {
             });
             for peer in peers.iter().filter(|peer| !watched.0.iter().any(|(have, _)| Arc::ptr_eq(have, peer))).cloned().collect::<Vec<_>>() {
                 let ended = Arc::new(AtomicBool::new(false));
-                watched.0.push((Arc::clone(&peer), Arc::clone(&ended)));
                 let hub = Arc::downgrade(self);
-                let _ = thread::Builder::new().name("azproxy-peer".to_string()).spawn(move || crate::fault::again("the watch of one server of the network", &|| ended.load(Ordering::SeqCst), &mut || watch(&hub, &peer, &ended)));
+                let kept = (Arc::clone(&peer), Arc::clone(&ended));
+                let begun = thread::Builder::new().name("azproxy-peer".to_string()).spawn(move || crate::fault::again("the watch of one server of the network", &|| ended.load(Ordering::SeqCst), &mut || watch(&hub, &peer, &ended)));
+                match begun {
+                    Ok(_) => watched.0.push(kept),
+                    // It is not among the watched ones, so the next round tries again.
+                    Err(error) => log(&format!("the system gave no thread to watch one server of the network: {error}")),
+                }
             }
             if round % 5 == 0 {
                 let text = self.status().to_string();

@@ -112,7 +112,14 @@ impl HostCheck {
         let (send, receive) = mpsc::channel();
         let (lookup, name, in_flight) = (Arc::clone(&self.lookup), host.to_string(), Arc::clone(&self.in_flight));
         let started = thread::Builder::new().name("azproxy-host-check".to_string()).spawn(move || {
-            crate::fault::hold(&azlin_contain::Wall::new(), "one question for a name", || drop(send.send(lookup(&name))));
+            // After a fault nobody sends, which the one who waits below reads as no answer.
+            let asked = azlin_contain::Wall::new().hold(|| drop(send.send(lookup(&name))));
+            #[cfg(feature = "server")]
+            if let Err(fault) = &asked {
+                crate::fault::say(&"one question for a name", fault);
+            }
+            #[cfg(not(feature = "server"))]
+            drop(asked);
             in_flight.fetch_sub(1, Ordering::SeqCst);
         });
         if started.is_err() {
