@@ -80,7 +80,7 @@ fn hash(open: step_read::Open) -> Result<Vec<u8>, String> {
     let (mut from, mut hasher, mut part) = (open.bytes(), Hasher::new(HashAlg::Sha256), vec![0u8; 1 << 16]);
     loop {
         match from.read(&mut part).map_err(|e| e.to_string())? {
-            0 => return Ok(hasher.finalize()),
+            0 => return Ok(hasher.finalize().bytes),
             n => hasher.update(&part[..n]),
         }
     }
