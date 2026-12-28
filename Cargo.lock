@@ -1066,6 +1066,8 @@ dependencies = [
  "azlin-workspace-core",
  "azul-dll",
  "flate2",
+ "gix",
+ "gix-pack",
  "iroh",
  "iroh-mdns-address-lookup",
  "libc",
@@ -7789,15 +7791,18 @@ dependencies = [
  "crc32fast",
  "gix-chunk",
  "gix-error",
+ "gix-fs",
  "gix-hash",
  "gix-hashtable",
  "gix-object",
  "gix-parallel",
  "gix-path",
+ "gix-tempfile",
  "gix-trace",
  "gix-utils",
  "gix-zlib",
  "memmap2 0.9.12",
+ "parking_lot 0.13.0",
  "smallvec",
 ]
 
@@ -7921,13 +7926,16 @@ version = "0.53.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95fc3aab116a365eda6ceca976933f6883bed16ea6c578c367b7699dbb8a63b3"
 dependencies = [
+ "bitflags 2.13.2",
  "bstr",
  "gix-commitgraph",
  "gix-date",
  "gix-error",
  "gix-hash",
+ "gix-hashtable",
  "gix-object",
  "gix-revwalk",
+ "gix-trace",
  "nonempty",
 ]
 
