@@ -196,7 +196,7 @@ fn buy(act: &BuyAct) -> Need {
 fn secrets(act: &SecretsAct) -> Need {
     match act {
         SecretsAct::Reload | SecretsAct::Hide | SecretsAct::PickKind(_) | SecretsAct::PickScope(_) | SecretsAct::PickTarget(_) => Need::Person,
-        SecretsAct::Sheet(_) | SecretsAct::AskDelete(_) | SecretsAct::Connect | SecretsAct::Switch(_) | SecretsAct::CheckStore(_) | SecretsAct::DeleteStore(_) | SecretsAct::Save => servers(KEPT),
+        SecretsAct::Sheet(_) | SecretsAct::Fill(_) | SecretsAct::AskDelete(_) | SecretsAct::Connect | SecretsAct::Switch(_) | SecretsAct::CheckStore(_) | SecretsAct::DeleteStore(_) | SecretsAct::Save => servers(KEPT),
         SecretsAct::MakeRandom | SecretsAct::Show(_) | SecretsAct::EditOpen(_) | SecretsAct::EditSave | SecretsAct::EditReload | SecretsAct::Rotate(_) | SecretsAct::DeleteSecret => servers(KEPT),
     }
 }

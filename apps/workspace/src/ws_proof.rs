@@ -358,6 +358,7 @@ fn of_secrets(act: &SecretsAct) -> Wants {
         SecretsAct::Connect | SecretsAct::DeleteStore(_) | SecretsAct::Save | SecretsAct::MakeRandom | SecretsAct::EditSave | SecretsAct::EditReload | SecretsAct::Rotate(_) | SecretsAct::DeleteSecret => touches(),
         SecretsAct::Reload
         | SecretsAct::Sheet(_)
+        | SecretsAct::Fill(_)
         | SecretsAct::AskDelete(_)
         | SecretsAct::PickKind(_)
         | SecretsAct::PickScope(_)

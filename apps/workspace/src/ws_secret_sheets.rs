@@ -1,4 +1,4 @@
-//! The sheets of the Stores tab: connect a store, a new secret, a value that was asked for, Edit,
+//! The sheets of the page Secrets: connect a store, a new secret, a value that was asked for, Edit,
 //! the question before a new value is made, and the questions before a secret or a store is
 //! deleted.
 //!

@@ -59,11 +59,11 @@ fn assert_ids(dom: &Dom, present: &[&str], absent: &[&str]) {
 }
 
 #[test]
-fn before_the_first_look_the_page_has_the_two_buttons_and_says_that_nothing_is_read() {
+fn before_the_first_look_the_page_has_the_names_and_says_that_nothing_is_read() {
     let _words = crate::l10n::in_english();
     let (m, _fake) = manager(false);
     let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-page-stores", "workspace-store-add", "workspace-store-reload", "workspace-stores-not-loaded"], &["workspace-store-row-0", "workspace-kept-add", "workspace-kept-row-0"]);
+    assert_ids(&dom, &["workspace-page-secrets", "workspace-secret-row-0", "workspace-store-add", "workspace-store-reload", "workspace-stores-not-loaded"], &["workspace-secrets-open", "workspace-secret-fill-0", "workspace-store-row-0", "workspace-kept-add", "workspace-kept-row-0"]);
 }
 
 #[test]
@@ -85,7 +85,6 @@ fn the_store_in_use_changes_with_the_switch_and_its_secrets_follow() {
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-store-use-0", "workspace-kept-row-0", "workspace-kept-row-1"], &["workspace-store-use-1", "workspace-kept-row-2"]);
     let said = said_on(&dom);
-    assert!(said.contains("Secrets in team-turso"), "{said}");
     assert!(said.contains("REGISTRY_TOKEN") && said.contains("CHAT_WEBHOOK"), "{said}");
 }
 
@@ -94,7 +93,7 @@ fn the_kept_secrets_are_rows_with_four_buttons_and_never_a_value() {
     let _words = crate::l10n::in_english();
     let (m, _fake) = manager(true);
     let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-kept-add"], &["workspace-kept-empty", "workspace-kept-problem", "workspace-stores-keyring"]);
+    assert_ids(&dom, &["workspace-kept-add"], &["workspace-secrets-empty", "workspace-kept-problem", "workspace-stores-keyring"]);
     for i in 0..3 {
         for part in ["row", "show", "edit", "rotate", "delete"] {
             let id = format!("workspace-kept-{part}-{i}");
@@ -132,7 +131,7 @@ fn an_empty_store_says_so_and_still_has_the_button_for_a_new_secret() {
     press(&mut m.ws, Act::Secrets(SecretsAct::Connect));
     press(&mut m.ws, Act::Secrets(SecretsAct::Switch("empty-file".to_string())));
     let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-kept-empty", "workspace-kept-add"], &["workspace-kept-row-0"]);
+    assert_ids(&dom, &["workspace-secrets-open", "workspace-kept-add"], &["workspace-kept-row-0", "workspace-secrets-empty"]);
 }
 
 #[test]
@@ -143,7 +142,7 @@ fn a_list_that_could_not_be_read_shows_the_words_of_the_library_and_no_empty_lin
     fake.lose_key("team-turso");
     press(&mut m.ws, Act::Secrets(SecretsAct::Reload));
     let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-kept-problem", "workspace-kept-add"], &["workspace-kept-empty", "workspace-kept-row-0"]);
+    assert_ids(&dom, &["workspace-kept-problem", "workspace-kept-add"], &["workspace-secrets-empty", "workspace-secret-fill-0", "workspace-kept-row-0"]);
     let said = said_on(&dom);
     assert!(said.contains("azlin-store-team-turso"), "the item that is missing is named: {said}");
 }
@@ -155,7 +154,7 @@ fn a_computer_without_a_keyring_shows_the_words_and_no_list_of_secrets() {
     fake.set_keyring(false);
     press(&mut m.ws, Act::Secrets(SecretsAct::Reload));
     let dom = page(&m, &app());
-    assert_ids(&dom, &["workspace-stores-keyring"], &["workspace-kept-add", "workspace-kept-row-0", "workspace-kept-empty"]);
+    assert_ids(&dom, &["workspace-stores-keyring"], &["workspace-kept-add", "workspace-kept-row-0", "workspace-secret-fill-0"]);
     let said = said_on(&dom);
     assert!(said.contains("The keychain of this computer is not available"), "{said}");
 }
@@ -208,4 +207,32 @@ fn a_secret_row_says_the_line_that_hands_it_to_a_job() {
     let (m, _fake) = manager(true);
     let said = said_on(&page(&m, &app()));
     assert!(said.contains("azci run --secret NPM_TOKEN"), "{said}");
+}
+
+/// Each name stands once: without a value on top, with one among the secrets.
+#[test]
+fn a_name_without_a_value_stands_on_top_until_it_has_one() {
+    let _words = crate::l10n::in_english();
+    let (mut m, _fake) = manager(true);
+    let open: Vec<String> = without_value(&m.ws).iter().map(|name| name.name.clone()).collect();
+    assert!(open.contains(&"REGISTRY_TOKEN".to_string()) && !open.contains(&"PAGES_DEPLOY_KEY".to_string()), "{open:?}");
+    let last = format!("workspace-secret-row-{}", open.len());
+    assert_ids(&page(&m, &app()), &["workspace-secrets-open", "workspace-secret-fill-0", "workspace-secret-rename-0", "workspace-secret-remove-0"], &[&last]);
+    press(&mut m.ws, Act::Secrets(SecretsAct::Fill("REGISTRY_TOKEN".to_string())));
+    assert_eq!((m.ws.sheet.clone(), m.ws.drafts.secrets.name.as_str()), (crate::ws::Sheet::Secrets(SecretSheet::New), "REGISTRY_TOKEN"));
+    m.ws.drafts.secrets.set(SecretField::Value, "sample-value-of-the-test");
+    press(&mut m.ws, Act::Secrets(SecretsAct::Save));
+    assert_eq!(without_value(&m.ws).len(), open.len() - 1);
+    assert_eq!(m.ws.workspace.runners.secrets.iter().filter(|name| name.name == "REGISTRY_TOKEN").count(), 1);
+    assert_eq!(said_on(&page(&m, &app())).matches("REGISTRY_TOKEN").count(), 2, "the name, and the line for a job");
+}
+
+#[test]
+fn whoever_may_not_change_secrets_sees_the_names_and_no_button_for_them() {
+    let _words = crate::l10n::in_english();
+    let (mut m, _fake) = manager(true);
+    m.ws.groups_ui.actor = m.ws.workspace.people.iter().find(|person| person.name.starts_with("Clara")).map(|person| person.id.clone());
+    assert_ids(&page(&m, &app()), &["workspace-secret-row-0", "workspace-stores-not-allowed"], &["workspace-secret-fill-0", "workspace-secret-rename-0", "workspace-secret-remove-0", "workspace-kept-show-0"]);
+    press(&mut m.ws, Act::Secrets(SecretsAct::Fill("REGISTRY_TOKEN".to_string())));
+    assert_eq!(m.ws.sheet, crate::ws::Sheet::None);
 }
