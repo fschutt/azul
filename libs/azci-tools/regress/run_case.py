@@ -150,6 +150,18 @@ def fetch_tool(name, tools_dir):
                 raise Skip("pin_wasixcc failed: " + ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:160])
         os.environ.update(WASIXCC_LLVM_LOCATION=str(tc / "llvm"), WASIXCC_BINARYEN_LOCATION=str(tc / "binaryen"), WASIXCC_SYSROOT_PREFIX=str(tc / "sysroot"))
         return bin_dir
+    if name == "wasixcc-newest":  # the same compiler with the newest C library of ours (the last row wasix-sysroot-azlin<n>)
+        bin_dir = fetch_tool("wasixcc", tools_dir)
+        lines = [t["name"].removeprefix("wasix-sysroot-") for t in json.loads(TOOLS_JSON.read_text())["tools"] if t["name"].startswith("wasix-sysroot-")]
+        line = max(lines, key=lambda one: int(re.sub(r"\D", "", one)))
+        folder = tools_dir / f"wasixcc-{line}"
+        if not (folder / "sysroot" / "sysroot" / "lib" / "wasm32-wasi" / "crt1.o").exists():
+            r = subprocess.run(["bash", "-c", '. "$1/pins.sh" && . "$1/pin_wasixcc.sh" && azci_pin_wasixcc_line "$2" "$3"', "pin", str(ROOT.parent), line, str(folder)],
+                               capture_output=True, text=True)
+            if r.returncode:
+                raise Skip(f"the C library {line} is not here: " + ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1][:160])
+        os.environ["WASIXCC_SYSROOT_PREFIX"] = str(folder / "sysroot")
+        return bin_dir
     if name == "wasix-toolchain":
         if os_name() != "linux" or arch() not in ("x86_64", "aarch64"):
             raise Skip(f"the WASIX toolchain of the cases is set up for Linux on x86_64 and aarch64, not {os_name()} {arch()}")
@@ -346,8 +358,9 @@ def main(argv):
         path = fetch_tool(name, tools_dir)
         env["AZCI_TOOL_" + re.sub(r"[^A-Za-z0-9]", "_", name).upper()] = str(path)
         values["tool:" + name] = str(path)
-        if name == "wasixcc":
+        if name in ("wasixcc", "wasixcc-newest"):
             env["PATH"] = f"{path}:{env['PATH']}"
+            env.update({k: v for k, v in os.environ.items() if k.startswith("WASIXCC_")})  # the places that fetch_tool has just named
     for k, v in case["run"].get("env", {}).items():
         env[k] = subst(v, values)
     log = run_dir / "output.log"

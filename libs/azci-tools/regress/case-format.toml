@@ -20,12 +20,14 @@ guards = ["wasmer-host-hard-link"]  # ids: a patch of patches.json, a workaround
 kind = "engine"                     # engine | tool | build | fact
 owner = "tools"                     # tools | app: who keeps the case up to date
 engine_patch = true                 # the case is about a patch of our Wasmer: stock and candidate give DROPPABLE or STILL-NEEDED
-# known_gap = "what is known to fail, and since when"   # a case for something that does not work yet; a pass is NEWS
+# known_gap = "what is known to fail, and since when"   # a case for something that does not work yet; a pass is NEWS. A row of tools.json may wait for it
+                                    # ("waits_for": "case:<id>" in left_out): when known_gap goes, left_out.py names the switches that go too
 
 [needs]                             # every key is optional; an unmet need gives SKIP with the reason
 arch = []                           # "x86_64" and/or "aarch64"; empty = any
 os = []                             # "linux" and/or "macos"; empty = any
 tools = []                          # names of tools.json, or "wasixcc"; each gets its path in $AZCI_TOOL_<NAME> (wasixcc: its bin folder is on PATH)
+                                    # "wasixcc-newest": the same compiler with the newest C library of ours, for a case about a call that this library lacks
 network = false                     # true: needs the network (AZCI_NO_NETWORK=1 skips it)
 engine_features = []                # "napi": the engine must know --experimental-napi
 skip = ""                           # a reason: the case is not run on purpose (gives SKIP with this text, not a gap)

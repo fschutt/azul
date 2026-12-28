@@ -1,0 +1,26 @@
+id = "memfd-create"
+title = "memfd_create gives a file that has no name"
+guards = ["python"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+# left_out in tools.json waits for this case: when it passes, take known_gap out, and left_out.py names every switch whose reason is over
+known_gap = "the C library declares memfd_create and has no body for it; seen 2026-12-29"
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc-newest"]
+
+[run]
+setup = 'mkdir -p app'
+command = 'WASIXCC_WASM_EXCEPTIONS=no wasixcc "{case}/memfd-create.c" -o app/a.wasm && "{wasmer}" run --volume "{work}/app:/app" app/a.wasm'
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["works"]
+
+[stock]
+result = "fails"
+seen = "azlin10 and engine 7.6.0-p114 (sha256 42dd613d73e4), azbuild-new1, 2026-12-29: the linker ends with: undefined symbol memfd_create"
