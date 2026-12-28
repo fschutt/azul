@@ -2155,6 +2155,20 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
         }
     }
 
+    fn scan_host_keys(&self, host: &str, port: u16) -> azworkspace_core::words::Outcome<Vec<azworkspace_core::ssh::HostKey>> {
+        match &self.own {
+            Some(own) => own.0.scan_host_keys(host, port),
+            None => azworkspace_core::ssh::SshTransport::scan_host_keys(&self.ssh, host, port),
+        }
+    }
+
+    fn scan_host_keys_of(&self, host: &str, port: u16, kinds: &[azworkspace_core::ssh::KeyKind]) -> azworkspace_core::words::Outcome<Vec<azworkspace_core::ssh::HostKey>> {
+        match &self.own {
+            Some(own) => own.0.scan_host_keys_of(host, port, kinds),
+            None => azworkspace_core::ssh::SshTransport::scan_host_keys_of(&self.ssh, host, port, kinds),
+        }
+    }
+
     fn run(&self, target: &azworkspace_core::ssh::Target, script: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
         if let Some(own) = &self.own {
             return own.0.run(target, script, timeout);
