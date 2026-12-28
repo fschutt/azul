@@ -21,11 +21,10 @@ use std::{
     },
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use virtual_fs::FileSystem as _;
 use virtual_net::{tcp_pair::TcpSocketHalf, NetworkError, UnsupportedVirtualNetworking, VirtualNetworking, VirtualTcpSocket};
 use wasmer::{
@@ -45,9 +44,10 @@ use wasmer_wasix::{
     PluggableRuntime,
 };
 
-use super::{kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
+use super::{doors::Word, kept::Kept, readonly::ReadOnly, GUEST_FOLDER, PHP_PROGRAM};
 use crate::{
     child,
+    engine::Landlock,
     sys::split::{self, Side},
 };
 

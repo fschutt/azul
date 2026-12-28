@@ -143,6 +143,7 @@ fn a_process_of_an_app_gets_no_answer_from_the_runner() {
 static TRIES: &str = "AZRUN_TRIES_CALLS";
 
 #[test]
+#[allow(unsafe_code)]
 fn the_engine_that_tries_calls() {
     if std::env::var(TRIES).is_err() {
         return;
