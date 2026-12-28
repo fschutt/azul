@@ -1639,10 +1639,13 @@ pub fn list_text_command(args: &[String]) -> Result<(), String> {
     let store = open(&source, &Bundled, setup.scratch.join("from"));
     let rows = store.tools()?;
     let released = release_files::signed_by_their_release(store.as_ref(), &rows, &crate::cache_trust::release_key()?)?;
-    for (name, version, target) in &released {
+    for (name, version, target) in &released.files {
         crate::say(&format!("signed by the manifest of its release, so it gets no line: {name} {version} ({target})"));
     }
-    let mut list = tools_list::build(&rows, &artifact_rows(store.as_ref())?, &released, serial, issued)?;
+    for (name, version, target) in &released.without_manifest {
+        crate::say(&format!("{name} {version} has no manifest and is listed as a tool ({target})"));
+    }
+    let mut list = tools_list::build(&rows, &artifact_rows(store.as_ref())?, &released.files, serial, issued)?;
     if let Some(file) = withdrawn {
         let gone = withdraw(&mut list, &crate::fsio::read_text_capped(Path::new(&file), MOST_WITHDRAWN_BYTES)?)?;
         crate::say(&format!("withdrawn: {gone} tools, each with its reason"));

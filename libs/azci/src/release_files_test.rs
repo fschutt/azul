@@ -10,6 +10,10 @@ use crate::{cache_trust::Signing, replicate::Table};
 const PROGRAM: &[u8] = b"the program azci";
 const TARGET: &str = "x86_64-unknown-linux-musl";
 
+fn azci(version: &str) -> BTreeSet<Key> {
+    BTreeSet::from([("azci".to_string(), version.to_string(), TARGET.to_string())])
+}
+
 /// A store in memory: each file is one chunk.
 struct Memory(BTreeMap<String, String>);
 
@@ -56,9 +60,13 @@ impl Release {
         self.store.0.insert(digest, encode_hex(data));
     }
 
-    fn judge(&self) -> Result<Vec<String>, String> {
-        let good = signed_by_their_release(&self.store, &self.rows, &self.key.verify_keys())?;
-        Ok(good.into_iter().map(|(name, _, target)| format!("{name} {target}")).collect())
+    fn without(mut self, target: &str) -> Release {
+        self.rows.retain(|row| field(row, "target") != target);
+        self
+    }
+
+    fn judge(&self) -> Result<Released, String> {
+        signed_by_their_release(&self.store, &self.rows, &self.key.verify_keys())
     }
 }
 
@@ -66,14 +74,34 @@ impl Release {
 fn a_file_that_the_signed_manifest_names_belongs_to_the_release() {
     let mut release = Release::new(&manifest("9", PROGRAM));
     release.add("bash", "wasm32-wasix", b"a tool");
-    assert_eq!(release.judge().unwrap(), [format!("azci {TARGET}")]);
+    assert_eq!(release.judge().unwrap(), Released { files: azci("9"), without_manifest: BTreeSet::new() });
+}
+
+#[test]
+fn a_manifest_without_its_signature_stops_the_list() {
+    let why = Release::new(&manifest("9", PROGRAM)).without("manifest.sig").judge().unwrap_err();
+    assert_eq!(why, "azci 9: the store has the row azci-install manifest, and the row azci-install manifest.sig is missing");
+}
+
+#[test]
+fn a_signature_without_its_manifest_stops_the_list() {
+    let why = Release::new(&manifest("9", PROGRAM)).without("manifest").judge().unwrap_err();
+    assert_eq!(why, "azci 9: the store has the row azci-install manifest.sig, and the row azci-install manifest is missing");
 }
 
 #[test]
 fn a_program_without_a_manifest_is_a_tool_like_the_others() {
+    let release = Release::new(&manifest("9", PROGRAM)).without("manifest").without("manifest.sig");
+    assert_eq!(release.judge().unwrap(), Released::default());
+}
+
+#[test]
+fn a_version_without_a_manifest_is_named_when_another_version_has_one() {
     let mut release = Release::new(&manifest("9", PROGRAM));
-    release.rows.retain(|row| field(row, "target") != "manifest.sig");
-    assert!(release.judge().unwrap().is_empty());
+    let mut old = release.rows[0].clone();
+    old.insert("version".to_string(), json!("1"));
+    release.rows.push(old);
+    assert_eq!(release.judge().unwrap(), Released { files: azci("9"), without_manifest: azci("1") });
 }
 
 #[test]
@@ -110,5 +138,5 @@ fn a_file_that_the_store_has_packed_too_is_unpacked_first() {
     let row = json!({"name": "azci-tool", "version": "9", "target": "wasm32-wasix", "digest": digest, "size": PROGRAM.len(), "stored_size": packed.len(), "encoding": "zstd", "chunks": 1});
     release.rows.push(row.as_object().unwrap().clone());
     release.store.0.insert(digest, encode_hex(&packed));
-    assert_eq!(release.judge().unwrap(), [format!("azci {TARGET}")]);
+    assert_eq!(release.judge().unwrap().files, azci("9"));
 }

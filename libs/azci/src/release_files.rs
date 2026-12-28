@@ -127,21 +127,45 @@ fn named(text: &[u8], program: &str, serial: &str) -> Result<BTreeSet<(String, u
         .collect()
 }
 
-/// The files in `rows` that a signed manifest names by SHA-256 and size.
+/// What the manifests in a store say about its files.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Released {
+    /// The files that a signed manifest names by SHA-256 and size. They get no line in the tools list.
+    pub files: BTreeSet<Key>,
+    /// Files without a manifest, of a program that has one at another version. They get a line like any tool, and `azci tool list-text`
+    /// names them, so that the person who signs the list sees them. Example: azci 1, which is older than the first manifest.
+    pub without_manifest: BTreeSet<Key>,
+}
+
+/// Checks the files in `rows` against the signed manifest of their release.
 ///
-/// A program version with a manifest has to be whole: a wrong signature, or a file that differs from the manifest, is an error that names
-/// it. A row without a manifest is absent from the answer, and the caller treats it like any other tool.
-pub fn signed_by_their_release(store: &dyn ToolSource, rows: &[Row], release: &VerifyKeys) -> Result<BTreeSet<Key>, String> {
+/// A program version with a manifest has to be whole. These are errors that name the program and the version: a manifest without its
+/// signature row or a signature without its manifest row, a wrong signature, and a file that differs from the manifest.
+pub fn signed_by_their_release(store: &dyn ToolSource, rows: &[Row], release: &VerifyKeys) -> Result<Released, String> {
     let find = |name: &str, version: &str, target: &str| rows.iter().find(|row| key(row) == (name.to_string(), version.to_string(), target.to_string()));
+    let mut with_manifest = BTreeSet::new();
+    for (install, version, target) in rows.iter().filter(|row| tools_list::is_signed_text(row)).map(key) {
+        let Some(program) = install.strip_suffix("-install") else { continue };
+        let other = if target == "manifest" { "manifest.sig" } else { "manifest" };
+        if find(&install, &version, other).is_none() {
+            return Err(format!("{program} {version}: the store has the row {install} {target}, and the row {install} {other} is missing"));
+        }
+        with_manifest.insert(program.to_string());
+    }
     let small = |row: &Row| {
         let mut data = Vec::new();
         read(store, rows, row, MOST_MANIFEST_BYTES, &mut data).map(|()| data)
     };
-    let mut good = BTreeSet::new();
+    let mut found = Released::default();
     for row in rows.iter().filter(|row| !tools_list::is_signed_text(row)) {
         let (name, version, target) = key(row);
         let install = format!("{name}-install");
-        let (Some(manifest), Some(signature)) = (find(&install, &version, "manifest"), find(&install, &version, "manifest.sig")) else { continue };
+        let (Some(manifest), Some(signature)) = (find(&install, &version, "manifest"), find(&install, &version, "manifest.sig")) else {
+            if with_manifest.contains(&name) {
+                found.without_manifest.insert((name, version, target));
+            }
+            continue;
+        };
         let at = |why: String| format!("the manifest of {name} {version}: {why}");
         let text = small(manifest).map_err(at)?;
         cache_trust::verify_release_text("manifest", &text, &small(signature).map_err(at)?, release, MOST_MANIFEST_BYTES as usize).map_err(at)?;
@@ -152,9 +176,9 @@ pub fn signed_by_their_release(store: &dyn ToolSource, rows: &[Row], release: &V
         if !files.contains(&(encode_hex(&sum.0.finalize().bytes), size)) {
             return Err(format!("{name} {version} ({target}): the signed manifest of this version names other files"));
         }
-        good.insert((name, version, target));
+        found.files.insert((name, version, target));
     }
-    Ok(good)
+    Ok(found)
 }
 
 #[cfg(test)]
