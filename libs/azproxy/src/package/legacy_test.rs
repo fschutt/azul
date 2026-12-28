@@ -255,7 +255,7 @@ fn deep_and_long_files_take_no_more_than_their_length() {
         let out = &built(&[&text], true)[0];
         assert!(out.as_ref().map_or(0, String::len) < 16 * 1024 * 1024, "{}", &text[..40.min(text.len())]);
         eprintln!("{:?} {}", started.elapsed(), &text[..30.min(text.len())]);
-        // The slowest one takes 8 seconds in a debug build, and longer beside other work. One that reads its text again for each word takes an hour.
+        // The slowest one takes 8 seconds in a debug build, and longer beside other work. One that reads its text again for each word would take far longer.
         assert!(started.elapsed().as_secs() < 60, "too slow at {}", &text[..40.min(text.len())]);
     }
 }
