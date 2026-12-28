@@ -84,7 +84,7 @@ pub const PROBE_WAIT_MAX: u64 = 120;
 ///
 /// As [`probe`], and a usage failure (64) for a site that is no host name.
 pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64, out: &mut dyn Write) -> Result<(), Failure> {
-    let (mut stream, code, head) = asked(host, port, path, site, wait)?;
+    let (mut stream, code, head) = asked(host, port, path, site, None, wait)?;
     say(out, &format!("AZ-HTTP={code}"))?;
     let page = head.windows(4).position(|four| four == b"\r\n\r\n").map_or(0, |at| head.len() - at - 4) as u64;
     // a page that breaks off in the middle is as long as what came
@@ -166,11 +166,26 @@ fn gap_of(good: &mut dyn FnMut() -> Result<bool, Failure>, restarted: &dyn Fn() 
 ///
 /// As [`probe_site`].
 pub fn answer_at(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64) -> Result<(u16, String), Failure> {
-    asked(host, port, path, site, wait).map(|(_, code, head)| (code, String::from_utf8_lossy(&head).into_owned()))
+    asked(host, port, path, site, None, wait).map(|(_, code, head)| (code, String::from_utf8_lossy(&head).into_owned()))
+}
+
+/// A page of `site` from the server on `host:port`, as a browser with this cookie gets it: the status, and at most `most` bytes.
+///
+/// # Errors
+///
+/// As [`probe_site`]; a usage failure (64) for a cookie with a control character.
+pub fn page_at(host: &str, port: u16, path: &str, site: &str, cookie: Option<&str>, wait: u64, most: u64) -> Result<(u16, Vec<u8>), Failure> {
+    if cookie.is_some_and(|cookie| cookie.bytes().any(|b| b.is_ascii_control())) {
+        return Err(Failure::usage("a cookie holds no control character"));
+    }
+    let (stream, code, head) = asked(host, port, path, Some(site), cookie, wait)?;
+    let mut page = head.windows(4).position(|four| four == b"\r\n\r\n").map_or_else(Vec::new, |at| head[at + 4..].to_vec());
+    stream.take(most).read_to_end(&mut page).map_err(|error| Failure::new(exit::TRY_LATER, "no-answer", format!("the page {path} broke off: {error}")))?;
+    Ok((code, page))
 }
 
 /// The connection behind its first bytes, the status, and these bytes.
-fn asked(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64) -> Result<(TcpStream, u16, Vec<u8>), Failure> {
+fn asked(host: &str, port: u16, path: &str, site: Option<&str>, cookie: Option<&str>, wait: u64) -> Result<(TcpStream, u16, Vec<u8>), Failure> {
     if site.is_some_and(|name| !crate::store::valid_site_name(name)) {
         return Err(Failure::usage("probe: --site is a host name in lower case letters, digits, - and ."));
     }
@@ -181,7 +196,7 @@ fn asked(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64) -> Re
     let addr = (host, port).to_socket_addrs().map_err(|error| nothing(error.to_string()))?.next().ok_or_else(|| nothing("no address".to_string()))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|error| nothing(error.to_string()))?;
     stream.set_read_timeout(Some(Duration::from_secs(wait.clamp(1, PROBE_WAIT_MAX)))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5)))).map_err(|error| nothing(error.to_string()))?;
-    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", site.unwrap_or("probe")).as_bytes()).map_err(|error| nothing(error.to_string()))?;
+    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\n{}\r\n", site.unwrap_or("probe"), cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"))).as_bytes()).map_err(|error| nothing(error.to_string()))?;
     let mut head = Vec::new();
     (&stream).take(4096).read_to_end(&mut head).map_err(|error| nothing(error.to_string()))?;
     let text = String::from_utf8_lossy(&head);

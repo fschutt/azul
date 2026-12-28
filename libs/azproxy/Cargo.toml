@@ -57,6 +57,7 @@ azlin-sdt = { path = "../sdt" }
 azlin-azrun = { path = "../azrun", default-features = false }
 # The drive: the Drive trait (list, head, get_range, put), the folder drive of the tests.
 azlin-storage = { path = "../storage" }
+azlin-update-flow = { path = "../update-flow" }
 # The sync code of AzDrive and the azdrive command line, shared and not copied: the drive link file
 # (`drive.json`), its credentials, the opener that makes a drive of it (S3 over https), the failures and
 # their exit codes, the files that hold a secret (mode 0600).

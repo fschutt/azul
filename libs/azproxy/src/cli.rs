@@ -4349,6 +4349,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "list" => list_command(&parsed, env, out),
         "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),
         "update" => update_command(&parsed, env, out, err),
+        "parts" => crate::parts_command::command(&parsed, env, out, err),
         "discover" => discover_command(&parsed, out),
         "announce" => announce_command(&parsed, env, out, err),
         "keygen" => {

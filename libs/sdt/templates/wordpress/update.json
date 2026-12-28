@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "core": {
+    "name": "WordPress",
+    "part": 0,
+    "version": { "file": "app/wp-includes/version.php", "after": "$wp_version = '" },
+    "schema": { "file": "app/wp-includes/version.php", "after": "$wp_db_version = " },
+    "replaces": ["app/wp-admin", "app/wp-includes"]
+  },
+  "addons": [
+    {
+      "kind": "plugin",
+      "folder": "app/wp-content/plugins",
+      "head": "*.php",
+      "name_after": "Plugin Name:",
+      "version_after": "Version:",
+      "newest": "https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request%5Bslug%5D=@NAME@",
+      "files": "https://downloads.wordpress.org/plugin/",
+      "copies": [{ "from": "sqlite-database-integration/db.copy", "to": "app/wp-content/db.php" }]
+    },
+    {
+      "kind": "theme",
+      "folder": "app/wp-content/themes",
+      "head": "style.css",
+      "name_after": "Theme Name:",
+      "version_after": "Version:",
+      "newest": "https://api.wordpress.org/themes/info/1.2/?action=theme_information&request%5Bslug%5D=@NAME@",
+      "files": "https://downloads.wordpress.org/theme/",
+      "copies": []
+    }
+  ],
+  "pages": ["/", "/wp-login.php"]
+}

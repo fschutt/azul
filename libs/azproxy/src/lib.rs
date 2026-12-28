@@ -90,6 +90,7 @@ pub mod functions;
 pub mod home;
 pub mod lock;
 pub mod servers;
+pub mod parts_command;
 pub mod http;
 pub mod http2;
 #[cfg(feature = "install")]
@@ -182,6 +183,7 @@ pub mod serve_command;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod site;
+pub mod site_parts;
 pub mod sitelist;
 #[cfg(feature = "server")]
 pub mod sites;

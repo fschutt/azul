@@ -445,6 +445,13 @@ const JSON_FLAG: Flag = Flag { name: "json", value: None, help: "print the resul
 
 static LIST_FLAGS: [Flag; 1] = [JSON_FLAG];
 
+static PARTS_FLAGS: [Flag; 4] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (default: the site of the folder)" },
+    Flag { name: "part", value: Some("NAME"), help: "with update: only this part (its name, or the name of its folder); it can be given more than once" },
+    Flag { name: "at", value: Some("HOST:PORT"), help: "ask this address for the pages, without HTTPS" },
+    JSON_FLAG,
+];
+
 static REMOVE_FLAGS: [Flag; 5] = [
     Flag { name: "uninstall", value: None, help: "also delete azproxy from the server: the service, its settings, its folder with the keys and the pages, its user, and the program when no other proxy there uses it" },
     Flag { name: "forget", value: None, help: "do not ask the server: only take it out of your list (the machine is gone or cannot be reached; if it is still on, the proxy keeps running there)" },
@@ -786,6 +793,15 @@ pub static COMMANDS: [Command; 46] = [
         flags: &UPDATE_FLAGS,
         positionals: 40,
         examples: &["azproxy update --check", "azproxy update", "azproxy update web1 --rollback"],
+    },
+    Command {
+        name: "parts",
+        summary: "what a site is made of, and its update with a way back",
+        usage: "parts [list | update | back | stay | go-on] [FOLDER | --site HOST] [--part NAME]... [--at HOST:PORT] [--json]",
+        details: "parts list names the app of the site with its plugins and themes, the version of each, and the newest one. The app comes from the list of this program, with its checksum; a plugin or a theme comes from the directory of its makers, and nobody but them vouches for it.\n\nparts update puts the newer files into the folder of the site, makes a version of it that only a preview sees, and compares its pages with the ones of the live site: the status and the length of the front page, of the pages it links to and of the page to sign in. When none is worse everybody gets the new version, and the pages are asked again. When one is worse, the files and the version before come back by themselves. --part updates one part.\n\nparts back goes back later, with the same tests. It changes the program and none of the data that visitors wrote. parts go-on takes up an update that was broken off. When the new version may have changed the form of the data, it asks: parts back or parts stay.\n\n--at asks this address for the pages, without HTTPS: for a site whose name does not lead to its servers yet.",
+        flags: &PARTS_FLAGS,
+        positionals: 2,
+        examples: &["azproxy parts", "azproxy parts list --site shop.example.org --json", "azproxy parts update ./shop", "azproxy parts update --site shop.example.org --part contact-form", "azproxy parts back --site shop.example.org"],
     },
     Command {
         name: "discover",
