@@ -323,7 +323,7 @@ impl Pools {
     pub fn start(limits: PoolLimits, starter: Arc<dyn Start>) -> Arc<Pools> {
         let pools = Arc::new(Pools { limits, starter, state: Mutex::new(State::default()), changed: Condvar::new() });
         let keeper = Arc::clone(&pools);
-        let _ = thread::Builder::new().name("azrun-sandboxes".to_string()).spawn(move || keeper.keep());
+        let _ = thread::Builder::new().name("azrun-sandboxes".to_string()).spawn(move || crate::fault::again("azrun", "the keeper of the sandboxes", &|| keeper.lock().stopped, &mut || keeper.keep()));
         pools
     }
 
@@ -545,7 +545,7 @@ impl Pools {
     }
 
     /// The keeper: starts, replaces and ends sandboxes until the pools are shut down.
-    fn keep(self: Arc<Pools>) {
+    fn keep(self: &Arc<Pools>) {
         loop {
             let mut gone: Vec<Box<dyn Cell>> = Vec::new();
             let mut starts = Vec::new();
@@ -562,7 +562,7 @@ impl Pools {
             // A process is ended outside of the lock.
             drop(gone);
             for (key, set, logs, planned) in starts {
-                let pools = Arc::clone(&self);
+                let pools = Arc::clone(self);
                 let back = key.clone();
                 if thread::Builder::new().name("azrun-sandbox-start".to_string()).spawn(move || pools.start_one(&key, &set, &logs, planned)).is_err() {
                     if let Some(entry) = self.lock().sets.get_mut(&back) {
@@ -658,7 +658,7 @@ impl Pools {
     /// Starts one sandbox and puts it where the calls find it.
     fn start_one(&self, key: &Key, set: &Arc<FunctionSet>, logs: &Arc<Logs>, planned: Instant) {
         let began = Instant::now();
-        let made = self.starter.start(set, logs).and_then(|mut cell| match prepare(cell.as_mut(), set, logs, Instant::now() + self.limits.start_wait) {
+        let start = || self.starter.start(set, logs).and_then(|mut cell| match prepare(cell.as_mut(), set, logs, Instant::now() + self.limits.start_wait) {
             Ok(()) => Ok(cell),
             Err(why) => {
                 let how = last_word(cell.as_mut());
@@ -666,6 +666,8 @@ impl Pools {
                 Err(format!("{why}{how}"))
             }
         });
+        // A fault counts as a start that failed, so the next one comes after a pause.
+        let made = azlin_contain::on_this_thread(start).unwrap_or_else(|fault| Err(format!("azrun has a fault at {}", crate::fault::place(&fault))));
         let took = millis(began.elapsed());
         let id = set.id();
         let mut left_over = None;

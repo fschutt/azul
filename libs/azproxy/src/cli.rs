@@ -3323,6 +3323,7 @@ fn host_of_site<'a>(command: &str, host: &'a str) -> Result<&'a str, Failure> {
 }
 
 /// What a removal of the site `host` takes from each server and what stays there, for a person who is asked next.
+#[cfg_attr(not(feature = "install"), allow(unused_variables))]
 fn site_goes(env: &Env, home: &Home, aims: &[Aim], host: &str) -> String {
     let mut text = String::new();
     for aim in aims {
@@ -3338,8 +3339,6 @@ fn site_goes(env: &Env, home: &Home, aims: &[Aim], host: &str) -> String {
             Err(failure) => format!("{}: it cannot be listed what it has of {host}: {}\n  There too the certificate and the passwords of other services go, and the files of the app stay.\n", aim.label, failure.message),
         });
     }
-    #[cfg(not(feature = "install"))]
-    let _ = (env, home);
     text
 }
 
