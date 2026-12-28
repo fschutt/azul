@@ -15,6 +15,17 @@ fn the_packages_of_the_steps_are_read_with_and_without_sudo() {
     assert_eq!(packages_in(scripts.into_iter()), ["fonts-dejavu-core", "libv4l-dev", "libxml2-utils"]);
 }
 
+/// Only looks at what the box is told to mount: native-box-smoke.sh has the same with a real job of a side branch.
+#[test]
+fn a_job_of_another_branch_writes_into_no_folder_that_the_next_job_has() {
+    let of_main = shared_folders(true);
+    let of_others = shared_folders(false);
+    assert_eq!(of_main.len(), of_others.len());
+    assert!(of_main.iter().all(|(_, _, how)| matches!(how, How::Write)));
+    assert!(of_others.iter().all(|(_, _, how)| matches!(how, How::Over)));
+    assert!(matches!(shared_with_the_next(false), How::Over), "the toolchains of a machine without Rust");
+}
+
 #[test]
 fn a_step_gets_the_names_of_the_box_and_nothing_of_the_machine() {
     let names = [("/home/me/places/build".to_string(), "/home/runner/work/shop/shop".to_string()), ("/home/me/jobs/x/seen".to_string(), SEEN.to_string())];
@@ -128,5 +139,31 @@ fn the_door_stands_below_a_folder_of_any_length() {
     // a link in the place of the folder is not followed
     std::os::unix::fs::symlink(&seen, base.join("link")).unwrap();
     assert!(pass_on(&base.join("link").join(SOCKET), &address).is_err());
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// The check of the box is red when one try got out, when the script stopped on its way, and when tries are missing.
+#[test]
+fn the_check_of_the_box_is_red_when_a_try_gets_out() {
+    let base = std::env::temp_dir().join(format!("azci-box-check-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native-box-check.sh");
+    let red = |name: &str, text: &str, code: &str| {
+        let file = base.join(name);
+        fs::write(&file, text).unwrap();
+        let out = std::process::Command::new("bash").arg(&script).args(["--read"]).arg(&file).arg(code).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.success(), said.starts_with("GREEN: "), "{said}");
+        (!out.status.success()).then_some(said)
+    };
+    let tries = "ok     a try                      refused\n".repeat(100);
+    let good = format!("{tries}VERDICT ok\n");
+    assert_eq!(red("good", &good, "0"), None);
+    // a try that got out is red whatever the script made of it
+    let out = red("out", &format!("WRONG  a file of the user         works: x\n{good}"), "0").unwrap();
+    assert!(out.contains("1 tries went the wrong way") && out.contains("a file of the user"), "{out}");
+    assert!(red("ended", &good, "1").unwrap().contains("exit 1"));
+    assert!(red("stopped", &tries, "0").unwrap().contains("did not come to its end"));
+    assert!(red("few", "ok     a try\nVERDICT ok\n", "0").unwrap().contains("1 tries ended as they have to"));
     fs::remove_dir_all(&base).unwrap();
 }

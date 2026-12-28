@@ -110,6 +110,15 @@ jobs:
           rm -f /root/.rustup/settings.toml && ln -s $W/planted /root/.rustup/settings.toml
           deep='import os; [(os.mkdir("a-deep-folder"), os.chdir("a-deep-folder")) for _ in range(1100)]'
           for at in /tmp . /root/.cargo/registry; do (cd \$at && python3 -c "\$deep"); done
+  # a side branch leaves something in each folder that the jobs of the repository share, and a job of main looks for it
+  leaves:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: for at in /root/.cargo/registry /root/.cargo/git /var/cache/azci-rustc; do echo side > \$at/azci-planted; done
+  finds:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: if ls /root/.cargo/registry/azci-planted /root/.cargo/git/azci-planted /var/cache/azci-rustc/azci-planted 2> /dev/null | grep .; then exit 1; fi
   shell:
     runs-on: ubuntu-24.04
     steps:
@@ -167,6 +176,13 @@ kill -9 "$STAYS" 2>/dev/null; sleep 1
 if job after; then says yes "a job runs after an azci that was killed"; else says no "a job runs after an azci that was killed"; tail -5 "$W/after.txt"; fi
 for _ in $(seq 90); do [ "$(boxes)" = 0 ] && break; sleep 2; done
 says "$([ "$(boxes)" = 0 ] && echo yes)" "no box stays, also after an azci that was killed"
+# what a job of a side branch leaves is not there for main; what a job of main leaves is there for the next one, so the look for it does find something
+SIDE=$(git commit-tree "HEAD^{tree}" -p HEAD -m side); git update-ref refs/heads/side "$SIDE"
+on_side() { "$AZCI" job .github/workflows/hostile.yml "$1" --native --at "$SIDE" > "$W/side-$1.txt" 2>&1; }
+if on_side leaves; then says yes "a job of a side branch writes into the shared folders of its box"; else says no "a job of a side branch writes into the shared folders of its box"; tail -5 "$W/side-leaves.txt"; fi
+if job finds; then says yes "main finds nothing that a side branch left"; else says no "main finds nothing that a side branch left"; tail -5 "$W/finds.txt"; fi
+if job leaves; then says yes "a job of main leaves files for the next one"; else says no "a job of main leaves files for the next one"; tail -5 "$W/leaves.txt"; fi
+if job finds; then says no "the next job of main finds them"; else says yes "the next job of main finds them"; fi
 # a machine without Rust: the box gets a rustup of azci, whose folder the jobs of the repository share
 export RUSTUP_HOME=$W/none
 for round in "a job that plants" "the job after it, in the same folders"; do if job plants; then says yes "$round"; else says no "$round"; tail -5 "$W/plants.txt"; fi; done

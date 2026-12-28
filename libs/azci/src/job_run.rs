@@ -385,6 +385,11 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         if !plain_relative(&path) {
             return Act::NoRun(format!("the path {path:?} of the download is not a folder below the job's"));
         }
+        // the step reads the artifacts of its own run and no others: with the same name it would give another file than the one that is asked for
+        if let Some(run) = with.get("run-id").map(|run| run.trim()).filter(|run| !run.is_empty() && !run.contains("github.run_id")) {
+            let artifact = with.get("name").or_else(|| with.get("pattern")).map_or("*", String::as_str);
+            return Act::NoRun(format!("it asks for the artifact {artifact} of the run {run}, and azci gives a step the artifacts of its own run only"));
+        }
         return Act::Download {
             name: with.get("name").cloned().filter(|n| !n.is_empty()),
             pattern: with.get("pattern").cloned().filter(|n| !n.is_empty()),

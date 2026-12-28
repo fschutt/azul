@@ -502,6 +502,23 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
     assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &root, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
 }
 
+/// A pull request run has left an artifact, and a job of main asks for it by its run. An artifact of the same name in its own run does not stand in.
+#[test]
+fn a_download_names_another_run_and_gets_no_file() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: get\n        uses: actions/download-artifact@v4\n        with:\n          name: site\n          path: dl\n          run-id: 12345\n          github-token: x\n";
+    let workflow = of(flow);
+    let made = scratch("other-run");
+    fs::create_dir_all(made.join("site")).unwrap();
+    fs::write(made.join("site/index.html"), "of this run").unwrap();
+    let options = Options { assume: vec![("build".to_string(), made.to_path_buf())], ..Options::default() };
+    let mut exec = Fake::new("other-run-job", Place::Guest, Vec::new());
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!(state_of(&report, "get"), StepEnd::CouldNotRun);
+    assert!(report.steps[0].reason.contains("artifact site of the run 12345"), "{}", report.steps[0].reason);
+    assert!(!exec.work.join("dl").exists());
+    assert_ne!(report.verdict().exit_code(), 0);
+}
+
 #[test]
 fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
