@@ -352,7 +352,7 @@ fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
 /// The engine of a test, as [`warm_up`] runs one.
 #[cfg(unix)]
 fn started(engine: &Path, limit_mb: Option<u64>) -> Result<Vec<u8>, Unready> {
-    run_engine(&|| Command::new(engine), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
+    run_engine(&|| Ok(Start::unlocked(Command::new(engine))), &format!("test-{}", std::process::id()), limit_mb, &Preparing("bash, coreutils, python/python".to_string()))
 }
 
 #[cfg(unix)]
