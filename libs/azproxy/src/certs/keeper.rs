@@ -2,6 +2,7 @@
 //! into the table.
 
 use std::{
+    os::unix::fs::MetadataExt,
     sync::{Arc, Mutex},
     time::SystemTime,
 };
@@ -35,8 +36,8 @@ pub struct Keeper {
     pub policy: Policy,
     /// The host of the site: the name its certificate must carry and the entry of the table it replaces.
     pub host: String,
-    /// What the last look saw of the bundle file (its date and length) and the status it wrote.
-    last: Mutex<Option<(Option<(SystemTime, u64)>, CertStatus)>>,
+    /// What the last look saw of the bundle file (its date, its length and its number: a file that is put in place has another one, also within the same tick of the clock) and the status it wrote.
+    last: Mutex<Option<(Option<(SystemTime, u64, u64)>, CertStatus)>>,
     /// The leaf of the self-signed pair that was put into the table; `None` while a certificate serves.
     own: Mutex<Option<[u8; 32]>>,
 }
@@ -71,14 +72,14 @@ impl Keeper {
     /// One look: reads the bundle of the site, takes it if it loads, names the host and differs from the one in use, and
     /// writes `state/certificate.txt`. Returns the line for the log when something changed.
     ///
-    /// A bundle file that has the date and the length of the last look, while the certificate in use has not run out, is not read and
+    /// A bundle file that is the one of the last look, while the certificate in use has not run out, is not read and
     /// proved again (the proof of the key is the costly part), and the status is written only when it differs from the one written last
     /// (the time of the look aside).
     pub fn look(&self, store: &Store, limits: &Limits, now: u64) -> (CertStatus, Option<String>) {
         let mut log = None;
         let mut note = String::new();
         let mut refused = false;
-        let stamp = std::fs::metadata(store.bundle_file()).ok().and_then(|meta| meta.modified().ok().map(|time| (time, meta.len())));
+        let stamp = std::fs::metadata(store.bundle_file()).ok().and_then(|meta| meta.modified().ok().map(|time| (time, meta.len(), meta.ino())));
         let held_before = self.certificates.get(&self.host);
         let unchanged = stamp.is_some()
             && held_before.as_ref().is_some_and(|loaded| loaded.facts.not_after > now)
