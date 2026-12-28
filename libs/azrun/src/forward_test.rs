@@ -427,6 +427,48 @@ fn who_comes_when_the_process_has_ended_and_nobody_has_looked_yet_gets_the_next_
     runner.shutdown();
 }
 
+/// The body of a visitor during which the process of the app ends.
+struct EndsTheApp<'a> {
+    body: Cursor<Vec<u8>>,
+    end: Option<Box<dyn FnOnce() + 'a>>,
+}
+
+impl std::io::Read for EndsTheApp<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(end) = self.end.take() {
+            end();
+        }
+        self.body.read(buffer)
+    }
+}
+
+/// An app that has admitted a request owes it an answer: found and admitted are one step, and nothing that happens to the process afterwards
+/// turns the visitor away while he may still wait.
+#[test]
+fn a_request_that_was_let_in_gets_the_next_process_when_the_first_one_ends_during_its_body() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let pid = u32::try_from(instance.view()["pid"].as_u64().unwrap()).unwrap();
+    let end = || {
+        assert_eq!(instance.in_flight(), 1, "it counts from the moment it was found");
+        crate::sys::signal_group(pid, true);
+        // Until the supervisor has seen it: the look-up and the admission of before lay on two sides of this moment.
+        let until = Instant::now() + Duration::from_secs(20);
+        while instance.stands() == Stands::Started && instance.view()["pid"].as_u64() == Some(u64::from(pid)) {
+            assert!(Instant::now() < until, "nobody saw the end of the process");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let mut body = std::io::BufReader::new(EndsTheApp { body: Cursor::new(b"a=1".to_vec()), end: Some(Box::new(end)) });
+    let mut out = Vec::new();
+    assert!(serve(&runner, &request("POST", "/ok", &[(crate::bridge::PATIENT, "1"), ("Content-Length", "3")]), &mut body, &mut out));
+    let head = String::from_utf8_lossy(&out).into_owned();
+    assert_eq!(status_of(&head), 200, "{head}");
+    assert_eq!((instance.view()["restarts"].as_u64(), instance.in_flight()), (Some(1), 0));
+    runner.shutdown();
+}
+
 #[test]
 fn a_request_that_cannot_be_served_gets_a_status_and_a_sentence() {
     let rig = rig(test_limits());
