@@ -225,7 +225,7 @@ fn a_value_that_is_off_the_screen_says_so_and_the_sheet_only_closes() {
     for one in [SecretSheet::Shown, SecretSheet::Edit] {
         let (_title, dom) = sheet(&ws, &app(), &one);
         assert_ids(&dom, &["workspace-sheet-close"], &["workspace-kept-value-shown", "workspace-kept-edit-save", "workspace-kept-new-value-field", "workspace-kept-hide"]);
-        assert!(said_on(&dom).contains("not on the screen any more"), "{one:?}");
+        assert!(said_on(&dom).contains("no longer shown"), "{one:?}");
     }
 }
 
@@ -253,7 +253,7 @@ fn the_question_before_a_new_value_names_the_secret_and_has_one_button_that_does
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::Rotate(key("NPM_TOKEN")));
     assert_ids(&dom, &["workspace-kept-rotate-go", "workspace-sheet-cancel"], &["workspace-kept-value-field"]);
     let said = said_on(&dom);
-    assert!(said.contains("Create new value for NPM_TOKEN?") && said.contains("a random value"), "{said}");
+    assert!(said.contains("Replace value of NPM_TOKEN?") && said.contains("a random value"), "{said}");
 }
 
 #[test]

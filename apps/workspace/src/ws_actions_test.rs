@@ -83,6 +83,7 @@ fn a_domain_that_is_not_one_is_refused_with_words_and_nothing_runs() {
 #[test]
 fn the_connect_button_starts_the_link_only_when_it_is_offered() {
     let mut automatic = discovered(CASE_CONNECT);
+    automatic.workspace.domain_mut(CASE_CONNECT).expect("the domain").holder = azworkspace_core::mail_move::Holder::Nobody;
     automatic.workspace.add_server(
         NewServer { name: "Mail".to_string(), host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] },
         &Limits::default(),

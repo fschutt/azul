@@ -346,8 +346,11 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
         Some("channel") => ws_nav::place_of(View::Channel).unwrap_or((Section::Settings, 0)),
         Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
-        _ if applying => updates(View::Apps),
-        _ => (Section::Overview, 0),
+        name => match name.and_then(|name| Section::all().find(|section| section.name() == name)) {
+            Some(section) => (section, 0),
+            None if applying => updates(View::Apps),
+            None => (Section::Overview, 0),
+        },
     }
 }
 

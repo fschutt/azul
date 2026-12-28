@@ -201,7 +201,7 @@ fn the_arguments_are_the_ones_of_the_command_line() {
     let azci_args = azci_install_args(&one, PathBuf::from("store:deploy-0011"), None);
     assert_eq!((azci_args.ssh.as_str(), azci_args.name.as_deref(), azci_args.host_key.as_deref()), ("root@203.0.113.12:2222", Some("web1"), Some(SEEN)));
     assert_eq!(error_of("host-key-changed", 77, "", None), InstallError::HostKeyChanged);
-    assert_eq!(error_of("no-binary", 2, "no program for the server", Some(2)), InstallError::Failed { step: Some(2), text: "no program for the server".to_string() });
+    assert_eq!(error_of("ssh", 2, "the line broke", Some(2)), InstallError::Failed { step: Some(2), text: "the line broke".to_string() });
 }
 
 #[test]
