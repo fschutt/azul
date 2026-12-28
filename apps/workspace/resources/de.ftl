@@ -3536,6 +3536,7 @@ azworkspace-pages-agree-all = { $count ->
    *[other] Auf allen { $count } Servern gleich
 }
 azworkspace-pages-agree-differs = Auf { $agree } von { $total } Servern gleich. Abweichend oder ohne Antwort: { $vms }
+azworkspace-pages-backend-no-server-named = azproxy hat keinen Server genannt. Es ist also nicht bekannt, ob die Änderung angekommen ist. Die Liste der Server zeigt es.
 azworkspace-pages-delivery-nobody = Es wurde kein Server gefragt, also hat sich nichts geändert.
 azworkspace-pages-remove-not-asked = { $servers } kam hinzu, nachdem die Seite von den anderen Servern entfernt war. Entfernen Sie die Seite noch einmal.
 azworkspace-pages-delivery-missed = Die Änderung ist auf { $done } von { $total } Servern angekommen. Nicht auf: { $vms }

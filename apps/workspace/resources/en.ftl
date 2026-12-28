@@ -3536,6 +3536,7 @@ azworkspace-pages-agree-all = { $count ->
    *[other] The same on all { $count } servers
 }
 azworkspace-pages-agree-differs = The same on { $agree } of { $total } servers. Different or no answer: { $vms }
+azworkspace-pages-backend-no-server-named = azproxy named no server, so it is not known whether the change arrived. The list of servers shows it.
 azworkspace-pages-delivery-nobody = No server was asked, so nothing changed.
 azworkspace-pages-remove-not-asked = { $servers } joined after the page was taken off the others. Remove the page again.
 azworkspace-pages-delivery-missed = The change reached { $done } of { $total } servers. Not reached: { $vms }

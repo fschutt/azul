@@ -288,6 +288,8 @@ fn which_machines_took_a_call_is_a_row_for_each_and_one_that_may_have_it_is_not_
     let none: Vec<(&str, Answer<()>)> = ["web1", "web2", "web3"].map(|name| (name, silent(Sent::No))).to_vec();
     assert_eq!(delivery_of(&ran(75, &none), &members), Err(PagesError::Unreachable));
     assert_eq!(delivery_of(&ran(75, &[]), &members), Err(PagesError::Unreachable), "one server, not asked");
+    let unnamed = PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-no-server-named"));
+    assert_eq!(delivery_of(&ran(0, &[]), &members), Err(unnamed), "a status of 0 says nothing of a server");
     assert_eq!(delivery_of(&ran(64, &[]), &members), Err(PagesError::Failed("what azproxy said".to_string())));
 }
 
