@@ -811,8 +811,12 @@ fn remove_computer(service: &Service, device: &str) -> Result<Removed, DriveErro
 }
 
 fn remove_person(service: &Service, member: &str) -> Result<Removed, DriveError> {
-    if !service.closed_without_member(member)?.is_empty() {
-        return Ok(Removed::HasTheOnlyKey);
+    match service.closed_without_member(member) {
+        Ok(closed) if !closed.is_empty() => return Ok(Removed::HasTheOnlyKey),
+        Ok(_) => {}
+        // One look can come here twice: before the space is opened, and before the list is read.
+        Err(DriveError::NotFound { .. }) => return Ok(Removed::Gone),
+        Err(why) => return Err(why),
     }
     service.remove_member(member, true)?;
     Ok(Removed::Gone)
