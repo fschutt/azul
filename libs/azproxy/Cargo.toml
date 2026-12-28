@@ -125,6 +125,8 @@ azlin-trust = { path = "../trust", features = ["testing"] }
 azlin-tls-server = { path = "../tls-server", features = ["testing"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 azlin-storage = { path = "../storage", features = ["testing"] }
+# A folder and a closed port of each test alone.
+azlin-testroom = { path = "../testroom" }
 
 [lib]
 name = "azproxy"

@@ -1,18 +1,8 @@
 # rule count file: the folders and ports that tests still share (see every_file.rs). A count only goes down; a line with 0 is taken out.
 fixed-port 1 iso/crates/azinit/src/init/net.rs
-freed-port 1 apps/drive-cli/src/transport_tests.rs
-freed-port 1 apps/mail/src/sieve_run_test.rs
-freed-port 1 apps/mail/src/ui_compose_crypt_test.rs
 freed-port 1 dll/tests/web_server.rs
 freed-port 1 iso/crates/azctl/src/ctl/schema_tests.rs
-freed-port 1 libs/azproxy/src/certlook_test.rs
 freed-port 1 libs/azproxy/src/cli_test.rs
-freed-port 1 libs/azproxy/src/deploykey/send_test.rs
-freed-port 2 libs/azproxy/src/line/hand_test.rs
-freed-port 1 libs/azproxy/src/package/router_test.rs
-freed-port 2 libs/azproxy/src/relay/command_test.rs
-freed-port 1 libs/azproxy/src/relay/front_test.rs
-freed-port 1 libs/azproxy/src/relay/service_test.rs
 freed-port 1 libs/azrun/src/callers_test.rs
 freed-port 1 libs/azrun/src/phprouter_test.rs
 freed-port 1 libs/azrun/src/walls_test.rs
