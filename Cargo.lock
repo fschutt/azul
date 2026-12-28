@@ -2734,7 +2734,9 @@ name = "azlin-termkit"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "azlin-run-program",
  "azul-dll",
+ "libc",
 ]
 
 [[package]]
