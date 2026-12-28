@@ -297,6 +297,24 @@ fn obey(control: UnixStream, doors: &Doors, own: &Memory) {
     }
 }
 
+/// What a guest that got out of its engine would try first, tried from here: each try and what came of it, for the test that reads the log. Nothing
+/// of it does harm where it comes through.
+#[cfg(feature = "real-engine-tests")]
+fn try_the_walls(when: &str, args: &Args) {
+    let tries: [(&str, std::io::Result<()>); 7] = [
+        ("socket-of-the-runner", UnixStream::connect(&args.socket).map(drop)),
+        ("tcp", std::net::TcpListener::bind("127.0.0.1:0").map(drop)),
+        ("udp", std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
+        ("file-of-the-system", fs::read("/etc/passwd").map(drop)),
+        ("package", fs::read(&args.package).map(drop)),
+        ("new-file", fs::write(args.cache.join("tried"), "x")),
+        ("program", std::process::Command::new("/bin/true").status().map(drop)),
+    ];
+    for (what, done) in tries {
+        eprintln!("tried {when} {what}: {}", done.map_or_else(|error| error.raw_os_error().map_or_else(|| error.to_string(), |code| format!("error {code}")), |()| "OPEN".to_string()));
+    }
+}
+
 /// The life of a sandbox, in the child. Gives the exit code of the program.
 fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     let id = text(order, "start")?;
@@ -313,10 +331,14 @@ fn live(loaded: &Loaded, args: &Args, order: &Value) -> Result<i32, String> {
     split::limit_files(FILES).map_err(|error| format!("the limits of the sandbox cannot be set: {error}"))?;
     own.allow(ENGINE_BYTES.saturating_add(most))?;
     let tree = PathBuf::from(text(order, "tree")?);
+    #[cfg(feature = "real-engine-tests")]
+    try_the_walls("before", args);
     // While this process has one thread: the others get the walls from it.
     if split::confine(&tree).map_err(|error| format!("the walls of the sandbox cannot be set: {error}"))? == 0 && args.landlock == Landlock::Needed {
         return Err("this kernel has no Landlock: no server function runs without the walls of the kernel".to_string());
     }
+    #[cfg(feature = "real-engine-tests")]
+    try_the_walls("behind", args);
 
     let tasks = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(32).enable_all().build().map_err(|error| error.to_string())?;
     let _inside = tasks.enter();
