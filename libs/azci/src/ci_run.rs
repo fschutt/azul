@@ -46,7 +46,7 @@ use crate::{
     refusal::Refusal,
     runner, system,
     plan,
-    process_id::{self, Alive, Note},
+    process_id::{self, Note, Runs},
     terminal::plain,
     tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
@@ -2557,12 +2557,12 @@ pub fn cancel_run(store: &Store, run: Code) -> Result<usize, String> {
 fn end_noted(file: &Path) {
     let not_known = |why: &str| eprintln!("AzCI: {}", plain(&format!("a process of the run may go on: {why}")));
     match process_id::note_in(file) {
-        Note::Named(process) => match process.now() {
-            Alive::Same => {
-                system::kill_group(process.number);
+        Note::Named(process) => match process.runs() {
+            Runs::Yes => {
+                system::kill_group(process.number());
             }
-            Alive::Gone => {}
-            Alive::NotKnown(why) => not_known(&why),
+            Runs::No => {}
+            Runs::NotKnown(why) => not_known(&why.to_string()),
         },
         Note::NotThere => {}
         Note::NotKnown(why) => not_known(&why),

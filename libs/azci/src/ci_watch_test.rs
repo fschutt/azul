@@ -548,7 +548,7 @@ fn a_run_whose_number_another_program_has_now_does_not_go() {
     let folder = runs.folder(c(7));
     fs::create_dir_all(&folder).unwrap();
     let here = std::process::id();
-    for (text, going) in [(crate::process_id::Process::line_of(here), Going::Yes), (format!("{here} 1"), Going::No), (String::new(), Going::Yes)] {
+    for (text, going) in [(crate::process_id::line_of(here), Going::Yes), (format!("{here} 1"), Going::No), (String::new(), Going::Yes)] {
         fs::write(folder.join("run.pid"), &text).unwrap();
         assert_eq!(runs.going(c(7)), going, "{text:?}");
     }

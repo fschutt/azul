@@ -42,7 +42,7 @@ use crate::{
     git::Repository,
     job::{Code, Store},
     own_end::Refused,
-    process_id::{self, Alive, Note},
+    process_id::{self, Note, Runs},
     service::{self, Manager, Unit},
     textfmt::id8,
 };
@@ -1435,10 +1435,10 @@ impl Runs for RealRuns {
         // a run that another watcher process started: its pid file names its process; a run whose pid file is absent is young or dead
         let folder = self.folder(run);
         match process_id::note_in(&folder.join("run.pid")) {
-            Note::Named(process) => match process.now() {
-                Alive::Same => Going::Yes,
-                Alive::Gone => Going::No,
-                Alive::NotKnown(why) => Going::NotKnown(why),
+            Note::Named(process) => match process.runs() {
+                Runs::Yes => Going::Yes,
+                Runs::No => Going::No,
+                Runs::NotKnown(why) => Going::NotKnown(why.to_string()),
             },
             Note::NotThere => match fs::metadata(&folder).and_then(|m| m.modified()) {
                 // a folder from the future is a clock that was set back: the run is young
