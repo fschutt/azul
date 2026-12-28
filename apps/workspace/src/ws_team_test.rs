@@ -579,7 +579,7 @@ fn a_stranger_does_not_put_the_owner_out() {
     act(&mut anna, TeamAct::Look);
     assert_eq!((&anna.team.door, &anna.team.strangers), (&Door::ClosedToOwner, &vec![her.clone()]));
     act(&mut anna, TeamAct::TakeOut(her.member));
-    assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0));
+    assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0), "{:?}", anna.team.problem);
     assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2, "she is out");
     act(&mut carla, TeamAct::Look);
     act(&mut anna, TeamAct::Look);
