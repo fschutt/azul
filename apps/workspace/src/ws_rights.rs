@@ -89,7 +89,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Drive(DriveAct::Back | DriveAct::OpenNames | DriveAct::CopyRights) => Need::Person,
         Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell) => servers(DRIVE),
         Act::Vm(act) => vm(act),
-        Act::Upgrade(UpAct::Ask(_) | UpAct::Go) => servers(ANY),
+        // the test of the mail makes two mailboxes on the server and takes them away again
+        Act::Upgrade(UpAct::Ask(_) | UpAct::Go | UpAct::Test(_)) => servers(ANY),
         Act::Upgrade(UpAct::Open(_) | UpAct::Show | UpAct::Look | UpAct::Tick | UpAct::BackToList | UpAct::Close) => Need::Person,
         Act::Move(MoveAct::Close | MoveAct::CancelBack | MoveAct::BackToReview | MoveAct::Look) => Need::Person,
         Act::Move(_) => servers(ANY),

@@ -15,6 +15,7 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     checks::Level,
+    mail_check::{Checked, Found},
     upgrade::{parse_version, UpgradeCard, UpgradeState},
     upgrade_run::{new_server_ran, release_of_dir, Finish, Marker, Stage, UpStep},
     words::Words,
@@ -26,7 +27,8 @@ use crate::{
     ws_group_sheets::said,
     ws_look::{self, button, controls, danger, grey_dot, heading, idle_button, line_row, muted, plain, primary, say},
     ws_runners_ui::switch,
-    ws_upgrade::{act, Mark, Plan, Step, UpAct, UpUi},
+    ws_domains,
+    ws_upgrade::{act, Mark, Plan, Step, Tested, UpAct, UpUi},
 };
 
 /// The sheets of the upgrade.
@@ -44,7 +46,7 @@ pub(crate) fn name(sheet: &UpSheet) -> &'static str {
 }
 
 /// The steps an upgrade goes through, in order. The way back comes after one that failed.
-static UPGRADE_STEPS: [UpStep; 8] = [UpStep::Preflight, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::Open];
+static UPGRADE_STEPS: [UpStep; 10] = [UpStep::Preflight, UpStep::MailBefore, UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health, UpStep::MailAfter, UpStep::Open];
 
 /// The title (a key) and the content of a sheet.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &UpSheet) -> (&'static str, Dom) {
@@ -156,6 +158,7 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
             let path = up.pre.as_ref().map(|pre| format!("{}/{}", azworkspace_core::upgrade_run::BACKUP_ROOT, pre.current)).unwrap_or_default();
             out.push(heading(&say(&Words::new("azworkspace-upgrade-confirm-title").arg("from", &from).arg("to", &to))));
             lines.push(Words::new("azworkspace-upgrade-change-version").arg("from", &from).arg("to", &to));
+            lines.push(Words::new("azworkspace-upgrade-change-test"));
             lines.push(Words::new("azworkspace-upgrade-change-pause"));
             lines.push(Words::new("azworkspace-upgrade-change-backup").arg("path", &path));
             lines.push(Words::new("azworkspace-upgrade-change-rollback").arg("from", &from));
@@ -266,9 +269,12 @@ fn running(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
 /// user chose to go back, the sentence says that the old version runs again.
 fn finish_lines(finish: &Finish, plan: Plan) -> Vec<Words> {
     match (plan, finish) {
-        (Plan::Back, Finish::RolledBack { back_at, kept, .. }) => {
+        (Plan::Back, Finish::RolledBack { back_at, backup, kept, .. }) => {
             let version = parse_version(back_at).map_or_else(|| back_at.clone(), |version| format!("v{version}"));
             let mut lines = vec![Words::new("azworkspace-upgrade-went-back").arg("version", version)];
+            if !backup.is_empty() {
+                lines.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
+            }
             if !kept.is_empty() {
                 lines.push(Words::new("azworkspace-upgrade-kept-data").arg("kept", kept));
             }
@@ -300,6 +306,18 @@ fn ended(app: &RefAny, up: &UpUi, plan: Plan) -> Vec<Dom> {
         for (index, words) in finish.differences().iter().enumerate() {
             out.push(line_row(&format!("workspace-upgrade-differs-{index}"), Level::Warn, "", &say(words), Vec::new()));
         }
+        if let Some(mail) = finish.mail() {
+            if let Some(silent) = mail.silent {
+                let minutes = silent.as_secs().div_ceil(60);
+                out.push(line_row("workspace-upgrade-silent", Level::Ok, "", &say(&Words::new("azworkspace-mailcheck-silent").arg("minutes", minutes)), Vec::new()));
+            }
+            if let Some(words) = &mail.left {
+                out.push(line_row("workspace-upgrade-left", Level::Warn, "", &say(words), Vec::new()));
+            }
+            if let Some(checked) = mail.after.as_ref().or(mail.before.as_ref()) {
+                out.extend(checked_rows("workspace-upgrade-mail", checked));
+            }
+        }
     }
     out.extend(steps(up, plan, false));
     out.push(controls(vec![primary(app, "azworkspace-close", "workspace-upgrade-close", act(UpAct::Close))]));
@@ -321,6 +339,50 @@ fn lost(app: &RefAny, up: &UpUi, words: &Words) -> Vec<Dom> {
     out.extend(steps(up, Plan::Upgrade, false));
     out.push(controls(vec![primary(app, "azworkspace-upgrade-look-server", "workspace-upgrade-look", act(UpAct::Look)), close(app, "azworkspace-close")]));
     out
+}
+
+// ---- the test of the mail ----
+
+/// The lines of a test: what is broken, then what works, then what was not tested.
+fn checked_rows(id: &str, checked: &Checked) -> Vec<Dom> {
+    let order = |found: &Found| match found {
+        Found::Bad => 0,
+        Found::Good => 1,
+        Found::NotTested => 2,
+    };
+    let mut lines: Vec<_> = checked.lines.iter().collect();
+    lines.sort_by_key(|line| order(&line.found));
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let text = say(&line.words);
+            match line.found {
+                Found::NotTested => pieces::flex_row("gap: 10px; align-items: center; padding: 8px 10px; min-width: 0px;", vec![grey_dot(), muted(&text)]).with_id(format!("{id}-{index}").as_str()),
+                Found::Good | Found::Bad => line_row(&format!("{id}-{index}"), line.level(), "", &text, Vec::new()),
+            }
+        })
+        .collect()
+}
+
+/// "Test mail" of a server, with what the last test found.
+pub(crate) fn test_card(ws: &Ws, app: &RefAny, server: &str) -> Dom {
+    let id = format!("workspace-mailcheck-{server}");
+    let press = act(UpAct::Test(server.to_string()));
+    let mut rows = vec![heading(&t("azworkspace-mailcheck-title"))];
+    match ws.upgrade.check_of(server) {
+        None => rows.push(controls(vec![button(app, "azworkspace-mailcheck-go", &format!("{id}-go"), press)])),
+        Some(Tested::Running) => rows.push(muted(&t("azworkspace-mailcheck-busy")).with_id(format!("{id}-running").as_str())),
+        Some(Tested::Done { at, result }) => {
+            rows.push(muted(&t_args("azworkspace-health-looked", &[("ago", Arg::from(ws_domains::ago(*at)))])));
+            match result {
+                Ok(checked) => rows.extend(checked_rows(&id, checked)),
+                Err(words) => rows.push(line_row(&format!("{id}-failed"), Level::Fail, "", &say(words), Vec::new())),
+            }
+            rows.push(controls(vec![button(app, "azworkspace-mailcheck-again", &format!("{id}-go"), press)]));
+        }
+    }
+    ws_look::card(&id, rows)
 }
 
 // ---- the card ----

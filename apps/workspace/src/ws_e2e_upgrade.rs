@@ -51,6 +51,8 @@ static SCENES: &[&str] = &[
     "sheet-upgrade-running",
     "sheet-upgrade-done",
     "sheet-upgrade-rolled-back",
+    "sheet-upgrade-mail-back",
+    "mail-test",
     "sheet-upgrade-rollback-failed",
     "sheet-upgrade-lost",
     "sheet-upgrade-unfinished",
@@ -194,12 +196,18 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, act(UpAct::Tick));
             ws.upgrade.step = ws_upgrade::Step::Running(Plan::Upgrade);
             let server = ws.upgrade.server.clone();
-            for (step, mark) in [(UpStep::Preflight, Mark::Done), (UpStep::Hold, Mark::Done), (UpStep::Stop, Mark::Done), (UpStep::Backup, Mark::Running)] {
+            for (step, mark) in [(UpStep::Preflight, Mark::Done), (UpStep::MailBefore, Mark::Done), (UpStep::Hold, Mark::Done), (UpStep::Stop, Mark::Done), (UpStep::Backup, Mark::Running)] {
                 let _next = ws_upgrade::apply(ws, Answer::Step { server: server.clone(), step, mark });
             }
         }
         "sheet-upgrade-done" => through(ws, Trouble::None),
         "sheet-upgrade-rolled-back" => through(ws, Trouble::NewDoesNotStart),
+        "sheet-upgrade-mail-back" => through(ws, Trouble::NewLosesMail),
+        "mail-test" => {
+            start(ws, Trouble::None);
+            let server = shown_server(ws);
+            press(ws, act(UpAct::Test(server)));
+        }
         "sheet-upgrade-rollback-failed" => through(ws, Trouble::RollbackFails),
         "sheet-upgrade-lost" => through(ws, Trouble::LoseAfterBackup),
         "sheet-upgrade-unfinished" => open(ws, Trouble::Unfinished),
