@@ -23,7 +23,7 @@ use azul_core::{
     styled_dom::StyledDom,
 };
 use azul_css::{
-    dynamic_selector::{CssPropertyWithConditions, DynamicSelectorContext},
+    dynamic_selector::{CssPropertyWithConditions, DynamicSelector, DynamicSelectorContext},
     props::{
         basic::{
             color::{ColorOrSystem, ColorU, SystemColorRef},
@@ -224,8 +224,13 @@ fn contrast_findings(name: &str, dom: Dom, p: &Probe) -> Vec<String> {
     out
 }
 
-/// Every dark twin in `dom` without an earlier light half in the same
-/// pseudo-state.
+/// The conditions of a declaration without the one for day or night.
+fn beside_the_mode(declaration: &CssPropertyWithConditions) -> Vec<&DynamicSelector> {
+    declaration.apply_if.as_slice().iter().filter(|c| !matches!(c, DynamicSelector::Mode(_))).collect()
+}
+
+/// Every dark twin in `dom` without an earlier light half under the same
+/// other conditions.
 fn pair_findings(name: &str, dom: &Dom, path: &str, out: &mut Vec<String>) {
     let props: Vec<CssPropertyWithConditions> = dom
         .root
@@ -241,13 +246,15 @@ fn pair_findings(name: &str, dom: &Dom, path: &str, out: &mut Vec<String>) {
             continue;
         }
         let ty = twin.property.get_type();
-        let states = twin.pseudo_state_conditions();
-        let light = props.iter().position(|p| {
-            p.property.get_type() == ty && p.is_light_half() && p.pseudo_state_conditions() == states
-        });
+        // Everything but the colour scheme is the same in both halves: the state, the theme, and what the person asked of
+        // the system (the bar at a selected row is there with `differentiate without colour` alone, by day and by night).
+        let when = beside_the_mode(twin);
+        let light = props
+            .iter()
+            .position(|p| p.property.get_type() == ty && !p.is_dark_twin() && beside_the_mode(p) == when);
         match light {
             None => out.push(format!(
-                "{name}: node {path} has a dark twin for {ty:?} (states {states:?}) with no light half"
+                "{name}: node {path} has a dark twin for {ty:?} (when {when:?}) with no light half"
             )),
             Some(j) if j > i => out.push(format!(
                 "{name}: node {path} pushes the dark twin for {ty:?} before its light value"
