@@ -83,8 +83,11 @@ fn the_real_environment_reaches_the_settings_once() {
         ("AZ_WR_ATLAS_SIZE", "2048"),
     ]);
     assert!(asked.contains("backend=Some(\"headless\")"), "{asked}");
-    assert!(
+    // Only a build that a script can drive writes a picture of the window to a file.
+    let scripting = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
+    assert_eq!(
         asked.contains("headless_snapshot=Some(\"/tmp/azul-probe.png\")"),
+        scripting,
         "{asked}"
     );
     assert!(asked.contains("hit_debug=true"), "{asked}");
