@@ -269,6 +269,23 @@ fn engine_there_is_no_network_but_the_doors() {
     assert!(outside.accept().is_err(), "a function came through to a port of the machine");
 }
 
+/// The program of the test tries it itself, at the place where a guest would be that got out of its engine (`inside::try_the_walls`).
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_behind_its_walls_a_sandbox_reaches_nothing() {
+    let rig = Rig::started(limits(), |_, _| ());
+    let log = rig.log();
+    assert!(log.contains("tried before socket-of-the-runner: OPEN"), "AZRUN_TEST_PROGRAM is built without real-engine-tests? {log}");
+    // The host has no network and no other program either.
+    for what in ["tcp", "udp", "file-of-the-system", "program"] {
+        assert!(log.contains(&format!("tried before {what}: error ")), "{what}: {log}");
+    }
+    for what in ["socket-of-the-runner", "tcp", "udp", "file-of-the-system", "package", "new-file", "program"] {
+        assert!(log.contains(&format!("tried behind {what}: error ")), "{what}: {log}");
+    }
+    assert!(!log.lines().any(|line| line.contains("tried behind") && line.contains("OPEN")), "{log}");
+}
+
 #[test]
 #[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_an_open_connection_ends_with_its_call() {
