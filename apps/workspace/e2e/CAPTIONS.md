@@ -108,14 +108,6 @@ Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks aft
 4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
 
-## workspace_desktop_quick
-
-The quick check of the first setup on a desktop window (1280 x 800, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
-
-1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
-2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
-3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
-
 ## workspace_desktop_cloudflare
 
 A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show the lines. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
@@ -366,22 +358,19 @@ Deploy to AzPages of AzDrive on a desktop window (1280 x 800, flora), as dialogs
 
 ## workspace_desktop_first_setup
 
-The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
+The first setup on a desktop window (1280 x 800, flora): ten pages, one idea each, the rail of the six chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
 
-1. Step 1 of 13, Welcome
-2. Step 2 of 13, What do you want to do
-3. Step 3 of 13, Where should your mail be kept safe
-4. Step 4 of 13, Which web address
-5. Step 5 of 13, Your server
-6. Step 6 of 13, The key
-7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Checking your server
-9. Step 9 of 13, Setting up the mail program
-10. Step 10 of 13, Add the lines to your web address
-11. Step 11 of 13, Waiting for the internet
-12. Step 12 of 13, Your first address
-13. Step 13 of 13, You are set up
-14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
+1. Step 1 of 10, DNS provider of your domain
+2. Step 2 of 10, Add server
+3. Step 3 of 10, SSH key
+4. Step 4 of 10, Is this your server?
+5. Step 5 of 10, Checking server
+6. Step 6 of 10, Installing mail server
+7. Step 7 of 10, Add DNS records
+8. Step 8 of 10, Create first mailbox
+9. Step 9 of 10, Move mail here
+10. Step 10 of 10, Email is ready
+11. Continue setup: the user stopped at a step and everything answered is still there
 
 ## workspace_phone_overview
 
@@ -489,14 +478,6 @@ Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
 4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
-
-## workspace_phone_quick
-
-The quick check of the first setup on the phone's layout (Pixel 8, 412 x 915, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
-
-1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
-2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
-3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
 
 ## workspace_phone_cloudflare
 
@@ -728,22 +709,19 @@ Deploy to AzPages of AzDrive on the phone's layout (Pixel 8, 412 x 915, flora), 
 
 ## workspace_phone_first_setup
 
-The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
+The first setup on the phone's layout (Pixel 8, 412 x 915, flora): ten pages, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
 
-1. Step 1 of 13, Welcome
-2. Step 2 of 13, What do you want to do
-3. Step 3 of 13, Where should your mail be kept safe
-4. Step 4 of 13, Which web address
-5. Step 5 of 13, Your server
-6. Step 6 of 13, The key
-7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Checking your server
-9. Step 9 of 13, Setting up the mail program
-10. Step 10 of 13, Add the lines to your web address
-11. Step 11 of 13, Waiting for the internet
-12. Step 12 of 13, Your first address
-13. Step 13 of 13, You are set up
-14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
+1. Step 1 of 10, DNS provider of your domain
+2. Step 2 of 10, Add server
+3. Step 3 of 10, SSH key
+4. Step 4 of 10, Is this your server?
+5. Step 5 of 10, Checking server
+6. Step 6 of 10, Installing mail server
+7. Step 7 of 10, Add DNS records
+8. Step 8 of 10, Create first mailbox
+9. Step 9 of 10, Move mail here
+10. Step 10 of 10, Email is ready
+11. Continue setup: the user stopped at a step and everything answered is still there
 
 ## workspace_desktop_upgrade_card
 

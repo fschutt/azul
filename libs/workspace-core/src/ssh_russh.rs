@@ -45,13 +45,13 @@ use std::{
 };
 
 use russh::{
-    client::{self, Handler},
+    client::{self, AuthResult, Handler},
     kex,
     keys::{
         ssh_key::{Algorithm, PrivateKey},
         PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
     },
-    AlgorithmKind, ChannelMsg, Disconnect, Names, Preferred,
+    AlgorithmKind, ChannelMsg, Disconnect, MethodKind, Names, Preferred,
 };
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
@@ -59,8 +59,9 @@ use zeroize::Zeroizing;
 use crate::{
     limits::Limits,
     policy::{choose_kex, KexList, PeerRule},
-    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, HostKey, LetIn, Output, SshTransport, Target},
+    ssh::{classify_ssh_failure, known_host_name, pinned_blobs, plain_lines, valid_host, valid_remote_path, validate, HostKey, LetIn, Offers, Output, SignInWay, SshTransport, Target},
     ssh_keys::fingerprint_of_line,
+    ssh_password::{asked_for, Asked, Dialog, PasswordWay, Reply},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -128,6 +129,21 @@ fn fail_of(error: &russh::Error) -> Fail {
         russh::Error::UnknownKey => "Host key verification failed.".to_string(),
         other => format!("{other} {other:?}"),
     })
+}
+
+/// What OpenSSH prints for a password that has to be changed first.
+const EXPIRED: &str = "Your password has expired.";
+/// The rounds of questions of one sign-in: a password, then the old one and the new one twice, and some to spare.
+const QUESTIONS_MAX: usize = 8;
+
+/// How a sign-in with a password ended.
+enum LetInBy {
+    Password,
+    /// The server wanted a new password and took it.
+    NewPassword,
+    /// The password is right, and the server wants a new one before it lets anybody in.
+    WantsNewPassword,
+    Nobody,
 }
 
 /// What a command on the server did.
@@ -292,23 +308,29 @@ impl RusshSsh {
         Ok(runtime.block_on(work))
     }
 
+    /// Connects. A host key that is not a pinned one ends the connection before anything is said about a user.
+    async fn connect(&self, target: &Target, pinned: Option<Vec<Vec<u8>>>, seen: Arc<Mutex<Seen>>) -> Result<client::Handle<HostCheck>, Fail> {
+        let config = self.config(pinned.as_deref());
+        let connecting = client::connect(config, (target.host.as_str(), target.port), HostCheck { pinned, seen });
+        match tokio::time::timeout(Duration::from_secs(CONNECT_SECONDS), connecting).await {
+            Err(_) => Err(Fail("Connection timed out".to_string())),
+            Ok(Err(error)) => Err(fail_of(&error)),
+            Ok(Ok(session)) => Ok(session),
+        }
+    }
+
     /// Connects, and (when `pinned` is given) signs in.
     async fn open(&self, target: &Target, pinned: Option<Vec<Vec<u8>>>, seen: Arc<Mutex<Seen>>) -> Result<client::Handle<HostCheck>, Fail> {
         let signing_in = pinned.is_some();
-        let config = self.config(pinned.as_deref());
-        let connecting = client::connect(config, (target.host.as_str(), target.port), HostCheck { pinned, seen });
-        let mut session = match tokio::time::timeout(Duration::from_secs(CONNECT_SECONDS), connecting).await {
-            Err(_) => return Err(Fail("Connection timed out".to_string())),
-            Ok(Err(error)) => return Err(fail_of(&error)),
-            Ok(Ok(session)) => session,
-        };
+        let mut session = self.connect(target, pinned, seen).await?;
         if !signing_in {
             return Ok(session);
         }
         if let Some(password) = &self.password {
-            return match RusshSsh::password_sign_in(&mut session, &target.user, password.expose()).await {
-                Ok(true) => Ok(session),
-                Ok(false) => Err(Fail("Permission denied (password).".to_string())),
+            return match RusshSsh::password_sign_in(&mut session, &target.user, password, None).await {
+                Ok(LetInBy::Password | LetInBy::NewPassword) => Ok(session),
+                Ok(LetInBy::Nobody) => Err(Fail("Permission denied (password).".to_string())),
+                Ok(LetInBy::WantsNewPassword) => Err(Fail(EXPIRED.to_string())),
                 Err(error) => Err(fail_of(&error)),
             };
         }
@@ -319,24 +341,78 @@ impl RusshSsh {
         }
     }
 
-    /// Signs in with a password: the `password` method, then `keyboard-interactive` answering each
-    /// prompt that hides what is typed with the password (at most 3 rounds).
-    async fn password_sign_in(session: &mut client::Handle<HostCheck>, user: &str, password: &str) -> Result<bool, russh::Error> {
-        if session.authenticate_password(user, password).await?.success() {
-            return Ok(true);
+    /// Signs in with a password: the `password` method, then `keyboard-interactive`. A server that takes the password and wants a new one
+    /// before it lets anybody in gets `new`; without one the sign-in ends there.
+    async fn password_sign_in(session: &mut client::Handle<HostCheck>, user: &str, password: &Secret, new: Option<&Secret>) -> Result<LetInBy, russh::Error> {
+        if session.authenticate_password(user, password.expose()).await?.success() {
+            return Ok(LetInBy::Password);
         }
+        let mut by = LetInBy::Password;
         let mut answer = session.authenticate_keyboard_interactive_start(user, None).await?;
-        for _ in 0..3 {
+        for _ in 0..QUESTIONS_MAX {
             match answer {
-                client::KeyboardInteractiveAuthResponse::Success => return Ok(true),
-                client::KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+                client::KeyboardInteractiveAuthResponse::Success => return Ok(by),
+                client::KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(LetInBy::Nobody),
                 client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                    let replies = prompts.iter().map(|p| if p.echo { String::new() } else { password.to_string() }).collect();
+                    let mut replies = Vec::with_capacity(prompts.len());
+                    for prompt in &prompts {
+                        replies.push(match (prompt.echo, asked_for(&prompt.prompt), new) {
+                            (true, _, _) => String::new(),
+                            (false, Asked::New, Some(new)) => {
+                                by = LetInBy::NewPassword;
+                                new.expose().to_string()
+                            }
+                            (false, Asked::New, None) => return Ok(LetInBy::WantsNewPassword),
+                            (false, Asked::Current | Asked::Something, _) => password.expose().to_string(),
+                        });
+                    }
                     answer = session.authenticate_keyboard_interactive_respond(replies).await?;
                 }
             }
         }
-        Ok(false)
+        Ok(LetInBy::Nobody)
+    }
+
+    /// A server that lets the old password in and runs nothing before it has a new one asks for it on a terminal: `passwd` in place of the
+    /// command. Answers its questions.
+    async fn renew_on_terminal(session: &client::Handle<HostCheck>, user: &str, old: &Secret, new: &Secret) -> Result<(), Fail> {
+        let mut channel = session.channel_open_session().await.map_err(|error| fail_of(&error))?;
+        channel.request_pty(false, "vt100", 200, 24, 0, 0, &[]).await.map_err(|error| fail_of(&error))?;
+        channel.exec(true, "exit 0").await.map_err(|error| fail_of(&error))?;
+        let (mut dialog, mut code) = (Dialog::new(user), None);
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    let reply = match dialog.heard(&String::from_utf8_lossy(&data)) {
+                        Reply::Wait => continue,
+                        Reply::Old => old,
+                        Reply::New => new,
+                        Reply::GiveUp => break,
+                    };
+                    let line = Zeroizing::new(format!("{}\n", reply.expose()));
+                    channel.data(line.as_bytes()).await.map_err(|error| fail_of(&error))?;
+                }
+                ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                _ => {}
+            }
+        }
+        // the caller signs in with the new password: that is the proof, whatever the program said
+        if code == Some(0) && dialog.gave_new() { Ok(()) } else { Err(Fail(EXPIRED.to_string())) }
+    }
+
+    /// Connects with the host key checked, and asks which ways to sign in there are.
+    async fn ask_ways(&self, target: &Target, pinned: Vec<Vec<u8>>) -> Result<Offers, Fail> {
+        let mut session = self.connect(target, Some(pinned), Arc::default()).await?;
+        let answer = session.authenticate_none(target.user.clone()).await.map_err(|error| fail_of(&error))?;
+        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+        Ok(Offers::Ways(match answer {
+            AuthResult::Success => vec![SignInWay::Nothing],
+            AuthResult::Failure { remaining_methods, .. } => [(MethodKind::PublicKey, SignInWay::Key), (MethodKind::Password, SignInWay::Password), (MethodKind::KeyboardInteractive, SignInWay::Questions)]
+                .into_iter()
+                .filter(|(kind, _)| remaining_methods.contains(kind))
+                .map(|(_, way)| way)
+                .collect(),
+        }))
     }
 
     /// Opens a session channel, runs `command` with `input` on its standard input and reads what it
@@ -393,7 +469,7 @@ impl RusshSsh {
     async fn command(&self, target: &Target, pinned: Vec<Vec<u8>>, seen: Arc<Mutex<Seen>>, command: &str, input: Input) -> Result<(Finished, bool), Fail> {
         let session = self.open(target, Some(pinned), seen).await?;
         let result = RusshSsh::exec(&session, command, input, self.limits.command_output_bytes).await;
-        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await;
+        let _ = session.disconnect(Disconnect::ByApplication, "", "en").await; // drop: the look is over; a server that is gone already needs no goodbye
         result
     }
 
@@ -407,7 +483,41 @@ impl RusshSsh {
     }
 }
 
+impl PasswordWay for RusshSsh {
+    fn again_with(&self, password: &Secret) -> Box<dyn PasswordWay> {
+        Box::new(RusshSsh { key: self.key.clone(), kex: self.kex.clone(), limits: self.limits.clone(), password: Some(Arc::new(password.clone())) })
+    }
+
+    fn renew(&self, target: &Target, new: &Secret, timeout: Duration) -> Outcome<()> {
+        validate(target, &self.limits)?;
+        let pinned = RusshSsh::pinned(target)?;
+        let Some(old) = &self.password else { return Err(Words::new("azworkspace-ssh-auth-failed").arg("host", &target.host).arg("user", &target.user)) };
+        let work = async {
+            let mut session = self.connect(target, Some(pinned), Arc::default()).await?;
+            match RusshSsh::password_sign_in(&mut session, &target.user, old, Some(new)).await.map_err(|error| fail_of(&error))? {
+                LetInBy::NewPassword => Ok(()),
+                LetInBy::Password => RusshSsh::renew_on_terminal(&session, &target.user, old, new).await,
+                LetInBy::WantsNewPassword => Err(Fail(EXPIRED.to_string())),
+                LetInBy::Nobody => Err(Fail("Permission denied (password).".to_string())),
+            }
+        };
+        match self.block_on(&target.host, async { tokio::time::timeout(timeout, work).await })? {
+            Err(_) => Err(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
+            Ok(done) => done.map_err(|fail| fail.into_words(target)),
+        }
+    }
+}
+
 impl SshTransport for RusshSsh {
+    fn offers(&self, target: &Target) -> Outcome<Offers> {
+        validate(target, &self.limits)?;
+        let pinned = RusshSsh::pinned(target)?;
+        match self.block_on(&target.host, async { tokio::time::timeout(Duration::from_secs(SCAN_SECONDS), self.ask_ways(target, pinned)).await })? {
+            Err(_) => Err(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
+            Ok(done) => done.map_err(|fail| fail.into_words(target)),
+        }
+    }
+
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
         if !valid_host(host, &self.limits) {
             return Err(Words::new("azworkspace-ssh-host-invalid"));

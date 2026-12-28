@@ -19,6 +19,8 @@ use azci::{
     install::{self, MachineEntry, MachineKind as Kind, MachineUpdate, RemoveError, RemoveOutcome, TransportFleet},
     install_ask::{self, Asked},
     mesh::net::{
+        client,
+        members::View,
         relay::{self, RelayState},
         rights_net,
         util::Home,
@@ -396,10 +398,12 @@ fn stop_of(fault: &Fault) -> Stop {
 }
 
 /// The settings of the machines as the window shows them. The names come from other machines: they are made safe.
-pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
+pub(crate) fn runner_list(overview: rights_net::Overview, view: &View) -> RunnerList {
+    let dial = |id: &str| view.members.iter().find(|member| member.id_text() == id).and_then(|member| member.dial).map(|dial| dial.to_string());
     let list = overview.rows.into_iter().map(|row| {
         let Rule { builds, tests, heavy, compute, compute_idle, secrets, senders } = row.rule;
         Runner {
+            dial: dial(&row.id),
             id: row.id,
             name: clean_text(&row.name, NAME_CHARS),
             this: row.this,
@@ -424,7 +428,12 @@ pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
             },
         }
     });
-    RunnerList { version: overview.epoch, may_sign: overview.owner_here, list: list.collect() }
+    RunnerList { network: clean_text(&view.name, NAME_CHARS), version: overview.epoch, may_sign: overview.owner_here, list: list.collect() }
+}
+
+/// The same with what the list of the network on this computer says about its machines.
+fn listed(home: &Home, overview: rights_net::Overview) -> Result<RunnerList, MeshError> {
+    client::my_view(home).map(|view| runner_list(overview, &view)).map_err(rules_error)
 }
 
 /// Why a question about the settings had no answer, in words.
@@ -539,17 +548,18 @@ impl MeshBackend for AzciMesh {
 
     fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
         let (store, home) = self.store_and_quiet_home()?;
-        rights_net::look(&store, &home).map(|found| found.map(runner_list)).map_err(rules_error)
+        let found = rights_net::look(&store, &home).map_err(rules_error)?;
+        found.map(|found| listed(&home, found)).transpose()
     }
 
     fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
         let (store, home) = self.store_and_quiet_home()?;
-        rights_net::save(&store, &home, id, &rule_of(was), rule_of(rules)).map(runner_list).map_err(rules_error)
+        rights_net::save(&store, &home, id, &rule_of(was), rule_of(rules)).map_err(rules_error).and_then(|found| listed(&home, found))
     }
 
     fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {
         let (store, home) = self.store_and_quiet_home()?;
-        rights_net::set_agent(&store, &home, id, on).map(runner_list).map_err(rules_error)
+        rights_net::set_agent(&store, &home, id, on).map_err(rules_error).and_then(|found| listed(&home, found))
     }
 
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError> {

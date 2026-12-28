@@ -299,6 +299,8 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::ChangeServerSheet(_)
         | Act::ChangeServer
         | Act::RemoveDomain(_)
+        | Act::MailMove(_)
+        | Act::UseServer(_)
         | Act::PickPersonDomain(_)
         | Act::PickWhose(_)
         | Act::AddMyself
@@ -326,9 +328,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Resume
         | Act::StartAgain
         | Act::GoTo(_)
-        | Act::Choose(_)
         | Act::QuickAddress
-        | Act::PickAnswer(_)
         | Act::Pick(_)
         | Act::NoDomain
         | Act::BackToList
@@ -340,7 +340,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::WaitYes
         | Act::WaitNo
         | Act::InstallNow
-        | Act::SkipStorage
         | Act::LookInstall(_)
         | Act::ApplyStep(..)
         | Act::KeepStep(..) => Wants::Nothing,
@@ -359,6 +358,7 @@ fn of_secrets(act: &SecretsAct) -> Wants {
         SecretsAct::Connect | SecretsAct::DeleteStore(_) | SecretsAct::Save | SecretsAct::MakeRandom | SecretsAct::EditSave | SecretsAct::EditReload | SecretsAct::Rotate(_) | SecretsAct::DeleteSecret => touches(),
         SecretsAct::Reload
         | SecretsAct::Sheet(_)
+        | SecretsAct::Fill(_)
         | SecretsAct::AskDelete(_)
         | SecretsAct::PickKind(_)
         | SecretsAct::PickScope(_)
@@ -371,7 +371,7 @@ fn of_secrets(act: &SecretsAct) -> Wants {
 
 fn of_ssh(act: &SshAct) -> Wants {
     match act {
-        SshAct::Key(KeyAct::Delete(_) | KeyAct::WriteBack(_) | KeyAct::Replace(_)) | SshAct::RemoveClassical(_) => touches(),
+        SshAct::Key(KeyAct::Delete(_) | KeyAct::WriteBack(_) | KeyAct::Replace(_) | KeyAct::NewPassword(_) | KeyAct::ShowPassword(_)) | SshAct::RemoveClassical(_) => touches(),
         SshAct::Key(
             KeyAct::NewAsk
             | KeyAct::New
@@ -386,7 +386,8 @@ fn of_ssh(act: &SshAct) -> Wants {
             | KeyAct::FirstLogin(_)
             | KeyAct::PasswordOffAsk(_)
             | KeyAct::PasswordOff(_)
-            | KeyAct::PasswordOn(_),
+            | KeyAct::PasswordOn(_)
+            | KeyAct::NewPasswordAsk(_),
         )
         | SshAct::PickProvider(_)
         | SshAct::OpenKey(_)

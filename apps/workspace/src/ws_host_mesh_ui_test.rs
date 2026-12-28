@@ -130,7 +130,7 @@ fn the_machines_of_the_mesh_are_listed_with_their_state_and_the_update_where_the
             "workspace-mesh-notify",
             "workspace-mesh-sample",
         ],
-        &["workspace-mesh-machine-3", "workspace-mesh-update-0", "workspace-mesh-update-1", "workspace-mesh-error", "workspace-mesh-machines-none"],
+        &["workspace-mesh-machine-5", "workspace-mesh-update-0", "workspace-mesh-update-1", "workspace-mesh-error", "workspace-mesh-machines-none"],
     );
     let said = said_on(&dom);
     assert!(said.contains("box1") && said.contains("studio-mac") && said.contains("old-nuc"), "{said}");
@@ -144,7 +144,7 @@ fn a_look_that_failed_says_why_and_still_shows_the_card() {
     press(&mut ws, act(MeshAct::Look));
     let dom = machines_card(&ws, &app()).expect("the card says why");
     assert_ids(&dom, &["workspace-mesh-error", "workspace-mesh-look"], &["workspace-mesh-machine-0", "workspace-mesh-machines-none", "workspace-mesh-sample"]);
-    assert!(said_on(&dom).contains("not connected"), "{}", said_on(&dom));
+    assert!(said_on(&dom).contains("cannot control azci yet"), "{}", said_on(&dom));
 }
 
 #[test]

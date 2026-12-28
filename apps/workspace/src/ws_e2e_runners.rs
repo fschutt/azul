@@ -151,7 +151,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Look at the prices
-        run: grep -c EUR prices.txt
+        run: sort prices.txt
       - name: Sort the orders
         run: sort orders.txt
   lint:
@@ -160,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Look for open ends
-        run: grep -r TODO texts
+        run: wc -l texts/*
   app:
     name: Mac app
     needs: lint
@@ -267,7 +267,10 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Ci(CiAct::Open(repository.join(".github/workflows/nightly.yml"))));
             press(ws, Act::Ci(CiAct::Close));
         }
-        "secrets" => start(ws, View::Secrets),
+        "secrets" => {
+            start(ws, View::Secrets);
+            press(ws, Act::Secrets(crate::ws_secrets::SecretsAct::Reload));
+        }
         "agents" => {
             start_with(ws, FakeMesh::sample(NOW));
             ws.open_view(Section::Runners, View::Agents);

@@ -11,7 +11,7 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
-    admin_model::Server,
+    admin_model::{LoginPassword, Server},
     checks::Level,
     key_list::{can_be_put, ListedKey, Made, NotDeleted, NotPut, NotReplaced, Place, Todo, UsedOn},
     ssh_audit::{ConfigIssue, KeyIssue},
@@ -434,6 +434,13 @@ pub(crate) fn server_keys(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
             .with(ask("workspace-server-password-off", "azworkspace-password-off-button", "password", KeyAct::PasswordOffAsk(server.id.clone())));
     }
     let title = pieces::block("flex-grow: 1; min-width: 0px;", heading(&t("azworkspace-keys-of-server-title")));
+    if can_sign_in {
+        sign_in = sign_in.with(ask("workspace-server-new-password", "azworkspace-login-password-button", "key", KeyAct::NewPasswordAsk(server.id.clone())));
+        sign_in = match server.login_password {
+            LoginPassword::Kept => sign_in.with(ask("workspace-server-show-password", "azworkspace-login-password-show", "visibility", KeyAct::ShowPassword(server.id.clone()))),
+            LoginPassword::Typed | LoginPassword::NotSaid => sign_in,
+        };
+    }
     let mut rows = vec![pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![title, card_bar(app, &sign_in)])];
     let keys: Vec<ListedKey> = listed(ws).into_iter().filter(|key| key.opens(&server.id)).collect();
     if keys.is_empty() {
@@ -579,6 +586,17 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &KeySheet) -> (&'static str, D
                 ],
             );
             ("azworkspace-password-off-title", body)
+        }
+        KeySheet::NewPassword { server } => {
+            let login = ws.workspace.server(server).map(|entry| entry.user.clone()).unwrap_or_default();
+            let body = sheet_body(
+                "workspace-new-password",
+                vec![
+                    plain(&t_args("azworkspace-login-password-ask", &[("server", Arg::from(name_of(server))), ("user", Arg::from(login))])),
+                    controls(vec![cancel(app), primary(app, "azworkspace-login-password-yes", "workspace-new-password-yes", act(KeyAct::NewPassword(server.clone())))]),
+                ],
+            );
+            ("azworkspace-login-password-title", body)
         }
     }
 }

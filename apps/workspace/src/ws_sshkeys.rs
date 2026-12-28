@@ -71,7 +71,9 @@ impl SshUi {
             | crate::ws_key_work::KeyJob::Protect { .. }
             | crate::ws_key_work::KeyJob::WriteBack { .. }
             | crate::ws_key_work::KeyJob::FirstLogin { .. }
-            | crate::ws_key_work::KeyJob::Passwords { .. } => {}
+            | crate::ws_key_work::KeyJob::Passwords { .. }
+            | crate::ws_key_work::KeyJob::NewPassword { .. }
+            | crate::ws_key_work::KeyJob::ShowPassword { .. } => {}
         }
     }
 

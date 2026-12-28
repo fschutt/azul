@@ -36,7 +36,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-list"
+        "name": "onboarding-1-list"
       },
       {
         "op": "wait_frame"
@@ -89,7 +89,7 @@
       {
         "op": "assert_response",
         "path": "result.page",
-        "equals": 4
+        "equals": 1
       },
       {
         "op": "azworkspace_state"
@@ -116,7 +116,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4"
+        "name": "onboarding-1"
       },
       {
         "op": "wait_frame"
@@ -184,7 +184,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-unknown"
+        "name": "onboarding-1-unknown"
       },
       {
         "op": "wait_frame"
@@ -236,7 +236,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-name"
+        "name": "onboarding-1-name"
       },
       {
         "op": "wait_frame"
@@ -304,7 +304,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-waiting"
+        "name": "onboarding-1-waiting"
       },
       {
         "op": "wait_frame"

@@ -73,7 +73,11 @@ fn an_address_leads_to_its_domain_and_then_to_its_server_and_back() {
 /// A mail server in the list; its id.
 fn server(ws: &mut Ws) -> Id {
     let new = NewServer { name: "Mail".to_string(), host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] };
-    ws.workspace.add_server(new, &Limits::default()).expect("a server").id
+    let id = ws.workspace.add_server(new, &Limits::default()).expect("a server").id;
+    for server in &mut ws.workspace.servers {
+        server.ipv4 = Some(server.host.clone());
+    }
+    id
 }
 
 /// A domain that nobody has an address at gets the records for mail only when somebody says so.
@@ -193,6 +197,7 @@ fn a_save_puts_the_domain_and_the_server_together() {
 /// Every kind of need and of press has words.
 #[test]
 fn every_need_and_press_has_its_words() {
+    let _words = crate::l10n::in_english();
     let id = || "x".to_string();
     let presses = [
         Press::GiveKey(id()),
@@ -202,6 +207,7 @@ fn every_need_and_press_has_its_words() {
         Press::PutProgram(id(), Program::Azci),
         Press::AddRecords(id()),
         Press::MakeMailbox(id()),
+        Press::MoveMail(id()),
         Press::SetAddress(id()),
         Press::PickServer(id()),
         Press::Publish(id()),

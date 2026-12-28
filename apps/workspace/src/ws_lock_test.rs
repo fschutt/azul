@@ -210,7 +210,7 @@ fn a_secret_on_the_clipboard_is_one() {
     press(&mut ws, Act::Recovery(RecoveryAct::Open));
     let code = ws.recovery.code.as_ref().expect("a code on the page").to_string();
     assert!(reduce(&mut ws, Act::Recovery(RecoveryAct::Copy)).contains(&secret(&code)));
-    ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: SECRET.to_string(), ended: None };
+    ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: SECRET.to_string(), shown: crate::ws::PasswordShown::Once(None) };
     assert!(reduce(&mut ws, Act::CopyPassword).contains(&secret(SECRET)));
     ws.sheet = Sheet::None;
     assert!(reduce(&mut ws, Act::CopyPassword).is_empty());
@@ -322,7 +322,7 @@ fn no_invitation_stays_in_a_locked_window() {
 #[test]
 fn a_sheet_with_a_secret_or_a_question_closes_and_a_form_stays() {
     let closes = [
-        Sheet::Password { address: "ada@example.org".to_string(), password: SECRET.to_string(), ended: None },
+        Sheet::Password { address: "ada@example.org".to_string(), password: SECRET.to_string(), shown: crate::ws::PasswordShown::Once(None) },
         Sheet::Recovery,
         Sheet::ForgetAccount,
         Sheet::Question(Box::new(Act::RemoveServer("server-1".to_string()))),

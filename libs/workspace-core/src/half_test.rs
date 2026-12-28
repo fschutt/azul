@@ -60,7 +60,14 @@ fn press_all(ws: &mut Workspace) -> Vec<What> {
                 ws.domains[0].records.iter_mut().for_each(|record| record.state = State::Missing);
             }
             What::Do(Press::AddRecords(_)) => ws.domains[0].records.iter_mut().for_each(|record| record.state = State::Found),
-            What::Do(Press::MakeMailbox(_)) => mail(ws).mailbox = Mailbox::Yes,
+            What::Do(Press::MakeMailbox(_)) => {
+                mail(ws).mailbox = Mailbox::Yes;
+                assert!(!ws.note_holder(AT, crate::mail_move::Holder::Nobody), "the lines stay as they are");
+            }
+            What::Do(Press::MoveMail(domain)) => {
+                ws.move_mail(&domain).unwrap();
+                ws.domains[0].records.iter_mut().for_each(|record| record.state = State::Missing);
+            }
             other => panic!("nobody has to do this: {other:?}"),
         }
     }
@@ -78,8 +85,10 @@ fn whatever_is_added_first_the_same_presses_are_left_and_all_is_ready_at_the_end
         ends.push(press_all(&mut ws));
         assert!(ws.things().iter().all(|thing| ws.stand(thing) == Some(Stand::Ready)), "{order:?}");
     }
-    assert_eq!(ends[0].len(), 5);
-    assert!(ends.iter().all(|end| *end == ends[0]), "{ends:?}");
+    assert_eq!(ends[0].len(), 7, "the lines come twice: ahead, and with the move");
+    // the number of an entry says when it was added
+    let presses: Vec<String> = ends.iter().map(|end| format!("{end:?}").replace(|c: char| c.is_ascii_digit(), "")).collect();
+    assert!(presses.iter().all(|one| *one == presses[0]), "{presses:?}");
 }
 
 #[test]
@@ -247,6 +256,7 @@ fn every_thing_to_do_has_its_own_place() {
         What::Do(Press::PutProgram(id(), Program::Azci)),
         What::Do(Press::AddRecords(id())),
         What::Do(Press::MakeMailbox(id())),
+        What::Do(Press::MoveMail(id())),
         What::Do(Press::SetAddress(id())),
         What::Do(Press::PickServer(id())),
         What::Do(Press::Publish(id())),

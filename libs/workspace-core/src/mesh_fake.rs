@@ -72,6 +72,7 @@ impl FakeMesh {
         Runner {
             id: id.to_string(),
             name: id.to_string(),
+            dial: None,
             this: false,
             keeper: false,
             agent: false,
@@ -119,11 +120,12 @@ impl FakeMesh {
         let names = ["NPM_TOKEN"].into_iter().map(ToString::to_string).collect();
         let day = now.saturating_sub(86_400);
         let rules = RunnerList {
+            network: "example.org".to_string(),
             version: 4,
             may_sign: true,
             list: vec![
                 Runner { this: true, keeper: true, ..FakeMesh::runner("studio-mac", 4, day) },
-                Runner { rules: Rules { tests: false, names: Some(names), ..Rules::default() }, ..FakeMesh::runner("build-server", 4, day) },
+                Runner { dial: Some("9c8a62b5".repeat(8)), rules: Rules { tests: false, names: Some(names), ..Rules::default() }, ..FakeMesh::runner("build-server", 4, day) },
                 Runner { agent: true, ..FakeMesh::runner("release-agent", 4, day) },
             ],
         };

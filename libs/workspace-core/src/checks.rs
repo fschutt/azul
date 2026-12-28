@@ -39,6 +39,10 @@ pub enum Fix {
     SendAgain,
     /// The keys of this computer go into a backup.
     SaveBackup,
+    /// The server takes no passwords any more. A question comes first.
+    PasswordsOff,
+    /// The login gets a new password, which the app keeps.
+    NewPassword,
 }
 
 /// One row of the list.

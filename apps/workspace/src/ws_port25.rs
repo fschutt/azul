@@ -631,6 +631,16 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
     waited && saved_for(ws).port25.due(i64::try_from(now).unwrap_or(i64::MAX))
 }
 
+/// The first look at port 25 of a mail server that was just set up: nobody has to ask whether it can send.
+pub(crate) fn first_look(ws: &mut Ws) -> Option<WsJob> {
+    if saved_for(ws).port25.last.is_some() {
+        return None;
+    }
+    let (server, target) = server_target(ws)?;
+    ws.mail_ui.port25.at = azul_appkit::update::unix_now();
+    Some(job(Job::Probe { server, target, services: ws.services.clone() }))
+}
+
 /// The line of the Overview and of Mail: the server cannot send yet.
 pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     let Some(server) = ws_lines::mail_server(&ws.workspace) else { return Vec::new() };

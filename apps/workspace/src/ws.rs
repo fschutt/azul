@@ -644,6 +644,15 @@ impl DomainView {
     }
 }
 
+/// Which password a sheet shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PasswordShown {
+    /// The one of a mailbox, once. What ended with the old one, when there was one.
+    Once(Option<Box<azworkspace_core::access::mail::Ended>>),
+    /// The one of the login of a server, which stays in the keyring.
+    Kept,
+}
+
 /// What lies over the page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Sheet {
@@ -672,7 +681,7 @@ pub(crate) enum Sheet {
     /// The shared workspace: where it is, the code to join, a code that was made.
     Team(crate::ws_team::TeamSheet),
     /// A mailbox password shown once, with what ended when it replaced another one.
-    Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
+    Password { address: String, password: String, shown: PasswordShown },
     /// A person or a group, or a form about one (the people sections).
     Groups(crate::ws_groups::GroupSheet),
     /// A runner, a secret name or an agent, or a question about one (the Runners section).
@@ -691,7 +700,7 @@ pub(crate) enum Sheet {
     Move(crate::ws_move_dns_sheets::MoveSheet),
     /// The confirmation of a purchase ("Get a domain").
     Buy(crate::ws_buy::BuySheet),
-    /// A form or a question of the stores of secrets (the Stores tab of the Runners section).
+    /// A form or a question of the stores of secrets (the page Secrets).
     Secrets(crate::ws_secrets::SecretSheet),
     /// A sheet of the SSH keys (the removal of an old key).
     Ssh(crate::ws_sshkeys::SshSheet),
@@ -928,7 +937,7 @@ pub(crate) struct Ws {
     pub(crate) mover: crate::ws_move_dns::MoveUi,
     /// What "Get a domain" holds: the seller, the key, the price, the purchase, the journals, the expiry.
     pub(crate) buy: crate::ws_buy::BuyUi,
-    /// What the Stores tab holds: the stores and secrets that were read, the value on the screen.
+    /// What the page Secrets holds: the stores and secrets that were read, the value on the screen.
     pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
     /// What the Runs tab holds: the runs that were read, and the one that is open.
     pub(crate) runs_ui: crate::ws_runs::RunsUi,
@@ -997,6 +1006,8 @@ pub(crate) struct Ws {
     /// The services of the session whose person left while his work ran: what follows from that work has them. `None`: no work goes on
     /// behind the page that signs in.
     pub(crate) at_work: Option<Box<Services>>,
+    /// The language of the system (a BCP 47 tag; empty: not known): its own dialogs are in it, whatever language the window has.
+    pub(crate) system_language: String,
     /// The picture of the art panel of the login screen, decoded the first time the screen is laid out.
     pub(crate) login_art: Option<azul::image::ImageRef>,
     /// The picture was decoded once (or could not be): it is not tried again.
@@ -1155,6 +1166,7 @@ impl Ws {
         let mut next = Ws::in_folder(self.home.clone(), login, self.services.clone());
         next.turn = self.turn.wrapping_add(1);
         (next.phone, next.seen_phone, next.width, next.form) = (self.phone, self.seen_phone, self.width, self.form);
+        next.system_language = std::mem::take(&mut self.system_language);
         (next.login_art, next.login_art_tried) = (self.login_art.take(), self.login_art_tried);
         (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
         // what still runs of the workspace before ends by itself; a window that closes now waits for it
@@ -1234,6 +1246,8 @@ impl Ws {
     }
 
     fn on(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
+        #[cfg(test)]
+        crate::l10n::stay_english();
         let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
         let monitor = crate::ws_monitor::MonitorState::new(&workspace.monitor, services.sample_dns.is_none(), services.http.clone());
         Ws {
@@ -1329,6 +1343,7 @@ impl Ws {
             requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
+            system_language: String::new(),
             login_art: None,
             login_art_tried: false,
             opened: None,
@@ -1445,7 +1460,7 @@ impl Ws {
             return false;
         }
         match (self.section, self.view()) {
-            (Section::Runners, View::Stores) => true,
+            (Section::Runners, View::Secrets) => true,
             (Section::Domains, _) => crate::ws_buy::offer_visible(self),
             (Section::Servers, View::Servers) => self.shows_programs() && self.servers_wait_for_keys(),
             (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),

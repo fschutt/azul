@@ -300,15 +300,15 @@ fn about(ws: &Ws, known: Option<&Known>, id: &str, now: u64) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// Tells the keyring what the key of the account `id` is called, and what the system's own sheet says (only a Mac shows words of ours).
-pub(crate) fn introduce(keyring: &dyn KeyringStore, accounts: &AccountsHere, id: &str) {
+/// Tells the keyring what the key of the account `id` is called, and what the system's own sheet says (only a Mac shows words of ours), in the
+/// language `system` of the system.
+pub(crate) fn introduce(keyring: &dyn KeyringStore, accounts: &AccountsHere, id: &str, system: &str) {
     let name = accounts.get(id).and_then(|known| known.name.clone()).unwrap_or_default();
-    let reason = if !cfg!(target_os = "macos") {
-        String::new()
-    } else if name.is_empty() {
-        t_args("azworkspace-login-reason-with", &[("id", Arg::from(letters(id)))])
+    let reason = if cfg!(target_os = "macos") {
+        let _system = azul_appkit::l10n::for_system_dialog(system);
+        say(&reason_to_log_in(accounts, Some(id)))
     } else {
-        t_args("azworkspace-login-reason-as", &[("name", Arg::from(name.as_str()))])
+        String::new()
     };
     keyring.called(ACCOUNT_KEY_NAME, &name, &reason);
 }
@@ -338,6 +338,14 @@ pub(crate) fn reason_to_log_in(accounts: &AccountsHere, id: Option<&str>) -> Wor
     match accounts.get(id).and_then(|known| known.name.clone()).filter(|name| !name.is_empty()) {
         Some(name) => Words::new("azworkspace-login-reason-as").arg("name", name),
         None => Words::new("azworkspace-login-reason-with").arg("id", letters(id)),
+    }
+}
+
+/// What it says when the account `id` is to go from this computer.
+fn reason_to_remove(accounts: &AccountsHere, id: &str) -> Words {
+    match accounts.get(id).and_then(|known| known.name.clone()).filter(|name| !name.is_empty()) {
+        Some(name) => Words::new("azworkspace-forget-reason").arg("name", name),
+        None => Words::new("azworkspace-forget-reason-with").arg("id", letters(id)),
     }
 }
 
@@ -841,7 +849,7 @@ fn job(ws: &Ws, what: What, question: Question, stop: Stop) -> Option<Job> {
     }
     let dir = known.dir_in(&ws.home);
     let services = ws.services.at(&dir, &known.entry);
-    introduce(services.keyring.as_ref(), &ws.login.accounts, known.id());
+    introduce(services.keyring.as_ref(), &ws.login.accounts, known.id(), &ws.system_language);
     let question = if ws.services.is_real() { question } else { Question::NotNeeded };
     Some(Job { what, pause: crate::ws_host_login::pause_before(&question), question, account: known.account.clone(), entry: known.entry.clone(), home: ws.home.clone(), dir, stop, keyring: services.keyring, quiet: services.timer_keyring })
 }
@@ -971,7 +979,7 @@ fn save_name(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
     }
     ws.login.accounts = accounts;
     ws.accounts_ui = AccountsUi::default();
-    introduce(ws.services.keyring.as_ref(), &ws.login.accounts, id);
+    introduce(ws.services.keyring.as_ref(), &ws.login.accounts, id, &ws.system_language);
     // The label of the key follows at once when it was read in this run, else at the next sign-in.
     if let Some(account) = ws.login.account().map(|account| account.file.clone()) {
         let job = Job { what: What::Relabel, keyring: ws.services.keyring.clone(), quiet: ws.services.timer_keyring.clone(), question: Question::NotYet, pause: Duration::ZERO, account, entry: ws.login.entry(), home: ws.home.clone(), dir: ws.dir.clone(), stop: Stop::default() };
@@ -1012,7 +1020,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     let how = question.how();
                     removal.stage = Stage::Runs(During::Asking);
                     let stop = removal.wait.asks(how);
-                    let ask = (how == How::InDialog).then(|| Words::new("azworkspace-forget-reason").arg("name", title(&ws.login.accounts, &answer.id)));
+                    let ask = (how == How::InDialog).then(|| reason_to_remove(&ws.login.accounts, &answer.id));
                     let asked = job(ws, what, question, stop);
                     return Next { jobs: asked.map(|job| WsJob::Account(Box::new(job))).into_iter().collect(), ask, ..Next::nothing() };
                 }
@@ -1073,26 +1081,24 @@ struct ChoiceRef {
     app: RefAny,
     /// The accounts in the order of the list.
     ids: Vec<String>,
-    /// The one whose removal is the last line.
-    chosen: String,
-}
-
-impl ChoiceRef {
-    /// What the line `index` does: an account is chosen by it; the last line is the removal.
-    fn act(&self, index: usize) -> LoginAct {
-        self.ids.get(index).map_or_else(|| LoginAct::Forget(self.chosen.clone()), |id| LoginAct::Choose(id.clone()))
-    }
 }
 
 extern "C" fn on_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let Some((mut app, act)) = data.downcast_ref::<ChoiceRef>().map(|list| (list.app.clone(), list.act(index))) else {
+    let Some((mut app, id)) = data.downcast_ref::<ChoiceRef>().map(|list| (list.app.clone(), list.ids.get(index).cloned())) else {
         return Update::DoNothing;
     };
-    crate::ws_actions::run(&mut app, &mut info, Act::Login(act))
+    let Some(id) = id else { return Update::DoNothing };
+    crate::ws_actions::run(&mut app, &mut info, Act::Login(LoginAct::Choose(id)))
 }
 
-/// The account that "Log in" signs in: its name, and with several a list of them, the one that was used last first. The last line of the list
-/// removes the one that is chosen from this computer.
+/// "Remove account": every account of this computer can go from the page that signs in, also the last one.
+pub(crate) fn remove_button(ws: &Ws, app: &RefAny) -> Option<Dom> {
+    let id = ws.login.file.as_ref()?.key_id();
+    ws.login.accounts.get(id)?;
+    Some(button(app, "azworkspace-forget", "workspace-login-forget", Act::Login(LoginAct::Forget(id.to_string()))))
+}
+
+/// The account that "Log in" signs in: its name, and with several a list of them, the one that was used last first.
 pub(crate) fn chooser(ws: &Ws, app: &RefAny) -> Option<Dom> {
     let chosen = ws.login.file.as_ref()?.key_id().to_string();
     let accounts = &ws.login.accounts;
@@ -1100,13 +1106,12 @@ pub(crate) fn chooser(ws: &Ws, app: &RefAny) -> Option<Dom> {
     if ids.len() < 2 {
         return Some(pieces::block("font-size: 18px; font-weight: bold; min-width: 0px; flex-grow: 1;", pieces::text(title(accounts, &chosen))).with_id("workspace-login-account"));
     }
-    let mut lines: Vec<AzString> = ids.iter().map(|id| AzString::from(title(accounts, id))).collect();
-    lines.push(AzString::from(t_args("azworkspace-forget-line", &[("name", Arg::from(title(accounts, &chosen)))])));
+    let lines: Vec<AzString> = ids.iter().map(|id| AzString::from(title(accounts, id))).collect();
     let at = ids.iter().position(|id| *id == chosen).unwrap_or(0);
     let list = DropDown::create(StringVec::from(lines))
         .with_selected(at)
         .with_accessibility_name(AzString::from(t("azworkspace-account-title")))
-        .with_on_choice_change(RefAny::new(ChoiceRef { app: app.clone(), ids, chosen }), on_choice as DropDownOnChoiceChangeCallbackType)
+        .with_on_choice_change(RefAny::new(ChoiceRef { app: app.clone(), ids }), on_choice as DropDownOnChoiceChangeCallbackType)
         .dom()
         .with_id("workspace-login-accounts");
     Some(pieces::column("flex-grow: 1; min-width: 0px;", vec![list]))

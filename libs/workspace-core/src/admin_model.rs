@@ -18,16 +18,17 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checks::Check,
+    checks::{Check, Fix, Level},
     dns::normalize_name,
     groups::Groups,
     pages::Pages,
     runners::Runners,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
     limits::{cap_text, Limits},
+    mail_move::{lines_now, Holder, MailMove},
     policy::PeerRule,
     record::{Header, Kind, SUITE_PLAIN},
-    ssh::{valid_host, HostKey, HostKeyRecord},
+    ssh::{valid_host, HostKey, HostKeyRecord, TakesPasswords},
     ssh_keys::KeyRef,
     stalwart_plan::{Release, StepId, StepState},
     wants::Wants,
@@ -180,6 +181,38 @@ impl Install {
     }
 }
 
+/// The processor of a server, as the server says it. Nobody is asked for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cpu {
+    X86_64,
+    Arm64,
+    /// Another one, by the name the system has for it.
+    Other(String),
+}
+
+impl Cpu {
+    /// The processor of the machine word of `uname -m`; none for no word.
+    #[must_use]
+    pub fn of(machine: &str) -> Option<Cpu> {
+        match machine.trim() {
+            "" => None,
+            "x86_64" | "amd64" => Some(Cpu::X86_64),
+            "aarch64" | "arm64" => Some(Cpu::Arm64),
+            other => Some(Cpu::Other(other.chars().take(32).collect())),
+        }
+    }
+
+    /// The name that a person reads: the same in every language.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Cpu::X86_64 => "x86-64",
+            Cpu::Arm64 => "ARM64",
+            Cpu::Other(name) => name,
+        }
+    }
+}
+
 /// A server of the company.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
@@ -202,6 +235,9 @@ pub struct Server {
     pub roles: Vec<ServerRole>,
     /// The server's public IPv4 address, once the host check found it.
     pub ipv4: Option<String>,
+    /// The processor, once a look found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<Cpu>,
     pub install: Install,
     /// What the last look found, and when (seconds since 1970; 0: never).
     pub checks: Vec<Check>,
@@ -220,9 +256,26 @@ pub struct Server {
     /// belong to another server later, this number cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u64>,
+    /// Whether it takes passwords, when a look or the app said so last.
+    #[serde(default, skip_serializing_if = "TakesPasswords::is_not_said")]
+    pub passwords: TakesPasswords,
+    /// The password of the login, which also opens the console of the provider.
+    #[serde(default, skip_serializing_if = "LoginPassword::is_not_said")]
+    pub login_password: LoginPassword,
     /// What was done on it from this app, the newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Done>,
+}
+
+/// Who knows the password of the login of a server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginPassword {
+    #[default]
+    NotSaid,
+    /// Somebody typed it, so it stands in an e-mail or on a page of the provider.
+    Typed,
+    /// The app made it. It is in the key store of this computer ([`crate::ssh_password::password_name`]).
+    Kept,
 }
 
 /// How work on a server went.
@@ -253,7 +306,38 @@ pub struct NewServer {
     pub roles: Vec<ServerRole>,
 }
 
+impl LoginPassword {
+    fn is_not_said(&self) -> bool {
+        matches!(self, LoginPassword::NotSaid)
+    }
+}
+
+/// The ids of the lines of [`Server::door_checks`].
+const DOOR: [&str; 2] = ["passwords", "login-password"];
+
 impl Server {
+    /// Puts the lines about the way in to what a look found: whether passwords are on, and whether the mailed one still opens the console.
+    pub fn note_door(&mut self) {
+        self.checks.retain(|check| !DOOR.contains(&check.id.as_str()));
+        let checks = self.door_checks();
+        self.checks.extend(checks);
+    }
+
+    fn door_checks(&self) -> Vec<Check> {
+        let [passwords, login] = DOOR;
+        let of_passwords = match self.passwords {
+            TakesPasswords::Yes => Some(Check::new(passwords, Level::Warn, Words::new("azworkspace-check-passwords-on")).fixed_by(Fix::PasswordsOff)),
+            TakesPasswords::No => Some(Check::new(passwords, Level::Ok, Words::new("azworkspace-check-passwords-off"))),
+            TakesPasswords::NotSaid => None,
+        };
+        let of_login = match self.login_password {
+            LoginPassword::Typed => Some(Check::new(login, Level::Warn, Words::new("azworkspace-check-login-password-typed").arg("user", self.user.as_str())).fixed_by(Fix::NewPassword)),
+            LoginPassword::Kept => Some(Check::new(login, Level::Ok, Words::new("azworkspace-check-login-password-kept").arg("user", self.user.as_str()))),
+            LoginPassword::NotSaid => None,
+        };
+        of_passwords.into_iter().chain(of_login).collect()
+    }
+
     /// A server of which nothing is known but its place.
     pub(crate) fn named(id: &str, name: &str, host: &str, port: u16, user: &str) -> Server {
         Server {
@@ -268,6 +352,7 @@ impl Server {
             kex_rule: None,
             roles: Vec::new(),
             ipv4: None,
+            cpu: None,
             install: Install::default(),
             checks: Vec::new(),
             checked_at: 0,
@@ -275,6 +360,8 @@ impl Server {
             classical_key: None,
             openssh: String::new(),
             order: None,
+            passwords: TakesPasswords::NotSaid,
+            login_password: LoginPassword::NotSaid,
             history: Vec::new(),
         }
     }
@@ -315,6 +402,12 @@ pub struct Domain {
     /// What the relay that sends the mail of the domain wants in the SPF line (`mailgun.org`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spf_include: Option<String>,
+    /// Whether a person has said that the mail comes here ([`crate::mail_move`]).
+    #[serde(default)]
+    pub mail_move: MailMove,
+    /// Who has the mail today, from the last look.
+    #[serde(default)]
+    pub holder: Holder,
 }
 
 /// What stands before the id of an account that is none of the people.
@@ -336,7 +429,7 @@ fn is_local_part(text: &str, limits: &Limits) -> bool {
 impl Domain {
     /// A domain of which nothing is decided yet.
     pub(crate) fn named(name: &str) -> Domain {
-        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None }
+        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None, mail_move: MailMove::Ahead, holder: Holder::Unknown }
     }
 }
 
@@ -544,9 +637,6 @@ impl Person {
 /// The pages of the first setup, in order. The numbers are the ones the user sees ("step 4 of 13").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Page {
-    Welcome,
-    Goal,
-    Storage,
     WebAddress,
     Server,
     Key,
@@ -554,17 +644,15 @@ pub enum Page {
     HostCheck,
     Install,
     DnsLines,
-    Waiting,
     FirstAddress,
+    /// New mail comes here from now on: last, by a press of its own.
+    MoveMail,
     Done,
 }
 
 impl Page {
     /// Every page, in order.
-    pub const ALL: [Page; 13] = [
-        Page::Welcome,
-        Page::Goal,
-        Page::Storage,
+    pub const ALL: [Page; 10] = [
         Page::WebAddress,
         Page::Server,
         Page::Key,
@@ -572,8 +660,8 @@ impl Page {
         Page::HostCheck,
         Page::Install,
         Page::DnsLines,
-        Page::Waiting,
         Page::FirstAddress,
+        Page::MoveMail,
         Page::Done,
     ];
 
@@ -583,7 +671,7 @@ impl Page {
         Page::ALL.iter().position(|&p| p == self).map_or(1, |i| i + 1)
     }
 
-    /// The page with the number `n` (1 to 13); out of range gives the nearest page.
+    /// The page with the number `n` (from 1); out of range gives the nearest page.
     #[must_use]
     pub fn from_number(n: usize) -> Page {
         Page::ALL[n.clamp(1, Page::ALL.len()) - 1]
@@ -593,48 +681,30 @@ impl Page {
     #[must_use]
     pub const fn chapter(self) -> Chapter {
         match self {
-            Page::Welcome | Page::Goal => Chapter::Start,
-            Page::Storage => Chapter::Storage,
             Page::WebAddress => Chapter::Address,
             Page::Server | Page::Key | Page::Fingerprint | Page::HostCheck => Chapter::Server,
             Page::Install => Chapter::SetUp,
-            Page::DnsLines | Page::Waiting => Chapter::Connect,
-            Page::FirstAddress | Page::Done => Chapter::FirstMail,
+            Page::DnsLines => Chapter::Connect,
+            Page::FirstAddress => Chapter::FirstMail,
+            Page::MoveMail | Page::Done => Chapter::Move,
         }
-    }
-
-    /// The pages that ask one quick question (never stored as a score).
-    #[must_use]
-    pub const fn has_quick_check(self) -> bool {
-        matches!(self, Page::Storage | Page::WebAddress | Page::Key)
     }
 }
 
 /// The chapters of the left rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Chapter {
-    Start,
-    Storage,
     Address,
     Server,
     SetUp,
     Connect,
     FirstMail,
+    Move,
 }
 
 impl Chapter {
     /// Every chapter, in order.
-    pub const ALL: [Chapter; 7] =
-        [Chapter::Start, Chapter::Storage, Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail];
-}
-
-/// What the first setup is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Goal {
-    /// Mail on the company's own address.
-    Mail,
-    /// Look at what the workspace has, nothing new.
-    Look,
+    pub const ALL: [Chapter; 6] = [Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail, Chapter::Move];
 }
 
 /// The answer to the storage question. Both fields may stay empty; there is no size and no medium.
@@ -682,16 +752,15 @@ pub struct Onboarding {
     pub page: Page,
     /// The furthest page reached (the rail lets the user go back to every page up to it).
     pub furthest: Page,
-    pub goal: Option<Goal>,
     pub storage: StorageAnswer,
-    /// The web address typed on page 4.
+    /// The web address typed on the first page.
     pub domain: String,
-    /// The server of pages 5 to 9.
+    /// The server of the setup.
     pub server: Option<Id>,
-    /// What was typed on pages 5 and 6 while there is no server yet.
+    /// What was typed about the server while there is no server yet.
     #[serde(default, skip_serializing_if = "TypedServer::is_empty")]
     pub typed: TypedServer,
-    /// The first address of page 12 (the part before the `@`).
+    /// The first address (the part before the `@`).
     pub first_address: String,
     /// The user stopped for now.
     pub stopped: bool,
@@ -701,9 +770,8 @@ pub struct Onboarding {
 impl Default for Onboarding {
     fn default() -> Onboarding {
         Onboarding {
-            page: Page::Welcome,
-            furthest: Page::Welcome,
-            goal: None,
+            page: Page::WebAddress,
+            furthest: Page::WebAddress,
             storage: StorageAnswer::default(),
             domain: String::new(),
             server: None,
@@ -750,7 +818,7 @@ impl Onboarding {
     /// finished.
     #[must_use]
     pub fn resume_page(&self) -> Option<Page> {
-        (!self.finished && (self.page > Page::Welcome || self.furthest > Page::Welcome)).then_some(self.page)
+        (!self.finished && (self.furthest > Page::WebAddress || !self.domain.is_empty())).then_some(self.page)
     }
 
     /// "Start again": the answers go; servers and domains made so far stay.
@@ -973,6 +1041,7 @@ impl Workspace {
             server.host_key = None;
             server.host_key_record = None;
             server.ipv4 = None;
+            server.cpu = None;
             server.checks.clear();
             server.checked_at = 0;
             server.openssh.clear();
@@ -1003,6 +1072,8 @@ impl Workspace {
         self.servers.retain(|s| s.id != id);
         for domain in self.domains.iter_mut().filter(|domain| domain.mail_server.as_deref() == Some(id)) {
             (domain.mail_server, domain.checked_at) = (None, 0);
+            // the mail moves anew to the next one
+            (domain.mail_move, domain.holder) = (MailMove::Ahead, Holder::Unknown);
             domain.dkim.clear();
             domain.records.clear();
             for mail in self.people.iter_mut().filter_map(|person| person.mail.as_mut()).filter(|mail| mail.is_at(&domain.name)) {
@@ -1067,6 +1138,8 @@ impl Workspace {
         let spec = MailSpec { domain: entry.name.clone(), server_ip: ipv4, dkim: entry.dkim.clone(), dmarc: entry.dmarc };
         let mut next = mail_records(&spec);
         crate::mail_relay::with_relay_spf(&mut next, &entry.spf_include.as_deref().into_iter().collect::<Vec<_>>());
+        // what would change the mail as it runs today comes after a press of its own
+        next = lines_now(next, entry.mail_move, &entry.holder);
         for record in &mut next {
             if let Some(old) = entry.records.iter().find(|o| o.fqdn == record.fqdn && o.kind == record.kind && o.value == record.value) {
                 record.state = old.state.clone();
@@ -1074,6 +1147,14 @@ impl Workspace {
         }
         entry.records = next;
         Ok(())
+    }
+
+    /// What the mail of `domain` needs in DNS, as far as it is known.
+    #[must_use]
+    pub fn mail_spec(&self, domain: &str) -> Option<MailSpec> {
+        let entry = self.domain(domain)?;
+        let server_ip = entry.mail_server.as_deref().and_then(|id| self.server(id)).and_then(|server| server.ipv4.clone());
+        Some(MailSpec { domain: entry.name.clone(), server_ip, dkim: entry.dkim.clone(), dmarc: entry.dmarc })
     }
 
     /// The lines `domain` has to have, as they are copied and written ([`crate::dns_records::to_have`]).
@@ -1568,6 +1649,7 @@ pub fn sample() -> Workspace {
     if let Some(s) = workspace.server_mut(&server) {
         s.host_key = Some("SHA256:k3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM".to_string());
         s.ipv4 = Some("203.0.113.7".to_string());
+        s.cpu = Some(Cpu::Arm64);
         for step in StepId::ALL {
             s.install.set(step, StepStatus::Done(StepState::Changed));
         }
@@ -1582,6 +1664,7 @@ pub fn sample() -> Workspace {
             DkimKey { selector: "v1-rsa-20261209".to_string(), algorithm: DkimAlgorithm::Rsa, public_key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxoifQE8pJ9KLIVa".to_string() },
         ];
         d.checked_at = 1_800_000_000;
+        (d.mail_move, d.holder) = (MailMove::Moved, Holder::Us);
     }
     let _ = workspace.plan_mail_records(&domain, &server);
     if let Some(d) = workspace.domain_mut(&domain) {

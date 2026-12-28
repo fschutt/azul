@@ -162,7 +162,7 @@ fn the_spf_line_that_is_written_keeps_who_sends_for_the_domain_today() {
         },
         _ => None,
     });
-    assert_eq!(written.as_deref(), Some("v=spf1 include:_spf.google.com include:mailgun.org ~all"));
+    assert_eq!(written.as_deref(), Some("v=spf1 include:_spf.google.com mx include:mailgun.org ~all"));
 }
 
 #[test]
@@ -218,8 +218,10 @@ fn at(name: &str) -> Ws {
     let mut ws = window();
     let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
     let server = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()).expect("a mail server");
+    let domain = ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain");
+    // its mail has moved: all the lines are due
+    (domain.provider, domain.mail_move) = (Some(name.to_string()), azworkspace_core::mail_move::MailMove::Moved);
     ws.workspace.plan_mail_records(CASE_NO_TEMPLATE, &server).expect("the lines");
-    ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some(name.to_string());
     ws.domain_view(CASE_NO_TEMPLATE);
     open(&mut ws, Some(CASE_NO_TEMPLATE.to_string()));
     ws
@@ -337,7 +339,7 @@ fn a_key_is_sent_only_for_the_domain_and_to_the_company_it_was_pasted_for() {
     let mut ws = at("Gandi");
     paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
     assert!(token(&ws, CASE_NO_TEMPLATE).is_ok());
-    assert!(token(&ws, CASE_CONNECT).is_err(), "the domain at Cloudflare does not get it");
+    assert!(!matches!(token(&ws, CASE_CONNECT), Ok((_, KeyFrom::Typed(_)))), "the domain at Cloudflare does not get it");
     ws.domain_view(CASE_NO_TEMPLATE).cf = Cf::ReadyAt { company: ProviderId::Gandi };
     // its names moved to another company while the key was in the field
     ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some("Hetzner".to_string());

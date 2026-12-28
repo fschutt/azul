@@ -74,10 +74,10 @@ pub(crate) fn needs(act: &Act) -> Need {
         // the check may read the token of the company that this computer keeps
         Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
         Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) => servers(ANY),
-        Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) => servers(ANY),
+        Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) | Act::MailMove(_) | Act::UseServer(_) => servers(ANY),
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
-        Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::Choose(_) | Act::QuickAddress | Act::PickAnswer(_) | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
-        Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow | Act::SkipStorage => servers(ANY),
+        Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::QuickAddress | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
+        Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow => servers(ANY),
         Act::AddPerson | Act::GiveAddress(_) | Act::MakeMailbox(_) | Act::Password(_) => people(),
         Act::People(_) => Need::Person,
         Act::Access(act) => access(act),
@@ -195,7 +195,7 @@ fn buy(act: &BuyAct) -> Need {
 fn secrets(act: &SecretsAct) -> Need {
     match act {
         SecretsAct::Reload | SecretsAct::Hide | SecretsAct::PickKind(_) | SecretsAct::PickScope(_) | SecretsAct::PickTarget(_) => Need::Person,
-        SecretsAct::Sheet(_) | SecretsAct::AskDelete(_) | SecretsAct::Connect | SecretsAct::Switch(_) | SecretsAct::CheckStore(_) | SecretsAct::DeleteStore(_) | SecretsAct::Save => servers(KEPT),
+        SecretsAct::Sheet(_) | SecretsAct::Fill(_) | SecretsAct::AskDelete(_) | SecretsAct::Connect | SecretsAct::Switch(_) | SecretsAct::CheckStore(_) | SecretsAct::DeleteStore(_) | SecretsAct::Save => servers(KEPT),
         SecretsAct::MakeRandom | SecretsAct::Show(_) | SecretsAct::EditOpen(_) | SecretsAct::EditSave | SecretsAct::EditReload | SecretsAct::Rotate(_) | SecretsAct::DeleteSecret => servers(KEPT),
     }
 }
@@ -205,9 +205,9 @@ fn ssh(act: &SshAct) -> Need {
     match act {
         SshAct::PickProvider(_) | SshAct::OpenKey(_) | SshAct::CloseKey | SshAct::OpenServer(_) | SshAct::ConfigNotes | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
         SshAct::RemoveClassical(_) => servers(ANY),
-        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::PasswordOff(_) | KeyAct::PasswordOn(_)) => servers(ANY),
+        SshAct::Key(KeyAct::Put { .. } | KeyAct::Replace(_) | KeyAct::FirstLogin(_) | KeyAct::PasswordOff(_) | KeyAct::PasswordOn(_) | KeyAct::NewPassword(_) | KeyAct::ShowPassword(_)) => servers(ANY),
         SshAct::Key(KeyAct::NewAsk | KeyAct::New | KeyAct::PutAsk(_) | KeyAct::DeleteAsk(_) | KeyAct::Delete(_) | KeyAct::Protect(_) | KeyAct::ProtectFolder(_) | KeyAct::UseForServer(_)) => Need::Person,
-        SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::PasswordOffAsk(_)) => Need::Person,
+        SshAct::Key(KeyAct::WriteBack(_) | KeyAct::ReplaceAsk(_) | KeyAct::FirstLoginAsk(_) | KeyAct::PasswordOffAsk(_) | KeyAct::NewPasswordAsk(_)) => Need::Person,
     }
 }
 

@@ -103,6 +103,7 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     assert!(has_id(&dom, "workspace-install-start"));
     // this build can fetch nothing and no package manager is here: the Overview does not start with a way that ends at a grey button
     assert_eq!(crate::install_way(&m), crate::InstallWay::Blocked("azworkspace-ready-no-key"));
+    m.ws.workspace.wants = azworkspace_core::wants::Wants::of(&[azworkspace_core::wants::Want::Everything]);
     let overview = crate::ws_overview::page(&m, &RefAny::new(0u8), &[]);
     assert!(!has_id(&overview, "workspace-install-card"));
     m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true}}"#).0.updates;

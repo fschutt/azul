@@ -22,7 +22,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Field, Sheet, Ws},
+    ws::{Field, PasswordShown, Sheet, Ws},
     ws_actions::Act,
     ws_commands::{again, choice, page_bar, row_dots, with_menu, BUSY},
     ws_domains::ago,
@@ -30,7 +30,7 @@ use crate::{
     ws_groups_ui::{tag, GREEN, GREY, YELLOW},
     ws_half, ws_lines,
     ws_look::{self, area, button, card, code, controls, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary},
-    ws_nav::{Section, View},
+    ws_nav::Section,
     ws_versions::{newest, Newest},
 };
 
@@ -235,6 +235,7 @@ fn server_page(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     let open = ws.servers_ui.tab;
     let back = icon_button(app, "azworkspace-section-servers", "arrow_back", "workspace-server-back", Act::BackToServers);
     let mut head = vec![pieces::selectable(pieces::address(format!("{}@{}", server.user, server.host).as_str()))];
+    head.extend(server.cpu.as_ref().map(|cpu| tag(cpu.name(), GREY).with_id("workspace-server-cpu")));
     head.extend(tags(ws, server));
     let tabs = ServerTab::ALL.map(|tab| Choice::new(tab.name(), tab.words(), Act::ServerTab(tab)));
     let mut children = vec![
@@ -352,7 +353,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::ChangeServer { .. } => Some(("azworkspace-server-change-title", change_form(ws, app))),
         Sheet::Key => Some(("azworkspace-key-title", key_form(ws, app))),
         Sheet::HostKey { host, key, changed, .. } => Some(("azworkspace-hostkey-title", host_key(app, host, &key.fingerprint, *changed))),
-        Sheet::Password { address, password, ended } => Some(("azworkspace-password-title", password_sheet(ws, app, address, password, ended.as_deref()))),
+        Sheet::Password { address, password, shown } => Some(("azworkspace-password-title", password_sheet(ws, app, address, password, shown))),
         _ => None,
     }
 }
@@ -470,11 +471,17 @@ pub(crate) fn host_key(app: &RefAny, host: &str, fingerprint: &str, changed: boo
     pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows).with_id(s("workspace-hostkey"))
 }
 
-/// A mailbox password, shown once.
-fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str, ended: Option<&azworkspace_core::access::mail::Ended>) -> Dom {
-    let mut rows = vec![plain(&t_args("azworkspace-password-for", &[("address", Arg::from(address))])), code(password), muted(&t("azworkspace-password-once"))];
-    rows.extend(ended.map(crate::ws_password::ended_lines));
-    rows.extend(test_mail_line(ws, address));
+/// A password with the button that copies it.
+fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str, shown: &PasswordShown) -> Dom {
+    let mut rows = vec![plain(&t_args("azworkspace-password-for", &[("address", Arg::from(address))])), code(password)];
+    match shown {
+        PasswordShown::Once(ended) => {
+            rows.push(muted(&t("azworkspace-password-once")));
+            rows.extend(ended.as_deref().map(crate::ws_password::ended_lines));
+            rows.extend(test_mail_line(ws, address));
+        }
+        PasswordShown::Kept => {}
+    }
     rows.push(controls(vec![
         primary(app, "azworkspace-password-copy", "workspace-password-copy", Act::CopyPassword),
         button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet),

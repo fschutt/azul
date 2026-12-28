@@ -34,3 +34,11 @@ pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
 pub(crate) fn in_english() -> l10n::FluentWordsGuard {
     l10n::keep(&sources())
 }
+
+/// The words of a test thread that has none, for as long as it runs: a window that is made in a test has its words, as a real one has.
+#[cfg(test)]
+pub(crate) fn stay_english() {
+    if azul::fluent::FluentLocalizerHandle::locale_of_running_callback().into_option().is_none() {
+        std::mem::forget(in_english());
+    }
+}

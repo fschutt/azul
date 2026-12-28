@@ -9,8 +9,10 @@ use crate::{
     ws_updates::install_waits,
 };
 
+/// A build that can fetch apps.
 fn manager() -> Manager {
-    Manager::for_test(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
+    let updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;
+    Manager::for_test(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), updates)
 }
 
 /// A window whose install runs: the job is work, so the buttons wait.

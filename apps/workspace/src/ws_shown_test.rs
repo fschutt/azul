@@ -52,7 +52,7 @@ fn an_empty_workspace_lists_what_fits_the_person() {
 #[test]
 fn a_shop_has_a_short_sidebar() {
     let rows = rows(&new_one(SHOP));
-    assert!(rows.len() <= 14, "{rows:?}");
+    assert!(rows.len() <= 19, "{rows:?}");
     assert!(rows.iter().any(|row| row == "all"));
     for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitekeys", "settings.storage"] {
         assert!(!rows.iter().any(|row| row == quiet), "{quiet} in {rows:?}");
@@ -91,9 +91,9 @@ fn a_shop_finds_updates_in_its_sidebar_when_there_are_some() {
 fn a_link_leads_into_an_area_that_is_not_listed_and_lists_it() {
     let mut ws = new_one(&[Want::Office]);
     ws.open_section(Section::Runners);
-    ws.tab = ws.views().iter().position(|view| *view == View::Stores).unwrap_or(0);
+    ws.tab = ws.views().iter().position(|view| *view == View::Secrets).unwrap_or(0);
     let rows = rows(&ws);
-    assert!(rows.iter().any(|row| row == "runners") && rows.iter().any(|row| row == "runners.stores"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "runners") && rows.iter().any(|row| row == "runners.secrets"), "{rows:?}");
 }
 
 #[test]

@@ -142,6 +142,7 @@ mod ws_login_log;
 mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
+mod ws_mail_move;
 mod ws_mail_back;
 mod ws_team_mail;
 mod ws_mail_fakes;
@@ -345,8 +346,11 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
         Some("channel") => ws_nav::place_of(View::Channel).unwrap_or((Section::Settings, 0)),
         Some("settings") => (Section::Settings, 0),
         Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
-        _ if applying => updates(View::Apps),
-        _ => (Section::Overview, 0),
+        name => match name.and_then(|name| Section::all().find(|section| section.name() == name)) {
+            Some(section) => (section, 0),
+            None if applying => updates(View::Apps),
+            None => (Section::Overview, 0),
+        },
     }
 }
 
@@ -536,6 +540,7 @@ impl Manager {
     /// the tests of the screens build them from.
     #[cfg(test)]
     pub(crate) fn for_test(config: PathBuf, updates: UpdatesSection) -> Manager {
+        crate::l10n::stay_english();
         let places = places_for(config, &updates);
         let azlin_dir = places.azlin_dir.clone();
         Manager {
@@ -1077,6 +1082,7 @@ pub fn start() {
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.clone());
     let mut config = kit::app_config(&kit_ref);
     let _words = l10n::register(&mut config);
+    let system_language = config.system_style.language.id.as_str().to_string();
     ws_e2e::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
@@ -1158,6 +1164,7 @@ pub fn start() {
         ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
+    ws.system_language = system_language;
     let package_manager = model::detect_package_manager(
         &std::env::var("PATH").unwrap_or_default(),
         places.os,

@@ -257,7 +257,7 @@ fn the_names_page_names_the_public_dns_servers_only_when_the_last_look_asked_the
     let after = |source: CheckSource| {
         let mut ws = window();
         scene(&mut ws, "names-move").expect("the scene is made");
-        let look = crate::ws_jobs::WsJob::Look { domain: CASE_NO_TEMPLATE.to_string(), records: Vec::new(), source, ptr: None, services: ws.services.clone() };
+        let look = crate::ws_jobs::WsJob::Look { domain: CASE_NO_TEMPLATE.to_string(), records: Vec::new(), source, ptr: None, holder: Vec::new(), services: ws.services.clone() };
         let answer = crate::ws_jobs::run(look, &ws.limits);
         crate::ws_jobs::apply(&mut ws, answer);
         crate::ws_domains::page(&manager(ws), &RefAny::new(()), &[])
@@ -346,7 +346,7 @@ fn the_english_words_say_what_each_button_does() {
     assert!(with("azworkspace-move-confirm-go").contains("6 DNS records"));
     assert!(with("azworkspace-move-confirm-no-change").contains("old name servers still answer"));
     assert!(with("azworkspace-move-does-zone").contains("Adds the domain shop.example"));
-    assert!(t("azworkspace-move-start").contains("zone"), "the button says that it makes the zone");
+    assert!(t("azworkspace-move-start").contains("Cloudflare"), "the button says where the domain is added");
     assert!(t("azworkspace-move-switched").contains("changed"));
 }
 

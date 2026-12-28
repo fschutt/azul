@@ -60,7 +60,7 @@ fn the_overview_goes_on_with_the_setup_of_the_email_until_it_is_finished() {
     // Mid-way workspace: card offers Continue and Start again.
     let mut mid = Workspace::default();
     mid.onboarding.page = azworkspace_core::admin_model::Page::WebAddress;
-    mid.onboarding.furthest = azworkspace_core::admin_model::Page::WebAddress;
+    mid.onboarding.furthest = azworkspace_core::admin_model::Page::Server;
     mid.onboarding.stopped = true;
     m.ws = window_on(mid);
     let dom = crate::ws_overview::page(&m, &app, &m.ws.lines());
@@ -153,9 +153,9 @@ fn closed_window() -> (Ws, std::sync::Arc<azul_storage::keyring::CountingKeyring
 #[test]
 fn nothing_the_timer_asks_for_waits_on_a_page_that_needs_the_keys_until_the_person_reads_them() {
     let (mut ws, counting) = closed_window();
-    // The Stores tab, the servers, the buy cards and the first look of a purchase that is open.
+    // The secrets, the servers, the buy cards and the first look of a purchase that is open.
     ws.open_section(Section::Runners);
-    ws.tab = crate::ws_monitor::tab_of(Section::Runners, View::Stores).expect("the Stores tab");
+    ws.tab = crate::ws_monitor::tab_of(Section::Runners, View::Secrets).expect("the page of the secrets");
     assert_eq!(crate::ws_secrets::due(&ws, 0), None, "the first look of the stores waits");
     assert!(ws.waits_for_keys(), "the page says so");
     ws.open_section(Section::Servers);

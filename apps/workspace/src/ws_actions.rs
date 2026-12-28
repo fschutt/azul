@@ -5,11 +5,11 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
+    admin_model::{Added, ConnectPath, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
-    dns_records::{self, Expected, MailSpec},
+    dns_records::{self, Expected},
     half::{self, Stand, Thing},
     presets,
     stalwart_plan::{Secret, StepId},
@@ -143,6 +143,10 @@ pub(crate) enum Act {
     ChangeServer,
     /// Takes a domain out of the list, after its question.
     RemoveDomain(String),
+    /// New mail of the domain comes here from now on.
+    MailMove(String),
+    /// The set-up of the mail goes on with a server that is in the list.
+    UseServer(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
     /// The password of a mailbox that is on the screen, on the clipboard.
@@ -178,7 +182,7 @@ pub(crate) enum Act {
     Move(crate::ws_move_dns::MoveAct),
     /// A button of "Get a domain".
     Buy(crate::ws_buy::BuyAct),
-    /// A button of the Stores tab of the Runners section: the stores and the secrets kept in them.
+    /// A button of the page Secrets: the stores and the secrets kept in them.
     Secrets(crate::ws_secrets::SecretsAct),
     /// A button of the Runs tab of the Runners section.
     Runs(crate::ws_runs::RunsAct),
@@ -238,11 +242,8 @@ pub(crate) enum Act {
     /// "Start again": the answers go; servers and domains made so far stay.
     StartAgain,
     GoTo(Page),
-    Choose(Goal),
     /// "Look it up": who keeps the DNS of the web address, and who sold it.
     QuickAddress,
-    /// An answer of the question at the foot of a page (0 the right one, 1 the other).
-    PickAnswer(usize),
     /// A company of the list, or "I manage my DNS myself".
     Pick(Pick),
     /// "I have no domain yet".
@@ -266,7 +267,6 @@ pub(crate) enum Act {
     /// Sets up the mail server now.
     InstallNow,
     /// "Skip storage": the question is left for later in Settings.
-    SkipStorage,
     // ---- the install on a server ----
     /// Looks at the steps of the install on the server (nothing is changed).
     LookInstall(String),
@@ -408,13 +408,6 @@ fn look_versions(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
     let page = ws.workspace.onboarding.page;
     match page {
-        Page::Goal if ws.workspace.onboarding.goal == Some(Goal::Look) => {
-            // looking around needs no setup: the app opens
-            ws.workspace.onboarding.finished = true;
-            ws.onboarding_open = false;
-            out.push(Effect::Save);
-            return;
-        }
         Page::WebAddress => {
             if let Some(key) = ws_picker::blocked(ws) {
                 ws.notice = Some(Words::new(key));
@@ -455,6 +448,12 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
             if ws.drafts.server_port.trim().parse::<u16>().is_err() {
                 ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
                 return;
+            }
+            // another address than the one of the server that was used: it is another server
+            let host = ws.drafts.server_host.trim();
+            let is_other = ws.workspace.onboarding.server.as_deref().and_then(|id| ws.workspace.server(id)).is_some_and(|s| s.host_key.is_some() && !s.host.eq_ignore_ascii_case(host));
+            if is_other {
+                ws.workspace.onboarding.server = None;
             }
         }
         Page::Key => {
@@ -508,6 +507,30 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
     out.push(Effect::Save);
 }
 
+/// What keeps the mail server off `server`: websites and the mail server both need the ports 80 and 443.
+pub(crate) fn no_mail_there(server: &azworkspace_core::admin_model::Server) -> Option<&'static str> {
+    server.programs.iter().any(|have| have.program == azworkspace_core::installs::Program::Azproxy).then_some("azworkspace-ob-server-websites")
+}
+
+/// The set-up of the mail goes on with a server that is in the list: its key and its host key are known, so the look at it is next.
+fn use_server(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
+    let Some(server) = ws.workspace.server_mut(id).filter(|server| server.host_key.is_some()) else { return };
+    if let Some(why) = no_mail_there(server) {
+        ws.notice = Some(Words::new(why));
+        return;
+    }
+    if !server.roles.contains(&ServerRole::Mail) {
+        server.roles.push(ServerRole::Mail);
+    }
+    let setup = &mut ws.workspace.onboarding;
+    setup.server = Some(id.to_string());
+    setup.page = Page::HostCheck;
+    setup.furthest = setup.furthest.max(Page::HostCheck);
+    out.push(Effect::Save);
+    let job = ws_jobs::check_job(ws, id);
+    start_or_say(ws, "azworkspace-busy-server", id, job, out);
+}
+
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
 /// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
 pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option<bool>, out: &mut Vec<Effect>) {
@@ -536,6 +559,16 @@ pub(crate) fn ask_password_once(ws: &mut Ws, server: &str) {
 fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     if fix == Fix::AddKey {
         ask_password_once(ws, server);
+        return;
+    }
+    // these two ask first
+    let asks = match fix {
+        Fix::PasswordsOff => Some(crate::ws_key_work::KeyAct::PasswordOffAsk(server.to_string())),
+        Fix::NewPassword => Some(crate::ws_key_work::KeyAct::NewPasswordAsk(server.to_string())),
+        _ => None,
+    };
+    if let Some(ask) = asks {
+        crate::ws_sshkeys::reduce(ws, crate::ws_sshkeys::SshAct::Key(ask), out);
         return;
     }
     let (job, busy) = match fix {
@@ -759,7 +792,7 @@ pub(crate) fn person_domain(ws: &Ws) -> Option<String> {
 }
 
 /// Starts the reading of the lines of `domain` from DNS.
-fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
+pub(crate) fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
     if let Some(job) = look_job(ws, domain) {
         work(ws, "azworkspace-busy-names", job, out);
     }
@@ -770,10 +803,9 @@ fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
 /// read, or when the server typed is no address (the notice says so).
 pub(crate) fn look_job(ws: &mut Ws, domain: &str) -> Option<WsJob> {
     let entry = ws.workspace.domain(domain)?;
-    if entry.records.is_empty() {
-        return None;
-    }
+    entry.mail_server.as_ref()?;
     let records = entry.records.clone();
+    let holder = ws.workspace.mail_spec(domain).map(|spec| azworkspace_core::mail_move::holder_lines(&spec)).unwrap_or_default();
     let (ask, typed) = {
         let view = ws.domain_view(domain);
         (view.ask, ws.drafts.name_server.trim().to_string())
@@ -792,7 +824,7 @@ pub(crate) fn look_job(ws: &mut Ws, domain: &str) -> Option<WsJob> {
     };
     let ptr = reverse_name_of(domain, &records);
     let services = ws.services.clone();
-    Some(WsJob::Look { domain: domain.to_string(), records, source, ptr, services })
+    Some(WsJob::Look { domain: domain.to_string(), records, holder, source, ptr, services })
 }
 
 /// The reverse name to look at with the lines: the address of the mail host, which has to point
@@ -810,7 +842,7 @@ fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expecte
 
 /// Whether the app makes this repair on the server itself.
 const fn repairs_server(fix: Fix) -> bool {
-    matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)
+    matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey | Fix::PasswordsOff | Fix::NewPassword)
 }
 
 /// Whether pressing the line `id` changes something on servers. The others open the page of the line.
@@ -930,11 +962,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             match step {
                 crate::ws_guide::Step::Website | crate::ws_guide::Step::Files | crate::ws_guide::Step::People | crate::ws_guide::Step::Ci | crate::ws_guide::Step::Domain => {}
                 crate::ws_guide::Step::Email => {
-                    // whoever chose the email is not asked again what he wants
-                    let setup = &mut ws.workspace.onboarding;
-                    if setup.page < Page::WebAddress {
-                        (setup.goal, setup.page, setup.furthest) = (Some(Goal::Mail), Page::WebAddress, setup.furthest.max(Page::WebAddress));
-                    }
                     out.extend(reduce(ws, Act::Resume));
                 }
                 crate::ws_guide::Step::Join => out.extend(reduce(ws, Act::Team(crate::ws_team::TeamAct::OpenJoin))),
@@ -1079,20 +1106,16 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             work(ws, "azworkspace-busy-who", WsJob::Discover { domain: name, services }, &mut out);
         }
         Act::ConnectAt(name) => {
-            let spec = ws.workspace.domain(&name).map(|d| MailSpec {
-                domain: d.name.clone(),
-                server_ip: d.mail_server.as_deref().and_then(|id| ws.workspace.server(id)).and_then(|s| s.ipv4.clone()),
-                dkim: d.dkim.clone(),
-                dmarc: d.dmarc,
-            });
+            let spec = ws.workspace.mail_spec(&name);
+            let groups = ws.workspace.domain(&name).and_then(|entry| azworkspace_core::mail_move::template_groups(entry).ok());
             let found = ws.domain_view_of(&name).and_then(|v| v.discovery.clone());
-            match (spec, found) {
+            match (spec, found, groups) {
                 // the link has no place for the part of a relay in the SPF line: the lines one by one are the way then
-                (Some(spec), Some(found))
+                (Some(spec), Some(found), Some(groups))
                     if ws.domain_view_of(&name).is_some_and(|v| v.connect_offered()) && ws.workspace.domain(&name).is_some_and(|d| d.spf_include.is_none()) =>
                 {
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-link", WsJob::ApplyLink { domain: name, discovery: Box::new(found), spec, services }, &mut out);
+                    work(ws, "azworkspace-busy-link", WsJob::ApplyLink { domain: name, discovery: Box::new(found), spec, groups, services }, &mut out);
                 }
                 _ => ws.domain_view(&name).advanced = true,
             }
@@ -1236,7 +1259,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             out.push(Effect::Save);
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
-        Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
         Act::CfCheck(domain) => {
             match ws_cloudflare::token(ws, &domain) {
                 Ok((company, token)) => {
@@ -1277,7 +1299,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 work(ws, "azworkspace-busy-who", WsJob::Identify { typed, services }, &mut out);
             }
         }
-        Act::PickAnswer(which) => ws.onboard.picked = (which < 2).then_some(which),
         Act::Pick(pick) => ws.onboard.picker.pick = Some(pick),
         Act::NoDomain => {
             ws.onboard.picker.mode = Mode::NoDomain;
@@ -1319,10 +1340,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::WaitNo => {
             ws.onboard.picker.wait = None;
             ws.onboard.picker.mode = Mode::NoDomain;
-        }
-        Act::SkipStorage => {
-            ws.workspace.onboarding.storage.skipped = true;
-            next_page(ws, &mut out);
         }
         Act::InstallNow => {
             let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
@@ -1420,6 +1437,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::ChangeServer => change_server(ws, &mut out),
+        Act::MailMove(name) => crate::ws_mail_move::press(ws, &name, &mut out),
+        Act::UseServer(id) => use_server(ws, &id, &mut out),
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
@@ -1452,11 +1471,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
     }
-    // what a quick check said and the answer to the question belong to their page: another page
-    // starts without them
+    // what a quick check said belongs to its page: another page starts without it
     if ws.workspace.onboarding.page != page_before {
         ws.onboard.quick = crate::ws_onboard::Quick::Idle;
-        ws.onboard.picked = None;
     }
     crate::ws_ci::look_at_list(ws, &mut out);
     out
@@ -1753,7 +1770,7 @@ pub(crate) fn look_due(ws: &Ws, now: u64) -> Option<String> {
     }
     let onboarding = &ws.workspace.onboarding;
     let domain = if ws.onboarding_open {
-        let watching = !onboarding.stopped && matches!(onboarding.page, Page::DnsLines | Page::Waiting);
+        let watching = !onboarding.stopped && matches!(onboarding.page, Page::DnsLines | Page::MoveMail);
         watching.then(|| onboarding.domain.clone())?
     } else if ws.section == Section::Domains && ws.view() == crate::ws_nav::View::Names {
         current_domain(ws)?
@@ -1762,7 +1779,7 @@ pub(crate) fn look_due(ws: &Ws, now: u64) -> Option<String> {
     };
     let entry = ws.workspace.domain(&domain)?;
     let looked = ws.domain_view_of(&domain).map_or(0, |v| v.looked_at.max(entry.checked_at));
-    (!entry.records.is_empty() && now.saturating_sub(looked) >= LOOK_EVERY_SECS).then_some(domain)
+    (entry.mail_server.is_some() && now.saturating_sub(looked) >= LOOK_EVERY_SECS).then_some(domain)
 }
 
 /// How long the open health page waits before it looks at the servers again by itself.

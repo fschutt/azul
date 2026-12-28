@@ -480,38 +480,11 @@ fn refused(job: &Job, code: &str, why: DriveError) -> Stop {
     }
 }
 
-fn work(job: &Job) -> Result<Found, Stop> {
-    let is_share = matches!(job.call, Call::Share { .. });
-    let service = match (&job.call, &job.service) {
-        (Call::Share { person, .. }, _) => Service::connect(host(job)?, person).map_err(|e| match e {
-            DriveError::Locked { .. } => Stop::Taken,
-            e => Stop::Drive(e),
-        })?,
-        (Call::Join { code, .. }, _) => Service::join(host(job)?, code).map_err(|why| refused(job, code, why))?,
-        (_, Some(service)) => service.clone(),
-        _ => Service::open(host(job)?).map_err(|e| match e {
-            DriveError::Locked { .. } => Stop::NoKeys,
-            e => Stop::Drive(e),
-        })?,
-    };
-    let info = service.info()?;
-    let members = service.members()?;
-    let mut file = match &job.file {
-        Some(file) => file.clone(),
-        None => {
-            let me = members.iter().find(|member| member.devices.contains(&info.device)).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
-            let account = match &job.call {
-                Call::Share { account, .. } | Call::Join { account, .. } => account.as_str(),
-                _ => "",
-            };
-            TeamFile::new(job.place.clone(), &me.id, account)
-        }
-    };
-    file.ended = !info.active;
-    let is_owner = members.iter().any(|member| member.id == file.member && member.rank == Rank::Owner);
-    let mut found = Found {
+/// A look that has seen nothing yet.
+fn found_nothing(file: TeamFile, service: Service) -> Found {
+    Found {
         file,
-        service: service.clone(),
+        service,
         waits: false,
         arrivals: Vec::new(),
         strangers: Vec::new(),
@@ -528,7 +501,45 @@ fn work(job: &Job) -> Result<Found, Stop> {
         door: Door::Open,
         code: None,
         problem: None,
+    }
+}
+
+fn work(job: &Job) -> Result<Found, Stop> {
+    let is_share = matches!(job.call, Call::Share { .. });
+    let service = match (&job.call, &job.service) {
+        (Call::Share { person, .. }, _) => Service::connect(host(job)?, person).map_err(|e| match e {
+            DriveError::Locked { .. } => Stop::Taken,
+            e => Stop::Drive(e),
+        })?,
+        (Call::Join { code, .. }, _) => Service::join(host(job)?, code).map_err(|why| refused(job, code, why))?,
+        (_, Some(service)) => service.clone(),
+        _ => Service::open(host(job)?).map_err(|e| match e {
+            DriveError::Locked { .. } => Stop::NoKeys,
+            e => Stop::Drive(e),
+        })?,
     };
+    let info = service.info()?;
+    // This computer was taken out: the list of the members is not for it any more, and that is an answer, not a failure.
+    if let Some(file) = job.file.as_ref().filter(|_| !info.active && !info.locked_down) {
+        let mut found = found_nothing(file.clone(), service);
+        (found.file.ended, found.file.read_at) = (true, job.now);
+        return Ok(found);
+    }
+    let members = service.members()?;
+    let mut file = match &job.file {
+        Some(file) => file.clone(),
+        None => {
+            let me = members.iter().find(|member| member.devices.contains(&info.device)).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
+            let account = match &job.call {
+                Call::Share { account, .. } | Call::Join { account, .. } => account.as_str(),
+                _ => "",
+            };
+            TeamFile::new(job.place.clone(), &me.id, account)
+        }
+    };
+    file.ended = !info.active;
+    let is_owner = members.iter().any(|member| member.id == file.member && member.rank == Rank::Owner);
+    let mut found = found_nothing(file, service.clone());
     if found.file.ended {
         found.file.read_at = job.now;
         return Ok(found);
@@ -800,8 +811,12 @@ fn remove_computer(service: &Service, device: &str) -> Result<Removed, DriveErro
 }
 
 fn remove_person(service: &Service, member: &str) -> Result<Removed, DriveError> {
-    if !service.closed_without_member(member)?.is_empty() {
-        return Ok(Removed::HasTheOnlyKey);
+    match service.closed_without_member(member) {
+        Ok(closed) if !closed.is_empty() => return Ok(Removed::HasTheOnlyKey),
+        Ok(_) => {}
+        // One look can come here twice: before the space is opened, and before the list is read.
+        Err(DriveError::NotFound { .. }) => return Ok(Removed::Gone),
+        Err(why) => return Err(why),
     }
     service.remove_member(member, true)?;
     Ok(Removed::Gone)

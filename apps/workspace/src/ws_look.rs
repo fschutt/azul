@@ -158,11 +158,21 @@ pub(crate) fn card(id: &str, children: Vec<Dom>) -> Dom {
     .with_id(s(id))
 }
 
-/// A row of controls side by side, wrapping where the room ends.
+/// The class of a control that has its label above it ([`labelled`]).
+const LABELLED: &str = "workspace-labelled";
+
+/// Where the controls of a row stand.
+fn level_of(children: &[Dom]) -> &'static str {
+    if children.iter().any(|child| child.root.has_class(LABELLED)) { "flex-end" } else { "center" }
+}
+
+/// A row of controls side by side, wrapping where the room ends. Beside a field with its label above it everything stands at the foot of the row,
+/// level with the line to type into; else in the middle.
 #[must_use]
 pub(crate) fn controls(children: Vec<Dom>) -> Dom {
+    let level = level_of(&children);
     Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;")
+        .with_css(format!("display: flex; flex-direction: row; flex-wrap: wrap; align-items: {level}; gap: 8px;"))
         .with_children(DomVec::from_vec(children))
 }
 
@@ -469,7 +479,7 @@ fn secret_line(app: &RefAny, which: Field, value: &str, label: &str, placeholder
 
 /// The label over what it is about.
 pub(crate) fn labelled(label: &str, held: Dom, css: &str) -> Dom {
-    pieces::column(css, vec![pieces::block("font-size: 12px;", pieces::text(t(label))), held])
+    pieces::column(css, vec![pieces::block("font-size: 12px;", pieces::text(t(label))), held]).with_class(LABELLED)
 }
 
 /// The line to type into, without its label.

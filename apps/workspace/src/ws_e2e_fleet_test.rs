@@ -125,11 +125,7 @@ fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
     let (_dir, mut ws) = empty();
     press(&mut ws, Act::Resume);
     let page = |ws: &Ws| ws.workspace.onboarding.page;
-    use azworkspace_core::admin_model::{Goal, Page};
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::Choose(Goal::Mail));
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::SkipStorage);
+    use azworkspace_core::admin_model::Page;
     // the web address has scenes of its own; the person may come from the rail
     ws.workspace.onboarding.page = Page::Server;
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
@@ -194,7 +190,7 @@ fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
     type_in(&mut ws, Field::KeyText, "a private key");
     type_in(&mut ws, Field::CfToken(KeyFor { domain: "example.org".to_string(), company: Company::Cloudflare }), "a token");
     ws.connect_ui.token = Some(azworkspace_core::stalwart_plan::Secret::new("t"));
-    ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string(), ended: None };
+    ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string(), shown: crate::ws::PasswordShown::Once(None) };
     let flow = ws.connect_ui.flow;
     ws.lock();
     assert_eq!((ws.sheet, ws.pending_key.is_none(), ws.connect_ui.token.is_none()), (Sheet::None, true, true));
