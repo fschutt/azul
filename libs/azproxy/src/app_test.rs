@@ -1286,10 +1286,12 @@ fn an_app_never_hears_a_foreign_host_on_the_plain_listener() {
 #[test]
 fn an_app_hears_a_name_near_here_only_from_a_visitor_who_is_near() {
     let dir = TempDir::new("app-near");
+    // Writing the version also makes the folder of the proxy, in which the socket lies.
+    let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
     let sites = Arc::new(Sites::with_runner(socket));
-    sites.add(HOST, Arc::new(Shared::new(Some(version(&dir, 1)))));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
     let (addr, stop) = (server.addr(), server.stop_handle());
@@ -1354,10 +1356,12 @@ fn no_other_part_of_a_request_names_a_foreign_host_to_the_app_over_http_and_over
     with_server(&plain, Shared::new(Some(version(&plain, 1))), |ask, fake| check(ask, fake, "http"));
 
     let dir = TempDir::new("app-names-tls");
+    // Writing the version also makes the folder of the proxy, in which the socket lies.
+    let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
     let sites = Arc::new(Sites::with_runner(socket));
-    sites.add(HOST, Arc::new(Shared::new(Some(version(&dir, 1)))));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let made = pki::make(&[HOST], pki::LONG, 1);
     let certificates = Arc::new(Certificates::new());
     certificates.set(HOST, tls::load(&made.chain_pem, &made.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
