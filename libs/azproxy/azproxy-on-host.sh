@@ -152,7 +152,13 @@ wait_for "$page" / '<h1>one</h1>' 60 || fail "the page is gone after a new start
 ok "all is there after a new start"
 
 step "what an update would do"
-"$azproxy" update "$name" --check || fail "the look for an update"
+r=0; said="$("$azproxy" update "$name" --check 2>&1)" || r=$?
+printf '%s\n' "$said"
+case "$r $said" in
+  0\ *) ok "the look for an update" ;;
+  *'holds no release key'*) echo "note  not tried: this azproxy was built without the release key, so it can fetch no program" ;;
+  *) fail "the look for an update" ;;
+esac
 
 step "take one site away, then azproxy"
 "$azproxy" site remove "$page" --yes
