@@ -56,7 +56,7 @@ use crate::{
     own_end::Left,
 };
 
-pub const HOW: &str = "under the account azci-job, in the folder of the job, without a network and without the folders of anybody else";
+pub const HOW: &str = "under the account azci-job, in the folder of the job, without network connections (name lookups and pings still leave) and without the folders of anybody else";
 /// The hidden verb that ends everything that runs under the account of the programs. It runs under that account itself.
 pub const SWEEP: &str = "__exe-sweep";
 /// The name and the password of the account, one on each line, beside the folder of azci. Only azci and the administrators read it.

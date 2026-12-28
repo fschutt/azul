@@ -41,9 +41,26 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 
 $Log = Join-Path $Store 'service.log'
 
+# The end of the task is not the end of what it started. Only the program in the folder of the service is meant, never another azci of this machine.
+function Stop-Azci {
+  if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $Task }
+  $installed = Join-Path $Bin 'azci.exe'
+  # the azci that runs this script can be that program too
+  $mine = (Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId
+  for ($i = 0; $i -lt 100; $i++) {
+    $left = @(Get-Process -Name azci -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed -and $_.Id -ne $mine })
+    if ($left.Count -eq 0) { return }
+    $left | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 100
+  }
+  Write-Host 'AzCI: the running service does not end. Restart the machine and start this line again.'
+  exit 8
+}
+
 function Remove-AzciRules { Get-NetFirewallRule -DisplayName $RuleIn, $RuleOut -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
 
 if ($Undo) {
+  Stop-Azci
   Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
   Remove-AzciRules
   & $Exe __exe-network as-before
@@ -141,7 +158,7 @@ $runnerSid = Set-Account $Runner $runnerPassword 'Runs the programs of other mac
 Grant-BatchLogon $serviceSid
 
 Write-Host "AzCI: the folder $Root"
-if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $Task }
+Stop-Azci
 Set-Closed $Bin @('*S-1-5-32-545:(OI)(CI)RX')
 Set-Closed $Store @("*${serviceSid}:(OI)(CI)M")
 Set-Closed $Node @("*${serviceSid}:(OI)(CI)M")

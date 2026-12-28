@@ -1,10 +1,11 @@
-//! No network for the account of the programs, also not to this machine itself.
+//! No connections for the account of the programs, also not to this machine itself.
 //!
 //! The firewall of Windows never looks at a connection that a machine makes to itself: with its rule alone a program reached the ssh server of its own
 //! machine (seen on Windows Server 2025), and so everything that listens there for people of this machine only. The layer below the firewall does look. Four
 //! filters stand there for good: to connect and to be connected to, over IPv4 and IPv6, for that one account.
 //!
-//! Not closed by this: a name that a program asks for. The service of Windows that looks up names asks the DNS server in place of the program.
+//! Not closed by this, tried on the same server: the lookup of a name and a ping. Windows itself sends both in place of the program, so a program that wants
+//! to can get a few bytes out with them. It holds nothing but what its sender gave it.
 
 use std::ptr;
 
