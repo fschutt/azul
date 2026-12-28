@@ -140,19 +140,6 @@ impl SmtpRelaySim {
         SmtpRelaySim { addr, shared, stop, handle: Some(handle) }
     }
 
-    /// An address where nothing listens: a connection is refused at once, as at a closed port.
-    ///
-    /// # Panics
-    ///
-    /// When the loopback cannot be bound.
-    #[must_use]
-    pub fn closed_port() -> SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the loopback");
-        let addr = listener.local_addr().expect("local address");
-        drop(listener);
-        addr
-    }
-
     fn with<T>(&self, f: impl FnOnce(&mut Shared) -> T) -> T {
         f(&mut self.shared.lock().unwrap_or_else(PoisonError::into_inner))
     }

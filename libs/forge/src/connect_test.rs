@@ -2,7 +2,6 @@
 //! token shows. The doors are stand-ins; nothing touches the network or starts a program.
 
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -354,7 +353,7 @@ fn a_repository_that_worked_is_remembered_with_its_account() {
             .expect("reach"),
     );
 
-    let dir: PathBuf = std::env::temp_dir().join(format!("azforge-connect-{}", std::process::id()));
+    let dir = azul_testroom::Room::new("connect");
     let file = IndexFile::at(dir.join("accounts.json"));
     file.edit(|i| i.upsert(mia.clone())).expect("written");
     reach
@@ -376,7 +375,6 @@ fn a_repository_that_worked_is_remembered_with_its_account() {
     public
         .remember(&file, &remote("github.com"), NOW)
         .expect("nothing to do");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

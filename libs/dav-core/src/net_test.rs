@@ -61,8 +61,7 @@ fn an_answer_that_is_too_large_is_refused() {
 
 #[test]
 fn nobody_there_is_no_connection_and_a_broken_root_connects_nowhere() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let url = Url::parse(&format!("http://{}/", azul_testroom::closed_address())).unwrap();
     assert!(matches!(Net::new(&Trust::default()).unwrap().send(&report(&url, 10)), Err(NetError::Offline(_))));
     let trust = Trust { roots: Some(vec!["no certificate".into()]), ..Trust::default() };
     assert!(matches!(Net::new(&trust), Err(NetError::Certificate(_))));
