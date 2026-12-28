@@ -21,7 +21,7 @@ pub enum Caller {
     NotKnown,
 }
 
-/// A process: its user, its number, and how many filters of system calls stand around it.
+/// A process: its user, its number, and how many filters of system calls stand around it (on a Mac 1 for what the runner started, 0 for all else).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Process {
     user: u32,
@@ -35,9 +35,7 @@ impl Caller {
     pub fn may_ask(self) -> bool {
         match self {
             Caller::Itself | Caller::Another | Caller::ByHand => true,
-            Caller::OfAnApp => false,
-            // Another system than Linux: there a person tries a site of his own.
-            Caller::NotKnown => !cfg!(target_os = "linux"),
+            Caller::OfAnApp | Caller::NotKnown => false,
         }
     }
 
@@ -64,10 +62,39 @@ impl Caller {
         Caller::told_from(process(rustix::process::getuid(), std::process::id()), process(peer.uid, number(peer.pid)), began)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// A Mac has no filters that could be counted. A process of an app was started by the runner, and one that was not is a person's. An app that starts a
+    /// program which outlives it would not be found: only an app without walls can do that, and the owner has to say so first ([`crate::engine::may_start`]).
+    #[cfg(target_os = "macos")]
+    pub fn of(stream: &UnixStream, began: Began) -> Caller {
+        let Some(peer) = crate::sys_mac::peer(stream) else { return Caller::NotKnown };
+        let own = std::process::id();
+        let filters = below(own, peer.number, &crate::sys_mac::parent).map(u32::from);
+        let user = rustix::process::getuid().as_raw();
+        Caller::told_from(Process { user, number: own, filters: Some(0) }, Process { user: peer.user, number: peer.number, filters }, began)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn of(_stream: &UnixStream, _began: Began) -> Caller {
         Caller::NotKnown
     }
+}
+
+/// The most steps from a process up to the first one of the machine that are looked at.
+#[cfg(any(test, target_os = "macos"))]
+const MOST_STEPS: usize = 64;
+
+/// Whether `own` started the process `number`, or one above it. `None` when a process on the way has ended, or the way does not end.
+#[cfg(any(test, target_os = "macos"))]
+fn below(own: u32, number: u32, parent: &dyn Fn(u32) -> Option<u32>) -> Option<bool> {
+    let mut at = number;
+    for _ in 0..MOST_STEPS {
+        match parent(at)? {
+            above if above == own => return Some(true),
+            0 | 1 => return Some(false),
+            above => at = above,
+        }
+    }
+    None
 }
 
 /// How many filters stand around a process; `None` for one that has ended.
