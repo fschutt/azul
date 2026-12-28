@@ -14,13 +14,15 @@ use azlin_syscalls::Who;
 use super::*;
 use crate::{
     accept_none,
-    may::{Files, Net, System, User},
+    may::{Files, Io, Net, System, User},
     variables::Variables,
     Answer, By, Lack, Lock,
 };
 
 /// A handle that the test leaves open.
 const LEFT_OPEN: RawFd = 77;
+/// The one of another test, which runs beside it.
+const ALSO_LEFT_OPEN: RawFd = 78;
 
 struct Bed {
     folder: PathBuf,
@@ -70,7 +72,7 @@ impl Bed {
             calls: Who::Engine,
             // SAFETY: a plain number.
             user: User::OfItsOwn(unsafe { libc::geteuid() }),
-            limits: Limits { open: 128, file: 1 << 20 },
+            limits: Limits { open: 128, file: 1 << 20, memory: Memory::HeldByTheCaller },
             variables,
         }
     }
@@ -91,12 +93,14 @@ impl Bed {
             name: None,
             words: ["--exact", "sys_linux::tests::the_program_inside", "--ignored", "--nocapture", "--test-threads=1"].map(Into::into).to_vec(),
             folder: self.folder.join("own"),
-            stdin: Stdio::null(),
-            stdout: Stdio::piped(),
-            stderr: Stdio::piped(),
+            stdin: Io::Nothing,
+            stdout: Io::Pipe,
+            stderr: Io::Pipe,
+            handles: Vec::new(),
             parent: Parent::TakesItAlong,
             umask: None,
-            group: None,
+            // it takes the number of the process as a control group does
+            group: Some(fs::OpenOptions::new().write(true).open("/dev/null").unwrap()),
             heard: None,
         }
     }
@@ -162,18 +166,18 @@ fn the_program_inside() {
     print!("\n{out}");
 }
 
-fn leave_a_handle_open() -> OwnedFd {
+fn leave_a_handle_open(number: RawFd) -> OwnedFd {
     let null = File::open("/dev/null").unwrap();
-    // SAFETY: a number that nothing in this test program uses; without the flag a program that is started gets it.
+    // SAFETY: a number that only one test uses and nothing else in this test program; without the flag a program that is started gets it.
     unsafe {
-        assert_eq!(libc::dup2(null.as_raw_fd(), LEFT_OPEN), LEFT_OPEN);
-        OwnedFd::from_raw_fd(LEFT_OPEN)
+        assert_eq!(libc::dup2(null.as_raw_fd(), number), number);
+        OwnedFd::from_raw_fd(number)
     }
 }
 
 #[test]
 fn a_hostile_program_does_nothing_but_its_work_and_without_the_locks_it_does_everything() {
-    let _open = leave_a_handle_open();
+    let _open = leave_a_handle_open(LEFT_OPEN);
     let bed = Bed::new("hostile");
     let words = bed.words();
     let free = Command::new(&words.program).args(&words.words).envs(bed.variables()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -204,7 +208,7 @@ fn a_kernel_takes_the_rules_of_every_version_below_its_own() {
         let offers = Offers { landlock: Landlock::Version(version), ..Offers::ask() };
         let accept: Policy = |lack| match lack {
             Lack::CutsFiles | Lack::EveryPort | Lack::SignalsToOthers => Answer::Accept,
-            Lack::EveryDatagram | Lack::OtherStreams | Lack::SendsThatConnect | Lack::SocketsOfOthers | Lack::CommandLinesOfOthers | Lack::SharedUser => Answer::Refuse,
+            Lack::EveryDatagram | Lack::OtherStreams | Lack::SendsThatConnect | Lack::SocketsOfOthers | Lack::CommandLinesOfOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
         };
         let locked = said(start(bed.words(), &bed.may(), offers, accept).unwrap().child);
         assert_ne!(locked["reads a key"], "did", "{version}");
@@ -264,6 +268,8 @@ fn a_step_that_fails_is_told_by_its_name_and_nothing_runs() {
     let group = fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open("/dev/null").unwrap();
     let faults = refused(start(Words { group: Some(group), ..bed.words() }, &bed.may(), Offers::ask(), accept_none));
     assert_eq!(faults, [(Which::Limits, Fault::Step { step: Step::Group, error: libc::EBADF })]);
+    // memory that nobody holds after all
+    assert_eq!(refused(start(Words { group: None, ..bed.words() }, &bed.may(), Offers::ask(), accept_none)), [(Which::Limits, Fault::NotForThisSystem(Field::Memory))]);
     assert!(!bed.folder.join("own/new").exists());
 }
 
@@ -273,6 +279,23 @@ fn a_program_that_is_not_one_is_told_as_that() {
     let program = bed.folder.join("read/text");
     let answer = start(Words { program, ..bed.words() }, &bed.may(), Offers::ask(), accept_none);
     assert!(matches!(&answer, Err(NotStarted::Program(error)) if error.kind() == io::ErrorKind::PermissionDenied), "{answer:?}");
+}
+
+/// A handle that is named goes along, and one that lies open beside it does not.
+#[test]
+fn only_the_handles_that_are_named_go_along() {
+    let bed = Bed::new("handles");
+    let _open = leave_a_handle_open(ALSO_LEFT_OPEN);
+    let mut may = bed.may();
+    may.files.system = System::Programs;
+    let accept: Policy = |_| Answer::Accept;
+    let secret = bed.folder.join("outside/handed-over");
+    fs::write(&secret, "from outside").unwrap();
+    let handed = fs::File::open(&secret).unwrap();
+    let script = format!("cat <&{}; cat {} || echo ' no path'; cat <&{ALSO_LEFT_OPEN} && echo 'left open'; echo end", handed.as_raw_fd(), secret.display());
+    let words = Words { program: "/bin/bash".into(), words: vec!["-c".into(), script.into()], handles: vec![handed.into()], ..bed.words() };
+    let output = start(words, &may, Offers::ask(), accept).unwrap().child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from outside no path\nend\n", "{output:?}");
 }
 
 /// A program that ends at once is looked at too: what the kernel says of it is there until somebody waits for it.
@@ -297,7 +320,7 @@ fn a_shell_of_a_job_works_and_stays_in_its_folder() {
     may.variables.set("PATH", "/usr/bin:/bin").unwrap();
     let accept: Policy = |lack| match lack {
         Lack::CommandLinesOfOthers | Lack::SocketsOfOthers | Lack::EveryDatagram | Lack::SendsThatConnect => Answer::Accept,
-        Lack::CutsFiles | Lack::EveryPort | Lack::OtherStreams | Lack::SignalsToOthers | Lack::SharedUser => Answer::Refuse,
+        Lack::CutsFiles | Lack::EveryPort | Lack::OtherStreams | Lack::SignalsToOthers | Lack::SharedUser | Lack::MemoryOfTheMachine | Lack::ListOfCalls | Lack::CommonContainer | Lack::LimitsOfFiles => Answer::Refuse,
     };
     let script = "id -u >/dev/null && ls / >root 2>/dev/null; echo one | sed s/one/two/ >pipe; cat ../outside/key >key 2>/dev/null; umask >umask; env >env; head -c 5 /proc/$PPID/environ >environ 2>/dev/null; echo done";
     let words = Words { program: "/bin/sh".into(), words: vec!["-c".into(), script.into()], umask: Some(0o27), ..bed.words() };

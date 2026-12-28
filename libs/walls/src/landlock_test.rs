@@ -2,12 +2,12 @@ use azlin_syscalls::Who;
 
 use super::*;
 use crate::{
-    may::{Files, Limits, User},
+    may::{Files, Limits, Memory, User},
     variables::Variables,
 };
 
 fn may(files: Files, net: Net) -> May {
-    May { files, hidden: Vec::new(), net, calls: Who::Engine, user: User::Shared, limits: Limits { open: 64, file: 1 << 20 }, variables: Variables::none() }
+    May { files, hidden: Vec::new(), net, calls: Who::Engine, user: User::Shared, limits: Limits { open: 64, file: 1 << 20, memory: Memory::HeldByTheCaller }, variables: Variables::none() }
 }
 
 fn files(system: System) -> Files {

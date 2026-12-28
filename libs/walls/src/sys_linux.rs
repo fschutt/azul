@@ -9,7 +9,7 @@ use std::{
         unix::{ffi::OsStrExt, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Command,
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -22,11 +22,14 @@ use azlin_syscalls::{
 
 use crate::{
     landlock::{length, Missing, Plan, Rule, OF_A_FILE, READ},
-    lock::{locks, Fault, Locks, NotStarted, Policy, Seen, Step, Which},
-    may::{Heard, Limits, May, Net, OwnProcess, Parent, To, Words},
+    lock::{Fault, Field, Locks, NotStarted, Policy, Seen, Step, Which},
+    lock_linux,
+    may::{Heard, Limits, May, Memory, Net, OwnProcess, Parent, To, Words},
     offers::{Filter, Landlock, Offers},
     process::Process,
 };
+
+pub use std::process::Child;
 
 /// `struct landlock_ruleset_attr`, `struct landlock_path_beneath_attr` and `struct landlock_net_port_attr`.
 #[repr(C)]
@@ -175,16 +178,23 @@ impl Started {
 const BUSY: u32 = 40;
 const BUSY_WAIT: Duration = Duration::from_millis(25);
 
+/// How the locks for `may` stand on a machine that offers `offers`. It starts nothing.
+pub fn locks(may: &May, offers: Offers) -> Locks {
+    // SAFETY: a plain number.
+    lock_linux::locks(may, offers, unsafe { libc::geteuid() })
+}
+
 /// Starts a program behind the locks of `may`. When this comes back with an error, no program runs.
 ///
 /// # Errors
 ///
 /// [`NotStarted`], with the lock that is the reason.
 pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<Started, NotStarted> {
-    // SAFETY: a plain number.
-    let me = unsafe { libc::geteuid() };
-    let locks = locks(may, offers, me);
+    let locks = locks(may, offers);
     locks.judged(policy)?;
+    if may.limits.memory == Memory::HeldByTheCaller && words.group.is_none() {
+        return Err(NotStarted::Refused(vec![(Which::Limits, Fault::NotForThisSystem(Field::Memory))]));
+    }
     // no version is a fault of the locks above
     let Landlock::Version(version) = offers.landlock else { return Err(files(Fault::NoLandlock(offers.landlock))) };
     let rules = made(&Plan::of(&words.program, may, version), version, &may.hidden).map_err(files)?;
@@ -193,13 +203,13 @@ pub fn start(words: Words, may: &May, offers: Offers, policy: Policy) -> Result<
     let calls = Arc::new(RwLock::new(calls));
     let (mut said, say) = pipe().map_err(NotStarted::System)?;
 
-    let Words { program, name, words, folder, stdin, stdout, stderr, parent, umask, group, heard } = words;
+    let Words { program, name, words, folder, stdin, stdout, stderr, handles, parent, umask, group, heard } = words;
     let mut command = Command::new(&program);
     command.args(words).env_clear().envs(may.variables.iter()).current_dir(folder).stdin(stdin).stdout(stdout).stderr(stderr);
     if let Some(name) = name {
         command.arg0(name);
     }
-    let inside = Inside { group, umask, rules, calls: Arc::clone(&calls), say, parent, me: std::process::id(), limits: may.limits, own_process: may.files.own_process };
+    let inside = Inside { group, handles, umask, rules, calls: Arc::clone(&calls), say, parent, me: std::process::id(), limits: may.limits, own_process: may.files.own_process };
     // SAFETY: `shut` calls the system and nothing else: it takes no lock and no memory.
     unsafe { command.pre_exec(move || inside.shut()) };
     let mut tries = 0;
@@ -305,6 +315,8 @@ fn lock_of(step: Step) -> Which {
 /// What the new process needs, made before it is there.
 struct Inside {
     group: Option<File>,
+    /// They stay open in the program, under the numbers that they have here.
+    handles: Vec<OwnedFd>,
     umask: Option<u32>,
     rules: OwnedFd,
     /// Written only by the thread that starts the process, and never while it does: in the new process nobody holds it.
@@ -354,6 +366,13 @@ impl Inside {
             }
             // what somebody left open here is closed when the program begins
             done(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC)).map_err(at(Step::Handles))?;
+            for handle in &self.handles {
+                // the first three are the streams by now, whatever had these numbers before
+                if handle.as_raw_fd() < 3 {
+                    return Err((Step::Handles, io::Error::from_raw_os_error(libc::EBADF)));
+                }
+                done(libc::c_long::from(libc::fcntl(handle.as_raw_fd(), libc::F_SETFD, 0))).map_err(at(Step::Handles))?;
+            }
             for (which, most) in [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_NOFILE, self.limits.open), (libc::RLIMIT_FSIZE, self.limits.file)] {
                 let limit = libc::rlimit { rlim_cur: most, rlim_max: most };
                 done(libc::c_long::from(libc::setrlimit(which, &raw const limit))).map_err(at(Step::Limits))?;
