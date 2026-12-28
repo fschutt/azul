@@ -8,7 +8,6 @@
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
-    os::unix::net::UnixStream,
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},

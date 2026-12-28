@@ -19,7 +19,6 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, Read, Seek, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -102,7 +101,7 @@ fn mark(folder: &Path) -> io::Result<String> {
         _ => {}
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let made = format!("{now:x}-{:x}-{:x}", std::process::id(), fs::metadata(folder)?.ino());
+    let made = format!("{now:x}-{:x}-{:x}", std::process::id(), identity(folder)?.1);
     fs::write(&file, format!("{made}\n"))?;
     Ok(made)
 }
@@ -153,11 +152,12 @@ fn open(folder: &Path, path: &str) -> Option<File> {
     if !real.starts_with(fs::canonicalize(folder).ok()?) {
         return None;
     }
-    let looked_at = fs::symlink_metadata(&real).ok().filter(fs::Metadata::is_file)?;
+    fs::symlink_metadata(&real).ok().filter(fs::Metadata::is_file)?;
+    let looked_at = identity(&real).ok()?;
     let file = File::open(&real).ok()?;
     let opened = file.metadata().ok()?;
     // The file that was looked at is the one that is open: a link that is put in place between the two steps changes nothing.
-    (opened.is_file() && (opened.dev(), opened.ino()) == (looked_at.dev(), looked_at.ino())).then_some(file)
+    (opened.is_file() && identity_of(&file).ok()? == looked_at).then_some(file)
 }
 
 /// The place of a file that is written or taken away: its folders are made for the first, and none of them is a link.
@@ -258,7 +258,7 @@ impl<'a> Old<'a> {
                 if meta.is_dir() {
                     pending.push((day, entry.path()));
                 } else {
-                    files.push((day, (meta.ctime(), meta.ctime_nsec()), meta.len(), entry.path()));
+                    files.push((day, changed(&meta), meta.len(), entry.path()));
                 }
             }
         }
@@ -300,8 +300,7 @@ impl<'a> Old<'a> {
 /// The bytes that are free on the disk of `folder`; `None` when the system does not say.
 #[must_use]
 pub fn free(folder: &Path) -> Option<u64> {
-    let disk = rustix::fs::statvfs(folder).ok()?;
-    Some(disk.f_bavail.saturating_mul(disk.f_frsize))
+    crate::os::fs::free(folder)
 }
 
 /// Whether `bytes` more leave enough free on the disk. Old files give way when that is what it takes.

@@ -2,9 +2,7 @@
 //! of that user. The filter of the system calls gives an engine no socket for it ([`azlin_syscalls`]), and this is the second wall: a process that the
 //! runner started gets no answer.
 
-use std::os::unix::net::UnixStream;
-
-use crate::unit::Began;
+use crate::{os::net::UnixStream, unit::Began};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]

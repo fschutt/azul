@@ -18,8 +18,8 @@
 
 #![deny(unsafe_code)]
 
-#[cfg(all(feature = "runner", not(unix)))]
-compile_error!("the app runner (feature `runner`) starts programs of a server with Linux: take this crate with `default-features = false` for another system");
+#[cfg(all(feature = "runner", not(any(unix, windows))))]
+compile_error!("the app runner (feature `runner`) starts programs of a server: take this crate with `default-features = false` for another system");
 
 #[cfg(feature = "runner")]
 pub mod api;
@@ -68,6 +68,8 @@ pub mod limits;
 pub mod logs;
 #[cfg(feature = "runner")]
 pub mod mounts;
+#[cfg(feature = "runner")]
+pub mod os;
 #[cfg(feature = "runner")]
 pub mod outside;
 #[cfg(feature = "runner")]

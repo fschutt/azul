@@ -14,10 +14,6 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::IpAddr,
-    os::unix::{
-        fs::{chown, DirBuilderExt, MetadataExt, PermissionsExt},
-        net::UnixStream,
-    },
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -38,6 +34,10 @@ use crate::{
         wire,
     },
     http::{self, Framing, ReadError, Request},
+    os::{
+        fs::{share, shared_as, DirBuilderExt},
+        net::UnixStream,
+    },
     plan::Announce,
     stands::Stands,
 };
@@ -73,11 +73,10 @@ pub fn heal_shares(version_dir: &Path, group: u32) -> Result<usize, String> {
     let mut healed = 0usize;
     let mut look = |path: &Path, meta: &fs::Metadata| -> Result<(), String> {
         let mode = if meta.is_dir() { 0o750 } else { 0o640 };
-        if meta.gid() == group && meta.permissions().mode() & 0o777 == mode {
+        if shared_as(meta, mode, group) {
             return Ok(());
         }
-        chown(path, None, Some(group)).map_err(|error| format!("{}: the group cannot be set: {error}", path.display()))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| format!("{}: {error}", path.display()))?;
+        share(path, mode, Some(group)).map_err(|error| format!("{}: its group and rights cannot be set: {error}", path.display()))?;
         healed += 1;
         Ok(())
     };
@@ -141,13 +140,7 @@ pub fn materialize(version_dir: &Path, names: &[String], group: Option<u32>) -> 
     if tree.exists() {
         fs::remove_dir_all(&tree).map_err(|error| format!("{}: {error}", tree.display()))?;
     }
-    let share = |path: &Path, mode: u32| -> Result<(), String> {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| format!("{}: {error}", path.display()))?;
-        if let Some(gid) = group {
-            chown(path, None, Some(gid)).map_err(|error| format!("{}: the group cannot be set: {error}", path.display()))?;
-        }
-        Ok(())
-    };
+    let share = |path: &Path, mode: u32| share(path, mode, group).map_err(|error| format!("{}: its group and rights cannot be set: {error}", path.display()));
     fs::DirBuilder::new().recursive(true).mode(0o750).create(&partial).map_err(|error| format!("{}: {error}", partial.display()))?;
     share(&partial, 0o750)?;
     let mut made: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();

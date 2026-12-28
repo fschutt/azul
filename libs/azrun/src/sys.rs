@@ -25,6 +25,18 @@ pub fn signal_group(pid: u32, kill: bool) {
 #[cfg(not(unix))]
 pub fn signal_group(_pid: u32, _kill: bool) {}
 
+/// The signal that ended a process; `None` for one that ended by itself, and on Windows, which has none.
+#[must_use]
+pub fn ended_by(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
 /// Whether a process with this pid exists (signal 0).
 #[cfg(unix)]
 #[must_use]
