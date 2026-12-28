@@ -123,7 +123,8 @@ flags
   --socket PATH         where to listen; HOME/azrun.sock by default
   --tools DIR           the folder with the packages of the tools store, one file for each digest; HOME/tools by default
   --compiler NAME       cranelift (the default), llvm or singlepass
-  --cache DIR           the compiled code of the runtimes, which the apps read; HOME/engine-cache by default
+  --cache DIR           the compiled code of the runtimes, which the apps read; HOME/engine-cache by default. Each
+                        processor has a folder of its own in it, so a disk that moves to another machine brings no code that does not run
   --set NAME=VALUE      one setting: instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes,
                         read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes,
                         sandboxes-per-site, sandboxes-ahead, function-connections, function-queue,
@@ -278,7 +279,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
             compiler,
-            cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from),
+            cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }
     };
     // The shutdown signals are blocked before any thread exists, so that every thread has them blocked and one thread takes them.

@@ -130,6 +130,20 @@ impl Seen {
         }
     }
 
+    /// The files that `release` does not have for the processor of this server and that its programs need, by name: with the app runner of a release
+    /// goes its engine. Empty for a processor that no release has programs for ([`Standing::Unknown`]).
+    #[must_use]
+    pub fn lacks(&self, release: &Release) -> Vec<&'static str> {
+        let mut parts = Vec::new();
+        if self.azproxy.is_some() {
+            parts.push(Part::Proxy);
+        }
+        if self.azrun.is_some() {
+            parts.extend([Part::Runner, Part::Engine]);
+        }
+        release.lacks(&parts, &self.triple)
+    }
+
     /// Whether a program of the server is not the one of `release`.
     #[must_use]
     pub fn outdated(&self, release: &Release) -> bool {
