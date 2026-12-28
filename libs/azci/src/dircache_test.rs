@@ -198,7 +198,7 @@ fn a_link_in_the_work_folder_leads_neither_a_restore_nor_a_save_out_of_it() {
     std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("s")).unwrap();
     assert!(cache.restore("k", &paths, &work).is_err());
     assert_eq!(fs::read_to_string(outside.join("deps/id")).unwrap(), "the key of the person", "nothing was written through the link");
-    assert!(cache.save("other", &paths, &work, 1 << 20).unwrap_err().contains("goes through the link"));
+    assert!(cache.save("other", &paths, &work, 1 << 20).unwrap_err().contains("s is a link"));
     assert_eq!(cache.lookup("other", &[], &paths), Hit::Miss, "and nothing was read through it");
 }
 
@@ -265,4 +265,21 @@ fn a_slash_at_the_end_of_a_path_does_not_make_a_save_follow_a_link() {
             }
         }
     }
+}
+
+/// The save of a cache reads a folder that a program of the job may still write in.
+#[cfg(unix)]
+#[test]
+fn a_file_that_changes_into_a_pipe_or_a_link_during_a_save_neither_holds_it_nor_leads_it_out() {
+    use crate::step_read::tests::{has_the_key, while_it_changes};
+    let (work, kept, outside) = (scratch("swap-work"), scratch("swap-cache"), scratch("swap-outside"));
+    let at = work.to_path_buf();
+    let cache = kept.to_path_buf();
+    while_it_changes(&work, &outside, move |turn| {
+        // drop: a save that meets the change is refused, and the next one is looked at
+        let _ = DirCache { root: cache.clone() }.save(&format!("k{turn}"), &words(&["in"]), &at, 1 << 20);
+        let _ = DirCache { root: cache.clone() }.save(&format!("f{turn}"), &words(&["in/file"]), &at, 1 << 20);
+        assert!(!has_the_key(&cache), "turn {turn}");
+        fs::remove_dir_all(&cache).unwrap_or_default();
+    });
 }
