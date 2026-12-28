@@ -167,13 +167,19 @@ impl Header {
     }
 }
 
-/// The beginning of a file. Something that is no file is not opened: a pipe would keep the reader waiting.
+/// The beginning of a file. The file is opened once and what it is comes from the handle, so what was looked at is what is read. The open does not
+/// wait for a pipe or a device, and the look at the handle then leaves it out.
 fn head(path: &Path) -> Option<Vec<u8>> {
-    if !fs::metadata(path).ok()?.is_file() {
+    let mut how = fs::OpenOptions::new();
+    how.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut how, libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = how.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(path).ok()?.take(MOST_HEAD).read_to_end(&mut bytes).ok()?;
+    file.take(MOST_HEAD).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 

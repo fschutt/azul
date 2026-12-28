@@ -82,12 +82,12 @@ fn a_job_for_a_member_is_a_copy_of_the_checkout_with_its_list_and_its_record() {
     let kept = scratch("prepare");
     let store = Store { root: kept.to_path_buf() };
     let out = scratch("prepare-out");
-    let job = prepare(&store, "box", &Spec { command: "make".to_string(), ..Spec::default() }, Some(&out), &checkout).unwrap();
+    let job = prepare(&store, Goes { node: "box", next: Some("other") }, &Spec { command: "make".to_string(), ..Spec::default() }, Some(&out), &checkout).unwrap();
     assert_eq!(fs::read_to_string(job.work().join("src/b.txt")).unwrap(), "two");
     assert!(!job.work().join("untracked.txt").exists(), "the files git knows, as for any job");
     assert_eq!(sent(&job), vec!["a.txt".to_string(), "src/b.txt".to_string()]);
     let record = read(&job).unwrap();
-    assert_eq!((record.node.as_str(), record.job, record.out), ("box", None, Some(out.display().to_string())));
+    assert_eq!((record.node.as_str(), record.next.as_deref(), record.job, record.out), ("box", Some("other"), None, Some(out.display().to_string())));
     assert_eq!(job.state().status, Status::Preparing);
 }
 
