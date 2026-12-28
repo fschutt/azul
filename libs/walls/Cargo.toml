@@ -21,4 +21,8 @@ azlin-syscalls = { path = "../syscalls" }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+# The hostile program of the tests also asks for sockets and for the services of Windows.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Networking_WinSock", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Ole", "Win32_System_Variant"] }

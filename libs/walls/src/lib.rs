@@ -8,8 +8,8 @@
 //!   for a machine that runs the code of others.
 //! - Its environment is [`Variables`], which begins empty. This crate never reads the one of its own process.
 //!
-//! On Linux the locks are Landlock, the filter of system calls (`azlin-syscalls`), `no_new_privs`, a session of its own and the limits of a process. For
-//! macOS and Windows nothing is built yet, and [`start`] says so with a [`Fault`].
+//! On Linux the locks are Landlock, the filter of system calls (`azlin-syscalls`), `no_new_privs`, a session of its own and the limits of a process. On
+//! Windows they are a container, a job object and the switches of a process. For macOS nothing is built yet, and [`start`] says so with a [`Fault`].
 //!
 //! What is not here: which program gets which folder, the root and the mounts of a box, memory and processors (cgroups), and the words for people.
 
@@ -24,9 +24,17 @@ mod sys_process;
 mod sys_linux;
 #[cfg(target_os = "linux")]
 use sys_linux as system;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod container_windows;
+#[cfg(windows)]
+mod lock_windows;
+#[cfg(windows)]
+mod sys_windows;
+#[cfg(windows)]
+use sys_windows as system;
+#[cfg(not(any(target_os = "linux", windows)))]
 mod sys_none;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use sys_none as system;
 pub mod variables;
 
