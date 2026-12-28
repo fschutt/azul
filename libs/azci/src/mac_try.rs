@@ -8,7 +8,8 @@ use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::{Command, S
 use crate::{
     job::Store,
     lock_cases::{Act, Tried},
-    mac_box::{self, Gap, Ran, Sender, Wanted},
+    mac_ask::Planted,
+    mac_box::{self, Gap, Ran, Sender, Wanted, Yes},
     mac_profile::Net,
     own_end::{BoxEnd, Limit},
     own_limits::Limits,
@@ -94,7 +95,7 @@ impl Place<'_> {
         #[cfg(unix)]
         fs::set_permissions(files.join("try"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(failed)?;
         let log = self.folder.join(format!("{name}.log"));
-        let wanted = Wanted { store: self.store, files: &files, program: Path::new("try"), args, net: Net::Closed, limits, sender: Sender::Own, log: &log, stop: &|| false };
+        let wanted = Wanted { store: self.store, files: &files, program: Path::new("try"), args, net: Net::Closed, limits, sender: Sender::Own(Yes::Said), log: &log, stop: &|| false };
         let ran = mac_box::run(&wanted, &mut |line| crate::say(line));
         let printed = crate::fsio::read_text_capped(&log, 8 << 20).unwrap_or_default();
         Ok((ran, printed, files))
@@ -132,7 +133,7 @@ fn compared(acts: &mut BTreeMap<Act, Tried>, free: &BTreeMap<Act, Tried>) {
 /// What is known to be open here, and with each job told by the gap of this name. It is no lock that broke.
 fn open_here(act: Act, gaps: &[Gap]) -> Option<&Gap> {
     gaps.iter().find(|gap| match gap {
-        Gap::NoUser(_) => act == Act::OpenAzciProcess,
+        Gap::NoUser(_) => matches!(act, Act::OpenAzciProcess | Act::ReadCommandLines),
         Gap::SeesNumbers => act == Act::ListProcesses,
         Gap::NoMachine | Gap::NoShare => false,
     })
@@ -155,9 +156,14 @@ pub fn tries(store: &Path, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     let person = crate::nodehome::home_folder().ok_or("no home folder")?;
     let label = format!("azci-try-{number}");
     let address = ["en0", "en1"].iter().filter_map(|name| output("/usr/sbin/ipconfig", &["getifaddr", name])).find(|text| !text.is_empty()).unwrap_or_else(|| "127.0.0.1".to_string());
-    let words = [path(&key), path(&person), path(&store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string()];
+    let planted = Planted::start()?;
+    let words = [path(&key), path(&person), path(&store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().to_string()];
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let (ran, printed, files) = place.job("acts", PROGRAM, &words, SMALL)?;
+    // azci itself is the program that asks for the environment of others, and it is larger than a small job
+    let ask = place.folder.join("acts").join("ask");
+    fs::create_dir_all(place.folder.join("acts")).map_err(failed)?;
+    fs::copy(std::env::current_exe().map_err(failed)?, &ask).map_err(|e| crate::fsio::io_error(&ask, &e))?;
+    let (ran, printed, files) = place.job("acts", PROGRAM, &words, Limits { disk: 2048, ..SMALL })?;
     let Printed { mut acts, whole } = read(&printed);
     match eats {
         Eats::No => {}

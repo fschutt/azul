@@ -14,10 +14,11 @@ fn account() -> JobUser {
 #[test]
 fn a_job_of_somebody_else_needs_a_user_of_its_own() {
     let lack = mac_user::Lack::NoAccount;
-    let (user, gaps) = user_for(Sender::Own, Err(lack.clone()), 501).unwrap();
+    let (user, gaps) = user_for(Sender::Own(Yes::Said), Err(lack.clone()), 501).unwrap();
     assert_eq!((user, &gaps[0]), (User::Person { uid: 501 }, &Gap::NoUser(lack.clone())));
+    assert_eq!(user_for(Sender::Own(Yes::NotSaid), Err(lack.clone()), 501), Err(NoBox::NoYes(lack.clone())));
     assert_eq!(user_for(Sender::Member, Err(lack.clone()), 501), Err(NoBox::NoUser(lack)));
-    for sender in [Sender::Own, Sender::Member] {
+    for sender in [Sender::Own(Yes::Said), Sender::Own(Yes::NotSaid), Sender::Member] {
         let (user, gaps) = user_for(sender, Ok(account()), 501).unwrap();
         assert_eq!((user, gaps), (User::Separate(account()), vec![Gap::NoShare, Gap::SeesNumbers, Gap::NoMachine]), "what is missing is always told");
     }
@@ -56,6 +57,17 @@ fn an_app_of_the_person_is_never_a_program_of_the_job() {
     }
     let marks = Marks::of(Path::new("/s/mac-box/job-1-2")).unwrap();
     assert_eq!((marks.inside, marks.beside), ("/s/mac-box/job-1-2/mark".into(), "/s/mac-box/planted".into()));
+}
+
+#[test]
+fn only_a_try_that_says_closed_lets_a_job_start() {
+    assert_eq!(judged(Some(i32::from(Seen::Closed.code()))), Ok(()));
+    assert_eq!(judged(Some(0)), Err(NoProfile::SeesEnvironment));
+    for other in [Some(1), Some(2), Some(127), None] {
+        assert!(matches!(judged(other), Err(NoProfile::NothingStarts(_))), "{other:?}");
+    }
+    let names = |names: &[&str]| holds(names.iter().map(|name| (*name).to_string()));
+    assert_eq!((names(&["PATH", "GITHUB_TOKEN"]), names(&["PATH", "HOME"])), (Some("GITHUB_TOKEN".to_string()), None));
 }
 
 #[test]

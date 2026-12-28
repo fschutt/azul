@@ -1,0 +1,108 @@
+//! Whether one process of a Mac can read the environment of another: the sandbox does not look at that question, and the kernel answers it for every program
+//! of the same user, with its words and its variables. Only a user of its own closes it.
+//!
+//! azci tries it with a program of its own that has a known word in its environment ([`Planted`]). Programs of Apple are no try: the kernel leaves their
+//! environment out.
+
+use std::{
+    io::Read,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+/// `azci __mac-ask`: waits until its input ends. `azci __mac-ask PID`: asks for the environment of that process.
+pub const WORD: &str = "__mac-ask";
+static NAME: &str = "AZCI_PLANTED";
+static VALUE: &str = "azci-planted-for-a-try";
+const READY_WAIT: Duration = Duration::from_secs(10);
+
+/// What the kernel gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Seen {
+    /// The word that was planted.
+    Planted,
+    /// No answer, or one without the word.
+    Closed,
+}
+
+impl Seen {
+    /// The code of `azci __mac-ask PID`. Every other code says that it was not tried.
+    pub const fn code(self) -> u8 {
+        match self {
+            Seen::Planted => 0,
+            Seen::Closed => 3,
+        }
+    }
+}
+
+/// Asks the kernel by the number of the process.
+#[cfg(target_os = "macos")]
+pub fn sees(pid: u32) -> Seen {
+    let Ok(pid) = libc::c_int::try_from(pid) else { return Seen::Closed };
+    let mut question = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // as much as the words and the variables of a program may take together
+    let mut answer = vec![0u8; 1 << 20];
+    let mut size = answer.len();
+    // SAFETY: the question has the three numbers that its length says, and the call writes at most `size` bytes into the buffer.
+    let got = unsafe { libc::sysctl(question.as_mut_ptr(), 3, answer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+    if got == 0 { found(&answer[..size.min(answer.len())]) } else { Seen::Closed }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sees(_: u32) -> Seen {
+    Seen::Closed
+}
+
+/// Whether the texts, each with a zero at its end, hold the planted variable.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn found(answer: &[u8]) -> Seen {
+    let planted = format!("{NAME}={VALUE}");
+    if answer.split(|byte| *byte == 0).any(|text| text == planted.as_bytes()) { Seen::Planted } else { Seen::Closed }
+}
+
+/// A program of azci, run as this user, with the word in its environment.
+pub struct Planted(Child);
+
+impl Planted {
+    /// It is there when this process, which has the same user, reads the word. Without that control a refusal would prove nothing.
+    pub fn start() -> Result<Planted, String> {
+        let program = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
+        let child = Command::new(program).arg(WORD).env_clear().env(NAME, VALUE).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        let planted = Planted(child.map_err(|e| format!("the program with the planted word does not start: {e}"))?);
+        let until = Instant::now() + READY_WAIT;
+        while sees(planted.pid()) == Seen::Closed {
+            if Instant::now() > until {
+                return Err("it cannot be tried whether a job reads the environment of other programs: azci does not see its own".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(planted)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        // the end of its input ends it
+        drop(self.0.stdin.take());
+        // drop: it is a child of this process that has nothing more to do
+        let _ = self.0.wait();
+    }
+}
+
+/// `azci __mac-ask [PID]`.
+pub fn command(args: &[String]) -> Result<u8, String> {
+    match args {
+        [] => std::io::stdin().read_to_end(&mut Vec::new()).map(|_| 0).map_err(|e| e.to_string()),
+        [pid] => Ok(sees(pid.parse().map_err(|_| "no number of a process".to_string())?).code()),
+        _ => Err(format!("{WORD} [PID]")),
+    }
+}
+
+#[cfg(test)]
+#[path = "mac_ask_test.rs"]
+mod tests;

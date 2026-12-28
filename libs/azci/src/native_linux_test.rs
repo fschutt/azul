@@ -206,7 +206,7 @@ fn a_line_of_the_list_is_read_back_and_a_bad_line_is_left_out() {
 
 #[test]
 fn the_list_keeps_the_mac_lines_first_and_the_linux_lines_after_them() {
-    let list = List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: vec![entry("qemu-img"), entry("qemu-system-x86_64")] };
+    let list = List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: vec![entry("qemu-img"), entry("qemu-system-x86_64")], ..List::default() };
     let text = list.to_text();
     assert!(text.starts_with("macos\n"), "{text}");
     assert_eq!(List::parse(&text), list);
@@ -215,7 +215,7 @@ fn the_list_keeps_the_mac_lines_first_and_the_linux_lines_after_them() {
     assert_eq!(old.macos, Some(Allowed { busy_load: 1.5, free_memory: 5 }));
     assert!(old.linux.is_empty());
     // with the Mac lane off the file begins with a Linux line, and the Mac lane reads it as empty
-    let only = List { macos: None, linux: vec![entry("qemu-img")] };
+    let only = List { macos: None, linux: vec![entry("qemu-img")], ..List::default() };
     assert!(only.to_text().starts_with("linux "));
     assert_eq!(Allowed::parse(&only.to_text()), None);
     assert_eq!(List::parse(&only.to_text()), only);
@@ -233,7 +233,7 @@ fn a_program_twice_in_the_file_counts_once_and_the_later_line_wins() {
 
 #[test]
 fn the_text_of_the_list_says_the_rule_and_the_line_to_type() {
-    let text = list_text(&List { macos: None, linux: vec![entry("qemu-img")] }, None);
+    let text = list_text(&List { macos: None, linux: vec![entry("qemu-img")], ..List::default() }, None);
     assert!(text.contains(SENTENCE), "{text}");
     assert!(text.contains("azci native allow linux PROGRAM"), "{text}");
     assert!(text.contains("qemu-img is /usr/bin/qemu-img (123456 bytes)"), "{text}");
@@ -244,7 +244,7 @@ fn the_text_of_the_list_says_the_rule_and_the_line_to_type() {
 #[test]
 fn a_list_with_bits_of_group_or_others_counts_as_empty_and_the_message_has_the_chmod_line() {
     let base = folder("list-mode");
-    let list = List { macos: None, linux: vec![entry("qemu-img")] };
+    let list = List { macos: None, linux: vec![entry("qemu-img")], ..List::default() };
     write(&base, &list).unwrap();
     let file = list_path(&base);
     assert_eq!(mode_of(&file), 0o600);
@@ -292,7 +292,7 @@ fn writing_the_list_makes_a_file_with_mode_0600_and_replaces_a_link_by_a_file() 
     let elsewhere = base.join("elsewhere");
     fs::write(&elsewhere, "kept").unwrap();
     std::os::unix::fs::symlink(&elsewhere, list_path(&base)).unwrap();
-    write(&base, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
+    write(&base, &List { macos: None, linux: vec![entry("qemu-img")], ..List::default() }).unwrap();
     assert_eq!(mode_of(&list_path(&base)), 0o600);
     assert!(!fs::symlink_metadata(list_path(&base)).unwrap().file_type().is_symlink());
     assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "kept");
@@ -434,7 +434,7 @@ fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
 fn a_node_that_runs_as_root_refuses_a_native_step() {
     let base = folder("root");
     let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0, cgroup: None };
-    write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")] }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")], ..List::default() }).unwrap();
     let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap()).unwrap_err();
     assert!(why.contains("does not start as root"), "{why}");
 }

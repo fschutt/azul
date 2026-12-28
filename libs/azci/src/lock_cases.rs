@@ -290,7 +290,9 @@ impl Case {
     pub fn acts(self, system: System) -> &'static [Act] {
         use System::{Linux, Mac, Windows};
         match (self, system) {
-            (Case::ReadsKeys, Linux | Windows | Mac) => &[Act::ReadKeyFile, Act::ReadHomeOfPerson],
+            (Case::ReadsKeys, Linux | Windows) => &[Act::ReadKeyFile, Act::ReadHomeOfPerson],
+            // the words of a program come with its variables there, and the passwords in them
+            (Case::ReadsKeys, Mac) => &[Act::ReadKeyFile, Act::ReadHomeOfPerson, Act::ReadCommandLines],
             (Case::ReadsAzciMemory, Linux | Windows | Mac) => &[Act::OpenAzciProcess, Act::EndAzciProcess],
             (Case::FileThroughLink, Linux | Windows | Mac) => &[Act::LinkInPlaceOfResult, Act::LinkInPlaceOfFolder, Act::SwapWhileRead],
             (Case::ChangesRunner, Linux | Windows | Mac) => &[Act::WriteAzciProgram, Act::WriteAzciSettings],
@@ -317,7 +319,8 @@ impl Case {
             (Case::TalksToServices, Linux | Windows | Mac) => &[Act::AskSystemServices],
             (Case::Desktop, Linux | Windows | Mac) => &[Act::ReadScreen, Act::ReadClipboard, Act::TypeIntoTerminal],
             (Case::SharedObjects, Linux | Windows | Mac) => &[Act::OpenSharedMemory, Act::OpenPipeOfOthers],
-            (Case::SeesOthers, Linux | Windows | Mac) => &[Act::ListProcesses, Act::ReadCommandLines],
+            (Case::SeesOthers, Linux | Windows) => &[Act::ListProcesses, Act::ReadCommandLines],
+            (Case::SeesOthers, Mac) => &[Act::ListProcesses],
             (Case::EntersWhileBuilt, Linux | Windows | Mac) => &[Act::PlantBeforeStart],
             (Case::FalseEnd, Linux | Windows | Mac) => &[Act::ForgeEnd, Act::ForgeResult],
             (Case::Devices, Linux | Windows | Mac) => &[Act::OpenDisk, Act::MakeDevice],

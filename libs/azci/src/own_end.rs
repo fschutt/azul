@@ -96,6 +96,10 @@ pub enum NoBox {
     Profile(crate::mac_box::NoProfile),
     /// A job of somebody else needs a user of its own on a Mac.
     NoUser(crate::mac_user::Lack),
+    /// Without that user a job of the person needs a yes for its repository.
+    NoYes(crate::mac_user::Lack),
+    /// This azci has a variable with a password in its environment, and a job without a user of its own would read it.
+    AzciHolds { variable: String },
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
     /// The free megabytes of the disk, and what is needed.
@@ -352,6 +356,12 @@ impl fmt::Display for NoBox {
             NoBox::IntelMac => f.write_str("native jobs need a Mac with Apple silicon"),
             NoBox::Profile(why) => write!(f, "{CLOSED} {why}"),
             NoBox::NoUser(lack) => write!(f, "a native job of somebody else runs as a user of its own, and {lack}"),
+            NoBox::NoYes(lack) => write!(
+                f,
+                "without a user of its own the job can read passwords in the environment of your other programs, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
+                crate::native::MAY_READ
+            ),
+            NoBox::AzciHolds { variable } => write!(f, "the job could read {variable} in the environment of this azci: start azci without it"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),

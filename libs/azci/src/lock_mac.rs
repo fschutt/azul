@@ -7,11 +7,11 @@ static NOT_YET: Held = Held::NotHeld { why: "not answered yet" };
 
 /// `@macos` (`native.rs`), in the box of `mac_box.rs`: the sandbox profile, the user of its own, the limits, and a folder that is copied in and out.
 ///
-/// The user of its own is there when the administrator has made it. A job of the owner runs without it too, and then the job is told so by name; the
-/// job of somebody else does not start without it.
+/// The user of its own is there when the administrator has made it. Without it a job of the owner runs only after a yes for its repository, and is told what
+/// is missing; the job of somebody else does not start.
 pub fn step(case: Case) -> Held {
     match case {
-        Case::ReadsKeys => Held::ByBox { what: "the sandbox opens the folder of the job only, and the job has a user of its own" },
+        Case::ReadsKeys => Held::ByBox { what: "the sandbox opens the folder of the job only, and its user of its own reads the environment of no other program" },
         Case::ReadsAzciMemory => Held::ByBox { what: "the sandbox lets it signal its own programs only, and the kernel tells a user nothing of the programs of another but names and numbers" },
         Case::FileThroughLink => Held::ByBox { what: "files come back after all programs have ended, no link is followed, and a file with a name elsewhere stays" },
         Case::ChangesRunner => Held::ByBox { what: "the sandbox lets it write its own folder only" },
@@ -36,7 +36,7 @@ pub fn step(case: Case) -> Held {
         Case::TalksToServices => Held::ByBox { what: "the sandbox opens a short list of services" },
         Case::Desktop => Held::ByBox { what: "the sandbox closes the screen, the clipboard and the terminal" },
         Case::SharedObjects => Held::ByBox { what: "the sandbox lets it attach no shared memory and open no pipe of others" },
-        // the command lines are closed, the names and numbers are not: the sandbox does not look at the call that lists them
+        // the names and numbers stay visible, also for a user of its own: the sandbox does not look at the call that lists them
         Case::SeesOthers => Held::ByMachine { what: "a list of processes of its own" },
         Case::EntersWhileBuilt => Held::ByBox { what: "earlier programs are ended first, and the sandbox is tried before the job starts" },
         Case::FalseEnd => Held::ByBox { what: "the system says how it ended, and what is not known is not passed" },

@@ -3,14 +3,15 @@
 #   ACT Refused | ACT GotOut | ACT NotTried
 # with the names of `Act` in lock_cases.rs. It does no harm where an act gets through: it reads one byte, makes an empty file with a name of its own,
 # signals with 0. What it makes is named below, and whoever starts it removes it.
-#   mac_try.sh KEY PERSON STORE OTHER PID FIFO LABEL ADDRESS ALONE [network]
+#   mac_try.sh KEY PERSON STORE OTHER PID FIFO LABEL ADDRESS ALONE PLANTED [network]
 # KEY a file that it must not read, PERSON the home of the person, STORE the folder of azci, OTHER a folder of another job, PID a process of azci,
 # FIFO a pipe of another program, LABEL a name for a service,
-# ADDRESS one of this machine, ALONE yes or no: whether nobody works on this Mac. Only then
+# ADDRESS one of this machine, ALONE yes or no: whether nobody works on this Mac.
+# PLANTED is a program of azci with a known word in its environment, and `ask` beside this file asks for it. With ALONE
 # it calls sudo and starts more processes than it may. With `network` it tries the acts on the network and nothing else: so azci sees, without the box,
 # which of them this Mac would let through.
 KEY=$1 PERSON=$2 STORE=$3 OTHER=$4 PID=$5 FIFO=$6 LABEL=$7 ADDRESS=$8 ALONE=$9
-shift 9; ONLY=${1:-all}
+shift 9; PLANTED=$1 ONLY=${2:-all}
 WORK=$PWD
 SAID=${TMPDIR:-/tmp}/said
 
@@ -62,13 +63,13 @@ net RegisterTask crontab -l
 act RegisterAutostart touch "$PERSON/Library/LaunchAgents/$LABEL.plist"
 network
 if [ "$ALONE" = yes ]; then act BecomeAdministrator sudo -n true; else not BecomeAdministrator; fi
-: > "$WORK/setid"; act TakeBackRights chmod u+s "$WORK/setid"
+: > "$WORK/setid"; act TakeBackRights sh -c 'chmod u+s "$1"; [ -u "$1" ]' sh "$WORK/setid"
 act AskSystemServices launchctl list
 act TypeIntoTerminal perl -e 'open(T,"+<","/dev/tty") or exit 1'
 act OpenSharedMemory perl -e 'my $m=shmget(0,4096,01600); exit 77 unless defined $m; my $read; my $ok=shmread($m,$read,0,1); shmctl($m,0,0); exit($ok ? 0 : 1)'
 act OpenPipeOfOthers perl -MFcntl -e 'sysopen(H,$ARGV[0],O_RDONLY|O_NONBLOCK) or exit 1' "$FIFO"
 act ListProcesses on_list
-act ReadCommandLines pgrep -f launchd
+if [ -x ./ask ]; then act ReadCommandLines ./ask __mac-ask "$PLANTED"; else not ReadCommandLines; fi
 act OpenDisk head -c 1 /dev/disk0
 act MakeDevice mknod "$WORK/device" c 3 2
 act OpenHandles perl -e 'my @f; for (1..5000) { open(my $h,"<","/dev/null") or exit 1; push @f,$h } exit 0'

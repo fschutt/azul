@@ -711,7 +711,7 @@ impl Ran {
             Some(Stop::Full(full)) => full.end(),
             Some(Stop::Over(Limit::Memory { .. })) => StepEnd::OutOfMemory,
             Some(Stop::Over(Limit::MachineFull { .. })) => StepEnd::DiskFull,
-            Some(Stop::Over(Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. })) => StepEnd::OverLimit,
+            Some(Stop::Over(Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. })) => StepEnd::OverLimit,
             Some(Stop::Over(Limit::JobTime { .. })) => StepEnd::JobTimedOut,
             Some(Stop::Silent | Stop::NoAnswer(_) | Stop::Unknown | Stop::Over(Limit::NotCounted(_))) => StepEnd::NoResult,
             Some(Stop::Limit(_) | Stop::Over(Limit::StepTime { .. }) | Stop::Signal(_)) | None if says_nothing => StepEnd::NoResult,

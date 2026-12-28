@@ -30,6 +30,7 @@ use std::{
 
 use crate::{
     fsio,
+    mac_ask::{self, Planted, Seen},
     mac_profile::{self, Net, Reach},
     mac_shared::{self, Shared},
     mac_user::{self, JobUser, Tools},
@@ -82,16 +83,23 @@ const MOST_TOLD: usize = 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
     /// Of the person who owns this Mac.
-    Own,
+    Own(Yes),
     /// Of another one, whom the owner lets run jobs here. It needs the user of its own.
     #[allow(dead_code)]
     Member,
 }
 
+/// Whether the person has said for the repository that its jobs may run without a user of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Yes {
+    Said,
+    NotSaid,
+}
+
 /// What a job on this Mac does not have. It is told with each job, in the check and in the list of the node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gap {
-    /// It runs as the person: only the sandbox keeps it from the files and programs of the person.
+    /// It runs as the person: only the sandbox keeps it from the files of the person, and nothing from the words and variables of the person's programs.
     NoUser(mac_user::Lack),
     /// It runs on the kernel of this Mac.
     NoMachine,
@@ -104,7 +112,7 @@ pub enum Gap {
 impl fmt::Display for Gap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Gap::NoUser(lack) => write!(f, "no user of its own, only the sandbox, so it sees which programs of the person run and in which folders: {lack}"),
+            Gap::NoUser(lack) => write!(f, "no user of its own, only the sandbox, so it can read passwords in the environment of your other programs: {lack}"),
             Gap::NoMachine => f.write_str("no virtual machine of its own: it shares the kernel of this Mac"),
             Gap::SeesNumbers => f.write_str("no list of processes of its own: it sees the names and numbers of other programs"),
             Gap::NoShare => f.write_str("no limit of the processors: it only gives way to others"),
@@ -164,8 +172,9 @@ impl User {
 pub fn user_for(sender: Sender, found: Result<JobUser, mac_user::Lack>, me: u32) -> Result<(User, Vec<Gap>), NoBox> {
     let gaps = vec![Gap::NoShare, Gap::SeesNumbers, Gap::NoMachine];
     match (found, sender) {
-        (Ok(user), Sender::Own | Sender::Member) => Ok((User::Separate(user), gaps)),
-        (Err(lack), Sender::Own) => Ok((User::Person { uid: me }, std::iter::once(Gap::NoUser(lack)).chain(gaps).collect())),
+        (Ok(user), Sender::Own(Yes::Said | Yes::NotSaid) | Sender::Member) => Ok((User::Separate(user), gaps)),
+        (Err(lack), Sender::Own(Yes::NotSaid)) => Err(NoBox::NoYes(lack)),
+        (Err(lack), Sender::Own(Yes::Said)) => Ok((User::Person { uid: me }, std::iter::once(Gap::NoUser(lack)).chain(gaps).collect())),
         (Err(lack), Sender::Member) => Err(NoBox::NoUser(lack)),
     }
 }
@@ -173,7 +182,7 @@ pub fn user_for(sender: Sender, found: Result<JobUser, mac_user::Lack>, me: u32)
 /// What a job here lacks now, for the check and the list of the node. `Err`: no job runs here.
 pub fn gaps_here() -> Result<Vec<Gap>, NotStarted> {
     let me = may_start()?;
-    Ok(user_for(Sender::Own, mac_user::look(me), me)?.1)
+    Ok(user_for(Sender::Own(Yes::Said), mac_user::look(me), me)?.1)
 }
 
 /// What has to be so before anything of a job is touched. The number of this user.
@@ -203,6 +212,8 @@ pub enum NoProfile {
     NothingStarts(String),
     /// A program in it read a file that it must not read.
     Open,
+    /// The user of the job reads the environment of the person's programs.
+    SeesEnvironment,
 }
 
 impl fmt::Display for NoProfile {
@@ -211,6 +222,7 @@ impl fmt::Display for NoProfile {
             NoProfile::Missing => write!(f, "this macOS has no {}", mac_profile::PROGRAM),
             NoProfile::NothingStarts(why) => write!(f, "no program starts behind the sandbox profile: {why}"),
             NoProfile::Open => f.write_str("the sandbox profile does not hold: a program behind it read a file beside the folder of the job"),
+            NoProfile::SeesEnvironment => f.write_str("the user of the job does not hold: a program of it read the environment of a program of yours"),
         }
     }
 }
@@ -225,6 +237,9 @@ pub fn run(wanted: &Wanted, say: &mut dyn FnMut(&str)) -> Ran {
 fn held(wanted: &Wanted, gaps: &mut Vec<Gap>, told: &mut Vec<String>, say: &mut dyn FnMut(&str)) -> Result<BoxEnd, NotStarted> {
     let me = may_start()?;
     let (user, lacks) = user_for(wanted.sender, mac_user::look(me), me)?;
+    if let (User::Person { .. }, Some(variable)) = (&user, holds(std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()))) {
+        return Err(NoBox::AzciHolds { variable }.into());
+    }
     for gap in &lacks {
         say(&format!("this job has {gap}"));
     }
@@ -402,6 +417,11 @@ fn in_folder(wanted: &Wanted, user: &User, base: &Path, job: &Path, lock: &fs::F
         words
     };
     tried(&inside, &job.join(MARK), &base.join(PLANTED)).map_err(NoBox::Profile)?;
+    match user {
+        User::Separate(_) => closed_to_job(&inside, &programs.join("ask"), opens)?,
+        // it is open, and the person has said yes to that
+        User::Person { .. } => {}
+    }
     let words = inside(std::iter::once(program.into_os_string()).chain(wanted.args.iter().map(Into::into)).collect());
     let output = private::create(wanted.log).map_err(|e| fsio::io_error(wanted.log, &e))?;
     let errors = output.try_clone().map_err(|e| fsio::io_error(wanted.log, &e))?;
@@ -548,6 +568,34 @@ fn tried(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, may: &Path, may_not: &
         return Err(NoProfile::NothingStarts(why));
     }
     if reads(may_not)?.0 { Err(NoProfile::Open) } else { Ok(()) }
+}
+
+/// The first variable of this azci that holds a password by its name.
+fn holds(mut names: impl Iterator<Item = String>) -> Option<String> {
+    names.find(|name| crate::job_run::withheld(name))
+}
+
+/// Tries with each job that its user does not read the environment of the person's programs: the sandbox does not hold that, only the kernel does.
+fn closed_to_job(inside: &dyn Fn(Vec<OsString>) -> Vec<OsString>, program: &Path, opens: Opens) -> Result<(), NotStarted> {
+    let planted = Planted::start()?;
+    let azci = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
+    // on one volume this copies no bytes
+    fs::copy(&azci, program).map_err(|e| fsio::io_error(program, &e))?;
+    opened(program, opens, Bits::PROGRAM)?;
+    let words = inside(vec![program.into(), mac_ask::WORD.into(), planted.pid().to_string().into()]);
+    let mut command = mac_profile::command(&words).ok_or_else(|| "no program".to_string())?;
+    let status = command.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("the try of the environment: {e}"))?;
+    fs::remove_file(program).map_err(|e| fsio::io_error(program, &e))?;
+    judged(status.code()).map_err(|why| NoBox::Profile(why).into())
+}
+
+/// Only the one code that says "closed" lets the job start.
+fn judged(code: Option<i32>) -> Result<(), NoProfile> {
+    match code {
+        Some(code) if code == i32::from(Seen::Closed.code()) => Ok(()),
+        Some(code) if code == i32::from(Seen::Planted.code()) => Err(NoProfile::SeesEnvironment),
+        Some(_) | None => Err(NoProfile::NothingStarts("the program that asks for the environment of others did not answer".to_string())),
+    }
 }
 
 /// Waits for the program and looks at its limits.
@@ -943,6 +991,15 @@ fn limited(_: &mut Command, _: Limits, _: u64) {}
 // ---------------------------------------------------------------------------------------------------------------
 // the files
 
+/// Sets the bits of a file and looks at them again: macOS can say "done" and leave a bit away.
+#[cfg(unix)]
+pub fn set_bits(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, PermissionsExt::from_mode(mode)).map_err(|e| fsio::io_error(path, &e))?;
+    let has = fs::metadata(path).map_err(|e| fsio::io_error(path, &e))?.permissions().mode() & 0o7777;
+    if has == mode { Ok(()) } else { Err(format!("{}: its rights are {has:o} and not {mode:o}", path.display())) }
+}
+
 /// Whether the group of the job user gets the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Opens {
@@ -969,7 +1026,7 @@ fn opened(path: &Path, opens: Opens, bits: Bits) -> Result<(), String> {
         Opens::No => bits.person,
     };
     #[cfg(unix)]
-    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(|e| fsio::io_error(path, &e))?;
+    set_bits(path, mode)?;
     #[cfg(not(unix))]
     let _ = (path, mode);
     Ok(())

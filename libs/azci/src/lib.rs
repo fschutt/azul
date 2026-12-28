@@ -160,6 +160,7 @@ pub mod rights;
 pub mod mesh;
 mod job_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_ask;
 mod mac_box;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac_profile;
@@ -407,6 +408,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
         Some(mac_box::GUARD) => return mac_box::guard(&args[1..]),
+        Some(mac_ask::WORD) => return mac_ask::command(&args[1..]),
         _ => {}
     }
     if let Some((way, program)) = own_box_setup::asked(args) {

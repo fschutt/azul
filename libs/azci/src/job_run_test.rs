@@ -1219,6 +1219,7 @@ fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_p
         (Limit::Log { megabytes: 64 }, StepEnd::OverLimit),
         (Limit::Disk { takes: 1600, most: 1500 }, StepEnd::OverLimit),
         (Limit::Files { has: 9, most: 8 }, StepEnd::OverLimit),
+        (Limit::SharedObjects { most: 8 }, StepEnd::OverLimit),
         (Limit::MachineFull { megabytes: 100, percent_of_files: 50 }, StepEnd::DiskFull),
         (Limit::NotCounted("a folder".to_string()), StepEnd::NoResult),
     ] {

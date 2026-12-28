@@ -21,7 +21,7 @@ use std::{
 
 use crate::{
     job::Store,
-    mac_box::{self, Sender, Wanted},
+    mac_box::{self, Sender, Wanted, Yes},
     mac_profile::Net,
     native_linux, native_policy, native_setup,
     own_end::BoxEnd,
@@ -31,6 +31,8 @@ use crate::{
 
 /// The one runner type there is.
 const MACOS: &str = "macos";
+/// The flag by which the person lets the jobs of one repository run without a user of their own. It names what they can do then.
+pub const MAY_READ: &str = "--may-read-my-passwords";
 
 /// A step waits while the load per CPU is above this ...
 const BUSY_LOAD: f64 = 0.8;
@@ -156,6 +158,33 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             native_linux::write(&store.root, &list)?;
             crate::say(&format!("{name} is off the list of this node"));
         }
+        ["allow", MACOS, MAY_READ, repo] => {
+            // an agent does not say yes for the person
+            if crate::agent::strict_caller().is_agent() {
+                return Err(format!("{MAY_READ} is a yes of the person at this Mac: type it in a terminal"));
+            }
+            let (mut list, why) = native_linux::read(&store.root);
+            if let Some(why) = why {
+                return Err(format!("the list of this node is refused: {why}"));
+            }
+            let repo = native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
+            list.may_read.insert(repo.clone());
+            native_linux::write(&store.root, &list)?;
+            crate::say(&format!("@macos steps of {repo} run without a user of their own: they can read passwords in the environment of your other programs"));
+            if list.macos.is_none() {
+                crate::say("this machine runs no @macos steps yet: azci native allow macos");
+            }
+        }
+        ["forbid", MACOS, MAY_READ, repo] => {
+            let (mut list, why) = native_linux::read(&store.root);
+            if let Some(why) = why {
+                return Err(format!("the list of this node is refused: {why}"));
+            }
+            let repo = native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
+            list.may_read.remove(&repo);
+            native_linux::write(&store.root, &list)?;
+            crate::say(&format!("@macos steps of {repo} run only with a user of their own"));
+        }
         ["allow", MACOS, rest @ ..] => {
             if !cfg!(target_os = "macos") {
                 return Err("this is not a Mac".to_string());
@@ -177,11 +206,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
                 "this machine now runs @macos steps of your repositories. Such a step is a program that a job \
                  built. It runs in a sandbox, with a folder of its own and without a network.",
             );
-            lines_of_lane().iter().for_each(|line| crate::say(line));
+            lines_of_lane(&list).iter().for_each(|line| crate::say(line));
         }
         ["forbid", MACOS] => {
             let (mut list, _) = native_linux::read(&store.root);
             list.macos = None;
+            list.may_read.clear();
             native_linux::write(&store.root, &list)?;
             crate::say("this machine runs no @macos steps");
         }
@@ -257,9 +287,8 @@ pub fn run(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(&program).map_err(|e| crate::fsio::io_error(&program, &e))?.permissions();
-        permissions.set_mode(permissions.mode() | 0o100);
-        fs::set_permissions(&program, permissions).map_err(|e| crate::fsio::io_error(&program, &e))?;
+        let mode = fs::metadata(&program).map_err(|e| crate::fsio::io_error(&program, &e))?.permissions().mode() & 0o7777;
+        mac_box::set_bits(&program, mode | 0o100)?;
     }
     if !has_room(allowed) {
         waiting();
@@ -278,13 +307,21 @@ pub fn run(
         args: &args,
         net: Net::Closed,
         limits: Limits::here(Limits::small())?,
-        sender: Sender::Own,
+        sender: Sender::Own(said_for(&native_linux::read(&store.root).0, repo)),
         log,
         stop: &|| false,
     };
     let ran = mac_box::run(&wanted, say);
     ran.told.iter().for_each(|line| say(line));
     Ok(Outcome { job: None, passed: ran.end == BoxEnd::Passed, millis: began.elapsed().as_millis() as u64, ending: ending(&ran.end) })
+}
+
+/// Whether the person let the jobs of this repository run without a user of their own.
+fn said_for(list: &native_linux::List, repo: Option<&str>) -> Yes {
+    match repo.and_then(native_linux::repo_name) {
+        Some(repo) if list.may_read.contains(&repo) => Yes::Said,
+        Some(_) | None => Yes::NotSaid,
+    }
 }
 
 /// How the step ended, for the list of the steps.
@@ -297,9 +334,16 @@ fn ending(end: &BoxEnd) -> String {
 }
 
 /// What `azci native list` says of the Mac lane below the line that it is on: the locks that a job does not have here.
-pub fn lines_of_lane() -> Vec<String> {
+pub fn lines_of_lane(list: &native_linux::List) -> Vec<String> {
     match mac_box::gaps_here() {
-        Ok(gaps) => gaps.iter().map(|gap| format!("  weaker than on Linux: {gap}")).collect(),
+        Ok(gaps) => {
+            let mut lines: Vec<String> = gaps.iter().map(|gap| format!("  weaker than on Linux: {gap}")).collect();
+            if gaps.iter().any(|gap| matches!(gap, mac_box::Gap::NoUser(_))) {
+                let said = if list.may_read.is_empty() { "none".to_string() } else { list.may_read.iter().cloned().collect::<Vec<_>>().join(", ") };
+                lines.push(format!("  so it runs only the steps of these repositories, which may read your passwords: {said}"));
+            }
+            lines
+        }
         Err(why) => vec![format!("  runs none: {why}")],
     }
 }
