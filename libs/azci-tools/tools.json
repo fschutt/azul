@@ -777,6 +777,12 @@
           "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
           "upstream": null,
           "why": "The same end of a run, for a program that has the engine as a library and calls exit(): the tables of N-API are never destroyed."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/napi-char-of-arm.patch",
+          "sha384": "2194a6c831bc729ff769b17b97f62d77750981f3e2b60d6c46f5bf583040793f3f7625a394bc2d7b58dc810665a50bd7",
+          "upstream": null,
+          "why": "Wasmer's N-API did not compile for ARM Linux, where char is unsigned: node ran on no ARM server."
         }
       ],
       "wasixcc": true,
