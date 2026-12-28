@@ -25,7 +25,7 @@ fn web(text: &str) -> Web {
 }
 
 fn refused(text: &str, code: &str, place: &str, part: &str) {
-    let error = sitefile::parse(text, "0.3.0").expect_err(text);
+    let error = sitefile::parse(text, crate::pack::AZPROXY_VERSION).expect_err(text);
     assert_eq!(error.code, code, "{error}\n{text}");
     assert!(error.detail.contains(&format!(", {place}: ")), "{place} is not the place in {}", error.detail);
     assert!(error.detail.contains(part), "{part:?} is not in {}", error.detail);
