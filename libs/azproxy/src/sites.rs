@@ -69,6 +69,24 @@ pub enum Leads {
     Stranger,
 }
 
+/// Where a visitor is, as far as this server can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// On this computer or in its network.
+    Near,
+    /// Anywhere else, or not known.
+    Far,
+}
+
+impl Caller {
+    /// `address` is the one of the connection, or the one that a balancer of `proxy-from` names. When the request says that somebody passed it on, that
+    /// address is his, and nobody knows who stands behind him.
+    #[must_use]
+    pub fn of(address: Option<IpAddr>, head: &[u8]) -> Caller {
+        if address.is_some_and(is_near) && !crate::http::is_passed_on(head) { Caller::Near } else { Caller::Far }
+    }
+}
+
 /// What the plain listener does with a request.
 #[derive(Debug)]
 pub enum Route {
@@ -284,13 +302,13 @@ impl Sites {
         }
     }
 
-    /// Whether the app of a lone site is asked in the name `host`, for the visitor at `caller`. A name or an address near here is another machine for
+    /// Whether the app of a lone site is asked in the name `host`, for this visitor. A name or an address near here is another machine for
     /// everybody who is not near himself: `192.168.1.5` in his mail leads into his own network.
     #[must_use]
-    pub fn asks_app(&self, host: &HostSaid, local: Option<IpAddr>, caller: Option<IpAddr>) -> bool {
+    pub fn asks_app(&self, host: &HostSaid, local: Option<IpAddr>, caller: Caller) -> bool {
         match self.leads(host, local) {
             Leads::KnownName | Leads::OwnAddress => true,
-            Leads::NearHere => caller.is_some_and(is_near),
+            Leads::NearHere => caller == Caller::Near,
             Leads::Stranger => false,
         }
     }

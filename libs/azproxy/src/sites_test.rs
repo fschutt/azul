@@ -100,10 +100,23 @@ fn a_name_near_here_is_for_a_visitor_who_is_near() {
             (at("6.6.6.6"), false), (at("::ffff:6.6.6.6"), false), (at("2600::6"), false), (None, false),
             (at("192.168.1.9"), true), (at("::ffff:192.168.1.9"), true), (at("127.0.0.1"), true), (at("::1"), true), (at("fe80::9"), true), (at("fd00::9"), true),
         ] {
+            let caller = Caller::of(caller, b"GET / HTTP/1.1\r\nHost: x\r\nAccept: via: x");
             assert_eq!(sites.asks_app(&said, at("::ffff:192.168.1.5"), caller), wanted, "{host} for {caller:?}");
         }
     }
     for (host, local, wanted) in [("a.test", "192.168.1.5", true), ("7.7.7.7", "7.7.7.7", true), ("7.7.7.8", "7.7.7.7", false), ("b.test", "7.7.7.7", false)] {
-        assert_eq!(sites.asks_app(&crate::http::host_said(host).unwrap(), at(local), at("6.6.6.6")), wanted, "{host} at {local}");
+        assert_eq!(sites.asks_app(&crate::http::host_said(host).unwrap(), at(local), Caller::Far), wanted, "{host} at {local}");
+    }
+}
+
+/// A tunnel on this computer: the address of the connection is near, and the visitor may be anybody.
+#[test]
+fn a_visitor_whose_request_was_passed_on_is_not_near() {
+    let near: Option<IpAddr> = Some("127.0.0.1".parse().unwrap());
+    for line in ["X-Forwarded-For: 6.6.6.6", "x-forwarded-proto: https", "Forwarded: for=6.6.6.6", "VIA: 1.1 tunnel", "Via:1.1 tunnel", "X-Real-IP: 6.6.6.6", "CF-Connecting-IP: 6.6.6.6"] {
+        assert_eq!(Caller::of(near, format!("GET / HTTP/1.1\r\nHost: localhost\r\n{line}").as_bytes()), Caller::Far, "{line}");
+    }
+    for line in ["Viable: x", "X-Real: x", "Accept: x-forwarded-for: x"] {
+        assert_eq!(Caller::of(near, format!("GET /via: HTTP/1.1\r\nHost: localhost\r\n{line}").as_bytes()), Caller::Near, "{line}");
     }
 }

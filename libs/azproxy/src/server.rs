@@ -46,7 +46,7 @@ use crate::{
     rates::{self, Call, May},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
-    sites::{Route, Sites},
+    sites::{Caller, Route, Sites},
     tls::{Certificates, TlsConfig, TlsStream},
 };
 
@@ -1083,7 +1083,7 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
 fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
         // A lone site answers every host, but its app does not ([`Sites::asks_app`]).
-        Route::Site(shared) if request.host.as_deref().is_some_and(|host| http::host_said(host).is_none_or(|said| !sites.asks_app(&said, nobody.local.map(|local| local.ip()), nobody.client))) && shared.get().is_some_and(|site| site.meta.as_ref().is_some_and(|meta| meta.run.is_some())) => (nobody.page(request.host.as_deref(), now), None),
+        Route::Site(shared) if request.host.as_deref().is_some_and(|host| http::host_said(host).is_none_or(|said| !sites.asks_app(&said, nobody.local.map(|local| local.ip()), nobody.caller))) && shared.get().is_some_and(|site| site.meta.as_ref().is_some_and(|meta| meta.run.is_some())) => (nobody.page(request.host.as_deref(), now), None),
         Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
         Route::Foreign => (nobody.page(request.host.as_deref(), now), None),
@@ -1095,6 +1095,7 @@ struct Nobody<'a> {
     check: &'a crate::unknown::HostCheck,
     local: Option<SocketAddr>,
     client: Option<IpAddr>,
+    caller: Caller,
 }
 
 impl Nobody<'_> {
@@ -1453,7 +1454,7 @@ impl Lane {
                     keep = request.keep_alive && served + 1 < MOST_REQUESTS_PER_CONNECTION;
                     let extras = http::extras(&head);
                     let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
-                    let nobody = Nobody { check, local, client: address };
+                    let nobody = Nobody { check, local, client: address, caller: Caller::of(address, &head) };
                     match mode {
                         Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
                         Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
