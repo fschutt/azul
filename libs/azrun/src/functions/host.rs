@@ -49,7 +49,7 @@ use super::{
 };
 use crate::{
     cap::{Caps, Group, Place},
-    engine::{self, Landlock},
+    engine::{self, Walled},
     logs::{redact, Logs},
     refusals::{Heard, Refusals},
     room, sys,
@@ -163,7 +163,7 @@ pub struct Sandboxes {
     hosts: Mutex<BTreeMap<String, Arc<Host>>>,
     caps: Arc<Caps>,
     refusals: Arc<Refusals>,
-    landlock: Landlock,
+    walls: Walled,
 }
 
 impl Sandboxes {
@@ -173,7 +173,7 @@ impl Sandboxes {
     /// # Errors
     ///
     /// A sentence for a folder, a file or a socket that cannot be made.
-    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>, refusals: Arc<Refusals>, landlock: Landlock) -> Result<Sandboxes, String> {
+    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>, refusals: Arc<Refusals>, walls: Walled) -> Result<Sandboxes, String> {
         let dir = home.join("sandbox");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let socket = dir.join("s.sock");
@@ -185,7 +185,7 @@ impl Sandboxes {
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
         thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || crate::fault::again("azrun", "the door for new sandboxes", &|| false, &mut || arrive(&listener, &table))).map_err(|error| format!("cannot start a thread: {error}"))?;
-        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps, refusals, landlock })
+        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps, refusals, walls })
     }
 
     fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, String> {
@@ -203,14 +203,14 @@ impl Sandboxes {
         let (azrun, program, cache, socket) = (self.program.clone(), set.program.clone(), self.cache.clone(), self.socket.clone());
         // Behind walls of its own: it reads what its sandboxes read (each of them only one tree of it), and the package; it writes the compiled code.
         let walls = Walls { run: vec![azrun.clone()], read: vec![package.clone(), trees.to_path_buf(), "/proc".into()], write: vec![cache.clone()], bind: Vec::new(), connect: Vec::new() };
-        let without = self.landlock;
+        let without = self.walls;
         let start = move |group: Option<&Group>| -> io::Result<(Child, sys::Ear)> {
             let mut command = Command::new(&azrun);
             command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&program).arg("--cache").arg(&cache).arg("--socket").arg(&socket);
             match without {
-                Landlock::Needed => {}
-                Landlock::GoWithout => {
-                    command.arg("--landlock").arg("without");
+                Walled::Needed => {}
+                Walled::GoWithout => {
+                    command.arg("--walls").arg("without");
                 }
             }
             command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
