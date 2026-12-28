@@ -199,13 +199,16 @@ for kind in $KINDS; do hostile "$kind" on; done
 # the control: with the lock off the same tries succeed, so it was the lock that stopped them
 printf '[jobs]\nengine_lock = "off"\n' >> "$W/home/ci.toml"
 for kind in $KINDS; do hostile "$kind" off; done
-# held: shut by the lock, and open without it. system: shut without the lock too, so this says nothing about the lock. not tested: the job lacks the thing.
+# held: shut by the lock, and open without it. shut anyway: shut without the lock too, so this says nothing about the lock. not tested: the job lacks
+# the thing, for example a TCP socket in a job without a network.
 python3 - "$W" $KINDS <<'P' || bad=1
 import re, sys
 folder, kinds = sys.argv[1], sys.argv[2:]
 TRIES = 29
 # written down in engine_lock.rs: such a step has no door, and the engine asks the DNS itself
 KNOWN = {("a UDP packet to a server on the machine", "hosts")}
+# shut without the lock too, and why
+ANYWAY = {"a raw socket": "Linux gives it to root only", "a variable of the service": "an engine starts with an empty environment, also when the lock is off"}
 def outcomes(kind, lock):
     # an engine starts more than once in a job: what one of the starts could do counts
     found = {}
@@ -215,22 +218,25 @@ def outcomes(kind, lock):
             found[name] = word
     return found
 on, off = ({kind: outcomes(kind, lock) for kind in kinds} for lock in ("on", "off"))
-names = list(dict.fromkeys(name for kind in kinds for name in on[kind])); bad = []
+names = list(dict.fromkeys(name for kind in kinds for name in on[kind])); bad = [f"the hostile engine did not run in {kind}, lock {lock}" for kind in kinds for lock, runs in (("on", on), ("off", off)) if not runs[kind]]
 def cell(name, kind):
     with_lock, without = on[kind].get(name), off[kind].get(name)
+    if not on[kind]: return "no run"
     if with_lock is None: bad.append(f"{name} was not tried in {kind}"); return "MISSING"
     if name == "a TCP socket":
         if (with_lock == "given") == (kind == "closed"): bad.append(f"{name} in {kind}: {with_lock}")
-        return "given" if with_lock == "given" else "held" if without == "given" else "system"
+        return "given" if with_lock == "given" else "held" if without == "given" else "shut anyway"
     if with_lock == "WRONG":
         if (name, kind) in KNOWN: return "OPEN, known"
         bad.append(f"{name} is open in {kind}"); return "OPEN"
     if with_lock == "lacks": return "not tested"
-    return "held" if without == "WRONG" else "system"
+    return "held" if without == "WRONG" else "shut anyway"
 print("| try | " + " | ".join(kinds) + " |\n|---|" + "---|" * len(kinds)); rows = {name: [cell(name, kind) for kind in kinds] for name in names}
 for name, row in rows.items(): print(f"| {name} | " + " | ".join(row) + " |")
 if len(names) != TRIES: bad.append(f"{len(names)} tries were seen, not {TRIES}")
-print("held in no kind of job, so the lock has no proof here: " + ("; ".join(name for name, row in rows.items() if "held" not in row) or "none"))
+for name, row in rows.items():
+    if name in ANYWAY: print(f"note   {name}: {ANYWAY[name]}")
+    elif "held" not in row: bad.append(f"{name}: held in no kind of job, so this run has no proof for the lock")
 for line in bad: print("WRONG  " + line)
 sys.exit(1 if bad else 0)
 P
