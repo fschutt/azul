@@ -1547,7 +1547,7 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
     step.command.stdout(open()?).stderr(open()?);
     private::like_the_user(&mut step.command);
     let end = run_noted(job, &sealed, step, COMMAND_LIMIT);
-    if let (BoxEnd::Code(_), Some(foreign)) = (&end, machine.refused_in(&job_run::tail_of(&job.log_path()), outside.files, outside.below)) {
+    if let (BoxEnd::Code(_), Some(foreign)) = (&end, machine.refused_in(&crate::stepwise::tail_of(&job.log_path()), outside.files, outside.below)) {
         crate::ci_log::line(job, &foreign.with_member(store));
     }
     if let Some((_, pass)) = &pass {

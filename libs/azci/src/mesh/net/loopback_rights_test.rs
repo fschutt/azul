@@ -221,7 +221,7 @@ async fn settings_that_are_half_written_or_gone_stop_every_job_until_good_ones_c
 
 /// The question of a native job, as a member sends it. Whatever it claims, the machine that is asked looks itself.
 fn native_question(change: impl FnOnce(&mut crate::native_sent::Ask)) -> String {
-    use crate::{azci_approve::{HasFile, Sent}, azci_json::Ask as Line, own_limits::Limits};
+    use crate::{approval::HasFile, azci_approve::Sent, azci_json::Ask as Line, own_limits::Limits};
     let asks = std::collections::BTreeSet::from([Line::Native(Limits::small())]);
     let sent = Sent { repository: "github.com/acme/app".to_string(), commit: String::new(), file: None, known: HasFile::No, asks, by_person: std::collections::BTreeSet::new() };
     let mut ask = crate::native_sent::Ask { arch: crate::plan::this_arch(), below: String::new(), command: "make".to_string(), sent };

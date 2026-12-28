@@ -5,10 +5,8 @@ use std::{
 
 use super::*;
 use crate::{
-    approval::{Approval, Shut},
-    azci_approve::HasFile,
+    approval::{Approval, HasFile, Shut},
     azci_json::Ask as Line,
-    refusal,
     rights::Rule,
     scratch::Scratch,
 };
@@ -66,14 +64,13 @@ fn a_question_with_anything_strange_is_refused() {
 
 #[test]
 fn a_native_job_runs_only_when_all_of_it_holds() {
-    let on = Applied { rule: Rule::default(), version: 7, native: true, ..Applied::default() };
+    let on = Applied { rule: Rule::default(), native: true, version: 7, me: "me".to_string(), keeper: "owner".to_string(), agent: false };
     let with_line = |_: &str| Ok(Some(approval(BTreeSet::from([Line::Native(Limits::small())]))));
     assert_eq!(ask("make").admit(&on, "sender", &with_line), Ok(()));
     // the switch is off, which is what a machine says about which nobody decided
     let off = Applied { native: false, ..on.clone() };
     let why = ask("make").admit(&off, "sender", &with_line).unwrap_err();
     assert_eq!(why, Refusal::NativeOff { settings: 7 });
-    assert_eq!(ask("make").admit(&Applied::default(), "sender", &with_line).unwrap_err(), Refusal::NativeOff { settings: 0 });
     // the repository is not approved, its approval has no such line, or it cannot be read
     let nothing = |_: &str| Ok(None);
     let no_line = |_: &str| Ok(Some(approval(BTreeSet::new())));
@@ -102,12 +99,11 @@ fn a_native_job_brings_no_secret_and_no_tool() {
     for with in [Spec { packages: vec!["python".to_string()], ..spec.clone() }, Spec { variables: vec![("LD_PRELOAD".to_string(), "x".to_string())], ..spec }] {
         assert_eq!(brings_nothing(&with, &[]), Err(Refusal::NativeBrings { what: Brings::Tools }));
     }
-    let _ = refusal::Brings::Tools;
 }
 
 /// Two folders: what was sent, and the place.
 fn beds(name: &str) -> (Scratch, PathBuf, PathBuf) {
-    let keep = crate::scratch::Scratch::new(&format!("sent-{name}"));
+    let keep = Scratch::new(std::env::temp_dir().join(format!("azci-sent-{name}-{}", std::process::id())));
     let (from, to) = (keep.join("from"), keep.join("to"));
     fs::create_dir_all(&from).unwrap();
     fs::create_dir_all(&to).unwrap();
