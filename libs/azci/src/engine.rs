@@ -81,7 +81,8 @@ impl Runtime for WasmerChild {
 
 /// A question to the engine itself: no guest runs, and it gets nothing of the machine. Where no lock can be had the question is asked without one.
 fn ask(engine: &dyn Runtime, args: &[&str]) -> Result<std::process::Output, String> {
-    let lock = Lock::with(Setting::On).unwrap_or(Lock::Off);
+    // the engines of the tests are shell scripts, which start other programs
+    let lock = if cfg!(test) { Lock::Off } else { Lock::with(Setting::On).unwrap_or(Lock::Off) };
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     engine.command(&args, &Reach::nothing(lock))?.output().map_err(|e| format!("{}: {e}", engine.program().display()))
 }

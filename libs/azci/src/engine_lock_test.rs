@@ -141,6 +141,15 @@ mod inside {
         door: TcpListener,
         other: TcpListener,
         _sockets: Vec<UnixListener>,
+        /// A process of the same user, as azci is one: the process of the test hides its environment.
+        outside: std::process::Child,
+    }
+
+    impl Drop for Bed {
+        fn drop(&mut self) {
+            // drop: it is over
+            let _ = self.outside.kill().and_then(|()| self.outside.wait());
+        }
     }
 
     fn bed(name: &str) -> Bed {
@@ -157,7 +166,7 @@ mod inside {
         std::os::unix::fs::symlink(place.join("loop/0/5432"), place.join("loop/job/5432")).unwrap();
         let sockets = ["node/azci.sock", "loop/0/5432"].map(|name| UnixListener::bind(place.join(name)).unwrap()).into();
         let port = || TcpListener::bind("127.0.0.1:0").unwrap();
-        Bed { door: port(), other: port(), _sockets: sockets, place }
+        Bed { door: port(), other: port(), _sockets: sockets, outside: Command::new("sleep").arg("60").spawn().unwrap(), place }
     }
 
     fn tried(bed: &Bed, lock: Lock) -> BTreeMap<String, bool> {
@@ -172,7 +181,7 @@ mod inside {
         };
         let args = ["engine_lock::tests::inside::the_program_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
         let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();
-        let words = [bed.place.display().to_string(), bed.door.local_addr().unwrap().port().to_string(), bed.other.local_addr().unwrap().port().to_string(), std::process::id().to_string()];
+        let words = [bed.place.display().to_string(), bed.door.local_addr().unwrap().port().to_string(), bed.other.local_addr().unwrap().port().to_string(), bed.outside.id().to_string()];
         start.command().env(PLACE, words.join("\n"));
         if lock == Lock::Off {
             // what the service would have handed on
