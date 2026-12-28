@@ -127,6 +127,8 @@ pub struct NodeReport {
     pub speed: u32,
     pub link_mbps: u32,
     pub state: State,
+    /// Why it takes no further command of one job now, empty when it does. The jobs of a workflow have places of their own.
+    pub full: String,
     /// The owner allows steps that run natively here (`brew`, `codesign`).
     pub native: bool,
     /// The steps that run natively here run in the lockdown.
@@ -182,6 +184,7 @@ impl NodeReport {
             speed: 1000,
             link_mbps: 1000,
             state: State::Open,
+            full: String::new(),
             native: false,
             lockdown: false,
             kvm: false,

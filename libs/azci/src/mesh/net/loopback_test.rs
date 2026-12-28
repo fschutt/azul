@@ -691,7 +691,7 @@ async fn a_detached_job_keeps_its_place_until_it_ends_and_a_cancel_stops_it() {
     let box_node = serve(kept106.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
     let (home, lap, _, _kept) = join_and_accept(&box_node, "mac6").await;
     let store = BlobStore::open(home.blobs_dir()).unwrap();
-    let (_caller, conn) = dial(&home, &box_node).await;
+    let (caller, conn) = dial(&home, &box_node).await;
     let start = |name: String| {
         let (conn, lap, store) = (conn.clone(), &lap, &store);
         async move { client::start_detached(&conn, lap, store, tree_with(&scratch(&name), "x"), &job("sleep 30"), now_s()).await }
@@ -701,6 +701,9 @@ async fn a_detached_job_keeps_its_place_until_it_ends_and_a_cancel_stops_it() {
     // the connection that sent them is not the job's: the box still counts both
     let full = start("loop6-tree-c".to_string()).await.unwrap_err();
     assert!(full.begun == Begun::No && full.why.contains("2 jobs already"), "{full:?}");
+    // whoever asks before sending learns it from the pong, and the scheduler passes the box by
+    let report = crate::mesh::net::ci_net::facts_of(&caller.ping(&conn).await.unwrap().about).report.unwrap();
+    assert_eq!(report.full, "it runs 2 jobs already");
 
     let stopped = client::cancel_job(&conn, &lap, &first, now_s()).await.unwrap();
     assert_eq!(stopped.status, JobStatus::Cancelled);

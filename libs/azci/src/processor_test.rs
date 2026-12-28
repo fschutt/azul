@@ -100,7 +100,7 @@ fn a_program_of_another_processor_does_not_start_although_a_handler_would_run_it
     let said = foreign.to_string();
     assert!(said.contains("arm is a program for arm64") && said.contains("this machine is x64"), "{said}");
     assert_eq!(arm.check(&at("intel")).unwrap_err().cpu, Cpu::X64);
-    for (machine, own) in [(&intel, "intel"), (&arm, "arm"), (&intel, "text"), (&intel, "run.sh"), (&intel, "nowhere")] {
+    for (machine, own) in [(&intel, "intel"), (&arm, "arm"), (&intel, "text"), (&bed.machine(this_arch()), "run.sh"), (&intel, "nowhere")] {
         assert_eq!(machine.check(&at(own)), Ok(()), "{own}");
     }
     // a script that an emulated program reads

@@ -1050,6 +1050,8 @@ fn run_anywhere(store: &Store, args: &[String], given: &secrets::Given) -> Resul
         };
         if let (plan::State::Open, Err(why)) = (&report.state, member_takes(&name, &report, &run)) {
             report.state = plan::State::Refuses(why.to_string());
+        } else if report.state == plan::State::Open && !report.full.is_empty() {
+            report.state = plan::State::Refuses(report.full.clone());
         }
         nodes.push(report);
     }
