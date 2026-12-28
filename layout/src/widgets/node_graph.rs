@@ -2727,11 +2727,14 @@ fn render_node(
             }),
         )),
     ];
-    // ...and what it declares after it.
-    const NODE_BOX_WIDTH: CssPropertyWithConditions =
+    // ...and what it declares after it: its width with its padding and its border, which is where its wires begin
+    // (`NODE_WIDTH`).
+    const NODE_BOX_WIDTH: [CssPropertyWithConditions; 2] = [
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
         CssPropertyWithConditions::simple(CssProperty::Width(LayoutWidthValue::Exact(
             LayoutWidth::Px(PixelValue::const_px(250)),
-        )));
+        ))),
+    ];
 
     // NODE RENDER FUNCTION BEGIN
 
@@ -2834,7 +2837,7 @@ fn render_node(
         .with_css_props({
            // .node_graph_node: the constants, this node's transform, the width -
            // in the order the box has always declared them in
-           let mut props = Vec::with_capacity(NODE_BOX_PROPERTIES.len() + 2);
+           let mut props = Vec::with_capacity(NODE_BOX_PROPERTIES.len() + 3);
            props.extend_from_slice(NODE_BOX_PROPERTIES);
            props.push(CssPropertyWithConditions::simple(CssProperty::Transform(StyleTransformVecValue::Exact(
                if scale_factor == 1.0 {
@@ -2849,7 +2852,7 @@ fn render_node(
                     ]
                }.into()
            ))));
-           props.push(NODE_BOX_WIDTH);
+           props.extend(NODE_BOX_WIDTH);
            props.into()
         })
         .with_ids_and_classes({
