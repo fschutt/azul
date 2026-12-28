@@ -368,7 +368,7 @@ pub fn rules(_walls: &crate::walls::Walls, _who: azlin_syscalls::Who) -> std::io
 #[cfg(unix)]
 pub fn enter_group(command: &mut Command, procs: std::fs::File) {
     use std::{io::Write, os::unix::process::CommandExt};
-    // SAFETY: the closure runs between fork and exec and makes one write(2) on a file that is open already; it takes no lock and allocates nothing.
+    // SAFETY: the closure runs between fork and exec and makes one write(2) on a file that is open already; it takes no lock and no new memory.
     unsafe {
         command.pre_exec(move || (&procs).write_all(b"0"));
     }
@@ -390,7 +390,7 @@ pub fn own_group(command: &mut Command, rules: Option<Rules>) {
     #[cfg(target_os = "linux")]
     let parent = i32::try_from(std::process::id()).unwrap_or(0);
     // SAFETY: the closure runs between fork and exec and calls only pthread_sigmask, sigemptyset, prctl, getppid and the calls of
-    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `Ready::enter`; it takes no lock and allocates nothing.
+    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `Ready::enter`; it takes no lock and no new memory.
     unsafe {
         command.pre_exec(move || {
             #[cfg(target_os = "linux")]
