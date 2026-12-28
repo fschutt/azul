@@ -7,6 +7,9 @@
 //! PAM's yes counts only when it asked for the password in secret, once, and got the one that was typed: a computer whose rules let everybody
 //! in without a question proves nothing.
 
+pub mod dialog;
+pub mod terminal;
+
 use zeroize::Zeroizing;
 
 /// The longest password that PAM takes.
@@ -104,5 +107,43 @@ impl Passwords for OfTheSystem {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "local_account_pam.rs"]
 mod pam;
+
+/// Whether the account that runs this program has a password that somebody could type.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HasPassword {
+    Yes,
+    /// It is locked, or there is none: whoever uses the account comes in with a key.
+    No,
+    NotKnown,
+}
+
+/// `passwd -S` says it about the own account, and the file it reads belongs to the administrator.
+#[cfg(target_os = "linux")]
+pub fn has_password() -> HasPassword {
+    let said = std::process::Command::new("/usr/bin/passwd").arg("-S").env_clear().env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
+    match said {
+        Ok(out) if out.status.success() => status_of(&String::from_utf8_lossy(&out.stdout)),
+        Ok(_) | Err(_) => HasPassword::NotKnown,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn has_password() -> HasPassword {
+    HasPassword::NotKnown
+}
+
+/// The second word of the line: `name P 2026-01-01 0 99999 7 -1`.
+#[cfg(any(target_os = "linux", test))]
+fn status_of(line: &str) -> HasPassword {
+    match line.split_whitespace().nth(1) {
+        Some("P" | "PS") => HasPassword::Yes,
+        Some("L" | "LK" | "NP") => HasPassword::No,
+        Some(_) | None => HasPassword::NotKnown,
+    }
+}
+
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod tests;

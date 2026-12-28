@@ -61,7 +61,7 @@ static TOOLS: [Tool; 6] = [
     },
     Tool {
         name: "azci_logs",
-        description: "Gives the last log lines of a job, as data between markers (tail, 40 by default) or of a workflow step.",
+        description: "Gives the last log lines (tail, 40 by default) of a job or workflow step, as data.",
         schema: r#"{"type":"object","properties":{"job":{"type":"string"},"node":{"type":"string"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
     },
     Tool {
