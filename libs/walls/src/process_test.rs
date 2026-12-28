@@ -1,0 +1,99 @@
+use super::*;
+
+#[test]
+fn words_are_read_back_and_others_name_nobody() {
+    let process = Process { number: 4711, moment: "123-ab-cd".to_string() };
+    assert_eq!(process.to_string().parse(), Ok(process));
+    for text in ["", "4711", "4711 ", "x 1-a", "0 1-a", "1 1-a", "4294967295 1-a", "-5 1-a", "4711 1 2", "4711 1\n5"] {
+        assert_eq!(text.parse::<Process>(), Err(NoProcess), "{text:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod on_linux {
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Child, Command},
+    };
+
+    use super::*;
+
+    fn sleeping() -> Child {
+        Command::new("/bin/sleep").arg("120").process_group(0).spawn().unwrap()
+    }
+
+    /// A child and what it is.
+    fn begun(mut command: Command) -> (Child, Process) {
+        let child = command.spawn().unwrap();
+        let process = Process::of(child.id()).unwrap();
+        (child, process)
+    }
+
+    #[test]
+    fn a_process_runs_until_somebody_has_waited_for_its_end() {
+        let mut child = sleeping();
+        let process = Process::of(child.id()).unwrap();
+        assert_eq!(process.runs(), Runs::Yes);
+        assert_eq!(process.end(What::TheProcess), Ended::Told);
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(process.runs(), Runs::No);
+        assert_eq!(process.end(What::TheProcess), Ended::Gone);
+        assert_eq!(process.end(What::ItsGroup), Ended::Gone);
+    }
+
+    #[test]
+    fn another_process_with_the_number_is_left_alone() {
+        let mut child = sleeping();
+        let real = Process::of(child.id()).unwrap();
+        let earlier = Process { number: child.id(), moment: format!("1-{}", real.moment.split_once('-').unwrap().1) };
+        let before_the_start = Process { number: child.id(), moment: "1-another-start".to_string() };
+        for other in [earlier, before_the_start] {
+            assert_eq!(other.runs(), Runs::No);
+            assert_eq!(other.end(What::TheProcess), Ended::Gone);
+            assert_eq!(other.end(What::ItsGroup), Ended::Gone);
+        }
+        assert_eq!(child.try_wait().unwrap(), None);
+        assert_eq!(real.end(What::ItsGroup), Ended::Told);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_group_ends_also_when_the_one_that_led_it_is_gone() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 120 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped());
+        let (mut child, process) = begun(command);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+        child.wait().unwrap();
+        let left = Process::of(line.trim().parse().unwrap()).unwrap();
+        assert_eq!((process.runs(), left.runs()), (Runs::No, Runs::Yes));
+        assert_eq!(process.end(What::ItsGroup), Ended::Told);
+        for _ in 0..200 {
+            // whoever took it over waits for it
+            if left.runs() == Runs::No {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("{left} goes on");
+    }
+
+    #[test]
+    fn a_process_in_the_group_of_others_does_not_take_them_along() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("120");
+        let (mut child, process) = begun(command);
+        assert_eq!(process.end(What::ItsGroup), Ended::NoGroup);
+        assert_eq!(child.try_wait().unwrap(), None);
+        assert_eq!(process.end(What::TheProcess), Ended::Told);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn the_system_itself_is_no_process_to_end() {
+        for number in [0, 1, u32::MAX] {
+            assert_eq!(Process::of(number).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(Process::of(i32::MAX as u32).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+}

@@ -2816,6 +2816,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-walls"
+version = "0.1.0"
+dependencies = [
+ "azlin-syscalls",
+ "libc",
+]
+
+[[package]]
 name = "azlin-webauthn"
 version = "0.1.0"
 dependencies = [
