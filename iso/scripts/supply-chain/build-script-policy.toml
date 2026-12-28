@@ -77,13 +77,6 @@ review = "audited"
 reason = "build.rs asks rustc_version for the channel and emits one stable/beta/nightly cfg; nothing else; only built for other targets (not Linux or macOS) (wasm)"
 reviewed = ["0.3.3:7a768539ac50180e9ad20c39ce9add855057847d1e6ab0378b6193a83f40eba3"]
 
-[crate."atomic-polyfill"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs matches TARGET against a table of embedded targets and emits polyfill_* cfgs; no files, no processes; only built for other targets (not Linux or macOS) (embedded)"
-reviewed = ["1.0.3:36aee49e066fe78c35a0284b0b780a77f0aba90c009301a984a40de82994474b"]
-
 [crate."autocfg"]  # build-dependency
 allow = true
 risk = "low"
@@ -194,7 +187,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs picks 32/64-bit limbs and the serial/simd/avx512 backend from CARGO_CFG_* (target arch, pointer width, target features, curve25519_dalek_* cfgs) and probes the rustc version via rustc_version; no files"
-reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.0.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
+reviewed = ["4.1.3:c9b37d3dd0d36957eec457733ef5190b7bf18d43bd9c5ee83bcbdacf3a2cdb5d", "5.1.0:96e6bbf5f6233803a1dbf734ec1a2b086082a2b16b547ba60843c44a3bcb2b90"]
 
 [crate."curve25519-dalek-derive"]  # proc-macro
 allow = true
@@ -382,8 +375,8 @@ reviewed = ["0.2.0:d59804ac360570245c225aa41ba9ea5a5910e5e0631e0f57e0c3c18ba6f3e
 allow = true
 risk = "low"
 review = "audited"
-reason = "0.7 build.rs maps TARGET prefixes (thumbv*, armv7*, avr, riscv32...) to arch and atomic cfgs and asks rustc_version for the channel; no files, no other processes. 0.8 (faster-hex's, for gix) sets has_atomic_load_store for a fixed list of embedded TARGETs and, off aarch64, compiles a no_std `clrex` probe in OUT_DIR with $RUSTC (behind $RUSTC_WRAPPER when set) to emit arm_llsc; nothing else (read 0.8.0)"
-reviewed = ["0.7.17:ccec70fcead425a4254f5132d4bc66edfd51986ea2f9aba3706e1e9d96ca12bc", "0.8.0:d55ee39c13f36dcab7c7aec8ad44944cf1e1b97de0f539c64356cf78a8cd05d7"]
+reason = "0.8 (faster-hex's, for gix) sets has_atomic_load_store for a fixed list of embedded TARGETs and, off aarch64, compiles a no_std `clrex` probe in OUT_DIR with $RUSTC (behind $RUSTC_WRAPPER when set) to emit arm_llsc; nothing else (read 0.8.0)"
+reviewed = ["0.8.0:d55ee39c13f36dcab7c7aec8ad44944cf1e1b97de0f539c64356cf78a8cd05d7"]
 
 [crate."httparse"]  # build-script
 allow = true
@@ -620,7 +613,7 @@ reviewed = ["1.3.0:61c63ceb15b8995c022f09d53e0502141bb160fedfa7bdf59522f58e11228
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs unconditionally prints cfg has_i128; nothing else (only via rsa)"
+reason = "build.rs unconditionally prints cfg has_i128; nothing else (only via azlin-cloud-kit's blind signatures)"
 reviewed = ["0.8.6:d616ca59ee325bb56bb19cd9b1925ed8032827182c7d4adcc7bdaf5cb05ebf9a"]
 
 [crate."num-traits"]  # build-script
@@ -831,7 +824,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "build.rs reads target cfgs and its own rustix_* cfgs, runs $RUSTC (through RUSTC_WRAPPER) to trial-compile feature probes into OUT_DIR (probe file deleted after), and picks the linux_raw or libc backend"
-reviewed = ["1.1.5:974e6be7580d01170645953137be35a60d445c4f605859b5de2be2663742a2bb"]
+reviewed = ["1.1.6:974e6be7580d01170645953137be35a60d445c4f605859b5de2be2663742a2bb"]
 
 [crate."rustls"]  # build-script
 allow = true
@@ -886,8 +879,8 @@ reviewed = ["1.0.228:ecbc1eff129d431cb54b9b120d0bd7cbf675283ea4236f5c7c4a4cf5435
 allow = true
 risk = "low"
 review = "audited"
-reason = "build.rs picks the 32- or 64-bit limb width cfg for the float parser from CARGO_CFG_TARGET_ARCH/POINTER_WIDTH; nothing else"
-reviewed = ["1.0.151:299064d15d127affcd8d2452afe1fa77462ed8183207b6b6fbe4c390be305066"]
+reason = "build.rs picks the 32- or 64-bit limb width cfg for the float parser from CARGO_CFG_TARGET_ARCH/POINTER_WIDTH and writes two small generated modules (private.rs, private_test.rs) into OUT_DIR, named after CARGO_PKG_VERSION_PATCH; nothing else"
+reviewed = ["1.0.157:370d8875a6e6b18e1d868f5620d69a83214013f2c45da8a6dc87dc2027fb4d32"]
 
 [crate."shlex"]  # build-dependency
 allow = true

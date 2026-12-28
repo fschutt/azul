@@ -184,10 +184,10 @@ else
   missing "cargo-vet not set up for iso (cargo vet init), or not installed: skipped"
 fi
 
-step "extra  The token issuer's RSA (RUSTSEC-2023-0071 is ignored only while these hold)"
-# The issuer signs client-supplied blinded messages through `rsa`. The ignore in deny.toml rests
-# on the Randomized (blinded) variant and on there being no fixed release; either changing is a
-# finding, so it is checked on every run, not remembered.
+step "extra  The token issuer's RSA (RUSTSEC-2023-0071 is fixed in rsa 0.10.0 and stays fixed)"
+# The issuer signs client-supplied blinded messages through `rsa`. Every lock of iso holds the
+# constant-time release, the issuer's key stays the Randomized (blinded) variant, and no deny.toml
+# ignores the advisory again: checked on every run, not remembered.
 python3 "$HERE/n19_triggers.py" || rc=1
 
 if [ "$COOLDOWN" = 1 ]; then
