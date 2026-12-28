@@ -1282,6 +1282,99 @@ fn an_app_never_hears_a_foreign_host_on_the_plain_listener() {
     });
 }
 
+/// The same rule for names that are near: `192.168.1.5` in the mail of somebody on the internet leads to a machine in his network.
+#[test]
+fn an_app_hears_a_name_near_here_only_from_a_visitor_who_is_near() {
+    let dir = TempDir::new("app-near");
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(version(&dir, 1)))));
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = |caller: [u8; 4], host: &str| {
+        let mut out = crate::proxy_protocol::SIGNATURE.to_vec();
+        out.extend_from_slice(&[0x21, 0x11, 0, 12]);
+        out.extend_from_slice(&caller);
+        out.extend_from_slice(&[127, 0, 0, 1, 0x9c, 0x40, 0, 80]);
+        out.extend_from_slice(format!("GET /reset HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes());
+        talk(addr, out)
+    };
+    let near = ["192.168.1.5", "localhost", "box.lan", "127.0.0.1", "[::1]:80"];
+    for host in near {
+        let answer = ask([6, 6, 6, 6], host);
+        assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains("app says hi"), "{host}: {answer}");
+    }
+    assert_eq!(fake.seen(), Vec::<String>::new());
+    for host in near {
+        assert!(ask([192, 168, 1, 9], host).contains("app says hi"), "{host}");
+    }
+    assert!(ask([6, 6, 6, 6], HOST).contains("app says hi"), "by its name it is reached from everywhere");
+    stop.stop();
+    handle.join().unwrap();
+}
+
+/// What names an address for the app beside the `Host`: the first line, `Host` with something behind it, and the headers that only a server in front may send.
+#[test]
+fn no_other_part_of_a_request_names_a_foreign_host_to_the_app_over_http_and_over_tls() {
+    use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+
+    use crate::{
+        pki,
+        server::Mode,
+        tls::{self, Certificates, Policy},
+    };
+
+    const FRONT: &str = "X-Forwarded-Host: evil.example\r\nForwarded: host=evil.example;proto=gopher\r\nX-Host: evil.example\r\nX-Original-Host: evil.example\r\nX-Forwarded-Server: evil.example\r\n\
+        X-Forwarded-Proto: gopher\r\nX-Forwarded-Port: 666\r\nX-Forwarded-Prefix: /evil\r\nX_Forwarded_Host: evil.example\r\n";
+    let check = |ask: &dyn Fn(&str) -> String, fake: &Fake, proto: &str| {
+        for target in ["http://evil.example/reset", "https://evil.example/reset", "evil.example/reset", "evil.example:80"] {
+            let answer = ask(&format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+            assert!(answer.starts_with("HTTP/1.1 400"), "{proto} {target}: {answer}");
+        }
+        for host in [format!("{HOST}:@evil.example"), format!("{HOST}:443@evil.example"), format!("{HOST}:80/evil"), format!("{HOST}#@evil.example")] {
+            let answer = ask(&format!("GET /reset HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"));
+            assert!(answer.starts_with("HTTP/1.1 4") && !answer.contains("app says hi"), "{proto} {host}: {answer}");
+        }
+        assert_eq!(fake.seen(), Vec::<String>::new(), "{proto}");
+        assert!(ask(&format!("GET //evil.example/reset HTTP/1.1\r\nHost: {HOST}\r\n{FRONT}Connection: close\r\n\r\n")).contains("app says hi"), "{proto}");
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 1, "{proto}: {seen:?}");
+        assert!(seen[0].starts_with("GET /evil.example/reset ") && seen[0].contains(&format!(" proto={proto} for=127.0.0.1 host={HOST} ")), "{seen:?}");
+    };
+    let plain = TempDir::new("app-names");
+    with_server(&plain, Shared::new(Some(version(&plain, 1))), |ask, fake| check(ask, fake, "http"));
+
+    let dir = TempDir::new("app-names-tls");
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(version(&dir, 1)))));
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set(HOST, tls::load(&made.chain_pem, &made.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
+    let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = |text: &str| {
+        let client = pki::client_config(&made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+        let sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(HOST.to_string()).unwrap()).unwrap(), sock);
+        stream.write_all(text.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let _ = stream.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).to_string()
+    };
+    check(&ask, &fake, "https");
+    stop.stop();
+    handle.join().unwrap();
+}
+
 /// One address begins forty uploads and sends a byte now and then. Before 2026-12-28 each byte bought ten more seconds, without an end, and there was
 /// no cap for an address: all threads waited, and nobody reached any app.
 #[test]
