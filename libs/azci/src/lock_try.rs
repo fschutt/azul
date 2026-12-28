@@ -76,6 +76,15 @@ pub fn when_due(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn
     }
 }
 
+/// Tries the box because somebody asked for it, and keeps the result.
+///
+/// # Errors
+///
+/// The box could not be made.
+pub fn again(root: &Path, say: &mut dyn FnMut(&str)) -> Result<Trial, String> {
+    try_if(root, LABEL, When::Asked, &|| false, say)?.ok_or_else(|| "the box was not tried".to_string())
+}
+
 /// When the box is tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum When {
@@ -126,7 +135,7 @@ const LABEL: &str = "ubuntu-24.04";
 
 /// `azci __try-locks`: tries the native box, keeps the result and prints one line for each act. 1: an act got through.
 pub fn command(root: &Path) -> Result<u8, String> {
-    let trial = try_if(root, LABEL, When::Asked, &|| false, &mut |text| eprintln!("AzCI: {text}"))?.ok_or("the box was not tried")?;
+    let trial = again(root, &mut |text| eprintln!("AzCI: {text}"))?;
     for (act, tried) in &trial.acts {
         println!("{act:?} {tried:?}");
     }

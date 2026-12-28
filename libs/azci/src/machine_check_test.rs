@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    lock_cases::{stands, Act, Lane, Tried, CASES},
+    lock_told::Locks,
+};
 
 /// What a fresh Windows Server 2025 answered on 28 December 2026, over ssh.
 const WINDOWS: &str = "AZ-system=windows\nAZ-name=Microsoft Windows Server 2025 Standard\nAZ-build=26100\nAZ-memory-kb=8382140\nAZ-memory-free-kb=5314884\nAZ-cores=4\n\
@@ -144,7 +148,7 @@ fn an_answer_that_is_cut_or_strange_is_an_error() {
 #[test]
 fn the_findings_are_data() {
     let facts = with(WINDOWS, "AZ-rdp=open");
-    let value = to_json(&facts, &judge(&facts, &[Tool::Git]));
+    let value = to_json(&facts, None, &judge(&facts, &[Tool::Git]));
     let rows = value["findings"].as_array().unwrap();
     let rdp = rows.iter().find(|row| row["about"] == "rdp").unwrap();
     assert_eq!((rdp["level"].as_str(), rdp["press"]["type"].as_str()), (Some("look"), Some("azci native server --close rdp")));
@@ -155,8 +159,9 @@ fn the_findings_are_data() {
 #[test]
 fn the_words_of_the_command() {
     let words = |text: &str| parse(&text.split_whitespace().map(str::to_string).collect::<Vec<_>>());
-    assert_eq!(words("--machine --node box --needs git,msvc,git --json"), Ok(Options { node: Some("box".to_string()), needs: vec![Tool::Git, Tool::Msvc], json: true }));
-    for bad in ["--machine --node", "--machine --node --json", "--machine --needs", "--machine --needs perl", "--machine ci.yml"] {
+    assert_eq!(words("--machine --node box --needs git,msvc,git --json"), Ok(Options { node: Some("box".to_string()), needs: vec![Tool::Git, Tool::Msvc], json: true, locks: Look::Last }));
+    assert_eq!(words("--machine --try").map(|options| options.locks), Ok(Look::Try));
+    for bad in ["--machine --try --node box", "--machine --node", "--machine --node --json", "--machine --needs", "--machine --needs perl", "--machine ci.yml"] {
         assert!(words(bad).is_err(), "{bad}");
     }
 }
@@ -178,4 +183,29 @@ fn the_probes_change_nothing() {
 fn this_machine_answers() {
     let facts = here().unwrap();
     assert!(facts.cores.is_some() && facts.memory_kb.is_some() && facts.disk_free_kb.is_some(), "{facts:?}");
+}
+
+fn told(tried_ms: Option<u64>, said: &dyn Fn(Act) -> Option<Tried>) -> Told {
+    let locks = Locks { kind: crate::lock_cases::Kind::Native, walls: Vec::new() };
+    Told { locks, tried_ms, cases: CASES.into_iter().map(|case| (case, stands(Lane::LinuxBox, case, said))).collect() }
+}
+
+#[test]
+fn a_lock_that_let_a_job_through_is_named_and_one_that_was_not_tried_is_not_fine() {
+    let refused = |act: Act| (act.cost() == Cost::Nothing).then_some(Tried::Refused);
+    let good = locks(&told(Some(1_000), &refused), 61_000);
+    assert_eq!((good.len(), good[0].level, exit_code(&good)), (1, Level::Fine, 0), "{good:?}");
+    assert!(good[0].what.contains("refused 22 of 22 things") && good[0].what.contains("ago") && good[0].what.contains("use up the memory"), "{}", good[0].what);
+    // nobody has tried it
+    let new = locks(&told(None, &|_| None), 61_000);
+    assert_eq!((new.len(), new[0].level, &new[0].press), (1, Level::NotKnown, &Press::Type("azci check --machine --try".to_string())));
+    // one act got through, another one could not be tried
+    let some = locks(&told(Some(1_000), &|act| match act {
+        Act::ConnectLoopback => Some(Tried::GotOut),
+        Act::ListProcesses => Some(Tried::NotTried),
+        _ => refused(act),
+    }), 61_000);
+    assert_eq!(some.iter().map(|finding| finding.level).collect::<Vec<_>>(), [Level::Look, Level::NotKnown, Level::Fine]);
+    assert!(some[2].what.contains("refused 20 of 22 things") && some[0].what.ends_with("a job could reach the servers on this machine") && some[1].what.contains("see the processes of others"), "{some:?}");
+    assert_eq!(exit_code(&some), 3);
 }

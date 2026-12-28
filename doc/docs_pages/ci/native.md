@@ -76,6 +76,8 @@ A job that needs more than a small box gets it from the line `native`. A larger 
 ## Reference
 
 - `azci config approve` starts the native jobs of a repository, and `azci config forget` ends them.
+- `azci check --machine` begins with the locks round native jobs, for example `2 of 3 locks: this server offers no virtualization`. The three are the box, an account of its own for azci, and a virtual machine for each job.
+- `azci check --machine --try` runs the harmless part of a hostile job in a box of this machine and shows what the box refused. azci does it by itself before the first native job after an update or a restart. When one act gets through, native jobs stop until a later try finds it refused.
 - `AZCI_NATIVE_MOST`: the most that this machine gives one box, for example `cpus=6 memory=7168`.
 - `AZCI_NATIVE_NICE`: how far native jobs give way, 0 to 19.
 - `AZCI_NATIVE_WITHOUT=landlock`: native jobs also run on a kernel that lacks Landlock.

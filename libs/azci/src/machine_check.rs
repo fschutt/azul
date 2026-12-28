@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 
 use crate::{
     exe_ask::{Cpu, Kind, Os},
+    lock_acts::Cost,
+    lock_cases::Stands,
+    lock_told::{self, Told},
     textfmt::one_line,
 };
 
@@ -19,7 +22,9 @@ pub const LINUX_PROBE: &str = include_str!("machine_check.sh");
 /// The probe for a Windows machine, for PowerShell 5.1 and later.
 pub const WINDOWS_PROBE: &str = include_str!("machine_check.ps1");
 
-const USAGE: &str = "usage: azci check --machine [--node NAME] [--needs git,rust,node,python,msvc,cc,docker] [--json]";
+const USAGE: &str = "usage: azci check --machine [--node NAME] [--needs git,rust,node,python,msvc,cc,docker] [--try] [--json]";
+/// The line that tries the locks of this machine again.
+const TRY_AGAIN: &str = "azci check --machine --try";
 /// The most that is read of an answer: a probe says about two kilobytes.
 const MOST_ANSWER: usize = 64 * 1024;
 const MOST_VALUE: usize = 300;
@@ -282,6 +287,8 @@ pub enum About {
     Ports,
     Defender,
     Walls,
+    /// What a hostile native job could do here.
+    Locks,
     Machines,
     Service,
     Program(Tool),
@@ -302,6 +309,7 @@ impl About {
             About::Ports => "ports",
             About::Defender => "defender",
             About::Walls => "walls",
+            About::Locks => "locks",
             About::Machines => "machines",
             About::Service => "service",
             About::Program(tool) => tool.word(),
@@ -531,6 +539,39 @@ fn walls(facts: &Facts) -> Finding {
     }
 }
 
+/// What the last try of the box says: a line for each case that is open or could not be tried, and one for all the others.
+#[must_use]
+pub fn locks(told: &Told, now_ms: u64) -> Vec<Finding> {
+    let again = || Press::Type(TRY_AGAIN.to_string());
+    let shut = "no native job runs here until a try finds it refused";
+    let (mut found, mut refused, mut tried, mut limits) = (Vec::new(), 0, 0, Vec::new());
+    for (case, stands) in &told.cases {
+        tried += match stands {
+            Stands::Proved | Stands::Broken(_) => 1,
+            Stands::Untried(act) if act.cost() == Cost::Nothing => 1,
+            Stands::Untried(_) | Stands::NotHeld(_) | Stands::NeedsMachine(_) => 0,
+        };
+        match stands {
+            Stands::Proved => refused += 1,
+            Stands::Broken(_) => found.push(Finding::look(About::Locks, format!("in the last try of the box a job could {}", case.words()), shut, again())),
+            Stands::NotHeld(why) => found.push(Finding::look(About::Locks, format!("a native job can {}: {why}", case.words()), shut, Press::Nothing)),
+            Stands::Untried(act) => match act.cost() {
+                Cost::Eats => limits.push(case.words()),
+                Cost::Nothing if told.tried_ms.is_some() => found.push(Finding::unknown(About::Locks, format!("whether a native job can {}: the try could not tell", case.words()), Press::Nothing)),
+                Cost::Nothing => {}
+            },
+            // the line about virtual machines says it
+            Stands::NeedsMachine(_) => {}
+        }
+    }
+    let rest = match told.tried_ms {
+        None => Finding::unknown(About::Locks, "the box of native jobs was not tried since this machine started or azci changed; the first native job does it", again()),
+        Some(ms) => Finding::fine(About::Locks, format!("a hostile job was tried {}: the box refused {refused} of {tried} things. Its limits end a job that would {}", crate::clock::ago(now_ms.saturating_sub(ms) / 1000), limits.join(", "))),
+    };
+    found.push(rest);
+    found
+}
+
 /// Never a fault: jobs run without it, in the box of azci.
 fn machines(facts: &Facts) -> Finding {
     match facts.machines {
@@ -635,10 +676,11 @@ pub fn judge(facts: &Facts, needs: &[Tool]) -> Vec<Finding> {
 
 /// The whole check as one value: the machine, and its findings.
 #[must_use]
-pub fn to_json(facts: &Facts, findings: &[Finding]) -> Value {
+pub fn to_json(facts: &Facts, told: Option<&Told>, findings: &[Finding]) -> Value {
     json!({
         "v": 1,
         "ok": true,
+        "locks": told.map(|told| &told.locks),
         "machine": {
             "os": facts.os.name(), "name": facts.name, "build": facts.build, "processor": facts.processor, "cores": facts.cores,
             "memory_kb": facts.memory_kb, "memory_free_kb": facts.memory_free_kb, "disk_free_kb": facts.disk_free_kb, "programs": facts.programs,
@@ -696,15 +738,26 @@ struct Options {
     node: Option<String>,
     needs: Vec<Tool>,
     json: bool,
+    locks: Look,
+}
+
+/// Where the lines about the locks come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// The last try.
+    Last,
+    /// A new one.
+    Try,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { node: None, needs: Vec::new(), json: false };
+    let mut options = Options { node: None, needs: Vec::new(), json: false, locks: Look::Last };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--machine" => {}
             "--json" => options.json = true,
+            "--try" => options.locks = Look::Try,
             "--node" => options.node = Some(args.next().filter(|name| !name.starts_with('-')).ok_or(USAGE)?.clone()),
             "--needs" => {
                 for word in args.next().ok_or(USAGE)?.split(',') {
@@ -717,7 +770,28 @@ fn parse(args: &[String]) -> Result<Options, String> {
             _ => return Err(USAGE.to_string()),
         }
     }
-    Ok(options)
+    match (options.locks, &options.node) {
+        (Look::Try, Some(name)) => Err(format!("a machine tries its own locks: type {TRY_AGAIN} on {name}")),
+        (Look::Last | Look::Try, None) | (Look::Last, Some(_)) => Ok(options),
+    }
+}
+
+/// The locks of this machine. A system whose lane has no answers in `lock_cases.rs` yet has none to tell.
+fn locks_here(look: Look) -> Result<Option<Told>, String> {
+    if !cfg!(target_os = "linux") {
+        return match look {
+            Look::Last => Ok(None),
+            Look::Try => Err("azci tries the locks of a Linux machine".to_string()),
+        };
+    }
+    let store = crate::job::Store::open_default()?;
+    match look {
+        Look::Last => {}
+        Look::Try => {
+            crate::lock_try::again(&store.root, &mut |text| eprintln!("AzCI: {text}"))?;
+        }
+    }
+    Ok(Some(lock_told::told(&store.root)))
 }
 
 /// Whether these arguments are ones of `azci check --machine`; nothing is asked.
@@ -737,10 +811,15 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         None => here()?,
         Some(name) => over_ssh(&crate::nodes::ssh_of(&crate::job::Store::open_default()?, name)?)?,
     };
-    let findings = judge(&facts, &options.needs);
+    // those of another machine are known there
+    let told = if options.node.is_none() { locks_here(options.locks)? } else { None };
+    let findings: Vec<Finding> = told.iter().flat_map(|told| locks(told, crate::clock::now_ms())).chain(judge(&facts, &options.needs)).collect();
     if options.json {
-        crate::say_json(&to_json(&facts, &findings));
+        crate::say_json(&to_json(&facts, told.as_ref(), &findings));
     } else {
+        if let Some(told) = &told {
+            crate::say(&told.locks.line());
+        }
         for finding in &findings {
             crate::say(&finding.to_string());
         }

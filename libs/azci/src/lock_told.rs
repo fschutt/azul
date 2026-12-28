@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    lock_cases::{missing, Act, Case, Kind, Lane, Tried, Up, Wall, CASES},
+    lock_cases::{missing, stands, Act, Case, Kind, Lane, Stands, Tried, Up, Wall, CASES},
     lock_tries, lock_try,
 };
 
@@ -103,6 +103,28 @@ fn words(wall: Wall, up: Up) -> Option<&'static str> {
         (Wall::VirtualMachine, Up::Untried) => Some("the virtual machine was not tried here"),
         (Wall::VirtualMachine, Up::Fault) => Some("the virtual machine let something through"),
     }
+}
+
+/// What `azci check --machine` says of the locks round native jobs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub locks: Locks,
+    /// When this azci tried the box since the machine started. `None`: it did not.
+    pub tried_ms: Option<u64>,
+    pub cases: Vec<(Case, Stands)>,
+}
+
+/// The locks round native jobs here, with what the last try of the box says of each case. An act that got through counts whichever azci tried it, one
+/// that was refused only for this azci and this start of the machine.
+pub fn told(root: &Path) -> Told {
+    let trial = lock_tries::read(root, Wall::Box).ok().flatten();
+    let now = lock_try::key().ok();
+    let counts = trial.as_ref().filter(|trial| Some(&trial.key) == now.as_ref());
+    let said = |act: Act| {
+        let got_out = trial.as_ref().and_then(|trial| trial.acts.get(&act)).copied().filter(|tried| *tried == Tried::GotOut);
+        got_out.or_else(|| counts?.acts.get(&act).copied())
+    };
+    Told { locks: Locks::native(root), tried_ms: counts.map(|trial| trial.tried_ms), cases: CASES.into_iter().map(|case| (case, stands(Lane::LinuxBox, case, &said))).collect() }
 }
 
 /// The cases that the last try of the box saw go through, whatever azci or kernel it was made with. While there is one, no native job runs here.
