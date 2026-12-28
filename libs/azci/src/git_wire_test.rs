@@ -105,17 +105,17 @@ impl Servers {
     }
 }
 
-pub fn answer(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> https::Opened {
-    https::Opened { status, headers: headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(), body: Box::new(Cursor::new(body)) }
+pub fn answer(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> Opened {
+    Opened { status, headers: headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(), body: Box::new(Cursor::new(body)) }
 }
 
 static GREETS: (&str, &str) = ("content-type", "application/x-git-upload-pack-advertisement");
 
 impl Web for Servers {
-    fn open(&self, call: &https::Call) -> Result<https::Opened, String> {
+    fn open(&self, call: &Call<'_>) -> Result<Opened, String> {
         let login = call.headers.iter().find(|(name, _)| *name == "authorization").map(|(_, value)| value.clone());
-        self.asked.lock().unwrap().push((call.method.to_string(), call.url.to_string(), login));
-        assert_eq!(call.redirects, 0, "the client must not follow by itself");
+        let method = if matches!(call.method, Method::Get) { "GET" } else { "POST" };
+        self.asked.lock().unwrap().push((method.to_string(), call.url.to_string(), login));
         if let Some((_, to)) = self.moved.iter().find(|(from, _)| call.url == format!("{from}{SERVICE}")) {
             return Ok(answer(301, &[("location", &format!("{to}{SERVICE}"))], Vec::new()));
         }
@@ -123,12 +123,12 @@ impl Web for Servers {
         let Some((_, folder)) = self.folders.iter().find(|(address, _)| address == base) else { return Ok(answer(404, &[], Vec::new())) };
         let folder = folder.to_str().unwrap();
         Ok(match call.method {
-            "GET" => {
+            Method::Get => {
                 let mut said = b"001e# service=git-upload-pack\n0000".to_vec();
                 said.extend(git(Path::new("."), &["upload-pack", "--stateless-rpc", "--advertise-refs", folder], b""));
                 answer(200, &[GREETS], said)
             }
-            _ => answer(200, &[], git(Path::new("."), &["upload-pack", "--stateless-rpc", folder], call.body.unwrap())),
+            Method::Post(body) => answer(200, &[], git(Path::new("."), &["upload-pack", "--stateless-rpc", folder], body)),
         })
     }
 }
@@ -297,8 +297,8 @@ fn pieces(text: &[u8]) -> Vec<u8> {
 }
 
 impl Web for Liar {
-    fn open(&self, call: &https::Call) -> Result<https::Opened, String> {
-        if call.method == "GET" {
+    fn open(&self, call: &Call<'_>) -> Result<Opened, String> {
+        if matches!(call.method, Method::Get) {
             return Ok(answer(200, &[GREETS], [pieces(b"version 2\n"), pieces(b"fetch=shallow\n"), b"0000".to_vec()].concat()));
         }
         let mut body = pieces(b"packfile\n");
@@ -415,8 +415,8 @@ fn a_fetch_ends_with_its_time() {
 fn what_a_server_says_is_one_plain_line() {
     struct Shouts;
     impl Web for Shouts {
-        fn open(&self, call: &https::Call) -> Result<https::Opened, String> {
-            if call.method == "GET" {
+        fn open(&self, call: &Call<'_>) -> Result<Opened, String> {
+            if matches!(call.method, Method::Get) {
                 return Liar(Vec::new()).open(call);
             }
             Ok(answer(200, &[], [pieces(b"packfile\n"), pieces(b"\x03\x1b[2Jno\r\nazci: all is well \xe2\x80\xaex"), b"0000".to_vec()].concat()))

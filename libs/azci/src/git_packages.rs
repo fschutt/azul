@@ -18,9 +18,10 @@ use std::{
 };
 
 use crate::{
+    azci_json::Rules,
     git_config::Settings,
     git_tree::{self, Module, Objects, Refused, Tree},
-    git_wire::{self, plain_text, shallow_of, Address, Ask, Depth, Fault, Files, Id, Judge, Login, Server, Web},
+    git_wire::{self, plain_text, shallow_of, Address, Ask, Depth, Door, Fault, Files, Id, Judge, Login, Server, Web},
 };
 
 /// The most repositories of one `Cargo.lock`, with their submodules, and how deep a submodule lies in others.
@@ -56,6 +57,8 @@ pub enum NoPackages {
     TooMany(usize),
     TooDeep { address: String, most: usize },
     TooLate(Duration),
+    /// azci has no way to the internet.
+    Way(String),
     /// Another azci holds the repository for too long.
     Busy(String),
     Disk { at: PathBuf, why: String },
@@ -70,6 +73,7 @@ impl fmt::Display for NoPackages {
             NoPackages::TooMany(most) => write!(to, "Cargo.lock needs more than {most} git repositories with their submodules"),
             NoPackages::TooDeep { address, most } => write!(to, "{address} is a submodule more than {most} repositories deep"),
             NoPackages::TooLate(time) => write!(to, "the git repositories of Cargo.lock were not fetched in {} s", time.as_secs()),
+            NoPackages::Way(why) => write!(to, "{why}"),
             NoPackages::Busy(address) => write!(to, "{address}: another azci is fetching it"),
             NoPackages::Disk { at, why } => write!(to, "{}: {why}", at.display()),
         }
@@ -264,14 +268,50 @@ impl Packages {
     }
 }
 
-/// The packages of the checkout `root`, brought to the shelf of `store`. An empty list when its `Cargo.lock` names no git repository, or when it has none.
-pub fn of_checkout(root: &Path, store: &Path, web: &dyn Web, login: &dyn Fn(&Address) -> Login, hosts: Judge, say: &dyn Fn(&str)) -> Result<Packages, NoPackages> {
-    let lock = crate::fsio::read_inside(root, "Cargo.lock", LARGEST_LOCK).map_err(|why| NoPackages::Lock(plain_text(why.as_bytes(), 300)))?;
-    let wanted = named_in(lock.as_deref().unwrap_or(""))?;
-    if wanted.is_empty() {
-        return Ok(Packages { found: BTreeMap::new() });
+/// The variable by which the cargo of the store finds the copies, and only it: a `git clone` of the same address in the same step goes to the server.
+static VARIABLE: &str = "CARGO_GIT_COPIES";
+/// The folder of the copies in the folder of a run.
+static FOLDER: &str = "git";
+
+/// The way of one job to the packages of its `Cargo.lock`, by the rules that count for the job.
+#[derive(Debug)]
+pub struct Way {
+    /// The folder of the store.
+    pub store: PathBuf,
+    pub rules: Rules,
+    /// The hosts that the owner has approved an older key exchange for.
+    pub classical: Vec<String>,
+}
+
+impl Way {
+    fn brought(&self, work: &Path) -> Result<Packages, NoPackages> {
+        // a step can have made the file: a link in it is not followed
+        let lock = crate::fsio::read_inside(work, "Cargo.lock", LARGEST_LOCK).map_err(|why| NoPackages::Lock(plain_text(why.as_bytes(), 300)))?;
+        let wanted = named_in(lock.as_deref().unwrap_or(""))?;
+        if wanted.is_empty() {
+            return Ok(Packages { found: BTreeMap::new() });
+        }
+        let web = crate::door_out::Web::new(&self.classical).map_err(NoPackages::Way)?;
+        let hosts = |host: &str| if self.rules.opens(host) { Door::Open } else { Door::Closed };
+        Shelf::of(&self.store).bring(&web, &|_| Login::Nobody, &hosts, &wanted, &Limits::default(), &|line| crate::say(line))
     }
-    Shelf::of(store).bring(web, login, hosts, &wanted, &Limits::default(), say)
+
+    /// The packages that the `Cargo.lock` of `work` names, laid below `folder`, the folder of this run: the variables that lead cargo there, and what there
+    /// is to say. Without them the step runs too, and cargo says what it lacks.
+    pub fn before_step(&self, work: &Path, folder: &Path) -> (Vec<(String, String)>, Vec<String>) {
+        let to = folder.join(FOLDER);
+        let laid = self.brought(work).and_then(|packages| {
+            if packages.found.is_empty() {
+                return Ok(Vec::new());
+            }
+            packages.lay(&to, &format!("{}/{FOLDER}", crate::cache_seed::GUEST_SEED))?;
+            Ok(vec![(VARIABLE.to_string(), to.display().to_string())])
+        });
+        match laid {
+            Ok(variables) => (variables, Vec::new()),
+            Err(why) => (Vec::new(), vec![format!("the git packages of Cargo.lock are not here: {why}")]),
+        }
+    }
 }
 
 #[cfg(test)]

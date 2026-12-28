@@ -1,5 +1,5 @@
-//! Fetches commits from a git server over https, without the `git` program: the second version of git's protocol (`gitprotocol-v2`), through azci's own
-//! HTTPS client.
+//! Fetches commits from a git server over https, without the `git` program: the second version of git's protocol (`gitprotocol-v2`), through the
+//! same way to the internet that the door of a job has (`door_out.rs`).
 //!
 //! What a server sends is hostile until it is checked. The pack goes into a folder of its own beside the objects, is measured there against [`Limits`]
 //! (bytes, count and size of the objects, length of a chain of differences, time), gets its index from `gix-pack`, which computes the name of each object
@@ -20,8 +20,6 @@ use std::{
 };
 
 use gix_pack::data::{entry::Header, input};
-
-use crate::https;
 
 /// The kind of names that objects have here.
 pub const KIND: gix::hash::Kind = gix::hash::Kind::Sha1;
@@ -291,15 +289,34 @@ impl fmt::Debug for Login {
     }
 }
 
-/// The way to the servers. [`https::Client`] is the one of azci; it follows no redirect by itself.
-pub trait Web {
-    fn open(&self, call: &https::Call) -> Result<https::Opened, String>;
+/// One request to a server.
+pub struct Call<'a> {
+    pub method: Method,
+    pub url: &'a str,
+    /// Names and values. A value can hold a login: it is in no message.
+    pub headers: &'a [(&'a str, String)],
+    /// From the connection to the last byte of the answer.
+    pub time: Duration,
+    /// The bytes of the answer. The reader ends with an error behind them.
+    pub most: u64,
 }
 
-impl Web for https::Client {
-    fn open(&self, call: &https::Call) -> Result<https::Opened, String> {
-        https::Client::open(self, call)
-    }
+pub enum Method<'a> {
+    Get,
+    Post(&'a [u8]),
+}
+
+/// An answer whose body is still to be read: a pack is too large for the memory.
+pub struct Opened {
+    pub status: u16,
+    /// Names in small letters.
+    pub headers: Vec<(String, String)>,
+    pub body: Box<dyn Read>,
+}
+
+/// The way to the servers. [`crate::door_out::Web`] is the one of azci: it goes to public addresses only and follows no redirect by itself.
+pub trait Web {
+    fn open(&self, call: &Call<'_>) -> Result<Opened, String>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -421,7 +438,7 @@ impl<'a> Server<'a> {
             if hosts(&server.at.host()) == Door::Closed {
                 return Err(Fault::Closed(server.at.host()));
             }
-            let opened = server.call("GET", SERVICE, None, LONGEST_GREETING)?;
+            let opened = server.call(Method::Get, SERVICE, LONGEST_GREETING)?;
             if [301, 302, 303, 307, 308].contains(&opened.status) {
                 let to = opened.headers.iter().find(|(name, _)| name == "location").map(|(_, value)| value.as_str()).unwrap_or("");
                 let whole = if to.starts_with('/') && !to.starts_with("//") { format!("{}{to}", &server.at.text[..server.at.host_to]) } else { to.to_string() };
@@ -440,9 +457,9 @@ impl<'a> Server<'a> {
         self.until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or(Fault::TooLate(self.limits.time))
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<&[u8]>, most: u64) -> Result<https::Opened, Fault> {
+    fn call(&self, method: Method<'_>, path: &str, most: u64) -> Result<Opened, Fault> {
         let mut headers = vec![("git-protocol", "version=2".to_string()), ("user-agent", "git/azci".to_string())];
-        if body.is_some() {
+        if matches!(method, Method::Post(_)) {
             headers.push(("content-type", "application/x-git-upload-pack-request".to_string()));
             headers.push(("accept", "application/x-git-upload-pack-result".to_string()));
         }
@@ -451,8 +468,7 @@ impl<'a> Server<'a> {
             Login::Header(_) | Login::Nobody => {}
         }
         let url = format!("{}{path}", self.at);
-        let seconds = self.left()?.as_secs().max(1);
-        let call = https::Call { method, url: &url, headers: &headers, body, seconds, most, redirects: 0 };
+        let call = Call { method, url: &url, headers: &headers, time: self.left()?, most };
         self.web.open(&call).map_err(|why| if self.left().is_err() { Fault::TooLate(self.limits.time) } else { Fault::NoAnswer(plain_text(why.as_bytes(), 300)) })
     }
 
@@ -477,7 +493,7 @@ impl<'a> Server<'a> {
     }
 
     /// Whether the server can leave files out, from its greeting.
-    fn greeting(&self, mut opened: https::Opened) -> Result<bool, Fault> {
+    fn greeting(&self, mut opened: Opened) -> Result<bool, Fault> {
         let kind = opened.headers.iter().find(|(name, _)| name == "content-type").map(|(_, value)| value.as_str());
         if kind != Some("application/x-git-upload-pack-advertisement") {
             return Err(Fault::Protocol);
@@ -507,7 +523,7 @@ impl<'a> Server<'a> {
         question.line("peel");
         question.line("symrefs");
         starts.iter().for_each(|start| question.line(&format!("ref-prefix {start}")));
-        let opened = self.call("POST", "/git-upload-pack", Some(&question.sent()), LONGEST_LIST)?;
+        let opened = self.call(Method::Post(&question.sent()), "/git-upload-pack", LONGEST_LIST)?;
         self.refused(opened.status)?;
         let mut body = BufReader::new(opened.body);
         let mut found = Vec::new();
@@ -596,7 +612,7 @@ impl<'a> Server<'a> {
         question.line("done");
         // what the pieces themselves take is small beside the bytes in them
         let most = self.limits.pack + self.limits.pack / 1000 + (1 << 20);
-        let opened = self.call("POST", "/git-upload-pack", Some(&question.sent()), most)?;
+        let opened = self.call(Method::Post(&question.sent()), "/git-upload-pack", most)?;
         self.refused(opened.status)?;
         let mut body = BufReader::with_capacity(LONGEST_PIECE, opened.body);
         let (mut shallow, mut whole, mut read) = (Vec::new(), Vec::new(), 0);

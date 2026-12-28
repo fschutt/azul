@@ -52,15 +52,6 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
-/// An answer whose body is still to be read: for one that is too large for the memory, such as the pack of a git repository.
-pub struct Opened {
-    pub status: u16,
-    /// The headers of the answer, names in lower case, in the order they came.
-    pub headers: Vec<(String, String)>,
-    /// Ends with an error after [`Call::most`] bytes, and when the time of the call is over.
-    pub body: Box<dyn std::io::Read + Send>,
-}
-
 /// Whether a server is there and can be spoken to.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,40 +222,9 @@ impl Client {
     }
 
     fn run(&self, call: &Call, started: Instant, first_byte: &mut Option<Duration>) -> Result<Reply, String> {
-        let response = self.ask(call)?;
-        *first_byte = Some(started.elapsed());
-        let status = response.status().as_u16();
-        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
-        let headers = headers_of(&response);
-        let body = if call.method == "HEAD" {
-            Vec::new()
-        } else {
-            response
-                .into_body()
-                .into_with_config()
-                .limit(call.most)
-                .read_to_vec()
-                .map_err(|why| format!("the answer is not read: {why} (at most {} bytes are taken)", call.most))?
-        };
-        Ok(Reply { status, retry_after, headers, body })
-    }
-
-    /// Sends the request and gives the answer before its body is read. The time of the call counts to the last byte of the body.
-    pub fn open(&self, call: &Call) -> Result<Opened, String> {
-        self.phases.clear();
-        let started = Instant::now();
-        let result = self.ask(call);
-        let took = started.elapsed();
-        self.note(call, result.as_ref().map_or(0, |r| r.status().as_u16()), result.is_ok().then_some(took), took, result.as_ref().err().map(String::as_str));
-        let response = result?;
-        let (status, headers) = (response.status().as_u16(), headers_of(&response));
-        Ok(Opened { status, headers, body: Box::new(response.into_body().into_with_config().limit(call.most).reader()) })
-    }
-
-    fn ask(&self, call: &Call) -> Result<ureq::http::Response<ureq::Body>, String> {
         let agent = self.agents.for_url(call.url);
         let timeout = Some(Duration::from_secs(call.seconds));
-        match call.method {
+        let response = match call.method {
             "GET" | "HEAD" | "DELETE" => {
                 let builder = match call.method {
                     "GET" => agent.get(call.url),
@@ -291,7 +251,26 @@ impl Client {
             }
             other => return Err(format!("a {other} request is not sent")),
         }
-        .map_err(|why| self.agents.describe(call.url, &why))
+        .map_err(|why| self.agents.describe(call.url, &why))?;
+        *first_byte = Some(started.elapsed());
+        let status = response.status().as_u16();
+        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+        let headers: Vec<(String, String)> = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str().to_ascii_lowercase(), v.to_string())))
+            .collect();
+        let body = if call.method == "HEAD" {
+            Vec::new()
+        } else {
+            response
+                .into_body()
+                .into_with_config()
+                .limit(call.most)
+                .read_to_vec()
+                .map_err(|why| format!("the answer is not read: {why} (at most {} bytes are taken)", call.most))?
+        };
+        Ok(Reply { status, retry_after, headers, body })
     }
 
     fn note(&self, call: &Call, status: u16, first_byte: Option<Duration>, total: Duration, error: Option<&str>) {
@@ -314,11 +293,6 @@ impl Client {
         );
         crate::fsio::append_rotating(path, &line, MOST_LOG_BYTES);
     }
-}
-
-/// The headers of an answer, names in lower case. One whose value is no text is left out.
-fn headers_of(response: &ureq::http::Response<ureq::Body>) -> Vec<(String, String)> {
-    response.headers().iter().filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str().to_ascii_lowercase(), v.to_string()))).collect()
 }
 
 /// What the log of requests adds up to: for `azci cache stats`.

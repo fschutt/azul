@@ -134,6 +134,8 @@ pub struct Keeper {
     /// The network inside of the job.
     loopback: Option<PathBuf>,
     has_services: bool,
+    /// How the packages come that cargo takes from git; `None` where the job has no door.
+    pub packages: Option<crate::git_packages::Way>,
 }
 
 /// The work behind a door.
@@ -284,7 +286,7 @@ impl Keeper {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
             }
-            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, has_services: false }, packed, names));
+            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, has_services: false, packages: None }, packed, names));
         }
         let answers = !ask.away && (!real || answer == Answer::GitHub);
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
@@ -303,9 +305,10 @@ impl Keeper {
             own = Own { github: own.github, ..Own::default() };
         }
         let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
+        let packages = Some(crate::git_packages::Way { store: ask.store.root.clone(), rules: loaded.rules.clone(), classical: classical.clone() });
         let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
-        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, has_services: false }, packed, names))
+        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, has_services: false, packages }, packed, names))
     }
 
     /// The door of a command of the native lane, which has no workflow and no secret.

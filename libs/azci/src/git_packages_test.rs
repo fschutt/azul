@@ -120,7 +120,7 @@ fn the_packages_of_azul_come_from_github() {
         package("https://github.com/fschutt/wasmer", "09723a514ca0a1908283d5c160e6d0596942d8c2"),
     ];
     let github = |host: &str| if host == "github.com" { Door::Open } else { Door::Closed };
-    let web = crate::https::Client::allowing(&[("github.com".to_string(), "a test")]).unwrap();
+    let web = crate::door_out::Web::new(&[]).unwrap();
     let started = Instant::now();
     let packages = Shelf::of(&bed.folder("store")).bring(&web, &nobody, &github, &wanted, &Limits::default(), &|line| println!("{line}")).unwrap();
     println!("{} repositories in {:?}", packages.found.len(), started.elapsed());
