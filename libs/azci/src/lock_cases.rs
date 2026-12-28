@@ -154,6 +154,8 @@ pub enum Up {
     Stands,
     /// The machine does not offer it. Jobs run, and it is named.
     NotOffered,
+    /// It is put up, and this machine has not tried it with this azci. Jobs run, and it is named. Where a network asks for all three locks it is missing.
+    Untried,
     /// It has to stand here and does not: no job of the kind runs.
     Fault,
 }
