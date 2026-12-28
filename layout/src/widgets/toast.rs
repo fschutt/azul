@@ -2691,15 +2691,26 @@ mod autotest_generated {
 
     #[test]
     fn from_toast_for_dom_is_exactly_dom() {
-        // non-dismissible, so no RefAny identity is involved in the comparison
+        // Each card has a mark, a clock and a sound of its own (`RefAny`s, equal to themselves alone): what is compared is
+        // the tree, the nodes' kinds and their styles.
+        fn shape(node: &Dom) -> (usize, Vec<CssProperty>, Vec<String>) {
+            let own: Vec<CssProperty> = node.root.style.iter_inline_properties().map(|(p, _)| p.clone()).collect();
+            let callbacks = node.root.get_callbacks().as_ref().iter().map(|c| format!("{:?}", c.event));
+            let kind = core::iter::once(format!("{:?} {:?}", node.root.get_node_type(), node.root.get_ids_and_classes()));
+            (node.children.as_ref().len(), own, kind.chain(callbacks).collect())
+        }
+        fn shapes(node: &Dom, out: &mut Vec<(usize, Vec<CssProperty>, Vec<String>)>) {
+            out.push(shape(node));
+            node.children.as_ref().iter().for_each(|child| shapes(child, out));
+        }
         let toast =
             Toast::with_kind(AzString::from("m"), ToastKind::Success).with_dismissible(false);
         let via_from = Dom::from(toast.clone());
         let via_method = toast.dom();
-        assert!(
-            via_from == via_method,
-            "`impl From<Toast> for Dom` must delegate to `Toast::dom`"
-        );
+        let (mut from, mut method) = (Vec::new(), Vec::new());
+        shapes(&via_from, &mut from);
+        shapes(&via_method, &mut method);
+        assert_eq!(from, method, "`impl From<Toast> for Dom` must delegate to `Toast::dom`");
     }
 
     // ------------------------------------------------------------------

@@ -1726,9 +1726,12 @@ mod autotest_generated {
             // The conditionals are no longer HERE: hover, pressed and focus moved
             // to the theme modules, which is where the dark half of each pair can
             // be written. What this half of the guard still checks is that the
-            // base style did not quietly acquire some other conditional rule.
+            // base style did not quietly acquire some other conditional rule. (What the
+            // person asked of the system is no state: the line under a link for button shapes.)
             assert!(
-                v.as_ref().iter().all(|p| p.apply_if.as_ref().is_empty()),
+                v.as_ref()
+                    .iter()
+                    .all(|p| p.apply_if.as_ref().is_empty() || p.apply_if.as_ref() == BUTTON_SHAPES),
                 "{ty:?}: the base style declares a conditional property; states belong in the \
                  theme modules",
             );
@@ -2377,7 +2380,13 @@ mod autotest_generated {
     fn dom_carries_the_container_style_on_the_root_and_the_label_style_on_the_child() {
         for ty in ALL_TYPES {
             let b = btn("OK", ty);
-            let container = properties(&b.resolved_container_style());
+            let container: Vec<CssProperty> = b
+                .resolved_container_style()
+                .as_ref()
+                .iter()
+                .filter(|p| p.apply_if.as_ref().is_empty())
+                .map(|p| p.property.clone())
+                .collect();
             let label_style = properties(&b.resolved_label_style());
             let dom = b.dom();
 

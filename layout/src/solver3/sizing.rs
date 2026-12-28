@@ -6099,18 +6099,14 @@ mod autotest_generated {
     }
 
     #[test]
-    fn width_constraints_ignore_viewport_unit_minimums() {
-        // KNOWN GAP: `resolve_px_with_box_model` cannot resolve vw/vh/vmin/vmax
-        // (no viewport is threaded into it), so `min-width: 10vw` silently
-        // defaults to 0 and never floors the width — even though `width: 10vw`
-        // on the very same element DOES resolve (via
-        // `resolve_pixel_value_no_percent_with_viewport`).
+    fn width_constraints_take_viewport_unit_minimums() {
+        // `min-width: 10vw` of an 800 px viewport is 80 px, as `width: 10vw` of the same box is.
         let dom = constraints_dom();
         assert_eq!(width_constrained(&dom, VWMIN, 300.0, 800.0), 300.0);
         assert_eq!(
             width_constrained(&dom, VWMIN, 10.0, 800.0),
-            10.0,
-            "10vw (= 80px on an 800px viewport) does not floor the width"
+            80.0,
+            "10vw (= 80px on an 800px viewport) is the least width"
         );
     }
 
