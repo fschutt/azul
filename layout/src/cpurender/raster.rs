@@ -10980,7 +10980,8 @@ pub struct ComponentPreviewResult {
     pub content_height: f32,
 }
 
-/// Compute the tight bounding box of all display list items.
+/// Compute the tight bounding box of what the display list items show: what a clip cuts off is no part of it (a text's
+/// item is as wide as its longest line would be, also where the lines wrap in a box).
 #[allow(clippy::match_same_arms)] // enum/value mapping/dispatch table: one arm per input variant
                                   // (or cross-type bindings that can't merge)
 fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
@@ -10989,8 +10990,18 @@ fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
     let mut max_x = f32::MIN;
     let mut max_y = f32::MIN;
     let mut has_items = false;
+    // The clips around the item, each cut by the ones around it.
+    let mut clips: Vec<LogicalRect> = Vec::new();
 
     for item in &dl.items {
+        match item {
+            DisplayListItem::PushClip { bounds, .. } | DisplayListItem::PushScrollFrame { clip_bounds: bounds, .. } => {
+                let own = bounds.0;
+                clips.push(clips.last().map_or(own, |around| cut_by(own, *around)));
+            }
+            DisplayListItem::PopClip | DisplayListItem::PopScrollFrame => drop(clips.pop()),
+            _ => {}
+        }
         let bounds = match item {
             DisplayListItem::Rect { bounds, .. } => Some(*bounds),
             DisplayListItem::SelectionRect { bounds, .. } => Some(*bounds),
@@ -11007,11 +11018,12 @@ fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
             _ => None,
         };
         if let Some(b) = bounds {
+            let shown = clips.last().map_or(b.0, |clip| cut_by(b.0, *clip));
             has_items = true;
-            min_x = min_x.min(b.0.origin.x);
-            min_y = min_y.min(b.0.origin.y);
-            max_x = max_x.max(b.0.origin.x + b.0.size.width);
-            max_y = max_y.max(b.0.origin.y + b.0.size.height);
+            min_x = min_x.min(shown.origin.x);
+            min_y = min_y.min(shown.origin.y);
+            max_x = max_x.max(shown.origin.x + shown.size.width);
+            max_y = max_y.max(shown.origin.y + shown.size.height);
         }
     }
 
@@ -11020,6 +11032,18 @@ fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
     } else {
         None
     }
+}
+
+/// The part of `rect` inside `clip`: a rect of no size at an edge of the clip when there is none.
+fn cut_by(rect: LogicalRect, clip: LogicalRect) -> LogicalRect {
+    let span = |at: f32, long: f32, from: f32, room: f32| {
+        let to = from + room.max(0.0);
+        let start = at.max(from).min(to);
+        (start, ((at + long).min(to) - start).max(0.0))
+    };
+    let (x, width) = span(rect.origin.x, rect.size.width, clip.origin.x, clip.size.width);
+    let (y, height) = span(rect.origin.y, rect.size.height, clip.origin.y, clip.size.height);
+    LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(width, height))
 }
 
 /// Render a `StyledDom` to a PNG image for component preview.
@@ -15155,6 +15179,18 @@ mod autotest_generated {
         let (min_x, min_y, max_x, max_y) = compute_content_bounds(&dl).expect("has items");
         assert_eq!((min_x, min_y), (-5.0, 0.0));
         assert_eq!((max_x, max_y), (40.0, 60.0));
+    }
+
+    #[test]
+    fn compute_content_bounds_ends_where_a_clip_does() {
+        let rect = |x, y, w, h| DisplayListItem::Rect { bounds: wrect(x, y, w, h), color: RED, border_radius: BorderRadius::default() };
+        let clip = |x, y, w, h| DisplayListItem::PushClip { bounds: wrect(x, y, w, h), border_radius: BorderRadius::default() };
+        let of = |items| compute_content_bounds(&DisplayList { items, ..Default::default() });
+        // A clip in a clip shows what both show; behind them the whole of an item counts again.
+        let inside = vec![clip(0.0, 0.0, 50.0, 40.0), clip(10.0, 10.0, 100.0, 100.0), rect(0.0, 0.0, 900.0, 900.0)];
+        assert_eq!(of(inside.clone()), Some((0.0, 0.0, 50.0, 40.0)));
+        let behind = [DisplayListItem::PopClip, DisplayListItem::PopClip, rect(0.0, 0.0, 70.0, 5.0)];
+        assert_eq!(of(inside.into_iter().chain(behind).collect()), Some((0.0, 0.0, 70.0, 40.0)));
     }
 
     #[test]

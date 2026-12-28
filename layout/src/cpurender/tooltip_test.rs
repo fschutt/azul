@@ -47,13 +47,14 @@ fn inked_columns(picture: &AzulPixmap) -> usize {
 
 #[test]
 fn the_edge_is_a_rule_with_round_corners_and_the_middle_stays() {
-    for dpi in [1.0_f32, 2.0] {
-        let picture = picture("", dpi, SCREEN);
+    // (With a text: without a line the chip is its padding, and its round corners meet in the middle of each side.)
+    for (dpi, inside) in [(1.0_f32, 5), (2.0, 10)] {
+        let picture = picture("Save", dpi, SCREEN);
         let (width, height) = (picture.width(), picture.height());
         assert_eq!(pixel(&picture, 0, 0)[3], 0, "the corner is not part of it");
         assert_eq!(pixel(&picture, width / 2, 0), [RULE.r, RULE.g, RULE.b, 255], "the rule");
         assert_eq!(pixel(&picture, 0, height / 2), [RULE.r, RULE.g, RULE.b, 255]);
-        assert_eq!(pixel(&picture, width / 2, height / 2), [CHIP.r, CHIP.g, CHIP.b, 255]);
+        assert_eq!(pixel(&picture, inside, height / 2), [CHIP.r, CHIP.g, CHIP.b, 255]);
         // Premultiplied: no channel is brighter than the pixel is there.
         for px in picture.data().chunks_exact(4) {
             assert!(px[..3].iter().all(|channel| *channel <= px[3]), "{px:?}");
