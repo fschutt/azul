@@ -2,8 +2,10 @@ use std::path::PathBuf;
 
 use azul_appkit::azlin_config::UpdatesSection;
 
+use azworkspace_core::words::Words;
+
 use super::*;
-use crate::has_id;
+use crate::{has_id, ws_mesh::UpdateEnd};
 
 fn manager(scene: &str) -> Manager {
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default());
@@ -88,4 +90,20 @@ fn the_card_of_a_proxy_with_a_newer_version_says_that_running_uploads_are_cut() 
     let says = |id: &str| card(&cards, id).facts.iter().any(|fact| fact == "Running uploads are cut off");
     assert!(says("azproxy@vps1"));
     assert!(!says("framework@shop.example.net"), "a site is updated without a restart of the proxy");
+}
+
+#[test]
+fn the_card_of_azci_shows_the_update_that_runs_and_how_the_last_one_ended() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager("updates-everything");
+    let machine = Machine { kind: azworkspace_core::mesh::MachineKind::Member, id: "m1".to_string(), name: "nuc".to_string(), login: String::new(), os: "Linux".to_string(), arch: "x86_64".to_string(), version: Some("0.2.0".to_string()), update: UpdateState::Available("0.3.0".to_string()), state: MachineState::Idle };
+    m.ws.mesh_ui.machines = vec![machine];
+    let shown = |m: &Manager| card(&elsewhere(&m.ws, &RefAny::new(0u8)), "azci@m1").progress.clone();
+    assert_eq!(shown(&m), Progress::Rests);
+    let words = Words::new("azworkspace-mesh-update-went-back").arg("name", "nuc").arg("why", "job: no line");
+    m.ws.mesh_ui.ended.insert("m1".to_string(), UpdateEnd { verdict: Verdict::WentBack, words });
+    assert!(matches!(shown(&m), Progress::Ended { verdict: Verdict::WentBack, text } if text.contains("nuc") && text.contains("job: no line")));
+    assert!(has_id(&page(&m), "workspace-update-azci-m1"), "it can be tried again");
+    m.ws.mesh_ui.updating = Some("m1".to_string());
+    assert!(matches!(shown(&m), Progress::Runs(_)));
 }

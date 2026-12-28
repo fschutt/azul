@@ -218,6 +218,10 @@ pub enum MeshError {
     HostKey { host: String, fingerprint: String },
     /// The program refused, for a reason that has its own words.
     Refused(Words),
+    /// The update did not hold, and the old version runs again.
+    WentBack(Words),
+    /// The update ended, and a person has to look at the machine.
+    NeedsLook(Words),
     /// This build has no real mesh for the call (the stand-in says so for what is not built).
     NotBuilt(&'static str),
     /// Anything else; the text is for the log.
@@ -233,7 +237,7 @@ impl MeshError {
             MeshError::Gone => Words::new("azworkspace-mesh-gone"),
             MeshError::CodeDiffers => Words::new("azworkspace-mesh-code-differs"),
             MeshError::HostKey { host, .. } => Words::new("azworkspace-mesh-host-key-new").arg("host", clean_text(host, NAME_CHARS)),
-            MeshError::Refused(words) => words.clone(),
+            MeshError::Refused(words) | MeshError::WentBack(words) | MeshError::NeedsLook(words) => words.clone(),
             MeshError::NotBuilt(what) => Words::new("azworkspace-mesh-not-built").arg("what", what),
             MeshError::Failed(_) => Words::new("azworkspace-mesh-failed"),
         }

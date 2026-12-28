@@ -438,8 +438,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// An update that ended and did not leave the new version there as it should be, in the words `key`.
-fn ended(key: &'static str, id: &str, why: &str) -> MeshError {
-    MeshError::Refused(Words::new(key).arg("name", clean_text(id, NAME_CHARS)).arg("why", clean_text(why, WHY_CHARS)))
+fn ended(key: &'static str, id: &str, why: &str) -> Words {
+    Words::new(key).arg("name", clean_text(id, NAME_CHARS)).arg("why", clean_text(why, WHY_CHARS))
 }
 
 fn no_machine(id: &str) -> MeshError {
@@ -589,8 +589,8 @@ impl MeshBackend for AzciMesh {
         match update::update_node(&fleet, id, &programs, false) {
             UpdateOutcome::Updated(_) | UpdateOutcome::Current(_) | UpdateOutcome::Planned(_) => Ok(()),
             UpdateOutcome::Refused(why) | UpdateOutcome::Failed(why) => Err(MeshError::Failed(why)),
-            UpdateOutcome::WentBack(why) => Err(ended("azworkspace-mesh-update-went-back", id, &why)),
-            UpdateOutcome::Open(why) => Err(ended("azworkspace-mesh-update-open", id, &why)),
+            UpdateOutcome::WentBack(why) => Err(MeshError::WentBack(ended("azworkspace-mesh-update-went-back", id, &why))),
+            UpdateOutcome::Open(why) => Err(MeshError::NeedsLook(ended("azworkspace-mesh-update-open", id, &why))),
         }
     }
 

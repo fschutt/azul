@@ -25,7 +25,7 @@ use crate::{
     ws_actions::Act,
     ws_fleet::{self, FleetAct, FleetUi},
     ws_look::{self, say},
-    ws_mesh::{MeshAct, Named},
+    ws_mesh::{MeshAct, MeshUi, Named},
     ws_upgrade::UpAct,
     ws_versions, Manager,
 };
@@ -102,7 +102,7 @@ fn group_of(ws: &Ws, proxy: &str) -> Option<String> {
 
 // ---- azci ----
 
-fn azci_card(machine: &Machine) -> Card {
+fn azci_card(st: &MeshUi, machine: &Machine) -> Card {
     let have = machine.version.clone().map_or(Have::NotKnown, Have::Version);
     let offer = match &machine.update {
         UpdateState::Available(version) => newer(version.clone(), Weight::Ordinary),
@@ -119,6 +119,12 @@ fn azci_card(machine: &Machine) -> Card {
         UpdateState::Failed => Progress::Ended { verdict: Verdict::Look, text: t("azworkspace-fleet-step-failed") },
         UpdateState::Current | UpdateState::Available(_) | UpdateState::Other(_) | UpdateState::Unknown => Progress::Rests,
     };
+    if let Some(end) = st.ended.get(&machine.id) {
+        card.progress = Progress::Ended { verdict: end.verdict, text: say(&end.words) };
+    }
+    if st.updating.as_ref() == Some(&machine.id) {
+        card.progress = Progress::Runs(t("azworkspace-fleet-step-updating"));
+    }
     card
 }
 
@@ -242,7 +248,7 @@ pub(crate) fn elsewhere(ws: &Ws, app: &RefAny) -> Vec<Card> {
     let groups = ws_fleet::groups(&ws.workspace);
     let proxies = groups.iter().flat_map(|id| ws_fleet::proxies_of(&ws.workspace, id)).collect::<std::collections::BTreeSet<_>>();
     let mut cards: Vec<Card> = proxies.iter().map(|proxy| proxy_card(ws, proxy)).collect();
-    cards.extend(ws.mesh_ui.machines.iter().map(azci_card));
+    cards.extend(ws.mesh_ui.machines.iter().map(|machine| azci_card(&ws.mesh_ui, machine)));
     cards.extend(ws.workspace.servers.iter().flat_map(|server| server_cards(ws, server)));
     cards.extend(ws.fleet_ui.sites.iter().flatten().flatten().flat_map(|site| site_cards(ws, app, site)));
     cards
