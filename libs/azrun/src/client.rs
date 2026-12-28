@@ -3,7 +3,6 @@
 
 use std::{
     io::{BufReader, ErrorKind, Read, Write},
-    os::unix::net::UnixStream,
     path::Path,
     time::Duration,
 };

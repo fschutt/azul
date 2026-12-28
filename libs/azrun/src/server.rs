@@ -15,10 +15,6 @@ use std::{
     fs,
     io::{BufReader, Read},
     net::Shutdown,
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -35,6 +31,10 @@ use crate::{
     caller::Caller,
     forward,
     http::{self, ReadError},
+    os::{
+        fs::set_mode,
+        net::{UnixListener, UnixStream},
+    },
     runner::Runner,
     stands::Stands,
     unit::Began,
@@ -58,14 +58,15 @@ pub fn bind(path: &Path) -> Result<UnixListener, String> {
     if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
-    if path.exists() {
+    // Its own name, and not where it leads to: a socket of Windows is no file that could be opened.
+    if fs::symlink_metadata(path).is_ok() {
         if UnixStream::connect(path).is_ok() {
             return Err(format!("{} is in use: another azrun listens on it", path.display()));
         }
         fs::remove_file(path).map_err(|error| format!("{}: a socket that nobody listens on cannot be removed: {error}", path.display()))?;
     }
     let listener = UnixListener::bind(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o660)).map_err(|error| format!("{}: {error}", path.display()))?;
+    set_mode(path, 0o660).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(listener)
 }
 

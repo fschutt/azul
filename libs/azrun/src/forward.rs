@@ -22,7 +22,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::TcpStream,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -444,13 +443,13 @@ fn plain_file(base: &Path, relative: &str) -> Option<(File, fs::Metadata)> {
     if !real.starts_with(fs::canonicalize(base).ok()?) {
         return None;
     }
-    let resolved = fs::metadata(&real).ok()?;
-    if !resolved.is_file() {
+    if !fs::metadata(&real).ok()?.is_file() {
         return None;
     }
+    let resolved = identity(&real).ok()?;
     let file = File::open(&real).ok()?;
     let opened = file.metadata().ok()?;
-    ((opened.dev(), opened.ino()) == (resolved.dev(), resolved.ino())).then_some((file, opened))
+    (identity_of(&file).ok()? == resolved).then_some((file, opened))
 }
 
 /// Answers a request from a file of a mount: the file with its type, length and ETag, or a 304 for a visitor that has this ETag already.

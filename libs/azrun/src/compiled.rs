@@ -13,7 +13,6 @@
 use std::{
     collections::HashMap,
     fs, io,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
@@ -99,7 +98,7 @@ fn link(store: &Path, own: &Path) -> io::Result<()> {
             let file = file?.path();
             // The engine writes under another name until a file is whole.
             let Some(name) = file.file_name().filter(|_| file.extension().is_some_and(|ending| ending == "bin")) else { continue };
-            symlink(&file, to.join(name))?;
+            crate::os::fs::lend(&file, &to.join(name))?;
         }
     }
     Ok(())

@@ -281,7 +281,7 @@ pub fn describe(status: Option<ExitStatus>) -> String {
         None => "the end of the process is not known".to_string(),
         Some(status) => match status.code() {
             Some(code) => format!("exit code {code}"),
-            None => match std::os::unix::process::ExitStatusExt::signal(&status) {
+            None => match crate::sys::ended_by(status) {
                 Some(signal) => format!("ended by signal {}", azlin_service_parent::signal_text(signal)),
                 None => "ended".to_string(),
             },

@@ -181,6 +181,10 @@ impl Write for UnixStream {
     }
 }
 
+/// Who called: a program without a name. [`UnixStream::peer_process`] says which one.
+#[derive(Clone, Copy, Debug)]
+pub struct SocketAddr;
+
 /// The door that others connect to.
 #[derive(Debug)]
 pub struct UnixListener(OwnedSocket);
@@ -205,15 +209,15 @@ impl UnixListener {
     /// # Errors
     ///
     /// The one of the system.
-    pub fn accept(&self) -> io::Result<UnixStream> {
+    pub fn accept(&self) -> io::Result<(UnixStream, SocketAddr)> {
         // SAFETY: the socket is open; null says that the address of the other end is not wanted.
         let socket = owned(unsafe { accept(raw(&self.0), ptr::null_mut(), ptr::null_mut()) })?;
-        Ok(UnixStream(TcpStream::from(socket)))
+        Ok((UnixStream(TcpStream::from(socket)), SocketAddr))
     }
 
     /// Every connection, one after another, without an end.
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<UnixStream>> + '_ {
-        std::iter::repeat_with(|| self.accept())
+        std::iter::repeat_with(|| self.accept().map(|(stream, _)| stream))
     }
 
     /// # Errors

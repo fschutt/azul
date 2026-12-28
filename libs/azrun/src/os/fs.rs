@@ -61,6 +61,33 @@ pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     }
 }
 
+/// Gives `path` to the group of the runner with the rights `mode`. On Windows the list of the folder above lets the runner in.
+///
+/// # Errors
+///
+/// The one of the system.
+pub fn share(path: &Path, mode: u32, group: Option<u32>) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(group) = group {
+        std::os::unix::fs::chown(path, None, Some(group))?;
+    }
+    #[cfg(windows)]
+    let _ = group;
+    set_mode(path, mode)
+}
+
+/// Whether [`share`] would change nothing.
+#[must_use]
+pub fn shared_as(meta: &Metadata, mode: u32, group: u32) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::gid(meta) == group && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777 == mode;
+    #[cfg(windows)]
+    {
+        let _ = (meta, mode, group);
+        true
+    }
+}
+
 /// When a file was last changed or renamed, in seconds and parts of one; on Windows, when it was last written.
 #[must_use]
 pub fn changed(meta: &Metadata) -> (i64, i64) {

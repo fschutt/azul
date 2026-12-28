@@ -423,7 +423,10 @@ pub fn forget(run_dir: &Path) {
 /// Writes the variables that hold a secret into a file of the run folder, for the engine to give them to the guest. The server and a job have
 /// a file each: the variables with the port of the server are not in the one of a job.
 fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
+
+    #[allow(unused_imports)]
+    use crate::os::fs::OpenOptionsExt;
     let mut text = String::new();
     for (name, value) in hidden {
         text.push_str(&format!("{name}=\"{}\"\n", quoted(value)));
