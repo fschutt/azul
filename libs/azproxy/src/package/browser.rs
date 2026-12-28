@@ -56,7 +56,7 @@ use super::{
 /// The script that runs the PHP of a tab; it lies beside the runtime, because a worker reads its parts from its own folder.
 pub static HOST: &str = include_str!("../../../php-client/web/host.js");
 static KIT_FILES: [&str; 3] = ["php.wasm", "php.js", "LICENSES.txt"];
-const KIT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const KIT_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// The first line of the runtime in one file, as a release has it (written by `php-client/runtime/pack.mjs`).
 const PACK_HEAD: &str = "azlin-php-browser 1";
 /// The most bytes of the lines before the files.
@@ -126,6 +126,9 @@ impl Kit {
     /// A failure (78) for bytes that are no such file, or that lack a part of the runtime.
     pub fn unpack(bytes: &[u8]) -> Result<Kit, Failure> {
         let bad = |why: &str| Failure::config("php-browser", format!("the PHP runtime for browsers cannot be read: {why}"));
+        if bytes.len() as u64 > KIT_MAX_BYTES {
+            return Err(bad("it is larger than the runtime can be"));
+        }
         let end = bytes.windows(2).take(PACK_HEAD_MAX).position(|two| two == b"\n\n").ok_or_else(|| bad("its list has no end"))?;
         let head = std::str::from_utf8(&bytes[..end]).map_err(|_| bad("its list is not text"))?;
         let mut lines = head.lines();
@@ -175,17 +178,40 @@ fn short(digest: &[u8]) -> String {
     name
 }
 
+/// What goes out beside the code of a site.
+#[derive(Clone, Debug)]
+pub struct Parts {
+    pub kit: Kit,
+    /// What the approved statements of the site show, one line each.
+    pub statements: Vec<String>,
+}
+
+/// The answer to the question for [`Parts`].
+#[derive(Clone, Debug)]
+pub enum Answer {
+    /// Here they are.
+    Parts(Box<Parts>),
+    /// There are none, and why: the PHP of the site runs on the server.
+    Stays(&'static str),
+}
+
+/// Where the [`Parts`] come from. Fetching them can fail, so it is asked only after it is clear that the pages of the site can run in a browser.
+pub trait PartsSource: std::fmt::Debug {
+    /// # Errors
+    ///
+    /// A runtime that cannot be had, and approved statements that nobody may see.
+    fn parts(&self) -> azlin_sdt::Result<Answer>;
+}
+
 /// Puts the runtime and the code of a site into its package.
 #[derive(Clone, Copy, Debug)]
 pub struct BrowserPhp<'a> {
-    pub kit: &'a Kit,
+    pub source: &'a dyn PartsSource,
     /// What the scan finds and is public by design (`--secret-ok`). `allow` of the site file is another thing: it says that a file may be in the
     /// package, and the package is on the server.
     pub public: &'a [String],
     /// Whether a CMS goes out as well (see the head of this module). Only the tests say so.
     pub settings_table_ok: bool,
-    /// What the approved statements of the site show, one line each.
-    pub statements: &'a [String],
     /// `--public-code`: what the person said to the list of the scripts ([`agreement_to`]).
     pub agreed: Option<&'a str>,
 }
@@ -201,9 +227,13 @@ impl ForBrowser for BrowserPhp<'_> {
         if let Some(name) = site.settings_table().filter(|_| !self.settings_table_ok) {
             return Ok(stays(&format!("every page of {name} reads all its settings from the database, the passwords and keys of its plugins too, and a visitor could read what the PHP in the browser reads")));
         }
+        let parts = match self.source.parts()? {
+            Answer::Parts(parts) => parts,
+            Answer::Stays(why) => return Ok(stays(why)),
+        };
         let mut added = Added::default();
-        site.pack(self, &mut added)?;
-        self.kit.add_to(&mut added.files)?;
+        site.pack(self, &parts.statements, &mut added)?;
+        parts.kit.add_to(&mut added.files)?;
         let old = site.settings().into_iter().find(|(name, _)| name == "auto_prepend_file").map(|(_, value)| value);
         added.files.push(Extra { path: "/_azl/prepend.php".to_string(), bytes: sdtwrite::prepend_php(START_TAG, "/_azl/start.js", old.as_deref()).into_bytes(), br: None });
         added.prepend = Some(format!("{}/_azl/prepend.php", site.root));
@@ -568,7 +598,7 @@ impl<'a> Code<'a> {
     }
 
     /// The archive, what lies beside it, and the sentences for the person.
-    fn pack(&self, asked: &BrowserPhp<'_>, added: &mut Added) -> azlin_sdt::Result<()> {
+    fn pack(&self, asked: &BrowserPhp<'_>, statements: &[String], added: &mut Added) -> azlin_sdt::Result<()> {
         let config = self.served("wp-config.php");
         let code: Vec<&str> = self.files.iter().filter(|(path, file)| is_code(path) && self.may_go(path) && file.len <= MOST_FILE && !self.stays(path)).map(|(path, _)| *path).collect();
         let mut found = self.scan(&code, asked.public)?;
@@ -643,9 +673,9 @@ impl<'a> Code<'a> {
             own.len(),
             own.join(", "),
             if libraries == 0 { String::new() } else { format!(", and {libraries} scripts of libraries") },
-            if asked.statements.is_empty() { String::new() } else { format!(". What the approved statements give, every visitor can read too: {}", asked.statements.join("; ")) }
+            if statements.is_empty() { String::new() } else { format!(". What the approved statements give, every visitor can read too: {}", statements.join("; ")) }
         );
-        let word = agreement_to(&own, asked.statements);
+        let word = agreement_to(&own, statements);
         if asked.agreed != Some(word.as_str()) {
             return Err(SdtError::input(
                 "sdt-pack-public-code",

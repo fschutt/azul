@@ -152,6 +152,7 @@ With `"php": { "runs": "browser" }` the first page comes from the server. The br
 - No approved statement reads a table of settings or sessions, or names a column with a password. What everybody may see of such a table is read through a view with another name.
 - `env` in `php` names the variables of `run.env` that every visitor can read.
 - `azproxy package` and `azproxy deploy` fetch the PHP for browsers from the signed release and keep it. `--php-runtime DIR` takes it from a folder.
+- A deploy with a deploy key puts nothing into the browser: nobody is there to agree to the list of public files. The PHP then runs on the server, and the job says so.
 - `azproxy site client HOST off` ends it for every browser.
 - `azproxy site client HOST clean` has every browser delete what it kept and load the site again. Use it when somebody could run a script on a page of the site, after the hole is closed.
 
