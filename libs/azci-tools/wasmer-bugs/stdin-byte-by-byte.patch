@@ -4,7 +4,7 @@ A program that reads its standard input without a buffer saw the end after the f
 when the input came from outside of the engine: openssl found no certificate in wasmer run
 openssl < file.
 
-Fork branch ci-wip/azci-engine-25 at dac55b9ee067, commits e800cfa.
+Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits e800cfa.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after variables-are-bytes.patch.
 
 diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs

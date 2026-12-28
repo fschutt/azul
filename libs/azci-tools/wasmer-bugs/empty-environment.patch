@@ -4,7 +4,7 @@ env -i PROGRAM and execve with an empty list handed on all variables of the call
 the ones it wanted to keep back. Only the older calls of the engine, where the list cannot
 say so, still do.
 
-Fork branch ci-wip/azci-engine-25 at dac55b9ee067, commits 1776f36, 3f4ac91.
+Fork branch ci-wip/azci-engine-25 at 185735f00e39, commits 1776f36, 3f4ac91.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after stdin-byte-by-byte.patch.
 
 diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
