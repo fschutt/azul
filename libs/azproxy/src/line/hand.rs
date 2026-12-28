@@ -267,7 +267,8 @@ struct Socket {
     statements: usize,
     frames: u32,
     heard: Instant,
-    asked: bool,
+    /// Since when the answer to a ping is waited for.
+    asked: Option<Instant>,
     moved: Instant,
     inside: Option<Instant>,
     busy: Instant,
@@ -561,7 +562,7 @@ impl Work {
             statements: 0,
             frames: 0,
             heard: now,
-            asked: false,
+            asked: None,
             moved: now,
             inside: None,
             busy: now,
@@ -698,7 +699,7 @@ impl Work {
                     *left -= count;
                     socket.work += 1;
                     socket.heard = Instant::now();
-                    socket.asked = false;
+                    socket.asked = None;
                     socket.is.site.numbers.bytes_in.fetch_add(count as u64, Ordering::Relaxed);
                     if !socket.deaf {
                         socket.reader.push(&self.buffer[..count]);
@@ -1346,11 +1347,12 @@ impl Work {
             return if now >= until { Stay::Gone } else { Stay::Yes };
         }
         let quiet = now - socket.heard;
-        if (quiet >= times.ping + times.pong) || (socket.pending() > 0 && now - socket.moved >= times.stall) {
+        // The time for the answer counts from the ping: when this computer stood still for a while, nobody was asked yet.
+        if socket.asked.is_some_and(|since| now - since >= times.pong) || (socket.pending() > 0 && now - socket.moved >= times.stall) {
             return Stay::Gone;
         }
-        if quiet >= times.ping && !socket.asked {
-            socket.asked = true;
+        if quiet >= times.ping && socket.asked.is_none() {
+            socket.asked = Some(now);
             ws::write_head(&mut socket.out, ws::PING, 0);
         }
         if socket.inside.is_some_and(|since| now - since >= times.frame) {

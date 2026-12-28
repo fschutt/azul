@@ -125,6 +125,17 @@ fn p3_a_transaction_ends_after_its_time_whatever_else_is_sent() {
     assert!(ended, "the transaction is still open {:?} after its begin", began.elapsed());
 }
 
+/// The page of these tests itself: on a slow computer the stream closes while a piece waits for credit, and the next piece waited for ever.
+#[test]
+fn the_page_of_the_tests_sends_nothing_more_on_a_stream_that_was_closed() {
+    let running = Bed::default().start();
+    let mut page = Page::new(&running, None);
+    drop(Sql::open(&mut page, 1));
+    let much = [packet(b"\x01"), packet(b"\x03SELECT 1").repeat(20_000)].concat();
+    (0..3).for_each(|_| page.send_all(1, &much));
+    assert_eq!(page.of(1).0, CLOSE);
+}
+
 /// A frame with an empty mask; an error of the socket is no matter.
 fn frame(stream: &mut TcpStream, kind: u8, id: u32, body: &[u8]) {
     let payload = [&[kind][..], &id.to_be_bytes(), body].concat();
