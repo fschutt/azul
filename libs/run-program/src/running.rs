@@ -182,7 +182,7 @@ impl Running {
     /// Tells the whole tree to end, and gives its first process the time to do so.
     fn ask_to_end(&mut self) {
         let Some(child) = self.child.as_mut() else { return };
-        if !self.tree.ask(child) {
+        if self.limits.grace.is_zero() || !self.tree.ask(child) {
             return;
         }
         let until = Instant::now() + self.limits.grace;
