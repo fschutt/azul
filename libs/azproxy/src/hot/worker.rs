@@ -133,7 +133,7 @@ impl Worker {
         Worker { wall: Wall::new(), number, poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0, serial: 0 }
     }
 
-    pub fn run(mut self, stop: &AtomicBool) {
+    pub fn run(&mut self, stop: &AtomicBool) {
         let (mut ready, mut swept) = (Vec::new(), Instant::now());
         while !stop.load(Ordering::SeqCst) {
             let wait = if self.again.is_empty() { SWEEP } else { Duration::ZERO };

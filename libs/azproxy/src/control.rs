@@ -590,9 +590,8 @@ fn drop_keys(store: &Store, host: &str) -> Result<(), Failure> {
     let root = store.root();
     for path in crate::takeaway::doors(root, host)? {
         let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
-        match gone {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
-            Ok(()) | Err(_) => {}
+        if let Some(error) = gone.err().filter(|error| error.kind() != std::io::ErrorKind::NotFound) {
+            return Err(Failure::io(&path.display().to_string(), &error));
         }
     }
     Ok(())

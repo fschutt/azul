@@ -605,13 +605,13 @@ impl ListPuller<'_> {
             let mut asked = Vec::new();
             for list in &lists {
                 for peer in list.members.iter().filter(|member| member.id != own) {
-                    let threads: Vec<_> = peer.addresses.iter().map(|address| scope.spawn(move || self.ask(*address, peer.port, &list.network, FIRST_LOOK))).collect();
+                    let threads: Vec<_> = peer.addresses.iter().map(|address| scope.spawn(move || azlin_contain::on_this_thread(|| self.ask(*address, peer.port, &list.network, FIRST_LOOK)))).collect();
                     asked.push((list, peer, threads));
                 }
             }
             look.asked = asked.len();
             for (list, peer, threads) in asked {
-                let answers: Vec<String> = threads.into_iter().filter_map(|thread| thread.join().ok().flatten()).collect();
+                let answers: Vec<String> = threads.into_iter().filter_map(|thread| thread.join().ok().and_then(Result::ok).flatten()).collect();
                 look.answered += usize::from(!answers.is_empty());
                 look.lines.extend(answers.iter().filter_map(|text| self.take(&list.network, &peer.name, text, now)));
             }
