@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for release_files.py: only a signed manifest that names exactly these bytes counts."""
 import hashlib
+import subprocess
 import unittest
+from unittest import mock
 
 import release_check
 import release_files as mod
@@ -59,6 +61,12 @@ class ReleaseFiles(unittest.TestCase):
         self.assertIs(self.judge(manifest(platform="server-aarch64-linux")), Fault.NOT_NAMED)
         self.assertIs(self.judge(manifest(size=5)), Fault.SIZE)
         self.assertIs(self.judge(manifest(data=FILE[::-1])), Fault.BYTES)
+
+    def test_a_file_that_the_store_has_packed_too_is_unpacked(self):
+        packed = subprocess.run(["zstd", "-q", "-c"], input=FILE, capture_output=True, check=True).stdout
+        store = {1: {"digest": "sha384:a", "encoding": "identity", "stored_size": len(FILE)}, 2: {"digest": "sha384:a", "encoding": "zstd", "stored_size": len(packed)}}
+        with mock.patch.object(mod, "from_store", side_effect=lambda digest, size: iter([packed[:size]])):
+            self.assertEqual(b"".join(mod.reader(store)("sha384:a", len(FILE))), FILE)
 
     def test_a_store_that_serves_other_bytes_is_not(self):
         self.assertIs(self.judge(served=FILE[:-1] + b"!"), Fault.BYTES)

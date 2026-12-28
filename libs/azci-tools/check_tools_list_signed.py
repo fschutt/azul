@@ -299,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
                 keys.append(release_check.release_key(args.key))
             release_check.verify(keys[0], text, signature)
 
-        settle_release_files(report, index_data, lambda row, store: release_files.fault_of(row, store, release_files.from_store, verify))
+        settle_release_files(report, index_data, lambda row, store: release_files.fault_of(row, store, release_files.reader(store), verify))
         try:
             verify(list_bytes, read_source(list_target + ".sig"))
         except release_check.Refused as why:

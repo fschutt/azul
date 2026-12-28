@@ -9,7 +9,9 @@ import enum
 import hashlib
 import importlib.util
 import pathlib
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -38,8 +40,31 @@ class Fault(enum.Enum):
     BYTES = "the file is not the one that the manifest names"
 
 
+def reader(store):
+    """read(digest, size) for the rows of an index. A file that a release has plain and the list has packed is there twice under one digest, and the store
+    gives the packed one."""
+    packed = {row["digest"]: int(row["stored_size"]) for row in store.values() if row.get("encoding") == "zstd"}
+
+    def read(digest, size):
+        return unpacked(from_store(digest, packed[digest])) if digest in packed else from_store(digest, size)
+    return read
+
+
+def unpacked(parts):
+    """The parts of a zstd file, unpacked by the program zstd."""
+    with tempfile.TemporaryFile() as file:
+        for part in parts:
+            file.write(part)
+        file.seek(0)
+        with subprocess.Popen(["zstd", "-q", "-d", "-c", "--long=27"], stdin=file, stdout=subprocess.PIPE) as zstd:
+            while part := zstd.stdout.read(PART):
+                yield part
+        if zstd.returncode != 0:
+            raise ValueError("the store gave a packed file that zstd cannot unpack")
+
+
 def from_store(digest, size):
-    """The bytes of a file of the store, in parts, in order."""
+    """The bytes under a digest as the store keeps them, in parts, in order."""
     def part(first):
         asked = urllib.request.Request(STORE + digest.replace(":", "-"), headers={"User-Agent": "azci-tools-check/1", "Range": f"bytes={first}-{min(first + PART, size) - 1}"})
         for turn in range(1, TRIES + 1):
