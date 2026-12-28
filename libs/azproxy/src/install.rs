@@ -260,11 +260,16 @@ pub fn locate_on_lan(ssh: &str, settings: &DiscoverSettings) -> Result<Located, 
     Ok(Located { target: format!("{user}@{}:{ssh_port}", one.address), address: one.address, announced: Some(one.announcement.name.clone()) })
 }
 
+/// Whether an address is one that a carrier or a private network of machines (Tailscale) shares out: 100.64.0.0/10. Nobody else reaches it.
+fn is_shared_address(address: IpAddr) -> bool {
+    matches!(address.to_canonical(), IpAddr::V4(v4) if v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
+}
+
 /// Whether the host of a login is on the Internet: every address of it is a public one.
 fn is_public_host(host: &str) -> bool {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let addresses = bare.parse::<IpAddr>().map_or_else(|_| crate::mesh::system_resolve(bare), |address| vec![address]);
-    !addresses.is_empty() && addresses.iter().all(|address| !is_lan_address(*address) && !address.is_loopback() && !address.is_unspecified())
+    !addresses.is_empty() && addresses.iter().all(|address| !is_lan_address(*address) && !is_shared_address(*address) && !address.is_loopback() && !address.is_unspecified())
 }
 
 /// The lines of the settings file for HTTPS, from what `install` was given; empty when it was given nothing about
@@ -377,10 +382,11 @@ pub fn probe_script(stage: &str, instance: &Instance) -> String {
          if [ \"$(id -u)\" = 0 ]; then echo 'PRIVILEGE=root'; elif sudo -n true 2>/dev/null; then echo 'PRIVILEGE=sudo'; else echo 'PRIVILEGE=none'; fi\n\
          if [ -d /run/systemd/system ]; then echo 'SYSTEMD=1'; else echo 'SYSTEMD=0'; fi\n\
          {user_lines}echo \"INSTALLED=$({binary} version 2>/dev/null | head -n 1)\"\n\
-         if [ -e \"{config}\" ]; then echo 'SETTINGS=1'; else echo 'SETTINGS=0'; fi\n\
+         if [ -e \"{config}\" ] || [ -e \"{root}\" ]; then echo 'SETTINGS=1'; else echo 'SETTINGS=0'; fi\n\
          if command -v ss >/dev/null 2>&1; then for P in 80 443; do if [ -z \"$(ss -Hltn \"sport = :$P\" 2>/dev/null)\" ]; then echo \"FREE_$P=1\"; fi; done; fi\n\
          if mkdir -m 0700 {stage} 2>/dev/null; then echo 'STAGE=ok'; else echo 'STAGE=no'; fi\n",
         config = instance.config_path(),
+        root = instance.root(),
         binary = instance.binary(),
         stage = sh_quote(stage)
     )

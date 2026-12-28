@@ -42,10 +42,18 @@ fn pinned(home: &Home, ssh: &Scripted) {
 }
 
 static HAS: &str = "HAS=unit\nHAS=runner-unit\nHAS=folder\nHAS=program\n";
-static SITE: &str = r#"{"sites":[{"host":"shop.example.org","standing":"here","version":{"number":7,"bytes":2048,"files":1},"data":[{"name":"uploads","files":3,"bytes":4096,"others":1}],"replaced":{"files":0,"bytes":0,"others":0},"keys":["APP_KEY"],"passwords":["DB_PASSWORD"],"certificate":true,"visitors":false}]}"#;
+static SITE: &str = r#"{"sites":[{"host":"shop.example.org","standing":"here","version":{"number":7,"bytes":2048,"files":1},"data":[{"name":"uploads","files":3,"bytes":4096,"others":1}],"replaced":{"files":0,"bytes":0,"others":0},"keys":["APP_KEY"],"passwords":["DB_PASSWORD"],"certificate":true,"visitors":false,"access":true}]}"#;
 
 fn has() -> String {
     format!("{HAS}KEEP={SITE}\nLOOKED=yes\n")
+}
+
+/// The list of [`has`], as a person saw it.
+fn agreed() -> Found {
+    let (_dir, home) = home_with(&[("one", "u@example.org")]);
+    let ssh = Scripted::new(1).answering(vec![output(0, &has(), "")]);
+    pinned(&home, &ssh);
+    look(&ssh, &home, "one").unwrap()
 }
 
 /// The scripts on a machine of their own: the paths of the system lie in a folder, and the programs that need root say what they were asked.
@@ -251,7 +259,7 @@ fn the_list_says_what_goes_and_what_is_kept() {
 
 #[test]
 fn an_answer_with_a_gap_is_no_list() {
-    for said in ["HAS=folder\n".to_string(), format!("{HAS}KEEP={{\"sites\":[{{\"host\":\"a\"}}]}}\nLOOKED=yes\n"), format!("{HAS}KEEP=\nLOOKED=yes\n")] {
+    for said in ["HAS=folder\n".to_string(), format!("{HAS}KEEP={{\"sites\":[{{\"host\":\"a\"}}]}}\nLOOKED=yes\n"), format!("{HAS}KEEP=\nLOOKED=yes\n"), format!("{HAS}DATA=yes\nLOOKED=yes\n")] {
         let (_dir, home) = home_with(&[("one", "u@example.org")]);
         let ssh = Scripted::new(1).answering(vec![output(0, &said, "")]);
         pinned(&home, &ssh);
@@ -264,15 +272,15 @@ fn a_proxy_that_is_gone_says_where_its_data_is_and_can_be_removed_again() {
     let (_dir, home) = home_with(&[("one", "u@example.org")]);
     let ssh = Scripted::new(1).answering(vec![output(0, &has(), ""), output(0, "KEPT=/var/backups/azproxy/x\nGONE=yes\n", ""), output(0, "LOOKED=yes\n", "")]);
     pinned(&home, &ssh);
-    let gone = remove(&ssh, &home, "one", How::TakeAway, 7).unwrap();
+    let gone = remove(&ssh, &home, "one", How::TakeAway, Some(&agreed()), 7).unwrap();
     assert_eq!((gone.kept.as_deref(), gone.gone.len()), (Some("/var/backups/azproxy/x"), 4));
     assert!(gone.to_text().contains("kept there: /var/backups/azproxy/x") && gone.record.as_ref().is_some_and(|path| path.is_file()), "{gone:?}");
     assert!(home.names().is_empty());
     // The record is out of the list, and the name still leads to the server.
-    let again = remove(&ssh, &home, "one", How::TakeAway, 8).unwrap();
+    let again = remove(&ssh, &home, "one", How::TakeAway, Some(&agreed()), 8).unwrap();
     assert!(again.gone.is_empty() && again.record.is_none() && again.to_text().starts_with("u@example.org has nothing of azproxy\n"), "{again:?}");
     assert_eq!(ssh.scripts().len(), 3, "an empty server is only looked at");
-    assert_eq!(remove(&ssh, &home, "nobody", How::TakeAway, 8).unwrap_err().code, "unknown-proxy");
+    assert_eq!(remove(&ssh, &home, "nobody", How::TakeAway, Some(&agreed()), 8).unwrap_err().code, "unknown-proxy");
 }
 
 #[test]
@@ -289,7 +297,7 @@ fn a_part_that_stays_and_a_failure_keep_the_proxy_in_the_list() {
         let (_dir, home) = home_with(&[("one", "u@example.org")]);
         let ssh = Scripted::new(1).answering(vec![output(0, &has(), ""), answer]);
         pinned(&home, &ssh);
-        let failure = remove(&ssh, &home, "one", How::TakeAway, 7).unwrap_err();
+        let failure = remove(&ssh, &home, "one", How::TakeAway, Some(&agreed()), 7).unwrap_err();
         assert_eq!(failure.code, code, "{}", failure.message);
         assert!(code != "uninstall-left" || failure.message.contains("/k/x"), "{}", failure.message);
         assert_eq!(home.names(), ["one"]);
@@ -316,8 +324,8 @@ fn a_member_of_a_network_is_not_removed_and_forget_asks_no_server() {
     home.save_network(&network).unwrap();
     let ssh = Scripted::new(1);
     pinned(&home, &ssh);
-    assert_eq!(remove(&ssh, &home, "one", How::TakeAway, 1).unwrap_err().code, "in-network");
-    let forgotten = remove(&ssh, &home, "two", How::Forget, 1).unwrap();
+    assert_eq!(remove(&ssh, &home, "one", How::TakeAway, Some(&agreed()), 1).unwrap_err().code, "in-network");
+    let forgotten = remove(&ssh, &home, "two", How::Forget, None, 1).unwrap();
     assert!(forgotten.to_text().contains("was not asked") && ssh.scripts().is_empty() && home.names() == ["one", "three"], "{forgotten:?}");
 }
 
@@ -327,8 +335,49 @@ fn a_server_that_is_alone_in_its_network_goes_in_one_step_and_the_next_one_takes
     let mut network = Network::new("main").unwrap();
     network.add("one").unwrap();
     home.save_network(&network).unwrap();
-    let _removed = remove(&Scripted::new(1), &home, "one", How::Forget, 1).unwrap();
+    let _removed = remove(&Scripted::new(1), &home, "one", How::Forget, None, 1).unwrap();
     assert!(home.names().is_empty() && home.network("main").unwrap().members.is_empty());
     let install = crate::args::parse(crate::help::find("install").unwrap(), &["root@example.org".to_string()]).unwrap();
     assert_eq!(crate::mesh::Request::read(&install, &home).unwrap().or_the_first_network(&home).network.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_server_that_has_more_than_was_agreed_to_is_left_as_it_is() {
+    for (now, may) in [(has().replace("4096", "9999"), true), (has().replace("APP_KEY", "OTHER"), false), (has().replace("shop.", "new."), false), (has().replace("HAS=unit\n", "HAS=unit\nHAS=user\n"), false)] {
+        let (_dir, home) = home_with(&[("one", "u@example.org")]);
+        let ssh = Scripted::new(1).answering(vec![output(0, &now, ""), output(0, "KEPT=/k/x\nGONE=yes\n", "")]);
+        pinned(&home, &ssh);
+        match remove(&ssh, &home, "one", How::TakeAway, Some(&agreed()), 7) {
+            Ok(_) => assert!(may, "{now}"),
+            Err(failure) => assert!(!may && failure.code == "changed-meanwhile" && ssh.scripts().len() == 1 && home.names() == ["one"], "{now}: {}", failure.message),
+        }
+    }
+    let (_dir, home) = home_with(&[("one", "u@example.org")]);
+    let ssh = Scripted::new(1).answering(vec![output(0, &has(), "")]);
+    pinned(&home, &ssh);
+    assert_eq!(remove(&ssh, &home, "one", How::TakeAway, None, 7).unwrap_err().code, "changed-meanwhile", "nobody agreed to anything");
+}
+
+#[test]
+fn what_an_earlier_removal_kept_is_named() {
+    let (_dir, home) = home_with(&[("one", "u@example.org")]);
+    let ssh = Scripted::new(1).answering(vec![output(0, "KEPT_BEFORE=/var/backups/azproxy\nLOOKED=yes\n", "")]);
+    pinned(&home, &ssh);
+    let found = look(&ssh, &home, "one").unwrap();
+    assert!(found.is_empty() && found.to_text().contains("is still in /var/backups/azproxy"), "{}", found.to_text());
+}
+
+/// A disk that is mounted at the folder of the apps cannot be renamed: it is emptied, and only then the programs and the users go.
+#[test]
+fn a_folder_that_is_a_disk_is_emptied_and_one_that_stays_keeps_the_programs() {
+    let machine = Machine::new();
+    machine.program("tools/mountpoint", "#!/bin/sh\ncase \"$2\" in */var/lib/azrun) exit 0;; esac\nexit 1\n");
+    let (code, said, err) = machine.run(&remove_script(&Instance::default()).unwrap());
+    assert_eq!(code, 0, "{said}{err}");
+    assert!(machine.there("var/lib/azrun") && !machine.there("var/lib/azrun/mounts") && !said.contains("STAYS=") && !machine.there("usr/local/bin/azproxy"), "{said}");
+    let machine = Machine::new();
+    machine.program("tools/mv", "#!/bin/sh\nexit 1\n");
+    let (code, said, _) = machine.run(&remove_script(&Instance::default()).unwrap());
+    assert!(code == 0 && said.contains("STAYS=folder") && said.contains("GONE=yes"), "{said}");
+    assert!(machine.there("usr/local/bin/azproxy") && !machine.asked().contains("userdel"), "the next run needs both");
 }

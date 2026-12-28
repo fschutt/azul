@@ -605,7 +605,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
             }
         }
     }
-    remove(ssh, home, name, How::Forget, now)?;
+    remove(ssh, home, name, How::Forget, None, now)?;
     let (_, host) = split_login(&record.login)?;
     forget_host(home, host, record.ssh_port)?;
     missed.sort();

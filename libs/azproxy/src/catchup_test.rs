@@ -736,8 +736,8 @@ fn a_certificate_and_its_renewal_reach_the_other_servers() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b, keys, owner) = staged_two(&dir);
     let limits = Limits::default();
-    let one = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 30 * 86_400), 1, 2);
-    let two = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 90 * 86_400), 1, 3);
+    let one = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 10 * 86_400), 1, 2);
+    let two = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 25 * 86_400), 1, 3);
     let blocks = |pem: &[u8]| -> Vec<String> { String::from_utf8(pem.to_vec()).unwrap().split_inclusive("-----END CERTIFICATE-----\n").map(str::to_string).collect() };
     // the renewal comes with the same certificate of the authority
     let renewed = [blocks(&two.chain_pem)[0].clone(), blocks(&one.chain_pem)[1].clone()].concat();
@@ -755,12 +755,12 @@ fn a_certificate_and_its_renewal_reach_the_other_servers() {
     assert!(look().is_empty(), "the owner did not put the site on the network: its key stays");
     netsite::apply(&a, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
     let lines = look();
-    assert!(lines.iter().any(|line| line.contains("certificate") && line.contains("30 days left") && line.ends_with("from a")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("certificate") && line.contains("10 days left") && line.ends_with("from a")), "{lines:?}");
     assert_eq!(certificates(&b).sha256, shown);
     assert!(look().is_empty());
     put(&a, renewed.as_bytes(), &two.key_pem);
     certificates(&a);
-    assert!(look().iter().any(|line| line.contains("90 days left")));
+    assert!(look().iter().any(|line| line.contains("25 days left")));
     assert_eq!(certificates(&b).sha256, certificates(&a).sha256);
     // One of another authority that ends later is not as good.
     let stranger = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 900 * 86_400), 7, 8);

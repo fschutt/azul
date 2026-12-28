@@ -21,10 +21,12 @@ fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
     assert_eq!(read(shop.join("replaced/a.jpg")), "before");
     assert_eq!(read(shop.join("keys/APP_KEY")), "a");
     assert!(shop.join("visitors.txt").is_file());
+    assert_eq!(read(shop.join("access.txt")), "people");
     assert_eq!(fs::read_dir(shop.join("keys")).unwrap().count(), 1, "a password of another service is not kept");
     assert_eq!(read(kept.join("blog.example.org/version/index.html")), "newer blog");
     assert!(read(kept.join("not-kept.txt")).contains("link -> /etc/passwd") && !shop.join("data/uploads/link").exists());
     let how = read(kept.join("PUT-BACK.txt"));
+    assert!(how.find("access.txt").unwrap() < how.find("azproxy deploy").unwrap(), "a closed website is never open: {how}");
     assert!(how.contains(HOST) && how.contains("DB_PASSWORD") && how.contains("azproxy deploy") && how.contains("blog.example.org/version holds"), "{how}");
     assert_eq!(fs::metadata(dir.path().join("kept")).unwrap().permissions().mode() & 0o077, 0);
     // The originals are where they were, and a second save is a second folder.

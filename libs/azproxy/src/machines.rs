@@ -53,6 +53,7 @@ pub fn networks_of(home: &Home, name: &str) -> Vec<String> {
 }
 
 /// Whether nobody else is in `network`, also no server that another computer put in: its signed list names those.
+#[cfg(feature = "install")]
 fn is_alone_in(home: &Home, network: &str, name: &str) -> bool {
     home.network(network).is_ok_and(|one| one.members == [name]) && crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_none_or(|list| list.members.iter().all(|member| member.name == name)))
 }
@@ -62,6 +63,7 @@ fn is_alone_in(home: &Home, network: &str, name: &str) -> bool {
 /// # Errors
 ///
 /// A failure for a network file that cannot be written.
+#[cfg(feature = "install")]
 pub(crate) fn leave_own_networks(home: &Home, name: &str) -> Result<(), Failure> {
     for network in networks_of(home, name).iter().filter(|network| is_alone_in(home, network, name)) {
         home.change_network(network, |one| one.remove(name).map_err(|error| crate::home::proxy_failure(&error)))?;
@@ -74,6 +76,7 @@ pub(crate) fn leave_own_networks(home: &Home, name: &str) -> Result<(), Failure>
 /// # Errors
 ///
 /// A refusal (2, `in-network`) whose sentence names the command that takes the proxy out of each network.
+#[cfg(feature = "install")]
 pub fn check_not_in_network(home: &Home, name: &str) -> Result<(), Failure> {
     let networks: Vec<String> = networks_of(home, name).into_iter().filter(|network| !is_alone_in(home, network, name)).collect();
     if networks.is_empty() {

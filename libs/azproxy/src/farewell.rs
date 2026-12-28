@@ -119,7 +119,7 @@ fn head(instance: &Instance) -> Result<String, Failure> {
          ctl() {{ {systemctl} \"$@\"; }}\n\
          is_there() {{ $SUDO test -e \"$1\" || $SUDO test -L \"$1\"; }}\n\
          {guard}\
-         {left}",
+         {HOLDS}{left}",
         privilege = instance.privilege(),
         root = instance.root(),
         home = of(Names::home),
@@ -146,13 +146,17 @@ parts() {
   if is_there "$UNIT"; then echo "$1=unit"; fi
   if [ -n "$RUNIT" ] && is_there "$RUNIT"; then echo "$1=runner-unit"; fi
   if is_there "$CONFIG"; then echo "$1=settings"; fi
-  if is_there "$ROOT" || is_there "$ROOT.going"; then echo "$1=folder"; fi
-  if [ -n "$RHOME" ] && { is_there "$RHOME" || is_there "$RHOME.going"; }; then echo "$1=runner-folder"; fi
+  if holds "$ROOT" || is_there "$ROOT.going"; then echo "$1=folder"; fi
+  if [ -n "$RHOME" ] && { holds "$RHOME" || is_there "$RHOME.going"; }; then echo "$1=runner-folder"; fi
   if [ -n "$RUNNER" ] && id "$USER_NAME" >/dev/null 2>&1; then echo "$1=user"; fi
   if [ -n "$RUSER" ] && id "$RUSER" >/dev/null 2>&1; then echo "$1=runner-user"; fi
   if is_there "$BIN"; then if [ -n "$(others azproxy "$UNIT")" ]; then echo 'SHARED=program'; else echo "$1=program"; fi; fi
   if [ -n "$RBIN" ] && { is_there "$RBIN" || is_there "$ENGINE_DIR"; }; then if [ -n "$(others azrun "$RUNIT")" ]; then echo 'SHARED=runner-program'; else echo "$1=runner-program"; fi; fi
 }
+"#;
+
+/// Whether the folder `$1` still holds something: a disk that is mounted there stays as an empty folder.
+static HOLDS: &str = r#"holds() { is_there "$1" && ! { mountpoint -q "$1" 2>/dev/null && [ -z "$($SUDO ls -A -- "$1")" ]; }; }
 "#;
 
 /// The flags of `azproxy keep` for the folders that are there.
@@ -170,7 +174,7 @@ if data && ! keep >/dev/null 2>&1; then keep >/dev/null; echo 'AZ-ERROR=keep' >&
 ///
 /// A usage failure (64) for an instance that is none.
 pub fn look_script(instance: &Instance) -> Result<String, Failure> {
-    Ok(format!("{}{KEEP}parts HAS\nif data; then keep; fi\nif is_there \"{to}\"; then echo \"KEPT_BEFORE={to}\"; fi\necho 'LOOKED=yes'\n", head(instance)?, to = kept_folder(instance)))
+    Ok(format!("{}{KEEP}parts HAS\nif data; then echo DATA=yes; keep; fi\nif is_there \"{to}\"; then echo \"KEPT_BEFORE={to}\"; fi\necho 'LOOKED=yes'\n", head(instance)?, to = kept_folder(instance)))
 }
 
 /// The script that takes azproxy away. It says `KEPT=PATH`, and `STAYS=` for each part that is still there when it looks at the end.
@@ -180,7 +184,8 @@ pub fn look_script(instance: &Instance) -> Result<String, Failure> {
 /// As [`look_script`].
 pub fn remove_script(instance: &Instance) -> Result<String, Failure> {
     Ok(format!(
-        r#"{head}{KEEP}RAN=''; ENABLED=''
+        r#"{head}trap '' PIPE
+{KEEP}RAN=''; ENABLED=''
 for S in $SERVICE $RUNNER; do
   if ctl is-enabled "$S" >/dev/null 2>&1; then ENABLED="$ENABLED $S"; fi
   case "$(ctl is-active "$S" 2>/dev/null)" in active|activating|reloading) RAN="$RAN $S";; esac
@@ -192,7 +197,9 @@ again() {{
 # a connection that ends here leaves the server as it was
 trap 'again; exit 45' HUP INT TERM
 for S in $SERVICE $RUNNER; do
-  ctl cat "$S" >/dev/null 2>&1 || continue
+  if [ "$S" = "$SERVICE" ]; then FILE="$UNIT"; else FILE="$RUNIT"; fi
+  # without its file it is no service of this server, unless it still runs
+  if ! is_there "$FILE"; then case "$(ctl is-active "$S" 2>/dev/null)" in inactive|failed|unknown) continue;; esac; fi
   if ! ctl disable --now "$S" >/dev/null 2>&1; then again; echo 'AZ-ERROR=stop' >&2; exit 42; fi
 done
 KEPT=''
@@ -204,16 +211,20 @@ if data; then
     again; echo 'AZ-ERROR=keep' >&2; exit 43
   fi
 fi
+if ! echo "KEPT=$KEPT"; then again; exit 45; fi
 # All of it is saved: from here on the way leads forward only, also when the connection ends.
 trap '' HUP INT TERM
-echo "KEPT=$KEPT"
 away() {{
   case "$1" in /var/lib/azproxy|/var/lib/azproxy-[a-z]*|/var/lib/azrun|/var/lib/azrun-[a-z]*|"$HOME"/.local/share/azproxy|"$HOME"/.local/share/azproxy-[a-z]*) ;; *) return 0;; esac
   if is_there "$1.going"; then $SUDO rm -rf -- "$1.going"; fi
+  # a disk of its own cannot be renamed: it is emptied where it is
+  if mountpoint -q "$1" 2>/dev/null; then $SUDO find "$1" -xdev -mindepth 1 -delete; return 0; fi
   if ! is_there "$1.going" && $SUDO test -d "$1" && $SUDO mv -- "$1" "$1.going"; then $SUDO rm -rf -- "$1.going"; fi
 }}
 away "$ROOT"
 if [ -n "$RHOME" ]; then away "$RHOME"; fi
+# With a folder that would not go, the users stay who own it, and the program that can save it again.
+if holds "$ROOT" || is_there "$ROOT.going" || {{ [ -n "$RHOME" ] && {{ holds "$RHOME" || is_there "$RHOME.going"; }}; }}; then parts STAYS; echo 'GONE=yes'; exit 0; fi
 $SUDO rm -f -- "$UNIT" "$UNIT.prev" "$CONFIG"
 $SUDO rmdir -- "$CONFIG_DIR" >/dev/null 2>&1
 if [ -n "$RUNIT" ]; then
@@ -258,6 +269,8 @@ pub struct Found {
     pub sites: Listing,
     /// Where it is kept.
     pub to: String,
+    /// Whether that folder holds something of an earlier removal.
+    pub kept_before: bool,
     mode: Mode,
 }
 
@@ -266,6 +279,16 @@ impl Found {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.goes.is_empty()
+    }
+
+    /// Whether `now` has nothing that this list does not name. The sizes are not compared: a website that runs writes files.
+    fn covers(&self, now: &Found) -> bool {
+        let sites = |found: &Found| found.sites.sites.iter().map(SiteHas::names).collect::<Vec<_>>();
+        self.login == now.login && self.goes == now.goes && self.shared == now.shared && sites(self) == sites(now)
+    }
+
+    fn before_text(&self) -> String {
+        if self.kept_before { format!("What an earlier removal kept is still in {}\n", self.to) } else { String::new() }
     }
 
     /// The websites that visitors are shown now.
@@ -278,7 +301,7 @@ impl Found {
     #[must_use]
     pub fn to_text(&self) -> String {
         if self.is_empty() {
-            return format!("{} has nothing of azproxy\n", self.login);
+            return format!("{} has nothing of azproxy\n{}", self.login, self.before_text());
         }
         let online = self.online();
         let mut text = String::new();
@@ -298,7 +321,7 @@ impl Found {
             }
         }
         if !online.is_empty() {
-            text.push_str("  the visitor numbers, the logs and the older versions of the websites\n");
+            text.push_str("  the visitor numbers, the logs, the previews and the older versions of the websites\n");
         }
         if !self.sites.has_nothing() {
             text.push_str(&format!("Kept there in {}{}:\n", self.to, match self.mode { Mode::System => ", for root alone", Mode::User => "" }));
@@ -309,13 +332,14 @@ impl Found {
         for part in &self.shared {
             text.push_str(&format!("{part} stays: another azproxy of this server uses it\n"));
         }
+        text.push_str(&self.before_text());
         text.push_str("The log of the system keeps what the services wrote.\n");
         text
     }
 
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "login": self.login, "goes": self.goes, "stays": self.shared, "kept": self.sites.to_json()["sites"], "kept_in": self.to })
+        serde_json::json!({ "login": self.login, "goes": self.goes, "stays": self.shared, "kept": self.sites.to_json()["sites"], "kept_in": self.to, "kept_before": self.kept_before })
     }
 }
 
@@ -432,9 +456,10 @@ pub fn look(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Found, Fa
     }
     let sites = match output.stdout.lines().find_map(|line| line.strip_prefix("KEEP=")) {
         Some(text) => Listing::parse(text).ok_or_else(gap)?,
+        None if pick(&output, "DATA").is_some() => return Err(gap()),
         None => Listing::default(),
     };
-    Ok(Found { login: record.login, goes: parts(&output.stdout, "HAS", &instance), shared: parts(&output.stdout, "SHARED", &instance), sites, to: kept_folder(&instance).replace("$HOME", "~"), mode: instance.mode() })
+    Ok(Found { kept_before: pick(&output, "KEPT_BEFORE").is_some(), login: record.login, goes: parts(&output.stdout, "HAS", &instance), shared: parts(&output.stdout, "SHARED", &instance), sites, to: kept_folder(&instance).replace("$HOME", "~"), mode: instance.mode() })
 }
 
 /// What the server `name` has of the one website `host`: `None` when it has nothing of it. Changes nothing.
@@ -463,15 +488,15 @@ pub fn look_at_site(ssh: &dyn SshTransport, home: &Home, name: &str, host: &str)
     }
 }
 
-/// Takes the proxy `name` out of the list of this computer, and with [`How::TakeAway`] azproxy away from its server. Whoever calls it has shown a person
-/// what [`look`] found and has the yes. The record of this computer is moved to `removed-proxies` and not deleted.
+/// Takes the proxy `name` out of the list of this computer, and with [`How::TakeAway`] azproxy away from its server. `agreed` is what [`look`] found
+/// and a person said yes to: a server that has something else by now is left as it is. The record of this computer is moved to `removed-proxies` and not deleted.
 ///
 /// # Errors
 ///
-/// As [`find`]; (2, `in-network`) for a member of a network; a service that cannot be stopped and data that cannot be saved: then the services run
+/// As [`find`]; (2, `changed-meanwhile`) for a server that has more than was agreed to; (2, `in-network`) for a member of a network; a service that cannot be stopped and data that cannot be saved: then the services run
 /// again and nothing was deleted; `uninstall-left` (1) when a part is still on the server at the end: the record stays in the list, so that the command
 /// can be said again.
-pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, now: u64) -> Result<Removed, Failure> {
+pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, agreed: Option<&Found>, now: u64) -> Result<Removed, Failure> {
     let record = match how {
         How::Forget => home.record(name)?,
         How::TakeAway => find(home, name)?,
@@ -483,6 +508,9 @@ pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, now: u6
         let instance = record.server()?;
         let had = look(ssh, home, name)?;
         if !had.is_empty() {
+            if !agreed.is_some_and(|agreed| agreed.covers(&had)) {
+                return Err(Failure::new(exit::REFUSED, "changed-meanwhile", format!("{} has something else than the list that was agreed to. Nothing was changed. Look again: azproxy remove {name}", record.login)));
+            }
             let output = sign_in(ssh, home, &record)?.run(&remove_script(&instance)?, REMOVE_SECONDS)?;
             if output.code != 0 {
                 return Err(failed(&output, "taking azproxy away", &record));
