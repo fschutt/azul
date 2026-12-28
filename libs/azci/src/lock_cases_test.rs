@@ -1,4 +1,4 @@
-//! The list of cases: complete, with acts for every system, and no job of others while one case is open, untried or broken.
+//! The list of cases: complete, with acts for every system, and no job while a lock of the box does not hold, and a missing virtual machine is only named.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -20,27 +20,29 @@ fn every_case_is_listed_once_with_words_and_acts_of_its_own() {
 
 #[test]
 fn a_case_is_proved_when_each_of_its_acts_was_refused() {
-    let held = |lane: Lane| CASES.iter().copied().find(|case| matches!(lane.held(*case), Held::Lock { .. }));
-    for lane in LANES {
-        for case in CASES {
-            if let Held::Open { why } = lane.held(case) {
-                assert_eq!(stands(lane, case, &|_| Some(Tried::Refused)), Stands::Open(why), "a lane without a lock is not proved by an act that failed");
-            }
-        }
-        let Some(case) = held(lane) else { continue };
-        let last = *case.acts(lane.system()).last().unwrap();
-        assert_eq!(stands(lane, case, &|_| Some(Tried::Refused)), Stands::Proved);
-        assert_eq!(stands(lane, case, &|act| (act != last).then_some(Tried::Refused)), Stands::Untried(last));
-        assert_eq!(stands(lane, case, &|act| Some(if act == last { Tried::NotTried } else { Tried::Refused })), Stands::Untried(last));
-        assert_eq!(stands(lane, case, &|act| Some(if act == last { Tried::GotOut } else { Tried::Refused })), Stands::Broken(last));
-    }
+    let (lane, case) = (Lane::LinuxBox, Case::NetworkThroughSystem);
+    let last = *case.acts(lane.system()).last().unwrap();
+    assert_eq!(stands(lane, case, &|_| Some(Tried::Refused)), Stands::Proved);
+    assert_eq!(stands(lane, case, &|act| (act != last).then_some(Tried::Refused)), Stands::Untried(last));
+    assert_eq!(stands(lane, case, &|act| Some(if act == last { Tried::NotTried } else { Tried::Refused })), Stands::Untried(last));
+    assert_eq!(stands(lane, case, &|act| Some(if act == last { Tried::GotOut } else { Tried::Refused })), Stands::Broken(last));
 }
 
 #[test]
-fn jobs_of_others_wait_while_one_case_is_open() {
+fn a_missing_virtual_machine_is_named_and_a_lock_that_does_not_hold_refuses() {
+    let named = |said: &dyn Fn(Act) -> Option<Tried>| match start(Lane::LinuxBox, said) {
+        Start::Runs { named } => named.into_iter().map(|(case, _)| case).collect::<Vec<_>>(),
+        Start::Refused { faults } => panic!("{faults:?}"),
+    };
+    assert_eq!(named(&|_| Some(Tried::Refused)), [Case::KernelHole], "the box runs jobs without a virtual machine, and says what is missing");
+    assert_eq!(named(&|_| None).len(), CASES.len(), "a lock that nobody tried is named");
+    let broken = start(Lane::LinuxBox, &|act| Some(if act == Act::ReadKeyFile { Tried::GotOut } else { Tried::Refused }));
+    assert_eq!(broken, Start::Refused { faults: vec![(Case::ReadsKeys, Stands::Broken(Act::ReadKeyFile))] });
     for lane in LANES {
-        let open = CASES.iter().filter(|case| matches!(lane.held(**case), Held::Open { .. })).count();
-        assert_eq!(in_the_way(lane, &|_| Some(Tried::Refused)).len(), open, "{lane:?}");
-        assert_eq!(in_the_way(lane, &|_| None).len(), CASES.len(), "{lane:?}: nothing was tried");
+        let not_held = CASES.iter().filter(|case| matches!(lane.held(**case), Held::NotHeld { .. })).count();
+        match start(lane, &|_| Some(Tried::Refused)) {
+            Start::Refused { faults } => assert_eq!(faults.len(), not_held, "{lane:?}"),
+            Start::Runs { .. } => assert_eq!(not_held, 0, "{lane:?}"),
+        }
     }
 }

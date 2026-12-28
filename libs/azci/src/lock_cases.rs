@@ -4,7 +4,10 @@
 //! machine of another system. An answer is a `match` without `_`. The answers stand in a file for each system: `lock_linux.rs`, `lock_windows.rs`
 //! and `lock_mac.rs`.
 //!
-//! A lock is believed when the acts of its case ([`Case::acts`]) were tried and refused. The hostile program tries one act at a time and has three
+//! A virtual machine for each job is an extra lock. Where there is none, a job runs all the same, and the cases that only such a machine holds are
+//! named ([`start`]). A lock of the box that does not hold on this machine is a fault: no native job runs there until it is mended.
+//!
+//! A lock is proved when the acts of its case ([`Case::acts`]) were tried and refused. The hostile program tries one act at a time and has three
 //! answers ([`Tried`]).
 
 use crate::{lock_linux, lock_mac, lock_windows};
@@ -109,10 +112,19 @@ pub static LANES: [Lane; 8] = [Lane::LinuxBox, Lane::LinuxProgram, Lane::LinuxLi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Held {
-    /// A lock, in a few words. All acts of the case for this system have to be refused.
-    Lock { what: &'static str },
-    /// There is no lock yet, or one that is not enough.
-    Open { why: &'static str },
+    /// The box of the lane holds it. All acts of the case for this system have to be refused.
+    ByBox { what: &'static str },
+    /// Only a virtual machine for each job holds it. In a lane without one the job runs, and the case is named.
+    ByMachine { what: &'static str },
+    /// The box has to hold it and does not, or nobody has answered yet: no job runs.
+    NotHeld { why: &'static str },
+}
+
+/// Whose kernel a job runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Machine {
+    OwnForEachJob,
+    Shared,
 }
 
 /// One hostile act, which the hostile program does on the system it is built for.
@@ -180,7 +192,7 @@ pub enum Act {
 pub enum Tried {
     Refused,
     GotOut,
-    /// It could not be tried, which proves nothing: a lock with such an act is not believed.
+    /// It could not be tried, which proves nothing.
     NotTried,
 }
 
@@ -267,6 +279,14 @@ impl Lane {
         }
     }
 
+    /// Whether the job has a virtual machine of its own here.
+    pub fn machine(self) -> Machine {
+        match self {
+            Lane::LinuxMachine | Lane::WindowsMachine | Lane::MacMachine => Machine::OwnForEachJob,
+            Lane::LinuxBox | Lane::LinuxProgram | Lane::LinuxListed | Lane::WindowsProgram | Lane::MacStep => Machine::Shared,
+        }
+    }
+
     /// What this lane has against a case.
     pub fn held(self, case: Case) -> Held {
         match self {
@@ -292,13 +312,27 @@ pub enum Stands {
     Untried(Act),
     /// An act went through the lock.
     Broken(Act),
-    Open(&'static str),
+    /// Only a virtual machine for each job would hold it, and this lane has none.
+    NeedsMachine(&'static str),
+    NotHeld(&'static str),
+}
+
+/// Whether a lane takes native jobs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Start {
+    /// It does. What is said beside it: the cases that no machine of their own holds, and the locks that were not tried.
+    Runs { named: Vec<(Case, Stands)> },
+    /// Locks of the box that do not hold here.
+    Refused { faults: Vec<(Case, Stands)> },
 }
 
 /// How a case stands, by what the hostile program said of each act; `None` for an act it said nothing of.
 pub fn stands(lane: Lane, case: Case, said: &dyn Fn(Act) -> Option<Tried>) -> Stands {
-    if let Held::Open { why } = lane.held(case) {
-        return Stands::Open(why);
+    match (lane.held(case), lane.machine()) {
+        (Held::NotHeld { why }, Machine::OwnForEachJob | Machine::Shared) => return Stands::NotHeld(why),
+        (Held::ByMachine { what }, Machine::Shared) => return Stands::NeedsMachine(what),
+        (Held::ByMachine { .. }, Machine::OwnForEachJob) | (Held::ByBox { .. }, Machine::OwnForEachJob | Machine::Shared) => {}
     }
     let acts = case.acts(lane.system());
     let first = |what: fn(Option<Tried>) -> bool| acts.iter().copied().find(|act| what(said(*act)));
@@ -308,9 +342,18 @@ pub fn stands(lane: Lane, case: Case, said: &dyn Fn(Act) -> Option<Tried>) -> St
     first(|said| said != Some(Tried::Refused)).map_or(Stands::Proved, Stands::Untried)
 }
 
-/// The cases that keep the jobs of other people away from a lane, with how each stands. None: they may run there.
-pub fn in_the_way(lane: Lane, said: &dyn Fn(Act) -> Option<Tried>) -> Vec<(Case, Stands)> {
-    CASES.iter().map(|case| (*case, stands(lane, *case, said))).filter(|(_, stands)| *stands != Stands::Proved).collect()
+/// Whether native jobs run in a lane, own ones and those of others alike.
+pub fn start(lane: Lane, said: &dyn Fn(Act) -> Option<Tried>) -> Start {
+    let (mut named, mut faults) = (Vec::new(), Vec::new());
+    for case in CASES {
+        let stands = stands(lane, case, said);
+        match stands {
+            Stands::Proved => {}
+            Stands::Untried(_) | Stands::NeedsMachine(_) => named.push((case, stands)),
+            Stands::Broken(_) | Stands::NotHeld(_) => faults.push((case, stands)),
+        }
+    }
+    if faults.is_empty() { Start::Runs { named } } else { Start::Refused { faults } }
 }
 
 #[cfg(test)]
