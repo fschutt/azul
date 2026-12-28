@@ -146,20 +146,20 @@ const P_PLAIN: &str = "\\(delivery\\.start-tls-(unavailable|disabled)\\)";
 /// prints `AZ-DELIVERY=<delivered> <plain> <deferred> <bounced>` and holds no secret.
 #[must_use]
 pub fn delivery_script(hours: u32) -> String {
-    delivery_script_in(hours, LOG_DIR, "if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi")
+    delivery_script_in(hours, LOG_DIR, "if [ \"$(id -u)\" = 0 ]; then AS='runuser -u stalwart --'; else AS='sudo -n -u stalwart'; fi")
 }
 
-/// The same script for another log directory and another way to become root (the tests read a
-/// directory of their own and need no root). `dir` is a path of this crate, never of a user.
+/// The same script for another log directory and another way to become the user of the mail service, who owns
+/// the directory (the tests read one of their own as themselves). `dir` is a path of this crate, never of a user.
 #[must_use]
-pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_root: &str) -> String {
+pub(crate) fn delivery_script_in(hours: u32, dir: &str, become_user: &str) -> String {
     let hours = hours.clamp(1, 24 * 14);
     // the files that may hold a line of the window: a file is written until its day ends
     let minutes = u64::from(hours) * 60 + 24 * 60;
     format!(
-        "{become_root}\n\
+        "{become_user}\ncd /\n\
          CUT=$(date -u -d \"{hours} hours ago\" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)\n\
-         $SUDO find '{dir}' -maxdepth 1 -type f -name 'stalwart.log*' -mmin -{minutes} -exec cat {{}} + 2>/dev/null | awk -v cut=\"$CUT\" '\n\
+         $AS find '{dir}' -maxdepth 1 -type f -name 'stalwart.log*' -mmin -{minutes} -exec cat {{}} + 2>/dev/null | awk -v cut=\"$CUT\" '\n\
          cut != \"\" && $1 < cut {{ next }}\n\
          /{P_DELIVERED}/ {{ delivered++ }}\n\
          /{P_PLAIN}/ {{ plain++ }}\n\

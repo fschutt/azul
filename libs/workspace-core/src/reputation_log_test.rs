@@ -77,7 +77,7 @@ fn tools() -> bool {
 
 /// Runs the script for a log directory of the test (no root needed) and reads its answer.
 fn counted(hours: u32, dir: &std::path::Path) -> Option<Delivery> {
-    let script = delivery_script_in(hours, &dir.display().to_string(), "SUDO=''");
+    let script = delivery_script_in(hours, &dir.display().to_string(), "AS=''");
     let mut child = Command::new("sh").arg("-s").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
@@ -131,10 +131,10 @@ fn a_server_with_no_log_says_nothing_happened_and_never_an_error() {
 }
 
 #[test]
-fn the_script_reads_the_log_files_of_the_install_and_becomes_root_when_the_user_is_not() {
+fn the_script_reads_the_log_files_of_the_install_as_the_user_of_the_mail_service() {
     let script = delivery_script(24);
-    assert!(script.contains("$SUDO find '/var/log/stalwart' -maxdepth 1 -type f -name 'stalwart.log*'"), "{script}");
-    assert!(script.contains("SUDO='sudo -n'") && script.contains("SUDO=''"), "{script}");
+    assert!(script.contains("$AS find '/var/log/stalwart' -maxdepth 1 -type f -name 'stalwart.log*'"), "{script}");
+    assert!(script.contains("AS='sudo -n -u stalwart'") && script.contains("AS='runuser -u stalwart --'"), "{script}");
     assert!(!script.contains("journalctl"), "the server writes no journal lines: the log is a file");
     assert!(script.contains("AZ-DELIVERY="));
     assert!(delivery_script(0).contains("\"1 hours ago\"") && delivery_script(1_000_000).contains("336 hours ago"));

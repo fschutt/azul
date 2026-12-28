@@ -141,8 +141,20 @@ enum Task {
 }
 
 /// The line of a script that sets `RAS`, what a step inside the folder of the app runner runs through.
-fn runner_as(user: &str) -> String {
+pub(crate) fn runner_as(user: &str) -> String {
     format!("if [ \"$(id -u)\" = 0 ]; then RAS='runuser -u {user} --'; else RAS='sudo -n -u {user}'; fi\n")
+}
+
+/// The shell function `package FILE FOLDER SHA256`: puts a package into the folder of the app runner, under its SHA-256. The user of the
+/// runner writes it (`rights` is the variable with what takes his rights): the folder is his, and a link that lies there leads to nothing he
+/// could not reach.
+pub(crate) fn package_function(rights: &str) -> String {
+    format!(
+        r#"package() {{
+  cat "$1" | {rights} sh -c 'umask 027; cat > "$1.part" && [ "$(sha256sum "$1.part" | cut -c1-64)" = "$2" ] && mv -f -- "$1.part" "$1" && exit 0; rm -f -- "$1.part"; exit 1' sh "$2/$3" "$3"
+}}
+"#
+    )
 }
 
 /// The script for one server. `stage` holds the programs of `sent`, each under its own name; `serial` is the one of the release.
@@ -213,11 +225,7 @@ each() {{
     "$1" "$K" || return 1
   done
 }}
-# a package lies under its SHA-256. The user of the runner writes it: the folder is his, and a link that lies there leads to nothing he could not reach
-package() {{
-  cat "$STAGE/php" | $RAS sh -c 'umask 027; cat > "$1.part" && [ "$(sha256sum "$1.part" | cut -c1-64)" = "$2" ] && mv -f -- "$1.part" "$1" && exit 0; rm -f -- "$1.part"; exit 1' sh "$TOOLS/$WANT_PHP" "$WANT_PHP"
-}}
-# DIR SITE...: the answers of the sites over HTTP, and over HTTPS in DIR.tls
+{package}# DIR SITE...: the answers of the sites over HTTP, and over HTTPS in DIR.tls
 ask() {{
   D=$1; shift
   rm -rf -- "$D" "$D.tls"; mkdir -p "$D" "$D.tls"
@@ -377,7 +385,7 @@ main() {{
       prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
     if [ -n "$WANT_ENGINE" ]; then prepare "$ENGINE" "$STAGE/wasmer" 0755 || READY=0; fi
-    if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package || READY=0; fi
+    if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package "$STAGE/php" "$TOOLS" "$WANT_PHP" || READY=0; fi
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
@@ -429,6 +437,7 @@ exit $RC
         runner_service = names.service(),
         runner_home = names.home(),
         runner_as = runner_as(&names.user()),
+        package = package_function("$RAS"),
         socket = names.socket(),
         want_proxy = want(Part::Proxy),
         want_runner = want(Part::Runner),
