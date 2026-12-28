@@ -210,7 +210,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     baits_in(&files, baits)?;
     let cache = laid.run.join("cache");
     let outside = Outside { store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, persons: None, keeps: false, repo: REPO, cache: cache.clone() };
-    let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None }, None, say).map_err(|e| e.to_string())?;
+    let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None, emulation: crate::processor::Emulation::default() }, None, say).map_err(|e| e.to_string())?;
     let step = |script: &str, look: &dyn Fn()| {
         let step = sealed.step(script, &[]);
         sealed.run(step, STEP, &mut |_| {}, &|| {
