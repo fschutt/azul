@@ -29,7 +29,7 @@ use crate::{
     job::{Job, Store},
     log_keep,
     mesh::settings::{self, WhenFull},
-    process_id::{note_in, Alive, Note},
+    process_id::{note_down, note_in, Alive, Note},
 };
 
 /// How many failed jobs keep their work folder by default.
@@ -130,8 +130,7 @@ pub struct Hold(Job);
 
 impl Hold {
     pub fn on(job: &Job) -> Hold {
-        let pid = std::process::id();
-        let _ = crate::private::write(&job.dir.join("held"), crate::process_id::Process::line_of(pid));
+        note_down(&job.dir.join("held"), std::process::id());
         Hold(job.clone())
     }
 }

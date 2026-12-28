@@ -95,6 +95,13 @@ impl Process {
     }
 }
 
+/// Names the process with this number in the file at `path`. The work goes on without the note, and the person hears what that means.
+pub fn note_down(path: &Path, number: u32) {
+    if let Err(why) = crate::private::write(path, Process::line_of(number)) {
+        eprintln!("AzCI: {}: {why}; whether process {number} still runs cannot be seen from outside", path.display());
+    }
+}
+
 /// The most bytes of a file that names a process.
 const MOST_NOTE_BYTES: usize = 256;
 
