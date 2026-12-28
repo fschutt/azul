@@ -226,6 +226,36 @@ fn an_engine_is_refused_what_its_list_does_not_name_and_the_watch_hears_of_it() 
     }
 }
 
+/// One socket of a pair of datagrams can send to any socket of this machine by its path, for example to the one of the runner.
+#[test]
+fn the_host_of_the_sandboxes_gets_no_pair_of_datagrams() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        assert_eq!(engine(machine, Who::Host, "socketpair", [1, 2, 0]), (TELL, NO_SUCH_SOCKET), "{machine:?}");
+        assert_eq!(engine(machine, Who::Host, "socketpair", [1, 1, 0]), (OPEN, OPEN), "{machine:?}: a pair of streams");
+    }
+}
+
+/// `sendto` with `MSG_FASTOPEN` connects and sends in one call, and the rules for `connect` do not see it.
+#[test]
+fn an_engine_opens_no_connection_by_a_send() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let filter = compiled(machine, Who::Engine, Told::ToTheWatch);
+        let ask = |name: &str, arguments: [u64; 6]| run(&filter, machine.way(), number(machine, name), arguments);
+        let connects = 0x2000_0000;
+        assert_eq!([ask("sendto", [3, 0, 1, connects, 0, 16]), ask("sendmsg", [3, 0, connects, 0, 0, 0]), ask("sendmmsg", [3, 0, 1, connects, 0, 0])], [TELL; 3], "{machine:?}");
+        assert_eq!([ask("sendto", [3, 0, 1, 0x4000, 0, 0]), ask("sendmsg", [3, 0, 0x4000, 0, 0, 0]), ask("sendmmsg", [3, 0, 1, 0x4000, 0, 0])], [OPEN; 3], "{machine:?}: MSG_NOSIGNAL");
+    }
+}
+
+/// `CLONE_PIDFD` stands for every flag without a name in `PLAIN_CLONE`: it gives a handle on a process.
+#[test]
+fn an_engine_makes_a_thread_with_the_flags_that_have_a_name() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        assert_eq!(engine(machine, Who::Engine, "clone", [0x3D_0F00 | 0x1000, 0, 0]), (TELL, REFUSED), "{machine:?}");
+        assert_eq!(engine(machine, Who::Engine, "clone", [0x3D_0F00, 0, 0]), (OPEN, OPEN), "{machine:?}: a thread of the C library");
+    }
+}
+
 #[test]
 fn a_sandbox_loses_what_only_its_host_needed() {
     for machine in [Machine::X86_64, Machine::Arm64] {
