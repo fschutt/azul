@@ -500,7 +500,10 @@ pub(crate) mod owner_side {
         }
         // The version closes a folder that the settings do not name, and one server still has the version before.
         bed.net.deploy_with(&bed.ssh.servers[0].1, 2, RULE);
-        let _ = running[0].fleet.scan(&mut |_| {});
+        // The proxy of this test has no thread that follows the versions, so it takes the new one at its next start.
+        running.remove(0).stop();
+        running.insert(0, bed.net.start(&bed.ssh.servers[0].1, &mut Vec::new()));
+        answers_at(&bed.home, "a", running[0].addr);
         let (code, text, _) = bed.go(&at);
         assert!(code == 0 && text.contains("a: a visitor who has not signed in gets at /members/: the sign-in") && !text.contains("b: a visitor who has not signed in gets at /members/"), "{text}");
         running.into_iter().for_each(Started::stop);
