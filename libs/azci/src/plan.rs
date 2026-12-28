@@ -409,7 +409,7 @@ impl FakeNetwork {
                 let cores = number_of(entry, "cores").unwrap_or(4).clamp(1, 4096) as u32;
                 let mut node = NodeReport::new(&full, os, arch, cores);
                 node.tier = tier;
-                node.state = state;
+                node.state = state.clone();
                 node.memory_mb = number_of(entry, "memory_gb").map_or(node.memory_mb, |gb| gb.min(1 << 20) << 10);
                 node.speed = speed.min(100_000) as u32;
                 node.link_mbps = number_of(entry, "link_mbps").unwrap_or(1000).clamp(1, 1_000_000) as u32;

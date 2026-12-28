@@ -339,7 +339,7 @@ impl fmt::Display for NoBox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const CLOSED: &str = "a native job runs in a closed box, and";
         match self {
-            NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 only"),
+            NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 and ARM64 only"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),

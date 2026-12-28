@@ -61,8 +61,9 @@ const PROGRAMS: &str = "/usr/local/lib/azci";
 const NODE: &str = "/opt/azci-node";
 const SOCKET: &str = "door.sock";
 
-/// A release of Ubuntu that a label of GitHub means.
+/// A release of Ubuntu that a label of GitHub means, for one kind of processor.
 struct Release {
+    machine: &'static str,
     codename: &'static str,
     folder: &'static str,
     file: &'static str,
@@ -70,10 +71,12 @@ struct Release {
 }
 
 /// The base systems, with the digests of the list SHA256SUMS that the "Ubuntu CD Image Automatic Signing Key (2012)" has signed (checked on
-/// 22 December 2026).
-static RELEASES: [Release; 2] = [
-    Release { codename: "noble", folder: "24.04", file: "ubuntu-base-24.04.5-base-amd64.tar.gz", sha256: "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86" },
-    Release { codename: "jammy", folder: "22.04", file: "ubuntu-base-22.04.5-base-amd64.tar.gz", sha256: "242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a" },
+/// 22 December 2026, those of ARM on 28 December 2026).
+static RELEASES: [Release; 4] = [
+    Release { machine: "x86_64", codename: "noble", folder: "24.04", file: "ubuntu-base-24.04.5-base-amd64.tar.gz", sha256: "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86" },
+    Release { machine: "x86_64", codename: "jammy", folder: "22.04", file: "ubuntu-base-22.04.5-base-amd64.tar.gz", sha256: "242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a" },
+    Release { machine: "aarch64", codename: "noble", folder: "24.04", file: "ubuntu-base-24.04.5-base-arm64.tar.gz", sha256: "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2" },
+    Release { machine: "aarch64", codename: "jammy", folder: "22.04", file: "ubuntu-base-22.04.5-base-arm64.tar.gz", sha256: "075d4abd2817a5023ab0a82f5cb314c5ec0aa64a9c0b40fd3154ca3bfdae979f" },
 ];
 
 /// Programs of GitHub's image (`apt` in its toolset files), without those that need a service or bring a graphics driver: a job that names one of
@@ -376,7 +379,7 @@ pub const TRY: &str = "__box-try";
 
 /// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
 pub fn possible(store: &Path) -> Result<(), NoBox> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if !cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) {
         return Err(NoBox::System);
     }
     if cfg!(test) {
@@ -400,9 +403,10 @@ pub fn possible(store: &Path) -> Result<(), NoBox> {
 // ---------------------------------------------------------------------------------------------------------------
 // the images
 
-fn release_of(label: &str) -> &'static Release {
+/// The base system of a label for the processor `machine`: a box runs the programs of the machine it is on.
+fn release_of(label: &str, machine: &str) -> Result<&'static Release, String> {
     let codename = apt_index::image_of(label).map_or("noble", |image| image.codename);
-    RELEASES.iter().find(|release| release.codename == codename).unwrap_or(&RELEASES[0])
+    RELEASES.iter().find(|release| release.codename == codename && release.machine == machine).ok_or_else(|| format!("azci has no base system of Ubuntu {codename} for {machine}"))
 }
 
 fn key(parts: &[&str]) -> String {
@@ -411,14 +415,20 @@ fn key(parts: &[&str]) -> String {
     id[id.len() - 16..].to_string()
 }
 
+/// `24.04`: the release of Ubuntu that a label means.
+fn folder_of(label: &str) -> &'static str {
+    release_of(label, std::env::consts::ARCH).map_or("", |release| release.folder)
+}
+
 /// The folder of the layers of the images, below that of the boxes.
 const LAYERS: &str = "layers";
 /// How long a layer stays that no job used, in seconds.
 const LAYER_S: u64 = 8 * 86_400;
 /// What a box may take that installs packages.
 const IMAGE_LIMITS: Limits = Limits { cpus: 2, memory: 2048, disk: 10 * 1024, files: 1_000_000, processes: 512, open: 4096, log: 50, minutes: IMAGE_SECONDS / 60 };
-/// Where Ubuntu has its packages: the only hosts that such a box reaches. apt checks what comes by the keys of the base system.
-static ARCHIVES: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
+/// Where Ubuntu has its packages: the only hosts that such a box reaches. The packages of ARM are on a host of their own.
+/// apt checks what comes by the keys of the base system.
+static ARCHIVES: [&str; 3] = ["archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"];
 
 /// The layer `key`, made by `make` in a folder of its own when it is not there. Two jobs that need it make it once.
 fn layer(folder: &Path, key: &str, make: impl FnOnce(&Path) -> Result<(), String>) -> Result<PathBuf, String> {
@@ -526,7 +536,7 @@ fn last_lines(text: &str) -> String {
 
 /// The layers of the image for `needs`, the top one first, made when they are not there.
 fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<Vec<PathBuf>, String> {
-    let release = release_of(&needs.label);
+    let release = release_of(&needs.label, std::env::consts::ARCH)?;
     let context = folder.join("context");
     private::make_folder(&context).map_err(|e| fsio::io_error(&context, &e))?;
     let archive = context.join(release.file);
@@ -896,7 +906,7 @@ impl Sealed {
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
         let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), repositories, watch, _room: room };
         made.raised.rest().map_err(NoBox::Lost)?;
-        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
+        say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", folder_of(&needs.label), began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
         let writes = own_limits::Writes { own, ..writes };
