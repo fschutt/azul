@@ -55,7 +55,7 @@ pub(crate) enum AccessAct {
     Successor(String),
     /// These keys on other people's mailboxes stay, or go.
     Choose { items: Vec<Ref>, stay: bool },
-    /// What ends in an account of a server that others use too.
+    /// For a shared account such as `deploy`: end only the sessions of the removed key, or all programs of the account.
     EndsAt { place: Place, account: Ref, ends: Ends },
     /// Takes a person away from a place of a group they are not in.
     TakeStranger { person: String, place: Place },

@@ -287,7 +287,7 @@ impl Book {
             Came::Take(Err(off)) | Came::Look(Err(off)) | Came::Hours(Err(off)) => Some((off.why, if off.again { retry } else { 0 }, !off.again)),
         };
         let first_time = entry.tries == 1;
-        // a program writes the key back: taking it out once more is no answer to that, a person decides
+        // a program restores the key: the step becomes a question to a person, who can end all programs of the account
         if let (Some(hand), Some(place)) = (wrote_back, &place) {
             let why = hand.words();
             entry.work = Work::Hand(hand);
@@ -786,7 +786,7 @@ impl Workspace {
     }
 
     /// Takes away what was asked about: what a place that answered later showed as maybe made by the person for
-    /// others, or what was there again. Of accounts that wrote their keys back everything ends.
+    /// others, or what was there again. For a key that a program restored, this also ends all programs of that account.
     pub fn take_foreign(&mut self, job: &str, step: u32) {
         if let Some(entry) = self.access.step_mut(job, step).filter(|s| !s.is_done()) {
             if let Work::Hand(Hand::Foreign { place, items } | Hand::Back { place, items } | Hand::WroteBack { place, items, .. }) = &entry.work {

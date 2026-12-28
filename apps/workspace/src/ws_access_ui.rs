@@ -65,7 +65,7 @@ fn item_words(item: &Ref) -> String {
     }
 }
 
-/// How many ssh sessions end with these keys at a server, before it is done.
+/// The line about ssh sessions on the sheet, for example "Ends 2 sessions".
 fn sessions_words(ws: &Ws, work: &Work) -> Option<String> {
     let Work::Take { place: place @ Place::Shell { .. }, items, .. } = work else { return None };
     let Some(Ok(seen)) = ws.access_ui.looks.get(place) else { return None };
@@ -167,7 +167,7 @@ fn plan_rows(ws: &Ws, app: &RefAny, plan: &Plan) -> Vec<Dom> {
     rows
 }
 
-/// An account that others use too: only the sessions of the key end, unless somebody chooses that everything there ends.
+/// The row of a shared account such as `deploy`, with two choices: "Sessions of the key only" (preselected) and "Ends all programs of deploy".
 fn shared_row(ws: &Ws, app: &RefAny, i: usize, place: &Place, account: &Ref) -> Dom {
     let all = ws.access_ui.choice.everything.iter().any(|(at, one)| at == place && one.same(account));
     let choose = |ends: Ends| go(AccessAct::EndsAt { place: place.clone(), account: account.clone(), ends });

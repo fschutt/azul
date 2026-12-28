@@ -254,7 +254,7 @@ pub(crate) fn button_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
     text_button(app, text, id, act, ButtonType::Default)
 }
 
-/// The red button with words that are already made.
+/// The red button with a finished text instead of a localization key, for example "Ends all programs of deploy".
 #[must_use]
 pub(crate) fn danger_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
     text_button(app, text, id, act, ButtonType::Danger)

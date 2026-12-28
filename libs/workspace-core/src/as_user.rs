@@ -1,22 +1,22 @@
-//! Files in the folder of a person, over ssh: read, changed and signalled as that person, never as root.
+//! Shell functions that read and change files in the home folder of a server user with the rights of that user.
 //!
-//! Who owns a folder can put a link in the place of any file in it, at any time. A program of root that opens, copies or moves
-//! something there does it wherever the link leads. So a script that works for several users of a server has one way to their
-//! files, the functions of [`AS_USER`]: they take the rights of the user first, and a link then leads to nothing the user could
-//! not reach already. sshd reads the key files in the same way.
+//! The owner of a folder can replace a file in it with a link at any time, and a program follows that link with its own rights. The functions
+//! of [`AS_USER`] therefore switch to the user first. Example: `user_reads deploy 1001 /home/deploy/.ssh/authorized_keys copy` opens the
+//! file as `deploy`, so a link only reaches files that `deploy` can open anyway. sshd reads key files the same way.
 //!
-//! Root itself touches only what [`AS_USER`]'s `whose` found to be root's all the way down from `/`, where nobody else can put anything.
+//! Files for which every folder from `/` down belongs to root, such as `/etc/ssh/keys/deploy`, are read and changed as root. The function
+//! `whose` decides this.
 
 /// Shell functions for the files and the programs of the users of a server. They need `SUDO` (see
 /// [`crate::stalwart_plan::PRELUDE`]) and `ALL`: 1 when the script may act for every user, 0 when only for its own.
 ///
 /// | Function | What it does |
 /// |---|---|
-/// | `can_switch` | whether this server has a program to take the rights of a user (`setpriv` or `runuser`, both in util-linux) |
-/// | `as_user USER PROGRAM...` | runs the program as that user, for 30 seconds at most. The caller says what its input is |
-/// | `user_reads USER UID FILE COPY` | writes the file into COPY and sets `ANSWER`: `known`, `not-there` (sshd finds no file either) or `not-known` |
-/// | `user_writes USER UID FILE TEXT` | puts the file TEXT in the place of FILE, whole or not at all; the mode stays |
-/// | `end_programs USER UID` | ends everything that runs as that user. Fails when something is left, or when nobody can say |
+/// | `can_switch` | true when the server has `setpriv` or `runuser` (both in util-linux) to switch to another user |
+/// | `as_user USER PROGRAM...` | runs the program as that user, for at most 30 seconds. It reads the standard input of the caller |
+/// | `user_reads USER UID FILE COPY` | writes the file into COPY and sets `ANSWER`: `known`, `not-there` (the file does not exist) or `not-known` (reading failed) |
+/// | `user_writes USER UID FILE TEXT` | replaces FILE with the content of TEXT in one step and keeps its mode |
+/// | `end_programs USER UID` | ends all programs of that user. Fails when some keep running, or when `ps` fails |
 pub(crate) const AS_USER: &str = r#"PATH="$PATH:/usr/sbin:/sbin"; export PATH
 LC_ALL=C; export LC_ALL
 SWITCH=none
@@ -40,8 +40,8 @@ as_user() {
     *) return 97 ;;
   esac
 }
-# only_root PATH KINDS: PATH and every folder above it belong to root, and nobody else can write there. What is not there yet
-# counts for the folder above it. KINDS says what may be on the way: `files`, or `links` too
+# only_root PATH KINDS: true when PATH and every folder above it belong to root and only root can write there. Parts of PATH that do not
+# exist yet are skipped. KINDS is files, or links to accept links that belong to root on the way
 only_root() {
   $SUDO sh -c 'P=$1
 while :; do
@@ -58,7 +58,7 @@ while :; do
 done
 [ "$P" = / ]' sh "$1" "$2" </dev/null
 }
-# whose USER UID FILE: sets HAND, the user that touches FILE, and AT, where it is. Fails for a file of root in a folder of somebody else
+# whose USER UID FILE: sets HAND to the user that opens FILE, and AT to its path. Fails for a key file of root in a folder of another user
 whose() {
   HAND=$1; AT=$3
   if [ "$ALL" = 0 ]; then return 0; fi
@@ -72,15 +72,15 @@ user_reads() {
   ANSWER=not-known
   : > "$4"
   whose "$1" "$2" "$3" || return 0
-  # the last line says how it went: a file that was cut has none
+  # the last line of the output is the result (known or not-there). It is missing when the output was cut off
   if as_user "$HAND" sh -c 'cd / || exit 1
 F=$1
 D=$F
 while [ ! -e "$D" ] && [ ! -L "$D" ] && [ "$D" != / ]; do D=$(dirname -- "$D"); done
-# a link that leads nowhere today can lead somewhere tomorrow
+# a link to a missing file counts as not known, because the file can appear later
 if [ -L "$D" ] && [ ! -e "$D" ]; then exit 1; fi
 if [ "$D" != "$F" ]; then
-  # a folder the user closed is one the user can open again
+  # a folder that its owner made inaccessible counts as not known, because the owner can open it again
   if [ -d "$D" ] && [ ! -x "$D" ] && [ -O "$D" ]; then exit 1; fi
   echo not-there; exit 0
 fi
@@ -108,7 +108,7 @@ cp -p -- "$F" "$N"
 if [ -w "$N" ]; then cat > "$N"; else chmod u+w -- "$N"; cat > "$N"; chmod u-w -- "$N"; fi
 mv -f -- "$N" "$F"' sh "$AT" < "$4" >/dev/null 2>&1
 }
-# the numbers of the programs of a user. Fails when the list does not even have this script in it
+# programs_of UID: prints the process ids of the user. Fails when the list of ps does not contain this script, so ps did not work
 programs_of() {
   $SUDO ps -eo pid=,ppid=,uid=,ruid=,stat= </dev/null | awk -v who="$1" -v me="$$" '
     $1 == me { seen = 1 }
@@ -120,7 +120,7 @@ end_programs() {
     NUMBERS=$(programs_of "$2") || return 1
     if [ -z "$NUMBERS" ]; then return 0; fi
     if [ "$ROUND" = last ]; then return 1; fi
-    # as the user: a number that belongs to somebody else by now is refused by the system
+    # sent as the user: if a process id was reused by another user in the meantime, the system refuses the signal
     as_user "$1" kill -"$ROUND" $NUMBERS </dev/null >/dev/null 2>&1 || true
     sleep 1
   done

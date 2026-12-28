@@ -122,21 +122,22 @@ pub enum RefKind {
     PageSender,
     /// A deploy key of a site. The id is the one on the list of the servers, the label its name and its last use.
     DeployKey,
-    /// Everything that runs as an account of a server: [`Ends::EverythingOf`]. The id is the account. It lets nobody in, and goes with the keys.
+    /// All programs and services of an account on a server ([`Ends::EverythingOf`]). The id is the account name, for example `deploy`.
+    /// It is listed next to the ssh keys that are removed.
     ServerAccount,
 }
 
-/// What ends at a server when a key is taken out of the file of an account.
+/// What is ended on a server when an ssh key is removed from the `authorized_keys` file of an account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ends {
-    /// The ssh sessions that were opened with the key. Everything else of the account goes on.
+    /// The ssh sessions that were opened with this key. Services of the account and sessions of other keys keep running.
     SessionsOfKey,
-    /// All programs and services of the account.
+    /// All programs and services of the named account.
     EverythingOf(String),
 }
 
 impl Ends {
-    /// What ends with a thing. `None`: it is no thing of a server login.
+    /// The [`Ends`] of an item: an ssh key ends its sessions, a server account ends everything. `None` for all other kinds, such as mailboxes.
     #[must_use]
     pub fn of(item: &Ref) -> Option<Ends> {
         match item.kind {
@@ -158,28 +159,29 @@ impl Ends {
     }
 }
 
-/// Who an account of a server is for.
+/// How an account on a server is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountUse {
-    /// One key opens it, and nothing runs there without that person.
+    /// Exactly one key can sign in, and all its programs belong to ssh sessions. Example: `clara`, used only by Clara.
     OnePerson,
-    /// Services, timers or other programs run there, more than one key opens it, or nobody can say.
+    /// It has more than one key, or runs services, timers, cron jobs or other background programs. Example: `deploy`, which runs a website.
+    /// Also used when the server could not answer this question.
     Shared,
-    /// Root, or the login of the workspace itself: its programs are never ended.
+    /// Root, or the login that AzWorkspace itself uses. Ending its programs would cut our own connection, so that is never offered.
     Ours,
 }
 
-/// An account of a server whose file of keys has one in it.
+/// An account on a server that has at least one key in its `authorized_keys` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub name: String,
     pub usage: AccountUse,
-    /// The ids of the keys that open it.
+    /// The fingerprints of its keys.
     pub keys: Vec<String>,
 }
 
 impl Account {
-    /// The thing that stands for everything that runs there. `None`: that may not be ended.
+    /// The item that ends all programs of this account. `None` for [`AccountUse::Ours`].
     #[must_use]
     pub fn everything(&self) -> Option<Ref> {
         match self.usage {
@@ -192,10 +194,11 @@ impl Account {
 /// The ssh sessions that are open at a server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Sessions {
-    /// The place is no server, or its log does not say which key opened which session.
+    /// The place is not a server, or its ssh log could not be used to match sessions to keys.
     #[default]
     NotKnown,
-    /// The key of each session, one entry for each session. Not the one of this computer.
+    /// One entry per open session: the fingerprint of its key, `by-password` for a password, `-` when the log has no entry for it.
+    /// The session of AzWorkspace itself is left out.
     Of(Vec<String>),
 }
 
@@ -251,7 +254,7 @@ pub struct Seen {
     /// What else lets somebody in or sends something out, by name: a mailing list with an address of another
     /// domain, a hook, a program that hands out keys. A person has to look at these.
     pub outside: Vec<String>,
-    /// The accounts of a server that somebody has a key for.
+    /// The accounts on a server that have at least one key.
     pub accounts: Vec<Account>,
     pub sessions: Sessions,
 }
@@ -335,8 +338,8 @@ pub enum Hand {
     /// Things that were taken away and are there again, where it is not sure that they should go: the person is
     /// here, or somebody else has a machine of that name now.
     Back { place: Place, items: Vec<Ref> },
-    /// Keys that were taken out of a server and were there again at once: a program of these accounts writes them. `items` are the keys, and
-    /// the accounts whose programs may be ended.
+    /// A removed key was back in the file a few seconds later, because a program of the account restored it. `accounts` are the affected
+    /// account names. `items` are the keys, plus one [`RefKind::ServerAccount`] for each account whose programs can be ended.
     WroteBack { place: Place, items: Vec<Ref>, accounts: Vec<String> },
     /// Only one login of a server could be read.
     ServerPartial { server: Id },
