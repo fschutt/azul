@@ -172,7 +172,7 @@ impl Runner {
         if self.ctx.engine != Engine::Direct && !cfg!(all(feature = "sandbox", target_os = "linux")) {
             return Some("this azrun was built without the engine for server functions (cargo build --features sandbox)".to_string());
         }
-        None
+        crate::engine::may_start(self.walls()).err().map(|why| why.to_string())
     }
 
     /// The sandboxes of the server functions.
