@@ -64,20 +64,26 @@ class CheckToolsListSignedTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mod.left_off(file)
 
-    def test_a_manifest_and_the_programs_it_names_are_off_the_list(self) -> None:
+    def test_a_signed_text_is_off_the_list_and_a_program_is_not_by_its_name(self) -> None:
         for name, target, off in (
             ("azci-install", "manifest", True), ("azproxy-install", "manifest.sig", True), ("azproxy-install", "x86_64-unknown-linux-musl", False),
-            ("azproxy", "server-x86_64-unknown-linux-musl", True), ("azlin-tools-list", "list.sig", True), ("azlin-tools-list", "wasm32-wasix", False),
+            ("azproxy", "server-x86_64-unknown-linux-musl", False), ("azlin-tools-list", "list.sig", True), ("azlin-tools-list", "wasm32-wasix", False),
             ("awk", "manifest", False), ("azci", "x86_64-unknown-linux-musl", False),
         ):
             self.assertEqual(mod.off_the_list(name, target), off, (name, target))
 
-    def test_what_is_not_compared_is_counted(self) -> None:
-        tools = [{"name": "azproxy", "version": "1", "target": "server", "digest": "sha384:1"}]
-        rep = mod.compare_store_and_list({"tools": tools, "tables": {"artifacts": {"rows": [ARTIFACT]}}}, SAMPLE_LIST, patch_sets={"sha384:other"})
-        self.assertEqual(rep["manifest_programs_in_store"], 1)
-        held = {"objects": [{"key": ["tools", "azproxy", "1", "server"], "digest": "sha384:1"}, {"key": ["artifacts", *MODULE], "digest": "sha384:999"}]}
-        self.assertEqual(mod.compare_store_and_list(held, SAMPLE_LIST)["manifest_programs_in_store"], 1)
+    def test_a_file_of_a_release_is_off_the_list_only_when_it_is_proven(self) -> None:
+        good, bad = ({"name": "azproxy", "version": v, "target": "server", "digest": f"sha384:{v}", "size": 1} for v in "12")
+        listed = [{"name": "awk", "version": "20261106", "target": "wasm32-wasix", "digest": "sha384:aaa"}, {"name": "wasix-nasm", "version": "3.02", "target": "wasm32-wasix", "digest": "sha384:bbb"}]
+        fault_of = lambda row, store: None if row["version"] == "1" else mod.release_files.Fault.NO_MANIFEST
+        for rows, ok, left in (([good], True, []), ([good, bad], False, ["2"])):
+            index = {"tools": listed + rows, "tables": {"artifacts": {"rows": [ARTIFACT]}}}
+            held = {"objects": [{"key": ["tools", r["name"], r["version"], r["target"]], "digest": r["digest"], "size": 1} for r in listed + rows] + [{"key": ["artifacts", *MODULE], "digest": "sha384:999"}]}
+            for data in (index, held):
+                rep = mod.compare_store_and_list(data, SAMPLE_LIST)
+                self.assertFalse(rep["ok"], "a file waits for the check of its manifest")
+                mod.settle_release_files(rep, data, fault_of)
+                self.assertEqual((rep["ok"], [r["version"] for r in rep["uploaded_not_signed"]], rep["files_of_a_signed_release"]), (ok, left, ["azproxy 1 server"]))
 
     def test_the_pinned_engines_have_patch_sets(self) -> None:
         sets = mod.pinned_patch_sets()
