@@ -74,7 +74,7 @@ impl MailOut {
         match (light, way) {
             (Light::Open, _) => MailOut::AtOnce,
             (Light::Closed, _) | (Light::ClosedAtFirst, UnblockWay::NotAtAll) => MailOut::Never,
-            (Light::ClosedAtFirst, UnblockWay::PanelRule | UnblockWay::CheckboxAfterIdentity) => MailOut::BySwitch,
+            (Light::ClosedAtFirst, UnblockWay::PanelRule { .. } | UnblockWay::CheckboxAfterIdentity) => MailOut::BySwitch,
             (Light::ClosedAtFirst, UnblockWay::Ticket | UnblockWay::Phone) => MailOut::OnRequest,
             (Light::ClosedAtFirst, UnblockWay::WaitThenRequest) => MailOut::AfterMonth,
             (Light::NotKnown, _) | (Light::ClosedAtFirst, UnblockWay::NotNeeded | UnblockWay::Unknown) => MailOut::NotKnown,
