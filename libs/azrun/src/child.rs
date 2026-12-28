@@ -107,7 +107,7 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
         if let Some(group) = group {
             group.enter(&mut command)?;
         }
-        let (rules, ear) = line.walls.as_ref().map(sys::rules).transpose()?.unzip();
+        let (rules, ear) = line.walls.as_ref().map(|walls| sys::rules(walls, azlin_syscalls::Who::Engine)).transpose()?.unzip();
         sys::own_group(&mut command, rules);
         let child = command.spawn()?;
         *heard.borrow_mut() = ear;

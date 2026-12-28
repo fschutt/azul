@@ -6,7 +6,8 @@
 //! request and one answer and ends with `Connection: close`. A request with `X-Azrun-Site` is a visitor's request and goes to
 //! [`crate::forward`]; every other request is a call and goes to [`crate::api`].
 //!
-//! The socket has mode 0660: the proxy is in the group of the runner and nobody else is. A socket file that nobody listens on (the
+//! The socket has mode 0660: the proxy is in the group of the runner and nobody else is. A process of an app has the user of the runner, and gets no
+//! answer ([`crate::caller`]). A socket file that nobody listens on (the
 //! runner was killed) is removed at the start; a socket that somebody listens on is left alone and the start fails with that
 //! sentence.
 
@@ -31,10 +32,12 @@ use azlin_contain::Wall;
 
 use crate::{
     api,
+    caller::Caller,
     forward,
     http::{self, ReadError},
     runner::Runner,
     stands::Stands,
+    unit::Began,
 };
 
 /// The bytes of a request body that the runner reads and drops after it has refused the request.
@@ -42,6 +45,9 @@ const DRAIN_BYTES: usize = 1024 * 1024;
 
 /// The connections that are taken above the cap for visitors, for the calls of the proxy.
 const CALLS: usize = 32;
+
+/// How many callers that get no answer are said in the log.
+const MOST_TOLD: u32 = 20;
 
 /// The listening socket, bound.
 ///
@@ -81,10 +87,10 @@ impl Drop for Counted {
 impl Server {
     /// Starts the accept loop in a thread.
     #[must_use]
-    pub fn spawn(runner: Arc<Runner>, listener: UnixListener, path: PathBuf) -> Server {
+    pub fn spawn(runner: Arc<Runner>, listener: UnixListener, path: PathBuf, began: Began) -> Server {
         let stopping = Arc::new(AtomicBool::new(false));
         let (loop_stopping, loop_runner) = (Arc::clone(&stopping), runner);
-        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&loop_runner, &listener, &loop_stopping))).ok();
+        let thread = thread::Builder::new().name("azrun-accept".to_string()).spawn(move || crate::fault::again("azrun", "the door for the proxy", &|| loop_stopping.load(Ordering::SeqCst), &mut || accept_loop(&loop_runner, &listener, &loop_stopping, began))).ok();
         Server { path, stopping, thread: Mutex::new(thread) }
     }
 
@@ -105,7 +111,8 @@ impl Server {
     }
 }
 
-fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>) {
+fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>, began: Began) {
+    let mut turned_away = 0u32;
     let active = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -117,6 +124,15 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
             thread::sleep(Duration::from_millis(50));
             continue;
         };
+        let caller = Caller::of(&stream, began);
+        if !caller.may_ask() {
+            // Not a word to it. A process that asks in a loop fills no log.
+            turned_away = turned_away.saturating_add(1);
+            if turned_away <= MOST_TOLD {
+                eprintln!("azrun: a process of an app opened the socket of the runner and got no answer ({caller:?}): somebody may have broken out of the app");
+            }
+            continue;
+        }
         let limit = runner.context().limits.connections;
         let before = active.fetch_add(1, Ordering::SeqCst);
         if before >= limit.saturating_add(CALLS) {
