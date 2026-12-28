@@ -164,6 +164,32 @@ impl Release {
     pub fn file(&self, part: Part, triple: &str) -> Option<&Listed> {
         self.files.iter().find(|(have, on, _)| *have == part && *on == triple).map(|(_, _, file)| file)
     }
+
+    /// The files of `parts` that the release does not have for a server of `triple`, by the names of the manifest.
+    #[must_use]
+    pub fn lacks(&self, parts: &[Part], triple: &str) -> Vec<&'static str> {
+        parts.iter().filter(|part| self.file(**part, triple).is_none()).filter_map(|part| part.platform(triple)).collect()
+    }
+
+    /// Refuses a release that lacks one of `parts` for a server of `triple`, with the name of each file. Asked before the first file is fetched and
+    /// before anything is changed on a server.
+    ///
+    /// # Errors
+    ///
+    /// (2, `no-server-build`) with the names.
+    pub fn has_all(&self, parts: &[Part], triple: &str) -> Result<(), Failure> {
+        let lacks = self.lacks(parts, triple);
+        if lacks.is_empty() {
+            return Ok(());
+        }
+        Err(refused("no-server-build", self.lacks_text(&lacks, triple)))
+    }
+
+    /// The sentence for files that the release lacks.
+    #[must_use]
+    pub fn lacks_text(&self, lacks: &[&str], triple: &str) -> String {
+        format!("the release {} has no file {} (a server with the processor {}). Nothing was changed on the server", self.version, lacks.join(", "), triple.split('-').next().unwrap_or(triple))
+    }
 }
 
 /// The file of a manifest for one platform.
@@ -355,7 +381,7 @@ pub fn newest(source: &ServerSource) -> Result<Release, Failure> {
 ///
 /// As [`fetch`].
 pub fn program(source: &ServerSource, release: &Release, part: Part, triple: &str) -> Result<PathBuf, Failure> {
-    let file = release.file(part, triple).ok_or_else(|| refused("no-server-build", format!("the release {} has no {} for a server of {triple}", release.version, part.bin())))?;
+    let file = release.file(part, triple).ok_or_else(|| refused("no-server-build", release.lacks_text(&[part.platform(triple).unwrap_or(part.bin())], triple)))?;
     keep(source, file, &format!("{}-{triple}", part.bin()))
 }
 

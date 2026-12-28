@@ -127,6 +127,7 @@ fn holds_a_runner(folder: &Path) -> bool {
 ///
 /// As [`program`].
 fn of_release(source: &ServerSource, release: &Release, triple: &str) -> Result<Files, Failure> {
+    release.has_all(&[Part::Runner, Part::Engine, Part::Php], triple)?;
     let [azrun, engine, php] = [Part::Runner, Part::Engine, Part::Php].map(|part| program(source, release, part, triple));
     Ok(Files { azrun: azrun?, engine: engine?, tools: vec![php?] })
 }
