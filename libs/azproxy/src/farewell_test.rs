@@ -42,7 +42,7 @@ fn pinned(home: &Home, ssh: &Scripted) {
 }
 
 static HAS: &str = "HAS=unit\nHAS=runner-unit\nHAS=folder\nHAS=program\n";
-static SITE: &str = r#"{"sites":[{"host":"shop.example.org","standing":"here","version":{"number":7,"bytes":2048,"files":1},"data":[{"name":"uploads","files":3,"bytes":4096,"others":1}],"replaced":{"files":0,"bytes":0,"others":0},"keys":["APP_KEY"],"passwords":["DB_PASSWORD"],"certificate":true,"visitors":false,"access":true}]}"#;
+static SITE: &str = r#"{"sites":[{"host":"shop.example.org","standing":"here","version":{"number":7,"bytes":2048,"files":1},"data":[{"name":"uploads","files":3,"bytes":4096,"others":1}],"replaced":{"files":0,"bytes":0,"others":0},"keys":["APP_KEY"],"passwords":["DB_PASSWORD"],"certificate":true,"visitors":false,"access":true,"earlier":[]}]}"#;
 
 fn has() -> String {
     format!("{HAS}KEEP={SITE}\nLOOKED=yes\n")

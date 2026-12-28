@@ -457,6 +457,15 @@ impl Adopter<'_> {
                 Ok(())
             })?;
         }
+        // A newer one that needs no database ends the wait of the one before.
+        if !self.stage && holds == Holds::Nothing && self.key.is_none() && self.store.waits()?.is_some() {
+            Plan::update(self.store, |plan| {
+                if plan.rollout.is_none() {
+                    plan.mode = Mode::Auto;
+                }
+                self.store.note_waits(None)
+            })?;
+        }
         // The mode is for the files of the owner. What a key brings is live, or it is beside what is live.
         let staged = match self.key {
             Some(signed) => signed.ticket.what != Do::Live,

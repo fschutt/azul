@@ -98,6 +98,17 @@ fn a_version_that_waited_for_its_address_goes_live_by_itself_when_the_owner_did_
     assert_eq!(database_came(&bench.site).unwrap(), Some(3));
     assert!(bench.is_live() && bench.site.floor().unwrap() == 3 && Plan::load(&bench.site).unwrap().mode == Mode::Auto);
     assert_eq!(database_came(&bench.site).unwrap(), None, "once");
+    // An admin asked for approvals after it came.
+    let bench = kept(Put::AsSet);
+    bench.give_an_address();
+    let publisher = crate::status::load_publisher(&bench.site).unwrap().unwrap();
+    let _ = crate::approval::ask_again(&bench.proxy, HOST, &publisher).unwrap();
+    assert!(database_came(&bench.site).unwrap().is_none() && !bench.is_live());
+    // A newer one that needs no database came, and the first does not come back.
+    let bench = kept(Put::AsSet);
+    assert!(matches!(bench.put(4, NO_FILE, Put::AsSet), Accepted::Live { version: 4, .. }));
+    bench.give_an_address();
+    assert!(database_came(&bench.site).unwrap().is_none() && bench.site.current().unwrap().unwrap().ends_with(crate::store::version_name(4, &bench.root_of(4))));
     // The owner staged it, or his rollout says what everybody gets.
     let bench = kept(Put::Staged);
     bench.give_an_address();
