@@ -1,0 +1,843 @@
+//! The watch itself: one look after the other. The kernel says at once that a file changed ([`crate::notice`]); what it does not say (processes,
+//! ports) is asked every [`EVERY`]; the whole content of our programs and the setuid files are gone through slowly behind that.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
+use azul_crypto::{
+    hash::{HashRole, Hasher},
+    rng::OsRng,
+    sig::SigningKeys,
+    Rng,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    alert::{Alert, Cause, Ending, Wall, What},
+    board::goes_by_another,
+    desk::{name_of, read_json, write_json, Desk, State},
+    files::{self, Holds, Place},
+    hex,
+    item::{Item, Items, Kind, Mark},
+    judge::{News, Quiet, Told},
+    notice::{Heard, Notice, Told as KernelTells},
+    now_ms,
+    packages::Packages,
+    proc::{self, Proc, Process},
+    setuid::{Step, Walk},
+    signed::{Beat, Signed},
+    silence::{Silence, BEAT_MS},
+    tell::{Line, Say, Tell},
+};
+
+/// The time between two looks.
+pub const EVERY: Duration = Duration::from_millis(500);
+/// A place that changes again and again is read once in this time.
+const SAME_PLACE_MS: u64 = 500;
+/// The bytes of our programs that are read again with each look, and the names of files.
+const PIECE: usize = 64 << 10;
+const NAMES: usize = 100;
+/// In the first round, which finds what is there.
+const NAMES_FIRST: usize = 2_000;
+/// One place is read whole again in this time, whatever the kernel said.
+const ONE_PLACE_MS: u64 = 10_000;
+/// A port that was closed is gone after this time: a service that starts again opens it again.
+const PORT_GONE_MS: u64 = 10_000;
+/// Another server may go by another state for so long: the owner gives a new one to one server after the other.
+const OTHER_STATE_MS: u64 = 60_000;
+const STATE_MS: u64 = 30_000;
+/// The alerts of an earlier start that are told again.
+const AGAIN_MS: u64 = 3_600_000;
+/// The copies of changed files that are kept, and the most bytes of one.
+const MOST_COPIES: usize = 64;
+const MOST_COPY: u64 = 1 << 20;
+
+/// How far below a service its programs are known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// Its own children: what a job starts below them is the business of the job.
+    Children,
+    /// All of them.
+    All,
+}
+
+/// A service of ours, and the programs that it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    /// The name of the process, and a word that it was started with.
+    pub program: &'static str,
+    pub word: &'static str,
+    /// The names of the programs that it starts. It may always start itself.
+    pub starts: &'static [&'static str],
+    pub depth: Depth,
+}
+
+/// What the program knows that uses the watch.
+pub trait Host: Send {
+    /// The version of a release that the owner signed and that has a program with this digest.
+    fn vouches(&self, program: &Path, digest: &str) -> Option<String>;
+
+    /// The calls to the kernel that each wall refused since the server was started. A wall that does not count is left out: that is no zero.
+    fn refusals(&self) -> Vec<(Wall, u64)>;
+
+    /// Whether the words of a process say that it runs a job: a port below it is no surprise.
+    fn is_job(&self, words: &str) -> bool;
+}
+
+/// What a watch is made of.
+pub struct Setup {
+    /// `/` and `/proc`; folders in the tests.
+    pub root: PathBuf,
+    pub proc: PathBuf,
+    pub home: Option<PathBuf>,
+    /// Our programs; the first one is the one that watches.
+    pub programs: Vec<PathBuf>,
+    /// More files with keys that may sign in.
+    pub key_files: Vec<PathBuf>,
+    pub services: Vec<Service>,
+    pub version: String,
+    /// The account of the watch.
+    pub account: u32,
+    pub desk: Desk,
+    pub keys: Arc<SigningKeys>,
+    pub host: Box<dyn Host>,
+    pub packages: Box<dyn Packages>,
+}
+
+/// What the server was when the watch began for the first time. It counts until the owner signs a state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct First {
+    is_whole: bool,
+    items: Items,
+}
+
+/// The start of the watch, for the next one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Began {
+    /// When the server was started, in seconds.
+    server: Option<u64>,
+    boot: u64,
+    /// The digest of the program that watched.
+    program: Option<String>,
+    ended: Ending,
+}
+
+/// Goes through our programs a piece at a time.
+#[derive(Default)]
+struct Slow {
+    at: usize,
+    open: Option<(PathBuf, fs::File, Hasher)>,
+}
+
+/// The watch of one server.
+pub struct Watch {
+    setup: Setup,
+    proc: Proc,
+    first_any_port: u16,
+    places: Vec<Place>,
+    found: Vec<Items>,
+    read_ms: Vec<u64>,
+    stamps: Vec<Option<files::Stamp>>,
+    dirty: BTreeSet<usize>,
+    /// Places that were read again: a folder in them may be new.
+    relisten: BTreeSet<usize>,
+    ports: BTreeMap<Item, (Mark, Option<u64>)>,
+    sockets: BTreeMap<Item, u64>,
+    setuid: Items,
+    walk: Walk,
+    is_whole: bool,
+    processes: BTreeMap<u32, Process>,
+    services: BTreeMap<u32, usize>,
+    first: First,
+    /// Changes that were explained by something the owner signed.
+    known: Items,
+    wanted: Items,
+    baseline: Option<(u64, String)>,
+    baseline_time: Option<SystemTime>,
+    told: Told,
+    quiet: Quiet,
+    silence: Silence,
+    other_since: BTreeMap<String, u64>,
+    /// How many alerts of a start were missing when this server first heard of it, or when it told so last.
+    missing: BTreeMap<(String, u64), u64>,
+    refused: Option<BTreeMap<Wall, u64>>,
+    slow: Slow,
+    again_at: usize,
+    boot: u64,
+    number: u64,
+    beats: u64,
+    has_changed: bool,
+    last: Last,
+}
+
+/// When something was done last, in milliseconds.
+#[derive(Default)]
+struct Last {
+    state: u64,
+    place: u64,
+    silence: u64,
+    missing: u64,
+}
+
+impl Watch {
+    /// Reads how the server is now and what the watch before this one left. The alerts are the ones of the start.
+    #[must_use]
+    pub fn begin(setup: Setup, now: u64) -> (Watch, Vec<Alert>) {
+        let own = setup.desk.own_folder();
+        let places = files::places(&setup.root, setup.home.as_deref(), &setup.programs, &setup.key_files);
+        let proc = Proc(setup.proc.clone());
+        let first: Option<First> = read_json(&own.join("first.json"));
+        let had_first = first.is_some();
+        let mut boot = [0u8; 8];
+        if OsRng.fill(&mut boot).is_err() {
+            boot = now.to_be_bytes();
+        }
+        // JSON readers elsewhere have 53 bits
+        let boot = u64::from_be_bytes(boot) >> 11;
+        let mut watch = Watch {
+            first_any_port: proc.first_any_port(),
+            found: places.iter().map(files::look).collect(),
+            read_ms: vec![now; places.len()],
+            stamps: places.iter().map(|place| files::stamp(&place.path)).collect(),
+            dirty: BTreeSet::new(),
+            relisten: BTreeSet::new(),
+            ports: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            setuid: Items::default(),
+            walk: Walk::new(&setup.root),
+            is_whole: false,
+            processes: BTreeMap::new(),
+            services: BTreeMap::new(),
+            first: first.unwrap_or_default(),
+            known: read_json(&own.join("known.json")).unwrap_or_default(),
+            wanted: Items::default(),
+            baseline: None,
+            baseline_time: None,
+            told: read_json(&own.join("told.json")).unwrap_or_default(),
+            quiet: Quiet::default(),
+            silence: Silence::new(now),
+            other_since: BTreeMap::new(),
+            missing: BTreeMap::new(),
+            refused: None,
+            slow: Slow::default(),
+            again_at: 0,
+            boot,
+            number: 0,
+            beats: 0,
+            has_changed: true,
+            last: Last::default(),
+            places,
+            proc,
+            setup,
+        };
+        let mut news = watch.began(now);
+        watch.look_at_ports(now);
+        // who is signed in already is no news
+        news.extend(watch.look_at_processes(now).into_iter().filter(|news| matches!(news.what, What::Child { .. })));
+        if !had_first {
+            watch.first.items = watch.items();
+            watch.keep("first.json", &watch.first);
+        }
+        watch.read_baseline();
+        watch.setuid = Items(watch.wanted.0.iter().filter(|(item, _)| item.kind == Kind::Setuid).map(|(item, mark)| (item.clone(), mark.clone())).collect());
+        news.extend(watch.judge(now));
+        let alerts = watch.alerts(news, now);
+        (watch, alerts)
+    }
+
+    /// Whether the watch before this one ended although the server did not.
+    fn began(&mut self, now: u64) -> Vec<News> {
+        let file = self.setup.desk.own_folder().join("began.json");
+        let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
+        let server = self.proc.started();
+        let before: Option<Began> = read_json(&file);
+        self.keep("began.json", &Began { server, boot: self.boot, program: program.clone(), ended: Ending::Killed });
+        let Some(before) = before else { return Vec::new() };
+        // the kernel counts the start back from now, so it can differ by a second
+        let is_same_start = matches!((before.server, server), (Some(before), Some(now)) if before.abs_diff(now) <= 2);
+        if !is_same_start {
+            return Vec::new();
+        }
+        let cause = match (&program, self.setup.programs.first()) {
+            (Some(digest), Some(path)) if before.program != program => self.signed_cause(&Item::new(Kind::Program, path.to_string_lossy()), digest, now),
+            _ => Cause::NotSaid,
+        };
+        vec![News { what: What::BeganAgain { ended: before.ended, cause }, times: 1 }]
+    }
+
+    fn keep<T: Serialize>(&self, name: &str, value: &T) {
+        // drop: what the watch remembers only saves alerts that were told before; a full disk must not end it
+        let _ = write_json(&self.setup.desk.own_folder().join(name), value);
+    }
+
+    /// All items as they are now.
+    fn items(&self) -> Items {
+        let mut all = Items::default();
+        for (item, mark) in self.found.iter().flat_map(|items| &items.0).chain(&self.setuid.0) {
+            all.put(item.clone(), mark.clone());
+        }
+        self.ports.iter().for_each(|(item, (mark, _))| all.put(item.clone(), mark.clone()));
+        all
+    }
+
+    /// Takes the state that the owner signed, when there is another one.
+    fn read_baseline(&mut self) {
+        let desk = &self.setup.desk;
+        self.baseline_time = fs::metadata(desk.baseline_file(desk.own())).and_then(|meta| meta.modified()).ok();
+        let baseline = desk.baseline(desk.own());
+        let says = baseline.as_ref().map(|baseline| (baseline.serial, baseline.items.digest()));
+        if says != self.baseline && self.baseline.is_some() {
+            self.known = Items::default();
+            self.keep("known.json", &self.known);
+        }
+        self.baseline = says;
+        let mut wanted = baseline.map_or_else(|| self.first.items.clone(), |baseline| baseline.items);
+        self.known.0.iter().for_each(|(item, mark)| wanted.put(item.clone(), mark.clone()));
+        self.wanted = wanted;
+        self.has_changed = true;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // looking
+
+    /// Listens to the folders of all places.
+    pub fn listen(&mut self, notice: &mut Notice) {
+        self.relisten.clear();
+        (0..self.places.len()).for_each(|at| self.listen_to(notice, at));
+    }
+
+    /// Listens to the folders that may be new.
+    pub fn listen_again(&mut self, notice: &mut Notice) {
+        for at in std::mem::take(&mut self.relisten) {
+            self.listen_to(notice, at);
+        }
+    }
+
+    fn listen_to(&self, notice: &mut Notice, at: usize) {
+        let place = &self.places[at];
+        let is_folder = fs::metadata(&place.path).is_ok_and(|meta| meta.is_dir());
+        if is_folder {
+            let below = fs::read_dir(&place.path).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path());
+            for folder in std::iter::once(place.path.clone()).chain(below.take(512)) {
+                if notice.listen(&folder, None, at) == KernelTells::No {
+                    // it is read whole again every few minutes in any case
+                    break;
+                }
+            }
+        }
+        // the folder above says that the file is replaced or made; a program is followed to its file
+        for path in [Some(place.path.clone()), fs::canonicalize(&place.path).ok()].into_iter().flatten() {
+            if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
+                // drop: as above
+                let _ = notice.listen(above, Some(name), at);
+            }
+        }
+    }
+
+    /// The kernel said something. The alerts are made at once.
+    pub fn on_notice(&mut self, heard: Heard, now: u64) -> Vec<Alert> {
+        match heard {
+            Heard::Nothing => {}
+            Heard::Changed(places) => self.dirty.extend(places),
+            Heard::Everything => self.dirty.extend(0..self.places.len()),
+        }
+        self.read_dirty(now);
+        let news = self.judge(now);
+        self.alerts(news, now)
+    }
+
+    /// Reads the places that changed, each at most once in a while.
+    fn read_dirty(&mut self, now: u64) {
+        let due: Vec<usize> = self.dirty.iter().copied().filter(|at| now.saturating_sub(self.read_ms[*at]) >= SAME_PLACE_MS || self.read_ms[*at] > now).collect();
+        for at in &due {
+            self.dirty.remove(at);
+            self.read_ms[*at] = now;
+            let items = files::look(&self.places[*at]);
+            self.has_changed |= items != self.found[*at];
+            self.found[*at] = items;
+            self.relisten.insert(*at);
+        }
+    }
+
+    /// One look: what the kernel does not say by itself.
+    pub fn look(&mut self, now: u64) -> Vec<Alert> {
+        self.look_slowly(now);
+        // a place that was not there, or whose folder this account may not listen to
+        for (at, place) in self.places.iter().enumerate() {
+            let stamp = files::stamp(&place.path);
+            if stamp != self.stamps[at] {
+                self.stamps[at] = stamp;
+                self.dirty.insert(at);
+            }
+        }
+        self.read_dirty(now);
+        self.look_at_ports(now);
+        let mut news = self.look_at_processes(now);
+        news.extend(self.look_at_walls());
+        news.extend(self.quiet.over(now));
+        let desk = &self.setup.desk;
+        if fs::metadata(desk.baseline_file(desk.own())).and_then(|meta| meta.modified()).ok() != self.baseline_time {
+            self.read_baseline();
+        }
+        if now.saturating_sub(self.last.silence) >= 1_000 {
+            self.last.silence = now;
+            news.extend(self.listen_to_others(now));
+        }
+        news.extend(self.judge(now));
+        if now.saturating_sub(self.last.state) >= STATE_MS {
+            self.write_state(now);
+        }
+        self.alerts(news, now)
+    }
+
+    fn write_state(&mut self, now: u64) {
+        self.last.state = now;
+        self.keep("state.json", &State { at_ms: now, is_whole: self.is_whole, items: self.items() });
+    }
+
+    fn look_slowly(&mut self, now: u64) {
+        // the setuid files
+        let is_first = !self.is_whole;
+        match self.walk.step(if is_first { NAMES_FIRST } else { NAMES }) {
+            Step::Going => {
+                // before the first round nobody knows which ones were there
+                if self.first.is_whole || self.baseline.is_some() {
+                    for (item, mark) in &self.walk.found().0 {
+                        if self.setuid.0.get(item) != Some(mark) {
+                            self.setuid.put(item.clone(), mark.clone());
+                            self.has_changed = true;
+                        }
+                    }
+                }
+            }
+            Step::Round(items) => {
+                self.has_changed |= items != self.setuid;
+                self.setuid = items;
+                self.is_whole = true;
+                if !self.first.is_whole {
+                    self.setuid.0.iter().for_each(|(item, mark)| self.first.items.put(item.clone(), mark.clone()));
+                    self.first.is_whole = true;
+                    self.keep("first.json", &self.first);
+                    self.read_baseline();
+                }
+                self.last.state = 0;
+            }
+        }
+        // our programs: a change through a mapped file is told by nobody
+        self.hash_a_piece();
+        if now.saturating_sub(self.last.place) >= ONE_PLACE_MS {
+            self.last.place = now;
+            self.again_at = (self.again_at + 1) % self.places.len().max(1);
+            if self.places.get(self.again_at).is_some_and(|place| place.holds != Holds::Files(Kind::Program)) {
+                self.dirty.insert(self.again_at);
+            }
+        }
+    }
+
+    fn hash_a_piece(&mut self) {
+        let Some((path, mut file, mut hasher)) = self.slow.open.take() else {
+            let programs = &self.setup.programs;
+            if let Some(path) = programs.get(self.slow.at % programs.len().max(1)) {
+                self.slow.at = (self.slow.at + 1) % programs.len();
+                self.slow.open = fs::File::open(path).ok().map(|file| (path.clone(), file, Hasher::new(HashRole::Content.alg())));
+            }
+            return;
+        };
+        let mut piece = vec![0; PIECE];
+        match file.read(&mut piece) {
+            Ok(0) => {
+                let digest = hex(&hasher.finalize().bytes);
+                let place = self.places.iter().position(|place| place.path == path);
+                let held = place.and_then(|at| self.found[at].0.values().next()).and_then(Mark::digest);
+                if held != Some(digest.as_str()) {
+                    self.dirty.extend(place);
+                }
+            }
+            Ok(count) => {
+                hasher.update(&piece[..count]);
+                self.slow.open = Some((path, file, hasher));
+            }
+            // the next one; the kernel or the next round says what is with this one
+            Err(_) => {}
+        }
+    }
+
+    fn look_at_ports(&mut self, now: u64) {
+        let open = self.proc.ports(self.first_any_port);
+        self.sockets = open.iter().map(|port| (port.item(), port.socket)).collect();
+        let open = proc::port_items(&open).0;
+        for (item, mark) in &open {
+            if self.ports.get(item) != Some(&(mark.clone(), None)) {
+                self.has_changed |= self.ports.get(item).map(|(held, _)| held) != Some(mark);
+                self.ports.insert(item.clone(), (mark.clone(), None));
+            }
+        }
+        let before = self.ports.len();
+        self.ports.retain(|item, (_, gone)| {
+            if open.contains_key(item) {
+                return true;
+            }
+            now.saturating_sub(*gone.get_or_insert(now)) < PORT_GONE_MS
+        });
+        self.has_changed |= before != self.ports.len();
+    }
+
+    fn look_at_processes(&mut self, now: u64) -> Vec<News> {
+        let ids = self.proc.ids();
+        self.processes.retain(|id, _| ids.contains(id));
+        self.services.retain(|id, _| ids.contains(id));
+        // One that was just made still has the name of its parent until it starts its own program, so those of our services are read again.
+        let of_ours: Vec<u32> = self.processes.keys().copied().filter(|id| self.service_above(*id).is_some()).collect();
+        let new: Vec<u32> = ids.iter().copied().filter(|id| !self.processes.contains_key(id)).chain(of_ours).collect();
+        let mut fresh = Vec::new();
+        for id in new {
+            let Some(process) = self.proc.process(id) else { continue };
+            if self.processes.get(&id) == Some(&process) {
+                continue;
+            }
+            if let Some(at) = self.setup.services.iter().position(|service| service.program == process.name && process.words.split(' ').any(|word| word == service.word)) {
+                self.services.insert(id, at);
+            }
+            self.processes.insert(id, process);
+            fresh.push(id);
+        }
+        let mut news = Vec::new();
+        for id in fresh {
+            let Some(process) = self.processes.get(&id) else { continue };
+            if let Some(user) = proc::signed_in(process, self.processes.get(&process.parent)) {
+                let has_shell = self.has_shell(&user);
+                news.extend(self.quiet.tell(format!("sign-in {user}"), What::SignIn { user, has_shell }, now));
+                continue;
+            }
+            if let Some((service, program)) = self.stranger(id) {
+                let service = service.program.to_string();
+                news.extend(self.quiet.tell(format!("child {service} {program}"), What::Child { service, program, process: id }, now));
+            }
+        }
+        news
+    }
+
+    fn has_shell(&self, user: &str) -> bool {
+        let account = self.found.iter().find_map(|items| items.0.get(&Item::new(Kind::User, user)));
+        // an account of a directory service is not in the file
+        !matches!(account, Some(Mark::Account { shell, .. }) if shell.ends_with("nologin") || shell.ends_with("/false"))
+    }
+
+    /// The program of the process, when it is one that the service above it never starts.
+    fn stranger(&self, id: u32) -> Option<(&Service, String)> {
+        let process = self.processes.get(&id)?;
+        let service = self.service_above(id)?;
+        // the name of the file, where this account may see it: a process can give itself another name
+        let file = self.proc.program(id).and_then(|path| Some(path.file_name()?.to_string_lossy().trim_end_matches(" (deleted)").to_string()));
+        let name = file.unwrap_or_else(|| process.name.clone());
+        (name != service.program && !service.starts.contains(&name.as_str())).then_some((service, name))
+    }
+
+    /// The service that a process belongs to.
+    fn service_above(&self, id: u32) -> Option<&Service> {
+        let mut above = self.processes.get(&id)?.parent;
+        for level in 0..64 {
+            if let Some(at) = self.services.get(&above) {
+                let service = &self.setup.services[*at];
+                return (level == 0 || service.depth == Depth::All).then_some(service);
+            }
+            above = self.processes.get(&above)?.parent;
+        }
+        None
+    }
+
+    fn look_at_walls(&mut self) -> Vec<News> {
+        let now: BTreeMap<Wall, u64> = self.setup.host.refusals().into_iter().collect();
+        let before = self.refused.replace(now.clone());
+        let Some(before) = before else { return Vec::new() };
+        // a wall that counts from the start again has a smaller number
+        let more = |wall: &Wall, count: u64| count.checked_sub(before.get(wall).copied().unwrap_or(0)).unwrap_or(count);
+        now.iter().map(|(wall, count)| (*wall, more(wall, *count))).filter(|(_, more)| *more > 0).map(|(wall, count)| News { what: What::Refused { wall, count }, times: 1 }).collect()
+    }
+
+    fn listen_to_others(&mut self, now: u64) -> Vec<News> {
+        // drop: a list that cannot be read for a moment is no reason to call a server silent
+        let Ok(members) = self.setup.desk.members() else { return Vec::new() };
+        let desk = &self.setup.desk;
+        let others: Vec<&String> = members.keys().filter(|id| id.as_str() != desk.own()).collect();
+        let beats: BTreeMap<String, Option<(u64, Beat)>> = others.iter().map(|id| ((*id).clone(), desk.last_beat(id))).collect();
+        let last = beats.iter().map(|(id, beat)| (id.clone(), beat.as_ref().map(|(came, _)| *came))).collect();
+        let mut out = self.silence.look(&last, now);
+        for id in beats.keys() {
+            if !goes_by_another(desk, id) {
+                self.other_since.remove(id);
+                continue;
+            }
+            let since = *self.other_since.entry(id.clone()).or_insert(now);
+            if since != 0 && now.saturating_sub(since) >= OTHER_STATE_MS {
+                self.other_since.insert(id.clone(), 0);
+                out.push(What::OtherBaseline { server: id.clone() });
+            }
+        }
+        if now.saturating_sub(self.last.missing) >= 30_000 {
+            self.last.missing = now;
+            for (id, (came, beat)) in beats.iter().filter_map(|(id, beat)| Some((id, beat.as_ref()?))) {
+                let count = desk.missing(id, beat.boot, beat.alerts);
+                // An alert goes before the sign of life that counts it. Those from before this server heard of the start are no news.
+                let told = self.missing.entry((id.clone(), beat.boot)).or_insert(count);
+                if count > *told && now.saturating_sub(*came) < BEAT_MS * 2 {
+                    out.push(What::AlertsMissing { server: id.clone(), count: count - *told });
+                    *told = count;
+                }
+            }
+        }
+        out.into_iter().map(|what| News { what, times: 1 }).collect()
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // what it means
+
+    fn judge(&mut self, now: u64) -> Vec<News> {
+        if !self.has_changed && !self.told.waits() {
+            return Vec::new();
+        }
+        let has_changed = std::mem::take(&mut self.has_changed);
+        let (items, wanted) = (self.items(), std::mem::take(&mut self.wanted));
+        let mut told = std::mem::take(&mut self.told);
+        let mut signed = Vec::new();
+        let news = told.judge(&items, &wanted, now, &mut |item, is| {
+            let cause = self.cause(item, is, now);
+            if let (Cause::Release { .. } | Cause::Expected { .. }, Some(is)) = (&cause, is) {
+                signed.push((item.clone(), is.clone()));
+            }
+            cause
+        });
+        (self.told, self.wanted) = (told, wanted);
+        if !signed.is_empty() {
+            for (item, mark) in signed {
+                self.told.settle(&item);
+                self.wanted.put(item.clone(), mark.clone());
+                self.known.put(item, mark);
+            }
+            self.keep("known.json", &self.known);
+        }
+        if !news.is_empty() {
+            self.keep("told.json", &self.told);
+        }
+        if has_changed {
+            self.write_state(now);
+        }
+        news
+    }
+
+    /// Where the owner said that an item gets this digest.
+    fn signed_cause(&self, item: &Item, digest: &str, now: u64) -> Cause {
+        for expected in self.setup.desk.expected(now) {
+            if expected.items.iter().any(|(named, wanted)| named == item && wanted == digest) {
+                return Cause::Expected { number: expected.number };
+            }
+        }
+        match item.kind {
+            Kind::Program => self.setup.host.vouches(Path::new(&item.name), digest).map_or(Cause::NotSaid, |version| Cause::Release { version }),
+            _ => Cause::NotSaid,
+        }
+    }
+
+    fn cause(&self, item: &Item, is: Option<&Mark>, now: u64) -> Cause {
+        if let Some(digest) = is.and_then(Mark::digest) {
+            let signed = self.signed_cause(item, digest, now);
+            if signed != Cause::NotSaid {
+                return signed;
+            }
+        }
+        match item.kind {
+            Kind::Port if self.is_port_of_job(item) => Cause::Job,
+            Kind::Service | Kind::Timer | Kind::Cron | Kind::Login | Kind::Sshd | Kind::Sudo | Kind::Setuid => {
+                let path = Path::new(&item.name);
+                let path = match is {
+                    // the link that switches a service on is of the package that has the service
+                    Some(Mark::Link { .. }) => fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+                    _ => path.to_path_buf(),
+                };
+                self.setup.packages.package_of(&path).map_or(Cause::NotSaid, |name| Cause::Package { name })
+            }
+            Kind::Port | Kind::Program | Kind::User | Kind::Group | Kind::Key | Kind::NotKnown => Cause::NotSaid,
+        }
+    }
+
+    fn is_port_of_job(&self, item: &Item) -> bool {
+        let holder = self.sockets.get(item).and_then(|socket| self.proc.holder(*socket, &self.processes, self.setup.account));
+        let mut at = holder.and_then(|id| self.processes.get(&id));
+        for _ in 0..64 {
+            match at {
+                Some(process) if process.account == self.setup.account && self.setup.host.is_job(&process.words) => return true,
+                Some(process) => at = self.processes.get(&process.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    fn alerts(&mut self, news: Vec<News>, now: u64) -> Vec<Alert> {
+        news.into_iter().map(|news| self.alert(news, now)).collect()
+    }
+
+    fn alert(&mut self, news: News, now: u64) -> Alert {
+        self.number += 1;
+        let mut evidence = Vec::new();
+        if let What::Added { item, cause: Cause::NotSaid, .. } | What::Changed { item, cause: Cause::NotSaid, .. } = &news.what {
+            if matches!(item.kind, Kind::Service | Kind::Timer) {
+                evidence.extend(files::unit_lines(Path::new(&item.name)).into_iter().map(|line| format!("unit: {line}")));
+            }
+            if !matches!(item.kind, Kind::Port | Kind::User | Kind::Group | Kind::NotKnown) {
+                self.copy(item, now);
+            }
+        }
+        if news.what.weight() > crate::alert::Weight::Note {
+            // the newest processes first: number, parent, account, name
+            evidence.extend(self.processes.values().rev().take(150).map(|process| format!("process: {}", process.line())));
+        }
+        Alert { server: self.setup.desk.own().to_string(), network: self.setup.desk.network().to_string(), boot: self.boot, number: self.number, at_ms: now, version: self.setup.version.clone(), what: news.what, times: news.times, evidence }.capped()
+    }
+
+    /// Keeps the file as it is now, before the one who changed it cleans up.
+    fn copy(&self, item: &Item, now: u64) {
+        let from = item.name.split(' ').next().filter(|_| item.kind == Kind::Key).unwrap_or(&item.name);
+        let folder = self.setup.desk.own_folder().join("kept");
+        let count = fs::read_dir(&folder).into_iter().flatten().count();
+        let mut bytes = Vec::new();
+        let is_file = fs::metadata(from).is_ok_and(|meta| meta.is_file() && meta.len() <= MOST_COPY);
+        if count < MOST_COPIES && is_file && fs::File::open(from).and_then(|file| file.take(MOST_COPY).read_to_end(&mut bytes)).is_ok() {
+            // drop: the alert goes out without the copy
+            let _ = crate::desk::write(&folder.join(format!("{now}-{}", crate::cut(&crate::digest(from.as_bytes()), 12))), &bytes);
+        }
+    }
+
+    /// The next sign of life.
+    ///
+    /// # Errors
+    ///
+    /// That it cannot be signed.
+    pub fn beat(&mut self, now: u64) -> Result<Signed, crate::signed::NotTaken> {
+        self.beats += 1;
+        let desk = &self.setup.desk;
+        let beat = Beat { server: desk.own().to_string(), network: desk.network().to_string(), boot: self.boot, number: self.beats, at_ms: now, baseline: self.baseline.clone(), alerts: self.number, version: self.setup.version.clone() };
+        Signed::sign(&beat, &self.setup.keys)
+    }
+
+    /// Says that the watch was asked to end.
+    fn end(&mut self, now: u64) -> Vec<Alert> {
+        let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
+        self.keep("began.json", &Began { server: self.proc.started(), boot: self.boot, program, ended: Ending::Asked });
+        self.alerts(vec![News { what: What::Ends, times: 1 }], now)
+    }
+}
+
+/// The file that asks a watch to end.
+#[must_use]
+pub fn stop_file(desk: &Desk) -> PathBuf {
+    desk.own_folder().join("stop")
+}
+
+/// Asks the watch to say that it ends, and waits a moment for it.
+///
+/// # Errors
+///
+/// The disk.
+pub fn goodbye(desk: &Desk) -> std::io::Result<()> {
+    let stop = stop_file(desk);
+    crate::desk::write(&stop, b"")?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while stop.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// Watches until it is asked to end ([`stop_file`]).
+///
+/// # Errors
+///
+/// That the kernel does not tell of files here, so the watch would be blind between two rounds.
+pub fn run(setup: Setup, line: Arc<dyn Line>, say: Say) -> Result<(), String> {
+    let desk = setup.desk.clone();
+    let mut notice = Notice::new().map_err(|error| format!("the kernel does not say when a file changes: {error}"))?;
+    let stop = stop_file(&desk);
+    // drop: it is not there most of the time
+    let _ = fs::remove_file(&stop);
+    let earlier: Vec<_> = desk.alerts();
+    let mut tell = Tell::new(line, Arc::clone(&say));
+    let (mut watch, mut alerts) = Watch::begin(setup, now_ms());
+    watch.listen(&mut notice);
+    let mut signed: BTreeMap<String, (u64, Signed)> = BTreeMap::new();
+    let mut resend: Vec<(String, u64, Signed)> = earlier.iter().filter(|kept| kept.alert.server == desk.own() && now_ms().saturating_sub(kept.came_ms) < AGAIN_MS && kept.alert.weight() > crate::alert::Weight::Note).filter_map(|kept| Some((kept.id.clone(), kept.alert.at_ms, desk.signed_alert(&kept.id)?))).collect();
+    let (mut next_look, mut next_beat, mut next_members) = (Instant::now() + EVERY, Instant::now(), Instant::now());
+    loop {
+        if Instant::now() >= next_members {
+            next_members = Instant::now() + Duration::from_secs(5);
+            if let Ok(members) = desk.members() {
+                let new = tell.servers(members.keys().filter(|id| id.as_str() != desk.own()));
+                resend.extend(signed.iter().map(|(name, (at, signed))| (name.clone(), *at, signed.clone())));
+                for server in &new {
+                    resend.iter().for_each(|(name, at, signed)| tell.alert(name, *at, signed, Some(server.as_str())));
+                }
+                resend.clear();
+            }
+        }
+        for alert in std::mem::take(&mut alerts) {
+            let name = name_of(&alert);
+            say(&format!("{}: {}", alert.weight().word(), crate::prompt::plain(&alert.what.sentence(), 300)));
+            let Ok(text) = Signed::sign(&alert, &watch.setup.keys) else {
+                say(&format!("alert {name} could not be signed"));
+                continue;
+            };
+            tell.alert(&name, alert.at_ms, &text, None);
+            if let Err(why) = desk.take_alert(&text, now_ms()) {
+                say(&format!("alert {name} is not kept here: {why}"));
+            }
+            // for a server that is new in the network, or that no thread could be made for yet
+            signed.insert(name, (alert.at_ms, text));
+        }
+        signed.retain(|_, (at, _)| now_ms().saturating_sub(*at) < 60_000);
+        if stop.exists() {
+            for alert in watch.end(now_ms()) {
+                if let Ok(text) = Signed::sign(&alert, &watch.setup.keys) {
+                    tell.alert(&name_of(&alert), alert.at_ms, &text, None);
+                    // drop: the others have it
+                    let _ = desk.take_alert(&text, now_ms());
+                }
+            }
+            let until = Instant::now() + Duration::from_secs(3);
+            while !tell.is_done() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // drop: the next watch takes it away
+            let _ = fs::remove_file(&stop);
+            return Ok(());
+        }
+        if Instant::now() >= next_beat {
+            next_beat = Instant::now() + Duration::from_millis(BEAT_MS);
+            if let Ok(beat) = watch.beat(now_ms()) {
+                tell.beat(&beat);
+            }
+            let count = tell.left_out();
+            if count > 0 {
+                alerts = watch.alerts(vec![News { what: What::LeftOut { count }, times: 1 }], now_ms());
+            }
+        }
+        let heard = notice.wait(next_look.saturating_duration_since(Instant::now()));
+        if heard != Heard::Nothing {
+            alerts.extend(watch.on_notice(heard, now_ms()));
+        }
+        if Instant::now() >= next_look {
+            next_look = Instant::now() + EVERY;
+            alerts.extend(watch.look(now_ms()));
+        }
+        watch.listen_again(&mut notice);
+    }
+}
+
+#[cfg(test)]
+#[path = "watch_test.rs"]
+mod tests;

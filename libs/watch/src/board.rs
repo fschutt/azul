@@ -1,0 +1,258 @@
+//! What a person sees: the one model behind `alert` on the command line and behind the windows of azci, azproxy and AzWorkspace. It is made from the
+//! folder of the watch, and read from the JSON that `alert --json` of another computer prints.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    alert::Weight,
+    desk::{rings, Desk},
+    prompt::plain,
+    silence::{Hearing, Silence},
+};
+
+/// The version of the JSON.
+pub const FORM: u32 = 1;
+const MOST_SENTENCE: usize = 300;
+
+/// How a server is heard here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Life {
+    ThisServer,
+    /// No watch runs on this computer.
+    Off,
+    NeverHeard,
+    Heard { ms_ago: u64 },
+    Silent { since_ms: u64 },
+    #[serde(other)]
+    NotKnown,
+}
+
+/// Whether the owner signed how the server is meant to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Approved {
+    NotYet,
+    Yes { serial: u64, at_ms: u64 },
+    /// The server goes by another state than the owner signed last.
+    Other,
+    #[serde(other)]
+    NotKnown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerRow {
+    pub id: String,
+    pub name: String,
+    pub life: Life,
+    pub approved: Approved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlertRow {
+    pub id: String,
+    /// The name of the server that saw it, and of the one it is about.
+    pub server: String,
+    pub about: String,
+    pub at_ms: u64,
+    pub came_ms: u64,
+    pub weight: Weight,
+    pub kind: String,
+    /// One line, made safe to show.
+    pub sentence: String,
+    pub times: u32,
+    pub is_seen: bool,
+    /// A person should look at it now.
+    pub rings: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Board {
+    pub v: u32,
+    pub network: String,
+    pub servers: Vec<ServerRow>,
+    pub alerts: Vec<AlertRow>,
+}
+
+impl Board {
+    /// The board of this computer now.
+    ///
+    /// # Errors
+    ///
+    /// Why the list of the network cannot be read.
+    pub fn of(desk: &Desk, now_ms: u64) -> Result<Board, String> {
+        let members = desk.members()?;
+        let servers = members.iter().map(|(id, name)| ServerRow { id: id.clone(), name: plain(name, 64), life: life(desk, id, now_ms), approved: approved(desk, id) }).collect();
+        let named = |id: &str| members.get(id).map_or_else(|| plain(crate::cut(id, 12), 64), |name| plain(name, 64));
+        let alerts = desk.alerts().into_iter().map(|kept| {
+            let about = kept.alert.what.about().unwrap_or(&kept.alert.server);
+            let sentence = names_for_ids(&kept.alert.what.sentence(), &members);
+            AlertRow {
+                server: named(&kept.alert.server),
+                about: named(about),
+                at_ms: kept.alert.at_ms,
+                came_ms: kept.came_ms,
+                weight: kept.alert.weight(),
+                kind: kept.alert.what.code().to_string(),
+                sentence: plain(&sentence, MOST_SENTENCE),
+                times: kept.alert.times,
+                is_seen: kept.is_seen,
+                rings: rings(&kept),
+                id: kept.id,
+            }
+        });
+        Ok(Board { v: FORM, network: plain(desk.network(), 64), alerts: alerts.collect(), servers })
+    }
+
+    /// One board of the ones that several servers of a network printed. What a server says about itself counts before what another one heard.
+    #[must_use]
+    pub fn merged(boards: Vec<Board>) -> Board {
+        let (mut servers, mut alerts): (BTreeMap<String, ServerRow>, BTreeMap<String, AlertRow>) = (BTreeMap::new(), BTreeMap::new());
+        let network = boards.first().map(|board| board.network.clone()).unwrap_or_default();
+        let rank = |life: &Life| match life {
+            Life::ThisServer => 0,
+            Life::Off => 1,
+            Life::Silent { .. } => 2,
+            Life::Heard { .. } => 3,
+            Life::NeverHeard => 4,
+            Life::NotKnown => 5,
+        };
+        for board in boards {
+            for row in board.servers {
+                match servers.get(&row.id) {
+                    Some(held) if rank(&held.life) <= rank(&row.life) => {}
+                    Some(_) | None => {
+                        servers.insert(row.id.clone(), row);
+                    }
+                }
+            }
+            for row in board.alerts {
+                match alerts.get_mut(&row.id) {
+                    // one that a person has seen on one server is seen
+                    Some(held) => {
+                        held.rings &= row.rings;
+                        held.is_seen |= row.is_seen;
+                        held.came_ms = held.came_ms.min(row.came_ms);
+                    }
+                    None => {
+                        alerts.insert(row.id.clone(), row);
+                    }
+                }
+            }
+        }
+        let mut alerts: Vec<AlertRow> = alerts.into_values().collect();
+        alerts.sort_by_key(|alert| std::cmp::Reverse(alert.came_ms));
+        Board { v: FORM, network, servers: servers.into_values().collect(), alerts }
+    }
+
+    /// The board that another computer printed.
+    ///
+    /// # Errors
+    ///
+    /// That it is none, or one of another form.
+    pub fn parse(text: &str) -> Result<Board, String> {
+        let board: Board = serde_json::from_str(text).map_err(|error| format!("the alerts cannot be read: {error}"))?;
+        if board.v != FORM {
+            return Err(format!("the alerts have form {}, this program reads form {FORM}", board.v));
+        }
+        Ok(board)
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The most that waits for a person.
+    #[must_use]
+    pub fn worst(&self) -> Option<Weight> {
+        self.alerts.iter().filter(|alert| alert.rings).map(|alert| alert.weight).max()
+    }
+
+    /// The lines of the command line.
+    #[must_use]
+    pub fn lines(&self, now_ms: u64) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .servers
+            .iter()
+            .map(|server| {
+                let life = match server.life {
+                    Life::ThisServer => "watched here".to_string(),
+                    Life::Off => "not watched: alert on".to_string(),
+                    Life::NeverHeard => "never heard".to_string(),
+                    Life::Heard { ms_ago } => format!("heard {} s ago", ms_ago / 1_000),
+                    Life::Silent { since_ms } => format!("SILENT for {}", time(now_ms.saturating_sub(since_ms))),
+                    Life::NotKnown => "not known".to_string(),
+                };
+                let approved = match server.approved {
+                    Approved::NotYet => "state not approved",
+                    Approved::Yes { .. } => "state approved",
+                    Approved::Other => "OTHER STATE THAN APPROVED",
+                    Approved::NotKnown => "not known",
+                };
+                format!("{:<20} {life}, {approved}", server.name)
+            })
+            .collect();
+        if self.alerts.is_empty() {
+            out.push("no alerts".to_string());
+        }
+        for alert in &self.alerts {
+            let times = if alert.times > 1 { format!(" ({} times)", alert.times) } else { String::new() };
+            out.push(format!("{} {:<8} {:<28} {} ago  {}: {}{times}", if alert.rings { "*" } else { " " }, alert.weight.word(), alert.id, time(now_ms.saturating_sub(alert.came_ms)), alert.server, alert.sentence));
+        }
+        out
+    }
+}
+
+fn time(ms: u64) -> String {
+    match ms / 1_000 {
+        seconds @ 0..=119 => format!("{seconds} s"),
+        seconds @ 120..=7_199 => format!("{} min", seconds / 60),
+        seconds @ 7_200..=172_799 => format!("{} h", seconds / 3_600),
+        seconds => format!("{} days", seconds / 86_400),
+    }
+}
+
+/// A sentence names a server by its id.
+fn names_for_ids(sentence: &str, members: &BTreeMap<String, String>) -> String {
+    members.iter().fold(sentence.to_string(), |text, (id, name)| if text.contains(id.as_str()) { text.replace(id.as_str(), name) } else { text })
+}
+
+fn life(desk: &Desk, id: &str, now_ms: u64) -> Life {
+    if id == desk.own() {
+        // the watch writes its state all the time
+        return if desk.state().is_some_and(|state| now_ms.saturating_sub(state.at_ms) < 60_000) { Life::ThisServer } else { Life::Off };
+    }
+    match Silence::default().hearing(desk.last_beat(id).map(|(came, _)| came), now_ms) {
+        Hearing::Never => Life::NeverHeard,
+        Hearing::Heard { ms_ago } => Life::Heard { ms_ago },
+        Hearing::Silent { since_ms } => Life::Silent { since_ms },
+    }
+}
+
+fn approved(desk: &Desk, id: &str) -> Approved {
+    match desk.baseline(id) {
+        None => Approved::NotYet,
+        Some(_) if goes_by_another(desk, id) => Approved::Other,
+        Some(held) => Approved::Yes { serial: held.serial, at_ms: held.at_ms },
+    }
+}
+
+/// Whether what a server says about its baseline fits the one that the owner signed. A server that has a newer one than this one is no alert.
+#[must_use]
+pub fn goes_by_another(desk: &Desk, id: &str) -> bool {
+    let Some(held) = desk.baseline(id) else { return false };
+    match desk.last_beat(id) {
+        Some((_, beat)) => match beat.baseline {
+            Some((serial, digest)) => serial < held.serial || serial == held.serial && digest != held.items.digest(),
+            None => true,
+        },
+        None => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "board_test.rs"]
+mod tests;

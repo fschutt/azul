@@ -1063,6 +1063,8 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-tls",
  "azlin-trust",
+ "azlin-watch",
+ "azlin-watch-ui",
  "azlin-workspace-core",
  "azul-dll",
  "flate2",
@@ -1107,6 +1109,7 @@ dependencies = [
  "azlin-tls",
  "azlin-tls-server",
  "azlin-trust",
+ "azlin-watch",
  "azlin-webauthn",
  "azlin-workspace-core",
  "azul-dll",
@@ -2807,6 +2810,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-watch"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-mesh",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-watch-ui"
+version = "0.1.0"
+dependencies = [
+ "azlin-watch",
+ "azul-dll",
+]
+
+[[package]]
 name = "azlin-webauthn"
 version = "0.1.0"
 dependencies = [
@@ -2847,6 +2869,8 @@ dependencies = [
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-watch",
+ "azlin-watch-ui",
  "azlin-workspace-core",
  "azlin-workspace-testbeds",
  "azul-dll",
@@ -2872,6 +2896,7 @@ dependencies = [
  "azlin-secrets",
  "azlin-start-mode",
  "azlin-storage",
+ "azlin-watch",
  "base64 0.22.1",
  "getrandom 0.2.17",
  "libc",

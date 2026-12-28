@@ -1,0 +1,27 @@
+[package]
+name = "azlin-watch"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The watch of a server, for azci and azproxy: it knows how the server is meant to be (the services, programs, ports, accounts and keys that the
+    owner signed), sees what changes, and tells the other servers of the network, which also notice when it falls silent. The program that
+    uses it says how another server is asked, and which programs are its own.
+"""
+publish = false
+
+[lib]
+name = "azlin_watch"
+path = "src/lib.rs"
+
+[dependencies]
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+# Who a server is: the id that the signed list names.
+azlin-mesh = { path = "../mesh" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The word of the kernel that a file changed. The same version as azproxy and azrun.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs", "event"] }
