@@ -25,7 +25,7 @@ fn blog() -> Wish {
 }
 
 fn password() -> Sheet {
-    Sheet::Password { address: "ben@example.org".to_string(), password: "Kestrel-Lagoon-7".to_string(), ended: None }
+    Sheet::Password { address: "ben@example.org".to_string(), password: "Kestrel-Lagoon-7".to_string(), shown: crate::ws::PasswordShown::Once(None) }
 }
 
 /// The act that an order for `folder` becomes.

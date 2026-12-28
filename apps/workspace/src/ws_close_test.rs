@@ -108,7 +108,7 @@ fn a_window_with_something_to_read_does_not_close_by_itself() {
         m
     };
     let mut m = waiting();
-    m.ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: "shown once".to_string(), ended: None };
+    m.ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: "shown once".to_string(), shown: crate::ws::PasswordShown::Once(None) };
     assert!(!due(&mut m) && !m.closing.after, "it stays open, also at the next tick");
     let mut m = waiting();
     m.ws.notice = Some(Words::new("azworkspace-fleet-stopped"));

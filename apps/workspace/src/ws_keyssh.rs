@@ -12,7 +12,7 @@ use std::{
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    ssh::{HostKey, KeyKind, OpenSsh, Output, PolicySsh, SshTransport, Target},
+    ssh::{HostKey, KeyKind, Offers, OpenSsh, Output, PolicySsh, SshTransport, Target},
     words::{Outcome, Words},
 };
 
@@ -107,6 +107,11 @@ impl SshTransport for KeySsh {
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
         self.of(target)?.copy_file(target, local, remote, timeout)
+    }
+
+    /// Nobody signs in for this, so it needs no key of the person: the pure-Rust client asks, also where the ssh of the computer does the rest.
+    fn offers(&self, target: &Target) -> Outcome<Offers> {
+        StoreSsh::scanner().offers(target)
     }
 }
 

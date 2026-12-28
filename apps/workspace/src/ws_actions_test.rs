@@ -517,8 +517,8 @@ fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_th
     assert_eq!(ws.workspace.onboarding.page, Page::MoveMail);
     assert_eq!(ws.workspace.onboarding.first_address, "carla");
     match &ws.sheet {
-        Sheet::Password { address, password, ended } => {
-            assert!(ended.is_none(), "a new mailbox had nothing to end");
+        Sheet::Password { address, password, shown } => {
+            assert_eq!(*shown, crate::ws::PasswordShown::Once(None), "a new mailbox had nothing to end");
             assert_eq!(address, "carla@example.org");
             assert_eq!(password, crate::ws_fakes::SAMPLE_PASSWORD);
         }
@@ -638,7 +638,7 @@ fn a_person_added_on_the_mail_page_gets_the_mailbox_at_once_and_a_new_password_i
     let effects = reduce(&mut ws, Act::Password(crate::ws_password::PasswordAct::Go));
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
     work_through(&mut ws, effects);
-    assert!(matches!(ws.sheet, Sheet::Password { ended: Some(_), .. }));
+    assert!(matches!(ws.sheet, Sheet::Password { shown: crate::ws::PasswordShown::Once(Some(_)), .. }));
 }
 
 #[test]

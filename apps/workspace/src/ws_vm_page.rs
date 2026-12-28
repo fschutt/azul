@@ -92,7 +92,10 @@ pub(crate) fn flow_page(m: &Manager, app: &RefAny) -> FlowPage {
         Step::List(Some(_)) => (0, vendors(ws, app), None, next()),
         Step::Make(vendor) => (1, at_vendor(ws, app, vendor), Some(press(VmAct::Back)), next()),
         Step::Address(place) => {
-            let main = Main::Go { label: t("azworkspace-server-add"), press: press(VmAct::Add) };
+            let main = match sign_in_of(ws, place) {
+                SignIn::Password | SignIn::Key => Main::Go { label: t("azworkspace-server-add"), press: press(VmAct::Add) },
+                SignIn::Windows => Main::Go { label: t("azworkspace-vmp-done-button"), press: press(VmAct::Done) },
+            };
             (at_address, address(ws, app, place), Some(press(VmAct::Back)), main)
         }
         Step::Look(_) => (at_address + 1, look(ws, app), may_go_back(ws).then(|| press(VmAct::Back)), look_main(ws)),
@@ -242,7 +245,7 @@ fn vendor_card(app: &RefAny, line: &Line) -> Dom {
         Role::Pages | Role::Runner => (None, vec![light_cell(app, line, Direction::Inbound), light_cell(app, line, Direction::Outbound)]),
     };
     let lights = pieces::flex_row("gap: 18px; flex-wrap: wrap; min-width: 0px;", cells);
-    let facts = pieces::column("gap: 4px; flex-grow: 1; min-width: 0px;", vec![plain(&size_of(&vendor.plan)), places(vendor), lights]);
+    let facts = pieces::column("gap: 4px; flex-grow: 1; min-width: 0px;", std::iter::once(plain(&size_of(&vendor.plan))).chain(vendor.arm.as_ref().map(|arm| plain(&named("azworkspace-vendor-also", "plan", arm.name)))).chain([places(vendor), lights]).collect());
     let mut rows = vec![head];
     rows.extend(mail);
     rows.push(pieces::flex_row("gap: 12px; align-items: flex-end; flex-wrap: wrap; min-width: 0px;", vec![facts, open_button(app, vendor)]));
@@ -294,7 +297,10 @@ fn at_vendor(ws: &Ws, app: &RefAny, vendor: &'static Vendor) -> Vec<Dom> {
     };
     rows.push(controls(vec![open_button(app, vendor)]));
     rows.push(pieces::column("gap: 8px; min-width: 0px;", steps).with_id("workspace-vendor-steps"));
-    rows.extend(public_key(ws, app, Place::At(vendor)));
+    match vendor.first {
+        FirstWay::Key { .. } | FirstWay::Password { .. } | FirstWay::NotSaid => rows.extend(public_key(ws, app, Place::At(vendor))),
+        FirstWay::Windows => {}
+    }
     rows.push(muted(&named("azworkspace-vendor-read-on", "day", &read_on())));
     rows
 }
@@ -316,9 +322,18 @@ fn address(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
     let mut rows = Vec::new();
     match place {
         Place::At(vendor) => match vendor.first {
-            FirstWay::Password => rows.push(plain(&named("azworkspace-vendor-mails-password", "vendor", vendor.name)).with_id("workspace-vendor-password")),
-            FirstWay::NotSaid | FirstWay::Key => {}
+            FirstWay::Password { user } => {
+                let args = [("vendor", Arg::from(vendor.name)), ("user", Arg::from(user))];
+                rows.push(plain(&t_args("azworkspace-vendor-mails-password", &args)).with_id("workspace-vendor-password"));
+            }
+            FirstWay::NotSaid | FirstWay::Key { .. } => {}
+            FirstWay::Windows => return windows(ws, app),
         },
+        Place::Own if sign_in_of(ws, place) == SignIn::Windows => {
+            rows.extend(first_sign_in(ws, app, place));
+            rows.extend(windows(ws, app));
+            return rows;
+        }
         Place::Own => rows.extend(crate::ws_mesh_ui::find_part(&ws.mesh_ui, ws.running, app)),
     }
     rows.push(text(VmField::Address, &typed.address, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"));
@@ -335,6 +350,19 @@ fn address(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
     rows
 }
 
+/// The one line for a Windows server, with its copy button.
+fn windows(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let mut rows = vec![
+        plain(&t("azworkspace-windows-how")),
+        field(app, Field::Vm(VmField::Name), &ws.vm.typed.name, "azworkspace-server-name", "azworkspace-windows-name-placeholder", "workspace-server-name", "gap: 3px;"),
+    ];
+    rows.extend(match crate::ws_vm_picker::windows_line(ws) {
+        Ok(line) => vec![code(&line).with_id("workspace-windows-line"), controls(vec![button(app, "azworkspace-windows-copy", "workspace-windows-copy", Act::CopyText(line))]), plain(&t("azworkspace-windows-then"))],
+        Err(words) => vec![plain(&say(&words)).with_id("workspace-windows-why-not")],
+    });
+    rows
+}
+
 /// The password of the server. It is held until the code of the server is confirmed, and is used once.
 fn password(ws: &Ws, app: &RefAny) -> Dom {
     secret_field(app, Field::Ssh(SshField::Password), &ws.ssh_ui.drafts.password, "azworkspace-first-login-password", "azworkspace-first-login-password-placeholder", "workspace-first-login-password", "gap: 3px;")
@@ -346,18 +374,27 @@ fn first_sign_in(ws: &Ws, app: &RefAny, place: Place) -> Vec<Dom> {
     let ways = [
         Choice::new("workspace-sign-in-password", "azworkspace-vmp-sign-in-password", act(VmAct::SignIn(SignIn::Password))),
         Choice::new("workspace-sign-in-key", "azworkspace-vmp-sign-in-key", act(VmAct::SignIn(SignIn::Key))),
+        Choice::new("workspace-sign-in-windows", "azworkspace-vmp-sign-in-windows", act(VmAct::SignIn(SignIn::Windows))),
     ];
+    // what a server at a vendor runs is in the table
+    let ways = match place {
+        Place::Own => &ways[..],
+        Place::At(_) => &ways[..2],
+    };
     let chosen = match sign_in {
         SignIn::Password => 0,
         SignIn::Key => 1,
+        SignIn::Windows => 2,
     };
-    let mut rows = vec![one_of(app, "workspace-sign-in", "azworkspace-vmp-sign-in", &ways, Some(chosen))];
+    let mut rows = vec![one_of(app, "workspace-sign-in", "azworkspace-vmp-sign-in", ways, Some(chosen))];
     match (sign_in, place, &ws.vm.key) {
         (SignIn::Password, _, KeyState::Failed(words)) => rows.extend(key_failed(app, words)),
         (SignIn::Password, _, KeyState::NotMade | KeyState::Making | KeyState::Ready(_)) => rows.push(password(ws, app)),
         (SignIn::Key, Place::Own, _) => rows.extend(own_key(ws, app)),
         // it was pasted at the vendor
         (SignIn::Key, Place::At(_), _) => {}
+        // the page of the line stands below
+        (SignIn::Windows, _, _) => {}
     }
     rows
 }
@@ -399,7 +436,17 @@ fn look(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     }
     let again = || controls(vec![button(app, "azworkspace-try-again", "workspace-server-again", Act::CheckServer(server.id.clone()))]);
     match lets_in(server) {
-        LetsIn::Refused => rows.extend([password(ws, app), again()]),
+        LetsIn::Refused => {
+            let keys_only = server.checks.iter().any(|check| check.words.key == "azworkspace-ssh-keys-only");
+            match server.key.as_ref().and_then(|key| key.public_line.as_deref()).filter(|_| keys_only) {
+                Some(line) => {
+                    rows.push(plain(&t("azworkspace-vmp-own-key-put")));
+                    rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, ""));
+                }
+                None => rows.push(password(ws, app)),
+            }
+            rows.push(again());
+        }
         LetsIn::Yes if server.checks.iter().any(|check| check.level == Level::Fail) => rows.push(again()),
         // the main button does it
         LetsIn::Yes | LetsIn::NotAsked | LetsIn::NotReached => {}

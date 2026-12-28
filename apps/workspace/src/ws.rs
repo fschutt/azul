@@ -646,6 +646,15 @@ impl DomainView {
     }
 }
 
+/// Which password a sheet shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PasswordShown {
+    /// The one of a mailbox, once. What ended with the old one, when there was one.
+    Once(Option<Box<azworkspace_core::access::mail::Ended>>),
+    /// The one of the login of a server, which stays in the keyring.
+    Kept,
+}
+
 /// What lies over the page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Sheet {
@@ -674,7 +683,7 @@ pub(crate) enum Sheet {
     /// The shared workspace: where it is, the code to join, a code that was made.
     Team(crate::ws_team::TeamSheet),
     /// A mailbox password shown once, with what ended when it replaced another one.
-    Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
+    Password { address: String, password: String, shown: PasswordShown },
     /// A person or a group, or a form about one (the people sections).
     Groups(crate::ws_groups::GroupSheet),
     /// A runner, a secret name or an agent, or a question about one (the Runners section).

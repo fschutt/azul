@@ -19,15 +19,16 @@ use std::{
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
+    admin_model::LoginPassword,
     key_files,
     key_list::{can_be_put, same_file, ListedKey, Role, UsedOn},
     key_store::{load, KeyStore, MemoryKeyStore},
     limits::Limits,
-    ssh::{Output, SshTransport, Target},
+    ssh::{Output, SshTransport, TakesPasswords, Target},
     ssh_audit,
     ssh_keys::{self, KeyRef},
     ssh_move::{self, RealFs},
-    ssh_password,
+    ssh_password::{self, FirstIn},
     ssh_rotate::{self, End, Reach, Replaced, SignIn, Spot, SpotResult, SpotState},
     ssh_upgrade,
     ssh_vault::{id_of, Listed, Name},
@@ -36,7 +37,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Services, Sheet, Ws},
+    ws::{PasswordShown, Services, Sheet, Ws},
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
@@ -118,6 +119,11 @@ pub(crate) enum KeyAct {
     PasswordOffAsk(String),
     PasswordOff(String),
     PasswordOn(String),
+    NewPasswordAsk(String),
+    /// The login of the server gets a new password, which the app keeps.
+    NewPassword(String),
+    /// Shows the password that the app made for the login of the server.
+    ShowPassword(String),
 }
 
 /// The sheets.
@@ -129,6 +135,7 @@ pub(crate) enum KeySheet {
     Replace { key: String },
     FirstLogin { server: String },
     PasswordOff { server: String },
+    NewPassword { server: String },
 }
 
 pub(crate) const fn name(sheet: &KeySheet) -> &'static str {
@@ -139,6 +146,7 @@ pub(crate) const fn name(sheet: &KeySheet) -> &'static str {
         KeySheet::Replace { .. } => "ssh-rotate",
         KeySheet::FirstLogin { .. } => "ssh-first-login",
         KeySheet::PasswordOff { .. } => "ssh-password-off",
+        KeySheet::NewPassword { .. } => "ssh-new-password",
     }
 }
 
@@ -277,6 +285,8 @@ pub(crate) enum KeyJob {
     TakeOldOff { lines: Box<OldLines>, stays: Vec<Login>, ways: Box<Ways> },
     FirstLogin { server: String, target: Target, key: KeyRef, password: Secret, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     Passwords { server: String, target: Target, to: Passwords, services: Services },
+    NewPassword { server: String, target: Target, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
+    ShowPassword { server: String, target: Target, keyring: Option<Arc<dyn KeyringStore>> },
 }
 
 /// What the work came to.
@@ -289,8 +299,10 @@ pub(crate) enum KeyAnswer {
     WrittenBack { fingerprint: String, result: Result<(), Words> },
     Replaced { key: String, name: String, result: Result<Replaced, Words> },
     OldOff { lines: OldLines, result: Result<Vec<SpotResult>, Words> },
-    FirstLogin { server: String, result: Result<(), Words> },
+    FirstLogin { server: String, result: Result<FirstIn, Words> },
     Passwords { server: String, to: Passwords, result: Result<(), Words> },
+    NewPassword { server: String, result: Result<(), Words> },
+    ShowPassword { server: String, result: Result<Secret, Words> },
 }
 
 fn store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
@@ -410,6 +422,19 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
         KeyAct::PasswordOffAsk(server) => open_sheet(ws, KeySheet::PasswordOff { server }),
         KeyAct::PasswordOff(server) => passwords(ws, server, Passwords::Off, out),
         KeyAct::PasswordOn(server) => passwords(ws, server, Passwords::On, out),
+        KeyAct::NewPasswordAsk(server) => open_sheet(ws, KeySheet::NewPassword { server }),
+        KeyAct::NewPassword(server) => {
+            ws.sheet = Sheet::None;
+            if let Some(target) = target_of(ws, &server) {
+                let services = ws.services_for(&server);
+                work(ws, "azworkspace-busy-login-password", job_of(KeyJob::NewPassword { server, target, services, keyring }), out);
+            }
+        }
+        KeyAct::ShowPassword(server) => {
+            if let Some(target) = target_of(ws, &server) {
+                work(ws, "azworkspace-busy-login-password", job_of(KeyJob::ShowPassword { server, target, keyring }), out);
+            }
+        }
     }
 }
 
@@ -508,6 +533,12 @@ pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
             };
             KeyAnswer::Passwords { server, to, result }
         }
+        KeyJob::NewPassword { server, target, services, keyring } => {
+            // a sample run has no keyring, and its server is none
+            let result = if keyring.is_none() { Ok(()) } else { ssh_password::new_password(services.ssh.as_ref(), store(keyring).as_ref(), &target, limits) };
+            KeyAnswer::NewPassword { server, result }
+        }
+        KeyJob::ShowPassword { server, target, keyring } => KeyAnswer::ShowPassword { server, result: ssh_password::kept_password(store(keyring).as_ref(), &target) },
     }
 }
 
@@ -567,15 +598,15 @@ fn write_back(key: &KeyRef, path: &str, keyring: Option<Arc<dyn KeyringStore>>) 
     ssh_move::write_back(&RealFs, Path::new(path), kept(key, keyring)?.expose())
 }
 
-fn first_login(target: &Target, key: &KeyRef, password: Secret, services: &Services, keyring: Option<Arc<dyn KeyringStore>>, limits: &Limits) -> Outcome<()> {
+fn first_login(target: &Target, key: &KeyRef, password: Secret, services: &Services, keyring: Option<Arc<dyn KeyringStore>>, limits: &Limits) -> Outcome<FirstIn> {
     // a sample run has no keyring, and its server takes every password
     if keyring.is_none() {
-        return Ok(());
+        return Ok(FirstIn::KeyAdded);
     }
-    let secret = kept(key, keyring)?;
+    let secret = kept(key, keyring.clone())?;
     let now = azul_appkit::update::unix_now();
     let with_password = azworkspace_core::ssh_russh::RusshSsh::new(&secret, None, now)?.with_password(password);
-    ssh_password::first_login(&with_password, services.ssh.as_ref(), target, key.public_line.as_deref().unwrap_or_default(), limits)
+    ssh_password::first_login(&with_password, services.ssh.as_ref(), store(keyring).as_ref(), target, key.public_line.as_deref().unwrap_or_default(), limits)
 }
 
 fn name_of(ws: &Ws, server: &str) -> String {
@@ -796,9 +827,18 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
         }
         KeyAnswer::FirstLogin { server, result } => match result {
             // the key is on it: what the server is, the look says
-            Ok(()) => {
-                ws.notice = Some(Words::new("azworkspace-first-login-done").arg("server", name_of(ws, &server)));
-                Next { jobs: crate::ws_jobs::host_check_job(ws, &server).into_iter().collect(), ..Next::nothing() }
+            Ok(first_in) => {
+                let (said, login) = match first_in {
+                    FirstIn::KeyAdded => ("azworkspace-first-login-done", Some(LoginPassword::Typed)),
+                    FirstIn::Renewed => ("azworkspace-first-login-renewed", Some(LoginPassword::Kept)),
+                    FirstIn::KeyWasThere => ("azworkspace-first-login-was-there", None),
+                };
+                ws.notice = Some(Words::new(said).arg("server", name_of(ws, &server)));
+                if let (Some(entry), Some(login)) = (ws.workspace.server_mut(&server), login) {
+                    entry.login_password = login;
+                    entry.note_door();
+                }
+                Next { jobs: crate::ws_jobs::host_check_job(ws, &server).into_iter().collect(), ..Next::save() }
             }
             // it stands at the server, with the way to try once more
             Err(words) => {
@@ -810,11 +850,42 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
         },
         KeyAnswer::Passwords { server, to, result } => {
             let name = name_of(ws, &server);
+            if let (Some(entry), Ok(())) = (ws.workspace.server_mut(&server), &result) {
+                entry.passwords = match to {
+                    Passwords::Off => TakesPasswords::No,
+                    Passwords::On => TakesPasswords::Yes,
+                };
+                entry.note_door();
+            }
             ws.notice = Some(match (result, to) {
                 (Ok(()), Passwords::Off) => Words::new("azworkspace-password-off-done").arg("server", name.as_str()),
                 (Ok(()), Passwords::On) => Words::new("azworkspace-password-on-done").arg("server", name.as_str()),
                 (Err(words), Passwords::Off | Passwords::On) => words,
             });
+            Next::save()
+        }
+        KeyAnswer::NewPassword { server, result } => {
+            let name = name_of(ws, &server);
+            ws.notice = Some(match result {
+                Ok(()) => {
+                    if let Some(entry) = ws.workspace.server_mut(&server) {
+                        entry.login_password = LoginPassword::Kept;
+                        entry.note_door();
+                    }
+                    Words::new("azworkspace-login-password-done").arg("server", name)
+                }
+                Err(words) => words,
+            });
+            Next::save()
+        }
+        KeyAnswer::ShowPassword { server, result } => {
+            match result {
+                Ok(password) => {
+                    let login = ws.workspace.server(&server).map(|entry| format!("{}@{}", entry.user, entry.host)).unwrap_or_default();
+                    ws.sheet = Sheet::Password { address: login, password: password.expose().to_string(), shown: PasswordShown::Kept };
+                }
+                Err(words) => ws.notice = Some(words),
+            }
             Next::nothing()
         }
     }

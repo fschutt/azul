@@ -201,6 +201,56 @@ impl KeyKind {
     }
 }
 
+/// A way to sign in that a server names to somebody who is not signed in yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInWay {
+    Key,
+    Password,
+    /// Questions and answers (`keyboard-interactive`): on nearly every server the password under another name.
+    Questions,
+    /// It lets everybody in and asks for nothing.
+    Nothing,
+}
+
+/// The ways to sign in, seen from outside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offers {
+    /// The transport cannot tell.
+    NotSaid,
+    Ways(Vec<SignInWay>),
+}
+
+/// Whether a server takes passwords, whatever the way is called.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TakesPasswords {
+    #[default]
+    NotSaid,
+    Yes,
+    No,
+}
+
+impl TakesPasswords {
+    pub(crate) fn is_not_said(&self) -> bool {
+        matches!(self, TakesPasswords::NotSaid)
+    }
+}
+
+impl Offers {
+    #[must_use]
+    pub fn takes_passwords(&self) -> TakesPasswords {
+        match self {
+            Offers::NotSaid => TakesPasswords::NotSaid,
+            Offers::Ways(ways) => {
+                let is_open = |way: &SignInWay| match way {
+                    SignInWay::Password | SignInWay::Questions | SignInWay::Nothing => true,
+                    SignInWay::Key => false,
+                };
+                if ways.iter().any(is_open) { TakesPasswords::Yes } else { TakesPasswords::No }
+            }
+        }
+    }
+}
+
 /// Runs commands on a server and reads its host key.
 pub trait SshTransport: Send + Sync {
     /// The host key `host:port` shows.
@@ -251,6 +301,17 @@ pub trait SshTransport: Send + Sync {
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
         let _ = (target, local, remote, timeout);
         Err(Words::new("azworkspace-ssh-copy-unsupported"))
+    }
+
+    /// The ways to sign in that the server names. Nobody is signed in, and no key and no password is sent. The host key is checked as in
+    /// [`SshTransport::run`].
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection.
+    fn offers(&self, target: &Target) -> Outcome<Offers> {
+        let _ = target;
+        Ok(Offers::NotSaid)
     }
 }
 
@@ -309,7 +370,9 @@ pub fn classify_ssh_failure(stderr: &str, target: &Target) -> Words {
     if text.contains("bad ssh2 kexalgorithms") || text.contains("bad key exchange") {
         return Words::new("azworkspace-ssh-local-no-pq-kex");
     }
-    let key = if text.contains("permission denied") || text.contains("no more authentication methods") {
+    let key = if text.contains("your password has expired") {
+        "azworkspace-ssh-password-expired"
+    } else if text.contains("permission denied") || text.contains("no more authentication methods") {
         "azworkspace-ssh-auth-failed"
     } else if text.contains("host key verification failed") || text.contains("remote host identification has changed") {
         "azworkspace-ssh-host-key-changed"
@@ -705,6 +768,10 @@ impl SshTransport for Box<dyn SshTransport> {
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
         (**self).copy_file(target, local, remote, timeout)
+    }
+
+    fn offers(&self, target: &Target) -> Outcome<Offers> {
+        (**self).offers(target)
     }
 }
 

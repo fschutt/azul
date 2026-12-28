@@ -10,7 +10,7 @@
 use super::{
     lights::{lights, Light, Lights, Probe, Role},
     unblock::{Unblock, UnblockWay},
-    vendors::{Vendor, VENDORS},
+    vendors::{FirstWay, Vendor, VENDORS},
 };
 
 /// What the list is sorted by. Equal lines go by name.
@@ -118,10 +118,18 @@ impl Line {
     }
 }
 
+/// Whether a server of the vendor can do `role`: websites and mail need Linux.
+fn runs(vendor: &Vendor, role: Role) -> bool {
+    match (vendor.first, role) {
+        (FirstWay::Windows, Role::Mail | Role::Pages) => false,
+        (FirstWay::Windows, Role::Runner) | (FirstWay::Key { .. } | FirstWay::Password { .. } | FirstWay::NotSaid, _) => true,
+    }
+}
+
 /// The list for `role`. `probe_of` gives what was measured on a server at the vendor with this id.
 #[must_use]
 pub fn lines(role: Role, sort: Sort, probe_of: &dyn Fn(&str) -> Probe) -> Vec<Line> {
-    let mut all: Vec<Line> = VENDORS.iter().filter_map(|vendor| Line::of(vendor, role, &probe_of(vendor.id))).collect();
+    let mut all: Vec<Line> = VENDORS.iter().filter(|vendor| runs(vendor, role)).filter_map(|vendor| Line::of(vendor, role, &probe_of(vendor.id))).collect();
     all.sort_by(|a, b| {
         let first = match sort {
             Sort::Price => a.vendor.plan.net_euro_cents().cmp(&b.vendor.plan.net_euro_cents()),
