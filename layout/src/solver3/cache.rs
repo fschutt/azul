@@ -4842,7 +4842,7 @@ pub fn apply_content_scroll_necessity(
 ///
 /// Convenience wrapper around `compute_scrollbar_info_core` for the BFC layout path,
 /// where the container size is derived from `box_props.inner_size(final_used_size, …)`.
-fn compute_scrollbar_info<T: ParsedFontTrait>(
+pub(crate) fn compute_scrollbar_info<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
     dom_id: NodeId,
     styled_node_state: &azul_core::styled_dom::StyledNodeState,
@@ -6014,23 +6014,34 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
     // A scroll container keeps the height it was given only where its
     // height is someone else's answer: a flex or grid item (the container's
     // algorithm sized it, and a scroll container's automatic minimum size is
-    // 0) and an out-of-flow box (its insets did). In block flow - a page's
+    // 0) and an out-of-flow box between a `top` and a `bottom` (CSS 2.2
+    // 10.6.4; with one of them alone it is as tall as its content, and judged
+    // by a height of 0 it had a bar at the side). In block flow - a page's
     // box, the root of a popover - an auto height is the content's height,
     // clamped by max-height below, and only what exceeds THAT scrolls (CSS
     // 2.2 10.6.3, 10.7). Taking the containing block's leftover instead
     // collapsed an `overflow: auto` box with nothing above it to 0 px.
-    let height_given_from_outside = dom_id.is_some_and(|id| {
-        super::layout_tree::is_out_of_flow_positioned(ctx.styled_dom, id)
-    }) || tree
-        .get(LayoutNodeId::new(node_index))
-        .and_then(|n| n.parent)
-        .and_then(|p| tree.get(LayoutNodeId::new(p)))
-        .is_some_and(|p| {
-            matches!(
-                p.formatting_context,
-                FormattingContext::Flex | FormattingContext::Grid
-            )
-        });
+    let out_of_flow =
+        dom_id.filter(|id| super::layout_tree::is_out_of_flow_positioned(ctx.styled_dom, *id));
+    let height_given_from_outside = if out_of_flow.is_some() {
+        let insets = super::positioning::resolve_position_offsets(
+            ctx.styled_dom,
+            out_of_flow,
+            containing_block_size,
+            ctx.viewport_size,
+        );
+        insets.top.is_some() && insets.bottom.is_some()
+    } else {
+        tree.get(LayoutNodeId::new(node_index))
+            .and_then(|n| n.parent)
+            .and_then(|p| tree.get(LayoutNodeId::new(p)))
+            .is_some_and(|p| {
+                matches!(
+                    p.formatting_context,
+                    FormattingContext::Flex | FormattingContext::Grid
+                )
+            })
+    };
 
     let (is_container, is_root) = tree
         .get(LayoutNodeId::new(node_index))
