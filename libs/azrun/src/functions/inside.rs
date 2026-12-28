@@ -307,7 +307,8 @@ fn try_the_walls(when: &str, args: &Args) {
         ("udp", std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
         ("file-of-the-system", fs::read("/etc/passwd").map(drop)),
         ("package", fs::read(&args.package).map(drop)),
-        ("new-file", fs::write(args.cache.join("tried"), "x")),
+        // Without a byte in it: the limit for the size of a file is 0 here, and the system ends a process that goes over it (signal 25).
+        ("new-file", fs::File::create(args.cache.join("tried")).map(drop)),
         ("program", std::process::Command::new("/bin/true").status().map(drop)),
     ];
     for (what, done) in tries {
