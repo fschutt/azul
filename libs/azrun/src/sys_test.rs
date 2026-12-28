@@ -14,6 +14,7 @@ fn the_walls_of_the_kernel_stand_without_the_ones_of_the_engine() {
     fs::write(&other, "a secret of another site").unwrap();
     let socket = dir.path().join("s.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    UnixStream::connect(&socket).unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = tcp.local_addr().unwrap().port();
     let checked = {
@@ -30,7 +31,8 @@ fn the_walls_of_the_kernel_stand_without_the_ones_of_the_engine() {
             assert!(fs::write(tree.join("a.php"), "x").is_err() && fs::write(tree.join("b.php"), "x").is_err() && fs::write(dir.join("c"), "x").is_err());
             assert!(fs::remove_file(tree.join("a.php")).is_err() && fs::rename(tree.join("a.php"), tree.join("b.php")).is_err() && fs::create_dir(tree.join("d")).is_err());
             assert!(std::process::Command::new("/bin/true").status().is_err());
-            UnixStream::connect(&socket).unwrap();
+            // The socket of the runner belongs to the same user, and Landlock does not look at a connection to it.
+            assert_eq!(UnixStream::connect(&socket).unwrap_err().raw_os_error(), Some(97));
             if version >= 4 {
                 assert!(TcpStream::connect(("127.0.0.1", port)).is_err() && std::net::TcpListener::bind("127.0.0.1:0").is_err());
             }
