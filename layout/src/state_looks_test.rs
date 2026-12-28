@@ -14,8 +14,8 @@ use azul_core::{
 };
 use azul_css::{
     accessibility::{AccessibilityPreferences, ContrastPreference},
-    dynamic_selector::DynamicSelectorContext,
     props::basic::color::ColorU,
+    system::SystemStyle,
 };
 use rust_fontconfig::FcFontCache;
 
@@ -53,8 +53,8 @@ fn text(content: &str) -> Dom {
     Dom::create_text_do_not_use_without_block_level_wrapper(content)
 }
 
-/// Every kind of box the rules name, and `paragraphs` paragraphs behind them; `context` is what the user set.
-fn page(paragraphs: usize, context: Option<DynamicSelectorContext>) -> LayoutWindow {
+/// Every kind of box the rules name, and `paragraphs` paragraphs behind them; `preferences` are what the user set.
+fn page(paragraphs: usize, preferences: AccessibilityPreferences) -> LayoutWindow {
     let mut dom = Dom::create_body()
         .with_child(boxed("link", vec![text("a link")]))
         .with_child(boxed("row", vec![boxed("name", vec![text("a row")]), boxed("own", vec![text("a mark of its own")])]))
@@ -64,12 +64,10 @@ fn page(paragraphs: usize, context: Option<DynamicSelectorContext>) -> LayoutWin
     for i in 0..paragraphs {
         dom.add_child(boxed("line", vec![text(&format!("paragraph {i}"))]));
     }
-    let mut styled = StyledDom::create(&mut dom, azul_css::parser2::new_from_str(CSS).0);
-    if let Some(context) = context {
-        styled.set_dynamic_selector_context(context);
-    }
+    let styled = StyledDom::create(&mut dom, azul_css::parser2::new_from_str(CSS).0);
     let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a window");
     lw.current_window_state = state();
+    lw.set_system_style(std::sync::Arc::new(SystemStyle { preferences, ..SystemStyle::default() }));
     lw.set_system_animations(false);
     lw.settings.window.patch_verify = true;
     lw.layout_and_generate_display_list(
@@ -80,6 +78,9 @@ fn page(paragraphs: usize, context: Option<DynamicSelectorContext>) -> LayoutWin
         &mut Some(Vec::new()),
     )
     .expect("a layout pass");
+    // The bar of a page that scrolls gets its keys behind the first list, and the next one binds them: that one list is
+    // the bar's, no state's.
+    lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
     lw.frame_report.reset_counters();
     lw
 }
@@ -145,7 +146,7 @@ fn assert_as_built(lw: &mut LayoutWindow, when: &str) {
 #[test]
 fn a_link_takes_its_colour_and_no_list_is_built() {
     for paragraphs in [3, 300] {
-        let mut lw = page(paragraphs, None);
+        let mut lw = page(paragraphs, AccessibilityPreferences::default());
         assert_eq!(inks(&lw, "link"), [rgb(0, 0, 0)]);
         for _ in 0..2 {
             for (what, ink) in [(EventType::MouseEnter, rgb(0, 0, 255)), (EventType::MouseLeave, rgb(0, 0, 0))] {
@@ -163,7 +164,7 @@ fn a_link_takes_its_colour_and_no_list_is_built() {
 /// of its own keeps it, and the border without one is drawn in the text's.
 #[test]
 fn a_row_takes_its_background_its_colour_and_its_border() {
-    let mut lw = page(30, None);
+    let mut lw = page(30, AccessibilityPreferences::default());
     let (name, own) = (inks(&lw, "name"), inks(&lw, "own"));
     assert_eq!((name[0], own[0]), (rgb(17, 17, 17), rgb(0, 136, 0)), "premise");
     let _ = shows(&mut lw, EventType::MouseEnter, "row");
@@ -183,7 +184,7 @@ fn a_row_takes_its_background_its_colour_and_its_border() {
 /// What a key pressed is let go when the key goes up, and a key that pressed nothing lets go of nothing.
 #[test]
 fn a_key_lets_go_of_what_it_pressed() {
-    let mut lw = page(3, None);
+    let mut lw = page(3, AccessibilityPreferences::default());
     let row = node(&lw, "row");
     let pressed = BTreeMap::from([(DomId::ROOT_ID, vec![row])]);
     let ink = |lw: &LayoutWindow| inks(lw, "name")[0];
@@ -198,7 +199,7 @@ fn a_key_lets_go_of_what_it_pressed() {
 /// The shape of the pointer paints nothing, a `transform` is a value of the list: neither builds one.
 #[test]
 fn a_cursor_and_a_transform_build_no_list() {
-    let mut lw = page(3, None);
+    let mut lw = page(3, AccessibilityPreferences::default());
     let before = shown(&lw);
     let _ = shows(&mut lw, EventType::MouseEnter, "shape");
     assert_eq!((shown(&lw), lw.frame_report.dl_rebuilds), (before, 0), "the pointer is a hand");
@@ -213,8 +214,7 @@ fn a_cursor_and_a_transform_build_no_list() {
 fn letters_can_be_read_on_the_background_of_a_state() {
     let mut preferences = AccessibilityPreferences::default();
     preferences.contrast = ContrastPreference::More;
-    let context = DynamicSelectorContext { preferences, ..DynamicSelectorContext::default() };
-    let mut lw = page(3, Some(context));
+    let mut lw = page(3, preferences);
     let dark = |ink: ColorU| u32::from(ink.r) + u32::from(ink.g) + u32::from(ink.b) < 384;
     assert!(dark(inks(&lw, "fill")[0]), "premise: dark letters on a light page");
     let _ = shows(&mut lw, EventType::MouseEnter, "fill");
