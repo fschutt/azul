@@ -1394,8 +1394,9 @@ const TEXT_INPUT_FONT_SIZE_PX: isize = crate::widgets::themes::control_size::NOR
 /// system's 13.5px input, rounded.
 pub(crate) const TEXT_INPUT_FONT_SIZE_PX_FLORA: isize = 14;
 
-/// The sheet every field carries: `.<container class> { font-size: 13px }` at
-/// `rule_priority::UA`, the field's DEFAULT size - declared the way a
+/// The sheet every field carries: `.<container class> { font-size: 13px; white-space: pre }` at
+/// `rule_priority::UA`. `white-space: pre` says of the editing host what its value line does: one line
+/// (`form::is_multiline`: a soft keyboard shows its action key, not a line break). The font size is the field's DEFAULT size - declared the way a
 /// browser's UA sheet declares an `<input>`'s font, below every style the app
 /// gives the field.
 ///
@@ -1423,7 +1424,7 @@ fn field_font_default(theme: crate::widgets::themes::UiTheme) -> css::Css {
                     crate::widgets::themes::UiTheme::Flat => TEXT_INPUT_FONT_SIZE_PX,
                     crate::widgets::themes::UiTheme::Flora => TEXT_INPUT_FONT_SIZE_PX_FLORA,
                 }),
-            ))]
+            )), CssDeclaration::Static(CssProperty::WhiteSpace(StyleWhiteSpaceValue::Exact(StyleWhiteSpace::Pre)))]
             .into(),
             conditions: Vec::new().into(),
             priority: rule_priority::UA,
