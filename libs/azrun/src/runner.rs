@@ -38,6 +38,7 @@ use crate::{
     mounts,
     outside::Outside,
     plan::{Announce, Mode, Plan, RelayLink},
+    refusals::Refusals,
     setup::Order,
     stands::Stands,
     words::Kept,
@@ -105,6 +106,8 @@ pub struct Runner {
     paused: Mutex<BTreeMap<String, Instant>>,
     /// The log of each site that has an app or server functions: one for both.
     books: Mutex<BTreeMap<String, Arc<Logs>>>,
+    /// What the kernel refused the engine of the server functions, for all sites together: they share it.
+    refusals: Arc<Refusals>,
     /// The sandboxes of the server functions, made when the first site has some.
     pools: Mutex<Option<Arc<Pools>>>,
     stopped: Mutex<bool>,
@@ -146,7 +149,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
         crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
         runner
@@ -193,7 +196,7 @@ impl Runner {
             Engine::Direct => Arc::new(Direct::new()),
             Engine::Wasmer { tools, cache, .. } => {
                 let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
-                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps)).map_err(|why| ApiError::new(500, why))?)
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals)).map_err(|why| ApiError::new(500, why))?)
             }
         };
         let made = Pools::start(
@@ -605,6 +608,8 @@ impl Runner {
                 "wanted_live": site.wanted_live,
                 "versions": versions,
                 "folders": folders,
+                // What the kernel refused the engines of its apps ([`crate::refusals`]).
+                "refused": site.shared.logs.refusals.view(),
                 "gate": { "places": gate.total(), "free": gate.free(), "waiting": gate.waiting() },
             });
             list.insert(name.clone(), site_json);
@@ -617,6 +622,7 @@ impl Runner {
             "server_functions": self.why_no_functions().is_none(),
             "no_functions": self.why_no_functions(),
             "functions": functions,
+            "functions_refused": self.refusals.view(),
             "version": crate::VERSION,
             // What the kernel keeps the apps to ([`Kept::word`]).
             "walls": self.walls().word(),
