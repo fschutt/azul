@@ -1305,6 +1305,7 @@ dependencies = [
  "azlin-contract",
  "azlin-crypto",
  "azlin-linkkit",
+ "azlin-run-program",
  "azlin-srcgate",
  "azlin-storage",
  "base64 0.22.1",
