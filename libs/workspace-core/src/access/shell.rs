@@ -21,6 +21,9 @@
 //! be read ends nobody else's session: the step stays open for as long as there are sessions it cannot tell
 //! apart, or until a person says that they looked.
 //!
+//! When the settings of sshd cannot be read (a login without root cannot), the usual files are looked at, and the step stays open
+//! until a person says that they looked: sshd may read other files.
+//!
 //! What this cannot do: evict somebody who was root here and prepared for it. Programs of root, a
 //! timer that writes a key back, another ssh server, other users of the server stay. The look names what
 //! sshd itself says about other ways in (a program that hands out keys, a certificate authority, a `Match`
@@ -32,7 +35,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 use crate::{
     access::{
-        model::{outside_name, Entry, Ref, RefKind, Seen, MAX_OUTSIDE, MAX_REFS},
+        model::{outside_name, Entry, Passwords, Ref, RefKind, Seen, MAX_OUTSIDE, MAX_REFS},
         seam::{Off, Taken},
     },
     as_user::AS_USER,
@@ -50,8 +53,13 @@ const KEY_FILES: &str = r#"set -f
 ALL=1
 if ! $SUDO true >/dev/null 2>&1; then SUDO=''; ALL=0; fi
 if ! can_switch; then echo 'AZ-KEY=no-switch'; exit 6; fi
-CONF=$($SUDO sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' 2>/dev/null || true)
-PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
+# without the settings nobody knows which files sshd reads: the usual ones are looked at, and the answer says that it is not sure
+SETTINGS=not-known
+PATTERNS=''
+if CONF=$($SUDO sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' 2>/dev/null </dev/null); then
+  PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
+  if [ -n "$PATTERNS" ]; then SETTINGS=known; fi
+fi
 [ -n "$PATTERNS" ] || PATTERNS='.ssh/authorized_keys .ssh/authorized_keys2'
 people() {
   if [ "$ALL" = 1 ]; then getent passwd | awk -F: '{ print $1 "\t" $3 "\t" $6 }'; else printf '%s\t%s\t%s\n' "$(id -un)" "$(id -u)" "$HOME"; fi
@@ -75,6 +83,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 fn look_script() -> String {
     format!(
         r#"{PRELUDE}{AS_USER}{KEY_FILES}if [ "$ALL" = 1 ]; then echo 'AZ-SCOPE=all'; else echo 'AZ-SCOPE=own'; fi
+echo "AZ-SETTINGS=$SETTINGS"
 printf '%s\n' "$CONF" | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" {{ if ($2 == "yes") print "AZ-PASSWORDS=yes" }}'
 printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trustedusercakeys" || $1 == "authorizedprincipalscommand") && $2 != "none" {{ print "AZ-WAY=" $0 }}'
 $SUDO grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | sed 's/^/AZ-WAY=Match: /' || true
@@ -107,6 +116,8 @@ logs() {
 # the key of each session, or how else it signed in: a password names no key, and is known all the same
 logs | sed -n -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey .* \(SHA256:[A-Za-z0-9+\/]*\).*/\1 \2/p' -e 't' -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted \([a-z-]*\)[ \/].*/\1 by-\2/p' > "$TMP/opened"
 sessions() { ps -eo pid=,ppid=,args= | awk '$3 ~ /^sshd(-session)?:$/ && $0 !~ /\[(listener|accepted|net|preauth)\]/ && $0 !~ /listener/ { split($4, who, "@"); print $1, $2, who[1] }'; }
+# a list without this very script in it is no list: the numbers are left out then, and nothing counts as ended
+if ! programs_of 0 >/dev/null; then exit 0; fi
 # the log is good when it names the session of this script
 TRUST=0
 while read -r P; do if grep -q "^$P " "$TMP/opened"; then TRUST=1; fi; done < "$TMP/mine"
@@ -215,9 +226,9 @@ struct Line {
     label: String,
 }
 
-struct Read {
+struct Listed {
     lines: Vec<Line>,
-    passwords: bool,
+    passwords: Passwords,
     /// Only the login of the workspace could be read.
     partial: bool,
     ways: Vec<String>,
@@ -252,22 +263,24 @@ impl ShellAccess<'_> {
         self.ssh.run(self.target, script, Duration::from_secs(120u64.min(self.limits.command_seconds.max(1)))).map_err(Off::unreachable)
     }
 
-    fn read(&self) -> Result<Read, Off> {
+    fn read(&self) -> Result<Listed, Off> {
         let output = self.run(&look_script())?;
         can_switch(&output)?;
         // without the end mark the list may be half
         if output.code != 0 || output.truncated || !output.stdout.lines().any(|l| l == "AZ-END=1") {
             return Err(no_answer(&last_line(&output.stderr, &[])));
         }
-        let mut read = Read { lines: Vec::new(), passwords: false, partial: false, ways: Vec::new(), unread: Vec::new(), cut: false };
+        let mut read = Listed { lines: Vec::new(), passwords: Passwords::NotKnown, partial: false, ways: Vec::new(), unread: Vec::new(), cut: false };
         let mut user = "";
         for line in output.stdout.lines() {
             if let Some(name) = line.strip_prefix("AZ-USER=") {
                 user = name;
             } else if line == "AZ-SCOPE=own" {
                 read.partial = true;
+            } else if line == "AZ-SETTINGS=known" {
+                read.passwords = Passwords::KeysOnly;
             } else if line == "AZ-PASSWORDS=yes" {
-                read.passwords = true;
+                read.passwords = Passwords::Taken;
             } else if let Some(way) = line.strip_prefix("AZ-WAY=") {
                 if read.ways.len() < MAX_OUTSIDE {
                     read.ways.push(outside_name(way));
@@ -362,6 +375,10 @@ impl ShellAccess<'_> {
             return Err(Off::unreachable(Words::new("azworkspace-access-shell-programs").arg("names", outside_name(&running.join(", ")))));
         }
         let after = self.read()?;
+        // the sessions first: they end by themselves, and the next try comes to the settings
+        if let (None, Passwords::NotKnown) = (&taken.open, after.passwords) {
+            taken.open = Some(Words::new("azworkspace-access-shell-settings"));
+        }
         if !after.unread.is_empty() {
             return Err(Off::unreachable(Words::new("azworkspace-access-shell-unread").arg("names", outside_name(&after.unread.join(", ")))));
         }

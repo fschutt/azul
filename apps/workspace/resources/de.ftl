@@ -5191,6 +5191,7 @@ azworkspace-access-hand-database = Passwort der Datenbank { $name } ändern
 azworkspace-access-hand-runner-secret = Wert des Runner-Geheimnisses { $name } ersetzen
 azworkspace-access-hand-shared-place = Zugriff der Person auf den Ordner oder das Laufwerk des gemeinsamen Arbeitsbereichs entfernen
 azworkspace-access-hand-server-password = Dieser Server nimmt Passwörter an. Ändern Sie sie oder erlauben Sie nur Schlüssel.
+azworkspace-access-hand-server-settings = Die SSH-Einstellungen dieses Servers ließen sich nicht lesen. Prüfen Sie sie.
 azworkspace-access-hand-site = { $host }: Besucher melden sich über { $mode } an, nicht über eine Liste. Sperren Sie die Person dort.
 azworkspace-access-hand-rooms = Links zu Besprechungs- und Chaträumen: neue Räume anlegen
 azworkspace-access-hand-links = Links zu Dateien laufen von selbst ab
@@ -5220,6 +5221,7 @@ azworkspace-access-shell-own = Das ist der Schlüssel dieses Computers. Er bleib
 azworkspace-access-shell-unread = Die Schlüssel dieser Konten ließen sich nicht lesen: { $names }
 azworkspace-access-shell-programs = Programme dieser Konten laufen noch: { $names }
 azworkspace-access-shell-switch = Auf dem Server fehlen setpriv und runuser. Es wurde nichts geändert.
+azworkspace-access-shell-settings = Die SSH-Einstellungen des Servers ließen sich nicht lesen. Prüfen Sie, ob er andere Schlüsseldateien liest.
 azworkspace-access-log-failed = Zugangsprotokoll nicht schreibbar: { $path }
 azworkspace-access-log-big = Zugangsprotokoll zu groß: { $path }
 

@@ -5191,6 +5191,7 @@ azworkspace-access-hand-database = Change password of the database { $name }
 azworkspace-access-hand-runner-secret = Replace the value of the runner secret { $name }
 azworkspace-access-hand-shared-place = Remove the person's access to the folder or drive of the shared workspace
 azworkspace-access-hand-server-password = This server takes passwords. Change them or allow keys only.
+azworkspace-access-hand-server-settings = The ssh settings of this server could not be read. Check them.
 azworkspace-access-hand-site = { $host }: visitors sign in by { $mode }, not from a list. Block the person there.
 azworkspace-access-hand-rooms = Links to meeting and chat rooms: make new rooms
 azworkspace-access-hand-links = Links to files expire by themselves
@@ -5220,6 +5221,7 @@ azworkspace-access-shell-own = This is the key of this computer. It stays.
 azworkspace-access-shell-unread = The keys of these accounts could not be read: { $names }
 azworkspace-access-shell-programs = Programs of these accounts are still running: { $names }
 azworkspace-access-shell-switch = The server has neither setpriv nor runuser. Nothing was changed.
+azworkspace-access-shell-settings = The ssh settings of the server could not be read. Check whether it reads other key files.
 azworkspace-access-log-failed = Access log not writable: { $path }
 azworkspace-access-log-big = Access log too large: { $path }
 

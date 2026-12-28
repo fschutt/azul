@@ -74,7 +74,7 @@ fn work_words(ws: &Ws, work: &Work) -> (String, String) {
             let at = match hand {
                 Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } => place_words(ws, place),
                 Hand::MailForwarding { server, .. } => place_words(ws, &Place::Mail { server: server.clone() }),
-                Hand::ServerWays { server, .. } | Hand::ServerPassword { server } | Hand::ServerPartial { server } => place_name(ws, &Place::Shell { server: server.clone() }),
+                Hand::ServerWays { server, .. } | Hand::ServerPassword { server } | Hand::ServerSettings { server } | Hand::ServerPartial { server } => place_name(ws, &Place::Shell { server: server.clone() }),
                 _ => String::new(),
             };
             let mut said = ws_look::say(&hand.words());

@@ -23,6 +23,13 @@ struct LocalSh {
     ending: Ending,
     /// What a program of `deploy` does in the folder of `deploy` while the script works.
     meddles: Meddles,
+    settings: Settings,
+}
+
+/// What `sshd -T` says.
+enum Settings {
+    KeysOnly,
+    Fail,
 }
 
 enum Ending {
@@ -90,6 +97,10 @@ impl SshTransport for LocalSh {
         std::fs::create_dir_all(&bin).unwrap();
         let home = self.home.display();
         program(&bin.join("ps"), &format!("case \"$2\" in *stat=*) echo \"$(cat '{home}/shell') 1 1000 1000 S\"; cat '{home}/programs' ;; *) if [ \"$1\" = -eo ]; then cat <<'LIST'\n{}\nLIST\nfi ;; esac", self.processes));
+        match self.settings {
+            Settings::KeysOnly => program(&bin.join("sshd"), "echo 'authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2'\necho 'passwordauthentication no'"),
+            Settings::Fail => program(&bin.join("sshd"), "echo 'passwordauthentication no'; exit 1"),
+        }
         // a Mac has none
         program(&bin.join("timeout"), "if [ \"$1\" = -k ]; then shift 2; fi\nshift\nexec \"$@\"");
         let sudo = match &self.root {
@@ -122,7 +133,7 @@ impl Bed {
         std::fs::create_dir_all(dir.path().join(".ssh")).unwrap();
         std::fs::write(dir.path().join(".ssh/authorized_keys"), lines).unwrap();
         let target = Target { host: "h".into(), port: 22, user: "u".into(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
-        Bed { ssh: LocalSh { home: dir.path().into(), processes: String::new(), root: None, programs: Vec::new(), ending: Ending::Ends, meddles: Meddles::Never }, dir, target, limits: Limits::default() }
+        Bed { ssh: LocalSh { home: dir.path().into(), processes: String::new(), root: None, programs: Vec::new(), ending: Ending::Ends, meddles: Meddles::Never, settings: Settings::KeysOnly }, dir, target, limits: Limits::default() }
     }
 
     fn access(&self) -> ShellAccess<'_> {
@@ -364,6 +375,17 @@ fn a_server_that_cannot_take_the_rights_of_a_user_is_left_as_it_is() {
     let access = ShellAccess { ssh: &NoSwitch, ..bed.access() };
     let refused = access.look().unwrap_err();
     assert_eq!((refused.why.key.as_str(), refused.again), ("azworkspace-access-shell-switch", false));
+}
+
+#[test]
+fn a_server_whose_settings_cannot_be_read_is_not_said_to_take_keys_only() {
+    let mut bed = Bed::new("shell-settings", &format!("{KEEP}\nssh-ed25519 {CLARA}\n"));
+    assert_eq!(bed.access().look().unwrap().passwords, Passwords::KeysOnly);
+    bed.ssh.settings = Settings::Fail;
+    assert_eq!(bed.access().look().unwrap().passwords, Passwords::NotKnown);
+    let taken = bed.access().take(&[key(CLARA)]).unwrap();
+    assert_eq!(taken.gone, vec![key(CLARA)]);
+    assert_eq!(taken.open.unwrap().key, "azworkspace-access-shell-settings", "sshd may read another file");
 }
 
 /// Whoever adds a step for root to one of the two scripts comes by here: a file of a user goes through `crate::as_user`.

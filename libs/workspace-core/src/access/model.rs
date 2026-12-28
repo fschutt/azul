@@ -159,6 +159,18 @@ pub struct Entry {
     pub made_at: Option<u64>,
 }
 
+/// Whether a server lets people in with a password.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Passwords {
+    /// The place is no server.
+    #[default]
+    NotAsked,
+    Taken,
+    KeysOnly,
+    /// The settings of its ssh service could not be read. Then it is not sure either which files of keys it reads.
+    NotKnown,
+}
+
 /// What a look at a place found.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Seen {
@@ -169,8 +181,8 @@ pub struct Seen {
     pub hours: Option<u64>,
     /// People get in here in a way that no list of people names (a passkey, a company login).
     pub open_mode: Option<String>,
-    /// The server takes passwords too, not only keys.
-    pub passwords: bool,
+    /// Whether the server takes passwords too, not only keys.
+    pub passwords: Passwords,
     /// Only a part of the place could be read: the keys of one login of a server, without the others.
     pub partial: bool,
     /// What else lets somebody in or sends something out, by name: a mailing list with an address of another
@@ -242,6 +254,8 @@ pub enum Hand {
     SharedPlace,
     /// A server that takes passwords.
     ServerPassword { server: Id },
+    /// A server whose ssh settings could not be read.
+    ServerSettings { server: Id },
     /// A site whose visitors are not in a list.
     SiteSignIn { host: String, mode: String },
     /// The links of meeting and chat rooms.
@@ -282,6 +296,7 @@ impl Hand {
             Hand::RunnerSecret { name } => Words::new("azworkspace-access-hand-runner-secret").arg("name", name),
             Hand::SharedPlace => Words::new("azworkspace-access-hand-shared-place"),
             Hand::ServerPassword { .. } => Words::new("azworkspace-access-hand-server-password"),
+            Hand::ServerSettings { .. } => Words::new("azworkspace-access-hand-server-settings"),
             Hand::SiteSignIn { host, mode } => Words::new("azworkspace-access-hand-site").arg("host", host).arg("mode", mode),
             Hand::Rooms => Words::new("azworkspace-access-hand-rooms"),
             Hand::FileLinks { .. } => Words::new("azworkspace-access-hand-links"),
