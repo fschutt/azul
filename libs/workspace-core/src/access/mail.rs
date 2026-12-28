@@ -38,7 +38,7 @@ use crate::{
     },
     limits::Limits,
     ssh::{SshTransport, Target},
-    stalwart_plan::{sh_quote, Secret, ADMIN_URL, PRELUDE},
+    stalwart_plan::{sh_quote, Secret, ADMIN_LINE, ADMIN_URL, PRELUDE},
     stalwart_ssh::last_line,
     timing::unix_from_iso,
     words::Words,
@@ -598,7 +598,9 @@ $SUDO cat $D/stalwart.env > "$TMP/env.old"
 $SUDO cat $D/cli.env > "$TMP/cli.old"
 grep -q '^STALWART_RECOVERY_ADMIN=admin:' "$TMP/env.old"
 grep -q '^STALWART_PASSWORD=' "$TMP/cli.old"
-sed "s/^STALWART_RECOVERY_ADMIN=.*/STALWART_RECOVERY_ADMIN=admin:$NEW/" "$TMP/env.old" > "$TMP/env.new"
+{ADMIN_LINE}
+admin_line "$NEW" > "$TMP/env.new"
+sed '/^STALWART_RECOVERY_ADMIN=/d' "$TMP/env.old" >> "$TMP/env.new"
 sed "s/^STALWART_PASSWORD=.*/STALWART_PASSWORD=$NEW/" "$TMP/cli.old" > "$TMP/cli.new"
 swap() {{
   for pair in env:stalwart.env cli:cli.env; do
