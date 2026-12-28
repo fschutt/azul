@@ -73,7 +73,11 @@ fn an_address_leads_to_its_domain_and_then_to_its_server_and_back() {
 /// A mail server in the list; its id.
 fn server(ws: &mut Ws) -> Id {
     let new = NewServer { name: "Mail".to_string(), host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] };
-    ws.workspace.add_server(new, &Limits::default()).expect("a server").id
+    let id = ws.workspace.add_server(new, &Limits::default()).expect("a server").id;
+    for server in &mut ws.workspace.servers {
+        server.ipv4 = Some(server.host.clone());
+    }
+    id
 }
 
 /// A domain that nobody has an address at gets the records for mail only when somebody says so.
