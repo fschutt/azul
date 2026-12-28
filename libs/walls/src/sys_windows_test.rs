@@ -340,7 +340,7 @@ fn memory_ends_at_the_limit() {
     let mut started = start(bed.words("takes_memory"), &bed.may(), Offers::ask(), accept).unwrap();
     let (text, status) = said(&mut started);
     assert!(!status.success() && !text.contains("TOOK"), "{status:?} {text}");
-    let (most, limit) = started.child.most().unwrap();
+    let (most, limit) = started.child.job().unwrap().most().unwrap();
     assert!(most <= limit && most > limit / 2 && limit == 256 << 20, "{most} of {limit}");
 }
 

@@ -134,8 +134,26 @@ impl Child {
     ///
     /// The one of the system.
     pub fn kill(&mut self) -> io::Result<()> {
+        self.end()
+    }
+
+    /// [`Child::kill`] for whoever only borrows it.
+    ///
+    /// # Errors
+    ///
+    /// The one of the system.
+    pub fn end(&self) -> io::Result<()> {
         // SAFETY: the handle is open.
         done(unsafe { TerminateJobObject(self.job.as_raw_handle(), ENDED) })
+    }
+
+    /// The job object, to look at the memory and to change its limit.
+    ///
+    /// # Errors
+    ///
+    /// The one of the system.
+    pub fn job(&self) -> io::Result<Job> {
+        self.job.try_clone().map(Job)
     }
 
     /// The bytes that the program holds now.
@@ -149,14 +167,27 @@ impl Child {
         done(unsafe { K32GetProcessMemoryInfo(self.process.as_raw_handle(), (&raw mut about).cast::<PROCESS_MEMORY_COUNTERS>(), about.cb) })?;
         Ok(about.PrivateUsage as u64)
     }
+}
 
+impl Drop for Child {
+    fn drop(&mut self) {
+        // the job object ends with its last handle, and somebody may have one ([`Child::job`]). drop: a program that has ended already is what is wanted
+        let _ = self.end();
+    }
+}
+
+/// The job object of a program.
+#[derive(Debug)]
+pub struct Job(OwnedHandle);
+
+impl Job {
     /// The most bytes that it held at one time, and the most that it may hold. They stand after its end too.
     ///
     /// # Errors
     ///
     /// The one of the system.
     pub fn most(&self) -> io::Result<(u64, u64)> {
-        let about = limits_of(&self.job)?;
+        let about = limits_of(&self.0)?;
         Ok((about.PeakJobMemoryUsed as u64, about.JobMemoryLimit as u64))
     }
 
@@ -166,9 +197,9 @@ impl Child {
     ///
     /// The one of the system.
     pub fn hold_to(&self, memory: u64) -> io::Result<()> {
-        let mut limits = limits_of(&self.job)?;
+        let mut limits = limits_of(&self.0)?;
         limits.JobMemoryLimit = usize::try_from(memory).unwrap_or(usize::MAX);
-        set_limits(&self.job, &limits)
+        set_limits(&self.0, &limits)
     }
 }
 

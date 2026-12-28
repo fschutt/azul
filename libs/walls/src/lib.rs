@@ -44,4 +44,6 @@ pub use may::{Files, Heard, Io, Limits, May, Memory, Net, OwnProcess, Parent, Sy
 pub use offers::Offers;
 pub use process::{Process, Runs};
 pub use system::{start, Child, Started};
+#[cfg(windows)]
+pub use system::{Job, ENDED};
 pub use variables::{Secret, Variables};
