@@ -29,6 +29,7 @@ fn a_secret_is_found_at_the_runners_whose_settings_name_it() {
     let runner = |id: &str, names| Runner {
         id: id.to_string(),
         name: id.to_uppercase(),
+        dial: None,
         this: false,
         keeper: false,
         agent: false,
@@ -37,7 +38,7 @@ fn a_secret_is_found_at_the_runners_whose_settings_name_it() {
         heavy: Heavy::NotSaid,
         compute: Hardware::NotSaid,
     };
-    let list = RunnerList { version: 3, may_sign: true, list: vec![runner("a", some(&["NPM_TOKEN"])), runner("b", None), runner("c", some(&["npm_token"]))] };
+    let list = RunnerList { network: "n".to_string(), version: 3, may_sign: true, list: vec![runner("a", some(&["NPM_TOKEN"])), runner("b", None), runner("c", some(&["npm_token"]))] };
     assert_eq!(list.naming("NPM_TOKEN"), vec!["A".to_string()], "azci compares the exact name");
     assert!(list.get("b").is_some() && list.get("B").is_none());
 }

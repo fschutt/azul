@@ -32,7 +32,7 @@ use azworkspace_core::{
     limits::Limits,
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
-    ssh::{self, HostKey, HostTrust, Target},
+    ssh::{self, HostKey, HostTrust, TakesPasswords, Target},
     ssh_keys::{self, KeyRef},
     ssh_vault::Name,
     stalwart_approved::Approved,
@@ -542,7 +542,7 @@ fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limi
         Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
         // the authority writes to this address about the certificate; postmaster is the one every domain has
         Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
-        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain | Fix::SaveBackup => Err(Words::new("azworkspace-fix-not-here")),
+        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain | Fix::SaveBackup | Fix::PasswordsOff | Fix::NewPassword => Err(Words::new("azworkspace-fix-not-here")),
     }
 }
 
@@ -1054,7 +1054,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                         // the sheet may be closed before this is read
                         ws.log(now(), words);
                     }
-                    ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string(), ended };
+                    ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string(), shown: crate::ws::PasswordShown::Once(ended) };
                     next.jobs.extend(test_mail_job(ws, &domain, &address, secret));
                     if crate::ws_drive_key::note_of(ws).is_some() {
                         // the look finds a mailbox without a rule and sends the rules
@@ -1197,6 +1197,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                 Ok(found) => found.checks,
                 Err(words) => vec![no_connection(words)],
             };
+            entry.note_door();
             Next::save()
         }
         WsResult::HostChecked { server, result, at } => {
@@ -1211,6 +1212,12 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                         entry.ipv4 = Some(found.report.ipv4.clone());
                     }
                     entry.checks = found.checks;
+                    // not every look can tell
+                    entry.passwords = match found.report.passwords {
+                        TakesPasswords::NotSaid => entry.passwords,
+                        told @ (TakesPasswords::Yes | TakesPasswords::No) => told,
+                    };
+                    entry.note_door();
                     entry.cpu = admin_model::Cpu::of(&found.report.arch).or_else(|| entry.cpu.take());
                     if moved {
                         ws.workspace.plan_lines_of(&server);
@@ -1232,7 +1239,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
 
 /// Whether the server answered and took neither the key nor the password.
 fn refused_key(words: &Words) -> bool {
-    matches!(words.key.as_str(), "azworkspace-ssh-auth-failed" | "azworkspace-ssh-password-refused" | "azworkspace-ssh-password-expired")
+    matches!(words.key.as_str(), "azworkspace-ssh-auth-failed" | "azworkspace-ssh-password-refused" | "azworkspace-ssh-password-expired" | "azworkspace-ssh-keys-only")
 }
 
 /// Why a server could not be looked at. One that refused the key gets the button that puts the key there with the password.

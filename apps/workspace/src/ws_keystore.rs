@@ -25,7 +25,7 @@ use azul_storage::{
 use azworkspace_core::{
     account::ACCOUNT_KEY_NAME,
     key_store::{load, KeyStore},
-    ssh::{HostKey, OpenSsh, Output, SshTransport, Target},
+    ssh::{HostKey, Offers, OpenSsh, Output, SshTransport, Target},
     ssh_agent::AgentSsh,
     ssh_keys::generate,
     ssh_russh::RusshSsh,
@@ -256,6 +256,10 @@ impl SshTransport for StoreSsh {
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.client()?.run(target, script, timeout)
+    }
+
+    fn offers(&self, target: &Target) -> Outcome<Offers> {
+        self.client()?.offers(target)
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
