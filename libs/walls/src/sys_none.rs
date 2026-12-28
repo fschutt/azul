@@ -33,11 +33,3 @@ pub struct Started {
 pub fn start(_words: Words, _may: &May, _offers: Offers, _policy: Policy) -> Result<Started, NotStarted> {
     Err(NotStarted::Refused(vec![(Which::Files, Fault::NotBuilt)]))
 }
-
-pub fn moment(_number: u32) -> std::io::Result<String> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
-pub fn ended(_process: &Process, _what: crate::process::What) -> crate::process::Ended {
-    crate::process::Ended::Failed(std::io::ErrorKind::Unsupported)
-}

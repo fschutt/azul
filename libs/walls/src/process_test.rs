@@ -9,8 +9,25 @@ fn words_are_read_back_and_others_name_nobody() {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod on_linux {
+#[test]
+fn this_process_runs_and_an_earlier_one_with_its_number_does_not() {
+    let here = Process::of(std::process::id()).unwrap();
+    assert_eq!(here.runs(), Runs::Yes);
+    assert_eq!(here.to_string().parse(), Ok(here.clone()));
+    assert_eq!(Process { moment: format!("1{}", here.moment), ..here }.runs(), Runs::No);
+}
+
+#[test]
+fn no_answer_of_the_system_is_not_the_end_of_a_process() {
+    let process = Process { number: 4711, moment: "1-a".to_string() };
+    assert_eq!(process.against(Err(io::ErrorKind::NotFound.into())), Runs::No);
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Unsupported] {
+        assert_eq!(process.against(Err(kind.into())), Runs::NotKnown(kind));
+    }
+}
+
+#[cfg(unix)]
+mod on_unix {
     use std::{
         os::unix::process::CommandExt,
         process::{Child, Command},

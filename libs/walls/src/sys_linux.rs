@@ -25,7 +25,7 @@ use crate::{
     lock::{locks, Fault, Locks, NotStarted, Policy, Seen, Step, Which},
     may::{Heard, Limits, May, Net, OwnProcess, Parent, To, Words},
     offers::{Filter, Landlock, Offers},
-    process::{Ended, Process, Runs, What},
+    process::Process,
 };
 
 /// `struct landlock_ruleset_attr`, `struct landlock_path_beneath_attr` and `struct landlock_net_port_attr`.
@@ -276,65 +276,6 @@ fn pipe() -> io::Result<(File, OwnedFd)> {
     }
     // SAFETY: both are new and nobody else has them.
     unsafe { Ok((File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))) }
-}
-
-/// When a process started, in ticks since this start of the machine, and the name of that start.
-pub fn moment(number: u32) -> io::Result<String> {
-    // a process that ends while it is read answers ESRCH
-    let gone = |error: io::Error| if error.raw_os_error() == Some(libc::ESRCH) { io::ErrorKind::NotFound.into() } else { error };
-    let stat = fs::read(format!("/proc/{number}/stat")).map_err(gone)?;
-    let stat = String::from_utf8_lossy(&stat);
-    // the name in brackets may hold spaces and brackets: the numbers follow the last one, and the moment is the 20th of them
-    let ticks = stat.rsplit_once(')').and_then(|(_, numbers)| numbers.split_whitespace().nth(19)).ok_or(io::ErrorKind::InvalidData)?;
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    Ok(format!("{ticks}-{}", boot.trim()))
-}
-
-/// The handle is taken first and the process looked at after it: a handle never leads to a later process with the same number.
-pub fn ended(process: &Process, what: What) -> Ended {
-    let Ok(number) = i32::try_from(process.number()) else { return Ended::Gone };
-    // SAFETY: the call takes two numbers and gives a new handle.
-    let handle = new_handle(unsafe { libc::syscall(libc::SYS_pidfd_open, number, 0u32) });
-    let runs = process.runs();
-    let answer = match (what, handle, runs) {
-        (_, _, Runs::NotKnown(error)) => return Ended::Failed(error),
-        (What::TheProcess, _, Runs::No) => return Ended::Gone,
-        (What::TheProcess, Ok(handle), Runs::Yes) => {
-            // SAFETY: the handle is open until the call returns; no information goes with the signal.
-            unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::siginfo_t>(), 0u32) }
-        }
-        (_, Err(error), Runs::Yes) => return Ended::Failed(error.kind()),
-        (What::ItsGroup, _, Runs::No) => {
-            // The group of a process that led one keeps its number while anybody is in it, and nobody else gets that number so long. When the number
-            // belongs to a process again, or the machine was started again, the group is gone.
-            if moment(process.number()).is_ok() || !process.of_this_start() {
-                return Ended::Gone;
-            }
-            signalled(number)
-        }
-        // SAFETY: the calls only read.
-        (What::ItsGroup, Ok(_), Runs::Yes) => match unsafe { (libc::getpgid(number), libc::getpgrp()) } {
-            (group, own) if group == number && own != number => signalled(number),
-            _ => return Ended::NoGroup,
-        },
-    };
-    match done(answer) {
-        Ok(()) => Ended::Told,
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ended::Gone,
-        Err(error) => Ended::Failed(error.kind()),
-    }
-}
-
-fn signalled(group: i32) -> libc::c_long {
-    // SAFETY: a signal to a group with a number above 1.
-    libc::c_long::from(unsafe { libc::kill(-group, libc::SIGKILL) })
-}
-
-impl Process {
-    /// Whether it was started since the machine was.
-    fn of_this_start(&self) -> bool {
-        fs::read_to_string("/proc/sys/kernel/random/boot_id").is_ok_and(|boot| self.to_string().ends_with(&format!("-{}", boot.trim())))
-    }
 }
 
 /// What the kernel says of the new process. The program runs already, and nothing that it does can change these two lines back.

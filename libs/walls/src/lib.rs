@@ -19,6 +19,7 @@ mod lock;
 mod may;
 pub mod offers;
 pub mod process;
+mod sys_process;
 #[cfg(target_os = "linux")]
 mod sys_linux;
 #[cfg(target_os = "linux")]
