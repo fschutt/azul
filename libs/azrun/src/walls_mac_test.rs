@@ -7,9 +7,11 @@ fn a_name_of_a_folder_writes_no_rule() {
     let (text, named) = profile(&walls);
     assert!(!text.contains("allow default") && !text.contains("/engine"), "{text}");
     assert_eq!(named, [("P0".to_string(), PathBuf::from("/engine")), ("P1".to_string(), evil), ("P2".to_string(), PathBuf::from("/run"))]);
-    for rule in ["(literal (param \"P0\"))", "(allow file-read* (subpath (param \"P1\")))", "(allow file-read* file-write* (subpath (param \"P2\")))", "(local tcp \"*:20001\")", "(remote tcp \"localhost:20002\")"] {
+    for rule in ["(literal (param \"P0\"))", "(allow file-read* (subpath (param \"P1\")))", "(allow file-read* file-write* (subpath (param \"P2\")))", "(local tcp \"localhost:20001\")", "(remote tcp \"localhost:20002\")"] {
         assert_eq!(text.matches(rule).count(), 1, "{rule}: {text}");
     }
+    // Each thing that is open stands in the text itself, and no port is open to the network.
+    assert!(!text.contains("(import") && !text.contains("\"*:") && !text.contains("mach-lookup") && text.contains("\n(deny default)\n"), "{text}");
     // The last rule that fits counts.
     assert!(text.ends_with("(deny process-fork)\n(deny file-write-setugid)\n"), "{text}");
     assert_eq!(text.matches("process-exec").count(), 1, "{text}");

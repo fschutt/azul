@@ -3,8 +3,8 @@
 //!
 //! - **Starts:** the engine, once. It cannot split itself in two, so no program of an app is there when the app has gone.
 //! - **Files:** those of [`Walls`], the libraries of the system, the certificates of the system.
-//! - **Ports:** it listens on its own one and connects to its doors on this machine. A profile knows no other addresses than "this machine" and "all", so an
-//!   app that listens on all addresses is seen on the network; the engine then takes connections of the runner only ([`crate::ways`]).
+//! - **Ports:** it listens on its own one, on 127.0.0.1 only, and connects to its doors on this machine. An app that asks for all addresses (`0.0.0.0`) is
+//!   refused by the system and does not start: its line has to name `${HOST}`.
 //! - **The system:** no service of macOS is asked, no other process looked at, and only the own one gets signals.
 //!
 //! What Linux has and a Mac has not: a list of single system calls, and a cap of the kernel for the memory of an app.
@@ -34,20 +34,29 @@ use crate::walls::Walls;
 #[cfg(target_os = "macos")]
 static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
-/// The last rule that fits counts: what the base of Apple opens and an app must not have is closed below it.
+/// Everything is closed, and each line opens one thing that an engine needs. There is no `(import "system.sb")`: that text of Apple opens some thirty
+/// services of macOS, the lists of users and whatever the next macOS adds to it.
 static START: &str = r#"(version 1)
 (deny default)
-(import "system.sb")
-(deny mach-lookup)
-(deny mach-register)
-(deny network-outbound (literal "/private/var/run/syslog"))
-(deny file-write* (prefix "/cores/"))
-(deny file-read* (literal "/private/etc/master.passwd") (literal "/private/etc/passwd"))
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+; the libraries of macOS, which the loader maps before the first line of the program
+(allow file-read* file-map-executable
+  (subpath "/usr/lib") (subpath "/System/Library/Frameworks") (subpath "/System/Library/PrivateFrameworks")
+  (subpath "/System/Cryptexes/OS") (subpath "/System/Volumes/Preboot/Cryptexes/OS"))
+; the loader opens the root to find them, and the version of macOS stands in a file
+(allow file-read* (literal "/") (literal "/System/Library/CoreServices/SystemVersion.plist"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read* file-write-data (literal "/dev/null") (literal "/dev/zero"))
+; the time of day where the server stands, the names of this machine, the certificates
+(allow file-read* (subpath "/private/var/db/timezone") (subpath "/usr/share/zoneinfo") (literal "/private/etc/localtime"))
+(allow file-read* (literal "/private/etc/hosts") (subpath "/private/etc/ssl"))
+; whether a file is there, its size and its times, but not what it holds
+(allow file-read-metadata)
+; the processors, the memory, the version of the kernel
+(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "machdep.cpu.") (sysctl-name-prefix "vm.")
+  (sysctl-name "kern.osrelease") (sysctl-name "kern.osversion") (sysctl-name "kern.osproductversion") (sysctl-name "kern.ostype") (sysctl-name "kern.version")
+  (sysctl-name "kern.argmax") (sysctl-name "kern.maxfilesperproc") (sysctl-name "kern.usrstack64") (sysctl-name "kern.bootargs") (sysctl-name "kern.secure_kernel"))
 (allow process-info* (target self))
 (allow signal (target self))
-(allow file-read-metadata)
-(allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/localtime") (subpath "/private/etc/ssl"))
 ; the engine compiles, and shares the memory of a program that splits in two
 (allow dynamic-code-generation)
 (allow ipc-posix-shm* (ipc-posix-name-prefix "/wsm") (ipc-posix-name-prefix "wsm"))
@@ -68,7 +77,7 @@ fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
     allow(&walls.read, "file-read*", "subpath");
     allow(&walls.write, "file-read* file-write*", "subpath");
     for port in &walls.bind {
-        text.push_str(&format!("(allow network-bind network-inbound (local tcp \"*:{port}\"))\n"));
+        text.push_str(&format!("(allow network-bind network-inbound (local tcp \"localhost:{port}\"))\n"));
     }
     for port in &walls.connect {
         text.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
