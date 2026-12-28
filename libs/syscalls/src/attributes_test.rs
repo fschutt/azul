@@ -4,7 +4,9 @@ use super::*;
 
 /// A call of this process itself, with these arguments.
 fn asks(arguments: [u64; 6]) -> Asked {
-    Asked { pid: std::process::id(), arguments, ..Asked::default() }
+    let mut asked = Asked::default();
+    (asked.pid, asked.arguments) = (std::process::id(), arguments);
+    asked
 }
 
 #[test]
