@@ -18,7 +18,7 @@ use std::{
 
 use azlin_update_flow::{
     check::{short, Finding, Findings},
-    flow::{self, BackAlone, Bench, Closed, End, Hands, NotBegun, Opened, Overtime, Report, Task, When},
+    flow::{self, BackAlone, Bench, Closed, End, Hands, NotBegun, Opened, Overtime, Report, Task, Trouble, When},
     journal::{Journal, Place, Stage},
     lock::{self, NoTurn, Turn},
     said::Said,
@@ -184,6 +184,11 @@ fn exchange(_one: &Path, _other: &Path) -> bool {
     false
 }
 
+/// Whether a process of any user runs from this file: Linux lets nobody write to such a file. Elsewhere no file is kept as [`Files::failed`].
+fn runs_from(file: &Path) -> bool {
+    matches!(fs::OpenOptions::new().write(true).open(file), Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+}
+
 impl Program<'_> {
     /// Jobs and settings are files that the old and the new program read: an open azci loses nothing on the way back.
     fn stays_open() -> Closed {
@@ -224,7 +229,6 @@ impl Hands for Program<'_> {
             return Err(format!("{} is not there", self.files.new.display()).into());
         }
         self.machine.wait_for_jobs()?;
-        let _ = fs::remove_file(&self.files.failed); // drop: not there, or it stays and takes room
         give(&self.files.program, &self.files.prev)?;
         sync_folder(&self.files.prev)?;
         self.machine.watch_over(&self.files.prev)?;
@@ -250,11 +254,22 @@ impl Hands for Program<'_> {
         BackAlone::Yes
     }
 
+    fn to_type(&self) -> String {
+        "azci update --continue".to_string()
+    }
+
+    fn trouble(&mut self, trouble: &Trouble) {
+        eprintln!("AzCI: the update does not get on ({}, start {}). To go on with it: {}", trouble.stage.word(), trouble.starts, trouble.to_type);
+    }
+
     fn tidy(&mut self, end: &End) {
         match end {
             End::Done { .. } => {
                 if self.files.new_serial.is_file() {
                     let _ = fs::rename(&self.files.new_serial, &self.files.serial); // drop: the next look at the release writes it, the bytes say which one it is
+                }
+                if !runs_from(&self.files.failed) {
+                    let _ = fs::remove_file(&self.files.failed); // drop: not there, or the next good update takes it
                 }
             }
             End::StayedOld { .. } | End::WentBack { .. } => {
@@ -273,6 +288,8 @@ impl Hands for Program<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum NoUpdate {
+    /// This process is the program that an update took back. It ends its jobs and changes nothing any more: the program to ask is the one named.
+    TakenBack(PathBuf),
     Turn(NoTurn),
     NotBegun(NotBegun),
 }
@@ -280,6 +297,7 @@ pub enum NoUpdate {
 impl std::fmt::Display for NoUpdate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            NoUpdate::TakenBack(program) => write!(f, "this program was taken back by an update: use {}", program.display()),
             NoUpdate::Turn(why) => write!(f, "{why}"),
             NoUpdate::NotBegun(why @ NotBegun::Unfinished(_)) => write!(f, "{why}: azci update --continue ends it"),
             NoUpdate::NotBegun(why @ NotBegun::Unreadable(_)) => write!(f, "{why}"),
@@ -289,6 +307,15 @@ impl std::fmt::Display for NoUpdate {
 
 /// Takes the turn of the updates of this program.
 pub fn turn(files: &Files) -> Result<Turn, NoUpdate> {
+    let own = std::env::current_exe().and_then(fs::canonicalize).unwrap_or_default();
+    turn_of(&own, files)
+}
+
+/// The turn for the process whose file is `own`.
+fn turn_of(own: &Path, files: &Files) -> Result<Turn, NoUpdate> {
+    if own == files.failed {
+        return Err(NoUpdate::TakenBack(files.program.clone()));
+    }
     lock::take(&files.state).map_err(NoUpdate::Turn)
 }
 
@@ -623,10 +650,11 @@ pub fn end_lines(report: &Report) -> Vec<String> {
         }
         End::StayedOld { why } => vec![format!("azci {from} stays: {why}")],
         End::WentBack { why, .. } => vec![format!("azci {from} runs again. {to} was not good: {why}")],
-        End::Undecided { why, loses, .. } => vec![format!("azci {to} runs and is not good: {why}. Going back loses {loses}")],
-        End::Broken { why, back, copy, .. } => {
+        End::Undecided { why, loses, to_type, .. } => vec![format!("azci {to} runs and is not good: {why}. Going back loses {loses}"), format!("To test it again: {to_type}")],
+        End::Broken { why, back, copy, to_type, .. } => {
             let mut lines = vec![format!("azci {to} was not good: {why}"), format!("azci {from} did not come back: {back}")];
             lines.extend(copy.iter().map(|copy| format!("the old program is {copy}")));
+            lines.push(format!("To try it again: {to_type}"));
             lines
         }
     };
@@ -807,7 +835,7 @@ pub fn continue_command(store: &Store, json_out: bool) -> Result<u8, String> {
     };
     let own = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("the file of this program is not known: {e}"))?;
     let kept = journal.copy.as_ref().map(PathBuf::from).and_then(|kept| fs::canonicalize(kept).ok());
-    if let Some(kept) = kept.filter(|kept| *kept != own && journal.stage >= Stage::PuttingIn) {
+    if let Some(kept) = kept.filter(|kept| *kept != own) {
         let mut command = Command::new(&kept);
         command.args(["update", "--continue"]).args(json_out.then_some("--json"));
         let status = command.status().map_err(|e| format!("{}: {e}", kept.display()))?;

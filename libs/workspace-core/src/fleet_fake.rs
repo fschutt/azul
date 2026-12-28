@@ -290,7 +290,7 @@ impl FleetBackend for FakeFleet {
             Some(SiteFails::GoesBack) => End::WentBack { why, tests },
             Some(SiteFails::Waits) => {
                 site.open = Some((from.clone(), to.clone()));
-                End::Undecided { why, copy: "copy".to_string(), loses: Loses::Said("what was written since".into()), door: Door::Open }
+                End::Undecided { why, copy: "copy".to_string(), loses: Loses::Said("what was written since".into()), door: Door::Open, to_type: "azproxy parts go-on".to_string() }
             }
             None => {
                 for at in wanted {

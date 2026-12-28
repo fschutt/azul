@@ -211,10 +211,30 @@ fn after_a_way_back_a_process_of_the_new_program_still_finds_its_own_file() {
         swap_back(&files).unwrap();
         assert!(text(&files.program).contains("0.1.0") && text(&files.failed).contains("0.2.0"));
     }
-    // the next update takes it away
+    // the next good update takes it away
     write_exe(&files.new, &says("0.3.0", "new")).unwrap();
     assert!(matches!(go(&files, &mut Made::default()).end, End::Done { .. }));
     assert!(!files.failed.exists());
+}
+
+#[test]
+fn a_program_that_was_taken_back_stays_while_a_process_runs_from_it_and_leads_no_update() {
+    let dir = folder("taken-back");
+    let files = put(&dir, &says("0.2.0", "new"));
+    // a real program: a script is run by its shell and not from its own file
+    fs::copy("/bin/sh", &files.failed).unwrap();
+    let mut runs = crate::system::when_free(|| Command::new(&files.failed).args(["-c", "read line"]).stdin(Stdio::piped()).spawn()).unwrap();
+    if cfg!(target_os = "linux") {
+        assert!(runs_from(&files.failed));
+        assert!(matches!(go(&files, &mut Made::default()).end, End::Done { .. }));
+        assert!(files.failed.exists());
+    }
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    assert!(!runs_from(&files.failed));
+    let taken = turn_of(&files.failed, &files);
+    assert!(matches!(&taken, Err(NoUpdate::TakenBack(program)) if *program == files.program), "{taken:?}");
+    assert!(turn_of(&files.prev, &files).is_ok());
 }
 
 #[test]

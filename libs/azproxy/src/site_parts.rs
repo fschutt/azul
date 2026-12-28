@@ -22,7 +22,7 @@ use azlin_sdt::{
 };
 use azlin_update_flow::{
     check::{compare, Finding, Findings, Sides},
-    flow::{self, BackAlone, Bench, Closed, End, Hands, Opened, Overtime, Report, Task, When},
+    flow::{self, BackAlone, Bench, Closed, End, Hands, Opened, Overtime, Report, Task, Trouble, When},
     journal::{Journal, Place, Stage},
     lock,
     part::{Have, Kind, Newer, Offer, Part, Way, Weight, Where},
@@ -459,6 +459,14 @@ impl Hands for SiteHands<'_> {
         }
     }
 
+    fn to_type(&self) -> String {
+        format!("azproxy parts go-on --site {}", self.host)
+    }
+
+    fn trouble(&mut self, trouble: &Trouble) {
+        eprintln!("AzProxy: the update of {} does not get on ({}, start {}). To go on with it: {}", self.host, trouble.stage.word(), trouble.starts, trouble.to_type);
+    }
+
     fn tidy(&mut self, end: &End) {
         match end {
             // the copy stays for a way back by hand
@@ -699,6 +707,14 @@ impl Hands for Backwards<'_, '_> {
     /// The version that ran until a moment ago comes back: what it wrote, it reads.
     fn back_alone(&mut self) -> BackAlone {
         BackAlone::Yes
+    }
+
+    fn to_type(&self) -> String {
+        self.site.to_type()
+    }
+
+    fn trouble(&mut self, trouble: &Trouble) {
+        self.site.trouble(trouble);
     }
 
     fn tidy(&mut self, end: &End) {

@@ -110,9 +110,9 @@ fn end_text(host: &str, report: &Report) -> String {
         End::StayedOld { why } => format!("{host}: {from} stays: {why}\n"),
         End::WentBack { why, .. } => format!("{host}: {from} runs again. {to} was not good: {why}\n"),
         End::Undecided { why, loses, .. } => format!("{host}: {to} runs and is not good: {why}\nGoing back loses {loses}\nNext: azproxy parts back --site {host}   or: azproxy parts stay --site {host}\n"),
-        End::Broken { why, back, copy, .. } => {
+        End::Broken { why, back, copy, to_type, .. } => {
             let files = copy.as_ref().map(|copy| format!("The old files are in {copy}\n")).unwrap_or_default();
-            format!("{host}: {to} was not good: {why}\n{from} did not come back: {back}\n{files}")
+            format!("{host}: {to} was not good: {why}\n{from} did not come back: {back}\n{files}Next: {to_type}\n")
         }
     }
 }

@@ -70,6 +70,7 @@ struct Part<'a> {
     keep_fails: bool,
     back_fails: bool,
     ends: Vec<End>,
+    told: Vec<Trouble>,
 }
 
 impl<'a> Part<'a> {
@@ -77,7 +78,7 @@ impl<'a> Part<'a> {
         fs::write(folder.join("program"), "old").unwrap();
         fs::write(folder.join("runs"), "").unwrap();
         fs::write(folder.join("letters"), "").unwrap();
-        Part { folder, new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps, keep_fails: false, back_fails: false, ends: Vec::new() }
+        Part { folder, new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps, keep_fails: false, back_fails: false, ends: Vec::new(), told: Vec::new() }
     }
 
     fn step(&self) {
@@ -232,6 +233,14 @@ impl Hands for Part<'_> {
 
     fn back_alone(&mut self) -> BackAlone {
         self.alone.clone()
+    }
+
+    fn to_type(&self) -> String {
+        "part go-on".to_string()
+    }
+
+    fn trouble(&mut self, trouble: &Trouble) {
+        self.told.push(trouble.clone());
     }
 
     fn tidy(&mut self, end: &End) {
@@ -531,10 +540,10 @@ fn a_step_that_never_ends_is_given_up() {
     assert!(matches!(&report.end, End::WentBack { why: Why::TooOften(Stage::PutIn), .. }), "{report:?}");
     is_well(&part, "too often");
 
-    // one that ran out of time is not begun again
+    // one that ran out of time and has another way is not begun again; one without another way is
     let (folder, steps) = (Folder::new("late"), Cell::new(0));
     let mut part = Part::new(folder.path(), &steps);
-    for (stage, end) in [(Stage::PutIn, "went-back"), (Stage::Opening, "undecided"), (Stage::Opened, "undecided")] {
+    for (stage, end) in [(Stage::PutIn, "went-back"), (Stage::Opening, "done"), (Stage::Opened, "done")] {
         part.write("program", "new");
         part.write("copy", "old");
         part.write("copy of letters", "");
@@ -543,10 +552,58 @@ fn a_step_that_never_ends_is_given_up() {
         assert!(before.keep_fact("key", "k"));
         let journal = Journal { stage, starts: 1, late: true, gate: Gate::Shut, before, copy: Some("copy".into()), ..Journal::new("p", "old", "new", 1) };
         Place::new(&folder.path().join("state")).write(&journal).unwrap();
-        let _ = fs::remove_file(folder.path().join("runs"));
+        part.write("runs", "");
+        part.write("shut", "");
         let report = resume_it(&mut part).unwrap();
         assert_eq!(report.end.word(), end, "{report:?}");
-        assert_eq!(record(folder.path()).is_some(), end == "undecided");
+        assert_eq!(record(folder.path()), None);
+    }
+}
+
+/// A run that is killed at the start of `stage`, again and again: what the starts before the last one told, and the end of the last one.
+fn killed_for_ever<'a>(folder: &'a Path, steps: &'a Cell<u32>, stage: Stage, opens: Opens) -> (Part<'a>, Report) {
+    let mut part = Part::new(folder, steps);
+    part.write("copy", "old");
+    part.write("copy of letters", "");
+    if stage != Stage::Opened {
+        part.write("shut", "");
+    }
+    part.write("program", if stage == Stage::OldInPlace { "old" } else { "new" });
+    let mut before = Findings::default();
+    before.note("job", Finding::Works);
+    assert!(before.keep_fact("key", "k"));
+    let journal = Journal { stage, starts: 1, gate: Gate::Shut, before, copy: Some("copy".into()), why: Some("bad".into()), ..Journal::new("p", "old", "new", 1) };
+    Place::new(&folder.join("state")).write(&journal).unwrap();
+    for start in 2..=stage.most_starts() {
+        part.steps.set(0);
+        part.cut_at = Some(0);
+        assert!(is_cut(|| drop(resume_it(&mut part))), "{} {start}", stage.word());
+        assert_eq!(part.told.len(), usize::from(start >= TOLD_AT), "{} {start}", stage.word());
+    }
+    part.cut_at = None;
+    part.opens = opens;
+    let report = resume_it(&mut part).unwrap();
+    (part, report)
+}
+
+/// Closed for ever without a word is the one wrong end: after the last start what passed its tests is opened, and else a person has the line to type.
+#[test]
+fn a_part_that_gets_nowhere_is_opened_or_says_what_to_type() {
+    for (stage, opens, door) in [
+        (Stage::Opening, Opens::Well, Door::Open),
+        (Stage::Opened, Opens::Well, Door::Open),
+        (Stage::OldInPlace, Opens::Well, Door::Open),
+        (Stage::Opening, Opens::NotKnown, Door::Closed),
+        (Stage::GoingBack, Opens::Well, Door::Closed),
+    ] {
+        let (folder, steps) = (Folder::new("nowhere"), Cell::new(0));
+        let (part, report) = killed_for_ever(folder.path(), &steps, stage, opens);
+        let (End::Undecided { door: at, to_type, .. } | End::Broken { door: at, to_type, .. }) = &report.end else { panic!("{}: {report:?}", stage.word()) };
+        assert_eq!((*at, to_type.as_str()), (door, "part go-on"), "{}: {report:?}", stage.word());
+        assert_eq!(part.is_open(), door == Door::Open, "{}", stage.word());
+        assert_eq!(part.told, [Trouble { stage, starts: TOLD_AT, to_type: "part go-on".into() }], "told once");
+        assert_eq!(part.ends, [report.end.clone()]);
+        assert_eq!(record(folder.path()).unwrap().standing, Standing::Waits);
     }
 }
 
@@ -594,6 +651,12 @@ fn hangs_when_it_is_told_to() {
         fn back_alone(&mut self) -> BackAlone {
             self.0.back_alone()
         }
+        fn to_type(&self) -> String {
+            self.0.to_type()
+        }
+        fn trouble(&mut self, trouble: &Trouble) {
+            self.0.trouble(trouble);
+        }
         fn tidy(&mut self, end: &End) {
             self.0.tidy(end);
         }
@@ -617,7 +680,7 @@ fn a_step_that_hangs_ends_the_run_and_the_next_start_goes_back() {
     let journal = record(folder.path()).unwrap();
     assert_eq!((journal.stage, journal.late), (Stage::PutIn, true));
     // the files of the other process, not new ones
-    let mut part = Part { folder: folder.path(), new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps: &steps, keep_fails: false, back_fails: false, ends: Vec::new() };
+    let mut part = Part { folder: folder.path(), new: New::Good, opens: Opens::Well, stays_open: false, says: None, alone: BackAlone::Yes, cut_at: None, steps: &steps, keep_fails: false, back_fails: false, ends: Vec::new(), told: Vec::new() };
     let report = resume_it(&mut part).unwrap();
     assert!(matches!(&report.end, End::WentBack { why: Why::Late(Stage::PutIn), .. }), "{report:?}");
     is_well(&part, "late");

@@ -77,7 +77,7 @@ impl Stage {
     }
 
     /// How often a stage is begun before it counts as not possible. Where there is another way, the third start takes it. Where there is none, giving up
-    /// leaves the part closed, so it is tried longer.
+    /// can leave the part closed, so it is tried longer, and a person hears of it from the third start on.
     #[must_use]
     pub const fn most_starts(self) -> u32 {
         match self {
@@ -123,6 +123,8 @@ pub struct Journal {
     pub starts: u32,
     /// The stage took longer than it may, and the run was ended.
     pub late: bool,
+    /// Somebody was told that this update has trouble.
+    pub alerted: bool,
     pub standing: Standing,
     pub gate: Gate,
     /// Milliseconds since 1970.
@@ -151,6 +153,7 @@ impl Journal {
             stage: Stage::FIRST,
             starts: 0,
             late: false,
+            alerted: false,
             standing: Standing::Runs,
             gate: Gate::NotAsked,
             began_ms: now_ms,

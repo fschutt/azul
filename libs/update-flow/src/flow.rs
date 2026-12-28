@@ -113,9 +113,25 @@ pub trait Hands {
     fn open(&mut self) -> Opened;
     /// Asked when the new version is not good and something may have come in since the copy.
     fn back_alone(&mut self) -> BackAlone;
+    /// The one line that a person types on the machine to take this update up again.
+    fn to_type(&self) -> String;
+    /// The update is still at work and does not get on: tells a person, once in an update.
+    fn trouble(&mut self, trouble: &Trouble);
     /// The run is over: what only it needed can go. The copy stays when the new version runs. An end that needs a person ([`End::is_over`] is false) is
     /// handed on here, to whatever tells one.
     fn tidy(&mut self, end: &End);
+}
+
+/// The start of a stage at which a person is told.
+pub const TOLD_AT: u32 = 3;
+
+/// A stage that was begun again and again and has no other way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    pub stage: Stage,
+    pub starts: u32,
+    /// As in [`Hands::to_type`].
+    pub to_type: String,
 }
 
 /// Why an update went back, or did not get further.
@@ -133,7 +149,7 @@ pub enum Why {
     NotOpened(Said),
     /// The update was broken off in this stage.
     BrokenOff(Stage),
-    /// This stage took longer than it may.
+    /// This stage took longer than it may, and there was another way.
     Late(Stage),
     /// This stage was begun too often and never ended.
     TooOften(Stage),
@@ -209,9 +225,9 @@ pub enum End {
     /// The old version runs again, as well as before.
     WentBack { why: Why, tests: Comparison },
     /// The new version is in place and something is wrong with it, and going back would lose `loses`. A person chooses.
-    Undecided { why: Why, copy: String, loses: Loses, door: Door },
+    Undecided { why: Why, copy: String, loses: Loses, door: Door, to_type: String },
     /// The old version could not be put back, or it is worse than it was. A person has to look. Without a `copy` the old version was never replaced.
-    Broken { why: Why, back: String, copy: Option<String>, door: Door },
+    Broken { why: Why, back: String, copy: Option<String>, door: Door, to_type: String },
 }
 
 impl End {
@@ -399,7 +415,10 @@ impl Work<'_, '_> {
         // a person or a restart of the machine takes up what waited: that is a new try
         let (starts, late) = match self.journal.standing {
             Standing::Runs => (self.journal.starts.saturating_add(1), self.journal.late),
-            Standing::Waits => (1, false),
+            Standing::Waits => {
+                self.journal.alerted = false;
+                (1, false)
+            }
         };
         self.journal.starts = starts;
         self.journal.late = false;
@@ -407,10 +426,17 @@ impl Work<'_, '_> {
         let _ = self.bench.place.write(&self.journal); // drop: the stage is still the right one; only the count is old
         self.set_alarm();
         (self.bench.on)(stage);
-        if late {
-            Again::GiveUp(Why::Late(stage))
-        } else if starts > stage.most_starts() {
+        let has_other_way = stage.most_starts() < TOLD_AT;
+        if !has_other_way && starts >= TOLD_AT && !self.journal.alerted {
+            let to_type = self.hands.to_type();
+            self.hands.trouble(&Trouble { stage, starts, to_type });
+            self.journal.alerted = true;
+            let _ = self.bench.place.write(&self.journal); // drop: told twice is better than not told
+        }
+        if starts > stage.most_starts() {
             Again::GiveUp(Why::TooOften(stage))
+        } else if late && has_other_way {
+            Again::GiveUp(Why::Late(stage))
         } else {
             Again::Try
         }
@@ -447,13 +473,15 @@ impl Work<'_, '_> {
     fn broken(mut self, why: Why, back: &str) -> Report {
         let door = self.door();
         let copy = self.journal.copy.clone();
-        self.end(End::Broken { why, back: short(back), copy, door })
+        let to_type = self.hands.to_type();
+        self.end(End::Broken { why, back: short(back), copy, door, to_type })
     }
 
     fn undecided(mut self, why: Why, loses: Loses) -> Report {
         let door = self.door();
         let copy = self.copy();
-        self.end(End::Undecided { why, copy, loses, door })
+        let to_type = self.hands.to_type();
+        self.end(End::Undecided { why, copy, loses, door, to_type })
     }
 
     /// Everything from the beginning to the end.
@@ -617,16 +645,21 @@ impl Work<'_, '_> {
         self.start_old(why)
     }
 
-    fn start_old(mut self, why: Why) -> Report {
-        if let Err(back) = self.hands.start_old() {
-            return self.broken(why, &back.to_string());
-        }
+    /// Starts and opens the old version.
+    fn bring_up_old(&mut self) -> Result<(), Said> {
+        self.hands.start_old()?;
         match self.journal.gate {
-            Gate::NotNeeded => {}
+            Gate::NotNeeded => Ok(()),
             Gate::NotAsked | Gate::Shut => match self.hands.open() {
-                Opened::Answers => {}
-                Opened::NeverAnswered(back) | Opened::NotKnown(back) => return self.broken(why, &back.to_string()),
+                Opened::Answers => Ok(()),
+                Opened::NeverAnswered(back) | Opened::NotKnown(back) => Err(back),
             },
+        }
+    }
+
+    fn start_old(mut self, why: Why) -> Report {
+        if let Err(back) = self.bring_up_old() {
+            return self.broken(why, &back.to_string());
         }
         let tests = compare(&self.journal.before, &self.hands.test(When::Back, &self.journal.before), Sides::Both);
         if !tests.worse.is_empty() {
@@ -672,7 +705,11 @@ impl Work<'_, '_> {
                 self.not_good(why, &closed, Since::Earlier)
             }
             (Stage::Opening, Again::Try) => self.open_new(),
-            (Stage::Opening, Again::GiveUp(why)) => self.not_opened(why),
+            // it passed its tests while it was closed. It is opened without more of them, and a person looks
+            (Stage::Opening, Again::GiveUp(why)) => match self.hands.open() {
+                Opened::Answers => self.undecided(why, Loses::SinceOpened),
+                Opened::NeverAnswered(_) | Opened::NotKnown(_) => self.not_opened(why),
+            },
             (Stage::Opened, Again::Try) => self.judge_open(),
             (Stage::Opened, Again::GiveUp(why)) => self.undecided(why, Loses::SinceOpened),
             (Stage::GoingBack, Again::Try) => {
@@ -683,9 +720,16 @@ impl Work<'_, '_> {
                 let why = decided(&self.journal);
                 self.start_old(why)
             }
-            (Stage::GoingBack | Stage::OldInPlace, Again::GiveUp(back)) => {
+            // what lies in the place may be half of a version: nothing that passed its tests can be opened
+            (Stage::GoingBack, Again::GiveUp(back)) => {
                 let why = decided(&self.journal);
                 self.broken(why, &back.to_string())
+            }
+            // the old version is whole and passed its tests before the update: it is opened without more of them
+            (Stage::OldInPlace, Again::GiveUp(back)) => {
+                let why = decided(&self.journal);
+                let back = self.bring_up_old().map_or_else(|failed| format!("{back}; {failed}"), |()| back.to_string());
+                self.broken(why, &back)
             }
         }
     }
