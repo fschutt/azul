@@ -212,14 +212,17 @@ stops() {
     printf '%s\n' "$OF_ROOT" | sed -n 's/^./AZ-ROOT-JOB=&/p'
     echo 'AZ-STOPS=jobs'
   fi
-  # azproxy keeps one folder per website, for example /var/lib/azproxy/sites/example.org. The folders belong to the account it runs as
+  # azproxy keeps one folder per website, for example /var/lib/azproxy/sites/example.org. The folders belong to the account it runs as. When
+  # azproxy runs and none of the usual places has its folder, the websites are not known
   case "$OWN" in
     failed) ;;
     *azproxy*)
       if SITES=$(as_user "$1" sh -c 'cd / || exit 1
+SEEN=0
 for D in "$1"/.local/share/azproxy* /var/lib/azproxy*; do
-  if [ -O "$D" ] && [ -d "$D/sites" ]; then ls -1 "$D/sites" || exit 1; fi
-done' sh "$3" </dev/null 2>/dev/null); then
+  if [ -O "$D" ] && [ -d "$D/sites" ]; then ls -1 "$D/sites" || exit 1; SEEN=1; fi
+done
+[ "$SEEN" = 1 ]' sh "$3" </dev/null 2>/dev/null); then
         printf '%s\n' "$SITES" | sed -n 's/^./AZ-SITE=&/p'
         echo 'AZ-STOPS=sites'
       fi ;;
@@ -237,7 +240,7 @@ if [ ! -e "$1/back.sh" ]; then printf "mv -- \047%s\047 \047%s\047\n" "$1/back.s
 cat >> "$1/back.sh"' sh "$ENDED/$1" 2>/dev/null
 }
 # plain TEXT: true when the text can be put into back.sh between single quotes
-plain() { case "$1" in *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
+plain() { case "$1" in -* | *[!A-Za-z0-9/._:=@+\\\$-]*) return 1 ;; esac; }
 # jobs_aside USER UID: moves the crontab and the at files of the user into the folder of the account
 jobs_aside() {
   JOBS=$(jobs "$1" "$2") || return 1
