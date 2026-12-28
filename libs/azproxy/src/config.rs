@@ -238,7 +238,9 @@ impl Config {
             Some(word) => NetworkPages::from_word(word).ok_or_else(|| bad("network-pages (own or shared)"))?,
             None => NetworkPages::USUAL,
         };
-        if !root.starts_with('/') || root.contains("..") {
+        // The settings of a server with Linux are read on a computer with Windows as well.
+        let absolute = root.starts_with('/') || (cfg!(windows) && std::path::Path::new(root).is_absolute());
+        if !absolute || root.contains("..") {
             return Err(bad("root (an absolute path)"));
         }
         if !valid_bind(bind) {
