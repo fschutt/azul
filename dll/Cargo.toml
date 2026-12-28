@@ -15,6 +15,12 @@ edition = "2021"
 autoexamples = false
 build = "build.rs"
 
+# `#[cfg(feature = "...")]` with a name that `[features]` does not have switches code off for good: that is an error here.
+# build.rs names the cfgs it sets itself. "cargo-clippy" is not a feature of this crate: the `sel!` and `msg_send!` of the
+# crate objc 0.2 ask for it in the place where they are used, on macOS and iOS.
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
+
 [lib]
 name = "azul"
 crate-type = ["cdylib", "staticlib", "rlib"]
@@ -382,8 +388,6 @@ windows-core = { version = "0.62", optional = true }
 windows-future = { version = "0.3", optional = true }
 pollster = { version = "1", optional = true }
 clipboard-win = { version = "5.4", optional = true }
-# The camera on Windows (camera/windows.rs), behind `camera-native`: nokhwa brings C code that a cross build cannot compile.
-nokhwa = { version = "0.10", features = ["input-native"], optional = true }
 accesskit_windows = { version = "0.35", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -840,8 +844,6 @@ png-zlib-rs = ["azul-layout", "azul-layout/png-zlib-rs"]
 svg = ["azul-layout", "azul-layout/svg"]
 xml = ["azul-layout", "azul-layout/xml"]
 cpurender = ["azul-layout", "azul-layout/cpurender"]
-# The real camera on Windows. Off, so that Windows cross-compiles without a C compiler.
-camera-native = ["dep:nokhwa"]
 # Real video decoding, in `dist` and in no default, so that cross builds stay small. Apple and Android have their own decoders.
 video-native = ["dep:mp4", "dep:gpu-video"]
 # MP3, AAC, ALAC, FLAC, Vorbis, WAV, AIFF. Without it `AudioFileDecoder` opens closed and says why.

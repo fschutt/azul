@@ -1981,13 +1981,6 @@ review = "audited"
 reason = "build script declaring cfg aliases (bsd, apple_targets, ...) via cfg_aliases; emits cfg only"
 reviewed = ["0.31.4:9f9debe95cce58beef3537972c14fdef017522dc3a1f4d38cc905c0340f68e7a"]
 
-[crate."nokhwa-bindings-macos"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs emits framework link flags (AVFoundation/CoreMedia/CoreVideo) on Apple targets"
-reviewed = ["0.2.4:59e3864f6a684a0adc2bd7bdaa16d4b3650aca8ebefdb8894434644d9e0bc585"]
-
 [crate."nom"]  # build-dependency/build-script
 allow = true
 risk = "low"
