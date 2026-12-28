@@ -49,7 +49,13 @@ fn a_process_with_a_name_that_is_no_text_is_seen_like_any_other() {
     let program = scratch.path().join(std::ffi::OsStr::from_bytes(b"a\xff) S 1"));
     std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
     let mut child = std::process::Command::new(&program).arg0("sleep").arg("30").spawn().unwrap();
-    let name = fs::read(format!("/proc/{}/comm", child.id())).unwrap();
+    let name = || fs::read(format!("/proc/{}/comm", child.id())).unwrap();
+    // `spawn` may return a moment before the system has set the name and counted the memory.
+    let until = Instant::now() + Duration::from_secs(10);
+    while (name() != b"a\xff) S 1\n" || crate::child::rss_kib(child.id()) == Some(0)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let name = name();
     let marked = child_ends_first(child.id(), std::process::id(), Mark::OneOfSeveral);
     let (started, memory) = (crate::leftover::started_at(child.id()), crate::child::rss_kib(child.id()));
     let _ = child.kill();
