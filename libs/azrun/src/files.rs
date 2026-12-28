@@ -91,7 +91,7 @@ fn parts_of(path: &str) -> Option<Vec<&str>> {
 /// When a file was changed last, in nanoseconds since 1970.
 #[must_use]
 pub fn modified(meta: &fs::Metadata) -> u64 {
-    u64::try_from(meta.mtime()).unwrap_or(0).saturating_mul(1_000_000_000).saturating_add(u64::try_from(meta.mtime_nsec()).unwrap_or(0))
+    meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|since| u64::try_from(since.as_nanos()).ok()).unwrap_or(0)
 }
 
 /// The number of a folder. It is made when there is none.
