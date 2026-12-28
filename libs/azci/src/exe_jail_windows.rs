@@ -7,6 +7,9 @@
 //! - after it, everything that still runs under that account is ended: a program can ask a service of Windows to start another one, which stands in no job
 //!   object. So there is one program at a time.
 //!
+//! A program under this account has the sign-in of azci as well, and Windows would let it read and end the processes of azci: `own_process_windows` closes
+//! them.
+//!
 //! The service has a window station of its own, and a program that loads `user32.dll`, as most do, ends at once when its account may not use it. So the
 //! account gets the rights to use the station and its desktop, and none to change who else may. No window of azci is there.
 
@@ -301,6 +304,7 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 pub fn raise(plan: &Plan<'_>) -> Result<Raised, String> {
+    crate::own_process_windows::close()?;
     let account = account()?;
     let lock = account_file()?.with_extension("lock");
     let alone = fsio::lock_file(&lock)?.ok_or("another program of another machine runs here, and there is one at a time")?;

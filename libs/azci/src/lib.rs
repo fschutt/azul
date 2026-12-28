@@ -204,6 +204,8 @@ mod own_limits;
 mod own_sources;
 mod pack;
 mod landlock;
+#[cfg(windows)]
+pub mod own_process_windows;
 pub mod private;
 mod profile;
 pub mod program_source;
