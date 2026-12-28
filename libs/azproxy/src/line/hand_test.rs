@@ -405,6 +405,16 @@ fn half_a_frame_and_a_silent_client_do_not_stay() {
     assert_eq!(alive.next(), Got::Pong(b"are you there".to_vec()));
 }
 
+/// The look at the sockets comes late here, as on a computer that stood still: whoever was not asked yet is asked, and not dropped.
+#[test]
+fn nobody_is_dropped_for_an_answer_before_he_was_asked() {
+    let quick = Times { ping: seconds(1), pong: Duration::from_millis(1), ..times() };
+    let running = Bed { most: Most { times: quick, ..Most::default() }, ..Bed::default() }.start();
+    let mut page = Page::new(&running, None);
+    assert_eq!(page.next(), Got::Ping);
+    assert_eq!(page.next(), Got::Gone);
+}
+
 #[test]
 fn a_socket_that_nobody_needs_is_closed() {
     let running = Bed { most: Most { times: Times { idle: seconds(2), ..times() }, ..Most::default() }, ..Bed::default() }.start();
