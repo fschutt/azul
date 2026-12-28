@@ -227,10 +227,11 @@ impl Sandboxes {
     }
 }
 
-/// The folder with the versions of all sites, which one host serves: the nearest one with the name `sites`. A tree that lies elsewhere has a host for
-/// itself.
+/// The folder whose trees one host serves: the one with all sites (`sites`), or with the versions of the only site (`versions`). A tree that lies
+/// elsewhere has a host for itself.
 fn trees_of(tree: &Path) -> &Path {
-    tree.ancestors().find(|folder| folder.file_name().is_some_and(|name| name == "sites")).unwrap_or(tree)
+    let above = |wanted: &str| tree.ancestors().find(|folder| folder.file_name().is_some_and(|name| name == wanted));
+    above("sites").or_else(|| above("versions")).unwrap_or(tree)
 }
 
 /// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it.
