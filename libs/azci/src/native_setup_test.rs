@@ -75,7 +75,7 @@ fn the_variables_of_the_environment_are_kept_by_their_names_and_the_values_are_d
     assert_eq!(kept, ["GITHUB_TOKEN", "PATH", "DB_PASSWORD"]);
     let found = credentials(None, &kept);
     assert_eq!(found, ["$DB_PASSWORD", "$GITHUB_TOKEN"]);
-    let said = text("azci-node", Path::new("/store"), &Ok(()), &Ok("x".to_string()), None, &found);
+    let said = text("azci-node", Path::new("/store"), &Ok(()), &Ok("x".to_string()), None, &found, "locked");
     assert!(!said.contains("VALUE-CANARY"), "{said}");
 }
 
@@ -91,7 +91,7 @@ fn the_group_kvm_is_read_from_the_two_files_of_the_system() {
 #[test]
 fn the_lines_make_a_user_of_its_own_and_tell_what_the_node_holds() {
     let root = Path::new("/home/azci/.azci");
-    let said = text("builder", root, &Ok(()), &Ok("/sys/fs/cgroup/azci.service hands down cpu memory pids and takes folders from this user".to_string()), Some(true), &[]);
+    let said = text("builder", root, &Ok(()), &Ok("/sys/fs/cgroup/azci.service hands down cpu memory pids and takes folders from this user".to_string()), Some(true), &[], "locked");
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(lines[0], "# as root: azci prints these lines, and you run them");
     assert_eq!(lines[1], "useradd --system --create-home --home-dir /var/lib/builder --shell /usr/sbin/nologin --groups kvm builder");
@@ -109,7 +109,7 @@ fn the_lines_make_a_user_of_its_own_and_tell_what_the_node_holds() {
 #[test]
 fn a_user_with_credentials_gets_a_warning_with_their_names_and_the_user_of_its_own_as_the_remedy() {
     let found = names(&["~/.ssh/id_ed25519", "$GITHUB_TOKEN"]);
-    let said = text("azci-node", Path::new("/r"), &Ok(()), &Ok("ok".to_string()), Some(false), &found);
+    let said = text("azci-node", Path::new("/r"), &Ok(()), &Ok("ok".to_string()), Some(false), &found, "locked");
     let warning = said.lines().find(|line| line.starts_with("warning")).unwrap();
     assert_eq!(
         warning,
@@ -128,7 +128,7 @@ fn the_list_file_with_bits_of_group_or_others_is_told_with_its_chmod_line() {
     let verdict = private::check_files(&native_linux::files_of(&root));
     let why = verdict.clone().unwrap_err();
     assert!(why.ends_with(&format!("chmod 600 {}", file.display())), "{why}");
-    let said = text("azci-node", &root, &verdict, &Ok("ok".to_string()), None, &[]);
+    let said = text("azci-node", &root, &verdict, &Ok("ok".to_string()), None, &[], "locked");
     assert!(said.contains(&format!("\nlist file: {why}")), "{said}");
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(private::check_files(&native_linux::files_of(&root)), Ok(()));
@@ -175,7 +175,7 @@ fn the_command_prints_with_print_and_takes_a_name_of_a_user() {
     assert!(command(&store, &["--user"]).unwrap_err().contains("--user takes a name"));
     assert!(command(&store, &["--print", "--other"]).unwrap_err().starts_with("usage: azci native setup --print"));
     let list = private::check_files(&native_linux::files_of(&store.root));
-    let said = text("builder", &store.root, &list, &Err("the cgroup of the test".to_string()), None, &[]);
+    let said = text("builder", &store.root, &list, &Err("the cgroup of the test".to_string()), None, &[], "locked");
     assert!(said.contains("useradd --system --create-home --home-dir /var/lib/builder"), "{said}");
     assert!(said.contains("\nlist file: in order\n"), "{said}");
 }

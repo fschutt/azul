@@ -1,0 +1,73 @@
+use super::*;
+use crate::scratch::Scratch;
+
+static KEY: &str = "AB00000000000000000000000000000000000000000000000000000000000001.bin";
+static OTHER: &str = "AB00000000000000000000000000000000000000000000000000000000000002.bin";
+
+fn place_of(name: &str) -> Scratch {
+    let folder = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-engine-cache-{name}-{}", std::process::id())));
+    fs::create_dir_all(&*folder).unwrap();
+    folder
+}
+
+fn module(cache: &Path, file: &str, text: &str) -> PathBuf {
+    let path = cache.join("compiled").join("cranelift-x").join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_sees_the_shared_modules_and_what_it_writes_stays_with_it() {
+    let place = place_of("own");
+    let (shared, own) = (place.join("shared"), place.join("own"));
+    let first = module(&shared, KEY, "shared");
+    open(&own, Some(&shared)).unwrap();
+    let seen = own.join("cache/compiled/cranelift-x").join(KEY);
+    assert_eq!(fs::read(&seen).unwrap(), b"shared");
+    assert!(fs::symlink_metadata(&seen).unwrap().is_symlink());
+    // the engine replaces a module as it does it, and makes another one
+    fs::remove_file(&seen).unwrap();
+    fs::write(&seen, "own").unwrap();
+    module(&own.join("cache"), OTHER, "own");
+    // the next step
+    open(&own, Some(&shared)).unwrap();
+    assert_eq!(fs::read(&seen).unwrap(), b"own");
+    assert_eq!(fs::read(&first).unwrap(), b"shared");
+    assert_eq!(modules_in(&shared).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn azci_makes_nothing_through_a_link_that_a_step_put_there() {
+    let place = place_of("link");
+    let (shared, own, victim) = (place.join("shared"), place.join("own"), place.join("victim"));
+    module(&shared, KEY, "shared");
+    fs::create_dir_all(&victim).unwrap();
+    for planted in ["cache", "cache/compiled", "cache/compiled/cranelift-x", "tmp"] {
+        let _ = fs::remove_dir_all(&own);
+        open(&own, Some(&shared)).unwrap();
+        fs::remove_dir_all(own.join(planted)).unwrap();
+        std::os::unix::fs::symlink(&victim, own.join(planted)).unwrap();
+        assert!(open(&own, Some(&shared)).unwrap_err().contains("something else in the place"), "{planted}");
+        assert_eq!(fs::read_dir(&victim).unwrap().count(), 0, "{planted}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_files_that_the_engine_made_are_adopted_and_none_is_replaced() {
+    let place = place_of("adopt");
+    let (shared, own) = (place.join("shared"), place.join("own"));
+    let first = module(&shared, KEY, "shared");
+    module(&own.join("cache"), KEY, "another one");
+    module(&own.join("cache"), OTHER, "new");
+    module(&own.join("cache"), "no-module.bin", "x");
+    std::os::unix::fs::symlink("/etc/hosts", own.join("cache/compiled/cranelift-x").join(KEY.replace("AB", "CD"))).unwrap();
+    adopt(&own, &shared).unwrap();
+    assert_eq!(fs::read(&first).unwrap(), b"shared");
+    let mut there: Vec<String> = modules_in(&shared).unwrap().into_iter().map(|(_, file, _)| file).collect();
+    there.sort();
+    assert_eq!(there, [KEY, OTHER]);
+}

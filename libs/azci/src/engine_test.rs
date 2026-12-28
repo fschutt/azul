@@ -72,7 +72,8 @@ fn a_program_that_somebody_named_is_the_engine_unless_the_choice_says_another() 
 #[test]
 fn the_command_is_the_program_with_the_arguments_and_nothing_else() {
     let engine = WasmerChild::new("/opt/wasmer/bin/wasmer");
-    let command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()]);
+    let mut command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()], &Reach::nothing(Lock::Off)).unwrap();
+    let command = command.command();
     assert_eq!(command.get_program(), "/opt/wasmer/bin/wasmer");
     let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(args, ["run", "--cranelift", "wasmer/bash"]);

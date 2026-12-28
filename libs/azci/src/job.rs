@@ -629,7 +629,7 @@ impl Job {
         if let Some(bytes) = fs::read_to_string(&kept).ok().and_then(|t| t.trim().parse().ok()) {
             return bytes;
         }
-        let bytes = folder_bytes(&self.work()) + folder_bytes(&self.dir.join("shared"));
+        let bytes = folder_bytes(&self.work()) + folder_bytes(&self.dir.join("shared")) + folder_bytes(&self.dir.join("engine"));
         let _ = crate::private::write(&kept, bytes.to_string());
         bytes
     }
@@ -638,9 +638,12 @@ impl Job {
     /// and `logs` still answer.
     pub fn remove_work(&self, why: &str) -> io::Result<()> {
         fs::remove_dir_all(self.work())?;
-        match fs::remove_dir_all(self.dir.join("shared")) {
-            Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
-            _ => {}
+        // what the steps shared, and what the engine compiled for them
+        for folder in ["shared", "engine"] {
+            match fs::remove_dir_all(self.dir.join(folder)) {
+                Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
+                _ => {}
+            }
         }
         crate::private::write(&self.dir.join("work-removed"), format!("{why}\n"))
     }

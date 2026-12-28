@@ -145,11 +145,13 @@ fn the_embedded_engine_runs_cranelift_and_singlepass_and_leaves_llvm_and_v8_to_t
 fn the_command_of_the_embedded_engine_carries_the_arguments_and_its_own_cache() {
     let store = store("command");
     let engine = WasmerEmbedded::new(&store).unwrap();
-    let command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()]);
+    let reach = Reach { cache: Some("/own".into()), ..Reach::nothing(crate::engine_lock::Lock::Off) };
+    let mut command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()], &reach).unwrap();
+    let command = command.command();
     let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(args, ["run", "--cranelift", "wasmer/bash"]);
     let cache = command.get_envs().find(|(name, _)| *name == "WASMER_CACHE_DIR").and_then(|(_, value)| value).unwrap();
-    assert_eq!(Path::new(cache), engine.cache_dir().unwrap());
+    assert_eq!(Path::new(cache), Path::new("/own/cache"));
 }
 
 #[test]

@@ -287,7 +287,7 @@ pub fn note_hosts(work: &Path, hosts: &[String]) -> Result<(), String> {
     crate::private::write(&file, hosts.join("\n")).map_err(|e| crate::fsio::io_error(&file, &e))
 }
 
-fn hosts_of(work: &Path) -> Vec<String> {
+pub fn hosts_of(work: &Path) -> Vec<String> {
     let Some(folder) = work.parent() else { return Vec::new() };
     let text = crate::fsio::read_text_capped(&folder.join(HOSTS_FILE), 4096).unwrap_or_default();
     text.lines().filter(|host| host_fits(host)).take(MOST_HOSTS).map(str::to_string).collect()

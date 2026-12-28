@@ -26,7 +26,7 @@ fn put(filter: &[Step], flags: libc::c_ulong) -> io::Result<libc::c_long> {
     if done < 0 { Err(io::Error::last_os_error()) } else { Ok(done) }
 }
 
-fn here() -> io::Result<Machine> {
+pub(crate) fn here() -> io::Result<Machine> {
     Machine::here().ok_or_else(|| io::ErrorKind::Unsupported.into())
 }
 
@@ -183,7 +183,7 @@ pub(crate) const ANSWER: libc::c_ulong = 0xC018_2101;
 /// After so many calls of one process nobody listens any longer, and the kernel refuses by itself: a guest that asks in a loop costs the server nothing.
 pub const MOST: u32 = 1000;
 /// The thread of a watch waits and counts.
-const STACK: usize = 128 * 1024;
+pub(crate) const STACK: usize = 128 * 1024;
 
 /// The watch over one process. It ends with this value, or with the last process that has the filter.
 #[derive(Debug)]
@@ -225,6 +225,20 @@ pub fn watch(listener: OwnedFd, mut heard: impl FnMut(Refused) + Send + 'static)
 
 /// Waits for the next refused call. `None`: the watch is over.
 fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut impl FnMut(Refused)) -> Option<(u64, Refused)> {
+    let asked = receive(listener, stopped)?;
+    let refused = asked.refused(machine);
+    heard(refused);
+    Some((asked.id, refused))
+}
+
+impl Asked {
+    pub(crate) fn refused(&self, machine: Machine) -> Refused {
+        Refused::of(u32::try_from(self.number).unwrap_or(u32::MAX), &self.arguments, machine)
+    }
+}
+
+/// Waits for the next call that the kernel gives to the watch. `None`: the watch is over.
+pub(crate) fn receive(listener: &OwnedFd, stopped: &UnixStream) -> Option<Asked> {
     loop {
         let mut list = [listener.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         // SAFETY: poll(2) reads and writes the two entries of `list`.
@@ -246,9 +260,7 @@ fn next(listener: &OwnedFd, stopped: &UnixStream, machine: Machine, heard: &mut 
                 _ => return None,
             }
         }
-        let refused = Refused::of(u32::try_from(asked.number).unwrap_or(u32::MAX), &asked.arguments, machine);
-        heard(refused);
-        return Some((asked.id, refused));
+        return Some(asked);
     }
 }
 

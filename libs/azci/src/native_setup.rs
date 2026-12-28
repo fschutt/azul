@@ -98,7 +98,7 @@ pub fn kvm_member(status: &str, groups: &str) -> Option<bool> {
 
 /// The lines for the user `user`, and what this node holds: the verdict on the list file, the look at the cgroup, whether this user is in
 /// the group kvm, the credentials found.
-pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<String, String>, member: Option<bool>, found: &[String]) -> String {
+pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<String, String>, member: Option<bool>, found: &[String], engine: &str) -> String {
     let mut lines = vec![
         "# as root: azci prints these lines, and you run them".to_string(),
         format!("useradd --system --create-home --home-dir /var/lib/{user} --shell /usr/sbin/nologin --groups kvm {user}"),
@@ -118,6 +118,7 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
         Ok(said) => format!("cgroup: {said}"),
         Err(why) => format!("{}: {why}", cgroup::DIAGNOSTIC),
     });
+    lines.push(format!("engine: {engine}"));
     match member {
         Some(true) => lines.push("group kvm: this user is in it".to_string()),
         Some(false) => lines.push("group kvm: this user is outside it; as root: usermod --append --groups kvm USER".to_string()),
@@ -144,7 +145,7 @@ pub fn here(store: &Store, user: &str) -> String {
         (Ok(status), Ok(groups)) => kvm_member(&status, &groups),
         _ => None,
     };
-    text(user, &store.root, &list, &look, member, &found)
+    text(user, &store.root, &list, &look, member, &found, &crate::engine_lock::state(crate::engine_lock::Lock::of(store)))
 }
 
 /// `azci native setup --print [--user NAME]`.
