@@ -388,6 +388,135 @@ fn an_app_that_does_not_answer_in_time_gives_504_and_is_restarted() {
     runner.shutdown();
 }
 
+/// The process of the live version is another one than `pid` and is ready.
+fn wait_for_another(instance: &crate::instance::Instance, pid: &serde_json::Value) {
+    for _ in 0..400 {
+        if instance.state() == crate::instance::State::Ready && instance.view()["pid"] != *pid {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("{}", instance.view());
+}
+
+/// `request_seconds` counts whatever the page does with them. (`set_time_limit` of PHP ends nothing where PHP has no clock of its own.)
+#[test]
+fn a_page_that_computes_writes_or_waits_for_ever_ends_and_the_next_visitor_is_served() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 1");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for (target, wanted) in [("/computes", 504), ("/waits", 504), ("/writes", 200), ("/writes?whoever-reads", 200), ("/begins", 200)] {
+        let (pid, began) = (instance.view()["pid"].clone(), Instant::now());
+        let (head, body, _) = visit(&runner, &request("GET", target, &[]), b"");
+        assert!(began.elapsed() >= Duration::from_secs(1) && began.elapsed() < Duration::from_secs(4), "{target}: {:?}", began.elapsed());
+        assert_eq!(status_of(&head), wanted, "{target}: {head}");
+        if wanted == 200 {
+            assert!(!body.ends_with(b"0\r\n\r\n"), "{target}: the proxy sees that the answer is not whole");
+        }
+        wait_for_another(&instance, &pid);
+        let (head, _, _) = visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"");
+        assert_eq!(status_of(&head), 200, "after {target}: {head}");
+    }
+    runner.shutdown();
+}
+
+/// Before 2026-12-28 each of these counted as a failed start of the app: whoever opened a slow page five times in ten minutes closed the site, until
+/// a person started it again.
+#[test]
+fn a_page_over_its_time_never_closes_the_app_however_often_it_is_opened() {
+    let limits = test_limits();
+    let often = limits.failed_starts + 2;
+    let rig = rig(Limits { start_wait_seconds: 30, ..limits });
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 1");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for turn in 1..=often {
+        let pid = instance.view()["pid"].clone();
+        let (head, _, _) = visit(&runner, &request("GET", "/hang", &[(crate::bridge::PATIENT, "1")]), b"");
+        assert_eq!(status_of(&head), 504, "{turn}: {head} {}", instance.view());
+        wait_for_another(&instance, &pid);
+    }
+    let (head, _, _) = visit(&runner, &request("GET", "/ok", &[]), b"");
+    assert_eq!(status_of(&head), 200, "{head}");
+    runner.shutdown();
+}
+
+/// A visitor who reads the first bytes of an answer and goes.
+struct Leaves(usize);
+
+impl Write for Leaves {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.checked_sub(1).ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_page_whose_visitor_has_gone_keeps_its_place_until_it_ends_or_its_time_is_over() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let leave = |runner: &Runner, target: &str, reads: usize| {
+        let began = Instant::now();
+        serve(runner, &request("GET", target, &[]), &mut Cursor::new(Vec::new()), &mut Leaves(reads));
+        began.elapsed()
+    };
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 3");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    for reads in [0, 1, 2] {
+        // It would hang for the next visitor, so it is ended first.
+        let pid = instance.view()["pid"].clone();
+        let took = leave(&runner, "/begins", reads);
+        assert!(took >= Duration::from_secs(3), "{reads}: {took:?}");
+        wait_for_another(&instance, &pid);
+        // This one notices by itself that nobody reads.
+        let pid = instance.view()["pid"].clone();
+        let took = leave(&runner, "/writes", reads);
+        assert!(took >= Duration::from_secs(1) && took < Duration::from_millis(2900), "{reads}: {took:?}");
+        // And one that comes to its end is waited for, and no longer.
+        let took = leave(&runner, "/nolen?n=100000", reads);
+        assert!(took < Duration::from_secs(1), "{reads}: {took:?}");
+        let (head, _, _) = visit(&runner, &request("GET", "/ok", &[]), b"");
+        assert!(status_of(&head) == 200 && instance.view()["pid"] == pid, "{head}: {}", instance.view());
+    }
+    runner.shutdown();
+}
+
+/// Pages without an end take the places of their own site, and no more than its share of the runner.
+#[test]
+fn pages_without_an_end_stop_their_own_site_for_a_while_and_no_other_one() {
+    let limits = Limits { connections: 12, start_waiting: 2, instances: 2, start_wait_seconds: 30, ..test_limits() };
+    let share = limits.share_of_a_site();
+    let rig = rig(limits);
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 2, queue_seconds = 1");
+    let dir = rig.scratch.path().join("shop");
+    std::fs::create_dir_all(dir.join("tree")).unwrap();
+    let text = crate::testkit::author_toml("shop.test", "memory_mb = 64", "");
+    std::fs::write(dir.join("sdt.toml"), &text).unwrap();
+    let meta = azlin_sdt::sitemeta::parse(&text, &azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
+    runner.add(crate::plan::Plan::from_meta(&crate::plan::Announce { site: "shop.test".to_string(), version: 1, dir, mode: crate::plan::Mode::Live, secrets: vec![("APP_SECRET".to_string(), "x".to_string())], relay: None, outside: None, apart: false }, &meta).unwrap()).unwrap();
+    runner.lookup("shop.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    let to_shop = Request { headers: vec![("X-Azrun-Site".to_string(), "shop.test".to_string()), (crate::bridge::PATIENT.to_string(), "1".to_string())], ..request("GET", "/ok", &[]) };
+    assert_eq!(status_of(&visit(&runner, &to_shop, b"").0), 200);
+    thread::scope(|scope| {
+        let many: Vec<_> = (0..12).map(|_| scope.spawn(|| visit(&runner, &request("GET", "/computes", &[]), b""))).collect();
+        thread::sleep(Duration::from_millis(300));
+        for _ in 0..5 {
+            let began = Instant::now();
+            assert_eq!(status_of(&visit(&runner, &to_shop, b"").0), 200);
+            assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        }
+        let answers: Vec<_> = many.into_iter().map(|one| one.join().unwrap()).collect();
+        assert!(answers.iter().all(|(head, _, _)| matches!(status_of(head), 503 | 504)), "{answers:?}");
+        assert!(answers.iter().filter(|(_, body, _)| String::from_utf8_lossy(body).contains("as many connections as one site gets")).count() >= 12 - share, "{answers:?}");
+    });
+    // Nobody has to do anything for it to be back.
+    let (head, _, _) = visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"");
+    assert_eq!(status_of(&head), 200, "{head}");
+    runner.shutdown();
+}
+
 #[test]
 fn the_next_visitor_after_a_request_that_hangs_gets_the_new_process() {
     let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });

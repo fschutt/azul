@@ -8,8 +8,10 @@
 //! `X-Request-Id`. Hop-by-hop headers and the `X-Azrun-` headers stay behind.
 //!
 //! The answer goes back with `Connection: close`: a body with a length keeps it, any other goes in chunks, so the proxy can tell a
-//! whole answer from one that the app broke off (the last chunk is missing then). `Server` and `X-Powered-By` of the app are dropped. An app that does not answer within `request_seconds` gets a 504
-//! for the visitor and is restarted, because a thread of PHP cannot be interrupted.
+//! whole answer from one that the app broke off (the last chunk is missing then). `Server` and `X-Powered-By` of the app are dropped.
+//!
+//! A request has `request_seconds`, whatever it does with them: compute, write or wait for a database. Then the visitor gets a 504, or an
+//! answer that ends early, and the process is restarted, because a thread of PHP cannot be interrupted.
 //!
 //! The log gets one line for each request: the id, the method, the path (never the query, a cookie or an address), the status, the
 //! milliseconds, the bytes of the body and the version.
@@ -142,17 +144,35 @@ impl Read for Limited {
     }
 }
 
-/// A writer that counts the bytes it passes on.
+/// How long an app may go on to write after the visitor has gone, before its connection is closed too.
+static WRITES_ON: Duration = Duration::from_secs(1);
+
+/// The way of an answer to the visitor, with the bytes that went out. When he has gone, what the app still writes is dropped: its page is at work
+/// until it ends or its time is over, and the next request must not be given to a process that never ends one. An app that writes on and on
+/// learns that nobody reads, and ends by that.
 struct Counting<'a> {
     inner: &'a mut dyn Write,
     count: u64,
+    gone: Option<Instant>,
 }
 
 impl Write for Counting<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(buffer)?;
-        self.count += written as u64;
-        Ok(written)
+        match self.gone {
+            Some(since) if since.elapsed() > WRITES_ON => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            Some(_) => Ok(buffer.len()),
+            None => match self.inner.write(buffer) {
+                Ok(written) => {
+                    self.count += written as u64;
+                    Ok(written)
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(error),
+                Err(_) => {
+                    self.gone = Some(Instant::now());
+                    Ok(buffer.len())
+                }
+            },
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -261,9 +281,17 @@ enum Body {
     UntilClose,
 }
 
-/// Copies the body of an answer; how that ended, and the bytes of the body that went out.
-fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write) -> (Result<(), ReadError>, u64) {
-    let mut sink = Counting { inner: writer, count: 0 };
+/// How the copy of a body ended.
+struct Copied {
+    app: Result<(), ReadError>,
+    bytes: u64,
+    /// The visitor was gone before the end.
+    gone: bool,
+}
+
+/// Copies the body of an answer to a visitor who is there, or has `gone` before.
+fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write, gone: Option<Instant>) -> Copied {
+    let mut sink = Counting { inner: writer, count: 0, gone };
     let copied = match body {
         Body::None => Ok(()),
         Body::Fixed(length) => http::copy_fixed(app, *length, &mut sink),
@@ -271,7 +299,7 @@ fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write) 
         Body::UntilClose => io::copy(app, &mut sink).map(|_| ()).map_err(ReadError::Io),
     };
     let _ = sink.flush();
-    (copied, sink.count)
+    Copied { app: copied, bytes: sink.count, gone: sink.gone.is_some() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,6 +312,9 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         stream.flush()
     })();
     if let Err(error) = sent {
+        if spool.failed.is_none() && matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+            return Err(Failure { status: 504, text: format!("the app did not take the request within {} seconds", instance.plan.run.limits.request_seconds), retry_after: Some(30), restart: true });
+        }
         let text = if let Some(why) = &spool.failed { format!("the runner cannot read back the body it kept: {why}") } else { format!("the app closed the connection before it had the request: {error}") };
         return Err(Failure::new(502, text));
     }
@@ -332,23 +363,25 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
     }
     head.push_str("\r\n");
     *head_sent = true;
-    writer.write_all(head.as_bytes()).map_err(|error| Failure::new(499, format!("the visitor went away: {error}")))?;
-    let (copied, sent_bytes) = if in_chunks {
+    let gone = writer.write_all(head.as_bytes()).err().map(|_| Instant::now());
+    let copied = if in_chunks {
         let mut chunks = http::Chunks::new(&mut *writer);
-        let done = send_body(&mut app, &body, &mut chunks);
-        if done.0.is_ok() {
+        let done = send_body(&mut app, &body, &mut chunks, gone);
+        if done.app.is_ok() && !done.gone {
             let _ = chunks.end();
         }
         done
     } else {
-        send_body(&mut app, &body, writer)
+        send_body(&mut app, &body, writer, gone)
     };
-    let (note, restart) = match copied {
+    let (note, restart) = match copied.app {
+        Ok(()) if copied.gone => (Some("the visitor went away".to_string()), false),
         Ok(()) => (None, false),
         Err(error) if Instant::now() >= deadline || error.is_timeout() => (Some(format!("the app did not finish its answer within {} seconds", instance.plan.run.limits.request_seconds)), true),
+        Err(_) if copied.gone => (Some("the visitor went away".to_string()), false),
         Err(error) => (Some(format!("the answer ended early: {error:?}")), false),
     };
-    Ok(Done { status: answer.status, bytes: sent_bytes, note, restart })
+    Ok(Done { status: answer.status, bytes: copied.bytes, note, restart })
 }
 
 /// The type of a file for the visitor, by its extension. Types that a browser runs on the page of the site (html, svg, js, xml) are sent
